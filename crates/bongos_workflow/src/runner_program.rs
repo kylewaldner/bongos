@@ -352,6 +352,10 @@ pub struct ProgramNode {
     /// (the primary's is the node's own worktree), and each tree after the primary is writable
     /// with its `.git` masked read-only.
     pub trees: Vec<(String, PathBuf)>,
+    /// For a node whose profile binds its task repository's token variable: the declared URL
+    /// and the credential helper naming that variable, put in git's environment configuration.
+    /// `None` leaves git's environment as it is.
+    pub git_credential: Option<crate::repo_access::GitCredential>,
 }
 
 impl ProgramNode {
@@ -503,6 +507,9 @@ pub fn launch_env(
             trees: &trees,
         },
     );
+    if let Some(credential) = &node.git_credential {
+        crate::repo_access::add_credential_config(&mut env, credential);
+    }
     let path = |path: &Path| path.to_string_lossy().into_owned();
     env.insert("BONGOS_STATE".to_string(), path(state_file));
     env.insert("BONGOS_RESULT".to_string(), path(&node.result_path()));

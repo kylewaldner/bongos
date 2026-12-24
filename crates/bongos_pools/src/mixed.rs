@@ -5,6 +5,8 @@
 //! `machine.toml` is never written. When `machine.toml` cannot be written after the project
 //! transaction committed, the error ([`MachineHalfUnwritten`]) carries the project grants, and the
 //! next mixed transaction converts the machine halves of the requests the project table holds.
+//! Under a remote authority [`transact_mixed_remote`] does the same with the remote's swap in
+//! place of the project's state transaction.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -15,6 +17,7 @@ use gpui::{BackgroundExecutor, Task};
 
 use crate::machine_store::MachineStore;
 use crate::project_store::ProjectStore;
+use crate::remote_pools::RemotePoolStore;
 use crate::store::{StoreContext, mixed_requests};
 
 /// What a transaction over both stores did, per store.
@@ -87,6 +90,64 @@ pub fn transact_mixed<T>(
         project_pruned: done.pruned,
         machine_grants,
         project_grants: done.grants,
+        machine_generation: file.generation,
+        project_generation: done.generation,
+    })
+}
+
+/// [`transact_mixed`] with the project pools on a remote authority ([`RemotePoolStore`]). The
+/// same order holds: the machine store's `flock` is taken first and kept while the remote swaps,
+/// `f` changes both tables and both are granted together (the remote store converts no `mixed`
+/// waiter on its own; this joint grant does, inside the remote transaction), the project half
+/// lands on the remote, then `machine.toml` is written and the lock released. A swap lost to
+/// another engine runs `f` and the joint grant again on a new read, from the machine table as
+/// read under the lock, so `f` must only touch the tables it is handed. When the remote
+/// transaction fails (unreachable, or contention past the retry policy) nothing is written in
+/// either store; when `machine.toml` cannot be written after the remote took the project half,
+/// the error is a [`MachineHalfUnwritten`] as for the local store.
+pub async fn transact_mixed_remote<T>(
+    machine: &MachineStore,
+    project: &RemotePoolStore,
+    mut f: impl FnMut(&mut PoolTable, &mut PoolTable) -> Result<T>,
+) -> Result<MixedTransacted<T>> {
+    let context = machine.context();
+    if context.host != project.context().host {
+        bail!("a mixed transaction needs both stores of one host");
+    }
+    let lock = machine.lock()?;
+    let mut file = machine.read_file()?;
+    let machine_pruned = context.prune(&mut file.table);
+    let base = file.table.clone();
+    let done = project
+        .try_transact_full(|project_table| {
+            let mut machine_table = base.clone();
+            let value = f(&mut machine_table, project_table)?;
+            let (machine_grants, project_grants) =
+                joint_grant(context, &mut machine_table, project_table);
+            write_edges(context, &mut machine_table, project_table);
+            Ok((value, machine_table, machine_grants, project_grants))
+        })
+        .await?;
+    let (value, machine_table, machine_grants, mut project_grants) = done.value;
+    project_grants.extend(done.grants);
+    file.table = machine_table;
+    file.generation += 1;
+    if let Err(error) = machine.write_file(&lock, &file) {
+        return Err(MachineHalfUnwritten {
+            project_grants,
+            project_generation: done.generation,
+            source: error.into(),
+        }
+        .into());
+    }
+    drop(lock);
+    machine.note_generation(file.generation);
+    Ok(MixedTransacted {
+        value,
+        machine_pruned,
+        project_pruned: done.pruned,
+        machine_grants,
+        project_grants,
         machine_generation: file.generation,
         project_generation: done.generation,
     })

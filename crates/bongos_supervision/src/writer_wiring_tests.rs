@@ -22,7 +22,6 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::SupervisionSettings;
-use crate::supervision_dump::dump_text;
 use crate::supervision_participant::SnapshotSource as _;
 use crate::watcher_host::HostPaths;
 use crate::writer_wiring::{EngineSnapshotSource, SupervisionWriter, init_writer, lifecycle_of};
@@ -123,19 +122,6 @@ fn the_app_registers_the_participant_once_and_it_writes_the_held_projects_snapsh
     assert!(projects[0].writing);
     assert!(projects[0].router, "the router is installed");
     assert!(projects[0].routing, "the router found the project's store");
-
-    let text = cx.update(|cx| dump_text(cx));
-    assert!(text.starts_with("supervision: on\n"), "{text}");
-    assert!(text.contains("writer: registered"), "{text}");
-    assert!(
-        text.contains("project project-1: snapshot timer on, router on, router timer on"),
-        "{text}"
-    );
-    assert!(
-        text.contains("snapshot present, watcher host absent"),
-        "{text}"
-    );
-    assert!(text.contains("settings ("), "{text}");
 }
 
 #[gpui::test]
@@ -153,10 +139,6 @@ fn with_supervision_off_the_participant_writes_nothing_until_it_is_turned_on(
     let projects = cx.update(|cx| SupervisionWriter::get(cx).unwrap().projects());
     assert_eq!(projects.len(), 1, "the project is remembered for later");
     assert!(!projects[0].writing && !projects[0].routing);
-    assert!(
-        cx.update(|cx| dump_text(cx))
-            .starts_with("supervision: off\n")
-    );
 
     set_enabled(true, cx);
     cx.run_until_parked();
@@ -172,6 +154,48 @@ fn with_supervision_off_the_participant_writes_nothing_until_it_is_turned_on(
         !projects[0].writing && !projects[0].routing,
         "turning it off stops both timers"
     );
+}
+
+/// What an engine host without windows does: `init` and `init_writer(false, cx)` in an app that
+/// opened no window and links no UI crate serve the `supervision` host command and wire the
+/// participant over the held project, which writes once supervision is on.
+#[gpui::test]
+fn an_engine_host_wires_the_writer_and_serves_the_host_command_without_a_window(
+    cx: &mut TestAppContext,
+) {
+    use bongos_engine_host::HostCommands;
+
+    use crate::heal_command_engine::SUPERVISION_COMMAND_NAMESPACE;
+
+    settings(false, cx);
+    let project = open_project(cx);
+    cx.update(|cx| {
+        crate::init(cx);
+        init_writer(false, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 0, "no window was opened");
+    assert!(
+        cx.update(|cx| HostCommands::handler(SUPERVISION_COMMAND_NAMESPACE, cx).is_some()),
+        "the engine serves the supervision host command"
+    );
+    let projects = cx.update(|cx| SupervisionWriter::get(cx).unwrap().projects());
+    assert_eq!(projects.len(), 1);
+    assert_eq!(projects[0].project, PROJECT);
+    assert!(!projects[0].writing && !projects[0].routing);
+    assert!(
+        snapshot_of(&project).is_none(),
+        "nothing is written while off"
+    );
+
+    set_enabled(true, cx);
+    cx.run_until_parked();
+    assert!(
+        snapshot_of(&project).is_some(),
+        "turning it on writes the snapshot"
+    );
+    let projects = cx.update(|cx| SupervisionWriter::get(cx).unwrap().projects());
+    assert!(projects[0].writing && projects[0].routing);
 }
 
 #[test]
@@ -325,6 +349,32 @@ fn supervision_notices_reach_the_inbox_only_while_it_is_on() {
         delivered.iter().any(|text| text.contains("run r1 halted")),
         "one item holds the notice: {delivered:?}"
     );
+}
+
+#[test]
+fn a_notice_is_published_for_its_project_and_not_for_another() {
+    use crate::router_seams::{INBOX_KIND, InboxAlert, InboxSink as _};
+    use crate::writer_wiring::MaildirInbox;
+
+    let notice = InboxAlert {
+        kind: INBOX_KIND,
+        target: "run:r1".into(),
+        summary: "run r1 halted".into(),
+        body: "the body".into(),
+        at: 1_000,
+    };
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("inbox");
+    let on_root = root.clone();
+    let inbox = MaildirInbox {
+        root: Arc::new(move || Some(on_root.clone())),
+    };
+    assert_eq!(inbox.deliver(PROJECT, &notice), Ok(()));
+
+    let own = bongos_inbox_model::remote::local_items(&root, PROJECT).unwrap();
+    assert_eq!(own.len(), 1);
+    let other = bongos_inbox_model::remote::local_items(&root, "another-project").unwrap();
+    assert!(other.is_empty());
 }
 
 fn walk(dir: &std::path::Path) -> Vec<std::path::PathBuf> {

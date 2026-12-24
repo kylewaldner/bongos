@@ -33,11 +33,26 @@ const QUEUE_KEYS: &[&str] = &[
     "max_attempts",
     "on_exhausted",
     "unattended",
+    "dedupe",
 ];
 const FIELD_KEYS: &[&str] = &["type", "optional"];
 const TRIGGER_KEYS: &[&str] = &["name", "title", "on", "catch_up", "action", "unattended"];
 const WORKFLOW_ACTION_KEYS: &[&str] = &["workflow", "task", "repo", "base", "merge_into", "inputs"];
-const PUSH_KEYS: &[&str] = &["queue", "fields"];
+const PUSH_KEYS: &[&str] = &["queue", "fields", "before", "after"];
+
+/// The sources only a halt or alert trigger may name, in a push's `fields`, `before` or `after`.
+pub const RUN_SOURCES: &[&str] = &[
+    "run.id",
+    "run.workflow",
+    "run.task",
+    "run.failure",
+    "run.class",
+    "run.signature",
+    "run.evidence",
+];
+
+/// Whether halt and alert triggers are accepted outside tests: they fire now.
+const STOP_TRIGGERS_AVAILABLE: bool = true;
 
 /// What parsing a declaration file yields: the declarations and the problems found on the way.
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +149,10 @@ pub enum ExhaustedAction {
     #[default]
     Notify,
     Stop,
+    /// An exhausted self-healing item files a repair of itself, up to the repair depth, and only
+    /// then tells a person. Only the self-healing fix queue repairs, and only while self-healing
+    /// is on; anywhere else it is told as `notify`.
+    Repair,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -146,6 +165,8 @@ pub struct QueueDecl {
     pub max_attempts: Option<u32>,
     pub on_exhausted: ExhaustedAction,
     pub unattended: Option<bool>,
+    /// The declared item field whose value makes a push fold into a live item.
+    pub dedupe: Option<String>,
     pub key_lines: BTreeMap<String, usize>,
 }
 
@@ -180,6 +201,18 @@ pub enum On {
         workflow: Option<String>,
         result: RunResult,
     },
+    /// A new tip of `branch` of the declared code repository `repository`. Its mark is the tip
+    /// last fired for; a sweep asks the remote for the tip and fires once per new one.
+    Push {
+        repository: String,
+        branch: String,
+    },
+    /// A run is stopping: the job is dying. Only a push action is allowed.
+    Halt,
+    /// A run raised an alert, optionally from the named watcher. Only a push action is allowed.
+    Alert {
+        watcher: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -195,6 +228,10 @@ pub enum Action {
     Push {
         queue: String,
         fields: BTreeMap<String, String>,
+        /// Sources of the links the pushed item gets `before` it.
+        before: Vec<String>,
+        /// Sources of the links the pushed item gets `after` it.
+        after: Vec<String>,
     },
     Dispatcher,
 }
@@ -491,18 +528,33 @@ pub fn parse_queues(text: &str) -> Result<Parsed<QueueDecl>, ParseError> {
         let on_exhausted = match string_field(entry, "on_exhausted", &mut out).as_deref() {
             None | Some("notify") => ExhaustedAction::Notify,
             Some("stop") => ExhaustedAction::Stop,
+            Some("repair") => ExhaustedAction::Repair,
             Some(other) => {
                 out.push(Diagnostic {
                     line: entry.key_line("on_exhausted"),
                     message: format!(
-                        "queue `{name}`: on_exhausted must be notify or stop, not \"{other}\""
+                        "queue `{name}`: on_exhausted must be notify, stop or repair, not \"{other}\""
                     ),
                 });
                 ExhaustedAction::Notify
             }
         };
+        let dedupe = string_field(entry, "dedupe", &mut out);
+        let dedupe = match dedupe {
+            Some(field) if !item.iter().any(|declared| declared.name == field) => {
+                out.push(Diagnostic {
+                    line: entry.key_line("dedupe"),
+                    message: format!(
+                        "queue `{name}`: dedupe names `{field}`, which is not a field of the queue"
+                    ),
+                });
+                None
+            }
+            other => other,
+        };
         decls.push(QueueDecl {
             title: string_field(entry, "title", &mut out),
+            dedupe,
             item,
             task_field: string_field(entry, "task_field", &mut out),
             max_attempts: count_field(entry, "max_attempts", &mut out),
@@ -521,6 +573,22 @@ pub fn parse_queues(text: &str) -> Result<Parsed<QueueDecl>, ParseError> {
 
 /// Parses `triggers/triggers.toml`. Blank text (a missing file) declares nothing.
 pub fn parse_triggers(text: &str) -> Result<Parsed<TriggerDecl>, ParseError> {
+    parse_triggers_with(text, STOP_TRIGGERS_AVAILABLE)
+}
+
+/// [`parse_triggers`] with halt and alert triggers allowed, for tests.
+pub fn parse_triggers_for_tests(text: &str) -> Result<Parsed<TriggerDecl>, ParseError> {
+    parse_triggers_with(text, true)
+}
+
+fn is_stop(on: &On) -> bool {
+    matches!(on, On::Halt | On::Alert { .. })
+}
+
+fn parse_triggers_with(
+    text: &str,
+    allow_stop_triggers: bool,
+) -> Result<Parsed<TriggerDecl>, ParseError> {
     let file = read_file(text, "trigger", TRIGGER_KEYS, "[[trigger]]")?;
     let mut out = file.diagnostics;
     let mut decls = Vec::new();
@@ -551,6 +619,50 @@ pub fn parse_triggers(text: &str) -> Result<Parsed<TriggerDecl>, ParseError> {
         let (Some(on), Some(action)) = (on, action) else {
             continue;
         };
+        let on_line = entry.key_line("on");
+        let action_line = entry.key_line("action");
+        if is_stop(&on) && !allow_stop_triggers {
+            out.push(Diagnostic {
+                line: on_line,
+                message: format!(
+                    "trigger `{name}`: halt and alert triggers are not yet available in this release"
+                ),
+            });
+            continue;
+        }
+        if is_stop(&on) && !matches!(action, Action::Push { .. }) {
+            out.push(Diagnostic {
+                line: action_line,
+                message: format!(
+                    "trigger `{name}`: a halt or alert trigger only pushes to a queue; a stop never starts a workflow or the dispatcher"
+                ),
+            });
+            continue;
+        }
+        if let Action::Push {
+            fields,
+            before,
+            after,
+            ..
+        } = &action
+        {
+            let sources = fields.values().chain(before).chain(after);
+            for source in sources {
+                let known = RUN_SOURCES.contains(&source.as_str());
+                if source.starts_with("run.") && (!is_stop(&on) || !known) {
+                    out.push(Diagnostic {
+                        line: action_line,
+                        message: if is_stop(&on) {
+                            format!("trigger `{name}`: unknown source \"{source}\"")
+                        } else {
+                            format!(
+                                "trigger `{name}`: source \"{source}\" is only valid in a halt or alert trigger"
+                            )
+                        },
+                    });
+                }
+            }
+        }
         decls.push(TriggerDecl {
             title: string_field(entry, "title", &mut out),
             on,
@@ -631,12 +743,58 @@ fn strings_map(
     map
 }
 
+fn string_list(
+    trigger: &str,
+    what: &str,
+    value: Option<&toml::Value>,
+    line: usize,
+    out: &mut Vec<Diagnostic>,
+) -> Vec<String> {
+    let Some(value) = value else {
+        return Vec::new();
+    };
+    let items = value.as_array().map(|items| {
+        items
+            .iter()
+            .map(|item| item.as_str().map(str::to_string))
+            .collect::<Option<Vec<_>>>()
+    });
+    match items {
+        Some(Some(list)) => list,
+        _ => {
+            out.push(Diagnostic {
+                line,
+                message: format!("trigger `{trigger}`: {what} must be a list of strings"),
+            });
+            Vec::new()
+        }
+    }
+}
+
+/// Why `branch` cannot name a branch a push trigger asks the remote for, if it cannot.
+fn branch_problem(branch: &str) -> Option<&'static str> {
+    if branch.starts_with('-') {
+        Some("must not start with a dash")
+    } else if branch.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        Some("must not hold a space or a control character")
+    } else if branch.contains("..") || branch.ends_with('/') {
+        Some("is not a branch name")
+    } else {
+        None
+    }
+}
+
 fn parse_on(
     trigger: &str,
     value: &toml::Value,
     line: usize,
     out: &mut Vec<Diagnostic>,
 ) -> Option<On> {
+    match value.as_str() {
+        Some("halt") => return Some(On::Halt),
+        Some("alert") => return Some(On::Alert { watcher: None }),
+        _ => {}
+    }
     // `consume` is the one key that sits beside a variant: `on = { queue = "q", consume = true }`.
     let mut consume = false;
     let stripped;
@@ -716,8 +874,49 @@ fn parse_on(
             })
         }
         ("run_ended", _) => problem("run_ended must be a table".to_string()),
+        ("push", toml::Value::Table(table)) => {
+            for key in table.keys() {
+                if !["repository", "branch"].contains(&key.as_str()) {
+                    return problem(format!("unknown key \"{key}\" in push"));
+                }
+            }
+            let named = |key: &str| table.get(key).and_then(toml::Value::as_str);
+            let Some(repository) = named("repository").filter(|name| !name.trim().is_empty())
+            else {
+                return problem("push needs a repository".to_string());
+            };
+            let Some(branch) = named("branch").filter(|name| !name.is_empty()) else {
+                return problem("push needs a branch".to_string());
+            };
+            if let Some(why) = branch_problem(branch) {
+                return problem(format!("push branch \"{branch}\" {why}"));
+            }
+            Some(On::Push {
+                repository: repository.to_string(),
+                branch: branch.to_string(),
+            })
+        }
+        ("push", _) => problem("push must be a table".to_string()),
+        ("alert", toml::Value::Table(table)) => {
+            for key in table.keys() {
+                if key != "watcher" {
+                    return problem(format!("unknown key \"{key}\" in alert"));
+                }
+            }
+            match table.get("watcher") {
+                None => Some(On::Alert { watcher: None }),
+                Some(toml::Value::String(name)) if !name.trim().is_empty() => Some(On::Alert {
+                    watcher: Some(name.clone()),
+                }),
+                Some(_) => problem("alert watcher must be a name".to_string()),
+            }
+        }
+        ("alert", toml::Value::String(name)) if !name.trim().is_empty() => Some(On::Alert {
+            watcher: Some(name.clone()),
+        }),
+        ("alert", _) => problem("alert must be a table like { watcher = \"name\" }".to_string()),
         (other, _) => problem(format!(
-            "on \"{other}\" is not timer, queue, all_done, task_done or run_ended"
+            "on \"{other}\" is not timer, queue, all_done, task_done, run_ended, push, halt or alert"
         )),
     }
 }
@@ -801,6 +1000,8 @@ fn parse_action(
             Some(Action::Push {
                 queue,
                 fields: strings_map(trigger, "fields", table.get("fields"), line, out),
+                before: string_list(trigger, "before", table.get("before"), line, out),
+                after: string_list(trigger, "after", table.get("after"), line, out),
             })
         }
         ("push", _) => {

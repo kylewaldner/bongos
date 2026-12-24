@@ -5,6 +5,7 @@
 
 use bongos_lanes_model::{LaneId, LaneState, TaskId};
 use bongos_project_repo::{SplitMaster, WAITING_MASTER_SPLIT};
+use bongos_workflow_model::{FailureReason, RunState};
 use serde_json::{Value, json};
 
 use crate::dry_run::{Arrivals, no_arrivals};
@@ -139,6 +140,52 @@ pub fn status_doc_with_arrivals(
     doc
 }
 
+/// The key a lane entry carries while its run waits on a usage limit: `{ "until": <unix
+/// seconds> }`, `until` being `null` when the reset time is not known. A lane whose run does not
+/// wait on one has no such key at all, so the document is unchanged for it.
+pub use bongos_hosted::job::USAGE_LIMIT_KEY;
+
+/// Whether `state` waits on a usage limit (`Some`), and when it resets in unix seconds if known:
+/// the latest next check of its usage waits (the reset time and its margin), else the latest
+/// reset time a try stopped at.
+pub fn usage_limit_of(state: &RunState) -> Option<Option<u64>> {
+    let seconds = |text: &str| {
+        chrono::DateTime::parse_from_rfc3339(text)
+            .ok()
+            .and_then(|time| u64::try_from(time.timestamp()).ok())
+    };
+    let mut waits = state
+        .env_waits
+        .values()
+        .filter(|wait| wait.reason == FailureReason::UsageLimit)
+        .peekable();
+    waits.peek()?;
+    let next_check = waits
+        .filter_map(|wait| wait.next_check.as_deref().and_then(seconds))
+        .max();
+    Some(next_check.or_else(|| {
+        state
+            .usage_limits
+            .values()
+            .filter_map(|stop| stop.resets_at.as_deref().and_then(seconds))
+            .max()
+    }))
+}
+
+/// Adds [`USAGE_LIMIT_KEY`] to each lane of `doc` whose run `limit` says waits on a usage limit
+/// (see [`usage_limit_of`]).
+pub fn add_usage_limits(doc: &mut Value, limit: &dyn Fn(&str) -> Option<Option<u64>>) {
+    let Some(lanes) = doc["lanes"].as_array_mut() else {
+        return;
+    };
+    for entry in lanes {
+        let Some(until) = entry["run"].as_str().and_then(limit) else {
+            continue;
+        };
+        entry[USAGE_LIMIT_KEY] = json!({ "until": until });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -165,6 +212,7 @@ mod tests {
                 extension: None,
             }),
             jobs_done: 2,
+            runs_on: None,
         }
     }
 
@@ -230,5 +278,45 @@ mod tests {
         assert_eq!(doc["lanes"][0]["task"], "t1");
         assert_eq!(doc["lanes"][0]["reason"], "waiting: master is split");
         assert_eq!(doc["lanes"][1]["reason"], Value::Null);
+    }
+
+    fn usage_wait(next_check: Option<&str>) -> bongos_workflow_model::EnvWait {
+        bongos_workflow_model::EnvWait {
+            reason: FailureReason::UsageLimit,
+            class: FailureReason::UsageLimit.class(),
+            action: bongos_workflow_model::WaitAction::Wait,
+            waits_for: String::new(),
+            since: "2026-01-01T00:00:00Z".to_string(),
+            next_check: next_check.map(str::to_string),
+            reading: None,
+        }
+    }
+
+    #[test]
+    fn a_run_waiting_on_a_usage_limit_marks_its_lane_with_the_reset_time() {
+        let mut state = RunState::default();
+        assert_eq!(usage_limit_of(&state), None);
+        state.usage_limits.insert(
+            bongos_workflow_model::NodeKey::new("agent", 1),
+            bongos_workflow_model::UsageLimitStop {
+                runner: "claude".to_string(),
+                resets_at: Some("1970-01-01T00:16:40Z".to_string()),
+                session_id: None,
+            },
+        );
+        assert_eq!(usage_limit_of(&state), None, "a stop with no wait is over");
+        state.env_waits.insert(None, usage_wait(None));
+        assert_eq!(usage_limit_of(&state), Some(Some(1_000)));
+        state
+            .env_waits
+            .insert(None, usage_wait(Some("1970-01-01T00:20:00Z")));
+        assert_eq!(usage_limit_of(&state), Some(Some(1_200)));
+
+        let mut doc = status_doc(&status(), &facts(None));
+        add_usage_limits(&mut doc, &|run| {
+            (run == "run-1").then(|| usage_limit_of(&state)).flatten()
+        });
+        assert_eq!(doc["lanes"][0][USAGE_LIMIT_KEY]["until"], 1_200);
+        assert!(doc["lanes"][1].get(USAGE_LIMIT_KEY).is_none());
     }
 }

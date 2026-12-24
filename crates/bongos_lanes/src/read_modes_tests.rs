@@ -5,6 +5,7 @@ use tempfile::TempDir;
 
 use super::*;
 use crate::dispatcher::{DispatcherRecord, put_dispatcher};
+use crate::dispatcher_tests::hold_seam_tests::{HELD, HoldExtension, fix_reason};
 use crate::lane_control::{DispatcherPhase, RunEnd};
 use crate::store::write_state;
 use crate::test_support::{lanes_state, writer};
@@ -184,6 +185,7 @@ fn an_environment_wait_stays_a_text_reason_in_the_status_document() {
             asked: None,
             job: None,
             jobs_done: 0,
+            runs_on: None,
         }],
     };
     let facts = StatusFacts {
@@ -246,4 +248,97 @@ fn a_pick_answers_for_one_lane_and_skips_a_task_with_an_active_run() {
     let (text, doc) = pick_answer(Pick::DryRun, None, &loaded(Vec::new()), &state).unwrap();
     assert!(text.starts_with("build-1: nothing to do"), "{text}");
     assert!(doc.get("per_lane").is_some(), "{doc}");
+}
+
+/// The options a dry run with no dispatcher and no run engine here picks with over `read`.
+fn options_over(loaded: &Loaded, read: &PickRead) -> PickOptions {
+    current_options(
+        &OptionSources {
+            dispatcher: None,
+            engine: None,
+            profile: None,
+            project: "project-1",
+            scope: &crate::EngineScope::default(),
+        },
+        loaded,
+        read,
+    )
+}
+
+/// What the dry run reads over `writer`'s store with `extension` registered.
+fn read_with(
+    writer: &bongos_project_repo::StateWriter,
+    extension: &Arc<HoldExtension>,
+    loaded: &Loaded,
+) -> PickRead {
+    let extensions: Vec<Arc<dyn PickExtension>> = vec![extension.clone()];
+    writer
+        .read(|read| read_pick_state_with(read, &extensions, "project-1", &loaded.graph))
+        .unwrap()
+}
+
+// First use: an extension that holds nothing leaves the options as they were with none.
+#[test]
+fn an_extension_holding_nothing_leaves_the_options_as_with_none() {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let loaded = loaded(vec![crate::dispatcher_tests::leaf("a")]);
+    let plain = writer.read(read_pick_state).unwrap();
+    assert_eq!(plain.holds, Holds::default());
+    let read = read_with(&writer, &Arc::new(HoldExtension::default()), &loaded);
+    assert_eq!(read.holds, Holds::default());
+    assert_eq!(options_over(&loaded, &read), options_over(&loaded, &plain));
+}
+
+#[test]
+fn a_dry_run_shows_the_hold_of_an_extension_as_the_lanes_wait() {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    writer
+        .transact(|tx| tx.kv(HELD).put("a", toml::Value::Boolean(true)))
+        .unwrap();
+    let mut loaded = loaded(vec![crate::dispatcher_tests::leaf("a")]);
+    let read = read_with(&writer, &Arc::new(HoldExtension::default()), &loaded);
+    loaded.options = options_over(&loaded, &read);
+    assert_eq!(
+        loaded.options.holds.get(&TaskId::new("a")),
+        Some(&fix_reason())
+    );
+
+    let (text, _) = pick_read_answer(Pick::DryRun, None, &loaded, &read).unwrap();
+    assert!(
+        text.contains(&format!(
+            "build-1: nothing to do (a waits: {})",
+            fix_reason()
+        )),
+        "{text}"
+    );
+    let lane = LaneId::new("build", 1);
+    let (text, _) = pick_read_answer(Pick::One, Some(&lane), &loaded, &read).unwrap();
+    assert!(
+        text.contains("a waits: fix fixes#3 comes before it"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_dry_run_while_an_extension_is_not_ready_shows_why_for_every_lane() {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let mut loaded = loaded(vec![crate::dispatcher_tests::leaf("a")]);
+    let extension = Arc::new(HoldExtension::default());
+    *extension.not_ready.lock().unwrap() = Some("the fix queue is not read yet".to_string());
+    let read = read_with(&writer, &extension, &loaded);
+    loaded.options = options_over(&loaded, &read);
+    assert!(loaded.options.holds.is_empty());
+
+    let (text, doc) = pick_read_answer(Pick::DryRun, None, &loaded, &read).unwrap();
+    assert_eq!(
+        text,
+        "build-1: does not pick yet (the fix queue is not read yet)"
+    );
+    assert_eq!(doc["not_ready"], "the fix queue is not read yet");
+    let lane = LaneId::new("build", 1);
+    let (text, _) = pick_read_answer(Pick::One, Some(&lane), &loaded, &read).unwrap();
+    assert!(text.contains("does not pick yet"), "{text}");
 }

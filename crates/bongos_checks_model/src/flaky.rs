@@ -1,0 +1,657 @@
+//! The flaky test registry: the file `checks/flaky.toml` (relative to `definitions/`) that names
+//! the tests known to fail without a cause in the code, and the signature of a test. Parsing keeps
+//! the line of every entry so a problem can be shown where it is.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::{Deserialize, Serialize};
+use sha2::{Digest as _, Sha256};
+use toml::Spanned;
+
+use crate::decl::{Finding, FlakyPolicy, line_of};
+use crate::evidence::EvidenceRecord;
+use crate::verdict::Verdict;
+
+/// The registry file, relative to `definitions/`.
+pub const REGISTRY_PATH: &str = "checks/flaky.toml";
+const REGISTRY_FILE: &str = REGISTRY_PATH;
+
+const TOP_KEYS: &[&str] = &["version", "registry", "test"];
+const REGISTRY_KEYS: &[&str] = &["queue"];
+const ENTRY_KEYS: &[&str] = &["check", "key", "group", "first_seen", "evidence", "item"];
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Registry {
+    pub queue: String,
+    pub tests: Vec<Entry>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Entry {
+    pub check: String,
+    pub key: String,
+    pub group: Option<String>,
+    pub first_seen: Option<String>,
+    pub evidence: Vec<String>,
+    pub item: Option<String>,
+    /// The line of the entry's table in the file.
+    pub line: usize,
+}
+
+impl Registry {
+    /// The entry for exactly this check and key: byte-equal, with no trimming, case folding,
+    /// prefix match or other normalization.
+    pub fn lookup(&self, check: &str, key: &str) -> Option<&Entry> {
+        self.tests
+            .iter()
+            .find(|entry| entry.check == check && entry.key == key)
+    }
+}
+
+/// `"flaky-"` and the first 16 hex digits of the SHA-256 of `check`, a 0 byte and `key`.
+pub fn signature(check: &str, key: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(check.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(key.as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::from("flaky-");
+    for byte in digest.iter().take(8) {
+        out.push_str(&format!("{byte:02x}"));
+    }
+    out
+}
+
+#[derive(Deserialize)]
+struct Raw {
+    version: Option<i64>,
+    registry: Option<Spanned<toml::Table>>,
+    #[serde(default)]
+    test: Vec<Spanned<toml::Table>>,
+}
+
+fn error(line: usize, message: impl Into<String>) -> Finding {
+    Finding::error(REGISTRY_FILE, Some(line), None, message)
+}
+
+/// The line of `key` in the text from `start` on, or the line of `start`.
+fn key_line(text: &str, start: usize, key: &str) -> usize {
+    let start = start.min(text.len());
+    let mut offset = start;
+    for line in text[start..].split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if let Some(rest) = trimmed.strip_prefix(key)
+            && rest.trim_start().starts_with('=')
+        {
+            return line_of(text, offset);
+        }
+        offset += line.len();
+    }
+    line_of(text, start)
+}
+
+/// Parses the text of the registry file. A file that is not TOML gives an empty registry and one
+/// finding; other problems give findings and keep what is valid.
+pub fn parse(text: &str) -> (Registry, Vec<Finding>) {
+    let raw: Raw = match toml::from_str(text) {
+        Ok(raw) => raw,
+        Err(err) => {
+            let line = err.span().map_or(1, |span| line_of(text, span.start));
+            return (
+                Registry::default(),
+                vec![error(line, err.message().to_string())],
+            );
+        }
+    };
+    let mut findings = Vec::new();
+    let mut registry = Registry::default();
+
+    if let Ok(top) = toml::from_str::<toml::Table>(text) {
+        for key in top.keys().filter(|k| !TOP_KEYS.contains(&k.as_str())) {
+            findings.push(error(
+                key_line(text, 0, key),
+                format!("unknown key `{key}`"),
+            ));
+        }
+    }
+    if raw.version != Some(1) {
+        let line = key_line(text, 0, "version");
+        let found = raw.version.map_or("none".to_string(), |v| v.to_string());
+        findings.push(error(line, format!("version must be 1, found {found}")));
+    }
+    match &raw.registry {
+        Some(spanned) => {
+            let line = line_of(text, spanned.span().start);
+            for key in spanned
+                .get_ref()
+                .keys()
+                .filter(|k| !REGISTRY_KEYS.contains(&k.as_str()))
+            {
+                findings.push(error(
+                    key_line(text, spanned.span().start, key),
+                    format!("unknown key `{key}` in [registry]"),
+                ));
+            }
+            match spanned.get_ref().get("queue").and_then(|v| v.as_str()) {
+                Some(queue) if !queue.is_empty() => registry.queue = queue.to_string(),
+                _ => findings.push(error(line, "[registry] needs a queue")),
+            }
+        }
+        None => findings.push(error(1, "missing [registry] queue")),
+    }
+
+    let mut seen = BTreeSet::new();
+    for spanned in &raw.test {
+        let start = spanned.span().start;
+        let line = line_of(text, start);
+        let table = spanned.get_ref();
+        let mut ok = true;
+        for key in table.keys().filter(|k| !ENTRY_KEYS.contains(&k.as_str())) {
+            findings.push(error(
+                key_line(text, start, key),
+                format!("unknown key `{key}` in [[test]]"),
+            ));
+            ok = false;
+        }
+        let string = |name: &str, findings: &mut Vec<Finding>, ok: &mut bool| match table.get(name)
+        {
+            None => None,
+            Some(value) => match value.as_str() {
+                Some(s) => Some(s.to_string()),
+                None => {
+                    findings.push(error(
+                        key_line(text, start, name),
+                        format!("`{name}` must be a string"),
+                    ));
+                    *ok = false;
+                    None
+                }
+            },
+        };
+        let check = string("check", &mut findings, &mut ok);
+        let key = string("key", &mut findings, &mut ok);
+        let group = string("group", &mut findings, &mut ok);
+        let first_seen = string("first_seen", &mut findings, &mut ok);
+        let item = string("item", &mut findings, &mut ok);
+        let mut evidence = Vec::new();
+        match table.get("evidence") {
+            None => {}
+            Some(toml::Value::Array(values)) => {
+                for value in values {
+                    match value.as_str() {
+                        Some(s) => evidence.push(s.to_string()),
+                        None => {
+                            findings.push(error(
+                                key_line(text, start, "evidence"),
+                                "`evidence` must be an array of strings",
+                            ));
+                            ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            Some(_) => {
+                findings.push(error(
+                    key_line(text, start, "evidence"),
+                    "`evidence` must be an array of strings",
+                ));
+                ok = false;
+            }
+        }
+        for (name, value) in [("check", &check), ("key", &key)] {
+            match value {
+                None if table.get(name).is_none() => {
+                    findings.push(error(line, format!("[[test]] needs a `{name}`")));
+                    ok = false;
+                }
+                Some(v) if v.is_empty() => {
+                    findings.push(error(
+                        key_line(text, start, name),
+                        format!("`{name}` is empty"),
+                    ));
+                    ok = false;
+                }
+                Some(v) if v.contains('\n') || v.contains('\r') => {
+                    findings.push(error(
+                        key_line(text, start, name),
+                        format!("`{name}` contains a line break"),
+                    ));
+                    ok = false;
+                }
+                _ => {}
+            }
+        }
+        let (Some(check), Some(key)) = (check, key) else {
+            continue;
+        };
+        if !ok {
+            continue;
+        }
+        if !seen.insert((check.clone(), key.clone())) {
+            findings.push(error(
+                line,
+                format!("duplicate entry for check `{check}` and key `{key}`"),
+            ));
+            continue;
+        }
+        registry.tests.push(Entry {
+            check,
+            key,
+            group,
+            first_seen,
+            evidence,
+            item,
+            line,
+        });
+    }
+    (registry, findings)
+}
+
+/// What the reruns decided about one failing test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum TestVerdict {
+    /// Registered, every tip rerun passed; the ids of the rerun records.
+    Known { reruns: Vec<String> },
+    /// Registered, and the policy does not rerun registered tests.
+    KnownNotRerun,
+    /// Not registered; passed at the tip and at the base commit (record ids).
+    FirstTime { tip: Vec<String>, base: Vec<String> },
+    /// A tip rerun failed on this test; the id of that record.
+    Regression { rerun: String },
+    /// Mixed, inconclusive, or the base budget was reached.
+    Unclassified { why: String },
+    /// Past the first-time cap, or over the rate threshold.
+    NotAccepted { why: String },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestOutcome {
+    pub check: String,
+    pub key: String,
+    pub signature: String,
+    pub verdict: TestVerdict,
+}
+
+/// The outcome of the reruns of one failed run of a check.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FlakyOutcome {
+    pub pin_commit: String,
+    pub tests: Vec<TestOutcome>,
+    /// Why the reruns did not happen, when they did not.
+    pub skipped: Option<String>,
+}
+
+impl FlakyOutcome {
+    /// True when every key of `failing` has a Known, KnownNotRerun or FirstTime outcome.
+    pub fn clears(&self, failing: &[String]) -> bool {
+        failing.iter().all(|key| {
+            self.tests.iter().any(|test| {
+                test.key == *key
+                    && matches!(
+                        test.verdict,
+                        TestVerdict::Known { .. }
+                            | TestVerdict::KnownNotRerun
+                            | TestVerdict::FirstTime { .. }
+                    )
+            })
+        })
+    }
+
+    /// True when any test is a Regression, Unclassified or NotAccepted.
+    pub fn blocks_accepting(&self) -> bool {
+        self.tests.iter().any(|test| {
+            matches!(
+                test.verdict,
+                TestVerdict::Regression { .. }
+                    | TestVerdict::Unclassified { .. }
+                    | TestVerdict::NotAccepted { .. }
+            )
+        })
+    }
+
+    /// The short note for a passing run, such as `pass, 3 flaky (2 rerun and passed, 1 first
+    /// time)`. Empty when no test was flaky.
+    pub fn note(&self) -> String {
+        let count = |wanted: fn(&TestVerdict) -> bool| {
+            self.tests
+                .iter()
+                .filter(|test| wanted(&test.verdict))
+                .count()
+        };
+        let rerun = count(|v| matches!(v, TestVerdict::Known { .. }));
+        let first = count(|v| matches!(v, TestVerdict::FirstTime { .. }));
+        let not_rerun = count(|v| matches!(v, TestVerdict::KnownNotRerun));
+        let total = rerun + first + not_rerun;
+        if total == 0 {
+            return String::new();
+        }
+        let kinds: Vec<(usize, &str)> = [
+            (rerun, "rerun and passed"),
+            (first, "first time"),
+            (not_rerun, "not rerun"),
+        ]
+        .into_iter()
+        .filter(|(n, _)| *n > 0)
+        .collect();
+        // One kind alone is named without its count, as the total already says it.
+        let parts: Vec<String> = match kinds.as_slice() {
+            [(_, what)] => vec![(*what).to_string()],
+            _ => kinds
+                .iter()
+                .map(|(n, what)| format!("{n} {what}"))
+                .collect(),
+        };
+        format!("pass, {total} flaky ({})", parts.join(", "))
+    }
+}
+
+/// The result of one rerun for one test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RerunResult {
+    Pass,
+    Fail,
+    Inconclusive,
+}
+
+impl RerunResult {
+    /// Pass when the record passed; Fail when it failed and names `key` (or names nothing);
+    /// anything else is Inconclusive. Never reads output text.
+    pub fn of(record: &EvidenceRecord, key: &str) -> RerunResult {
+        match &record.verdict {
+            Verdict::Pass => RerunResult::Pass,
+            Verdict::Fail
+                if record.failing.is_empty() || record.failing.iter().any(|k| k == key) =>
+            {
+                RerunResult::Fail
+            }
+            _ => RerunResult::Inconclusive,
+        }
+    }
+}
+
+/// One rerun: the id of its evidence record and what it showed for the test.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rerun {
+    pub id: String,
+    pub result: RerunResult,
+}
+
+/// The flake history of registered tests: signature to outcomes of past runs, newest last,
+/// true when the test flaked.
+pub type FlakeHistory = BTreeMap<String, Vec<bool>>;
+
+/// Where a registered test's fix queue item stands, as the list shows it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ItemStatus {
+    Open,
+    Claimed,
+    Done,
+    Exhausted,
+    Closed,
+    Missing,
+}
+
+impl ItemStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            ItemStatus::Open => "open",
+            ItemStatus::Claimed => "claimed",
+            ItemStatus::Done => "done",
+            ItemStatus::Exhausted => "exhausted",
+            ItemStatus::Closed => "closed",
+            ItemStatus::Missing => "missing",
+        }
+    }
+}
+
+/// One line of the flaky test list: a registry entry with its item and recent flakes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct FlakyRow {
+    pub check: String,
+    pub key: String,
+    pub group: Option<String>,
+    pub signature: String,
+    pub first_seen: Option<String>,
+    /// Runs among the recent ones in which the test flaked.
+    pub flaked: u32,
+    /// How many recent runs the history holds.
+    pub runs: u32,
+    /// The fix queue item the entry names.
+    pub item: Option<String>,
+    /// The item's state; `None` when the entry names no item or its state is not known.
+    pub state: Option<ItemStatus>,
+}
+
+impl FlakyRow {
+    /// The recent flakes as text, such as `4 of 20`.
+    pub fn recent(&self) -> String {
+        format!("{} of {}", self.flaked, self.runs)
+    }
+}
+
+/// The rows of the flaky test list, one per registry entry, ordered by check and then key. The
+/// maps are keyed by test signature: `items` holds the state of the item of each entry, and
+/// `histories` the flake outcomes of each test, newest last, `true` for a flake. An entry absent
+/// from `items` has no known state; one absent from `histories` has no runs. Pure.
+pub fn rows(
+    registry: &Registry,
+    items: &BTreeMap<String, ItemStatus>,
+    histories: &FlakeHistory,
+) -> Vec<FlakyRow> {
+    let mut rows: Vec<FlakyRow> = registry
+        .tests
+        .iter()
+        .map(|entry| {
+            let signature = signature(&entry.check, &entry.key);
+            let history = histories.get(&signature).map_or(&[][..], Vec::as_slice);
+            FlakyRow {
+                check: entry.check.clone(),
+                key: entry.key.clone(),
+                group: entry.group.clone(),
+                first_seen: entry.first_seen.clone(),
+                flaked: history.iter().filter(|flaked| **flaked).count() as u32,
+                runs: history.len() as u32,
+                item: entry.item.clone(),
+                state: entry
+                    .item
+                    .as_ref()
+                    .and_then(|_| items.get(&signature).copied()),
+                signature,
+            }
+        })
+        .collect();
+    rows.sort_by(|a, b| (&a.check, &a.key).cmp(&(&b.check, &b.key)));
+    rows
+}
+
+/// True when the last `rate_window` entries hold strictly more than `rate_percent` percent
+/// flakes. A shorter history is never over.
+pub fn over_threshold(history: &[bool], policy: &FlakyPolicy) -> bool {
+    let window = policy.rate_window as usize;
+    if window == 0 || history.len() < window {
+        return false;
+    }
+    let flaked = history[history.len() - window..]
+        .iter()
+        .filter(|flaked| **flaked)
+        .count() as u64;
+    flaked * 100 > u64::from(policy.rate_percent) * window as u64
+}
+
+pub struct ClassifyInput<'a> {
+    pub check: &'a str,
+    pub pin_commit: &'a str,
+    /// The failing keys of the run, in order.
+    pub failing: &'a [String],
+    pub registry: &'a Registry,
+    pub policy: &'a FlakyPolicy,
+    pub history: &'a FlakeHistory,
+    /// The tip reruns per key.
+    pub tip: &'a BTreeMap<String, Vec<Rerun>>,
+    /// The base reruns per key, or why they could not run (such as the budget).
+    pub base: &'a BTreeMap<String, Result<Vec<Rerun>, String>>,
+}
+
+/// What the engine still has to run for one key.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RerunPlan {
+    /// Tip reruns still to run.
+    pub tip: u32,
+    /// Base reruns still to run; only once the tip reruns are complete and all passed.
+    pub base: u32,
+}
+
+pub struct PlanInput<'a> {
+    pub check: &'a str,
+    pub failing: &'a [String],
+    pub registry: &'a Registry,
+    pub policy: &'a FlakyPolicy,
+    pub history: &'a FlakeHistory,
+    /// The tip reruns done so far per key.
+    pub tip: &'a BTreeMap<String, Vec<Rerun>>,
+    /// The base reruns done so far per key.
+    pub base: &'a BTreeMap<String, Vec<Rerun>>,
+}
+
+fn registered_signature(registry: &Registry, check: &str, key: &str) -> (bool, String) {
+    match registry.lookup(check, key) {
+        Some(entry) => (true, signature(&entry.check, &entry.key)),
+        None => (false, signature(check, key)),
+    }
+}
+
+fn is_over(history: &FlakeHistory, signature: &str, policy: &FlakyPolicy) -> bool {
+    history
+        .get(signature)
+        .is_some_and(|past| over_threshold(past, policy))
+}
+
+fn unregistered_count(registry: &Registry, check: &str, failing: &[String]) -> usize {
+    failing
+        .iter()
+        .filter(|key| registry.lookup(check, key).is_none())
+        .count()
+}
+
+fn remaining(wanted: u32, done: &[Rerun]) -> u32 {
+    if done.iter().any(|rerun| rerun.result != RerunResult::Pass) {
+        return 0;
+    }
+    wanted.saturating_sub(done.len() as u32)
+}
+
+/// The reruns still needed per failing key, from the same rules as [`classify`]: a test already
+/// decided (a rerun that did not pass, a registered test that is not rerun or is over the
+/// threshold, an unregistered test when more than `first_time_cap` of them failed) needs no more.
+pub fn plan_reruns(input: &PlanInput) -> BTreeMap<String, RerunPlan> {
+    let policy = input.policy;
+    let over_cap = unregistered_count(input.registry, input.check, input.failing)
+        > policy.first_time_cap as usize;
+    let none: Vec<Rerun> = Vec::new();
+    let mut plans = BTreeMap::new();
+    for key in input.failing {
+        let (registered, sig) = registered_signature(input.registry, input.check, key);
+        let mut plan = RerunPlan::default();
+        let skip = registered && (!policy.rerun_registered || is_over(input.history, &sig, policy));
+        if !skip {
+            let tip = input.tip.get(key).unwrap_or(&none);
+            plan.tip = remaining(policy.tip_reruns, tip);
+            let tip_passed = plan.tip == 0
+                && !tip.is_empty()
+                && tip.iter().all(|r| r.result == RerunResult::Pass);
+            if !registered && !over_cap && tip_passed {
+                plan.base = remaining(policy.base_reruns, input.base.get(key).unwrap_or(&none));
+            }
+        }
+        plans.insert(key.clone(), plan);
+    }
+    plans
+}
+
+fn ids(reruns: &[Rerun]) -> Vec<String> {
+    reruns.iter().map(|rerun| rerun.id.clone()).collect()
+}
+
+fn all_pass(reruns: &[Rerun]) -> bool {
+    !reruns.is_empty() && reruns.iter().all(|rerun| rerun.result == RerunResult::Pass)
+}
+
+fn unclassified(why: impl Into<String>) -> TestVerdict {
+    TestVerdict::Unclassified { why: why.into() }
+}
+
+/// Why a set of reruns is not all passes: a short reason for the first problem.
+fn why_not_pass(reruns: &[Rerun], place: &str) -> String {
+    if reruns.is_empty() {
+        format!("no {place} rerun result")
+    } else {
+        format!("{place} rerun was inconclusive")
+    }
+}
+
+/// Decides every failing test of a run from its reruns. Pure.
+pub fn classify(input: ClassifyInput) -> FlakyOutcome {
+    let policy = input.policy;
+    let over_cap = unregistered_count(input.registry, input.check, input.failing)
+        > policy.first_time_cap as usize;
+    let unregistered = unregistered_count(input.registry, input.check, input.failing);
+    let cap_text = format!(
+        "{unregistered} tests not in the registry failed; at most {} first-time flakes are accepted per run",
+        policy.first_time_cap
+    );
+    let none: Vec<Rerun> = Vec::new();
+    let mut tests = Vec::new();
+    for key in input.failing {
+        let (registered, sig) = registered_signature(input.registry, input.check, key);
+        let tip = input.tip.get(key).unwrap_or(&none);
+        let verdict = if registered && is_over(input.history, &sig, policy) {
+            TestVerdict::NotAccepted {
+                why: "flaking too often to hide".to_string(),
+            }
+        } else if registered && !policy.rerun_registered {
+            TestVerdict::KnownNotRerun
+        } else if let Some(failed) = tip.iter().find(|r| r.result == RerunResult::Fail) {
+            TestVerdict::Regression {
+                rerun: failed.id.clone(),
+            }
+        } else if registered {
+            if all_pass(tip) {
+                TestVerdict::Known { reruns: ids(tip) }
+            } else {
+                unclassified(why_not_pass(tip, "tip"))
+            }
+        } else if over_cap {
+            TestVerdict::NotAccepted {
+                why: cap_text.clone(),
+            }
+        } else if !all_pass(tip) {
+            unclassified(why_not_pass(tip, "tip"))
+        } else {
+            match input.base.get(key) {
+                None => unclassified("no base rerun result"),
+                Some(Err(why)) => unclassified(why.clone()),
+                Some(Ok(base)) if base.iter().any(|r| r.result == RerunResult::Fail) => {
+                    unclassified("passed at the tip, failed at the base commit")
+                }
+                Some(Ok(base)) if !all_pass(base) => unclassified(why_not_pass(base, "base")),
+                Some(Ok(base)) => TestVerdict::FirstTime {
+                    tip: ids(tip),
+                    base: ids(base),
+                },
+            }
+        };
+        tests.push(TestOutcome {
+            check: input.check.to_string(),
+            key: key.clone(),
+            signature: sig,
+            verdict,
+        });
+    }
+    FlakyOutcome {
+        pin_commit: input.pin_commit.to_string(),
+        tests,
+        skipped: None,
+    }
+}

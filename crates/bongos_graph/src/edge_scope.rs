@@ -26,7 +26,7 @@ pub fn edge_scope() -> EdgeScope {
 }
 
 fn read(cx: &App) -> bool {
-    bongos_work::WorkSettings::try_get(cx).is_some_and(|settings| settings.cross_task_edges)
+    bongos_work_engine::WorkSettings::try_get(cx).is_some_and(|settings| settings.cross_task_edges)
 }
 
 /// Reads the setting now and again after every change of the settings.

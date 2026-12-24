@@ -2,11 +2,17 @@
 //! without a writer, restart and the snapshot's files. Real SQLite, each project in its own
 //! `TempDir`; times are fixed and the runs are synthetic.
 
+#![cfg_attr(not(test), allow(dead_code, unused_imports))]
+
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bongos_lanes_model::{LaneId, LaneRecord, LaneState, LanesState};
-use bongos_project_repo::{Location, StateApplyHooks, StateExporter as _, StateStore, StateWriter};
+use bongos_project_repo::{
+    LedgerAppend, Location, SharedState, SharedWrites, StateApplyHooks, StateError,
+    StateExporter as _, StateStore, StateWriter,
+};
+use bongos_project_repo_model::authority::EngineId;
 use bongos_unattended_model::ledger::{DispatcherEvent, JobOutcome, StepKind, WaitKind, job_key};
 use bongos_unattended_model::secrets::SecretPatterns;
 use bongos_workflow_model::failure::{Failure, FailureReason};
@@ -14,6 +20,7 @@ use bongos_workflow_model::record::{
     EnvWait, Event, NodeKey, Route, RunSubject, RunToml, StartedBy, Tokens, WaitAction, replay,
 };
 use chrono::{DateTime, Utc};
+use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::ledger::{Ledger, LedgerExporter, Rebuild, jobs_in, steps_in, waits_in};
@@ -48,7 +55,7 @@ pub(crate) fn location(temp: &TempDir) -> Location {
     location
 }
 
-pub(crate) fn writer(location: &Location) -> Arc<StateWriter> {
+pub fn writer(location: &Location) -> Arc<StateWriter> {
     Arc::new(StateStore::open_writer_with_hooks(location, &StateApplyHooks::new()).unwrap())
 }
 
@@ -548,4 +555,378 @@ fn the_ledger_refusal_rows_read_as_the_hook_lines_of_their_step() {
     assert_eq!(lines["work#1"][0].decision, "refuse");
     assert_eq!(lines["review#1"][0].rule, None);
     assert_eq!(lines.len(), 2);
+}
+
+/// A remote that records each append and refuses the first `refusals` of them as unreachable.
+#[derive(Default)]
+struct FakeRemote {
+    appended: Mutex<Vec<(String, String)>>,
+    refusals: Mutex<u32>,
+}
+
+impl SharedState for FakeRemote {
+    fn read_fresh(
+        &self,
+        _keys: &[bongos_project_repo_model::authority::RecordKey],
+    ) -> Task<anyhow::Result<bongos_project_repo::Fresh>> {
+        Task::ready(Ok(Default::default()))
+    }
+
+    fn swap(
+        &self,
+        _writes: Vec<bongos_project_repo::RecordWrite>,
+    ) -> Task<Result<bongos_project_repo::Swapped, StateError>> {
+        Task::ready(Ok(Default::default()))
+    }
+
+    fn append(&self, append: LedgerAppend) -> Task<Result<(), StateError>> {
+        let mut refusals = self.refusals.lock().unwrap();
+        if *refusals > 0 {
+            *refusals -= 1;
+            return Task::ready(Err(StateError::RemoteUnreachable("down".to_string())));
+        }
+        self.appended
+            .lock()
+            .unwrap()
+            .push((append.engine.as_str().to_string(), append.entry));
+        Task::ready(Ok(()))
+    }
+}
+
+fn remote_ledger(temp: &TempDir, remote: &Arc<FakeRemote>, cx: &TestAppContext) -> Ledger {
+    Ledger::with_shared(
+        writer(&location(temp)),
+        SharedWrites::Remote(remote.clone()),
+        EngineId::new("laptop").unwrap(),
+        cx.executor(),
+    )
+}
+
+fn started_at(ledger: &Ledger, time: &str) {
+    ledger
+        .dispatcher_event(DispatcherEvent::Started, "", at(time))
+        .unwrap();
+}
+
+#[gpui::test]
+async fn rows_append_to_the_engines_remote_ledger_in_order_exactly_once(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let ledger = remote_ledger(&temp, &remote, cx);
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    started_at(&ledger, "2026-12-01T09:01:00Z");
+    started_at(&ledger, "2026-12-01T09:02:00Z");
+    cx.run_until_parked();
+    let appended = remote.appended.lock().unwrap().clone();
+    assert_eq!(appended.len(), 3, "{appended:?}");
+    assert!(appended.iter().all(|(engine, _)| engine == "laptop"));
+    for (line, time) in appended.iter().zip(["09:00:00", "09:01:00", "09:02:00"]) {
+        assert!(line.1.contains(time), "{line:?}");
+    }
+    // The local rows are written as before.
+    let rows = ledger
+        .writer()
+        .read(crate::ledger::dispatcher_rows_in)
+        .unwrap();
+    assert_eq!(rows.len(), 3);
+    cx.run_until_parked();
+    assert_eq!(remote.appended.lock().unwrap().len(), 3);
+}
+
+#[gpui::test]
+async fn a_failed_append_is_retried_at_the_next_row_without_blocking(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    *remote.refusals.lock().unwrap() = 1;
+    let ledger = remote_ledger(&temp, &remote, cx);
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    cx.run_until_parked();
+    // The remote refused, the run went on and the local row is there.
+    assert!(remote.appended.lock().unwrap().is_empty());
+    assert_eq!(
+        ledger
+            .writer()
+            .read(crate::ledger::dispatcher_rows_in)
+            .unwrap()
+            .len(),
+        1
+    );
+    started_at(&ledger, "2026-12-01T09:01:00Z");
+    cx.run_until_parked();
+    let appended = remote.appended.lock().unwrap().clone();
+    assert_eq!(appended.len(), 2, "{appended:?}");
+    assert!(appended[0].1.contains("09:00:00"), "{appended:?}");
+    assert!(appended[1].1.contains("09:01:00"), "{appended:?}");
+}
+
+#[gpui::test]
+async fn under_the_transaction_nothing_is_appended(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::with_shared(
+        writer(&location(&temp)),
+        SharedWrites::InTransaction,
+        EngineId::new("laptop").unwrap(),
+        cx.executor(),
+    );
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    cx.run_until_parked();
+    assert_eq!(
+        ledger
+            .writer()
+            .read(crate::ledger::dispatcher_rows_in)
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// An authority system that writes shared state on `state`, and is otherwise the local one.
+struct RemoteSystem {
+    local: bongos_project_repo::LocalAuthority,
+    state: Arc<FakeRemote>,
+}
+
+impl bongos_project_repo::AuthoritySystem for RemoteSystem {
+    fn engine_id(&self) -> &EngineId {
+        self.local.engine_id()
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        self.local.record()
+    }
+
+    fn sentence(&self) -> String {
+        "a remote in a test".to_string()
+    }
+
+    fn shared(&self) -> SharedWrites {
+        SharedWrites::Remote(self.state.clone())
+    }
+
+    fn landing(&self) -> bongos_project_repo::LandingRoute {
+        self.local.landing()
+    }
+
+    fn locks(&self) -> Option<Arc<dyn bongos_project_repo::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        self.local.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        true
+    }
+
+    fn readiness(
+        &self,
+        env: &bongos_project_repo::EngineEnvironment,
+    ) -> Task<Vec<bongos_project_repo::Missing>> {
+        self.local.readiness(env)
+    }
+
+    fn refresh(&self) -> Task<anyhow::Result<bongos_project_repo::RefreshReport>> {
+        self.local.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn bongos_project_repo::HandoffSide> {
+        self.local.handoff()
+    }
+}
+
+/// A project repository of its own id over a fresh writer, with `system` opened as its authority.
+fn repo_with(
+    temp: &TempDir,
+    id: &str,
+    system: Option<Arc<dyn bongos_project_repo::AuthoritySystem>>,
+) -> (bongos_project_repo::ProjectRepo, Arc<StateWriter>) {
+    let mut location = location(temp);
+    location.id = id.to_string();
+    let writer = writer(&location);
+    let repo = bongos_project_repo::ProjectRepo::new(
+        location,
+        bongos_project_repo::Git::at(std::path::PathBuf::from("git")),
+    )
+    .with_state(bongos_project_repo::StateHandle::Writer(writer.clone()));
+    if let Some(system) = system {
+        repo.use_authority(system);
+    }
+    (repo, writer)
+}
+
+fn laptop() -> EngineId {
+    EngineId::new("laptop").unwrap()
+}
+
+#[gpui::test]
+async fn under_a_remote_authority_the_repos_ledger_appends_to_the_engines_ref(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let system = Arc::new(RemoteSystem {
+        local: bongos_project_repo::LocalAuthority::new(laptop(), Default::default()),
+        state: remote.clone(),
+    });
+    let (repo, writer) = repo_with(&temp, "ledger-remote-repo", Some(system));
+    let ledger = crate::ledger::ledger_for_repo(&repo, writer, &cx.executor());
+    assert!(ledger.appends_remotely());
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    cx.run_until_parked();
+    let appended = remote.appended.lock().unwrap().clone();
+    assert_eq!(appended.len(), 1, "{appended:?}");
+    assert_eq!(appended[0].0, "laptop");
+    assert!(appended[0].1.contains("09:00:00"), "{appended:?}");
+}
+
+#[gpui::test]
+async fn under_a_local_or_no_authority_the_repos_ledger_stays_local(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let local: Arc<dyn bongos_project_repo::AuthoritySystem> = Arc::new(
+        bongos_project_repo::LocalAuthority::new(laptop(), Default::default()),
+    );
+    let (repo, writer) = repo_with(&temp, "ledger-local-repo", Some(local));
+    let ledger = crate::ledger::ledger_for_repo(&repo, writer, &cx.executor());
+    assert!(!ledger.appends_remotely());
+    started_at(&ledger, "2026-12-01T09:00:00Z");
+    assert_eq!(
+        ledger
+            .writer()
+            .read(crate::ledger::dispatcher_rows_in)
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let temp = TempDir::new().unwrap();
+    let (repo, writer) = repo_with(&temp, "ledger-unopened-repo", None);
+    let ledger = crate::ledger::ledger_for_repo(&repo, writer, &cx.executor());
+    assert!(!ledger.appends_remotely());
+}
+
+#[gpui::test]
+async fn the_ledgers_of_one_project_send_their_rows_through_one_queue_in_order(
+    cx: &mut TestAppContext,
+) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let writer = writer(&location(&temp));
+    let side = || {
+        Some(bongos_lanes::RemoteAuthority {
+            engine: laptop(),
+            state: remote.clone(),
+            retry: Default::default(),
+        })
+    };
+    const PROJECT: &str = "ledger-one-queue";
+    *remote.refusals.lock().unwrap() = 1;
+    let first = Ledger::of_project(PROJECT, writer.clone(), side(), &cx.executor());
+    started_at(&first, "2026-12-01T09:00:00Z");
+    cx.run_until_parked();
+    assert!(remote.appended.lock().unwrap().is_empty());
+
+    // Another ledger of the project sends the row the first one left pending, then its own.
+    let second = Ledger::of_project(PROJECT, writer, side(), &cx.executor());
+    started_at(&second, "2026-12-01T09:01:00Z");
+    cx.run_until_parked();
+    let appended = remote.appended.lock().unwrap().clone();
+    assert_eq!(appended.len(), 2, "{appended:?}");
+    assert!(appended[0].1.contains("09:00:00"), "{appended:?}");
+    assert!(appended[1].1.contains("09:01:00"), "{appended:?}");
+}
+
+#[gpui::test]
+async fn a_job_row_names_its_system_and_mirrors_with_its_hosted_fields(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let fake_env = |name: &str| {
+        (name == crate::ledger::HOSTED_RUN_URL_ENV)
+            .then(|| "https://example.test/runs/9".to_string())
+    };
+    let stamp = crate::ledger::RowStamp::new("github", "1.2.3".to_string(), fake_env);
+    let ledger = remote_ledger(&temp, &remote, cx).with_stamp(stamp);
+    assert!(rebuild(
+        &ledger,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+    cx.run_until_parked();
+    let job = ledger.jobs(None).unwrap().remove(0);
+    assert_eq!(job.system, "github");
+    assert_eq!(job.bongos_version, "1.2.3");
+    assert_eq!(job.run_url, "https://example.test/runs/9");
+    assert_eq!(job.runs_on, "");
+    let appended = remote.appended.lock().unwrap().clone();
+    let line = appended
+        .iter()
+        .find(|(_, entry)| entry.starts_with("job/"))
+        .expect("the job row was mirrored");
+    assert!(line.1.contains("system = \"github\""), "{line:?}");
+    assert!(
+        line.1.contains("run_url = \"https://example.test/runs/9\""),
+        "{line:?}"
+    );
+    assert!(line.1.contains("bongos_version = \"1.2.3\""), "{line:?}");
+    assert!(line.1.contains("runs_on = \"\""), "{line:?}");
+}
+
+#[test]
+fn a_local_ledger_writes_system_local_and_no_run_url() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    assert!(rebuild(
+        &ledger,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+    let job = ledger.jobs(None).unwrap().remove(0);
+    assert_eq!(job.system, "local");
+    assert_eq!(job.run_url, "");
+    let none = crate::ledger::RowStamp::new("local", String::new(), |_| None);
+    assert_eq!(none.run_url, "");
+}
+
+#[test]
+fn a_lane_jobs_row_names_where_its_lane_runs() {
+    let temp = TempDir::new().unwrap();
+    let ledger = Ledger::new(writer(&location(&temp)));
+    let mut state = lanes(LaneState::Idle);
+    let id = LaneId::new("build", 1);
+    state.lanes.get_mut(&id).unwrap().runs_on = Some("ubuntu-latest".to_string());
+    ledger
+        .writer()
+        .transact(|tx| bongos_lanes::write_state(tx, &state))
+        .unwrap();
+    let rebuild_with_lane = |lane: &str| {
+        let mut run = run_toml(RUN, "2026-12-01T10:00:00Z");
+        run.lane = Some(bongos_workflow_model::record::LaneRef {
+            id: lane.to_string(),
+            kind: "build".to_string(),
+        });
+        let events = limited_run();
+        let logs = BTreeMap::new();
+        ledger
+            .rebuild_run(
+                &run,
+                &replay(&events),
+                &events,
+                &Rebuild {
+                    now: now(),
+                    patterns: &SecretPatterns::default(),
+                    tier_order: &[],
+                    policy_logs: &logs,
+                    refusal_retention_days: 90,
+                    task: None,
+                    graph_cannot_arrive: None,
+                },
+            )
+            .unwrap();
+        ledger.jobs(None).unwrap().remove(0).runs_on
+    };
+    assert_eq!(rebuild_with_lane(&id.to_string()), "ubuntu-latest");
+    // A lane the state does not hold runs nowhere the ledger knows.
+    assert_eq!(rebuild_with_lane("build-9"), "");
 }

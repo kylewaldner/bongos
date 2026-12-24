@@ -100,7 +100,7 @@ impl RebalanceCheck {
     }
 
     /// The check over the app's open project repositories.
-    pub fn over(projects: bongos_work::OpenProjectRepos) -> Self {
+    pub fn over(projects: bongos_work_engine::project_repos::OpenProjectRepos) -> Self {
         Self::new(Arc::new(move |id: &str| {
             projects
                 .list()
@@ -145,7 +145,7 @@ impl On {
 
 /// The work tree of the definitions under `root`, joined with `states`. The files folders are
 /// never read: the analysis and the stamp read only definitions.
-pub(crate) fn tree_at(root: &Path, states: &impl StateLookup) -> Option<WorkTree> {
+pub fn tree_at(root: &Path, states: &impl StateLookup) -> Option<WorkTree> {
     let definitions = DefinitionTree::parse_dir(&root.join(DEFINITIONS_DIR)).ok()?;
     Some(work_tree_from(&definitions, states, &no_files(root)))
 }
@@ -167,7 +167,7 @@ pub(crate) fn stamp_of(tree: &WorkTree, table: &LaneTable) -> Option<StampFile> 
 }
 
 /// The stamp recorded in the tree at `root`; `None` when it has none or it does not parse.
-pub(crate) fn recorded_stamp(root: &Path) -> Option<StampFile> {
+pub fn recorded_stamp(root: &Path) -> Option<StampFile> {
     let text = std::fs::read_to_string(root.join(DEFINITIONS_DIR).join(stamp_path())).ok()?;
     StampFile::parse(&text).ok()
 }

@@ -50,9 +50,6 @@ trash = { git = "https://github.com/zed-industries/trash-rs", rev = "3bf27effd4e
 windows.workspace = true
 dunce.workspace = true
 
-[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
-ashpd.workspace = true
-
 [target.'cfg(target_os = "macos")'.dependencies]
 unicode-normalization = "0.1"
 

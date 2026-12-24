@@ -1,7 +1,7 @@
 //! Landing checks other features register: the checks that judge a change, the amending
 //! checks that may write into it before it lands, the kinds a project's `[[landing.checks]]`
 //! entries are parsed by, the folders under `definitions/` check 1 knows, and the live sources
-//! that make a task started. Each registry is a global the app fills from the features' `init`;
+//! that make a task started (some fetched before the checks run). Each registry is a global the app fills from the features' `init`;
 //! a landing started with an app reads them, and a project can add its own for one process.
 
 use std::collections::BTreeMap;
@@ -11,7 +11,7 @@ use std::sync::Arc;
 use bongos_project_repo_model::checks::{
     AmendOutcome, CheckOutcome, CheckPhase, LiveSource, Stamp,
 };
-use bongos_project_repo_model::{ChangeMeta, ChangeSummary, Problem, RelPath};
+use bongos_project_repo_model::{ChangeMeta, ChangeSummary, DefinitionTree, Problem, RelPath};
 use bongos_work_model::ProjectFile;
 use futures::future::BoxFuture;
 use gpui::{App, Global};
@@ -88,6 +88,18 @@ pub type FolderValidator = fn(&Path, &str) -> Vec<Problem>;
 /// `workflows/` folder is read from the tree).
 pub type WorkflowResolver = Arc<dyn Fn(&str) -> bool + Send + Sync>;
 
+/// A live source whose facts are read before the checks run, as plain values, so no check waits
+/// on a read that may go to a remote authority. The read is part of the landing: its failure
+/// fails the landing, and nothing lands.
+pub trait LivePrefetch: Send + Sync + 'static {
+    /// Reads the facts the checks of a change whose new tree is `new` need, in `repo`.
+    fn fetch(
+        &self,
+        repo: &ProjectRepo,
+        new: &DefinitionTree,
+    ) -> BoxFuture<'static, anyhow::Result<Arc<dyn LiveSource>>>;
+}
+
 /// Everything registered for landings.
 #[derive(Clone, Default)]
 pub struct CheckRegistry {
@@ -96,6 +108,7 @@ pub struct CheckRegistry {
     pub(crate) kinds: BTreeMap<String, CheckKindParser>,
     pub(crate) folders: Vec<(String, FolderValidator)>,
     pub(crate) live: Vec<Arc<dyn LiveSource>>,
+    pub(crate) prefetch: Vec<Arc<dyn LivePrefetch>>,
     pub(crate) workflows: Option<WorkflowResolver>,
     pub(crate) approval_hooks: Vec<Arc<dyn crate::approval::ApprovalHook>>,
 }
@@ -112,6 +125,7 @@ impl CheckRegistry {
         );
         self.folders.extend(more.folders.iter().cloned());
         self.live.extend(more.live.iter().cloned());
+        self.prefetch.extend(more.prefetch.iter().cloned());
         self.approval_hooks
             .extend(more.approval_hooks.iter().cloned());
         if more.workflows.is_some() {
@@ -244,5 +258,10 @@ impl ProjectRepo {
     /// Adds a live source to this project's landings only.
     pub fn add_live_source(&self, source: Arc<dyn LiveSource>) {
         self.engine.local.lock().live.push(source);
+    }
+
+    /// Adds a live source read before the checks run to this project's landings only.
+    pub fn add_live_prefetch(&self, prefetch: Arc<dyn LivePrefetch>) {
+        self.engine.local.lock().prefetch.push(prefetch);
     }
 }

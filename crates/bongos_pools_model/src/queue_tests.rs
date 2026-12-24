@@ -5,9 +5,9 @@ use std::collections::BTreeMap;
 
 use crate::decl::{ExhaustedAction, FieldType, ItemField, QueueDecl};
 use crate::queue::{
-    Claim, ClaimBy, Item, ItemRefusal, ItemState, Priority, Stamp, Unattended, UnattendedFrom,
-    check_fields, item_inputs, item_key, item_prefix, oldest_takeable, parse_pulls, secret_field,
-    seq_key, unattended_choice,
+    Claim, ClaimBy, Healing, Item, ItemRefusal, ItemState, Link, LinkKind, MAX_LINK_NOTES,
+    Priority, Stamp, StopEntry, Unattended, UnattendedFrom, check_fields, item_inputs, item_key,
+    item_prefix, oldest_takeable, parse_pulls, secret_field, seq_key, unattended_choice,
 };
 
 fn field(name: &str, ty: FieldType, optional: bool) -> ItemField {
@@ -33,6 +33,7 @@ fn fixes() -> QueueDecl {
         max_attempts: None,
         on_exhausted: ExhaustedAction::Notify,
         unattended: None,
+        dedupe: None,
         key_lines: BTreeMap::new(),
     }
 }
@@ -61,6 +62,10 @@ fn item(seq: u64, state: ItemState) -> Item {
         ended: None,
         unattended: None,
         refused: None,
+        before: Vec::new(),
+        after: Vec::new(),
+        link_notes: Vec::new(),
+        healing: None,
     }
 }
 
@@ -240,4 +245,226 @@ fn the_unattended_choice_is_the_first_that_states_it() {
     assert_eq!(choice(None, None, None, all, Some(true)), (false, Queue));
     assert_eq!(choice(None, None, None, None, all), (false, Lane));
     assert_eq!(choice(None, None, None, None, None), (true, Project));
+}
+
+fn stamp(by: &str, at: &str) -> Stamp {
+    Stamp {
+        by: by.to_string(),
+        at: at.to_string(),
+    }
+}
+
+fn linked_item() -> Item {
+    let mut linked = item(4, ItemState::Open);
+    linked.before = vec![
+        Link {
+            kind: LinkKind::Task,
+            id: "0190task-a".to_string(),
+            name: "Build".to_string(),
+            started: true,
+            stopped: false,
+            added: stamp("kim", "2026-03-02T09:00:00Z"),
+        },
+        Link {
+            kind: LinkKind::Item,
+            id: "0190item-b".to_string(),
+            name: "Other".to_string(),
+            started: false,
+            stopped: false,
+            added: stamp("lee", "2026-03-02T09:01:00Z"),
+        },
+    ];
+    linked.after = vec![Link {
+        kind: LinkKind::Task,
+        id: "0190task-c".to_string(),
+        name: "Ship".to_string(),
+        started: false,
+        stopped: false,
+        added: stamp("kim", "2026-03-02T09:02:00Z"),
+    }];
+    linked.push_note("linked Build", "2026-03-02T09:00:00Z");
+    linked
+}
+
+#[test]
+fn an_item_without_links_serializes_as_before() {
+    let text = toml::to_string(&item(1, ItemState::Open)).unwrap();
+    let expected = r#"id = "id-1"
+queue = "fixes"
+seq = 1
+state = "open"
+attempts = 0
+
+[fields]
+test = "t"
+
+[pushed]
+by = "kim"
+at = "2026-03-01T10:00:00Z"
+"#;
+    assert_eq!(text, expected);
+    for key in ["before", "after", "link_notes"] {
+        assert!(!text.contains(key), "{key} in {text}");
+    }
+}
+
+#[test]
+fn an_item_with_links_round_trips_through_toml() {
+    let linked = linked_item();
+    let text = toml::to_string(&linked).unwrap();
+    assert_eq!(text.matches("started = true").count(), 1);
+    assert_eq!(text.matches("started").count(), 1);
+    let back: Item = toml::from_str(&text).unwrap();
+    assert_eq!(back, linked);
+    let value = toml::Value::try_from(&linked).unwrap();
+    let back: Item = value.try_into().unwrap();
+    assert_eq!(back, linked);
+    assert_eq!(back.before[0].kind, LinkKind::Task);
+    assert!(text.contains("kind = \"item\""));
+}
+
+#[test]
+fn an_old_record_parses_with_no_links() {
+    let old = r#"id = "id-1"
+queue = "fixes"
+seq = 1
+state = "open"
+
+[pushed]
+by = "kim"
+at = "2026-03-01T10:00:00Z"
+"#;
+    let parsed: Item = toml::from_str(old).unwrap();
+    assert!(parsed.before.is_empty());
+    assert!(parsed.after.is_empty());
+    assert!(parsed.link_notes.is_empty());
+}
+
+#[test]
+fn push_note_keeps_the_last_ten() {
+    let mut notes = item(1, ItemState::Open);
+    for n in 0..12 {
+        notes.push_note(format!("note {n}"), format!("2026-03-03T10:00:{n:02}Z"));
+    }
+    assert_eq!(notes.link_notes.len(), MAX_LINK_NOTES);
+    assert_eq!(notes.link_notes[0].text, "note 2");
+    assert_eq!(notes.link_notes[9].text, "note 11");
+    assert_eq!(notes.link_notes[9].at, "2026-03-03T10:00:11Z");
+}
+
+fn healing_person_item() -> Item {
+    let mut held = item(8, ItemState::Open);
+    held.healing = Some(Healing {
+        stops: vec![
+            StopEntry {
+                run: "0190run-a".to_string(),
+                task: "0190task".to_string(),
+                at: "2026-03-03T10:00:00Z".to_string(),
+                evidence: Some("exit 1".to_string()),
+            },
+            StopEntry {
+                run: "0190run-b".to_string(),
+                task: "0190task".to_string(),
+                at: "2026-03-03T11:00:00Z".to_string(),
+                evidence: None,
+            },
+        ],
+        count: 2,
+        depth: 1,
+        subject: Some("0190task".to_string()),
+        person: Some("kim".to_string()),
+        heals: 3,
+    });
+    held
+}
+
+#[test]
+fn an_item_without_healing_serializes_without_the_new_keys() {
+    let text = toml::to_string(&linked_item()).unwrap();
+    assert!(!text.contains("healing"));
+    assert!(!text.contains("stopped"));
+    let plain = toml::to_string(&item(1, ItemState::Open)).unwrap();
+    assert!(!plain.contains("healing"));
+}
+
+#[test]
+fn an_item_with_healing_round_trips_through_toml() {
+    let held = healing_person_item();
+    let text = toml::to_string(&held).unwrap();
+    assert!(text.contains("healing"));
+    let back: Item = toml::from_str(&text).unwrap();
+    assert_eq!(back, held);
+    let value = toml::Value::try_from(&held).unwrap();
+    assert_eq!(value.try_into::<Item>().unwrap(), held);
+}
+
+#[test]
+fn an_old_record_parses_without_healing_or_stopped() {
+    let text = r#"id = "id-1"
+queue = "fixes"
+seq = 1
+state = "open"
+
+[fields]
+test = "t"
+
+[pushed]
+by = "kim"
+at = "2026-03-01T10:00:00Z"
+
+[[before]]
+kind = "task"
+id = "0190task"
+name = "Build"
+
+[before.added]
+by = "kim"
+at = "2026-03-01T10:00:00Z"
+"#;
+    let parsed: Item = toml::from_str(text).unwrap();
+    assert_eq!(parsed.healing, None);
+    assert!(!parsed.before[0].stopped);
+    let partial: Healing = toml::from_str("count = 1").unwrap();
+    assert_eq!(partial.count, 1);
+    assert!(partial.stops.is_empty());
+    assert_eq!(partial.person, None);
+}
+
+#[test]
+fn a_person_only_item_is_not_takeable() {
+    let held = healing_person_item();
+    assert!(!held.is_takeable());
+    let items = [held.clone(), item(9, ItemState::Open)];
+    assert_eq!(oldest_takeable(&items, |_| true).map(|i| i.seq), Some(9));
+    let mut machine = held;
+    machine.healing.as_mut().unwrap().person = None;
+    assert!(machine.is_takeable());
+}
+
+#[test]
+fn a_link_stopped_round_trips_and_is_omitted_when_false() {
+    let mut linked = linked_item();
+    linked.before[0].stopped = true;
+    let text = toml::to_string(&linked).unwrap();
+    assert_eq!(text.matches("stopped").count(), 1);
+    let back: Item = toml::from_str(&text).unwrap();
+    assert!(back.before[0].stopped);
+    assert!(!back.before[1].stopped);
+    assert_eq!(back, linked);
+}
+
+#[test]
+fn the_healing_text_of_an_item_leads_with_the_class_and_reason_of_its_stop() {
+    let mut held = healing_person_item();
+    let plain = held.healing.as_ref().unwrap().text().unwrap();
+    assert_eq!(held.healing_text(), Some(plain.clone()));
+    held.fields.insert("class".to_string(), "task".to_string());
+    held.fields
+        .insert("reason".to_string(), "tests_failed".to_string());
+    assert_eq!(
+        held.healing_text(),
+        Some(format!("task: tests_failed; {plain}"))
+    );
+    held.healing = None;
+    assert_eq!(held.healing_text(), None);
 }

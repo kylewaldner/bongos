@@ -36,7 +36,7 @@ use settings::Settings as _;
 use crate::SupervisionSettings;
 use crate::declaration_edit::{FileEdit, write_into_copy};
 use crate::hand_off::{self, HandOffInput, OpenDecision};
-use crate::heal_command::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
+use crate::heal_command_engine::{HealCommand, SUPERVISION_COMMAND_NAMESPACE, roll_message};
 use crate::heal_hub::HealHubGlobal;
 use crate::roll_rollout::Agreement;
 use crate::sections::{DeclaredWatcher, LaneCounts, SectionsInput, SupervisionSections};
@@ -291,7 +291,7 @@ impl StoreSupervision {
     }
 
     /// The files of the project's `workflows/<dir>` at the verified commit, by path relative to it.
-    pub(crate) fn workflow_files(&self, dir: &str) -> bongos_supervision_model::FileSet {
+    pub fn workflow_files(&self, dir: &str) -> bongos_supervision_model::FileSet {
         let folder = format!("workflows/{dir}");
         let prefix = format!("{folder}/");
         bongos_supervision_model::FileSet::new(

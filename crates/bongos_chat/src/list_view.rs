@@ -162,7 +162,7 @@ pub(crate) fn health_line(health: &Health) -> String {
         HealthState::Ready { version, .. } => format!("ready ({version})"),
         HealthState::NotFound => "not found".to_string(),
         HealthState::LoggedOut => "logged out".to_string(),
-        HealthState::Unchecked => "not checked".to_string(),
+        HealthState::Unchecked | HealthState::Waiting => "not checked".to_string(),
     };
     if health.fix.is_empty() {
         format!("{}: {state}", health.agent.as_str())

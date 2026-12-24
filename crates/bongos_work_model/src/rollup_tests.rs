@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use crate::fixtures::*;
-use crate::rollup::rollup;
+use crate::rollup::{group_branch_line, rollup};
 use crate::store::Task;
 use crate::*;
 
@@ -110,4 +110,26 @@ fn needs_you_reaches_every_ancestor_with_the_drill_path() {
     assert_eq!(r.first_needs_you, Some(ids(&["deep", "target"])));
     let r = rollup(find(&t, "side"), &t, &needs);
     assert_eq!((r.needs_you, r.first_needs_you), (0, None));
+}
+
+#[test]
+fn the_branch_line_counts_children_and_is_absent_for_a_plain_group() {
+    let mut held = pr_ship("held");
+    held.done_hold = Some("checks failed".to_string());
+    let t = tree(vec![
+        branch_group(
+            "bg",
+            "strip-picker",
+            vec![landed(pr_ship("l"), "strip-picker"), held, pr_ship("w")],
+        ),
+        group("plain", vec![pr_ship("x")]),
+    ]);
+    let record = groups::GroupRecord::default();
+    assert_eq!(
+        group_branch_line(find(&t, "bg"), &t, &record).as_deref(),
+        Some(
+            "owns branch strip-picker · 1 landed, 0 running, 1 waiting, 1 failed; design not run, finish waiting"
+        )
+    );
+    assert_eq!(group_branch_line(find(&t, "plain"), &t, &record), None);
 }

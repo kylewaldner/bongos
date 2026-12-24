@@ -543,3 +543,87 @@ fn toml_records_parse_with_unknown_fields() {
             .unwrap();
     assert_eq!(l.id(), lane("build", 2));
 }
+
+#[test]
+fn a_lane_record_without_runs_on_reads_and_writes_as_before() {
+    let text =
+        "kind = \"build\"\nindex = 2\nstate = \"idle\"\njobs_done = 0\npause_requested = false\n";
+    let l: LaneRecord = toml::from_str(text).unwrap();
+    assert_eq!(l.runs_on, None);
+    assert_eq!(l, LaneRecord::new(&lane("build", 2), LaneState::Idle));
+    let written = toml::to_string(&l).unwrap();
+    assert!(!written.contains("runs_on"), "{written}");
+
+    let mut remote = l;
+    remote.runs_on = Some("laptop".to_string());
+    let written = toml::to_string(&remote).unwrap();
+    let back: LaneRecord = toml::from_str(&written).unwrap();
+    assert_eq!(back.runs_on.as_deref(), Some("laptop"));
+}
+
+#[test]
+fn progress_round_trips_through_toml_and_reads_from_an_empty_table() {
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        attention: ProgressAttention::Waiting,
+        attention_since: Some(1_700_000_000_000),
+        started_by: "healer".to_string(),
+        started_at: Some(1_699_999_000_000),
+        phase: "waiting on a gate".to_string(),
+        nodes: vec![NodeProgress {
+            key: "review".to_string(),
+            attempt: Some(2),
+            waiting: ProgressWait::Gate,
+            uncounted_wait: Some(UncountedWait {
+                reason: "usage limit".to_string(),
+                count: Some(1),
+                bound: None,
+            }),
+            ..NodeProgress::default()
+        }],
+        ..Progress::default()
+    };
+    let text = toml::to_string(&progress).unwrap();
+    assert_eq!(toml::from_str::<Progress>(&text).unwrap(), progress);
+    assert_eq!(toml::from_str::<Progress>("").unwrap(), Progress::default());
+}
+
+#[test]
+fn progress_with_placed_fans_round_trips_through_toml() {
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        fans: vec![FanProgress {
+            request: "f0123456789abcdef0123".to_string(),
+            node: "each".to_string(),
+            indexes: vec![
+                IndexProgress {
+                    index: 0,
+                    item: "a".to_string(),
+                    state: BranchState::Running,
+                    round: Some(1),
+                    run_url: Some("https://example.com/runs/7".to_string()),
+                    job_url: Some("https://example.com/runs/7/job/70".to_string()),
+                    started_at: Some(1_700_000_000_000),
+                },
+                IndexProgress {
+                    index: 1,
+                    item: "{\"n\":2}".to_string(),
+                    ..IndexProgress::default()
+                },
+            ],
+        }],
+        ..Progress::default()
+    };
+    let text = toml::to_string(&progress).unwrap();
+    assert_eq!(toml::from_str::<Progress>(&text).unwrap(), progress);
+}
+
+#[test]
+fn an_old_progress_record_without_fans_reads_with_none() {
+    let old = "lifecycle = \"running\"\nphase = \"build\"\n\n[[nodes]]\nkey = \"build\"\nwaiting = \"none\"\n";
+    let progress = toml::from_str::<Progress>(old).unwrap();
+    assert_eq!(progress.phase, "build");
+    assert_eq!(progress.nodes.len(), 1);
+    assert!(progress.fans.is_empty());
+    assert!(!toml::to_string(&progress).unwrap().contains("fans"));
+}

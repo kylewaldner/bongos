@@ -1860,6 +1860,7 @@ fn reason_kind(reason: &WaitReason) -> &'static str {
         WaitReason::NoWorkflow => "no workflow",
         WaitReason::LaneKind { .. } => "lane kind",
         WaitReason::ActiveRun { .. } => "active run",
+        WaitReason::Fix { .. } => "fix",
         WaitReason::Held { .. } => "held",
         WaitReason::Bound => "bound",
         WaitReason::Finished => "finished",
@@ -2437,4 +2438,259 @@ fn a_new_depends_on_edge_makes_a_recorded_stamp_stale() {
         "{found:?}"
     );
     assert_eq!(found.len(), 1);
+}
+
+// Hosted preferences: the pick over a fixed graph and a fixed set of holders, no clock.
+fn hosted(two_lanes: bool, stacking: bool, holders: &[(&str, &str)]) -> PickOptions {
+    PickOptions {
+        hosted: Some(HostedPick {
+            two_lanes,
+            stacking,
+            holders: holders
+                .iter()
+                .map(|(task, holder)| (id(task), holder.to_string()))
+                .collect(),
+        }),
+        ..PickOptions::default()
+    }
+}
+
+fn held_group_graph() -> PickGraph {
+    graph(
+        &["G", "b"],
+        vec![
+            PickTask::group("G", &["G.1", "G.2"]),
+            w("G.1"),
+            w("G.2"),
+            w("b"),
+        ],
+    )
+}
+
+fn pick_with(graph: &PickGraph, table: &LaneTable, options: &PickOptions) -> PickOutcome {
+    pick(
+        graph,
+        &LanesState::default(),
+        table,
+        &lane("build", 1),
+        options,
+    )
+}
+
+#[test]
+fn two_lanes_off_passes_over_a_task_under_a_top_level_task_another_hosted_engine_holds() {
+    let graph = held_group_graph();
+    let table = builds(1);
+    let off = pick_with(&graph, &table, &hosted(false, true, &[("G", "hosted-7")]));
+    assert_eq!(picked(&off), pair("b", "w"));
+    let found = reasons(&pick_with(
+        &graph_only_group(),
+        &table,
+        &hosted(false, true, &[("G", "hosted-7")]),
+    ));
+    assert!(
+        found.contains(&(
+            "G.1".to_string(),
+            WaitReason::Held {
+                reason: "G is held by hosted engine hosted-7".to_string()
+            }
+        )),
+        "{found:?}"
+    );
+}
+
+fn graph_only_group() -> PickGraph {
+    graph(&["G"], vec![PickTask::group("G", &["G.1"]), w("G.1")])
+}
+
+#[test]
+fn two_lanes_on_or_no_preference_takes_the_held_task() {
+    let graph = held_group_graph();
+    let table = builds(1);
+    let on = pick_with(&graph, &table, &hosted(true, true, &[("G", "hosted-7")]));
+    assert_eq!(picked(&on), pair("G.1", "w"));
+    let none = pick_with(&graph, &table, &PickOptions::default());
+    assert_eq!(picked(&none), pair("G.1", "w"));
+}
+
+#[test]
+fn two_lanes_off_ignores_a_holder_that_is_not_a_hosted_engine() {
+    let graph = held_group_graph();
+    let table = builds(1);
+    let off = pick_with(&graph, &table, &hosted(false, true, &[("G", "host-1234")]));
+    assert_eq!(picked(&off), pair("G.1", "w"));
+}
+
+fn hosted_ahead_table() -> LaneTable {
+    table(
+        r#"
+[[kind]]
+name = "build"
+runner = "gh"
+ahead = { cap = 2 }
+rules = ["prepare"]
+
+[rules.prepare]
+work_kind = "design"
+workflow = "prepare"
+"#,
+    )
+}
+
+#[test]
+fn stacking_on_keeps_a_hosted_kinds_ahead_and_off_treats_it_as_absent() {
+    let table = hosted_ahead_table();
+    let tasks = vec![
+        PickTask::group("F1", &["F1.d"]),
+        with_kind(PickTask::leaf("F1.d"), "design"),
+    ];
+    let graph = graph(&["F1"], tasks);
+    let claimed_as = |options: &PickOptions| {
+        let outcome = pick_with(&graph, &table, options);
+        assignment(&outcome).owner_change[0].to
+    };
+    assert_eq!(claimed_as(&PickOptions::default()), OwnerState::Ahead);
+    assert_eq!(claimed_as(&hosted(true, true, &[])), OwnerState::Ahead);
+    assert_eq!(claimed_as(&hosted(true, false, &[])), OwnerState::Active);
+}
+
+#[test]
+fn stacking_off_leaves_a_local_kinds_ahead_alone() {
+    let table = ahead_table(2, 1);
+    let tasks = vec![
+        PickTask::group("F1", &["F1.d"]),
+        with_kind(PickTask::leaf("F1.d"), "design"),
+    ];
+    let graph = graph(&["F1"], tasks);
+    let outcome = pick(
+        &graph,
+        &LanesState::default(),
+        &table,
+        &lane("design", 1),
+        &hosted(true, false, &[]),
+    );
+    assert_eq!(assignment(&outcome).owner_change[0].to, OwnerState::Ahead);
+}
+
+fn fix_hold(task: &str, exhausted: bool) -> PickOptions {
+    PickOptions {
+        holds: BTreeMap::from([(
+            id(task),
+            WaitReason::Fix {
+                fix: "fixes#3".to_string(),
+                exhausted,
+            },
+        )]),
+        ..PickOptions::default()
+    }
+}
+
+fn fix_reason(exhausted: bool) -> WaitReason {
+    WaitReason::Fix {
+        fix: "fixes#3".to_string(),
+        exhausted,
+    }
+}
+
+#[test]
+fn a_held_leaf_waits_with_the_fix_text_in_pick_and_explain() {
+    let graph = graph(&["a"], vec![w("a")]);
+    let table = builds(1);
+    let opts = fix_hold("a", false);
+    let outcome = pick(
+        &graph,
+        &LanesState::default(),
+        &table,
+        &lane("build", 1),
+        &opts,
+    );
+    assert_eq!(
+        reasons(&outcome),
+        vec![("a".to_string(), fix_reason(false))]
+    );
+    assert_eq!(fix_reason(false).to_string(), "fix fixes#3 comes before it");
+    assert_eq!(
+        fix_reason(true).to_string(),
+        "held by exhausted fix fixes#3"
+    );
+
+    let dry = explain(&graph, &LanesState::default(), &table, &opts);
+    assert_eq!(dry.waiting.len(), 1);
+    assert_eq!(dry.waiting[0].reason, fix_reason(false));
+    assert_eq!(reasons(&dry.per_lane[0].1), reasons(&outcome));
+}
+
+#[test]
+fn a_held_group_holds_its_unstarted_leaves() {
+    let mut started = w("g2");
+    started.active_run = Some("run-1".to_string());
+    let graph = graph(
+        &["G"],
+        vec![PickTask::group("G", &["g1", "g2"]), w("g1"), started],
+    );
+    let outcome = pick(
+        &graph,
+        &LanesState::default(),
+        &builds(1),
+        &lane("build", 1),
+        &fix_hold("G", true),
+    );
+    let waits = reasons(&outcome);
+    assert!(waits.contains(&("g1".to_string(), fix_reason(true))));
+    // A started leaf is never paused by a hold.
+    assert!(
+        !waits
+            .iter()
+            .any(|(task, reason)| task == "g2" && *reason == fix_reason(true))
+    );
+}
+
+#[test]
+fn an_owning_lane_takes_another_leaf_while_one_is_held() {
+    let table = builds(1);
+    let state = owners(&[("A", OwnerState::Active, Some(lane("build", 1)))]);
+    let graph = graph(
+        &["A"],
+        vec![PickTask::group("A", &["a1", "a2"]), w("a1"), w("a2")],
+    );
+    let outcome = pick(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &fix_hold("a1", false),
+    );
+    assert_eq!(picked(&outcome), pair("a2", "w"));
+
+    let both = pick(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &fix_hold("A", false),
+    );
+    assert!(reasons(&both).iter().all(|(_, r)| *r == fix_reason(false)));
+}
+
+#[test]
+fn claim_candidates_omit_a_held_task() {
+    let graph = graph(&["a", "b"], vec![w("a"), w("b")]);
+    let table = builds(1);
+    let state = LanesState::default();
+    let free = claim_candidates(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &PickOptions::default(),
+    );
+    assert_eq!(free.len(), 2);
+    let held = claim_candidates(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &fix_hold("a", false),
+    );
+    assert_eq!(held, vec![id("b")]);
 }

@@ -1,10 +1,6 @@
 // Disable command line from opening on release mode
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod engine_host;
-#[cfg(test)]
-mod engine_host_tests;
-mod watcher_host;
 mod zed;
 
 #[cfg(test)]
@@ -15,6 +11,9 @@ mod document_types_tests;
 
 #[cfg(all(test, not(target_os = "windows")))]
 mod chat_report_args_tests;
+
+#[cfg(test)]
+mod startup_env_tests;
 
 // Ensure the binary name stays in sync with APP_NAME so that the paths used
 // at runtime (data dir, config dir, etc.) match what the binary is called.
@@ -29,29 +28,28 @@ const _: () = assert!(
 use anyhow::{Context as _, Result};
 use clap::Parser;
 use cli::FORCE_CLI_MODE_ENV_VAR_NAME;
-use client::{Client, ProxySettings, UserStore};
+use client::{Client, UserStore};
 use collections::HashMap;
 use db::kvp::{GlobalKeyValueStore, KeyValueStore};
 use editor::Editor;
 use extension::ExtensionHostProxy;
 use fs::{Fs, RealFs};
-use futures::{StreamExt, channel::oneshot};
+use futures::{FutureExt as _, StreamExt, channel::oneshot, future::Shared};
 use git::GitHostingProviderRegistry;
 use git_ui::clone::clone_and_open;
 use gpui::{App, AppContext, Application, AsyncApp, QuitMode, Task, TaskExt, UpdateGlobal as _};
 use gpui_platform;
 
-use gpui_tokio::Tokio;
 use language::LanguageRegistry;
 use project_panel::ProjectPanel;
-use remote::RemoteConnectionOptions;
-use reqwest_client::ReqwestClient;
 
 use assets::Assets;
+use bongos_shell_env::{
+    CaptureDriver, EnvSink, LoginShellDriver, ProcessEnv, ServiceHooks, ShellEnvironment, StartEnv,
+};
 use node_runtime::{NodeBinaryOptions, NodeRuntime};
 use parking_lot::Mutex;
 use project::{project_settings::ProjectSettings, trusted_worktrees};
-use recent_projects::{RemoteSettings, open_remote_project};
 use release_channel::{AppCommitSha, AppVersion, ReleaseChannel};
 use session::{AppSession, Session};
 use settings::{BaseKeymap, Settings, SettingsStore, watch_config_file};
@@ -79,7 +77,7 @@ use zed::{
     handle_keymap_file_changes, initialize_workspace, open_paths_with_positions,
 };
 
-use crate::zed::{OpenRequestKind, eager_load_active_theme_and_icon_theme};
+use crate::zed::{OpenRequestKind, eager_load_active_theme};
 
 #[cfg(feature = "mimalloc")]
 #[global_allocator]
@@ -156,9 +154,7 @@ fn fail_to_open_window_async(e: anyhow::Error, cx: &mut AsyncApp) {
 }
 
 fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
-    eprintln!(
-        "bongos failed to open a window: {e:?}. See https://zed.dev/docs/linux for troubleshooting steps."
-    );
+    eprintln!("bongos failed to open a window: {e:?}");
     #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
     {
         process::exit(1);
@@ -173,17 +169,12 @@ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
                 process::exit(1);
             };
 
-            let notification_id = "dev.zed.Oops";
+            let notification_id = "dev.bongos.Oops";
             proxy
                 .add_notification(
                     notification_id,
                     Notification::new("bongos failed to launch")
-                        .body(Some(
-                            format!(
-                                "{e:?}. See https://zed.dev/docs/linux for troubleshooting steps."
-                            )
-                            .as_str(),
-                        ))
+                        .body(Some(format!("{e:?}").as_str()))
                         .priority(Priority::High)
                         .icon(ashpd::desktop::Icon::with_names(&[
                             "dialog-question-symbolic",
@@ -197,10 +188,94 @@ fn fail_to_open_window(e: anyhow::Error, _cx: &mut App) {
         .detach();
     }
 }
+/// Starts this process's shell environment service and returns the wait for its first capture.
+/// Call it once the user settings are loaded and before any window or project is created.
+/// Nothing waits for the capture here; the returned task resolves once the capture is done,
+/// whether it succeeded or failed.
+fn start_shell_environment(
+    start: StartEnv,
+    driver: Arc<dyn CaptureDriver>,
+    sink: Arc<dyn EnvSink>,
+    cx: &mut App,
+) -> Shared<Task<()>> {
+    start_shell_environment_with(start, driver, sink, ServiceHooks::system(), cx)
+}
+
+/// [`start_shell_environment`] with the given hooks.
+fn start_shell_environment_with(
+    start: StartEnv,
+    driver: Arc<dyn CaptureDriver>,
+    sink: Arc<dyn EnvSink>,
+    hooks: ServiceHooks,
+    cx: &mut App,
+) -> Shared<Task<()>> {
+    bongos_shell_env::init_with(start, driver, sink, hooks, cx);
+    match ShellEnvironment::global(cx) {
+        Some(environment) => environment.read(cx).settled(),
+        None => Task::ready(()).shared(),
+    }
+}
+
+/// A receiver that gets its message once `settled` resolves: the signal the node runtime waits
+/// for before it looks for `node` on PATH.
+fn shell_env_loaded(settled: Shared<Task<()>>, cx: &App) -> oneshot::Receiver<()> {
+    let (loaded_tx, loaded_rx) = oneshot::channel();
+    cx.background_spawn(async move {
+        settled.await;
+        loaded_tx.send(()).ok();
+    })
+    .detach();
+    loaded_rx
+}
+
+/// `start` without the variables bongos removes from its own environment at startup (the CLI's
+/// flag, which [`FORCE_CLI_MODE`] removes after the start environment is taken). The shell
+/// environment service sets every variable of the start environment that is missing, so a
+/// removed one left in would come back and every terminal would inherit it.
+fn without_consumed_vars(mut start: StartEnv) -> StartEnv {
+    start.0.remove(FORCE_CLI_MODE_ENV_VAR_NAME);
+    start
+}
+
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
+
+/// `task: ship group` starts the finish run of a group through the lanes' direct start, which
+/// leaves the request for the lanes where a dispatcher runs here or the records are not local.
+struct DirectGroupFinish(bongos_lanes::group_finish::DirectFinish);
+
+impl bongos_work::FinishStarter for DirectGroupFinish {
+    fn start(
+        &self,
+        group: String,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<bongos_work::FinishStarted>> {
+        use bongos_lanes::group_finish::FinishStart;
+        use bongos_work::FinishStarted;
+        use futures::FutureExt as _;
+        self.0
+            .start(group)
+            .map(|started| {
+                started.map(|started| match started {
+                    FinishStart::Left => FinishStarted::Left,
+                    FinishStart::Started => FinishStarted::Started,
+                    FinishStart::Unrecorded { run, error } => FinishStarted::Unrecorded {
+                        run,
+                        error: format!("{error:#}"),
+                    },
+                })
+            })
+            .boxed()
+    }
+}
 
 fn main() {
     STARTUP_TIME.get_or_init(|| Instant::now());
+    // Taken before anything below sets a variable, so the shell environment service can tell
+    // the variables bongos was started with from the ones it changes.
+    let start_env = without_consumed_vars(StartEnv::capture());
+    bongos_engine_start::set_build_identity(
+        option_env!("ZED_BUILD_ID"),
+        option_env!("ZED_COMMIT_SHA"),
+    );
 
     // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
     // exits, before any settings, store or UI, because the agent CLI starts it for every call.
@@ -215,6 +290,8 @@ fn main() {
     #[cfg(unix)]
     util::prevent_root_execution();
 
+    run_person_proof_if_invoked();
+
     let args = Args::parse();
 
     // `zed --askpass` Makes zed operate in nc/netcat mode for use with askpass
@@ -224,31 +301,11 @@ fn main() {
         return;
     }
 
-    // `bongos --chat-report <mode> ...` is a chat hook's reporter: it sends one report over the
-    // chat channel and exits 0, before any settings, logging, database or UI work.
-    #[cfg(not(target_os = "windows"))]
-    if let Some(words) = &args.chat_report {
-        if let Some((mode, rest)) = words.split_first() {
-            bongos_chat_model::channel::client::main(mode, rest);
-        }
-        process::exit(0);
-    }
-
-    // `bongos --mcp-bridge` relays an agent's MCP stdio to the IDE's MCP socket, before any
-    // settings, logging, database or UI work.
-    #[cfg(not(target_os = "windows"))]
-    if args.mcp_bridge {
-        let data_dir_override =
-            bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
-        let custom = data_dir_override.is_some();
-        if let Some(dir) = &data_dir_override {
-            paths::set_custom_data_dir(dir);
-        }
-        process::exit(bongos_mcp_model::bridge::main(
-            paths::data_dir().clone(),
-            custom,
-        ));
-    }
+    // The re-entry modes: `--chat-report`, `--slack` and `--mcp-bridge` (before any settings,
+    // logging, database or UI work) and `--engine-host`, which never opens a window and is not
+    // the app's single instance. The engine host runs here, ahead of `--printenv` and the other
+    // early exits below, which keep the start for the app when they are given.
+    bongos_engine_start::reentry::run_if_invoked(&start_env);
 
     #[cfg(target_os = "windows")]
     if args.record_etw_trace {
@@ -325,27 +382,16 @@ fn main() {
     let version = option_env!("ZED_BUILD_ID");
     let app_commit_sha =
         option_env!("ZED_COMMIT_SHA").map(|commit_sha| AppCommitSha::new(commit_sha.to_string()));
-    let app_version = AppVersion::load(env!("CARGO_PKG_VERSION"), version, app_commit_sha.clone());
+    let app_version = AppVersion::load(bongos_version::COMMITTED, version, app_commit_sha.clone());
 
     if args.version {
-        println!("{}", bongos_version::version_line());
+        println!("{}", bongos_version::version_line("bongos"));
+        println!("{}", bongos_version::fork_line());
         return;
     }
 
-    // The engine host never opens a window and is not the app's single instance.
-    if let Some(project_id) = args.engine_host.clone() {
-        let mode = match args.read.clone() {
-            Some(words) => engine_host::Mode::Read(words),
-            None if args.probe => engine_host::Mode::Probe,
-            None => engine_host::Mode::Host,
-        };
-        engine_host::run(project_id, mode, custom_data_dir);
-    }
-
     // The watcher host never opens a window either, and runs beside the app.
-    if let Some(project_id) = args.watcher_host.clone() {
-        watcher_host::run(project_id);
-    }
+    bongos_engine_start::reentry::run_watcher_host_if_invoked();
 
     if args.system_specs {
         let system_specs = system_specs::SystemSpecs::new_stateless(
@@ -359,13 +405,19 @@ fn main() {
         return;
     }
 
-    let file_errors = init_paths();
+    let file_errors = bongos_engine_start::init_paths();
     if !file_errors.is_empty() {
         files_not_created_on_launch(file_errors);
         return;
     }
 
-    bongos_app::ensure_config_files();
+    // Decide what this start does about first-run setup before the initial config files are
+    // written, so writing them never makes a fresh machine look set up.
+    let first_run = bongos_setup::startup::detect_then_ensure(
+        &bongos_setup::startup::StartupDirs::from_paths(),
+        bongos_setup::startup::gate_from_defaults(),
+        bongos_app::ensure_config_files,
+    );
 
     zlog::init();
 
@@ -388,7 +440,7 @@ fn main() {
         .unwrap();
 
     log::info!(
-        "========== starting zed version {}, sha {} ==========",
+        "========== starting bongos version {}, sha {} ==========",
         app_version,
         app_commit_sha
             .as_ref()
@@ -476,19 +528,6 @@ fn main() {
         paths::keymap_file().clone(),
     );
 
-    let (shell_env_loaded_tx, shell_env_loaded_rx) = oneshot::channel();
-    if !stdout_is_a_pty() {
-        app.background_executor()
-            .spawn(async {
-                #[cfg(unix)]
-                util::load_login_shell_environment().await.log_err();
-                shell_env_loaded_tx.send(()).ok();
-            })
-            .detach();
-    } else {
-        drop(shell_env_loaded_tx)
-    }
-
     app.on_open_urls({
         let open_listener = open_listener.clone();
         move |urls| {
@@ -537,20 +576,27 @@ fn main() {
             AppCommitSha::set_global(app_commit_sha, cx);
         }
         settings::init(cx);
+        bongos_setup::startup::set_first_run(first_run, cx);
         settings_profile_selector::restore_active_profile(paths::state_dir(), cx);
         zlog_settings::init(cx);
         zed::watch_settings_files(fs.clone(), cx);
+        // The user settings are loaded by now, so the first capture honors them. This runs
+        // before any window or project exists: a project's environment follows the shell
+        // environment only when the service is there when the project is created.
+        let shell_env_settled = start_shell_environment(
+            start_env,
+            Arc::new(LoginShellDriver),
+            Arc::new(ProcessEnv),
+            cx,
+        );
+        // The notice observer finds the service the line above set.
+        bongos_shell_env_ui::init(cx);
         handle_keymap_file_changes(user_keymap_file_rx, user_keymap_watcher, cx);
 
         let user_agent = bongos_version::user_agent(std::env::consts::OS, std::env::consts::ARCH);
-        let proxy_url = ProxySettings::get_global(cx).proxy_url();
-        let http = {
-            let _guard = Tokio::handle(cx).enter();
-
-            ReqwestClient::proxy_and_user_agent(proxy_url, &user_agent)
-                .expect("could not start HTTP client")
-        };
-        cx.set_http_client(Arc::new(bongos_net::GuardedHttpClient::new(Arc::new(http))));
+        let http = bongos_engine_start::engine_host::guarded_http_client(&user_agent, cx)
+            .expect("could not start HTTP client");
+        cx.set_http_client(http);
 
         <dyn Fs>::set_global(fs.clone(), cx);
         bongos_approvals::watch(cx);
@@ -598,7 +644,11 @@ fn main() {
         .detach();
         ui::on_new_scrollbars::<SettingsStore>(cx);
 
-        let node_runtime = NodeRuntime::new(client.http_client(), Some(shell_env_loaded_rx), rx);
+        let node_runtime = NodeRuntime::new(
+            client.http_client(),
+            Some(shell_env_loaded(shell_env_settled, cx)),
+            rx,
+        );
 
         debug_adapter_extension::init(extension_host_proxy.clone(), cx);
         languages::init(languages.clone(), fs.clone(), node_runtime.clone(), cx);
@@ -664,6 +714,13 @@ fn main() {
             |cx| bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()),
             cx,
         );
+        bongos_inbox::set_source_note_source(
+            |now, cx| match bongos_work::OpenProjectRepos::listed(cx).as_slice() {
+                [loaded] => loaded.repo().source_note(now),
+                _ => None,
+            },
+            cx,
+        );
         bongos_inbox::InboxActions::set_task_focus(
             |id, workspace, window, cx| {
                 workspace
@@ -678,7 +735,7 @@ fn main() {
             |id, workspace, window, cx| {
                 workspace
                     .update(cx, |workspace, cx| {
-                        bongos_workflow::run_view::focus_run(id, workspace, window, cx)
+                        bongos_workflow_ui::run_view::focus_run(id, workspace, window, cx)
                     })
                     .ok();
             },
@@ -698,13 +755,19 @@ fn main() {
         bongos_extensions::init(cx);
         bongos_linear::init(cx);
         bongos_linear::init_client(cx);
+        bongos_slack::init(cx);
+        bongos_slack::bridge_handler::install(&slack_bridge_program(), cx);
         bongos_notion::init(cx);
         bongos_notion::init_client(cx);
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
+        bongos_checks_ui::init(cx);
         bongos_review::init(cx);
         bongos_diagram::init(cx);
+        bongos_suggest::init(fs.clone(), cx);
         bongos_lanes::init(cx);
+        bongos_lanes_ui::init(cx);
+        bongos_authority::init(cx);
         bongos_scratch::init(cx);
         bongos_mcp::init(
             bongos_mcp::McpDirs {
@@ -721,10 +784,29 @@ fn main() {
             cx,
         );
         bongos_graph::init(cx);
+        bongos_graph_ui::init(cx);
         bongos_markdown::init(cx);
         bongos_pools::init(cx);
+        bongos_lanes::group_jobs::init(cx);
+        bongos_work::install_production_seams(
+            Some(Arc::new(DirectGroupFinish(
+                bongos_lanes::group_finish::DirectFinish::spawn(cx),
+            ))),
+            cx,
+        );
+        bongos_checks::landing_group::install(cx);
+        bongos_lanes::group_jobs::set_records_sink(
+            |records, cx| {
+                bongos_work::GroupRecordCache::set(records, cx);
+                bongos_work::RowChipsRegistry::changed(cx);
+            },
+            cx,
+        );
+        bongos_pools_ui::init(cx);
         bongos_project_profile::init(cx);
+        bongos_project_profile_ui::init(cx);
         bongos_unattended::init(cx);
+        bongos_unattended_ui::init(cx);
         bongos_supervision::init(cx);
         bongos_supervision::init_writer(true, cx);
         bongos_engine_host::init(cx);
@@ -812,7 +894,7 @@ fn main() {
         );
 
         theme_settings::init(theme::LoadThemes::All(Box::new(Assets)), cx);
-        eager_load_active_theme_and_icon_theme(fs.clone(), cx);
+        eager_load_active_theme(fs.clone(), cx);
         theme_extension::init(
             extension_host_proxy,
             ThemeRegistry::global(cx),
@@ -827,17 +909,19 @@ fn main() {
         bongos_extensions::init_palette(cx);
         bongos_extensions::init_reconcile(cx);
         bongos_linear::init_palette(cx);
+        bongos_slack::init_palette(cx);
         bongos_notion::init_palette(cx);
-        bongos_workflow::init_palette(cx);
-        bongos_checks::init_palette(cx);
-        bongos_lanes::init_palette(cx);
+        bongos_workflow_ui::init(cx);
+        bongos_checks_ui::init_palette(cx);
+        bongos_lanes_ui::init_palette(cx);
+        bongos_hosted_ui::init_palette(cx);
         bongos_scratch::init_palette(cx);
         bongos_notes::init_palette(cx);
-        bongos_graph::init_palette(cx);
-        bongos_pools::init_palette(cx);
-        bongos_project_profile::init_palette(cx);
-        bongos_unattended::init_palette(cx);
-        bongos_supervision::init_heal_palette(cx);
+        bongos_pools_ui::init_palette(cx);
+        bongos_graph_ui::init_palette(cx);
+        bongos_project_profile_ui::init_palette(cx);
+        bongos_unattended_ui::init_palette(cx);
+        bongos_supervision_ui::init_palette(cx);
         bongos_emacs::init_palette(cx);
         bongos_review::init_palette(cx);
         bongos_diagram::init_palette(cx);
@@ -858,7 +942,6 @@ fn main() {
         copilot_ui::init(&app_state, cx);
         language_model::init(cx);
         language_models::init(app_state.client.clone(), cx);
-        zed::remote_debug::init(cx);
         edit_prediction_ui::init(cx);
         snippet_provider::init(cx);
         edit_prediction_registry::init(app_state.client.clone(), cx);
@@ -876,15 +959,12 @@ fn main() {
         );
         zed::watch_user_agents_md(app_state.fs.clone(), cx);
 
-        repl::init(app_state.fs.clone(), cx);
         recent_projects::init(cx);
-        dev_container::init(cx);
 
         load_embedded_fonts(cx);
 
         editor::init(cx);
         image_viewer::init(cx);
-        repl::notebook::init(cx);
         diagnostics::init(cx);
 
         audio::init(cx);
@@ -912,7 +992,6 @@ fn main() {
         });
         vim::init(cx);
         terminal_view::init(cx);
-        journal::init(app_state.clone(), cx);
         encoding_selector::init(cx);
         language_selector::init(cx);
         line_ending_selector::init(cx);
@@ -934,12 +1013,16 @@ fn main() {
         miniprofiler_ui::init(*STARTUP_TIME.get().unwrap(), cx);
         which_key::init(cx);
         bongos_minibuffer::init(cx);
+        bongos_settings_editor::init(cx);
+        bongos_setup::init(cx);
+        bongos_setup::startup::init(cx);
         bongos_emacs::init(cx);
         bongos_window::init(cx);
         bongos_navigation::init(cx);
         bongos_buffers_core::init(cx);
         bongos_buffers::init(cx);
         bongos_modes::init(cx);
+        bongos_save_flow::init(cx);
         bongos_avy::init(cx);
         bongos_undo_tree::init(cx);
         bongos_isearch::init(cx);
@@ -1043,18 +1126,11 @@ fn main() {
             .map(|chunk| [chunk[0].clone(), chunk[1].clone()])
             .collect();
 
-        #[cfg(target_os = "windows")]
-        let wsl = args.wsl;
-        #[cfg(not(target_os = "windows"))]
-        let wsl = None;
-
         if !urls.is_empty() || !diff_paths.is_empty() {
             open_listener.open(RawOpenRequest {
                 urls,
                 diff_paths,
-                wsl,
                 diff_all: diff_all_mode,
-                dev_container: args.dev_container,
                 ..Default::default()
             })
         }
@@ -1111,6 +1187,10 @@ fn main() {
                         if let Some(recovery_done) = recovery_done {
                             recovery_done.await.ok();
                         }
+                        // The first-run setup flow takes the keys while it is open.
+                        cx.update(|cx| bongos_setup::startup::first_run_flow_closed(cx))
+                            .await
+                            .ok();
                         cx.update(|cx| bongos_server::offer_login_at_first_window(kvp, cx))
                             .await
                             .ok();
@@ -1128,8 +1208,6 @@ fn main() {
         .detach_and_log_err(cx);
 
         let app_state = app_state.clone();
-
-        component_preview::init(app_state.clone(), cx);
 
         cx.spawn(async move |cx| {
             while let Some(urls) = open_rx.next().await {
@@ -1368,20 +1446,7 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
         return;
     }
 
-    if let Some(connection_options) = request.remote_connection {
-        let open_behavior = request.open_behavior;
-        let location = workspace::SerializedWorkspaceLocation::Remote(connection_options.clone());
-        let base_open_options = zed::open_options_for_request(open_behavior, &location, cx);
-        cx.spawn(async move |cx| {
-            let paths: Vec<PathBuf> = request.open_paths.into_iter().map(PathBuf::from).collect();
-            open_remote_project(connection_options, paths, app_state, base_open_options, cx).await
-        })
-        .detach_and_log_err(cx);
-        return;
-    }
-
     let mut task = None;
-    let dev_container = request.dev_container;
     if !request.open_paths.is_empty() || !request.diff_paths.is_empty() {
         let app_state = app_state.clone();
         let base_open_options = zed::open_options_for_request(
@@ -1398,7 +1463,6 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                 request.diff_all,
                 app_state,
                 workspace::OpenOptions {
-                    open_in_dev_container: dev_container,
                     ..base_open_options
                 },
                 cx,
@@ -1485,42 +1549,11 @@ pub(crate) async fn restore_or_create_workspace(
                         .await
                         .map(|_| ())
                 }
-                SerializedWorkspaceLocation::Remote(connection_options) => {
-                    let mut connection_options = connection_options.clone();
-                    if let RemoteConnectionOptions::Ssh(options) = &mut connection_options {
-                        cx.update(|cx| {
-                            RemoteSettings::get_global(cx)
-                                .fill_connection_options_from_settings(options)
-                        });
-                    }
-
-                    let paths = multi_workspace
-                        .active_workspace
-                        .paths
-                        .paths()
-                        .iter()
-                        .map(PathBuf::from)
-                        .collect::<Vec<_>>();
-                    let state = multi_workspace.state.clone();
-                    async {
-                        let window = open_remote_project(
-                            connection_options,
-                            paths,
-                            app_state.clone(),
-                            workspace::OpenOptions::default(),
-                            cx,
-                        )
-                        .await?;
-                        workspace::apply_restored_multiworkspace_state(
-                            window,
-                            &state,
-                            app_state.fs.clone(),
-                            cx,
-                        )
-                        .await;
-                        Ok::<(), anyhow::Error>(())
-                    }
-                    .await
+                SerializedWorkspaceLocation::Remote(_) => {
+                    log::warn!(
+                        "Skipping restore of a remote workspace: remote projects are not supported"
+                    );
+                    Ok(())
                 }
             };
 
@@ -1581,10 +1614,9 @@ pub(crate) async fn restore_or_create_workspace(
             }
         }
 
-        // If the user cancelled a failed remote connection at startup,
-        // open_remote_project returns Ok but removes the window, so error_count
-        // stays 0 and the toast fallback above does not trigger. Without this
-        // check, Zed would exit silently.
+        // If every request left no window open (for example an unhandled url),
+        // error_count stays 0 and the toast fallback above does not trigger.
+        // Without this check, the app would exit silently.
         if cx.update(|cx| cx.windows().is_empty()) {
             cx.update(|cx| {
                 workspace::open_new(
@@ -1592,13 +1624,10 @@ pub(crate) async fn restore_or_create_workspace(
                     app_state.clone(),
                     cx,
                     |workspace, window, cx| {
-                        let restore_on_startup =
-                            WorkspaceSettings::get_global(cx).restore_on_startup;
-                        match restore_on_startup {
-                            workspace::RestoreOnStartupBehavior::Launchpad => {}
-                            _ => {
-                                Editor::new_file(workspace, &Default::default(), window, cx);
-                            }
+                        // The first-run flow is this window's one tab; a scratch buffer would take its
+                        // focus.
+                        if !bongos_setup::startup::first_run_flow_open(cx) {
+                            Editor::new_file(workspace, &Default::default(), window, cx);
                         }
                     },
                 )
@@ -1612,12 +1641,10 @@ pub(crate) async fn restore_or_create_workspace(
                 app_state,
                 cx,
                 |workspace, window, cx| {
-                    let restore_on_startup = WorkspaceSettings::get_global(cx).restore_on_startup;
-                    match restore_on_startup {
-                        workspace::RestoreOnStartupBehavior::Launchpad => {}
-                        _ => {
-                            Editor::new_file(workspace, &Default::default(), window, cx);
-                        }
+                    // The first-run flow is this window's one tab; a scratch buffer would take its
+                    // focus.
+                    if !bongos_setup::startup::first_run_flow_open(cx) {
+                        Editor::new_file(workspace, &Default::default(), window, cx);
                     }
                 },
             )
@@ -1707,26 +1734,6 @@ pub(crate) async fn restorable_workspace_locations(
     }
 }
 
-fn init_paths() -> HashMap<io::ErrorKind, Vec<&'static Path>> {
-    [
-        paths::config_dir(),
-        paths::extensions_dir(),
-        paths::languages_dir(),
-        paths::debug_adapters_dir(),
-        paths::database_dir(),
-        paths::logs_dir(),
-        paths::temp_dir(),
-        paths::hang_traces_dir(),
-    ]
-    .into_iter()
-    .fold(HashMap::default(), |mut errors, path| {
-        if let Err(e) = std::fs::create_dir_all(path) {
-            errors.entry(e.kind()).or_insert_with(Vec::new).push(path);
-        }
-        errors
-    })
-}
-
 pub(crate) static FORCE_CLI_MODE: LazyLock<bool> = LazyLock::new(|| {
     let env_var = std::env::var(FORCE_CLI_MODE_ENV_VAR_NAME).ok().is_some();
     unsafe { std::env::remove_var(FORCE_CLI_MODE_ENV_VAR_NAME) };
@@ -1749,12 +1756,23 @@ fn chat_channel_config() -> bongos_chat::ChannelConfig {
     bongos_chat::ChannelConfig { reporter }
 }
 
+/// How chat agents run the Slack bridge: this executable, then `--slack`.
+fn slack_bridge_program() -> Vec<String> {
+    match std::env::current_exe() {
+        Ok(exe) => vec![exe.to_string_lossy().into_owned()],
+        Err(error) => {
+            log::error!("slack: cannot find the bongos executable for chats: {error}");
+            Vec::new()
+        }
+    }
+}
+
 fn stdout_is_a_pty() -> bool {
     !*FORCE_CLI_MODE && io::stdout().is_terminal()
 }
 
 #[derive(Parser, Debug)]
-#[command(name = "zed", disable_version_flag = true, max_term_width = 100)]
+#[command(name = "bongos", disable_version_flag = true, max_term_width = 100)]
 struct Args {
     /// Print the bongos version and the Zed release it was forked from.
     #[arg(long)]
@@ -1765,7 +1783,7 @@ struct Args {
     /// Use `path:line:row` syntax to open a file at a specific location.
     /// Non-existing paths and directories will ignore `:line:row` suffix.
     ///
-    /// URLs can either be `file://` or `bongos://` scheme, or relative to <https://zed.dev>.
+    /// URLs can either be `file://` or `bongos://` scheme.
     paths_or_urls: Vec<String>,
 
     /// Pairs of file paths to diff. Can be specified multiple times.
@@ -1782,39 +1800,13 @@ struct Args {
     #[arg(long, value_name = "DIR", verbatim_doc_comment)]
     user_data_dir: Option<String>,
 
-    /// The username and WSL distribution to use when opening paths. If not specified,
-    /// bongos will attempt to open the paths directly.
-    ///
-    /// The username is optional, and if not specified, the default user for the distribution
-    /// will be used.
-    ///
-    /// Example: `me@Ubuntu` or `Ubuntu`.
-    ///
-    /// WARN: You should not fill in this field by hand.
-    #[cfg(target_os = "windows")]
-    #[arg(long, value_name = "USER@DISTRO")]
-    wsl: Option<String>,
-
-    /// Open the project in a dev container.
-    ///
-    /// Automatically triggers "Reopen in Dev Container" if a `.devcontainer/`
-    /// configuration is found in the project directory.
-    #[arg(long)]
-    dev_container: bool,
-
-    /// Instructs zed to run as a dev server on this machine. (not implemented)
-    #[arg(long)]
-    dev_server_token: Option<String>,
-
     /// Prints system specs.
     ///
-    /// Useful for submitting issues on GitHub when encountering a bug that
-    /// prevents bongos from starting, so you can't run `zed: copy system specs to
-    /// clipboard`
+    /// Useful for reporting a bug that prevents bongos from starting.
     #[arg(long)]
     system_specs: bool,
 
-    /// Run zed in the foreground, only used on Windows, to match the behavior on macOS.
+    /// Run bongos in the foreground, only used on Windows, to match the behavior on macOS.
     #[arg(long)]
     #[cfg(target_os = "windows")]
     #[arg(hide = true)]
@@ -1845,6 +1837,18 @@ struct Args {
     )]
     chat_report: Option<Vec<String>>,
 
+    /// Runs one Slack operation for the chat agent this process runs in, over the chat channel
+    /// socket: `read`, `channels`, `post` or `post-status`. Takes every word after it.
+    #[cfg(not(target_os = "windows"))]
+    #[arg(
+        long,
+        hide = true,
+        num_args = 1..,
+        allow_hyphen_values = true,
+        value_names = ["OP", "ARGS"]
+    )]
+    slack: Option<Vec<String>>,
+
     /// Relays an agent's MCP stdio to the IDE's MCP server socket. The socket and token come from
     /// `BONGOS_MCP_SOCKET` and `BONGOS_MCP_TOKEN`.
     #[cfg(not(target_os = "windows"))]
@@ -1854,9 +1858,21 @@ struct Args {
     #[arg(long, hide = true)]
     dump_all_actions: bool,
 
-    /// Runs a headless host of the workflow engine for one project, with no window.
-    #[arg(long, hide = true, value_name = "PROJECT_ID")]
-    engine_host: Option<String>,
+    /// Runs a headless host of the workflow engine for one project, with no window: the project
+    /// with this id, or (given no id) the project of the checkout named by `--checkout`.
+    #[arg(long, hide = true, value_name = "PROJECT_ID", num_args = 0..=1)]
+    engine_host: Option<Option<String>>,
+
+    /// With `--engine-host` and no project id, the checkout of the project's repository whose
+    /// `main` says where the project's state lives. Exits 3 when the project cannot run there.
+    #[arg(
+        long,
+        hide = true,
+        value_name = "PATH",
+        requires = "engine_host",
+        conflicts_with_all = ["probe", "read"]
+    )]
+    checkout: Option<PathBuf>,
 
     /// Runs the watchers of one project over its writer's snapshot, with no window.
     #[arg(
@@ -2028,14 +2044,12 @@ fn send_open_request(socket: &std::os::unix::net::UnixDatagram, args: &Args) -> 
             .map(|pair| [absolute(&pair[0]), absolute(&pair[1])])
             .collect(),
         diff_all,
-        wsl: None,
         wait: false,
         // The classic behavior never asks which one to use, which a launch with no one to ask
         // would have to answer for the person.
         open_behavior: cli::OpenBehavior::Classic,
         env: None,
         user_data_dir: args.user_data_dir.clone(),
-        dev_container: args.dev_container,
         cwd: std::env::current_dir().ok(),
         new_window: false,
     };
@@ -2153,6 +2167,9 @@ fn load_user_themes_in_background(fs: Arc<dyn fs::Fs>, cx: &mut App) {
                 let Some(theme_path) = theme_path.log_err() else {
                     continue;
                 };
+                if !theme_settings::is_user_theme_file(&theme_path) {
+                    continue;
+                }
                 let Some(bytes) = fs.load_bytes(&theme_path).await.log_err() else {
                     continue;
                 };
@@ -2177,6 +2194,9 @@ fn watch_themes(fs: Arc<dyn fs::Fs>, cx: &mut App) {
 
         while let Some(paths) = events.next().await {
             for event in paths {
+                if !theme_settings::is_user_theme_file(&event.path) {
+                    continue;
+                }
                 if fs.metadata(&event.path).await.ok().flatten().is_some() {
                     let theme_registry = cx.update(|cx| ThemeRegistry::global(cx));
                     if let Some(bytes) = fs.load_bytes(&event.path).await.log_err()
@@ -2298,4 +2318,30 @@ fn force_backtrace() {
             std::process::exit(1);
         }
     }));
+}
+
+#[cfg(test)]
+mod url_arg_tests {
+    use super::parse_url_arg;
+
+    #[test]
+    fn test_ssh_url_argument_is_passed_through() {
+        assert_eq!(parse_url_arg("ssh://me@host/tmp"), "ssh://me@host/tmp");
+        assert_eq!(parse_url_arg("bongos://open"), "bongos://open");
+    }
+}
+
+/// `bongos --person-proof <plan document>`: the proof of a person the `github` words of a person's
+/// own command acquire, in a headless app of kind person command (see
+/// `bongos_engine_start::person_proof`). It runs before the arguments are parsed and exits.
+fn run_person_proof_if_invoked() {
+    let args: Vec<String> = env::args().skip(1).collect();
+    let Some(plan) = bongos_engine_start::person_proof::requested(&args) else {
+        return;
+    };
+    // The data directory as the app chooses it, for the approvals directory: `$BONGOS_DATA_DIR`.
+    if let Some(dir) = bongos_server_model::data_dir_override(None) {
+        paths::set_custom_data_dir(&dir);
+    }
+    bongos_engine_start::person_proof::run(plan)
 }

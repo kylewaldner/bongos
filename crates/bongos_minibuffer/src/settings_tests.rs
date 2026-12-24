@@ -15,7 +15,7 @@ use workspace::{
 use crate::MinibufferSettings;
 
 /// The default of `minibuffer.enabled_for`: every surface the minibuffer hosts.
-const DEFAULT_ROUTES: [&str; 42] = [
+const DEFAULT_ROUTES: [&str; 47] = [
     "command_palette",
     "file_finder",
     "tab_switcher",
@@ -42,8 +42,12 @@ const DEFAULT_ROUTES: [&str; 42] = [
     "set_style",
     "scratch_sort",
     "scratch_delete",
+    "scratch_rename",
     "scratch_buffer_name",
     "scratch_write_file",
+    "scratch_save_where",
+    "scratch_save_name",
+    "scratch_save_project",
     "scratch_overwrite",
     "notes_list",
     "notes_title",
@@ -58,6 +62,7 @@ const DEFAULT_ROUTES: [&str; 42] = [
     "notion_push",
     "notion_confirm",
     "notion_new_page",
+    "setup_repository_path",
 ];
 
 fn use_default_settings(cx: &mut TestAppContext) {
@@ -330,4 +335,12 @@ async fn minibuffer_style_profile_overrides_user_and_switching_flips_it(cx: &mut
 
     cx.update(|cx| cx.remove_global::<ActiveSettingsProfileName>());
     assert_eq!(style_setting(cx), MinibufferStyle::Minibuffer);
+}
+
+#[test]
+fn route_names_are_the_ones_the_settings_schema_offers() {
+    assert_eq!(
+        DEFAULT_ROUTES.as_slice(),
+        settings::settings_content::ui_meta::MINIBUFFER_ROUTES
+    );
 }

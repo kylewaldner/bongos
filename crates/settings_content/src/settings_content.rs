@@ -11,6 +11,7 @@ mod serde_helper;
 mod terminal;
 mod theme;
 mod title_bar;
+pub mod ui_meta;
 mod workspace;
 
 pub use action::{ActionName, ActionWithArguments, CommandAliasTarget};
@@ -50,7 +51,12 @@ macro_rules! settings_overrides {
     ) => {
         $(#[$attr])*
         pub struct $name {
-            $(pub $field: Option<Box<SettingsContent>>,)*
+            // Each override repeats every setting, so the settings editor would show each one
+            // eight times; it is edited in the settings file.
+            $(
+                #[schemars(extend("x-hidden" = "Each release channel and platform override repeats every setting; edit the overrides in the settings file."))]
+                pub $field: Option<Box<SettingsContent>>,
+            )*
         }
 
         impl $name {
@@ -67,7 +73,7 @@ macro_rules! settings_overrides {
         }
     }
 }
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::hash::Hash;
 use std::sync::Arc;
 pub use util::serde::default_true;
@@ -129,9 +135,6 @@ pub struct SettingsContent {
     #[serde(flatten)]
     pub editor: EditorSettingsContent,
 
-    #[serde(flatten)]
-    pub remote: RemoteSettingsContent,
-
     /// Settings related to the file finder.
     pub file_finder: Option<FileFinderSettingsContent>,
 
@@ -149,16 +152,12 @@ pub struct SettingsContent {
     /// Configuration of audio in bongos.
     pub audio: Option<AudioSettingsContent>,
 
-    /// Inert in bongos, which never checks for updates; this key does nothing.
-    ///
-    /// Default: true
-    pub auto_update: Option<bool>,
-
     /// This base keymap settings adjusts the default keybindings in bongos to be similar
     /// to other common code editors. By default, bongos uses the Emacs keymap; the "VSCode"
     /// setting gives a keymap that closely follows VSCode's, with minor adjustments.
     ///
     /// Default: Emacs
+    #[schemars(extend("x-section" = "General"))]
     pub base_keymap: Option<BaseKeymapContent>,
 
     /// Settings of the Emacs mode.
@@ -184,8 +183,6 @@ pub struct SettingsContent {
     /// Settings for the markdown editor: the live view of markdown buffers.
     pub markdown: Option<MarkdownSettingsContent>,
 
-    pub repl: Option<ReplSettingsContent>,
-
     /// Whether or not to enable Helix mode.
     ///
     /// Default: false
@@ -198,6 +195,8 @@ pub struct SettingsContent {
     /// Default: on_typing_and_action
     pub hide_mouse: Option<HideMouseMode>,
 
+    /// Settings specific to journaling.
+    #[schemars(extend("x-hidden" = "Nothing in bongos reads the journal settings, so changing them has no effect."))]
     pub journal: Option<JournalSettingsContent>,
 
     /// A map of log scopes to the desired log level.
@@ -206,6 +205,10 @@ pub struct SettingsContent {
     /// Example: {"log": {"client": "warn"}}
     pub log: Option<HashMap<String, String>>,
 
+    /// How the selection count reads in the status bar: `short` ("2 s, 15 l, 32 c") or `long`
+    /// ("2 selections, 15 lines, 32 characters").
+    ///
+    /// Default: long
     pub line_indicator_format: Option<LineIndicatorFormat>,
 
     pub language_models: Option<AllLanguageModelSettingsContent>,
@@ -220,22 +223,22 @@ pub struct SettingsContent {
     /// Configuration for Node-related features
     pub node: Option<NodeBinarySettings>,
 
+    /// The proxy that bongos uses for its network requests, such as `socks5h://localhost:10808`
+    /// or `http://127.0.0.1:10809`. Leave it empty to use the proxy of the system's environment
+    /// variables.
+    ///
+    /// Default: ""
     pub proxy: Option<String>,
-
-    /// The URL of the bongos server to connect to.
-    pub server_url: Option<String>,
 
     /// The URL used as the key for credential storage.
     ///
-    /// When set, credentials are stored under this URL instead of `server_url`.
+    /// When set, credentials are stored under this URL instead of the server URL.
     /// This allows running multiple bongos instances side by side without them
     /// overwriting each other's keychain entries.
     pub credentials_url: Option<String>,
 
     /// Configuration for session-related features
     pub session: Option<SessionSettingsContent>,
-    /// Control what info is collected by bongos.
-    pub telemetry: Option<TelemetrySettingsContent>,
 
     /// Configuration of the terminal in bongos.
     pub terminal: Option<TerminalSettingsContent>,
@@ -246,9 +249,6 @@ pub struct SettingsContent {
     ///
     /// Default: false
     pub vim_mode: Option<bool>,
-
-    // Settings related to calls in bongos
-    pub calls: Option<CallSettingsContent>,
 
     /// Settings for the which-key popup.
     pub which_key: Option<WhichKeySettingsContent>,
@@ -275,6 +275,13 @@ pub struct SettingsContent {
     /// Settings for project repositories: a project's definitions kept in a git repository.
     pub project_repository: Option<ProjectRepositorySettingsContent>,
 
+    /// Settings for project authority: who may write a project's state, and how a refused
+    /// write is retried.
+    pub project_authority: Option<ProjectAuthoritySettingsContent>,
+
+    /// Settings for GitHub-hosted lanes: lanes that run as workflow jobs on GitHub.
+    pub github_lanes: Option<GithubLanesSettingsContent>,
+
     /// Settings for chat sessions: agent CLIs run in terminals and recorded under a task's
     /// `chats/` directory.
     pub chats: Option<ChatsSettingsContent>,
@@ -287,6 +294,10 @@ pub struct SettingsContent {
 
     /// Settings for the Linear sync of tasks.
     pub linear: Option<LinearSettingsContent>,
+
+    /// Settings for the Slack integration.
+    pub slack: Option<SlackSettingsContent>,
+
     /// Settings for the Notion sync of documents.
     pub notion: Option<NotionSettingsContent>,
     /// Settings for workflows: runs of node graphs on a task.
@@ -294,6 +305,9 @@ pub struct SettingsContent {
 
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
+
+    /// Settings for task groups that own one branch for their children.
+    pub task_groups: Option<TaskGroupsSettingsContent>,
 
     /// Settings for the long-lived server: one bongos instance that outlives its windows.
     pub server: Option<ServerSettingsContent>,
@@ -305,6 +319,7 @@ pub struct SettingsContent {
     pub notes: Option<NotesSettingsContent>,
 
     /// Settings for the IDE MCP server: lets agent sessions call back into the IDE.
+    #[schemars(extend("x-section" = "MCP"))]
     pub mcp: Option<McpSettingsContent>,
 
     /// Settings for graph edits: workflow steps that change the task graph.
@@ -349,7 +364,21 @@ pub struct SettingsContent {
     /// Settings for confining jobs (agent steps and task checks) to their job tree.
     pub confinement: Option<ConfinementSettingsContent>,
 
+    /// Settings for first-run setup: the screen that asks for a keymap, a prompt style and
+    /// repositories on the first start.
+    pub setup: Option<SetupSettingsContent>,
+
+    /// Settings for the settings editor: the screen that lists every setting and edits the
+    /// settings file.
+    pub settings_editor: Option<SettingsEditorSettingsContent>,
+
+    /// Settings for the shell environment: whether bongos takes the PATH and environment of
+    /// your login shell, and the folders put on PATH ahead of it.
+    #[schemars(extend("x-section" = "General"))]
+    pub shell_environment: Option<ShellEnvironmentSettingsContent>,
+
     /// Settings for signed, verifiable person approvals of changes.
+    #[schemars(extend("x-hidden" = "Signed approvals are always enforced, so the only setting here is removed and ignored."))]
     pub approval_integrity: Option<ApprovalIntegritySettingsContent>,
 
     /// Settings related to Vim mode in bongos.
@@ -376,7 +405,7 @@ pub struct SettingsContent {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct InstrumentationSettingsContent {
     /// Configuration for the performance profiler, accessed via the
-    /// `zed: open performance profiler` action.
+    /// `bongos: open performance profiler` action.
     pub performance_profiler: Option<PerformanceProfilerSettingsContent>,
 }
 
@@ -521,6 +550,7 @@ pub struct UserSettingsContent {
     #[serde(flatten)]
     pub platform_overrides: PlatformOverrides,
 
+    /// Named settings profiles. A profile overrides settings while it is switched on.
     #[serde(default)]
     pub profiles: IndexMap<String, SettingsProfile>,
 }
@@ -600,30 +630,11 @@ pub struct AudioSettingsContent {
     /// Select specific output audio device.
     #[serde(rename = "experimental.output_audio_device")]
     pub output_audio_device: Option<AudioOutputDeviceName>,
-    /// Select specific input audio device.
-    #[serde(rename = "experimental.input_audio_device")]
-    pub input_audio_device: Option<AudioInputDeviceName>,
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
 #[serde(transparent)]
 pub struct AudioOutputDeviceName(pub Option<String>);
-
-impl AsRef<Option<String>> for AudioInputDeviceName {
-    fn as_ref(&self) -> &Option<String> {
-        &self.0
-    }
-}
-
-impl From<Option<String>> for AudioInputDeviceName {
-    fn from(value: Option<String>) -> Self {
-        Self(value)
-    }
-}
-
-#[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
-#[serde(transparent)]
-pub struct AudioInputDeviceName(pub Option<String>);
 
 impl AsRef<Option<String>> for AudioOutputDeviceName {
     fn as_ref(&self) -> &Option<String> {
@@ -634,35 +645,6 @@ impl AsRef<Option<String>> for AudioOutputDeviceName {
 impl From<Option<String>> for AudioOutputDeviceName {
     fn from(value: Option<String>) -> Self {
         Self(value)
-    }
-}
-
-/// Bongos sends no telemetry or crash reports.
-#[with_fallible_options]
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, Debug, MergeFrom)]
-pub struct TelemetrySettingsContent {
-    /// Inert. Bongos sends no crash reports or debug info.
-    ///
-    /// Default: true
-    pub diagnostics: Option<bool>,
-    /// Inert. Bongos sends no usage data.
-    ///
-    /// Default: true
-    pub metrics: Option<bool>,
-    /// Allow sending requests to Anthropic models that cannot be offered with
-    /// Zero Data Retention.
-    ///
-    /// Default: false
-    pub anthropic_retention: Option<bool>,
-}
-
-impl Default for TelemetrySettingsContent {
-    fn default() -> Self {
-        Self {
-            diagnostics: Some(true),
-            metrics: Some(true),
-            anthropic_retention: Some(false),
-        }
     }
 }
 
@@ -679,7 +661,9 @@ pub struct DebuggerSettingsContent {
     pub save_breakpoints: Option<bool>,
     /// Time in milliseconds until timeout error when connecting to a TCP debug adapter
     ///
-    /// Default: 2000ms
+    /// The timeout is in milliseconds.
+    ///
+    /// Default: 2000
     pub timeout: Option<u64>,
     /// Whether to log messages between active debug adapters and bongos
     ///
@@ -716,21 +700,6 @@ pub enum SteppingGranularity {
     Line,
     /// The step should allow one instruction to execute (e.g. one x86 instruction).
     Instruction,
-}
-
-/// Configuration of voice calls in bongos.
-#[with_fallible_options]
-#[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
-pub struct CallSettingsContent {
-    /// Whether the microphone should be muted when joining a channel or a call.
-    ///
-    /// Default: false
-    pub mute_on_join: Option<bool>,
-
-    /// Whether your current project should be shared when joining an empty channel.
-    ///
-    /// Default: false
-    pub share_on_join: Option<bool>,
 }
 
 #[with_fallible_options]
@@ -907,6 +876,9 @@ pub enum StatusStyle {
     Copy, Clone, Default, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq,
 )]
 pub struct ScrollbarSettings {
+    /// When to show the scrollbar. Leave it unset to inherit the editor scrollbar settings.
+    ///
+    /// Default: null
     pub show: Option<ShowScrollbar>,
 }
 
@@ -916,7 +888,7 @@ pub struct MessageEditorSettings {
     /// Whether to automatically replace emoji shortcodes with emoji characters.
     /// For example: typing `:wave:` gets replaced with `👋`.
     ///
-    /// Default: false
+    /// Default: true
     pub auto_replace_emoji_shortcode: Option<bool>,
 }
 
@@ -998,15 +970,34 @@ pub enum FileFinderWidthContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, PartialEq, Debug, JsonSchema, MergeFrom)]
 pub struct VimSettingsContent {
+    /// The mode that Vim mode starts in.
+    ///
+    /// Default: normal
     pub default_mode: Option<ModeContent>,
+    /// Whether line numbers are relative in normal and visual mode and absolute in insert mode.
+    ///
+    /// Default: false
     pub toggle_relative_line_numbers: Option<bool>,
     pub use_system_clipboard: Option<UseSystemClipboard>,
+    /// Whether `f` and `t` ignore case unless the typed character is upper case.
+    ///
+    /// Default: false
     pub use_smartcase_find: Option<bool>,
+    /// Whether `/` and `?` search with regular expressions.
+    ///
+    /// Default: true
     pub use_regex_search: Option<bool>,
     /// When enabled, the `:substitute` command replaces all matches in a line
     /// by default. The 'g' flag then toggles this behavior.,
     pub gdefault: Option<bool>,
+    /// Digraphs to add to the built-in ones, as a map of the two typed characters to the
+    /// character they produce.
+    ///
+    /// Default: {}
     pub custom_digraphs: Option<HashMap<String, Arc<str>>>,
+    /// How long the yanked text stays highlighted, in milliseconds. Zero turns the highlight off.
+    ///
+    /// Default: 200
     pub highlight_on_yank_duration: Option<u64>,
     pub cursor_shape: Option<CursorShapeSettings>,
     /// When enabled, edit predictions are shown in Vim normal mode.
@@ -1137,7 +1128,7 @@ pub enum HourFormat {
 pub struct OutlinePanelSettingsContent {
     /// Customize default width (in pixels) taken by outline panel
     ///
-    /// Default: 240
+    /// Default: 300
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     pub default_width: Option<f32>,
     /// Whether to show file icons in the outline panel.
@@ -1268,39 +1259,6 @@ pub enum ImageFileSizeUnit {
 }
 
 #[with_fallible_options]
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq)]
-pub struct RemoteSettingsContent {
-    pub ssh_connections: Option<Vec<SshConnection>>,
-    pub wsl_connections: Option<Vec<WslConnection>>,
-    pub dev_container_connections: Option<Vec<DevContainerConnection>>,
-    pub read_ssh_config: Option<bool>,
-    pub use_podman: Option<bool>,
-    /// Whether to build dev container images with BuildKit.
-    ///
-    /// When unset, bongos auto-detects BuildKit by probing for the `buildx` CLI
-    /// plugin. Set to `false` to force the classic Docker builder, which is
-    /// required for Docker-compatible engines that lack an integrated BuildKit
-    /// (e.g. Apple Container via a Docker-API bridge), where BuildKit builds
-    /// cannot resolve locally-built images.
-    ///
-    /// Default: null (auto-detect)
-    pub dev_container_use_buildkit: Option<bool>,
-}
-
-#[with_fallible_options]
-#[derive(
-    Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq, JsonSchema, MergeFrom, Hash,
-)]
-pub struct DevContainerConnection {
-    pub name: String,
-    pub remote_user: String,
-    pub container_id: String,
-    pub use_podman: bool,
-    pub extension_ids: Vec<String>,
-    pub remote_env: BTreeMap<String, String>,
-}
-
-#[with_fallible_options]
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, JsonSchema, MergeFrom)]
 pub struct SshConnection {
     pub host: String,
@@ -1349,36 +1307,6 @@ pub struct SshPortForwardOption {
     pub remote_port: u16,
 }
 
-/// Settings for configuring REPL display and behavior.
-#[with_fallible_options]
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
-pub struct ReplSettingsContent {
-    /// Maximum number of lines to keep in REPL's scrollback buffer.
-    /// Clamped with [4, 256] range.
-    ///
-    /// Default: 32
-    pub max_lines: Option<usize>,
-    /// Maximum number of columns to keep in REPL's scrollback buffer.
-    /// Clamped with [20, 512] range.
-    ///
-    /// Default: 128
-    pub max_columns: Option<usize>,
-    /// Whether to show small single-line outputs inline instead of in a block.
-    ///
-    /// Default: true
-    pub inline_output: Option<bool>,
-    /// Maximum number of characters for an output to be shown inline.
-    /// Only applies when `inline_output` is true.
-    ///
-    /// Default: 50
-    pub inline_output_max_length: Option<usize>,
-    /// Maximum number of lines of output to display before scrolling.
-    /// Set to 0 to disable output height limits.
-    ///
-    /// Default: 0
-    pub output_max_height_lines: Option<usize>,
-}
-
 /// Settings for configuring the which-key popup behaviour.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct WhichKeySettingsContent {
@@ -1388,7 +1316,7 @@ pub struct WhichKeySettingsContent {
     pub enabled: Option<bool>,
     /// Delay in milliseconds before showing the which-key popup.
     ///
-    /// Default: 700
+    /// Default: 1000
     pub delay_ms: Option<u64>,
 }
 
@@ -1397,15 +1325,17 @@ pub struct WhichKeySettingsContent {
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct MinibufferSettingsContent {
     /// The prompts that open in the minibuffer at the bottom of the window instead of a centered
-    /// modal. Names: `command_palette`, `file_finder`, `tab_switcher`, `work`, `messages`,
-    /// `key_hint`. Remove a name to bring that prompt back as a centered modal. While the list
-    /// is empty there is no minibuffer, nothing is routed to it and its commands are hidden.
+    /// modal. Remove a name to bring that prompt back as a centered modal. While the list is
+    /// empty there is no minibuffer, nothing is routed to it and its commands are hidden. A name
+    /// this version does not know is kept and reported, never dropped.
     ///
-    /// Default: ["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint"]
+    /// Every route name is on unless the settings file says otherwise.
+    #[schemars(schema_with = "minibuffer_routes_schema")]
     pub enabled_for: Option<Vec<String>>,
     /// The most candidate rows the minibuffer shows at once.
     ///
     /// Default: 15
+    #[schemars(range(min = 1, max = 100))]
     pub max_rows: Option<usize>,
     /// Whether the minibuffer shows the number of matches in front of the prompt.
     ///
@@ -1424,8 +1354,17 @@ pub struct MinibufferSettingsContent {
     /// Where routed prompts open: `modal` opens pickers in a centered dialog and keeps inline
     /// questions in the strip; `minibuffer` opens every routed prompt in the strip.
     ///
-    /// Default: minibuffer
+    /// Default: modal
+    #[schemars(extend("x-section" = "General"))]
     pub style: Option<MinibufferStyleContent>,
+}
+
+/// The schema of `minibuffer.enabled_for`: a list whose items are the known route names.
+fn minibuffer_routes_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "type": ["array", "null"],
+        "items": { "type": "string", "enum": crate::ui_meta::MINIBUFFER_ROUTES },
+    })
 }
 
 /// Where routed prompts open.
@@ -1489,7 +1428,7 @@ pub struct UndoTreeSettingsContent {
     pub node_limit: Option<usize>,
     /// How edits are grouped into undo states: "emacs" or "zed".
     ///
-    /// Default: "zed"
+    /// Default: emacs
     pub grouping: Option<UndoGroupingContent>,
 }
 
@@ -1505,11 +1444,16 @@ pub struct ScratchBuffersSettingsContent {
     /// between 1 and 1024.
     ///
     /// Default: 64
+    #[schemars(range(min = 1, max = 1024))]
     pub append_limit_mb: Option<u64>,
     /// A scratch buffer with more characters than this is named in the quit notice.
     ///
     /// Default: 200
     pub quit_notice_chars: Option<usize>,
+    /// Whether saving a scratch buffer asks for a name and keeps it as a note.
+    ///
+    /// Default: true
+    pub save_flow: Option<bool>,
 }
 
 /// Settings for the buffer list.
@@ -1556,18 +1500,23 @@ pub struct WorkSettingsContent {
     /// Default width of the Work window, in pixels.
     ///
     /// Default: 320
+    #[schemars(range(min = 100.0, max = 2000.0))]
     pub default_width: Option<f32>,
     /// The repositories tasks can name. A task finds its repository from its own `repository`
     /// field, then its ancestors', then its project's.
     ///
     /// Default: []
+    #[schemars(extend("x-section" = "General"))]
     pub repositories: Option<Vec<WorkRepositoryContent>>,
     /// Where the worktrees of tasks go when a repository names no `worktree_root` of its own. A
     /// path template: `{repo}` is the repository's name and `{slug}` the task's slug (appended
     /// when missing), `~` is the home directory, and a relative path is relative to the parent
     /// of the repository's checkout.
     ///
-    /// Default: null, the central directory
+    /// Leave it unset to use the central directory.
+    ///
+    /// Default: null
+    #[schemars(extend("x-kind" = "template"))]
     pub default_worktree_root: Option<String>,
     /// Whether dependency edges between tasks that are not siblings are read and written.
     ///
@@ -1579,14 +1528,118 @@ pub struct WorkSettingsContent {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct ProjectRepositoryLayoutContent {
+    /// The folder of the project's git repository. A path template.
+    ///
     /// Default: "{folder}/repository"
+    #[schemars(extend("x-kind" = "template"))]
     pub repository: Option<String>,
+    /// The folder of the project's working copies. A path template.
+    ///
     /// Default: "{folder}/working-copies"
+    #[schemars(extend("x-kind" = "template"))]
     pub working_copies: Option<String>,
+    /// The folder of the project's saved state. A path template.
+    ///
     /// Default: "{folder}/state"
+    #[schemars(extend("x-kind" = "template"))]
     pub state: Option<String>,
+    /// The folder of the project's own files. A path template.
+    ///
     /// Default: "{folder}/files"
+    #[schemars(extend("x-kind" = "template"))]
     pub files: Option<String>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ProjectAuthoritySettingsContent {
+    /// Whether project authority is on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// How many times a refused write is retried; a project's `state.retry_max` wins.
+    ///
+    /// Default: 5
+    pub retry_max: Option<u32>,
+    /// The ceiling of the first wait before a retry, in milliseconds; it doubles for each
+    /// further retry. A project's `state.retry_base_delay_ms` wins.
+    ///
+    /// Default: 200
+    pub retry_base_delay_ms: Option<u32>,
+    /// The ceiling no wait exceeds, in milliseconds. A project's `state.retry_max_delay_ms` wins.
+    ///
+    /// Default: 5000
+    pub retry_max_delay_ms: Option<u32>,
+    /// How many seconds after a fetch of the remote state a value still counts as read from the
+    /// remote; older values are shown as read from the cache.
+    ///
+    /// Default: 10
+    pub fresh_seconds: Option<u64>,
+    /// How many seconds pass between two automatic refreshes of the cache from the remote.
+    ///
+    /// Default: 60
+    pub refresh_interval_seconds: Option<u64>,
+    /// How many remote writes (pushes, lock renewals among them) this machine starts in any
+    /// sliding minute; a write over it waits for the window and is never dropped.
+    ///
+    /// Default: 6
+    pub max_writes_per_minute: Option<u32>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GithubLanesSettingsContent {
+    /// Whether GitHub-hosted lanes are on. While it is off, nothing here is used.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// How many seconds pass between two polls of the pull requests of hosted lanes.
+    ///
+    /// Default: 120
+    pub pr_poll_seconds: Option<u32>,
+    /// How many seconds pass between two refreshes of the status of hosted lanes.
+    ///
+    /// Default: 60
+    pub status_refresh_seconds: Option<u32>,
+    /// Whether a hosted lane may fan its work out over several hosted jobs.
+    ///
+    /// Default: true
+    pub fan_out: Option<bool>,
+    /// The headless setup of a hosted project.
+    pub setup: Option<GithubLanesSetupSettingsContent>,
+}
+
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct GithubLanesSetupSettingsContent {
+    /// Whether the setup runs without a window.
+    ///
+    /// Default: true
+    pub headless: Option<bool>,
+    /// How many times a call to the forge is tried before the setup gives up.
+    ///
+    /// Default: 3
+    pub api_attempts: Option<u32>,
+    /// Seconds one call to the forge may take.
+    ///
+    /// Default: 30
+    pub api_timeout_seconds: Option<u32>,
+    /// Seconds the setup waits for the generated files to appear in the repository.
+    ///
+    /// Default: 600
+    pub files_wait_seconds: Option<u32>,
+    /// Seconds the setup waits for the verification run to finish.
+    ///
+    /// Default: 600
+    pub verify_wait_seconds: Option<u32>,
+    /// Seconds between two polls while the setup waits.
+    ///
+    /// Default: 10
+    pub poll_seconds: Option<u32>,
+    /// Seconds the setup waits for the handoff statement.
+    ///
+    /// Default: 900
+    pub handoff_statement_seconds: Option<u32>,
 }
 
 #[with_fallible_options]
@@ -1594,52 +1647,107 @@ pub struct ProjectRepositoryLayoutContent {
 pub struct ProjectRepositorySettingsContent {
     /// Whether projects live in a git repository. While it is off, projects keep the old format.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// The folder new project folders go in; null is `<data dir>/projects`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub projects_dir: Option<String>,
     /// Where each part of a project folder goes, resolved once when the project is created.
     pub layout: Option<ProjectRepositoryLayoutContent>,
     /// Default: "work/"
+    #[schemars(extend("x-kind" = "name"))]
+    /// The prefix of the branches that hold a task's work.
+    ///
+    /// Default: "work/"
     pub branch_prefix: Option<String>,
     /// Default: "bongos/state"
+    #[schemars(extend("x-kind" = "name"))]
+    /// The branch that holds the project's saved state.
+    ///
+    /// Default: "bongos/state"
     pub state_branch: Option<String>,
+    /// Whether landing a task squashes its commits into one.
+    ///
     /// Default: true
     pub squash: Option<bool>,
+    /// Whether the branch of a landed task is kept.
+    ///
     /// Default: false
     pub keep_landed: Option<bool>,
+    /// Days without activity after which a working copy is stale.
+    ///
     /// Default: 14
     pub stale_after_days: Option<u32>,
+    /// Seconds a landing may wait in the queue before it gives up.
+    ///
     /// Default: 120
     pub queue_limit_seconds: Option<u32>,
+    /// The largest text file, in bytes, a landing accepts.
+    ///
     /// Default: 1048576
     pub text_file_limit_bytes: Option<u64>,
+    /// The largest image file, in bytes, a landing accepts.
+    ///
     /// Default: 5242880
     pub image_limit_bytes: Option<u64>,
     /// Regular expressions a landing refuses to let through.
+    ///
+    /// Default: [
+    ///   "AKIA[0-9A-Z]{16}",
+    ///   "gh[pousr]_[A-Za-z0-9]{36}",
+    ///   "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+    ///   "xox[abprs]-[A-Za-z0-9-]{10,}",
+    ///   "sk-ant-[A-Za-z0-9_-]{20,}",
+    ///   "sk-[A-Za-z0-9]{32,}"
+    /// ]
     pub secret_patterns: Option<Vec<String>>,
+    /// Whether a recorded judgment stays valid when the change after it touches unrelated files.
+    ///
     /// Default: true
     pub judgment_survives_unrelated: Option<bool>,
+    /// The fewest seconds between two snapshots of a working copy.
+    ///
     /// Default: 60
     pub min_snapshot_gap_seconds: Option<u32>,
+    /// Minutes before the first retry of a failed push.
+    ///
     /// Default: 5
     pub push_retry_min_minutes: Option<u32>,
+    /// The most minutes between two retries of a failed push.
+    ///
     /// Default: 60
     pub push_retry_max_minutes: Option<u32>,
+    /// Days after which old snapshots are thinned out.
+    ///
     /// Default: 30
     pub thinning_after_days: Option<u32>,
+    /// Days a replaced version is kept.
+    ///
     /// Default: 30
     pub replaced_keep_days: Option<u32>,
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
+    /// A folder that gets a copy of the run records. Null means no copy.
+    ///
+    /// Default: null
     pub run_record_copy_dir: Option<String>,
+    /// Minutes between two copies of the run records.
+    ///
     /// Default: 60
     pub run_record_copy_interval_minutes: Option<u32>,
+    /// The name of the project that holds one-off tasks.
+    ///
     /// Default: "One-offs"
+    #[schemars(extend("x-kind" = "name"))]
     pub oneoffs_project: Option<String>,
+    /// Whether creating a task asks for its work kind.
+    ///
     /// Default: false
     pub ask_work_kind: Option<bool>,
+    /// Minutes between automatic snapshots of a working copy.
+    ///
     /// Default: 15
     pub default_snapshot_interval_minutes: Option<u32>,
 }
@@ -1742,15 +1850,29 @@ pub struct LinearSettingsContent {
     pub enabled: Option<bool>,
 }
 
+/// Settings for the Slack integration.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SlackSettingsContent {
+    /// Whether the Slack integration is on. It is on by default, and enabling it starts nothing
+    /// by itself: bongos makes no request to Slack until you connect and run a Slack command,
+    /// step or chat request. While it is off, bongos makes no request to Slack and every Slack
+    /// command is hidden.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
 /// Settings for the Notion sync.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct NotionSettingsContent {
-    /// Whether the Notion sync is on. It is off by default. While it is off, bongos makes no
+    /// Whether the Notion sync is on. It is on by default, and nothing is requested from Notion
+    /// until you run a notion: command or add a Notion link. While it is off, bongos makes no
     /// request to Notion and every Notion command is hidden and only says "Notion sync is off
     /// (notion.enabled)".
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
 }
 
@@ -1767,7 +1889,67 @@ pub struct ScratchSettingsContent {
     /// 10000 are clamped.
     ///
     /// Default: 1000
+    #[schemars(range(min = 200, max = 10000))]
     pub autosave_delay: Option<u64>,
+}
+
+/// Settings for first-run setup.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SetupSettingsContent {
+    /// Whether the first-run setup screen can show on a first start.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
+/// Settings for the settings editor.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct SettingsEditorSettingsContent {
+    /// Whether the settings editor can be opened.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+}
+
+/// Settings for the shell environment.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ShellEnvironmentSettingsContent {
+    /// Use the PATH and environment of your login shell (run as a login shell in your home directory). Off keeps the environment bongos was started with.
+    ///
+    /// Default: true
+    pub inherit: Option<bool>,
+    /// Folders put on PATH ahead of the shell's, in this order; a missing folder is skipped.
+    ///
+    /// Default: []
+    pub extra_paths: Option<Vec<ExtraPathFolder>>,
+}
+
+/// A folder to put on PATH. It is a string in the settings file; `~` stands for the home
+/// directory.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct ExtraPathFolder(pub String);
+
+// A manual `JsonSchema` impl keeps the folder kind on the item schema of the array, inline,
+// rather than behind a `$ref` the settings editor would have to follow.
+impl JsonSchema for ExtraPathFolder {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "ExtraPathFolder".into()
+    }
+
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn json_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        schemars::json_schema!({
+            "type": "string",
+            "x-kind": "folder"
+        })
+    }
 }
 
 /// Settings for task notes.
@@ -1810,6 +1992,50 @@ pub struct McpSettingsContent {
     pub enabled: Option<bool>,
 }
 
+/// Settings for task groups that own one branch for their children.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct TaskGroupsSettingsContent {
+    /// Whether task groups may own a branch. While it is off, `[group_branch]` tables are not
+    /// acted on: the group commands are off and every step is cut from its usual base, not from
+    /// a group branch.
+    ///
+    /// Default: true
+    pub branches: Option<bool>,
+    /// How a step lands on its group branch: merged straight into it, or through a pull request
+    /// against it. A project's `[task_groups]` table and a group's own `landing` override it.
+    ///
+    /// Default: direct
+    pub landing: Option<LandingSetting>,
+    /// How many times a step's landing on its group branch is retried before the step halts,
+    /// naming the group branch.
+    ///
+    /// Default: 3
+    pub landing_retries: Option<u32>,
+    /// How many commits behind its base a group branch may fall before it is updated.
+    ///
+    /// Default: 50
+    pub update_when_behind: Option<u32>,
+    /// Seconds between two refreshes of a group branch's state.
+    ///
+    /// Default: 120
+    #[schemars(range(min = 1, max = 86400))]
+    pub refresh_interval_seconds: Option<u32>,
+}
+
+/// How a group branch lands.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, MergeFrom,
+)]
+#[serde(rename_all = "kebab-case")]
+pub enum LandingSetting {
+    /// Merge straight into the group branch.
+    #[default]
+    Direct,
+    /// Open a pull request against the group branch and merge it.
+    PullRequest,
+}
+
 /// Settings for lanes.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1822,6 +2048,7 @@ pub struct LanesSettingsContent {
     /// Seconds between two looks at the project for work a lane could take.
     ///
     /// Default: 60
+    #[schemars(range(min = 1, max = 86400))]
     pub reevaluate_interval: Option<u64>,
     /// Whether the engine host exits once every lane is idle and nothing is left to take.
     ///
@@ -1909,6 +2136,7 @@ pub struct LanesHostSettingsContent {
     /// Seconds an engine host with no lane running and no client waits before it exits.
     ///
     /// Default: 300
+    #[schemars(extend("x-restart" = true))]
     pub idle_exit_seconds: Option<u64>,
     /// Seconds a window waits for a starting engine host to answer.
     ///
@@ -1921,6 +2149,7 @@ pub struct LanesHostSettingsContent {
     /// The largest the engine host's log grows, in bytes, before it is rotated.
     ///
     /// Default: 1048576
+    #[schemars(extend("x-restart" = true))]
     pub log_max_bytes: Option<u64>,
 }
 
@@ -1937,10 +2166,12 @@ pub struct PoolsSettingsContent {
     /// The directory of the machine-wide pool store. Null means `pools` in the state directory.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub machine_store_dir: Option<String>,
     /// Milliseconds between two looks at a pool a request waits on.
     ///
     /// Default: 1000
+    #[schemars(extend("x-restart" = true))]
     pub poll_interval_ms: Option<u64>,
     /// Seconds to wait for the lock of the machine-wide pool store.
     ///
@@ -1980,6 +2211,10 @@ pub struct QueuesSettingsContent {
     ///
     /// Default: 10
     pub failures_kept: Option<u32>,
+    /// Whether queue items link to each other and to what they were made from.
+    ///
+    /// Default: true
+    pub links: Option<bool>,
 }
 
 /// Settings for triggers.
@@ -2145,6 +2380,7 @@ pub struct UnattendedRoutingSettingsContent {
     /// The routing table, relative to the project.
     ///
     /// Default: "routing/routing.toml"
+    #[schemars(extend("x-kind" = "file"))]
     pub table: Option<String>,
     /// The heaviest tier a step may use. Null means the heaviest declared tier.
     ///
@@ -2260,8 +2496,10 @@ pub struct UnattendedLedgerSettingsContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct UnattendedSamplerContent {
     /// The name the value is kept under.
+    #[schemars(extend("x-kind" = "name"))]
     pub name: String,
     /// The shell command to run.
+    #[schemars(extend("x-kind" = "command"))]
     pub run: String,
 }
 
@@ -2323,10 +2561,12 @@ pub struct SupervisionHealSettingsContent {
     /// Percent of the context window a heal may fill.
     ///
     /// Default: 60
+    #[schemars(range(min = 0, max = 100))]
     pub context_limit_percent: Option<u32>,
     /// The notes file of a workflow, relative to the project; `{workflow}` is the workflow's name.
     ///
     /// Default: "healing/{workflow}.md"
+    #[schemars(extend("x-kind" = "template"))]
     pub notes_path: Option<String>,
     /// Most lines of a notes file.
     ///
@@ -2378,6 +2618,7 @@ pub struct SupervisionWatchSettingsContent {
     /// Seconds between looks at the lanes.
     ///
     /// Default: 60
+    #[schemars(extend("x-restart" = true))]
     pub interval_seconds: Option<u64>,
     /// Minutes without progress before a job counts as stalled.
     ///
@@ -2392,6 +2633,7 @@ pub struct SupervisionWatchSettingsContent {
     /// Percent of free space a disk must regain before its alert is raised again.
     ///
     /// Default: 10
+    #[schemars(range(min = 0, max = 100))]
     pub disk_rearm_percent: Option<u32>,
     /// Minutes before an unanswered alert is repeated.
     ///
@@ -2400,6 +2642,7 @@ pub struct SupervisionWatchSettingsContent {
     /// Which alerts wake a person: "alerts", "jobs" (once per finished job) or "never".
     ///
     /// Default: "alerts"
+    #[schemars(extend("enum" = ["alerts", "jobs", "never", null]))]
     pub wake: Option<String>,
     /// Seconds an alert waits for more to join it.
     ///
@@ -2483,6 +2726,7 @@ pub struct SupervisionDiskFloorSettingsContent {
     /// Percent of the disk free.
     ///
     /// Default: 5
+    #[schemars(range(min = 0, max = 100))]
     pub min_percent: Option<u32>,
 }
 
@@ -2515,6 +2759,7 @@ pub struct WorkflowsSettingsContent {
     /// `<repo>/.bongos-worktrees/.runs/`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub worktrees_dir: Option<String>,
     /// The least free space, in MB, on the disk holding the run worktrees for a run to start.
     ///
@@ -2559,6 +2804,7 @@ pub struct WorkflowsSettingsContent {
     /// also means no cap.
     ///
     /// Default: null
+    #[schemars(extend("x-label" = "Run cost cap (USD)"))]
     pub run_max_cost_usd: Option<f64>,
     /// Passes of a loop whose route sets no `max_passes`.
     ///
@@ -2567,6 +2813,7 @@ pub struct WorkflowsSettingsContent {
     /// The directory that holds workflow definitions. Null means `~/.bongos/workflows`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub definitions_dir: Option<String>,
     /// MCP servers that agent nodes never get, by name.
     ///
@@ -2591,6 +2838,7 @@ pub struct WorkflowAgentsSettingsContent {
     /// Dollars an agent node may spend when it sets no `max_cost_usd`.
     ///
     /// Default: 5.0
+    #[schemars(extend("x-label" = "Max cost (USD)"))]
     pub max_cost_usd: Option<f64>,
     /// Minutes an agent node may run when it sets no `max_minutes`.
     ///
@@ -2621,6 +2869,7 @@ pub struct WorkflowCeilingsSettingsContent {
     /// The most dollars a node may declare.
     ///
     /// Default: 25.0
+    #[schemars(extend("x-label" = "Max cost (USD)"))]
     pub max_cost_usd: Option<f64>,
     /// The most minutes a node may declare.
     ///
@@ -2651,6 +2900,7 @@ pub struct WorkflowProgramsSettingsContent {
     /// The Python interpreter, 3.8 or newer. Null looks up `python3`, then `python`, on `PATH`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "command"))]
     pub python: Option<String>,
     /// Minutes a program node may run when it sets no `max_minutes`.
     ///
@@ -2727,6 +2977,7 @@ pub struct TaskChecksSettingsContent {
     /// folder, `checks/`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub output_dir: Option<String>,
     /// Days a run's output file is kept; the record stays after the file is deleted.
     ///
@@ -2768,6 +3019,7 @@ pub struct TaskChecksSettingsContent {
     /// `<data dir>/checks-scratch`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub scratch_dir: Option<String>,
     /// Milliseconds the tree key waits for edits to settle before it is computed again.
     ///
@@ -2777,6 +3029,16 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: 1000
     pub live_write_ms: Option<u32>,
+    /// The flaky test registry (`definitions/checks/flaky.toml`). A project without the file
+    /// behaves as if this were off.
+    ///
+    /// Default: true
+    pub flaky_registry: Option<bool>,
+    /// How many times the registry file's landing is tried again after master moved under it,
+    /// before the registry writer gives up.
+    ///
+    /// Default: 3
+    pub flaky_land_retries: Option<u32>,
 }
 
 /// Where the review panes sit.
@@ -2839,6 +3101,8 @@ pub struct ReviewSettingsContent {
     /// The GitHub command line program.
     ///
     /// Default: "gh"
+    #[schemars(extend("x-kind" = "command"))]
+    #[schemars(extend("x-label" = "GitHub command"))]
     pub gh_command: Option<String>,
     /// Seconds a `gh` call may run.
     ///
@@ -2884,6 +3148,7 @@ pub struct ReviewSettingsContent {
     /// folder under the data directory.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub mirror_dir: Option<String>,
 }
 
@@ -2997,6 +3262,64 @@ pub struct DiagramSettingsContent {
     ///
     /// Default: 2
     pub export_scale: Option<u32>,
+    /// Whether publishing a diagram as a web page is on. While false the publish commands are
+    /// hidden and only say "Diagram publishing is off (diagram.publish)".
+    ///
+    /// Default: true
+    pub publish: Option<bool>,
+    /// Whether a box bound to code links to its lines on GitHub, at the repository's HEAD, on a page.
+    ///
+    /// Default: false
+    pub publish_permalinks: Option<bool>,
+    /// The hosts a diagram may be published to.
+    ///
+    /// Default: ["claude.ai"]
+    pub publish_hosts: Option<Vec<String>>,
+    /// Seconds a publish may take before it gives up.
+    ///
+    /// Default: 600
+    pub publish_timeout_secs: Option<u32>,
+    /// Settings for diagram autocomplete suggestions.
+    pub suggestions: Option<DiagramSuggestionsContent>,
+}
+
+/// Settings for diagram autocomplete suggestions (user level only).
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct DiagramSuggestionsContent {
+    /// Whether suggestions are on.
+    ///
+    /// Default: true
+    pub enabled: Option<bool>,
+    /// The most model calls suggestions make.
+    ///
+    /// Default: 300
+    pub call_cap: Option<u32>,
+    /// The model that makes suggestions.
+    ///
+    /// Default: "claude-haiku-5-5"
+    pub model: Option<String>,
+    /// The address of a local model endpoint to use instead of the hosted model. Null uses the
+    /// hosted model.
+    ///
+    /// Default: null
+    pub local_endpoint: Option<String>,
+    /// Milliseconds to wait after the last edit before asking for a suggestion.
+    ///
+    /// Default: 600
+    pub idle_ms: Option<u32>,
+    /// How many suggestions one model process answers before a new one starts.
+    ///
+    /// Default: 30
+    pub turns_per_process: Option<u32>,
+    /// How many suggestions are shown before suggestions go quiet when too few were accepted.
+    ///
+    /// Default: 20
+    pub silence_after: Option<u32>,
+    /// The fewest accepted suggestions among the last `silence_after` that keeps suggestions on.
+    ///
+    /// Default: 1
+    pub silence_min_accepted: Option<u32>,
 }
 
 /// Settings for confining jobs to their job tree, scratch directory and declared directories.
@@ -3055,6 +3378,7 @@ pub struct ChatsSettingsContent {
     /// Default width of the Chats list window, in pixels.
     ///
     /// Default: 720
+    #[schemars(range(min = 100.0, max = 2000.0))]
     pub default_width: Option<f32>,
     /// Whether a dual-layout chat shows the prompts pane beside its terminal.
     ///
@@ -3073,6 +3397,7 @@ pub struct ChatsSettingsContent {
     /// The directory of session types. Null means `~/.bongos/chat-types`.
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
     pub types_dir: Option<String>,
     /// Whether running chats report their state to bongos over a private local socket (agent
     /// hooks). Set to false to fall back to estimating it from terminal output.
@@ -3098,6 +3423,7 @@ pub struct ChatAgentsContent {
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct ChatAgentContent {
     /// The program to run, looked up on `PATH` unless it is a path.
+    #[schemars(extend("x-kind" = "command"))]
     pub command: Option<String>,
     /// Arguments added to every launch of the agent.
     ///
@@ -3110,31 +3436,39 @@ pub struct ChatAgentContent {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct WorkRepositoryContent {
     /// The name tasks and projects use to refer to the repository.
+    #[schemars(extend("x-kind" = "name"))]
     pub name: String,
     /// The path of the repository's primary checkout, such as `~/src/invoicing`.
+    #[schemars(extend("x-kind" = "folder"))]
     pub path: String,
     /// A command that prepares a fresh worktree of the repository (installing dependencies, for
     /// example).
     ///
     /// Default: null
+    #[schemars(extend("x-kind" = "command"))]
     pub setup_command: Option<String>,
     /// Whether merging a task's PR completes its ships todo.
     ///
     /// Default: true
+    #[schemars(extend("default" = true))]
     pub merge_is_ship: Option<bool>,
     /// Whether the repository has deployments. When false, a new task defaults to the `pr-merge`
     /// kind instead of `pr-ship`.
     ///
     /// Default: true
+    #[schemars(extend("default" = true))]
     pub deployments: Option<bool>,
     /// The template of branch names. `{slug}` stands for the task's slug.
     ///
     /// Default: "{slug}"
+    #[schemars(extend("x-kind" = "template"))]
+    #[schemars(extend("default" = "{slug}"))]
     pub branch_template: Option<String>,
     /// Where the worktrees of this repository's tasks go, as a path template like
     /// `work.default_worktree_root`.
     ///
     /// Default: null, which uses `work.default_worktree_root`
+    #[schemars(extend("x-kind" = "template"))]
     pub worktree_root: Option<String>,
 }
 
@@ -3259,6 +3593,30 @@ mod base_keymap_tests {
 }
 
 #[cfg(test)]
+mod setup_settings_tests {
+    use super::SettingsContent;
+
+    #[test]
+    fn setup_enabled_parses_and_is_unset_when_absent() {
+        let content: SettingsContent =
+            serde_json::from_str(r#"{ "setup": { "enabled": true } }"#).unwrap();
+        assert_eq!(content.setup.and_then(|setup| setup.enabled), Some(true));
+
+        let content: SettingsContent = serde_json::from_str(r#"{ "setup": {} }"#).unwrap();
+        assert_eq!(content.setup.and_then(|setup| setup.enabled), None);
+
+        let content: SettingsContent = serde_json::from_str("{}").unwrap();
+        assert!(content.setup.is_none());
+        assert!(
+            !content
+                .setup
+                .and_then(|setup| setup.enabled)
+                .unwrap_or(false)
+        );
+    }
+}
+
+#[cfg(test)]
 mod base_keymap_variant_tests {
     use super::BaseKeymapContent;
 
@@ -3329,5 +3687,31 @@ mod removed_dock_keys_tests {
         );
         // The check sees a definition when there is one.
         assert!(text.contains("SidebarPlacement"));
+    }
+}
+
+#[cfg(test)]
+mod removed_repl_settings_tests {
+    use super::SettingsContent;
+
+    #[test]
+    fn the_settings_schema_has_no_jupyter_or_repl_key() {
+        let schema = schemars::schema_for!(SettingsContent);
+        let json = serde_json::to_value(&schema).unwrap();
+        let properties = json["properties"].as_object().unwrap();
+        assert!(!properties.contains_key("jupyter"));
+        assert!(!properties.contains_key("repl"));
+        let text = json.to_string();
+        assert!(!text.contains("JupyterContent"));
+        assert!(!text.contains("ReplSettingsContent"));
+    }
+
+    #[test]
+    fn a_settings_file_with_jupyter_and_repl_keys_still_parses() {
+        let parsed = serde_json::from_str::<SettingsContent>(
+            r#"{ "jupyter": { "enabled": true }, "repl": { "max_lines": 10 }, "helix_mode": true }"#,
+        )
+        .unwrap();
+        assert_eq!(parsed.helix_mode, Some(true));
     }
 }

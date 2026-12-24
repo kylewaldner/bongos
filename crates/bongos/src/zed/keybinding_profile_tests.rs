@@ -836,6 +836,36 @@ fn has_action_prefix(bindings: &[KeyBinding], prefix: &str) -> bool {
 }
 
 #[gpui::test]
+async fn the_authority_chords_resolve_under_vim_and_vscode(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let rows = [
+        ("p", "project::ShowAuthority"),
+        ("H", "project::HandOverAuthority"),
+        ("f", "project::RefreshFromRemote"),
+        ("u", "project::BreakLock"),
+    ];
+    for macos in [false, true] {
+        let vscode = Keymap::new(load_profile(BaseKeymap::VSCode, false, macos, cx));
+        let vim = Keymap::new(load_profile(BaseKeymap::Vim, true, macos, cx));
+        let leader = leader_keys(macos).join(" ");
+        for (key, action) in rows {
+            let input = format!("{leader} w g {key}");
+            let (names, pending) = resolve(&vscode, &input, &WORKSPACE);
+            assert_eq!(
+                names.first(),
+                Some(&action),
+                "vscode macos={macos}: {input}"
+            );
+            assert!(!pending, "vscode macos={macos}: {input}");
+            let input = format!("space w g {key}");
+            let (names, pending) = resolve(&vim, &input, &VIM_NORMAL);
+            assert_eq!(names.first(), Some(&action), "vim macos={macos}: {input}");
+            assert!(!pending, "vim macos={macos}: {input}");
+        }
+    }
+}
+
+#[gpui::test]
 async fn the_vim_profile_resolves_colon_and_the_space_leader(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for macos in [false, true] {

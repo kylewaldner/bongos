@@ -224,6 +224,7 @@ fn a_revision_comment_reaches_the_prompt() {
         by: "person".to_string(),
         edit: None,
         comment: Some("name the file".to_string()),
+        person_only: false,
     });
     let (_, stdin) = run(&world, &state, None).unwrap();
     assert!(stdin.starts_with("Triage the login bug."), "{stdin}");
@@ -266,6 +267,19 @@ fn a_missing_allowed_server_fails_naming_it() {
     let failure = run(&world, &RunState::default(), None).unwrap_err();
     assert_eq!(failure.reason, FailureReason::McpServerUnavailable);
     assert!(failure.detail.contains("github"), "{}", failure.detail);
+}
+
+#[test]
+fn a_variable_bound_to_an_engine_only_secret_fails_the_agent_node() {
+    let mut world = world();
+    world.binding.setup.env = vec![bongos_workflow_model::EnvEdit::Refused {
+        name: "WAKE".to_string(),
+        secret: "WAKE_TOKEN".to_string(),
+    }];
+    let failure = run(&world, &RunState::default(), None).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::PolicyUnenforced);
+    assert!(failure.detail.contains("WAKE_TOKEN"), "{}", failure.detail);
+    assert_eq!(failure.node, Some(NodeKey::new("triage", 1)));
 }
 
 #[test]

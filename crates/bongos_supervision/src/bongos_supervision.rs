@@ -14,18 +14,19 @@ pub mod estimate_writer;
 pub mod hand_off;
 pub mod heal_approval;
 pub mod heal_check;
-pub mod heal_command;
+pub mod heal_command_engine;
 pub mod heal_coordinator;
 pub mod heal_exporter;
 pub mod heal_guard;
 pub mod heal_handoff;
+pub mod heal_host_command;
 pub mod heal_hub;
 pub mod heal_landing;
 mod heal_landing_events;
 pub mod heal_notes;
 pub mod heal_overrun;
 pub mod heal_promote;
-mod heal_promote_command;
+pub mod heal_promote_engine;
 pub mod heal_recovery;
 pub mod heal_rerun;
 pub mod heal_rows;
@@ -36,9 +37,7 @@ mod heal_tiers;
 pub mod heal_triage;
 pub mod heal_wiring;
 pub mod notices;
-pub mod overrun_command;
 pub mod progress_input;
-pub mod roll_command;
 pub mod roll_coordinator;
 pub mod roll_mark;
 pub mod roll_rollout;
@@ -49,17 +48,17 @@ pub mod run_tests;
 pub mod sections;
 pub mod settings_rows;
 pub mod snapshot_writer;
-pub mod supervision_commands;
-pub mod supervision_dump;
 pub mod supervision_folders;
 pub mod supervision_participant;
 pub mod supervision_rows;
 mod supervision_settings;
 pub mod supervision_source;
-pub mod supervision_view;
 pub mod test_mode;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
 pub mod toast_tracker;
 pub mod toast_wiring;
+pub mod unattended_protected;
 pub mod watcher_folder;
 pub mod watcher_host;
 pub mod watcher_reader;
@@ -83,7 +82,7 @@ mod heal_approval_tests;
 #[cfg(test)]
 mod heal_check_tests;
 #[cfg(test)]
-mod heal_command_tests;
+mod heal_command_engine_tests;
 #[cfg(test)]
 mod heal_coordinator_tests;
 #[cfg(test)]
@@ -96,8 +95,6 @@ mod heal_landing_tests;
 mod heal_notes_tests;
 #[cfg(test)]
 mod heal_overrun_tests;
-#[cfg(test)]
-mod heal_promote_command_tests;
 #[cfg(test)]
 mod heal_promote_tests;
 #[cfg(test)]
@@ -113,13 +110,13 @@ mod heal_triage_tests;
 #[cfg(test)]
 mod heal_wiring_tests;
 #[cfg(test)]
+mod hosted_watch_tests;
+#[cfg(test)]
 mod notices_tests;
 #[cfg(test)]
 mod perf_tests;
 #[cfg(test)]
 mod progress_input_tests;
-#[cfg(test)]
-mod roll_command_tests;
 #[cfg(test)]
 mod roll_coordinator_tests;
 #[cfg(test)]
@@ -135,9 +132,9 @@ mod snapshot_writer_tests;
 #[cfg(test)]
 mod supervision_folders_tests;
 #[cfg(test)]
-mod supervision_view_tests;
-#[cfg(test)]
 mod test_mode_tests;
+#[cfg(test)]
+mod unattended_protected_tests;
 #[cfg(test)]
 mod wait_graph_starved_tests;
 #[cfg(test)]
@@ -160,7 +157,7 @@ pub use heal_approval::{
     HEALER_NOTES_HOOK, HEALER_PROTECTED_HOOK, HEALER_REVIEW_HOOK, Switch, heal_hooks,
     register_heal_hooks,
 };
-pub use heal_command::{HealCommand, apply_with, init_palette as init_heal_palette};
+pub use heal_command_engine::{HealCommand, apply_with};
 pub use heal_coordinator::{Coordinator, CoordinatorSeams, Outcome};
 pub use heal_exporter::HealExporter;
 pub use heal_guard::{HealGuard, register_heal_guard};
@@ -196,14 +193,17 @@ pub use supervision_settings::{
     DiskFloor, HealSettings, ReviewSettings, RollSettings, SupervisionSettings, Wake, WatchSettings,
 };
 pub use supervision_source::{StoreSupervision, SupervisionSource};
-pub use supervision_view::{SupervisionView, show_supervision_view};
+pub use unattended_protected::{
+    UNATTENDED_PROTECTED_HOOK, UnattendedProtected, register_unattended_protected,
+};
 pub use writer_wiring::{SupervisionWriter, init_writer};
 
 /// Registers the `supervision` settings, the `heal-tiers` and `compatibility-mark` landing
 /// checks, the `watchers`, `healing` and `supervision` definition folders, the approval hooks of
 /// heals' changes and the heal guard. The checks and hooks read whether supervision is on when
 /// they run, so a settings change is seen by the next one; while it is off they pass and have no
-/// opinion. The guard applies to every run the healer started, whatever the settings say.
+/// opinion. The guard applies to every run the healer started, whatever the settings say. The
+/// `unattended-protected` hook reads master's unattended-approvals setting instead.
 pub fn init(cx: &mut App) {
     install(cx);
 }
@@ -244,21 +244,58 @@ fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     .detach();
     LandingChecks::register(Arc::new(check.clone()), cx);
     LandingChecks::register(Arc::new(CompatibilityMarkCheck::new(switch.clone())), cx);
+    bongos_lanes::github_host::set_pass_watch(std::rc::Rc::new(hosted_watch_rules), cx);
     register_heal_hooks(
         &switch,
         Arc::new(heal_rows::ProjectStateRows::of_this_machine()),
         cx,
     );
+    register_unattended_protected(cx);
     register_heal_guard(cx);
     HealExporter::register(&switch);
     // The check works in the heal run's working copy of a project this process holds the writer
     // of, read through the app's heal wiring.
     let heal = heal_wiring::HealContext::global(cx);
     heal_check::register_heal_check(Arc::new(heal_wiring::RepoHealCheck(heal)), cx);
-    heal_command::install(cx);
+    heal_host_command::install(cx);
     progress_input::register(cx);
     test_mode::install(cx);
     (check, switch)
+}
+
+/// The rules of the hosted dispatcher pass's watchers step: the declarations in force over the
+/// project's `watchers/` files at the commit the pass reads (the shipped ones with the project's
+/// laid over them, as the watcher host reads them) and the thresholds the watch settings give.
+/// While supervision is off the pass has no watchers step.
+pub fn hosted_watch_rules(
+    files: Result<std::collections::BTreeMap<String, String>, String>,
+    cx: &mut App,
+) -> Option<bongos_lanes::github_host::PassWatchRules> {
+    let settings = SupervisionSettings::get_global(cx);
+    if !settings.enabled {
+        return None;
+    }
+    let handover = bongos_lanes::LanesSettings::try_get(cx)
+        .map_or(0, |lanes| lanes.host.handover_timeout.as_secs());
+    let long_hours = bongos_unattended::UnattendedRunsSettings::try_get(cx).map_or(0, |runs| {
+        u64::try_from(runs.waits.long.num_hours().max(0)).unwrap_or(0)
+    });
+    Some(bongos_lanes::github_host::PassWatchRules {
+        declarations: files.map(|files| watcher_declarations(&files)),
+        thresholds: watch_thresholds(&settings.watch, handover, long_hours),
+    })
+}
+
+/// The declarations in force over the project's `watchers/` files; one that does not check is
+/// left out (a shipped one it would replace stays) and logged.
+pub fn watcher_declarations(
+    files: &std::collections::BTreeMap<String, String>,
+) -> Vec<bongos_supervision_model::watchers::Declaration> {
+    let (declarations, problems) = watcher_folder::effective(files);
+    for (name, problem) in problems {
+        log::warn!("watchers: the declaration {name} is not used: {problem}");
+    }
+    declarations.into_values().collect()
 }
 
 /// The pass thresholds the `supervision.watch` settings give, over the built-in defaults;

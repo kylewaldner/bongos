@@ -639,6 +639,7 @@ fn a_revised_gate_reruns_the_node() {
         Event::GateOpened {
             key: review.clone(),
             question: "Ship this?".to_string(),
+            person_only: false,
         },
         Event::GateClosed {
             key: review.clone(),
@@ -1217,4 +1218,228 @@ fn the_scheduler_never_drives_a_dispatcher() {
             .ready
             .is_empty()
     );
+}
+
+/// [`per_item`] with `spread = true` on its fan-out, joined `all`.
+fn spread_text() -> String {
+    let text = per_item("all", Some(8));
+    assert_eq!(text.matches("width = 8 }").count(), 1);
+    text.replace("width = 8 }", "width = 8, spread = true }")
+}
+
+fn spreading() -> Limits {
+    Limits {
+        place_spread: true,
+        ..Limits::default()
+    }
+}
+
+fn scripted(run: &mut FakeRunner, count: usize) {
+    run.script("plan", [items(count)])
+        .script("work", [ok(json!({ "summary": "did it" }))])
+        .script("gather", [ok(json!({ "status": "joined" }))]);
+}
+
+/// The log of a spreading run whose `plan` listed `count` items, before any branch started.
+fn spread_log(count: usize) -> Vec<Event> {
+    let items: Vec<String> = (0..count).map(|index| format!("item {index}")).collect();
+    let plan = key("plan", 1);
+    vec![
+        Event::Created,
+        started(&plan),
+        finished(&plan, json!({ "items": items })),
+    ]
+}
+
+fn work_keys(count: u32) -> Vec<NodeKey> {
+    (0..count)
+        .map(|index| item("work", "plan", index))
+        .collect()
+}
+
+fn placed(keys: Vec<NodeKey>) -> Event {
+    Event::FanPlaced {
+        fan: key("plan", 1),
+        request: "request-1".to_string(),
+        keys,
+    }
+}
+
+fn returned(key: &NodeKey) -> Event {
+    Event::FanReturned {
+        key: key.clone(),
+        reason: "given back".to_string(),
+        lost: false,
+    }
+}
+
+fn spreads(commands: &[Command]) -> usize {
+    commands
+        .iter()
+        .filter(|command| matches!(command, Command::Spread { .. }))
+        .count()
+}
+
+#[test]
+fn a_spread_fan_out_without_place_spread_runs_as_a_plain_one() {
+    let mut plain = runner(&per_item("all", Some(8)));
+    scripted(&mut plain, 5);
+    assert_succeeded(&plain.run());
+    let mut spread = runner(&spread_text());
+    scripted(&mut spread, 5);
+    assert_succeeded(&spread.run());
+    assert_eq!(spread.commands, plain.commands);
+    assert_eq!(spread.events, plain.events);
+    assert_eq!(spreads(&spread.commands), 0);
+}
+
+#[test]
+fn place_spread_offers_every_branch_key_in_order_and_starts_none() {
+    let definition = definition(&spread_text());
+    let state = replay(&spread_log(5));
+    let expected = vec![Command::Spread {
+        fan: key("plan", 1),
+        keys: work_keys(5),
+    }];
+    assert_eq!(step(&definition, &state, &spreading(), 6), expected);
+    // Given again until the log places or keeps the fan.
+    assert_eq!(step(&definition, &state, &spreading(), 6), expected);
+    // Off, the same log starts the branches as a plain fan-out.
+    let plain = step(&definition, &state, &Limits::default(), 6);
+    assert_eq!(
+        plain,
+        work_keys(3)
+            .into_iter()
+            .map(Command::Start)
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn spread_placed_keys_never_start_here_and_their_finishes_merge_at_the_join() {
+    let definition = definition(&spread_text());
+    let mut events = spread_log(3);
+    events.push(placed(work_keys(3)));
+    let state = replay(&events);
+    assert_eq!(step(&definition, &state, &spreading(), 6), Vec::new());
+    let mut run = FakeRunner::with_events(definition, spreading(), events);
+    scripted(&mut run, 3);
+    assert_succeeded(&run.run());
+    assert_eq!(run.starts_of("work"), 0);
+    assert_eq!(spreads(&run.commands), 0);
+    assert_eq!(merges_asked(&run), 3);
+    assert_eq!(run.started, vec![key("gather", 1)]);
+    let state = run.state();
+    assert!(state.placed.is_empty() && state.running.is_empty());
+}
+
+#[test]
+fn a_kept_spread_starts_its_keys_as_plain_keys() {
+    let mut run = FakeRunner::new(definition(&spread_text()), spreading());
+    scripted(&mut run, 3);
+    assert_succeeded(&run.run());
+    assert_eq!(spreads(&run.commands), 1);
+    let kept = run
+        .events
+        .iter()
+        .filter(|event| {
+            matches!(event, Event::FanKept { fan, reason }
+                if *fan == key("plan", 1) && reason == "no placement seam")
+        })
+        .count();
+    assert_eq!(kept, 1);
+    for key in work_keys(3) {
+        assert_eq!(run.tries(&key), 1);
+    }
+    // The keep comes before any start of the fan's keys.
+    let kept_at = position(&run.events, |event| matches!(event, Event::FanKept { .. }));
+    let first_work = position(
+        &run.events,
+        |event| matches!(event, Event::NodeStarted { key, .. } if key.node == "work"),
+    );
+    assert!(kept_at < first_work);
+}
+
+#[test]
+fn a_spread_returned_key_starts_again_as_a_first_try_with_its_retries_whole() {
+    let definition = definition(&spread_text());
+    let keys = work_keys(3);
+    let mut events = spread_log(3);
+    events.push(placed(keys.clone()));
+    events.push(returned(&keys[0]));
+    let state = replay(&events);
+    assert!(!state.running.contains_key(&keys[0]));
+    assert!(
+        state
+            .finished
+            .iter()
+            .all(|finished| finished.key != keys[0])
+    );
+    assert_eq!(
+        step(&definition, &state, &spreading(), 6),
+        vec![Command::Start(keys[0].clone())]
+    );
+    // Two failures here are within the default two retries: the return spent none.
+    let mut run = FakeRunner::with_events(definition, spreading(), events);
+    scripted(&mut run, 3);
+    run.script_key(
+        keys[0].clone(),
+        [
+            Scripted::Fail(FailureReason::AgentExitedNonzero),
+            Scripted::Fail(FailureReason::AgentExitedNonzero),
+            ok(json!({ "summary": "third time" })),
+        ],
+    );
+    assert_succeeded(&run.run());
+    assert_eq!(run.tries(&keys[0]), 3);
+    let tries: Vec<u32> = run
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            Event::NodeStarted {
+                key, try_number, ..
+            } if *key == keys[0] => Some(*try_number),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tries, vec![1, 2, 3]);
+}
+
+#[test]
+fn a_spread_placed_key_holds_no_session_or_branch_slot() {
+    let limits = Limits {
+        max_parallel_branches: 1,
+        max_concurrent_sessions: Some(1),
+        ..spreading()
+    };
+    let keys = work_keys(3);
+    let mut events = spread_log(3);
+    events.push(placed(keys.clone()));
+    events.push(returned(&keys[0]));
+    events.push(returned(&keys[1]));
+    let mut run = FakeRunner::with_events(definition(&spread_text()), limits, events);
+    // One key is still placed; a returned one starts within the limits of one all the same.
+    assert!(run.apply_step());
+    assert_eq!(run.started, vec![keys[0].clone()]);
+    assert!(!run.apply_step(), "the limit of one still holds");
+}
+
+#[test]
+fn an_empty_spread_continues_at_its_join_without_a_spread() {
+    let mut run = FakeRunner::new(definition(&spread_text()), spreading());
+    scripted(&mut run, 0);
+    assert_succeeded(&run.run());
+    assert_eq!(spreads(&run.commands), 0);
+    assert_eq!(run.started, vec![key("plan", 1), key("gather", 1)]);
+}
+
+#[test]
+fn a_resume_never_reruns_a_placed_key() {
+    let keys = work_keys(2);
+    let mut events = spread_log(2);
+    events.push(placed(keys));
+    events.push(Event::Halted);
+    let state = replay(&events);
+    assert_eq!(state.placed.len(), 2);
+    assert_eq!(resume_set(&state), Vec::<NodeKey>::new());
 }

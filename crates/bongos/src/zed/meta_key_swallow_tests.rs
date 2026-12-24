@@ -47,8 +47,6 @@ const STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "ProjectSearchBar"],
     &["Workspace", "Pane", "KeymapEditor"],
     &["Workspace", "Pane", "ImageViewer"],
-    &["Workspace", "Pane", "NotebookEditor"],
-    &["Workspace", "Pane", "NotebookEditor", "Editor mode=full"],
     &["SettingsWindow"],
     &PICKER,
     &FILE_FINDER_FIELD,
@@ -284,7 +282,7 @@ async fn an_alt_row_onto_a_kept_chord_is_not_translated(cx: &mut TestAppContext)
     init_keymap_test(cx);
     let keymap = Keymap::new(mac_emacs(MetaModifier::Command, cx));
     assert!(!taken_contains(&taken(), "cmd-h"));
-    assert_eq!(first(&keymap, "cmd-h", &WORKSPACE), Some("zed::Hide"));
+    assert_eq!(first(&keymap, "cmd-h", &WORKSPACE), Some("bongos::Hide"));
     assert_eq!(
         first(&keymap, "cmd-h", &FILE_FINDER_FIELD),
         Some("pane::SplitLeft")
@@ -361,7 +359,7 @@ async fn every_swallowed_surface_stays_reachable(cx: &mut TestAppContext) {
     let menus = menu_actions(cx);
     let dropped = swallowed_rows();
     // Rows a Meta chord takes leave this set for `drop_taken`, so it shrinks as Meta rows are added.
-    assert!(dropped.len() > 40, "only {} rows dropped", dropped.len());
+    assert!(dropped.len() > 30, "only {} rows dropped", dropped.len());
     // The examples of the design: each is bound only on its swallowed chord.
     for (context, keys, action) in [
         (
@@ -597,7 +595,7 @@ async fn option_linux_vscode_and_vim_are_untouched(cx: &mut TestAppContext) {
         );
         assert_eq!(
             first(&keymap, "cmd-,", &WORKSPACE),
-            Some("zed::OpenSettings"),
+            Some("bongos::OpenSettings"),
             "{base:?}"
         );
         assert_eq!(
@@ -694,11 +692,10 @@ async fn swallow_rule_keys_exist_only_under_command_as_meta(cx: &mut TestAppCont
         Some("emacs::CopyFromAbove")
     );
     const SETTINGS_MENU: [&str; 2] = ["SettingsWindow", "menu"];
-    const SURFACE_MENUS: [[&str; 2]; 5] = [
+    const SURFACE_MENUS: [[&str; 2]; 4] = [
         ["ProjectSearchBar", "menu"],
         ["ProjectSearchView", "menu"],
         ["ImageViewer", "menu"],
-        ["NotebookEditor", "menu"],
         ["KeymapEditor", "menu"],
     ];
     for contexts in [&PICKER_LIST[..], &FILE_FINDER_MENU[..], &SETTINGS_MENU[..]]
@@ -737,7 +734,7 @@ fn menu_shortcut_for(
 #[gpui::test]
 async fn settings_and_open_show_command_keys_only_under_option(cx: &mut TestAppContext) {
     init_keymap_test(cx);
-    for (action, key) in [("zed::OpenSettings", ","), ("workspace::Open", "o")] {
+    for (action, key) in [("bongos::OpenSettings", ","), ("workspace::Open", "o")] {
         match menu_shortcut_for(action, MetaModifier::Command, cx) {
             gpui::MenuShortcut::Key(keystroke) => {
                 assert!(!keystroke.modifiers.platform, "{action}: {keystroke:?}")

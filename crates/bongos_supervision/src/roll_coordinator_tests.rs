@@ -591,6 +591,7 @@ impl Bench {
             bound,
             max_jobs: None,
             unattended,
+            only_kind: None,
             by: Author::Person("kim".to_string()),
         };
         let task = cx.update(|cx| self.lanes.start(request, cx));

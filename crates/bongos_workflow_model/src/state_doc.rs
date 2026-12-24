@@ -122,7 +122,7 @@ pub fn build(
         last_close.insert(&gate.key, gate);
     }
     for (key, gate) in last_close {
-        if gate.comment.is_some() {
+        if gate.revises() {
             continue;
         }
         if let (Some(serde_json::Value::Object(edit)), Some(serde_json::Value::Object(result))) =

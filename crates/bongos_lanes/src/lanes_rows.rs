@@ -5,7 +5,15 @@
 
 use std::collections::BTreeMap;
 
-use bongos_lanes_model::{AreaExemption, DryRun, LaneId, LaneState, PickOutcome, TaskId};
+use bongos_hosted_model::note::HostedRun;
+use bongos_lanes_model::{
+    AreaExemption, BranchState, DryRun, GROUP_JOB_KIND, GroupJob, LaneId, LaneState, PickOutcome,
+    Progress, TaskId,
+};
+use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
+use bongos_work_model::groups::{GroupRecord, Phase};
+
+use crate::remote_claims::LaneClaim;
 
 use crate::dry_run::{Arrivals, idle_reasons_with, no_arrivals};
 use crate::lane_control::{DispatcherPhase, LanesStatus};
@@ -42,6 +50,21 @@ pub struct RowFacts<'a> {
     pub run_lifecycle: &'a dyn Fn(&str) -> Option<String>,
     /// The line of an area-order exemption ("allowed in area `editor`: ...").
     pub exemption: &'a dyn Fn(&AreaExemption) -> String,
+    /// The run record of a branch group, to tell which of its jobs a lane runs.
+    pub group_record: &'a dyn Fn(&TaskId) -> Option<GroupRecord>,
+}
+
+/// Which job of a group the run `run` is: the design or the finish whose phase records the run,
+/// otherwise the update, whose request has no run in the record.
+pub fn group_job_of(record: &GroupRecord, run: &str) -> GroupJob {
+    let runs = |phase: &Phase| matches!(phase, Phase::Running { run: found } if found.0 == run);
+    if runs(&record.design) {
+        GroupJob::Design
+    } else if runs(&record.finish) {
+        GroupJob::Finish
+    } else {
+        GroupJob::Update
+    }
 }
 
 /// One lane's row.
@@ -53,6 +76,9 @@ pub struct LaneRow {
     pub task: Option<TaskId>,
     pub goal: Option<String>,
     pub workflow: Option<String>,
+    /// The job of a branch group the lane runs ("design", "update" or "finish"); `None` for any
+    /// other job.
+    pub group_job: Option<&'static str>,
     pub run: Option<String>,
     pub run_lifecycle: Option<String>,
     /// When the lane's job started.
@@ -63,6 +89,8 @@ pub struct LaneRow {
     pub reason: Option<String>,
     /// The area-order exemptions the dry run applies to the lane's next pick, one line each.
     pub allowed: Vec<String>,
+    /// Where the lane's jobs run, when not on this engine.
+    pub runs_on: Option<String>,
 }
 
 /// A lane waiting on a person.
@@ -85,6 +113,13 @@ pub struct LanesViewRows {
     pub table_commit: Option<String>,
     pub rows: Vec<LaneRow>,
     pub needs_you: Vec<NeedsYouRow>,
+    /// Where the rows come from and how old they are, under a remote authority; `None` under
+    /// local authority. Filled by the view.
+    pub source_note: Option<String>,
+    /// The lanes whose jobs run on GitHub, one row each; filled by the view.
+    pub hosted: Vec<HostedRow>,
+    /// The live-per-cap line of hosted jobs ([`caps_line`]); filled by the view.
+    pub caps_line: Option<String>,
 }
 
 fn dispatcher_name(phase: Option<DispatcherPhase>) -> &'static str {
@@ -155,6 +190,16 @@ pub fn lanes_view_rows_with(
                 task: lane.task.clone(),
                 goal: lane.task.as_ref().and_then(|task| (facts.goal)(task)),
                 workflow: lane.job.as_ref().map(|job| job.workflow.clone()),
+                group_job: lane.job.as_ref().and_then(|job| {
+                    if job.extension.as_deref() != Some(GROUP_JOB_KIND) {
+                        return None;
+                    }
+                    let record = lane
+                        .task
+                        .as_ref()
+                        .and_then(|task| (facts.group_record)(task));
+                    Some(group_job_of(&record.unwrap_or_default(), &job.run_id).word())
+                }),
                 run: lane.job.as_ref().map(|job| job.run_id.clone()),
                 run_lifecycle: lane
                     .job
@@ -174,6 +219,7 @@ pub fn lanes_view_rows_with(
                     })
                     .map(|exemptions| exemptions.iter().map(|e| (facts.exemption)(e)).collect())
                     .unwrap_or_default(),
+                runs_on: lane.runs_on.clone(),
             }
         })
         .collect();
@@ -195,7 +241,15 @@ pub fn lanes_view_rows_with(
         table_commit: status.table_commit.clone(),
         rows,
         needs_you,
+        source_note: None,
+        hosted: Vec::new(),
+        caps_line: None,
     }
+}
+
+/// The text of a lane row's "runs on" part, `None` for a lane that runs on this engine.
+pub fn runs_on_text(runs_on: Option<&str>) -> Option<String> {
+    runs_on.map(|runs_on| format!("runs on {runs_on}"))
 }
 
 /// How long a job that started at `started` (RFC 3339) has run at `now`: "45s", "12m" or "1h 05m".
@@ -211,3 +265,360 @@ pub fn time_in_job(started: &str, now: chrono::DateTime<chrono::Utc>) -> Option<
         _ => format!("{}h {:02}m", seconds / 3600, seconds % 3600 / 60),
     })
 }
+
+/// The place a hosted lane's row names as where its jobs run.
+pub const HOSTED_PLACE: &str = "github";
+
+/// What the view knows of one hosted lane: its lane ref's claim and state, the hosted run that
+/// holds it, and where the ref was read from.
+pub struct HostedLaneFacts<'a> {
+    pub lane: &'a LaneId,
+    pub state: LaneState,
+    pub claim: &'a LaneClaim,
+    /// The hosted run that took the claim, when the task ref records one.
+    pub run: Option<&'a HostedRun>,
+    /// When the lane's job started (RFC 3339).
+    pub started: Option<&'a str>,
+    pub provenance: &'a Provenance,
+}
+
+/// One hosted lane's row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostedRow {
+    pub id: LaneId,
+    pub kind: String,
+    pub slot: u32,
+    /// Always [`HOSTED_PLACE`].
+    pub place: &'static str,
+    pub state: LaneState,
+    pub task: TaskId,
+    pub run_url: Option<String>,
+    /// The phase the lane's run reports; `None` for a claim with no progress yet.
+    pub phase: Option<String>,
+    pub in_job: Option<String>,
+    /// Where the row was read from and how old it is; empty when live.
+    pub provenance: String,
+    /// One row per branch of the run's fan-outs placed in hosted jobs.
+    pub branches: Vec<BranchRow>,
+}
+
+/// How many characters of a branch's item its row shows.
+const BRANCH_ITEM_CHARS: usize = 40;
+
+/// The state text of a branch row.
+pub fn branch_state_text(state: BranchState) -> &'static str {
+    match state {
+        BranchState::Requested => "requested",
+        BranchState::Dispatched => "dispatched",
+        BranchState::Running => "running",
+        BranchState::Retry => "lost, running again",
+        BranchState::Local => "inside the run",
+        BranchState::Done => "done",
+        BranchState::Failed => "failed",
+        BranchState::Canceled => "canceled",
+    }
+}
+
+/// One branch of a fan-out under a hosted lane's row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchRow {
+    pub node: String,
+    pub index: u32,
+    /// The first 40 characters of the branch's item.
+    pub item: String,
+    pub state: BranchState,
+    /// The matrix job's log link, or the round's run link until the job is listed.
+    pub link: Option<String>,
+    pub in_job: Option<String>,
+    pub provenance: String,
+}
+
+impl BranchRow {
+    /// The row as the Lanes view shows it: "branch  review  3  fix the parser  running  https://...
+    /// 4m  (remote, 4 s ago)". Parts that are not known are left out.
+    pub fn text(&self) -> String {
+        let mut parts = vec![
+            "branch".to_string(),
+            self.node.clone(),
+            self.index.to_string(),
+            self.item.clone(),
+            branch_state_text(self.state).to_string(),
+        ];
+        parts.extend(self.link.clone());
+        parts.extend(self.in_job.clone());
+        let mut text = parts.join("  ");
+        if !self.provenance.is_empty() {
+            text.push_str(&format!("  ({})", self.provenance));
+        }
+        text
+    }
+}
+
+/// The link of the branch `key` placed under `request`, from the fans a lane's progress lists:
+/// its job's log link, or its round's run link until the job is listed. For the Runs view's
+/// branch jobs ([`bongos_workflow::runs_panel::branch_jobs`]).
+pub fn branch_link(
+    fans: &[bongos_lanes_model::FanProgress],
+    request: &str,
+    key: &bongos_workflow_model::NodeKey,
+) -> Option<String> {
+    let index = key.branch.last()?.1;
+    fans.iter()
+        .filter(|fan| fan.request == request)
+        .flat_map(|fan| &fan.indexes)
+        .find(|progress| progress.index == index)
+        .and_then(|progress| {
+            progress
+                .job_url
+                .clone()
+                .or_else(|| progress.run_url.clone())
+        })
+        .filter(|url| !url.is_empty())
+}
+
+fn branch_rows(
+    progress: Option<&Progress>,
+    now: chrono::DateTime<chrono::Utc>,
+    provenance: &str,
+) -> Vec<BranchRow> {
+    let Some(progress) = progress else {
+        return Vec::new();
+    };
+    progress
+        .fans
+        .iter()
+        .flat_map(|fan| {
+            fan.indexes.iter().map(move |index| BranchRow {
+                node: fan.node.clone(),
+                index: index.index,
+                item: index
+                    .item
+                    .chars()
+                    .take(BRANCH_ITEM_CHARS)
+                    .map(|c| if c.is_control() { ' ' } else { c })
+                    .collect(),
+                state: index.state,
+                link: index
+                    .job_url
+                    .clone()
+                    .or_else(|| index.run_url.clone())
+                    .filter(|url| !url.is_empty()),
+                in_job: index
+                    .started_at
+                    .and_then(chrono::DateTime::from_timestamp_millis)
+                    .and_then(|started| time_in_job(&started.to_rfc3339(), now)),
+                provenance: provenance.to_string(),
+            })
+        })
+        .collect()
+}
+
+impl LaneRow {
+    /// The job of the row as the Lanes view shows it: the workflow, led by the group job's name
+    /// ("design · group-design") when the lane runs one.
+    pub fn job_text(&self) -> Option<String> {
+        let workflow = self.workflow.as_ref()?;
+        Some(match self.group_job {
+            Some(job) => format!("{job} \u{b7} {workflow}"),
+            None => workflow.clone(),
+        })
+    }
+}
+
+impl HostedRow {
+    /// The row as the Lanes view shows it: "build-2  github  running  task-7  phase verify  12m
+    /// https://...  (remote, 4 s ago)", then one indented line per branch ([`BranchRow::text`]).
+    /// Parts that are not known are left out.
+    pub fn text(&self) -> String {
+        let mut text = self.lane_text();
+        for branch in &self.branches {
+            text.push_str("\n    ");
+            text.push_str(&branch.text());
+        }
+        text
+    }
+
+    /// The branch lines of [`Self::text`], without their indent, for views that draw each line
+    /// beneath the row.
+    pub fn branch_lines(&self) -> Vec<String> {
+        self.branches.iter().map(BranchRow::text).collect()
+    }
+
+    /// The lane's own line of [`Self::text`], without the branch lines.
+    pub fn lane_text(&self) -> String {
+        let mut parts = vec![
+            self.id.to_string(),
+            self.place.to_string(),
+            format!("{:?}", self.state).to_lowercase(),
+            self.task.0.clone(),
+        ];
+        if let Some(phase) = &self.phase {
+            parts.push(format!("phase {phase}"));
+        }
+        if let Some(in_job) = &self.in_job {
+            parts.push(in_job.clone());
+        }
+        if let Some(url) = &self.run_url {
+            parts.push(url.clone());
+        }
+        let mut text = parts.join("  ");
+        if !self.provenance.is_empty() {
+            text.push_str(&format!("  ({})", self.provenance));
+        }
+        text
+    }
+}
+
+/// The hosted rows for `lanes` at `now`; `now_secs` is the same instant for the provenance label.
+pub fn hosted_rows(
+    lanes: &[HostedLaneFacts],
+    now: chrono::DateTime<chrono::Utc>,
+    now_secs: UnixSeconds,
+) -> Vec<HostedRow> {
+    lanes
+        .iter()
+        .map(|lane| HostedRow {
+            id: lane.lane.clone(),
+            kind: lane.lane.kind.clone(),
+            slot: lane.lane.index,
+            place: HOSTED_PLACE,
+            state: lane.state,
+            task: lane.claim.task.clone(),
+            run_url: lane
+                .run
+                .map(|run| run.url.clone())
+                .filter(|url| !url.is_empty()),
+            phase: lane
+                .claim
+                .progress
+                .as_ref()
+                .map(|progress| progress.phase.clone())
+                .filter(|phase| !phase.is_empty()),
+            in_job: lane.started.and_then(|started| time_in_job(started, now)),
+            provenance: lane.provenance.label(now_secs),
+            branches: branch_rows(
+                lane.claim.progress.as_ref(),
+                now,
+                &lane.provenance.label(now_secs),
+            ),
+        })
+        .collect()
+}
+
+/// The hosted rows of the lanes `status` lists as running on [`HOSTED_PLACE`]; a lane holding no
+/// task has no row. `held` is the tasks' remote records as last read (the
+/// [`crate::remote_claims::HeldTasks`] a pass or a desktop read sets): the record of a lane's task
+/// gives the hosted run that holds it, and `provenance` says where those records were read. The
+/// status carries no progress; `progress` is each lane's last published progress (its lane ref's,
+/// [`crate::remote_claims::HostedLaneProgress`]), which gives the phase and the branch rows. A
+/// lane with none shows neither.
+pub fn hosted_rows_of_status(
+    status: &LanesStatus,
+    held: &[(String, crate::remote_claims::TaskClaim)],
+    progress: &[(LaneId, Progress)],
+    provenance: &Provenance,
+    now: chrono::DateTime<chrono::Utc>,
+    now_secs: UnixSeconds,
+) -> Vec<HostedRow> {
+    let claims: Vec<(&crate::lane_control::LaneStatus, LaneClaim)> = status
+        .lanes
+        .iter()
+        .filter(|lane| lane.runs_on.as_deref() == Some(HOSTED_PLACE))
+        .filter_map(|lane| {
+            let task = lane.task.clone()?;
+            Some((
+                lane,
+                LaneClaim {
+                    task,
+                    runs_on: lane.runs_on.clone(),
+                    progress: progress
+                        .iter()
+                        .find(|(id, _)| *id == lane.id)
+                        .map(|(_, progress)| progress.clone()),
+                },
+            ))
+        })
+        .collect();
+    // The run of the record whose owner is this lane; a record owned by another lane names
+    // another run, so it is never shown on this row.
+    let run_of = |lane: &LaneId, task: &TaskId| {
+        held.iter()
+            .find(|(id, claim)| *id == task.0 && claim.lane.as_ref() == Some(lane))
+            .and_then(|(_, claim)| claim.run.as_ref())
+    };
+    let facts: Vec<HostedLaneFacts> = claims
+        .iter()
+        .map(|(lane, claim)| HostedLaneFacts {
+            lane: &lane.id,
+            state: lane.state,
+            claim,
+            run: run_of(&lane.id, &claim.task),
+            started: lane.job.as_ref().map(|job| job.started.as_str()),
+            provenance,
+        })
+        .collect();
+    hosted_rows(&facts, now, now_secs)
+}
+
+/// Where the hosted records the views show were last read, set with them
+/// ([`crate::github_host::publish_hosted_view`]); live when nothing set it.
+#[derive(Clone)]
+pub struct HostedReadProvenance(pub Provenance);
+
+impl gpui::Global for HostedReadProvenance {}
+
+impl HostedReadProvenance {
+    pub fn set(provenance: Provenance, cx: &mut gpui::App) {
+        cx.set_global(Self(provenance));
+    }
+
+    pub fn get(cx: &gpui::App) -> Provenance {
+        cx.try_global::<Self>()
+            .map_or(Provenance::Live, |read| read.0)
+    }
+}
+
+/// The live hosted jobs per cap, set by whatever counts them; the Lanes view shows
+/// [`caps_line`] of it.
+#[derive(Default, Clone)]
+pub struct HostedCapUsage(pub Vec<CapUsage>);
+
+impl gpui::Global for HostedCapUsage {}
+
+impl HostedCapUsage {
+    /// Records `usage` as the current live jobs per cap.
+    pub fn set(usage: Vec<CapUsage>, cx: &mut gpui::App) {
+        cx.set_global(Self(usage));
+    }
+
+    /// The recorded usage; empty when none was set.
+    pub fn get(cx: &gpui::App) -> Vec<CapUsage> {
+        cx.try_global::<Self>()
+            .map(|usage| usage.0.clone())
+            .unwrap_or_default()
+    }
+}
+
+/// Live hosted jobs against one cap.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CapUsage {
+    pub name: String,
+    pub live: u32,
+    pub cap: u32,
+}
+
+/// The header's live-per-cap line: "hosted jobs: total 3 of 16, fan-out 2 of 8, build 1 of 2". `None` when there
+/// is no cap to report, so a view with the setting off adds nothing to its header.
+pub fn caps_line(caps: &[CapUsage]) -> Option<String> {
+    if caps.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = caps
+        .iter()
+        .map(|cap| format!("{} {} of {}", cap.name, cap.live, cap.cap))
+        .collect();
+    Some(format!("hosted jobs: {}", parts.join(", ")))
+}
+
+#[cfg(test)]
+mod hosted_tests;

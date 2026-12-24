@@ -359,8 +359,8 @@ fn finish(
 }
 
 /// When the source remembers the moved note as its last opened one, the target remembers it
-/// under its new path instead.
-fn record_move(source: &Scope, old_rel: &str, target: &Scope, new_rel: &str, cx: &mut App) {
+/// under its new path instead. `old_rel` and `new_rel` are relative to the notes folders.
+pub fn record_move(source: &Scope, old_rel: &str, target: &Scope, new_rel: &str, cx: &mut App) {
     let store = KeyValueStore::global(cx);
     if read_last_opened(&store, &source.id).as_deref() != Some(old_rel) {
         return;

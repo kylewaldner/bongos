@@ -216,8 +216,10 @@ fn start(
         key: &NodeKey::new("merge", 1),
         try_number,
         binding: Some(binding),
+        facts: crate::runtime::RunFacts::default(),
         permit: Default::default(),
         mode: Default::default(),
+        unattended_approvals: false,
     })
 }
 

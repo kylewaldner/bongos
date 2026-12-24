@@ -6,6 +6,8 @@ mod adoption;
 mod amending;
 mod approval;
 mod approval_audit;
+mod authority;
+mod authority_settings;
 mod backup;
 mod builtin_checks;
 mod changes;
@@ -15,6 +17,7 @@ mod create;
 mod declared_checks;
 mod diffs;
 mod git;
+mod github_lanes_settings;
 mod grants;
 mod history;
 mod host_boundary;
@@ -31,6 +34,7 @@ mod moves;
 mod peer;
 mod pins;
 mod project_values;
+mod protected;
 mod quick_edit;
 mod registries;
 mod release;
@@ -52,7 +56,7 @@ pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
 pub use adoption::{ADOPTED_APPROVALS_NAMESPACE, AdoptionRow};
 pub use amending::KEEPS_AMENDING;
 pub use approval::{
-    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
+    APPROVALS_DEFERRED, ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalRow, ChatTaskLookup,
     MOVE_NEEDS_A_SIGNATURE, MOVE_ROLLBACK_NAMESPACE, NEEDS_A_SIGNED_APPROVAL, NEEDS_A_WINDOW,
     OwnSubtreeHook, PresignedRefused,
 };
@@ -60,6 +64,20 @@ pub use approval_audit::{
     ADOPTED_MERGE_DIFFERS, AUDIT_PROGRESS_EVERY, ApprovalAudit, AuditedLanding,
     COULD_NOT_READ_COMMIT, COULD_NOT_READ_MAIN, NO_LANDING_RECORD,
     ROOT_CHANGED_SINCE_FIRST_LANDING,
+};
+pub use authority::{
+    AUTHORITY_NAMESPACE, AfterRefresh, AfterRefreshHooks, AuthorityDropped, AuthorityDroppedHooks,
+    AuthorityFactory, AuthorityOpen, AuthoritySystem, AuthoritySystems, BackupMode, Decision,
+    EngineEnvironment, FetchedMain, Fresh, HandoffBundle, HandoffSide, LOCAL_RECORD_PREFIX,
+    LandingRoute, LedgerAppend, LocalAuthority, MergedRequest, Missing, REMOTE_REFS_BACKUP_OFF,
+    RecordWrite, RefreshReport, RemoteLanding, RemoteLock, RemoteLockGuard, RemoteMain,
+    RemoteRestore, RequestToSend, RetryWaiter, SOURCE_FACTS_KEY, SentRequest, SharedLocks,
+    SharedState, SharedWrites, StateError, SwapOutcome, Swapped, Versioned, WeakProjectRepo,
+    local_record_key, swap_with_retry,
+};
+pub use authority_settings::{
+    AuthoritySettings, DEFAULT_FRESH_SECONDS, DEFAULT_MAX_WRITES_PER_MINUTE,
+    DEFAULT_REFRESH_INTERVAL_SECONDS,
 };
 pub use backup::{
     BACKUP_TICK, BACKUPS_HELD_NOTE, BackupOptions, BackupStatus, CopyResult, DEFAULT_STATE_BRANCH,
@@ -93,7 +111,12 @@ pub use declared_checks::DeclaredCheck;
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use git::{
     CommitId, DEFAULT_IDENTITY_EMAIL, DEFAULT_IDENTITY_NAME, Git, GitError, Identity, ListedCommit,
-    RebaseOutcome, TreeEntry, TreeId, TreeRef,
+    PushFailure, RebaseOutcome, RefSwap, TreeEntry, TreeId, TreeRef, classify_push_failure,
+    is_valid_branch_name,
+};
+pub use github_lanes_settings::{
+    DEFAULT_PR_POLL_SECONDS, DEFAULT_SETUP_HANDOFF_STATEMENT_SECONDS,
+    DEFAULT_STATUS_REFRESH_SECONDS, GithubLanesSettings,
 };
 pub use grants::APPROVAL_GRANTS_NAMESPACE;
 pub use history::{AuthorFilter, EndedState, HistoryEntry, HistoryFilter, MAX_HISTORY_DAYS};
@@ -101,20 +124,23 @@ pub use host_boundary::HostBoundary;
 pub use integrity::{ApprovalSigners, ApprovalVerifiers, NeedsSignature};
 pub use landing::{
     ALREADY_LANDING, COMPATIBILITY_SAFE_LINE, COMPATIBILITY_STOP_LINE, DEFAULT_SECRET_PATTERNS,
-    LANDING_ABANDONED, LandMode, LandOptions, LandRequest, LandingEvent, LandingResult, MAIN_REF,
-    MASTER_IS_SPLIT, RepoEvent, UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line,
+    LANDED_ON_REMOTE, LANDING_ABANDONED, LANDING_LOCK_HELD_BY, LandMode, LandOptions, LandRequest,
+    LandingEvent, LandingResult, MAIN_DIVERGED, MAIN_REF, MASTER_IS_SPLIT, RepoEvent,
+    SENT_AS_PULL_REQUEST, UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line,
     take_compatibility_line,
 };
 pub use landing_checks::{
     AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,
-    FolderValidator, LandingCheck, LandingChecks, LiveSources, WorkflowResolver, registered_checks,
+    FolderValidator, LandingCheck, LandingChecks, LivePrefetch, LiveSources, WorkflowResolver,
+    registered_checks,
 };
 pub use listing::{AmendedBy, ChangeListing, ListedChange};
 pub use loader::{LoadedProject, StateHandle, load_definition_tree};
-pub use locations::{Location, LocationError, RepositoryLocations};
+pub use locations::{LOCATIONS_FILE, Location, LocationError, RepositoryLocations};
 pub use master::{
-    HistoryKind, HistoryRow, MasterStatus, NOT_A_LANDING, OutsideChange, Recovery, Resolved,
-    SplitMaster, SplitResolution, UNAPPROVED_OUTSIDE_CHANGE, landed_ref, outside_ref,
+    Adoption, HistoryKind, HistoryRow, MasterStatus, NOT_A_LANDING, OutsideChange, Recovery,
+    Resolved, SplitMaster, SplitResolution, UNAPPROVED_OUTSIDE_CHANGE,
+    UNCONFIRMED_AUTHORITY_CHANGE, landed_ref, outside_ref,
 };
 pub use move_coordinator::{MoveCoordinator, MoveOutcome};
 pub use moves::{MOVE_CLAIMS_NAMESPACE, MOVES_NAMESPACE, MovePhase, MoveRecord, MoveRole};
@@ -122,8 +148,10 @@ pub use peer::{ClientKind, PeerIdentity, peer_identity};
 pub use pins::PinGuard;
 pub use project_values::{
     OVERRIDABLE_PROJECT_KEYS, ProjectValue, ProjectValueOverride, ProjectValueOverrides,
-    SNAPSHOT_INTERVAL_KEY, ValueSource,
+    SNAPSHOT_INTERVAL_KEY, STATE_RETRY_BASE_DELAY_KEY, STATE_RETRY_MAX_DELAY_KEY,
+    STATE_RETRY_MAX_KEY, ValueSource,
 };
+pub use protected::hosted_settings_refusal;
 pub use quick_edit::{
     LANDING_MARK, NOT_LANDED_MARK, QUICK_EDIT_APPROVAL_GONE, QUICK_EDIT_APPROVAL_WAIT,
     QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
@@ -143,8 +171,8 @@ pub use snapshot::{
     TASKS_DIR, WITHHELD_FILE, WITHHELD_SECRET, Withheld, WithheldReason,
 };
 pub use state::{
-    ImportReason, KvRead, KvTx, OpenError, RELEASED_MESSAGE, StateEvent, StateRead, StateReader,
-    StateStore, StateTx, StateWriter, VERIFIED_COMMIT_KEY,
+    ImportReason, KvRead, KvTx, OpenError, RELEASED_MESSAGE, STATE_DB_SCHEMA, StateEvent,
+    StateRead, StateReader, StateStore, StateTx, StateWriter, VERIFIED_COMMIT_KEY,
 };
 pub use state_branch::{SNAPSHOT_INDEX_FILE, state_ref};
 pub use state_hooks::{StateApplyChange, StateApplyHook, StateApplyHooks, TaskTouch};
@@ -157,6 +185,8 @@ pub use working_copies::{
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
     ProjectRepositorySettings::register(cx);
+    AuthoritySettings::register(cx);
+    GithubLanesSettings::register(cx);
 }
 
 #[cfg(test)]
@@ -171,6 +201,8 @@ mod approval_audit_tests;
 mod approval_tests;
 #[cfg(test)]
 mod approver_states_tests;
+#[cfg(test)]
+mod authority_tests;
 #[cfg(test)]
 mod backup_tests;
 #[cfg(test)]
@@ -207,6 +239,10 @@ mod moves_tests;
 mod peer_tests;
 #[cfg(test)]
 mod project_values_tests;
+#[cfg(test)]
+mod protected_hosted_tests;
+#[cfg(test)]
+mod protected_tests;
 #[cfg(test)]
 mod quick_edit_approval_tests;
 #[cfg(test)]

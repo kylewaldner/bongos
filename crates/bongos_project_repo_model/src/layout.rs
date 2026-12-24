@@ -28,6 +28,27 @@ pub const GITATTRIBUTES_FILE: &str = ".gitattributes";
 /// Its contents: line endings never create textual conflicts across editors.
 pub const GITATTRIBUTES_CONTENTS: &str = "* text=auto\n";
 
+/// The folder of `definitions/` that holds the GitHub-hosted lanes' settings (`github.toml`).
+pub const GITHUB_DIR: &str = "github";
+/// The lane table's folder and file inside `definitions/`: `lanes/lanes.toml`.
+pub const LANES_TABLE_FILE: &str = "lanes/lanes.toml";
+/// A profile's own file, inside `definitions/profiles/<name>/`.
+pub const PROFILE_FILE: &str = "profile.toml";
+/// The generated workflows of hosted lanes, the only files committed outside `definitions/`
+/// besides [`GITATTRIBUTES_FILE`]: `.github/workflows/bongos-<name>.yml`.
+pub const HOSTED_WORKFLOW_PREFIX: &str = ".github/workflows/bongos-";
+/// The extension of a hosted workflow file.
+pub const HOSTED_WORKFLOW_SUFFIX: &str = ".yml";
+
+/// Whether `path` (from the repository root) is a hosted workflow file,
+/// `.github/workflows/bongos-<name>.yml` with a non-empty name, directly in
+/// `.github/workflows/`.
+pub fn is_hosted_workflow_file(path: &str) -> bool {
+    path.strip_prefix(HOSTED_WORKFLOW_PREFIX)
+        .and_then(|rest| rest.strip_suffix(HOSTED_WORKFLOW_SUFFIX))
+        .is_some_and(|name| !name.is_empty() && !name.contains('/'))
+}
+
 /// The project folder's non-bare clone, `main` checked out.
 pub const REPOSITORY_DIR: &str = "repository";
 /// The default place of working copies; never inside [`REPOSITORY_DIR`].

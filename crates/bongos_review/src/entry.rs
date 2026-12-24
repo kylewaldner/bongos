@@ -17,8 +17,8 @@ use std::time::SystemTime;
 
 use bongos_review_model::{PrKey, parse_pr_ref};
 use bongos_work::{
-    Focus, Repository, RowChipsRegistry, RowChipsSource, WorkSettings, WorkStore,
-    github_repository, resolve_repository, task_at_point,
+    Focus, Repository, RowChipsRegistry, RowChipsSource, WorkStore, github_repository,
+    resolve_repository, task_at_point,
 };
 use bongos_work_model::commands::{self, Context as WorkContext, NewTask, Write};
 use bongos_work_model::store::{Project, WorkTree};
@@ -587,8 +587,8 @@ pub fn choose(
 /// The path of the repository of the task, when one is configured for it.
 fn repository_of(task_id: &str, cx: &App) -> Option<PathBuf> {
     let tree = WorkStore::global(cx)?.read(cx).snapshot()?;
-    let repositories = &WorkSettings::get_global(cx).repositories;
-    resolve_repository(&tree, task_id, repositories)
+    let repositories = bongos_work::RepositorySource::all(cx);
+    resolve_repository(&tree, task_id, &repositories)
         .map(|repository| bongos_work::expand_home(&repository.path))
 }
 
@@ -889,7 +889,7 @@ pub fn new_review(
         return Task::ready(Err("Work is not ready".to_string()));
     };
     let focused = Focus::global(cx).and_then(|focus| focus.read(cx).task_id().map(str::to_string));
-    let repositories: Vec<Repository> = WorkSettings::get_global(cx).repositories.clone();
+    let repositories: Vec<Repository> = bongos_work::RepositorySource::all(cx);
     let fs = store.read(cx).fs();
     let github = format!("{}/{}", key.owner(), key.repo());
     log::info!("review: new review of {key}");

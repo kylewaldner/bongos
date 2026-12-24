@@ -17,8 +17,7 @@ use crate::apply_tests::init_test;
 use crate::prefix_arg;
 use crate::symbol_jump::{FLASH_PEAK, FLASH_STEP, FLASH_STEPS};
 
-/// The themes of the One family, as they ship with the app.
-const ONE_THEMES: &str = include_str!("../../../assets/themes/one/one.json");
+/// The bongos themes, as they ship with the app.
 const TRUE_DARK_THEMES: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
 const INNER_LIGHT_THEMES: &str =
     include_str!("../../../assets/themes/inner-light/inner-light.json");
@@ -261,31 +260,20 @@ fn contrast(a: Hsla, b: Hsla) -> f32 {
 }
 
 #[gpui::test]
-async fn the_flash_is_readable_and_follows_the_theme_in_one_light_and_one_dark(
+async fn the_flash_is_readable_and_follows_the_theme_in_true_dark_and_the_inner_light(
     cx: &mut TestAppContext,
 ) {
     let mut cx = context(cx, "fˇoo bar foo").await;
     cx.update(|_, cx| {
         let registry = ThemeRegistry::global(cx);
-        for themes in [
-            ONE_THEMES,
-            TRUE_DARK_THEMES,
-            INNER_LIGHT_THEMES,
-            WORKER_BEE_THEMES,
-        ] {
+        for themes in [TRUE_DARK_THEMES, INNER_LIGHT_THEMES, WORKER_BEE_THEMES] {
             theme_settings::load_user_theme(&registry, themes.as_bytes()).expect("the themes load");
         }
     });
     cx.dispatch_action(SymbolJumpNext);
 
     let mut seen = Vec::new();
-    for name in [
-        "One Light",
-        "One Dark",
-        "True Dark",
-        "The Inner Light",
-        "Worker Bee Dark",
-    ] {
+    for name in ["True Dark", "The Inner Light", "Worker Bee Dark"] {
         // The flash was drawn once; the color is read from the theme each time.
         use_theme(name, &mut cx);
         let shown = flash(&mut cx);
@@ -301,8 +289,7 @@ async fn the_flash_is_readable_and_follows_the_theme_in_one_light_and_one_dark(
         seen.push(shown[0].1);
     }
     assert_ne!(seen[0], seen[1], "the color follows the theme");
-    assert_ne!(seen[2], seen[3], "the color follows the theme");
-    assert_ne!(seen[4], seen[2], "the color follows the theme");
+    assert_ne!(seen[2], seen[0], "the color follows the theme");
 }
 
 #[gpui::test]

@@ -1,0 +1,581 @@
+use bongos_forge::{FakeForge, RepoRef};
+use bongos_hosted_model::plan::fixtures::host_is_project;
+use bongos_hosted_model::requirements::{Kind, Presence};
+
+use std::collections::BTreeMap;
+
+use bongos_hosted_model::fan::{
+    FanRequest, FanResult, IndexState, branch_list, request_record, result_record,
+};
+use bongos_hosted_model::note::HostedRun;
+use serde_json::json;
+
+use crate::dispatch::{Records, Stored, lane_key};
+use crate::github_words::{
+    AUTHORITY_REFUSAL, BRANCH_PROCESS, ENVIRONMENT_NOTE, FINISH_PROCESS, FanLive, HOST_ONLY,
+    JOB_PROCESS, LiveCounts, Loaded, VERBS, VERIFY_JOB_PROCESS, answer, requirements_list,
+    status_text,
+};
+use crate::requirements::PresenceOptions;
+
+fn loaded() -> Loaded {
+    let fixture = host_is_project();
+    Loaded {
+        enabled: true,
+        plan: fixture.build().unwrap(),
+        hosted: fixture.hosted,
+        options: PresenceOptions {
+            project_repository: RepoRef::parse("owner/project"),
+            ..PresenceOptions::default()
+        },
+        current_hash: Box::new(|_, _| None),
+        live: None,
+        limits: Default::default(),
+    }
+}
+
+fn no_args() -> Vec<String> {
+    Vec::new()
+}
+
+#[test]
+fn every_verb_refuses_under_local_authority_before_reading_anything() {
+    let forge = FakeForge::new();
+    for verb in VERBS {
+        let refusal = answer(
+            verb,
+            &no_args(),
+            true,
+            || panic!("{verb} loaded the project under local authority"),
+            forge.as_ref(),
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, 1, "{verb}");
+        assert_eq!(refusal.message, AUTHORITY_REFUSAL, "{verb}");
+    }
+}
+
+#[test]
+fn the_refusal_text_is_the_one_the_command_line_promises() {
+    assert_eq!(
+        AUTHORITY_REFUSAL,
+        "hosted lanes need GitHub authority; run project: hand over authority first"
+    );
+}
+
+#[test]
+fn verify_job_says_where_it_runs_without_a_host() {
+    let forge = FakeForge::new();
+    let refusal = answer(
+        "verify-job",
+        &no_args(),
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(
+        refusal.message.contains(VERIFY_JOB_PROCESS),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn the_verbs_that_are_not_built_yet_say_so_under_github_authority() {
+    // Every verb is built now; verify-job runs as a process mode and says where.
+    let forge = FakeForge::new();
+    let refusal = answer(
+        "verify-job",
+        &no_args(),
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(
+        refusal.message.contains(VERIFY_JOB_PROCESS),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn finish_says_where_it_runs_without_a_host() {
+    let forge = FakeForge::new();
+    let refusal = answer("finish", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(
+        refusal.message.contains(FINISH_PROCESS),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn dispatch_says_where_it_runs_without_a_host() {
+    let forge = FakeForge::new();
+    let refusal = answer(
+        "dispatch",
+        &no_args(),
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert_eq!(
+        refusal.message,
+        format!("github dispatch {}", crate::github_words::DISPATCH_PROCESS)
+    );
+}
+
+#[test]
+fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
+    let forge = FakeForge::new();
+    for verb in [
+        "prepare",
+        "give-back",
+        "preflight",
+        "progress",
+        "evidence-write",
+        "cancel-check",
+        "firing",
+    ] {
+        let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+        assert_eq!(refusal.code, 1, "{verb}");
+        assert_eq!(refusal.message, format!("github {verb} {HOST_ONLY}"));
+    }
+    let refusal = answer("job", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.message, format!("github job {JOB_PROCESS}"));
+}
+
+#[test]
+fn branch_is_a_verb_and_says_where_it_runs_without_a_host() {
+    assert!(VERBS.contains(&"branch"));
+    let forge = FakeForge::new();
+    let refusal = answer("branch", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert_eq!(refusal.message, format!("github branch {BRANCH_PROCESS}"));
+    assert!(BRANCH_PROCESS.contains("--request <id> --round <round> --index <index>"));
+}
+
+#[test]
+fn requirements_json_lists_the_fixture_with_where_keys() {
+    let forge = FakeForge::new();
+    let text = answer(
+        "requirements",
+        &["--json".to_string()],
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_or_else(|refusal| refusal.message);
+    let list: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let list = list.as_array().unwrap();
+    assert!(!list.is_empty());
+    assert!(list.iter().all(|item| item.get("where").is_some()));
+    assert!(list.iter().any(|item| item["name"] == "AGENT_TOKEN"));
+}
+
+#[test]
+fn requirements_text_has_one_block_per_requirement() {
+    let forge = FakeForge::new();
+    let text = answer(
+        "requirements",
+        &no_args(),
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_or_else(|refusal| refusal.message);
+    assert!(text.contains("    where: "));
+    assert!(text.contains("AGENT_TOKEN"));
+}
+
+#[test]
+fn the_timer_environment_is_read_and_fails_when_the_forge_cannot_tell() {
+    let forge = FakeForge::new();
+    let list = requirements_list(&loaded(), forge.as_ref());
+    let environment = list
+        .iter()
+        .find(|requirement| requirement.kind == Kind::Environment)
+        .expect("the fixture needs the timer environment");
+    assert!(matches!(environment.presence, Presence::Unknown { .. }));
+    assert!(
+        !environment
+            .notes
+            .iter()
+            .any(|note| note == ENVIRONMENT_NOTE)
+    );
+}
+
+#[test]
+fn a_gate_rule_whose_workflow_changed_asks_again() {
+    let forge = FakeForge::new();
+    let mut changed = loaded();
+    changed.current_hash = Box::new(|_, _| Some("another hash".to_string()));
+    let list = requirements_list(&changed, forge.as_ref());
+    let gate = list
+        .iter()
+        .find(|requirement| requirement.gate.is_some())
+        .expect("the fixture has a gate rule");
+    assert_eq!(gate.presence, Presence::AsksAgain);
+}
+
+#[test]
+fn status_names_the_switches_and_caps() {
+    let forge = FakeForge::new();
+    let text = answer("status", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap();
+    assert!(text.contains("github lanes: on"));
+    assert!(text.contains("dispatch on"));
+    assert!(text.contains("cap of implement: 4"));
+    let json = answer(
+        "status",
+        &["--json".to_string()],
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap();
+    let doc: serde_json::Value = serde_json::from_str(&json).unwrap();
+    assert_eq!(doc["caps"]["kind"]["implement"], 4);
+}
+
+#[test]
+fn an_unknown_argument_is_a_usage_error() {
+    let forge = FakeForge::new();
+    let refusal = answer(
+        "status",
+        &["--bogus".to_string()],
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, 2);
+}
+
+const NOW: u64 = 1_800_000_000;
+
+/// A fan request of `dispatched` dispatched indexes and `requested` waiting ones.
+fn fan_request(dispatched: u32, requested: u32) -> FanRequest {
+    let mut indexes: Vec<IndexState> = (0..dispatched).map(|_| IndexState::Dispatched(1)).collect();
+    indexes.extend((0..requested).map(|_| IndexState::Requested));
+    let items: Vec<_> = (0..indexes.len())
+        .map(|i| json!(format!("item {i}")))
+        .collect();
+    FanRequest {
+        run: "run-one".into(),
+        attempt: 1,
+        workflow: "ship".into(),
+        layer: "project".into(),
+        definition_commit: "d".repeat(40),
+        fan: "tests".into(),
+        node: "run-suite".into(),
+        head: "a".repeat(40),
+        repository: "app".into(),
+        label: "ubuntu-24.04".into(),
+        created_at: NOW,
+        branch_list: branch_list(&items),
+        items,
+        inputs: BTreeMap::new(),
+        upstream: BTreeMap::new(),
+        indexes,
+        driver: HostedRun {
+            run_id: "77".into(),
+            attempt: 1,
+            url: "https://example.invalid/run/77".into(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+    }
+}
+
+fn stored(body: &str) -> Stored {
+    Stored {
+        version: "v1".into(),
+        body: body.into(),
+    }
+}
+
+/// One read of the state: `lanes` implement slots hold a task, and one fan has three branch jobs
+/// dispatched, one of which has its result.
+pub fn live_records(lanes: u32) -> Records {
+    let mut records = Records::new();
+    for slot in 1..=lanes {
+        records.insert(
+            lane_key("implement", slot).unwrap(),
+            stored("task = \"t\"\n"),
+        );
+    }
+    let request = fan_request(3, 1);
+    let id = request.id();
+    records.insert(request_record(&id), stored(&request.to_toml_string()));
+    let result = FanResult {
+        request: id.clone(),
+        index: 0,
+        round: 1,
+        result: Some(json!("ok")),
+        unavailable: None,
+        branch_ref: None,
+        branch_sha: None,
+        cost_usd: 0.0,
+        elapsed_ms: 1,
+        failure: None,
+    };
+    records.insert(result_record(&id, 0), stored(&result.to_toml_string()));
+    records
+}
+
+fn planned(loaded: &Loaded) -> Vec<(String, u32)> {
+    loaded
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| (kind.name.clone(), kind.cap))
+        .collect()
+}
+
+#[test]
+fn the_total_is_lane_runs_plus_live_fan_jobs() {
+    let mut loaded = loaded();
+    let counts = LiveCounts::from_records(
+        &planned(&loaded),
+        loaded.plan.caps.fan_out,
+        &live_records(2),
+    );
+    // Three dispatched, one with a result: two live fan jobs.
+    assert_eq!(
+        counts.fan,
+        Some(FanLive {
+            live: 2,
+            cap: loaded.plan.caps.fan_out
+        })
+    );
+    assert_eq!(counts.lane_runs(), 2);
+    assert_eq!(counts.total(), 4);
+    loaded.live = Some(counts);
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains(&format!(
+            "live: total 4 of {} live\n",
+            loaded.hosted.caps.total
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "live: fan_out: 2 of {} live\n",
+            loaded.plan.caps.fan_out
+        )),
+        "{text}"
+    );
+    assert!(text.contains("live: implement: 2 of 4 live\n"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["live"]["total"], 4);
+    assert_eq!(doc["live"]["lane_runs"], 2);
+    assert_eq!(doc["live"]["kind"]["implement"], 2);
+    assert_eq!(doc["live"]["fan_out"]["live"], 2);
+    assert_eq!(doc["live"]["fan_out"]["cap"], loaded.plan.caps.fan_out);
+    assert_eq!(doc["caps"]["fan_out"], loaded.plan.caps.fan_out);
+}
+
+#[test]
+fn without_a_fan_cap_nothing_about_fans_is_counted_or_shown() {
+    let mut loaded = loaded();
+    loaded.plan.caps.fan_out = 0;
+    loaded.hosted.caps.fan_out = 0;
+    let counts = LiveCounts::from_records(&planned(&loaded), 0, &live_records(2));
+    assert_eq!(counts.fan, None);
+    assert_eq!(counts.total(), 2);
+    loaded.live = Some(counts);
+    let text = status_text(&loaded, false);
+    assert!(!text.contains("fan_out"), "{text}");
+    assert!(text.contains("live: total 2 of"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert!(doc["live"].get("fan_out").is_none(), "{doc}");
+    assert!(doc["caps"].get("fan_out").is_none(), "{doc}");
+    assert_eq!(doc["live"]["total"], 2);
+}
+
+#[test]
+fn the_status_document_carries_the_heal_wait_the_job_reads() {
+    let mut loaded = loaded();
+    loaded.hosted.self_healing.heal_wait_minutes = 12;
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["self_healing"]["heal_wait_minutes"], 12);
+    let timing = crate::job::JobTiming::from_status(&doc);
+    assert_eq!(timing.heal_wait, std::time::Duration::from_secs(12 * 60));
+}
+
+#[test]
+fn a_status_without_a_read_shows_no_live_count() {
+    let text = status_text(&loaded(), false);
+    assert!(!text.contains("live:"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded(), true)).unwrap();
+    assert!(doc.get("live").is_none(), "{doc}");
+}
+
+fn task_record(note: &str) -> Records {
+    let mut records = Records::new();
+    records.insert(
+        bongos_project_repo_model::authority::RecordKey::Task("t1".to_string()),
+        stored(&format!(
+            "state = \"halted\"\n[note]\nattempts = 1\nclass = \"job-time-limit\"\ntree = \"a\"\ncancels = 0\n{note}"
+        )),
+    );
+    records
+}
+
+#[test]
+fn status_shows_each_tasks_ending_while_self_healing_is_on() {
+    let mut loaded = loaded();
+    loaded.hosted.self_healing.enabled = true;
+    let planned = planned(&loaded);
+    let held = task_record("held_by = \"fixes#3\"\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &held));
+    assert!(status_text(&loaded, false).contains("ending: t1: fix queued: fixes#3\n"));
+    let healing = task_record("[note.ending]\nkind = \"healing\"\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &healing));
+    assert!(status_text(&loaded, false).contains("ending: t1: healing\n"));
+    let retried = task_record("[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &retried));
+    assert!(status_text(&loaded, false).contains("ending: t1: retried\n"));
+    assert!(status_text(&loaded, true).contains("\"t1\": \"retried\""));
+}
+
+#[test]
+fn status_is_unchanged_with_self_healing_off_or_no_ending() {
+    let mut loaded = loaded();
+    let planned = planned(&loaded);
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &Records::new()));
+    let plain = status_text(&loaded, false);
+    loaded.hosted.self_healing.enabled = false;
+    loaded.live = Some(LiveCounts::from_records(
+        &planned,
+        0,
+        &task_record("held_by = \"fixes#3\"\n"),
+    ));
+    assert_eq!(status_text(&loaded, false), plain);
+    loaded.hosted.self_healing.enabled = true;
+    loaded.live = Some(LiveCounts::from_records(&planned, 0, &task_record("")));
+    assert!(!status_text(&loaded, false).contains("ending:"));
+}
+
+fn private_host_loaded() -> Loaded {
+    let fixture = bongos_hosted_model::plan::fixtures::private_with_host();
+    Loaded {
+        enabled: true,
+        plan: fixture.build().unwrap(),
+        hosted: fixture.hosted,
+        options: PresenceOptions {
+            project_repository: RepoRef::parse("owner/hub"),
+            ..PresenceOptions::default()
+        },
+        current_hash: Box::new(|_, _| None),
+        live: None,
+        limits: Default::default(),
+    }
+}
+
+fn requirements_of(
+    loaded: Loaded,
+    forge: &FakeForge,
+    args: &[&str],
+) -> Result<String, crate::github_words::Refusal> {
+    let args: Vec<String> = args.iter().map(ToString::to_string).collect();
+    answer("requirements", &args, false, || Ok(loaded), forge)
+}
+
+#[test]
+fn requirements_exit_zero_when_everything_checkable_is_present() {
+    let forge = crate::requirements_api_tests::healthy();
+    let text = requirements_of(private_host_loaded(), &forge, &[]).unwrap();
+    assert!(text.contains("Check by hand"), "{text}");
+}
+
+#[test]
+fn requirements_exit_one_with_the_report_when_one_is_missing() {
+    let forge = crate::requirements_api_tests::healthy();
+    forge.default_secret_names(Ok(vec!["PROJECT_TOKEN".to_string()]));
+    let refusal = requirements_of(private_host_loaded(), &forge, &[]).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(refusal.report);
+    assert!(
+        refusal.message.contains("fail: missing"),
+        "{}",
+        refusal.message
+    );
+    assert!(
+        refusal.message.contains("Check by hand"),
+        "{}",
+        refusal.message
+    );
+}
+
+#[test]
+fn requirements_exit_one_when_a_read_stays_unknown_after_the_retries() {
+    let forge = crate::requirements_api_tests::healthy();
+    forge.default_repo_view(Err(bongos_forge::ForgeError::Offline));
+    let mut loaded = private_host_loaded();
+    // One attempt: the real clock must not pause between tries in a test.
+    loaded.limits = crate::requirements_api::ApiLimits {
+        attempts: 1,
+        timeout_seconds: 0,
+    };
+    let refusal = requirements_of(loaded, &forge, &[]).unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert!(refusal.report);
+    assert!(refusal.message.contains("unknown"), "{}", refusal.message);
+}
+
+#[test]
+fn requirements_json_keeps_its_keys_and_adds_by_hand() {
+    let forge = crate::requirements_api_tests::healthy();
+    let text = requirements_of(private_host_loaded(), &forge, &["--json"]).unwrap();
+    let items: Vec<serde_json::Value> = serde_json::from_str(&text).unwrap();
+    let plain: Vec<serde_json::Value> = serde_json::from_str(
+        &bongos_hosted_model::requirements::render_json(&requirements_list(
+            &private_host_loaded(),
+            &*crate::requirements_api_tests::healthy(),
+        )),
+    )
+    .unwrap();
+    assert_eq!(items.len(), plain.len());
+    for (item, old) in items.iter().zip(&plain) {
+        let mut without = item.clone();
+        let flag = without.as_object_mut().unwrap().remove("by_hand");
+        assert!(flag.is_some_and(|flag| flag.is_boolean()), "{item}");
+        let keys = |value: &serde_json::Value| -> Vec<String> {
+            value.as_object().unwrap().keys().cloned().collect()
+        };
+        assert_eq!(keys(&without), keys(old));
+        assert_eq!(without["kind"], old["kind"]);
+    }
+    assert!(items.iter().any(|item| item["by_hand"] == true));
+    assert!(items.iter().any(|item| item["by_hand"] == false));
+}
+
+#[test]
+fn requirements_hide_every_other_repository_with_a_workflow_host() {
+    let forge = crate::requirements_api_tests::healthy();
+    for args in [&[][..], &["--json"][..]] {
+        let text = requirements_of(private_host_loaded(), &forge, args).unwrap();
+        assert!(!text.contains("owner/app"), "{text}");
+        assert!(!text.contains("owner/hub"), "{text}");
+        assert!(text.contains("<repository"), "{text}");
+        assert!(text.contains("owner/actions-host"), "{text}");
+    }
+}
+
+#[test]
+fn requirements_of_a_plan_without_a_hosted_kind_exit_zero() {
+    let mut loaded = loaded();
+    loaded.plan = Default::default();
+    let forge = FakeForge::new();
+    let text = requirements_of(loaded, &forge, &[]).unwrap();
+    assert!(text.contains("no hosted declaration"), "{text}");
+}

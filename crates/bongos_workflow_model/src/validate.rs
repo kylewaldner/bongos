@@ -11,20 +11,49 @@ use std::fmt;
 use std::path::{Component, Path};
 
 use crate::definition::{
-    AgentKind, CHECKS_PROGRAM, Definition, EndKind, FieldType, NO_VERDICT, Node, NodeKind, Outcome,
-    OutputField, Route, Scope, Target, checks_output,
+    AgentKind, CHECKS_PROGRAM, Definition, EndKind, FanOut, FieldType, NO_VERDICT, Node, NodeKind,
+    Outcome, OutputField, OverLimit, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Scope, Target,
+    checks_output, slack_post_output, slack_read_output,
 };
 use crate::failure::{FailureClass, FailureReason};
+use crate::template;
 
 /// The program nodes bongos ships, named by `use`.
 pub const SHIPPED_PROGRAMS: &[&str] = &[
     "merge",
     "wait",
+    "publish",
+    "land-group",
     CHECKS_PROGRAM,
+    SLACK_READ_PROGRAM,
+    SLACK_POST_PROGRAM,
     REBALANCE_ANALYZE,
     REBALANCE_VERIFY,
     HEAL_CHECK,
+    GROUP_UPDATE,
+    GROUP_GIVE_BACK,
+    GROUP_FINISH_GUARD,
 ];
+
+/// The built-in a branch-owning group's finish runs before its pull request opens: every step of
+/// the group is cancelled or landed in the group branch.
+pub const GROUP_FINISH_GUARD: &str = "group-finish-guard";
+
+/// The built-in that brings a branch-owning group's branch up to date with its default branch.
+pub const GROUP_UPDATE: &str = "group-update";
+
+/// The built-in that gives a group run's branch back to its group branch: a group run's merge
+/// node.
+pub const GROUP_GIVE_BACK: &str = "group-give-back";
+
+/// The `with` keys a `slack-read` node takes.
+const SLACK_READ_WITH_KEYS: &[&str] = &["channel", "count", "thread"];
+/// The `with` keys a `slack-post` node takes.
+const SLACK_POST_WITH_KEYS: &[&str] = &["channel", "text", "thread"];
+/// The most messages one `slack-read` node reads.
+pub const SLACK_READ_MAX_COUNT: i64 = 200;
+/// How many messages a `slack-read` node reads when its `with` names no `count`.
+pub const SLACK_READ_DEFAULT_COUNT: i64 = 50;
 
 /// The built-in that analyzes a project's task graph for its rebalancer and writes the agent's
 /// brief.
@@ -154,6 +183,16 @@ pub struct ValidationContext {
     pub dir_exists: bool,
     /// The files in the definition directory, relative to it, with `/` separators.
     pub files: BTreeSet<String>,
+    /// The widest spread fan-out a route may declare, when there is a limit.
+    pub spread_limit: Option<SpreadLimit>,
+}
+
+/// The limit on a spread fan-out's declared width.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpreadLimit {
+    pub max_branches: u32,
+    /// The setting that holds the limit, named in the diagnostic.
+    pub setting: String,
 }
 
 impl Default for ValidationContext {
@@ -170,6 +209,7 @@ impl Default for ValidationContext {
                 .collect(),
             dir_exists: true,
             files: BTreeSet::new(),
+            spread_limit: None,
         }
     }
 }
@@ -870,6 +910,9 @@ impl<'a> Validator<'a> {
         if node.is_checks() {
             self.check_checks_node(node);
         }
+        if let Some(program @ (SLACK_READ_PROGRAM | SLACK_POST_PROGRAM)) = node.program() {
+            self.check_slack_node(node, program);
+        }
         if let Some(language) = &node.language
             && language != PROGRAM_LANGUAGE
         {
@@ -982,6 +1025,91 @@ impl<'a> Validator<'a> {
                 line,
                 "a checks node takes `with.items` or `with.items_from`, not both",
             );
+        }
+    }
+
+    /// A Slack node's output is fixed (parsing gives it to a node that declares none) and its
+    /// `with` takes only the keys its program reads: `channel` (and for a post `text`) as text,
+    /// templates allowed, `thread` as text, and for a read `count` from 1 to 200.
+    fn check_slack_node(&mut self, node: &'a Node, program: &str) {
+        let name = node.name.as_str();
+        let post = program == SLACK_POST_PROGRAM;
+        let (fixed, described, keys) = if post {
+            (
+                slack_post_output(node.line),
+                "link (text), channel (text), ts (text)",
+                SLACK_POST_WITH_KEYS,
+            )
+        } else {
+            (
+                slack_read_output(node.line),
+                "messages (data), quoted (text), count (number), has_older (choice: yes, no)",
+                SLACK_READ_WITH_KEYS,
+            )
+        };
+        if !same_output(&node.output, &fixed) {
+            let line = node.output.first().map_or(node.line, |field| field.line);
+            self.error(
+                Some(name),
+                line,
+                format!(
+                    "a {program} node's output is fixed: {described}; leave `output` out or \
+                     declare exactly these fields"
+                ),
+            );
+        }
+        let line = node
+            .use_node
+            .as_ref()
+            .map_or(node.line, |use_node| use_node.line);
+        let required: &[&str] = if post {
+            &["channel", "text"]
+        } else {
+            &["channel"]
+        };
+        for key in required {
+            if !node.with.contains_key(*key) {
+                self.error(
+                    Some(name),
+                    line,
+                    format!("a {program} node needs `with.{key}`"),
+                );
+            }
+        }
+        for (key, value) in &node.with {
+            let problem = match key.as_str() {
+                "channel" | "text" | "thread" if keys.contains(&key.as_str()) => {
+                    match value.as_str() {
+                        None => Some("must be text".to_string()),
+                        Some(text) if key != "thread" && text.trim().is_empty() => {
+                            Some("must not be empty".to_string())
+                        }
+                        Some(text) => template::references(text)
+                            .err()
+                            .map(|error| format!("is not a valid template: {error}")),
+                    }
+                }
+                "count" if !post => match value.as_integer() {
+                    Some(count) if (1..=SLACK_READ_MAX_COUNT).contains(&count) => None,
+                    _ => Some(format!(
+                        "must be a whole number from 1 to {SLACK_READ_MAX_COUNT}"
+                    )),
+                },
+                _ => {
+                    self.error(
+                        Some(name),
+                        line,
+                        format!(
+                            "unknown `with` key '{key}' for a {program} node (allowed: {})",
+                            keys.join(", ")
+                        ),
+                    );
+                    continue;
+                }
+            };
+            if let Some(problem) = problem {
+                self.error(Some(name), line, format!("`with.{key}` {problem}"));
+            }
         }
     }
 
@@ -1139,6 +1267,22 @@ impl<'a> Validator<'a> {
                         ),
                     );
                 }
+            }
+            if fan_out.over_limit == OverLimit::Inside && !fan_out.spread {
+                self.error(Some(name), line, "over_limit needs spread = true");
+            }
+            if fan_out.spread
+                && let Some(width) = fan_out.width
+                && let Some(limit) = &self.context.spread_limit
+                && width > limit.max_branches
+                && fan_out.over_limit != OverLimit::Inside
+            {
+                let (max, setting) = (limit.max_branches, limit.setting.clone());
+                self.error(
+                    Some(name),
+                    line,
+                    format!("spread: width {width} is above the limit {max} ({setting})"),
+                );
             }
         }
 
@@ -1539,6 +1683,73 @@ impl<'a> Validator<'a> {
         self.check_fan_outs(graph);
     }
 
+    /// A spread branch is exactly one node whose every route goes to the join.
+    fn check_spread_branch(
+        &mut self,
+        graph: &Graph<'a>,
+        source: &'a Node,
+        route: &'a Route,
+        fan_out: &FanOut,
+    ) {
+        let nodes = &self.definition.nodes;
+        let Some(&branch) = graph.index.get(fan_out.to.as_str()) else {
+            return;
+        };
+        let (name, line) = (source.name.as_str(), route.line);
+        let node = &nodes[branch];
+        if node.join.is_some() {
+            return;
+        }
+        let label = node.name.as_str();
+        let refuse = |this: &mut Self, why: &str| {
+            this.error(Some(name), line, format!("spread: branch '{label}' {why}"));
+        };
+
+        let mut region = BTreeSet::from([branch]);
+        let mut stack = vec![branch];
+        while let Some(at) = stack.pop() {
+            for edge in &graph.edges[at] {
+                if nodes[edge.to].join.is_none() && region.insert(edge.to) {
+                    stack.push(edge.to);
+                }
+            }
+        }
+        if region.len() > 1 {
+            refuse(self, "has more than one node");
+        }
+        if node.routes.len() > 1 {
+            refuse(self, "has more than one route out");
+        }
+        if node.gate.is_some() {
+            refuse(self, "is a gate");
+        }
+        if node.is_checks() {
+            refuse(self, "is a checks node");
+        } else if node.use_node.is_some() {
+            refuse(self, "is a builtin node");
+        }
+        if self.definition.dispatcher {
+            refuse(self, "is a dispatcher");
+        }
+        for out in &node.routes {
+            if out.fan_out.is_some() || matches!(out.to, Some(Target::Many(_))) {
+                refuse(self, "has a fan-out of its own");
+            }
+            if out.max_passes.is_some() {
+                refuse(self, "has a route with max_passes");
+            }
+            if let Some(Target::One(target)) = &out.to
+                && graph
+                    .index
+                    .get(target.as_str())
+                    .is_none_or(|&to| nodes[to].join.is_none())
+                && region.len() == 1
+            {
+                refuse(self, "has a route that does not go to the join");
+            }
+        }
+    }
+
     fn check_fan_outs(&mut self, graph: &Graph<'a>) {
         let nodes = &self.definition.nodes;
         let is_join = |node: usize| nodes[node].join.is_some();
@@ -1643,6 +1854,16 @@ impl<'a> Validator<'a> {
                             ),
                         );
                     }
+                }
+            }
+        }
+
+        for source_node in nodes {
+            for route in &source_node.routes {
+                if let Some(fan_out) = &route.fan_out
+                    && fan_out.spread
+                {
+                    self.check_spread_branch(graph, source_node, route, fan_out);
                 }
             }
         }

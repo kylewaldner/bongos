@@ -5,12 +5,13 @@
 pub mod decl;
 pub mod effective;
 pub mod evidence;
+pub mod flaky;
 pub mod section;
 pub mod verdict;
 
 pub use decl::{
-    CheckDecl, ChecksTable, Digest, DigestError, Finding, Inherit, NeedEntry, Parts, Scope,
-    Severity, digest, parse, parse_file, validate,
+    CheckDecl, ChecksTable, Digest, DigestError, Finding, FlakyDecl, FlakyPolicy, Inherit,
+    NeedEntry, Parts, Scope, Severity, digest, parse, parse_file, validate,
 };
 pub use effective::{
     Applicability, Declared, Dropped, EffectiveSet, Loosening, LooseningKind, NamedSet, NamedSets,
@@ -32,6 +33,8 @@ mod decl_tests;
 mod effective_tests;
 #[cfg(test)]
 mod evidence_tests;
+#[cfg(test)]
+mod flaky_tests;
 #[cfg(test)]
 mod loosening_tests;
 #[cfg(test)]

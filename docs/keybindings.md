@@ -44,6 +44,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `chat::ShowList` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
 | `chat::TogglePromptEditor` (`c p`) | `ctrl-c c p` / `ctrl-c c p` | `ctrl-k b c p`, `space c p` / `cmd-k b c p`, `space c p` | `ctrl-k b c p` / `cmd-k b c p` |
 
+## checks
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `checks::FlakyTests` (`w x f`) | `ctrl-c w x f` / `ctrl-c w x f` | `ctrl-k b w x f`, `space w x f` / `cmd-k b w x f`, `space w x f` | `ctrl-k b w x f` / `cmd-k b w x f` |
+
 ## decision
 
 | Command | Emacs | Vim | VS Code |
@@ -68,11 +74,27 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `diagram::List` (`d l`) | `ctrl-c d l` / `ctrl-c d l` | `ctrl-k b d l`, `space d l` / `cmd-k b d l`, `space d l` | `ctrl-k b d l` / `cmd-k b d l` |
 | `diagram::NewFreeform` (`d n`) | `ctrl-c d n` / `ctrl-c d n` | `ctrl-k b d n`, `space d n` / `cmd-k b d n`, `space d n` | `ctrl-k b d n` / `cmd-k b d n` |
 | `diagram::Open` (`d o`) | `ctrl-c d o` / `ctrl-c d o` | `ctrl-k b d o`, `space d o` / `cmd-k b d o`, `space d o` | `ctrl-k b d o` / `cmd-k b d o` |
+| `diagram::OpenPublished` (`d w`) | `ctrl-c d w` / `ctrl-c d w` | `ctrl-k b d w`, `space d w` / `cmd-k b d w`, `space d w` | `ctrl-k b d w` / `cmd-k b d w` |
+| `diagram::Publish` (`d p`) | `ctrl-c d p` / `ctrl-c d p` | `ctrl-k b d p`, `space d p` / `cmd-k b d p`, `space d p` | `ctrl-k b d p` / `cmd-k b d p` |
 | `diagram::Rebind` (`d b`) | `ctrl-c d b` / `ctrl-c d b` | `ctrl-k b d b`, `space d b` / `cmd-k b d b`, `space d b` | `ctrl-k b d b` / `cmd-k b d b` |
 | `diagram::Regenerate` (`d shift-g`) | `ctrl-c d shift-g` / `ctrl-c d shift-g` | `ctrl-k b d shift-g`, `space d shift-g` / `cmd-k b d shift-g`, `space d shift-g` | `ctrl-k b d shift-g` / `cmd-k b d shift-g` |
 | `diagram::RevealFiles` (`d f`) | `ctrl-c d f` / `ctrl-c d f` | `ctrl-k b d f`, `space d f` / `cmd-k b d f`, `space d f` | `ctrl-k b d f` / `cmd-k b d f` |
 | `diagram::SendToChat` (`d c`) | `ctrl-c d c` / `ctrl-c d c` | `ctrl-k b d c`, `space d c` / `cmd-k b d c`, `space d c` | `ctrl-k b d c` / `cmd-k b d c` |
 | `diagram::ToggleHumanOnly` (`d h`) | `ctrl-c d h` / `ctrl-c d h` | `ctrl-k b d h`, `space d h` / `cmd-k b d h`, `space d h` | `ctrl-k b d h` / `cmd-k b d h` |
+| `diagram::ToggleSuggestions` (`d s`) | `ctrl-c d s` / `ctrl-c d s` | `ctrl-k b d s`, `space d s` / `cmd-k b d s`, `space d s` | `ctrl-k b d s` / `cmd-k b d s` |
+| `diagram::Unpublish` (`d u`) | `ctrl-c d u` / `ctrl-c d u` | `ctrl-k b d u`, `space d u` / `cmd-k b d u`, `space d u` | `ctrl-k b d u` / `cmd-k b d u` |
+
+## github
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `github::CancelRun` (`f shift-g c`) | `ctrl-c f shift-g c` / `ctrl-c f shift-g c` | `ctrl-k b f shift-g c`, `space f shift-g c` / `cmd-k b f shift-g c`, `space f shift-g c` | `ctrl-k b f shift-g c` / `cmd-k b f shift-g c` |
+| `github::RegenerateWorkflows` (`f shift-g w`) | `ctrl-c f shift-g w` / `ctrl-c f shift-g w` | `ctrl-k b f shift-g w`, `space f shift-g w` / `cmd-k b f shift-g w`, `space f shift-g w` | `ctrl-k b f shift-g w` / `cmd-k b f shift-g w` |
+| `github::Requirements` (`f shift-g r`) | `ctrl-c f shift-g r` / `ctrl-c f shift-g r` | `ctrl-k b f shift-g r`, `space f shift-g r` / `cmd-k b f shift-g r`, `space f shift-g r` | `ctrl-k b f shift-g r` / `cmd-k b f shift-g r` |
+| `github::SetUp` (`f shift-g u`) | `ctrl-c f shift-g u` / `ctrl-c f shift-g u` | `ctrl-k b f shift-g u`, `space f shift-g u` / `cmd-k b f shift-g u`, `space f shift-g u` | `ctrl-k b f shift-g u` / `cmd-k b f shift-g u` |
+| `github::Status` (`f shift-g s`) | `ctrl-c f shift-g s` / `ctrl-c f shift-g s` | `ctrl-k b f shift-g s`, `space f shift-g s` / `cmd-k b f shift-g s`, `space f shift-g s` | `ctrl-k b f shift-g s` / `cmd-k b f shift-g s` |
+| `github::Switch` (`f shift-g x`) | `ctrl-c f shift-g x` / `ctrl-c f shift-g x` | `ctrl-k b f shift-g x`, `space f shift-g x` / `cmd-k b f shift-g x`, `space f shift-g x` | `ctrl-k b f shift-g x` / `cmd-k b f shift-g x` |
+| `github::Sync` (`f shift-g f`) | `ctrl-c f shift-g f` / `ctrl-c f shift-g f` | `ctrl-k b f shift-g f`, `space f shift-g f` / `cmd-k b f shift-g f`, `space f shift-g f` | `ctrl-k b f shift-g f` / `cmd-k b f shift-g f` |
 
 ## graph
 
@@ -176,16 +198,20 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `project::Approve` (`w g shift-a`) | `ctrl-c w g shift-a` / `ctrl-c w g shift-a` | `ctrl-k b w g shift-a`, `space w g shift-a` / `cmd-k b w g shift-a`, `space w g shift-a` | `ctrl-k b w g shift-a` / `cmd-k b w g shift-a` |
 | `project::BackupNow` (`w g b`) | `ctrl-c w g b` / `ctrl-c w g b` | `ctrl-k b w g b`, `space w g b` / `cmd-k b w g b`, `space w g b` | `ctrl-k b w g b` / `cmd-k b w g b` |
 | `project::BackupStatus` (`w g s`) | `ctrl-c w g s` / `ctrl-c w g s` | `ctrl-k b w g s`, `space w g s` / `cmd-k b w g s`, `space w g s` | `ctrl-k b w g s` / `cmd-k b w g s` |
+| `project::BreakLock` (`w g u`) | `ctrl-c w g u` / `ctrl-c w g u` | `ctrl-k b w g u`, `space w g u` / `cmd-k b w g u`, `space w g u` | `ctrl-k b w g u` / `cmd-k b w g u` |
 | `project::Check` (`w g c`) | `ctrl-c w g c` / `ctrl-c w g c` | `ctrl-k b w g c`, `space w g c` / `cmd-k b w g c`, `space w g c` | `ctrl-k b w g c` / `cmd-k b w g c` |
 | `project::Convert` (`w g shift-c`) | `ctrl-c w g shift-c` / `ctrl-c w g shift-c` | `ctrl-k b w g shift-c`, `space w g shift-c` / `cmd-k b w g shift-c`, `space w g shift-c` | `ctrl-k b w g shift-c` / `cmd-k b w g shift-c` |
 | `project::Edit` (`w g e`) | `ctrl-c w g e` / `ctrl-c w g e` | `ctrl-k b w g e`, `space w g e` / `cmd-k b w g e`, `space w g e` | `ctrl-k b w g e` / `cmd-k b w g e` |
 | `project::Focus` (`w shift-p`) | `ctrl-c w shift-p` / `ctrl-c w shift-p` | `ctrl-k b w shift-p`, `space w shift-p` / `cmd-k b w shift-p`, `space w shift-p` | `ctrl-k b w shift-p` / `cmd-k b w shift-p` |
+| `project::HandOverAuthority` (`w g shift-h`) | `ctrl-c w g shift-h` / `ctrl-c w g shift-h` | `ctrl-k b w g shift-h`, `space w g shift-h` / `cmd-k b w g shift-h`, `space w g shift-h` | `ctrl-k b w g shift-h` / `cmd-k b w g shift-h` |
 | `project::Land` (`w g l`) | `ctrl-c w g l` / `ctrl-c w g l` | `ctrl-k b w g l`, `space w g l` / `cmd-k b w g l`, `space w g l` | `ctrl-k b w g l` / `cmd-k b w g l` |
 | `project::New` (`w p n`) | `ctrl-c w p n` / `ctrl-c w p n` | `ctrl-k b w p n`, `space w p n` / `cmd-k b w p n`, `space w p n` | `ctrl-k b w p n` / `cmd-k b w p n` |
 | `project::OpenRepository` (`w g o`) | `ctrl-c w g o` / `ctrl-c w g o` | `ctrl-k b w g o`, `space w g o` / `cmd-k b w g o`, `space w g o` | `ctrl-k b w g o` / `cmd-k b w g o` |
 | `project::OpenWorkingCopy` (`w g w`) | `ctrl-c w g w` / `ctrl-c w g w` | `ctrl-k b w g w`, `space w g w` / `cmd-k b w g w`, `space w g w` | `ctrl-k b w g w` / `cmd-k b w g w` |
+| `project::RefreshFromRemote` (`w g f`) | `ctrl-c w g f` / `ctrl-c w g f` | `ctrl-k b w g f`, `space w g f` / `cmd-k b w g f`, `space w g f` | `ctrl-k b w g f` / `cmd-k b w g f` |
 | `project::Restore` (`w g shift-r`) | `ctrl-c w g shift-r` / `ctrl-c w g shift-r` | `ctrl-k b w g shift-r`, `space w g shift-r` / `cmd-k b w g shift-r`, `space w g shift-r` | `ctrl-k b w g shift-r` / `cmd-k b w g shift-r` |
 | `project::Revert` (`w g r`) | `ctrl-c w g r` / `ctrl-c w g r` | `ctrl-k b w g r`, `space w g r` / `cmd-k b w g r`, `space w g r` | `ctrl-k b w g r` / `cmd-k b w g r` |
+| `project::ShowAuthority` (`w g p`) | `ctrl-c w g p` / `ctrl-c w g p` | `ctrl-k b w g p`, `space w g p` / `cmd-k b w g p`, `space w g p` | `ctrl-k b w g p` / `cmd-k b w g p` |
 | `project::ShowChanges` (`w g v`) | `ctrl-c w g v` / `ctrl-c w g v` | `ctrl-k b w g v`, `space w g v` / `cmd-k b w g v`, `space w g v` | `ctrl-k b w g v` / `cmd-k b w g v` |
 | `project::ShowHistory` (`w g h`) | `ctrl-c w g h` / `ctrl-c w g h` | `ctrl-k b w g h`, `space w g h` / `cmd-k b w g h`, `space w g h` | `ctrl-k b w g h` / `cmd-k b w g h` |
 | `project::VerifyApprovals` (`w g shift-v`) | `ctrl-c w g shift-v` / `ctrl-c w g shift-v` | `ctrl-k b w g shift-v`, `space w g shift-v` / `cmd-k b w g shift-v`, `space w g shift-v` | `ctrl-k b w g shift-v` / `cmd-k b w g shift-v` |
@@ -327,7 +353,9 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::NewFromLinear` (`w shift-l shift-l`) | `ctrl-c w shift-l shift-l` / `ctrl-c w shift-l shift-l` | `ctrl-k b w shift-l shift-l`, `space w shift-l shift-l` / `cmd-k b w shift-l shift-l`, `space w shift-l shift-l` | `ctrl-k b w shift-l shift-l` / `cmd-k b w shift-l shift-l` |
 | `task::NewOneOff` (`w o`) | `ctrl-c w o` / `ctrl-c w o` | `ctrl-k b w o`, `space w o` / `cmd-k b w o`, `space w o` | `ctrl-k b w o` / `cmd-k b w o` |
 | `task::NewReview` (`w r`) | `ctrl-c w r` / `ctrl-c w r` | `ctrl-k b w r`, `space w r` / `cmd-k b w r`, `space w r` | `ctrl-k b w r` / `cmd-k b w r` |
+| `task::OpenGroupPullRequest` (`w g shift-b p`) | `ctrl-c w g shift-b p` / `ctrl-c w g shift-b p` | `ctrl-k b w g shift-b p`, `space w g shift-b p` / `cmd-k b w g shift-b p`, `space w g shift-b p` | `ctrl-k b w g shift-b p` / `cmd-k b w g shift-b p` |
 | `task::OpenInLinear` (`w shift-l o`) | `ctrl-c w shift-l o` / `ctrl-c w shift-l o` | `ctrl-k b w shift-l o`, `space w shift-l o` / `cmd-k b w shift-l o`, `space w shift-l o` | `ctrl-k b w shift-l o` / `cmd-k b w shift-l o` |
+| `task::OwnBranch` (`w g shift-b o`) | `ctrl-c w g shift-b o` / `ctrl-c w g shift-b o` | `ctrl-k b w g shift-b o`, `space w g shift-b o` / `cmd-k b w g shift-b o`, `space w g shift-b o` | `ctrl-k b w g shift-b o` / `cmd-k b w g shift-b o` |
 | `task::Plan` (`w b`) | `ctrl-c w b` / `ctrl-c w b` | `ctrl-k b w b`, `space w b` / `cmd-k b w b`, `space w b` | `ctrl-k b w b` / `cmd-k b w b` |
 | `task::Propose` (`w shift-b`) | `ctrl-c w shift-b` / `ctrl-c w shift-b` | `ctrl-k b w shift-b`, `space w shift-b` / `cmd-k b w shift-b`, `space w shift-b` | `ctrl-k b w shift-b` / `cmd-k b w shift-b` |
 | `task::RefreshFromLinear` (`w shift-l shift-r`) | `ctrl-c w shift-l shift-r` / `ctrl-c w shift-l shift-r` | `ctrl-k b w shift-l shift-r`, `space w shift-l shift-r` / `cmd-k b w shift-l shift-r`, `space w shift-l shift-r` | `ctrl-k b w shift-l shift-r` / `cmd-k b w shift-l shift-r` |
@@ -335,6 +363,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::RemoveEdge` (`w shift-e`) | `ctrl-c w shift-e` / `ctrl-c w shift-e` | `ctrl-k b w shift-e`, `space w shift-e` / `cmd-k b w shift-e`, `space w shift-e` | `ctrl-k b w shift-e` / `cmd-k b w shift-e` |
 | `task::RunCheck` (`w x r`) | `ctrl-c w x r` / `ctrl-c w x r` | `ctrl-k b w x r`, `space w x r` / `cmd-k b w x r`, `space w x r` | `ctrl-k b w x r` / `cmd-k b w x r` |
 | `task::RunChecks` (`w x x`) | `ctrl-c w x x` / `ctrl-c w x x` | `ctrl-k b w x x`, `space w x x` / `cmd-k b w x x`, `space w x x` | `ctrl-k b w x x` / `cmd-k b w x x` |
+| `task::ShipGroup` (`w g shift-b s`) | `ctrl-c w g shift-b s` / `ctrl-c w g shift-b s` | `ctrl-k b w g shift-b s`, `space w g shift-b s` / `cmd-k b w g shift-b s`, `space w g shift-b s` | `ctrl-k b w g shift-b s` / `cmd-k b w g shift-b s` |
 | `task::ShowBlockers` (`w shift-w`) | `ctrl-c w shift-w` / `ctrl-c w shift-w` | `ctrl-k b w shift-w`, `space w shift-w` / `cmd-k b w shift-w`, `space w shift-w` | `ctrl-k b w shift-w` / `cmd-k b w shift-w` |
 | `task::ShowCheckOutput` (`w x o`) | `ctrl-c w x o` / `ctrl-c w x o` | `ctrl-k b w x o`, `space w x o` / `cmd-k b w x o`, `space w x o` | `ctrl-k b w x o` / `cmd-k b w x o` |
 | `task::ShowChecks` (`w x s`) | `ctrl-c w x s` / `ctrl-c w x s` | `ctrl-k b w x s`, `space w x s` / `cmd-k b w x s`, `space w x s` | `ctrl-k b w x s` / `cmd-k b w x s` |
@@ -344,6 +373,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `task::Start` (`w s`) | `ctrl-c w s` / `ctrl-c w s` | `ctrl-k b w s`, `space w s` / `cmd-k b w s`, `space w s` | `ctrl-k b w s` / `cmd-k b w s` |
 | `task::Think` (`w t`) | `ctrl-c w t` / `ctrl-c w t` | `ctrl-k b w t`, `space w t` / `cmd-k b w t`, `space w t` | `ctrl-k b w t` / `cmd-k b w t` |
 | `task::UnlinkFromLinear` (`w shift-l u`) | `ctrl-c w shift-l u` / `ctrl-c w shift-l u` | `ctrl-k b w shift-l u`, `space w shift-l u` / `cmd-k b w shift-l u`, `space w shift-l u` | `ctrl-k b w shift-l u` / `cmd-k b w shift-l u` |
+| `task::UpdateGroupBranch` (`w g shift-b u`) | `ctrl-c w g shift-b u` / `ctrl-c w g shift-b u` | `ctrl-k b w g shift-b u`, `space w g shift-b u` / `cmd-k b w g shift-b u`, `space w g shift-b u` | `ctrl-k b w g shift-b u` / `cmd-k b w g shift-b u` |
 
 ## todo
 
@@ -437,6 +467,11 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `ChatList` | `r` | `chat::Rename` |
 | `ChatList` | `t` | `chat::ToggleAllTasks` |
 | `ChatList` | `u` | `chat::Restore` |
+| `FlakyTestsView` | `e` | `checks::FlakyEvidence` |
+| `FlakyTestsView` | `enter` | `checks::FlakyOpenItem` |
+| `FlakyTestsView` | `g` | `checks::FlakyRefresh` |
+| `FlakyTestsView` | `n` | `menu::SelectNext` |
+| `FlakyTestsView` | `p` | `menu::SelectPrevious` |
 | `GraphEditsView` | `enter` | `menu::Confirm` |
 | `GraphEditsView` | `g` | `graph::RefreshEdits` |
 | `GraphEditsView` | `l` | `graph::ShowEditLanding` |

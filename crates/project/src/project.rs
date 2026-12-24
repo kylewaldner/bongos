@@ -71,7 +71,7 @@ use debugger::{
     session::Session,
 };
 
-pub use environment::ProjectEnvironment;
+pub use environment::{CaptureFn, DirenvFn, EnvironmentProbes, ProjectEnvironment};
 
 use futures::{
     StreamExt,
@@ -1922,7 +1922,7 @@ impl Project {
 
     #[inline]
     pub fn cli_environment(&self, cx: &App) -> Option<HashMap<String, String>> {
-        self.environment.read(cx).get_cli_environment()
+        self.environment.read(cx).get_cli_environment(cx)
     }
 
     #[inline]
@@ -3411,10 +3411,7 @@ impl Project {
                     let message = format!("Failed to set local tasks in {path:?}:\n{message}");
                     cx.emit(Event::Toast {
                         notification_id: format!("local-tasks-{path:?}").into(),
-                        link: Some(ToastLink {
-                            label: "Open Tasks Documentation",
-                            url: "https://zed.dev/docs/tasks",
-                        }),
+                        link: None,
                         message,
                     });
                 }

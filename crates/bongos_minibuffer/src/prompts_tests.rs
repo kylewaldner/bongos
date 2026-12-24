@@ -734,3 +734,205 @@ async fn minibuffer_yes_or_no_in_minibuffer_style_keeps_the_read_key_line(cx: &m
         assert_eq!(view.prompt_text(), "Discard changes? ");
     });
 }
+
+/// The placeholder the input shows while empty (the delegate hands the same text to the modal
+/// and the strip, so one read covers both styles; the strip's own look is not exercised here).
+fn placeholder(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> String {
+    let view = session_view(workspace, cx).expect("a session is open");
+    view.update_in(cx, |view, window, cx| {
+        let picker = view.picker.clone();
+        picker.update(cx, |picker, cx| {
+            picker::PickerDelegate::placeholder_text(&picker.delegate, window, cx).to_string()
+        })
+    })
+}
+
+#[gpui::test]
+async fn default_as_placeholder_shows_the_default_over_an_empty_input(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        string_session(&log)
+            .default("scratch-1")
+            .default_as_placeholder(),
+    );
+    assert_eq!(placeholder(&workspace, cx), "scratch-1");
+    assert_eq!(input(&workspace, cx), "", "the default is never input text");
+    let view = session_view(&workspace, cx).expect("a session is open");
+    assert_eq!(view.read_with(cx, |view, _| view.prompt_text()), "Name: ");
+}
+
+#[gpui::test]
+async fn default_as_placeholder_is_replaced_by_typing(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        string_session(&log)
+            .default("scratch-1")
+            .default_as_placeholder(),
+    );
+    cx.simulate_input("mine");
+    assert_eq!(input(&workspace, cx), "mine");
+    cx.dispatch_action(minibuffer::Confirm);
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["input:mine"]);
+}
+
+#[gpui::test]
+async fn default_as_placeholder_answers_the_default_on_an_empty_confirm(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        string_session(&log)
+            .default("scratch-1")
+            .default_as_placeholder(),
+    );
+    cx.dispatch_action(minibuffer::Confirm);
+    cx.run_until_parked();
+    assert_eq!(*log.borrow(), ["input:scratch-1"]);
+}
+
+#[gpui::test]
+async fn without_default_as_placeholder_the_prompt_stays_the_placeholder(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    open_session(&workspace, cx, string_session(&log).default("scratch-1"));
+    assert_eq!(placeholder(&workspace, cx), "Name: ");
+    assert_eq!(input(&workspace, cx), "");
+}
+
+fn pin_minibuffer_style(cx: &mut VisualTestContext) {
+    set_style(cx, settings::MinibufferStyleContent::Minibuffer);
+}
+
+fn strip_line(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Option<Vec<(String, ui::Color)>> {
+    let view = key_view(workspace, cx).expect("a read-key is open");
+    view.read_with(cx, |view, _| view.yes_or_no_line())
+}
+
+fn open_prompt(workspace: &Entity<Workspace>, cx: &mut VisualTestContext, prompt: ReadKey) {
+    workspace.update_in(cx, |workspace, window, cx| {
+        read_key(workspace, prompt, window, cx)
+    });
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn strip_yes_or_no_draws_the_prompt_then_a_muted_suffix_and_no_legend(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    pin_minibuffer_style(cx);
+    open_yes_or_no(&workspace, cx, &Log::default(), false);
+
+    assert!(in_strip(&workspace, cx));
+    assert_eq!(
+        strip_line(&workspace, cx),
+        Some(vec![
+            ("Discard changes?".to_string(), ui::Color::Default),
+            (" (y or n)".to_string(), ui::Color::Muted),
+        ])
+    );
+}
+
+#[gpui::test]
+async fn strip_yes_or_no_does_not_suffix_a_prompt_that_already_ends_in_y_or_n(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    pin_minibuffer_style(cx);
+    for prompt in ["Run it? (y or n)", "Run it? (y or n) "] {
+        open_prompt(
+            &workspace,
+            cx,
+            ReadKey::new(HOST, prompt).key('y', "yes").key('n', "no"),
+        );
+        assert_eq!(
+            strip_line(&workspace, cx),
+            Some(vec![("Run it? (y or n)".to_string(), ui::Color::Default)]),
+            "{prompt:?}"
+        );
+        cx.simulate_keystrokes("n");
+        cx.run_until_parked();
+    }
+    open_prompt(
+        &workspace,
+        cx,
+        ReadKey::new(HOST, "").key('y', "yes").key('n', "no"),
+    );
+    assert_eq!(
+        strip_line(&workspace, cx),
+        Some(vec![("(y or n)".to_string(), ui::Color::Muted)])
+    );
+}
+
+#[gpui::test]
+async fn strip_yes_or_no_with_default_false_answers_no_on_ret_and_c_g(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    pin_minibuffer_style(cx);
+    for keys in ["enter", "ctrl-g"] {
+        open_yes_or_no(&workspace, cx, &log, false);
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert!(key_view(&workspace, cx).is_none(), "{keys} closes it");
+    }
+    assert_eq!(*log.borrow(), ["false", "false"]);
+}
+
+#[gpui::test]
+async fn strip_yes_or_no_answers_y_yes_and_n_no_once(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let log = Log::default();
+    let cx = &mut cx;
+    pin_minibuffer_style(cx);
+    for keys in ["y", "n"] {
+        open_yes_or_no(&workspace, cx, &log, false);
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert!(key_view(&workspace, cx).is_none(), "{keys} closes it");
+    }
+    assert_eq!(*log.borrow(), ["true", "false"]);
+}
+
+#[gpui::test]
+async fn strip_read_key_with_other_keys_keeps_its_legend(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    pin_minibuffer_style(cx);
+    open_read_key(&workspace, cx, &Log::default(), None);
+    assert_eq!(strip_line(&workspace, cx), None);
+    let view = key_view(&workspace, cx).unwrap();
+    view.read_with(cx, |view, _| assert_eq!(view.legend(), "y n ! q"));
+}
+
+#[gpui::test]
+async fn strip_string_prompt_draws_no_list(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    pin_minibuffer_style(cx);
+    open_session(&workspace, cx, string_session(&Log::default()));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(in_strip(&workspace, cx));
+    assert!(key_view(&workspace, cx).is_none());
+    assert!(cx.debug_bounds("minibuffer-dialog-list").is_none());
+}

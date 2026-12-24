@@ -71,7 +71,9 @@ use terminal::{Event as TerminalEvent, Terminal};
 use crate::channel_server::{ChannelServer, Registration};
 use crate::cleanup::{Cleanup, cleanup_verdict_with_reports};
 use crate::launch::{self, LaunchError, LaunchRequest, Prepared};
-use crate::{ChatHealth, ChatStore, ChatsSettings, find_program, fix_not_found, fix_not_probed};
+use crate::{
+    ChatHealth, ChatSessions, ChatStore, ChatsSettings, find_program, fix_not_found, fix_not_probed,
+};
 
 /// Without a report server there is nothing to register with.
 #[cfg(not(unix))]
@@ -403,6 +405,45 @@ struct GlobalChatRuntime(Entity<ChatRuntime>);
 
 impl Global for GlobalChatRuntime {}
 
+/// The runtime as the [`ChatSessions`] seam the MCP server and the Slack bridge read.
+struct RuntimeSessions(Entity<ChatRuntime>);
+
+impl ChatSessions for RuntimeSessions {
+    fn task_id(&self, chat_id: &str, cx: &App) -> Option<String> {
+        self.0
+            .read(cx)
+            .store()
+            .read(cx)
+            .find(chat_id)
+            .and_then(|indexed| indexed.task_id.clone())
+    }
+
+    fn running_ids(&self, cx: &App) -> Vec<String> {
+        let runtime = self.0.read(cx);
+        runtime
+            .live_ids()
+            .filter(|id| !runtime.state(id).is_final())
+            .map(str::to_string)
+            .collect()
+    }
+
+    fn observe(
+        &self,
+        on_change: Box<dyn Fn(&str, bool, &mut App) + 'static>,
+        cx: &mut App,
+    ) -> Subscription {
+        cx.subscribe(
+            &self.0,
+            move |runtime, event: &ChatRuntimeEvent, cx| match event {
+                ChatRuntimeEvent::Changed(id) => {
+                    let running = !runtime.read(cx).state(id).is_final();
+                    on_change(id, running, cx);
+                }
+            },
+        )
+    }
+}
+
 impl ChatRuntime {
     /// `home` is where `~/.bongos` and the agents' own session files are.
     pub fn new(store: Entity<ChatStore>, home: PathBuf, cx: &mut Context<Self>) -> Self {
@@ -623,7 +664,9 @@ impl ChatRuntime {
             .map(|global| global.0.clone())
     }
 
+    /// Makes `runtime` the global runtime and installs it as the [`ChatSessions`] seam.
     pub(crate) fn set_global(runtime: Entity<ChatRuntime>, cx: &mut App) {
+        bongos_chat_engine::sessions::set_global(Arc::new(RuntimeSessions(runtime.clone())), cx);
         cx.set_global(GlobalChatRuntime(runtime));
     }
 

@@ -1,100 +1,20 @@
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bongos_lanes_model::EnvEdit;
 use bongos_pools::PoolsProfileSource as _;
 use bongos_project_profile_model::confirmation::sha256_hex;
 use bongos_project_profile_model::manifest::TimerRecord;
-use bongos_project_profile_model::scheduler::{Adapter, parse_adapter, shipped};
+use bongos_project_profile_model::scheduler::{parse_adapter, shipped};
 use gpui::TestAppContext;
 
 use super::*;
 use crate::cli_path::CANNOT_FIND;
+use crate::engine_only::EngineOnlySecrets;
 use crate::lane_source_tests::{Harness, desk, files as master_files, lane, set};
 use crate::pool_source::ProfilePools;
-use crate::timers::{Exec, SchedulerRunner, TimerSetup, check};
-
-/// A scheduler that starts nothing: it records every command and answers from what a test set,
-/// the latest answer whose prefix starts the command first; a command with no answer succeeds
-/// with no output.
-#[derive(Default)]
-pub(crate) struct FakeScheduler {
-    calls: Mutex<Vec<String>>,
-    answers: Mutex<Vec<(String, Exec)>>,
-}
-
-impl FakeScheduler {
-    pub(crate) fn answer(&self, prefix: &str, success: bool, output: &str) {
-        self.answers.lock().unwrap().push((
-            prefix.to_string(),
-            Exec {
-                success,
-                output: output.to_string(),
-            },
-        ));
-    }
-
-    /// The commands run so far, the detection ones left out.
-    pub(crate) fn calls(&self) -> Vec<String> {
-        self.all_calls()
-            .into_iter()
-            .filter(|call| !call.starts_with("detect"))
-            .collect()
-    }
-
-    fn all_calls(&self) -> Vec<String> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl SchedulerRunner for FakeScheduler {
-    fn run(&self, argv: &[String]) -> Exec {
-        let call = argv.join(" ");
-        self.calls.lock().unwrap().push(call.clone());
-        self.answers
-            .lock()
-            .unwrap()
-            .iter()
-            .rev()
-            .find(|(prefix, _)| call.starts_with(prefix.as_str()))
-            .map(|(_, exec)| exec.clone())
-            .unwrap_or(Exec {
-                success: true,
-                output: String::new(),
-            })
-    }
-}
-
-const FAKE_ADAPTER: &str = r#"
-schema = 1
-name = "fake"
-os = "linux"
-detect = [["detect"]]
-unit = "fake-{trigger}"
-[[file]]
-path = "{home}/units/{unit}.timer"
-template = "{slots}\nCatchUp={catch_up}\nExec={exec_quoted}\n"
-[slot]
-at = "at {HH}:{MM}"
-at_day = "on {Dow} at {HH}:{MM}"
-every = "every {seconds}"
-join = "\n"
-[commands]
-activate = [["activate", "{unit}", "{file}"]]
-deactivate = [["deactivate", "{unit}"]]
-status = ["status", "{unit}"]
-enabled_pattern = "enabled=yes"
-next_pattern = "next=(.+)"
-[logged_out]
-query = ["query", "{user}"]
-on_pattern = "Linger=yes"
-enable = ["enable", "{user}"]
-disable = ["disable", "{user}"]
-"#;
-
-pub(crate) fn fake_adapter() -> Adapter {
-    parse_adapter("fake.toml", FAKE_ADAPTER).unwrap()
-}
+use crate::test_support::{FakeScheduler, fake_adapter};
+use crate::timers::{TimerSetup, check, env_edits};
 
 /// The setup of a machine rooted at `root`: the fake adapter, a bongos command that exists, and
 /// a fake scheduler.
@@ -454,14 +374,22 @@ secret = "API_TOKEN"
         pools.trigger_env("p1", "nightly"),
         [
             set("NIGHTLY", "it's installed"),
-            EnvEdit::secret("TOKEN".to_string(), "first-token".to_string())
+            EnvEdit::secret(
+                "TOKEN".to_string(),
+                "API_TOKEN".to_string(),
+                "first-token".to_string()
+            )
         ]
     );
     // The secret is read when the run starts, not when it was installed.
     write_secret("second-token");
     assert_eq!(
         pools.trigger_env("p1", "nightly")[1],
-        EnvEdit::secret("TOKEN".to_string(), "second-token".to_string())
+        EnvEdit::secret(
+            "TOKEN".to_string(),
+            "API_TOKEN".to_string(),
+            "second-token".to_string()
+        )
     );
     // A secret that does not resolve sets nothing.
     std::fs::remove_file(&secret).unwrap();
@@ -475,4 +403,35 @@ secret = "API_TOKEN"
     write_secret("third-token");
     let (env, _) = harness.job(&lane("build", 1), cx);
     assert_eq!(env, [set("FLAG", "on"), set("BUILD_PARALLELISM", "4")]);
+}
+
+#[test]
+fn a_timer_variable_bound_to_an_engine_only_secret_is_refused() {
+    let text =
+        "NIGHTLY='x'\n# PROJECT_PAT from secret PROJECT_TOKEN\n# REPO_PAT from secret APP_TOKEN\n";
+    let resolve = |name: &str| Some(format!("value-of-{name}"));
+    let registry = EngineOnlySecrets::new(["PROJECT_TOKEN".to_string()]);
+    let edits = env_edits(text, &resolve, &registry);
+    assert_eq!(
+        edits,
+        [
+            set("NIGHTLY", "x"),
+            EnvEdit::Refused {
+                name: "PROJECT_PAT".to_string(),
+                secret: "PROJECT_TOKEN".to_string(),
+            },
+            EnvEdit::secret(
+                "REPO_PAT".to_string(),
+                "APP_TOKEN".to_string(),
+                "value-of-APP_TOKEN".to_string()
+            ),
+        ]
+    );
+    // An empty registry refuses nothing.
+    let edits = env_edits(text, &resolve, &EngineOnlySecrets::default());
+    assert!(
+        edits
+            .iter()
+            .all(|edit| !matches!(edit, EnvEdit::Refused { .. }))
+    );
 }

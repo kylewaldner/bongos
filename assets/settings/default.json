@@ -11,7 +11,6 @@
     "light": "The Inner Light",
     "dark": "True Dark",
   },
-  "icon_theme": "Zed (Default)",
   // The name of a base set of key bindings to use.
   // This setting can take these values:
   //
@@ -512,13 +511,6 @@
     "space": "•",
     "tab": "→",
   },
-  // Settings related to calls in bongos
-  "calls": {
-    // Inert in bongos, which has no calls.
-    "mute_on_join": false,
-    // Inert in bongos, which has no calls.
-    "share_on_join": false,
-  },
   // Toolbar related settings
   "toolbar": {
     // Whether to show breadcrumbs.
@@ -553,14 +545,6 @@
     "show_branch_name": true,
     // Whether to show the project host and name in the titlebar.
     "show_project_items": true,
-    // Inert in bongos, which has no onboarding banners.
-    "show_onboarding_banner": true,
-    // Inert in bongos, which has no signed-in user.
-    "show_user_picture": true,
-    // Inert in bongos, which has no user menu.
-    "show_user_menu": true,
-    // Inert in bongos, which has no sign in.
-    "show_sign_in": true,
     // Whether to show the menus in the titlebar.
     "show_menus": false,
     // The layout of window control buttons in the title bar (Linux only).
@@ -571,10 +555,6 @@
     // `null` means use system default.
     // Any unrecognized output device will fall back to system default.
     "experimental.output_audio_device": null,
-    // Select specific input audio device.
-    // `null` means use system default.
-    // Any unrecognized input device will fall back to system default.
-    "experimental.input_audio_device": null,
   },
   // Scrollbar related settings
   "scrollbar": {
@@ -1008,7 +988,7 @@
       //
       // Choices: always, auto, never, system
       // Default: inherits editor scrollbar settings
-      // "show": null
+      "show": null,
     },
     // Whether to show the addition/deletion change count next to each file in the Git panel.
     //
@@ -1054,7 +1034,20 @@
       "model": "claude-sonnet-5-5",
       // Whether thinking is enabled.
       "enable_thinking": false,
+      // The reasoning effort and the speed tier. Unset: the model's own.
+      "effort": null,
+      "speed": null,
     },
+    // Models and settings that are unset by default: each falls back to the default model or to
+    // the built-in behavior.
+    "commit_message_model": null,
+    "commit_message_instructions": null,
+    "inline_assistant_model": null,
+    "subagent_model": null,
+    "thread_summary_model": null,
+    "inline_alternatives": null,
+    // Grants saved from "Allow always" in a sandbox escalation prompt.
+    "sandbox_permissions": null,
     // Additional parameters for language model requests. When making a request to a model, parameters will be taken
     // from the last entry in this list that matches the model's provider and name. In each entry, both provider
     // and model are optional, so that you can specify parameters for either one.
@@ -1508,14 +1501,6 @@
   //
   // Default: true
   "word_diff_enabled": true,
-  // Bongos sends no telemetry or crash reports. `diagnostics` and `metrics` are inert.
-  "telemetry": {
-    "diagnostics": true,
-    "metrics": true,
-    // Allow sending requests to Anthropic models that cannot be offered with
-    // Zero Data Retention
-    "anthropic_retention": false,
-  },
   // Whether to disable all AI features in bongos.
   //
   // Default: false
@@ -1557,8 +1542,6 @@
     // Null uses the `terraform` on the worktree's PATH, else `tofu`.
     "binary": null,
   },
-  // Inert in bongos, which never checks for updates.
-  "auto_update": true,
   // How to render LSP `textDocument/documentColor` colors in the editor.
   //
   // Possible values:
@@ -1794,16 +1777,6 @@
       "max_output_tokens": 64,
     },
   },
-  // Settings specific to journaling
-  "journal": {
-    // The path of the directory where journal entries are stored
-    "path": "~",
-    // What format to display the hours in
-    // May take 2 values:
-    // 1. hour12
-    // 2. hour24
-    "hour_format": "hour12",
-  },
   // Status bar-related settings.
   "status_bar": {
     // Whether to show the status bar.
@@ -1821,6 +1794,11 @@
   },
   // Settings specific to the terminal
   "terminal": {
+    // Font settings of the terminal. Unset: they match the buffer's font settings.
+    "font_size": null,
+    "font_family": null,
+    "font_fallbacks": null,
+    "font_features": null,
     // What shell to use when opening a terminal. May take 3 values:
     // 1. Use the system's default terminal configuration in /etc/passwd
     //      "shell": "system"
@@ -2449,41 +2427,92 @@
   "language_models": {
     "anthropic": {
       "api_url": "https://api.anthropic.com",
+      "custom_headers": null,
+      "available_models": null,
     },
     "anthropic_compatible": {},
-    "bedrock": {},
+    "bedrock": {
+      "custom_headers": null,
+      "available_models": null,
+      "endpoint_url": null,
+      "region": null,
+      "profile": null,
+      "authentication_method": null,
+      "allow_global": null,
+      "guardrail_identifier": null,
+      "guardrail_version": null,
+    },
     "google": {
       "api_url": "https://generativelanguage.googleapis.com",
+      "custom_headers": null,
+      "available_models": null,
     },
     "ollama": {
       "api_url": "http://localhost:11434",
+      "auto_discover": true,
+      "context_window": null,
+      "custom_headers": null,
+      "available_models": null,
     },
     "openai": {
       "api_url": "https://api.openai.com/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "openai_compatible": {},
     "opencode": {
       "api_url": "https://opencode.ai/zen",
+      "show_zen_models": true,
+      "show_go_models": true,
+      "show_free_models": true,
+      "custom_headers": null,
+      "available_models": null,
     },
     "open_router": {
       "api_url": "https://openrouter.ai/api/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "lmstudio": {
       "api_url": "http://localhost:1234/api/v0",
+      "api_key": null,
+      "custom_headers": null,
+      "available_models": null,
     },
     "deepseek": {
       "api_url": "https://api.deepseek.com/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "mistral": {
       "api_url": "https://api.mistral.ai/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "vercel_ai_gateway": {
       "api_url": "https://ai-gateway.vercel.sh/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
     "x_ai": {
       "api_url": "https://api.x.ai/v1",
+      "custom_headers": null,
+      "available_models": null,
     },
   },
+  // The font and theme of the markdown preview. Unset: the UI font, the buffer font and the
+  // editor theme.
+  "markdown_preview_font_family": null,
+  "markdown_preview_code_font_family": null,
+  "markdown_preview_theme": null,
+  // UNSTABLE: the density of the UI. Can be "compact", "default" or "comfortable".
+  "unstable.ui_density": "default",
+  // EXPERIMENTAL: overrides for the current theme. Unset by default.
+  "experimental.theme_overrides": null,
+  // The URL used as the key for credential storage. Unset: the server URL.
+  "credentials_url": null,
+  // Local overrides for feature flags, keyed by flag name. None by default.
+  "feature_flags": null,
   "session": {
     // Whether or not to restore unsaved buffers on restart.
     //
@@ -2586,33 +2615,8 @@
     //   }
     // ]
     //
-    // Default rules are viewable via the "zed: show default semantic token rules" action.
+    // Default rules are viewable via the "bongos: show default semantic token rules" action.
     "semantic_token_rules": [],
-  },
-  // Jupyter settings
-  "jupyter": {
-    "enabled": true,
-    "kernel_selections": {},
-    // Specify the language name as the key and the kernel name as the value.
-    // "kernel_selections": {
-    //    "python": "conda-base"
-    //    "typescript": "deno"
-    // }
-  },
-  // REPL settings.
-  "repl": {
-    // Maximum number of columns to keep in REPL's scrollback buffer.
-    // Clamped with [20, 512] range.
-    "max_columns": 128,
-    // Maximum number of lines to keep in REPL's scrollback buffer.
-    // Clamped with [4, 256] range.
-    "max_lines": 32,
-    // Maximum number of lines of output to display before scrolling.
-    // Set to 0 to disable output height limits.
-    "output_max_height_lines": 0,
-    // Maximum number of columns of output to display before scaling images.
-    // Set to 0 to disable output width limits.
-    "output_max_width_columns": 0,
   },
   // Vim settings
   "vim": {
@@ -2652,11 +2656,12 @@
     // "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline",
     // "project_symbols", "xref_history", "string_rectangle", "language_extensions",
     // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory",
-    // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name",
-    // "scratch_write_file", "scratch_overwrite", "notes_list", "notes_title", "notes_url",
-    // "notes_scope", "notes_default", "notes_delete",
+    // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename",
+    // "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name",
+    // "scratch_save_project", "scratch_overwrite", "notes_list",
+    // "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete",
     // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
-    // "notion_confirm", "notion_new_page".
+    // "notion_confirm", "notion_new_page", "setup_repository_path".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2686,8 +2691,12 @@
       "set_style",
       "scratch_sort",
       "scratch_delete",
+      "scratch_rename",
       "scratch_buffer_name",
       "scratch_write_file",
+      "scratch_save_where",
+      "scratch_save_name",
+      "scratch_save_project",
       "scratch_overwrite",
       "notes_list",
       "notes_title",
@@ -2701,7 +2710,8 @@
       "notion_pull",
       "notion_push",
       "notion_confirm",
-      "notion_new_page"
+      "notion_new_page",
+      "setup_repository_path"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -2739,6 +2749,8 @@
     "append_limit_mb": 64,
     // A scratch buffer with more characters than this is named in the quit notice.
     "quit_notice_chars": 200,
+    // Whether saving a scratch buffer asks for a name and keeps it as a note.
+    "save_flow": true,
   },
   // Settings for the buffer list: every buffer kept alive whether or not a pane shows it.
   "buffers": {
@@ -2823,6 +2835,50 @@
     "ask_work_kind": false,
     "default_snapshot_interval_minutes": 15,
   },
+  // Project authority: who may write a project's state. While it is off, nothing here is used.
+  // The retry values are the defaults for a refused write; a project's `state.retry_max`,
+  // `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win. A value fetched from the
+  // remote within `fresh_seconds` is shown as remote, an older one as cache; the cache is
+  // refreshed from the remote every `refresh_interval_seconds`. At most `max_writes_per_minute`
+  // remote writes start in any minute (GitHub recommends at most 6 pushes a minute per
+  // repository); a write over it waits.
+  "project_authority": {
+    "enabled": true,
+    "retry_max": 5,
+    "retry_base_delay_ms": 200,
+    "retry_max_delay_ms": 5000,
+    "fresh_seconds": 10,
+    "refresh_interval_seconds": 60,
+    "max_writes_per_minute": 6,
+  },
+  // GitHub-hosted lanes: lanes that run as workflow jobs on GitHub. While `enabled` is false,
+  // no hosted lane starts and the `github:` commands are hidden. A project's `definitions/github/github.toml` holds the rest.
+  // `pr_poll_seconds` is how often the pull requests of hosted lanes are polled and
+  // `status_refresh_seconds` how often their status is refreshed.
+  "github_lanes": {
+    "enabled": true,
+    "pr_poll_seconds": 120,
+    "status_refresh_seconds": 60,
+    // Whether a hosted lane may fan its work out over several hosted jobs.
+    "fan_out": true,
+    // The headless setup of a hosted project. It names no repository or owner.
+    "setup": {
+      // Whether the setup runs without a window.
+      "headless": true,
+      // How many times a call to the forge is tried before the setup gives up.
+      "api_attempts": 3,
+      // Seconds one call to the forge may take.
+      "api_timeout_seconds": 30,
+      // Seconds the setup waits for the generated files to appear in the repository.
+      "files_wait_seconds": 600,
+      // Seconds the setup waits for the verification run to finish.
+      "verify_wait_seconds": 600,
+      // Seconds between two polls while the setup waits.
+      "poll_seconds": 10,
+      // Seconds the setup waits for the handoff statement.
+      "handoff_statement_seconds": 900,
+    },
+  },
   "chats": {
     // Whether chat sessions are on. While they are off, bongos neither indexes
     // chat records nor seeds the session types, and the chat commands are hidden.
@@ -2896,6 +2952,13 @@
     // Linear is never touched or requested. While it is off, bongos makes no request to
     // Linear and every Linear command is hidden and only says "Linear sync is off
     // (linear.enabled)".
+    "enabled": true,
+  },
+  "slack": {
+    // Whether the Slack integration is on. It is on by default, and enabling it starts
+    // nothing by itself: bongos makes no request to Slack until you connect and run a
+    // Slack command, step or chat request. While it is off, bongos makes no request to
+    // Slack and every Slack command is hidden.
     "enabled": true,
   },
   "notion": {
@@ -2996,6 +3059,23 @@
       "unsandboxed": "ask",
     },
   },
+  "setup": {
+    // Whether the first-run setup screen can show on a first start, and whether the setup
+    // actions and General Settings are available. Set to false to turn them all off.
+    "enabled": true,
+  },
+  "settings_editor": {
+    // Whether the settings editor can be opened. On by default.
+    "enabled": true,
+  },
+  "shell_environment": {
+    // Use the PATH and environment of your login shell (run as a login shell in your home
+    // directory). Off keeps the environment bongos was started with.
+    "inherit": true,
+    // Folders put on PATH ahead of the shell's, in this order; a missing folder is skipped.
+    // `~` stands for your home directory.
+    "extra_paths": [],
+  },
   "scratch": {
     // Whether scratch notes are on. While it is off, the scratch commands are hidden and only
     // say "Scratch notes are off (scratch.enabled)".
@@ -3057,6 +3137,19 @@
       "log_max_bytes": 1048576,
     },
   },
+  "task_groups": {
+    // Whether task groups may own a branch for their children. On by default.
+    "branches": true,
+    // How a step lands on its group branch: "direct" or "pull-request". A project's [task_groups] table
+    // and a group's own `landing` override it.
+    "landing": "direct",
+    // How many times a step's landing is retried before the step halts, naming the group branch.
+    "landing_retries": 3,
+    // How many commits behind its base a group branch may fall before it is updated.
+    "update_when_behind": 50,
+    // Seconds between two refreshes of a group branch's state.
+    "refresh_interval_seconds": 120,
+  },
   "graph_edits": {
     // Whether a workflow step may change the task graph. On by default. A project with no
     // `[graph_edits]` table in a workflow and no lane table runs as it does with it off. While
@@ -3096,6 +3189,8 @@
     "max_attempts": 3,
     // Failures kept with each item.
     "failures_kept": 10,
+    // Whether queue items link to each other and to what they were made from.
+    "links": true,
   },
   "triggers": {
     // Whether the engine host keeps running while a trigger may still fire.
@@ -3192,6 +3287,34 @@
     "handoff_prompt": "Build this system. Create services as Kotlin modules, keep to the groups and arrows, ask me about anything ambiguous.",
     // How many pixels a diagram unit is in a PNG export.
     "export_scale": 2,
+    // Whether publishing a diagram as a web page is on. While false the publish commands are
+    // hidden and only say "Diagram publishing is off (diagram.publish)".
+    "publish": true,
+    // Whether a box bound to code links to its lines on GitHub, at the repository's HEAD, on a page.
+    "publish_permalinks": false,
+    // The hosts a diagram may be published to.
+    "publish_hosts": ["claude.ai"],
+    // Seconds a publish may take before it gives up.
+    "publish_timeout_secs": 600,
+    "suggestions": {
+      // Whether suggestions are on.
+      "enabled": true,
+      // The most model calls suggestions make.
+      "call_cap": 300,
+      // The model that makes suggestions.
+      "model": "claude-haiku-5-5",
+      // The address of a local model endpoint to use instead of the hosted model; null uses the
+      // hosted model.
+      "local_endpoint": null,
+      // Milliseconds to wait after the last edit before asking for a suggestion.
+      "idle_ms": 600,
+      // How many suggestions one model process answers before a new one starts.
+      "turns_per_process": 30,
+      // How many suggestions are shown before suggestions go quiet when too few were accepted.
+      "silence_after": 20,
+      // The fewest accepted suggestions among the last `silence_after` that keeps suggestions on.
+      "silence_min_accepted": 1,
+    },
   },
   "unattended_runs": {
     // Whether unattended runs are on. While false, runs behave as without this feature.
@@ -3414,6 +3537,13 @@
     "tree_key_debounce_ms": 2000,
     // At most one live-state write per task per this many milliseconds.
     "live_write_ms": 1000,
+    // The flaky test registry (`definitions/checks/flaky.toml`): reruns a failing test alone,
+    // passes a known flaky one with a note and files new flakes to the fix queue. A project
+    // without the file behaves as if this were off.
+    "flaky_registry": true,
+    // How many times the registry file's landing is tried again after master moved under it,
+    // before the registry writer gives up.
+    "flaky_land_retries": 3,
   },
   "confinement": {
     // Run agent steps inside the sandbox (writes only to the job tree, scratch, declared
@@ -3428,9 +3558,6 @@
       "codex": ["~/.codex"],
     },
   },
-  // The server to connect to. If the environment variable
-  // ZED_SERVER_URL is set, it will override this setting.
-  "server_url": "https://bongos.invalid",
   // Settings overrides to use when using bongos Preview.
   // Mostly useful for developers who are managing multiple instances of bongos.
   "preview": {
@@ -3501,24 +3628,6 @@
   //   "W": "workspace::Save"
   // }
   "command_aliases": {},
-  // ssh_connections is an array of ssh connections.
-  // You can configure these from `project: Open Remote` in the command palette.
-  // bongos's ssh support will pull configuration from your ~/.ssh too.
-  // Examples:
-  // [
-  //   {
-  //     "host": "example-box",
-  //     // "port": 22, "username": "test", "args": ["-i", "/home/user/.ssh/id_rsa"]
-  //     "projects": [
-  //       {
-  //         "paths": ["/home/user/code/zed"]
-  //       }
-  //     ]
-  //   }
-  // ]
-  "ssh_connections": [],
-  // Whether to read ~/.ssh/config for ssh connection sources.
-  "read_ssh_config": true,
   // Default timeout in seconds for all context server tool calls.
   // Individual servers can override this in their configuration.
   // Examples:
@@ -3556,7 +3665,7 @@
   //     "settings": {
   //       "agent_ui_font_size": 20.0,
   //       "buffer_font_size": 20.0,
-  //       "theme": "One Light",
+  //       "theme": "The Inner Light",
   //       "ui_font_size": 20.0
   //     }
   //   },
@@ -3581,7 +3690,7 @@
   // Configuration for developer-oriented instrumentation tools that can be
   // toggled at runtime.
   "instrumentation": {
-    // Performance profiler, accessed via the `zed: open performance profiler`
+    // Performance profiler, accessed via the `bongos: open performance profiler`
     // action. Collects timing data for foreground and background executor
     // tasks. Enabling this may lead to increased memory usage, hence it's
     // disabled by default for regular builds.

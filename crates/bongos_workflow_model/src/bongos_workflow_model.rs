@@ -28,11 +28,12 @@ pub mod unsandboxed;
 pub mod validate;
 
 pub use definition::{
-    Definition, McpScope, OutcomeChannel, ParseError, ResultMode, Risk, StepKind, Warning, parse,
+    Definition, McpScope, OutcomeChannel, OverLimit, ParseError, ResultMode, Risk, StepKind,
+    Warning, parse,
 };
 pub use env::{EnvEdit, SecretEnvValue};
 pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failure_key};
-pub use inputs::{InputValue, resolve};
+pub use inputs::{InputValue, resolve, resolve_declared};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};
 pub use prereq::{CannotArrive, PrereqCleared, PrereqPoint, PrereqReport, PrereqWait};
@@ -55,8 +56,8 @@ pub use schema::{
 pub use state_doc::StateDoc;
 pub use template::{Scope, TemplateError};
 pub use validate::{
-    Ceilings, Diagnostic, Severity, ValidationContext, has_errors, project_subject_problems,
-    validate,
+    Ceilings, Diagnostic, Severity, SpreadLimit, ValidationContext, has_errors,
+    project_subject_problems, validate,
 };
 
 #[cfg(test)]

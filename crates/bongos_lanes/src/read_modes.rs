@@ -10,8 +10,8 @@ use std::sync::Arc;
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{ReadModes, ReadProject};
 use bongos_lanes_model::{
-    AssignedWork, DryRun, LaneId, LanesState, PickOptions, PickOutcome, explain, from_work_tree,
-    parse, pick,
+    AssignedWork, DryRun, LaneId, LanesState, PickGraph, PickOptions, PickOutcome, explain,
+    from_work_tree, parse, pick,
 };
 use bongos_project_repo::{
     CommitId, Git, Location, ProjectRepo, StateHandle, StateRead, StateReader, StateStore, TreeRef,
@@ -29,6 +29,7 @@ use crate::dispatcher::{
     read_dispatcher_record,
 };
 use crate::lane_control::status_from_read;
+use crate::pick_extension::{Holds, PickExtension, PickExtensions, extension_holds, merge_holds};
 use crate::status_doc::{StatusFacts, status_doc_with};
 use crate::store::read_state;
 use crate::wait_text::WaitTextFormatters;
@@ -67,12 +68,12 @@ fn parse_args(args: &[String]) -> Result<ReadArgs> {
     Ok(parsed)
 }
 
-fn location(cx: &App) -> Result<Location> {
+pub fn location(cx: &App) -> Result<Location> {
     ReadProject::get(cx).context("no project is open for this read")
 }
 
 /// The project's repository with its store open for reading only.
-fn read_only_repo(location: &Location) -> Result<ProjectRepo> {
+pub fn read_only_repo(location: &Location) -> Result<ProjectRepo> {
     let git = Git::locate().map_err(|error| anyhow!("{error}"))?;
     let reader = StateStore::open_reader(location)?;
     Ok(ProjectRepo::new(location.clone(), git).with_state(StateHandle::Reader(Arc::new(reader))))
@@ -116,61 +117,92 @@ fn pick_mode(args: &[String], reader: &StateReader, cx: &mut App) -> Task<Result
     picking(Pick::One, args, reader, cx)
 }
 
+/// The reader the read handler lends is only borrowed for this call, so the store is read
+/// through a reader of its own once every extension's refresh and the graph landed.
 fn picking(
     view: Pick,
     args: &[String],
-    reader: &StateReader,
+    _reader: &StateReader,
     cx: &mut App,
 ) -> Task<Result<String>> {
     let prepared = parse_args(args).and_then(|args| {
         if matches!(view, Pick::One) && args.lane.is_none() {
             bail!("name a lane (--lane build-2)");
         }
-        let read = reader.read(read_pick_state)?;
         let limit = LanesSettings::get_global(cx).dry_run_limit as usize;
-        Ok((args, location(cx)?, read, limit))
+        Ok((args, location(cx)?, limit))
     });
     match prepared {
-        Ok((args, location, read, limit)) => {
+        Ok((args, location, limit)) => {
             let project = location.id.clone();
-            let loading = cx.background_spawn(async move { load(&location, limit).await });
+            let extensions = PickExtensions::extensions(cx);
+            let refreshes = extensions
+                .iter()
+                .map(|extension| extension.refresh(&project, cx))
+                .collect::<Vec<_>>();
+            let loading = {
+                let location = location.clone();
+                cx.background_spawn(async move { load(&location, limit).await })
+            };
             cx.spawn(async move |cx| {
+                futures::future::join_all(refreshes).await;
                 let mut loaded = loading.await?;
+                let reader = StateStore::open_reader(&location)?;
+                let read = reader.read(|read| {
+                    read_pick_state_with(read, &extensions, &project, &loaded.graph)
+                })?;
                 cx.update(|cx| loaded.use_options_now(&read, &project, cx));
-                render_pick(view, &args, &loaded, &read.state)
+                render_pick_read(view, &args, &loaded, &read)
             })
         }
         Err(error) => Task::ready(Err(error)),
     }
 }
 
-/// What a dry run or a pick reads from the store: the lanes state and the dispatcher record,
-/// whose bound applies while its run has not ended.
-pub(crate) struct PickRead {
-    pub(crate) state: LanesState,
-    pub(crate) record: Option<DispatcherRecord>,
+/// What a dry run or a pick reads from the store: the lanes state, the dispatcher record, whose
+/// bound applies while its run has not ended, and the tasks the pick extensions hold.
+pub struct PickRead {
+    pub state: LanesState,
+    pub record: Option<DispatcherRecord>,
+    /// What the pick extensions hold; [`read_pick_state`] leaves it empty.
+    pub holds: Holds,
 }
 
-/// Reads a [`PickRead`] in one read of the store.
-pub(crate) fn read_pick_state(read: &StateRead) -> Result<PickRead> {
+/// Reads a [`PickRead`] in one read of the store, with no extension's holds.
+pub fn read_pick_state(read: &StateRead) -> Result<PickRead> {
     Ok(PickRead {
         state: read_state(read)?,
         record: read_dispatcher_record(read)?,
+        holds: Holds::default(),
+    })
+}
+
+/// Reads a [`PickRead`] in one read of the store, with what `extensions` hold of project
+/// `project` over `graph`.
+pub fn read_pick_state_with(
+    read: &StateRead,
+    extensions: &[Arc<dyn PickExtension>],
+    project: &str,
+    graph: &PickGraph,
+) -> Result<PickRead> {
+    Ok(PickRead {
+        holds: extension_holds(extensions, read, project, graph),
+        ..read_pick_state(read)?
     })
 }
 
 /// What the picker reads besides the run state, at the commit the project shows.
-pub(crate) struct Loaded {
-    pub(crate) graph: bongos_lanes_model::PickGraph,
-    pub(crate) table: bongos_lanes_model::LaneTable,
+pub struct Loaded {
+    pub graph: bongos_lanes_model::PickGraph,
+    pub table: bongos_lanes_model::LaneTable,
     /// The options: after [`load`] only the waiting limit and the recorded stamp; a dry run or a
     /// pick sets the rest with [`Loaded::use_options_now`] before it asks the picker.
-    pub(crate) options: PickOptions,
+    pub options: PickOptions,
 }
 
 impl Loaded {
     /// Sets the options to those a pick in this process uses now (see [`options_now`]).
-    pub(crate) fn use_options_now(&mut self, read: &PickRead, project: &str, cx: &App) {
+    pub fn use_options_now(&mut self, read: &PickRead, project: &str, cx: &App) {
         self.options = options_now(self, read, project, cx);
     }
 }
@@ -190,12 +222,14 @@ pub(crate) fn options_now(
         .try_global::<WorkflowEngine>()
         .map(|engine| engine as &dyn JobEngine);
     let profile = LaneProfiles::source(cx);
+    let scope = crate::EngineScope::current(cx);
     current_options(
         &OptionSources {
             dispatcher: dispatcher.as_ref(),
             engine,
             profile: profile.as_deref(),
             project,
+            scope: &scope,
         },
         loaded,
         read,
@@ -210,6 +244,8 @@ pub(crate) struct OptionSources<'a> {
     pub(crate) engine: Option<&'a dyn JobEngine>,
     pub(crate) profile: Option<&'a dyn LaneProfileSource>,
     pub(crate) project: &'a str,
+    /// The engine's runner label and only-kind (see [`crate::EngineScope`]).
+    pub(crate) scope: &'a crate::EngineScope,
 }
 
 /// The options of a dry run or a pick over `read` (see [`options_now`]), with the waiting limit
@@ -226,7 +262,12 @@ pub(crate) fn current_options(
             &read.state,
             &loaded.graph,
             &loaded.table,
-            effective_counts(&loaded.table, sources.project, sources.profile),
+            effective_counts(
+                &loaded.table,
+                sources.project,
+                sources.profile,
+                sources.scope,
+            ),
             read.record
                 .as_ref()
                 .filter(|record| record.ended.is_none())
@@ -236,10 +277,21 @@ pub(crate) fn current_options(
         ),
     };
     options.waiting_limit = loaded.options.waiting_limit;
+    if let Holds::Ready(holds) = &read.holds {
+        merge_holds(&mut options, holds);
+    }
     options
 }
 
-pub(crate) async fn load(location: &Location, waiting_limit: usize) -> Result<Loaded> {
+pub async fn load(location: &Location, waiting_limit: usize) -> Result<Loaded> {
+    Ok(load_with_tree(location, waiting_limit).await?.0)
+}
+
+/// What [`load`] loads, with the work tree at the shown commit its graph was built from.
+pub async fn load_with_tree(
+    location: &Location,
+    waiting_limit: usize,
+) -> Result<(Loaded, bongos_work_model::store::WorkTree)> {
     let repo = read_only_repo(location)?;
     let commit = repo.shown_commit().await?.0;
     let tree = repo
@@ -263,20 +315,60 @@ pub(crate) async fn load(location: &Location, waiting_limit: usize) -> Result<Lo
         stamp: read_stamp(&repo, &commit).await?,
         ..PickOptions::default()
     };
-    Ok(Loaded {
-        graph,
-        table,
-        options,
-    })
+    Ok((
+        Loaded {
+            graph,
+            table,
+            options,
+        },
+        tree,
+    ))
 }
 
-fn render_pick(view: Pick, args: &ReadArgs, loaded: &Loaded, state: &LanesState) -> Result<String> {
-    let (text, doc) = pick_answer(view, args.lane.as_ref(), loaded, state)?;
+fn render_pick_read(
+    view: Pick,
+    args: &ReadArgs,
+    loaded: &Loaded,
+    read: &PickRead,
+) -> Result<String> {
+    let (text, doc) = pick_read_answer(view, args.lane.as_ref(), loaded, read)?;
     if args.json {
         Ok(serde_json::to_string_pretty(&doc)?)
     } else {
         Ok(text)
     }
+}
+
+/// [`pick_answer`] over `read`; while a pick extension is not ready no lane picks, and each one
+/// shows why.
+pub(crate) fn pick_read_answer(
+    view: Pick,
+    lane: Option<&LaneId>,
+    loaded: &Loaded,
+    read: &PickRead,
+) -> Result<(String, Value)> {
+    let Holds::NotReady(why) = &read.holds else {
+        return pick_answer(view, lane, loaded, &read.state);
+    };
+    let lanes: Vec<LaneId> = match view {
+        Pick::DryRun => explain(&loaded.graph, &read.state, &loaded.table, &loaded.options)
+            .per_lane
+            .into_iter()
+            .map(|(id, _)| id)
+            .filter(|id| lane.is_none_or(|lane| lane == id))
+            .collect(),
+        Pick::One => vec![lane.context("name a lane (--lane build-2)")?.clone()],
+    };
+    let text = lanes
+        .iter()
+        .map(|lane| format!("{lane}: does not pick yet ({why})"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let doc = json!({
+        "not_ready": why,
+        "lanes": lanes.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    });
+    Ok((text, doc))
 }
 
 /// The picker's answer over `state`, as text and as the JSON document `--json` prints: the dry

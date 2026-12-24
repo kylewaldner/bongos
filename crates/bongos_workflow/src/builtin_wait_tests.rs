@@ -418,8 +418,10 @@ kind = "success"
         key: &wait_key(),
         try_number: 1,
         binding: Some(&binding),
+        facts: crate::runtime::RunFacts::default(),
         permit,
         mode,
+        unattended_approvals: false,
     })
 }
 
@@ -633,8 +635,10 @@ kind = "success"
             key: &wait_key(),
             try_number: 1,
             binding: Some(&binding),
+            facts: crate::runtime::RunFacts::default(),
             permit: Permit::Refuse,
             mode: Mode::Ask,
+            unattended_approvals: false,
         });
     }
     assert_eq!(

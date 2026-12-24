@@ -1302,6 +1302,7 @@ async fn an_old_record_without_a_git_directory_is_filled_in(cx: &mut TestAppCont
         git_dir,
         loop_bound: None,
         trees: Vec::new(),
+        bongos_version: None,
     };
     let migrated = attempt_worktree(&attempt(None), &fixture.task).unwrap();
     assert_eq!(migrated, run);
@@ -1325,6 +1326,7 @@ async fn an_old_record_whose_git_file_names_an_untrusted_directory_refuses(
         branch: run.branch.clone(),
         git_dir: None,
         loop_bound: None,
+        bongos_version: None,
         trees: Vec::new(),
     };
     // A directory that is not under the repository's `worktrees/`.
@@ -1359,6 +1361,7 @@ async fn an_old_record_whose_worktree_is_gone_still_loads(cx: &mut TestAppContex
         worktree: gone.to_string_lossy().into_owned(),
         branch: "bongos/workflow-gone".to_string(),
         git_dir: None,
+        bongos_version: None,
         loop_bound: None,
         trees: Vec::new(),
     };
@@ -1460,4 +1463,17 @@ async fn clear_finished_lists_and_keeps_saved_work_unless_confirmed(cx: &mut Tes
         );
         assert!(branch_exists(git, &fixture.repository, TASK_BRANCH).await);
     }
+}
+
+#[test]
+fn the_project_git_keeps_the_binary_and_an_isolated_configuration() {
+    let plain = Git::new("/opt/git/bin/git").project_git();
+    assert_eq!(plain.binary(), Path::new("/opt/git/bin/git"));
+    assert!(!plain.is_isolated());
+    let isolated = Git::new("git")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .project_git();
+    assert_eq!(isolated.binary(), Path::new("git"));
+    assert!(isolated.is_isolated());
 }

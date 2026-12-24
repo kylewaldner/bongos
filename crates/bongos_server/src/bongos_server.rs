@@ -69,7 +69,6 @@ pub(crate) fn init_with(
     kill::init(cx);
     survival::init(cx);
     windows::init(cx);
-    quit::init(cx);
     login::init(cx);
     if let Some(hooks) = signal_hooks {
         signals::init(hooks, cx);

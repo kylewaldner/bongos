@@ -27,6 +27,10 @@ pub struct TaskChecksSettings {
     pub live_write_ms: u32,
     /// `confinement.task_checks`: run each part's process in the sandbox.
     pub confine: bool,
+    /// Whether the flaky test registry is on.
+    pub flaky_registry: bool,
+    /// Runs again of a landing check that failed on a registered flaky test.
+    pub flaky_land_retries: u32,
 }
 
 impl TaskChecksSettings {
@@ -106,6 +110,12 @@ impl Settings for TaskChecksSettings {
                 .as_ref()
                 .and_then(|confinement| confinement.task_checks)
                 .unwrap_or(true),
+            flaky_registry: checks
+                .flaky_registry
+                .expect("default.json defines `task_checks.flaky_registry`"),
+            flaky_land_retries: checks
+                .flaky_land_retries
+                .expect("default.json defines `task_checks.flaky_land_retries`"),
         }
     }
 }

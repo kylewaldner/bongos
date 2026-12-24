@@ -286,7 +286,12 @@ impl UnattendedParticipant {
             .borrow()
             .get(project)
             .is_some_and(|timers| !timers.drained);
-        if !running || !crate::is_enabled(cx) {
+        if !running {
+            return Vec::new();
+        }
+        if !crate::is_enabled(cx) {
+            // Nothing keeps the switch while unattended runs are off: a stale one is cleared.
+            crate::clear_unattended_approvals(project, cx);
             return Vec::new();
         }
         self.0.probes.keep(project, cx);
@@ -337,9 +342,13 @@ impl UnattendedParticipant {
 impl WriterParticipant for UnattendedParticipant {
     fn started(&self, project: &str, cx: &mut App) {
         self.start_timers(project, cx);
+        // The runs' halts for an approval given elsewhere reappear as the project opens here.
+        crate::deferred_approvals::restore_project(project, cx);
+        crate::sync_unattended_approvals(project, cx);
     }
 
     fn drain(&self, project: &str, cx: &mut App) -> Task<()> {
+        crate::clear_unattended_approvals(project, cx);
         let (ticker, cleanups, in_flight) = {
             let mut projects = self.0.projects.borrow_mut();
             let Some(timers) = projects.get_mut(project) else {

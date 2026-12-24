@@ -1,236 +1,201 @@
-//! Tests of the Runs view's rows and filters. A child of the lifecycle tests, so it shares their
-//! world, definitions and scripted runner.
+//! Tests of the branch jobs the Runs view lists under a run.
 
-use bongos_work_model::store::Task;
+use bongos_workflow_model::{Event, Failure, FailureReason, NodeKey};
 
-use super::run_view_tests::engine_of;
-use super::*;
-use crate::lifecycle::RunStatus;
-use crate::runs_panel::{Filters, RunRow, RunsPanel, cap_label};
-use gpui::{Focusable as _, WeakEntity};
+use crate::runs_panel::{BranchStage, branch_jobs};
 
-const SECOND: &str = "leaf-two";
-
-/// The world with a second task, `second`, with a worktree of its own.
-fn two_task_world() -> World {
-    let mut world = World::new();
-    let worktree = world.root.join("other-worktree");
-    fs::create_dir_all(&worktree).unwrap();
-    let mut file = TaskFile::new("Add logout", Kind::PrShip);
-    file.id = SECOND.to_string();
-    file.branch = Some("task/logout".to_string());
-    file.worktree = Some(worktree.to_string_lossy().into_owned());
-    file.todos = vec![todo("implement", Some("single"), TodoState::Open)];
-    let dir = world
-        .root
-        .join("work")
-        .join("app")
-        .join("tasks")
-        .join("logout");
-    let leaf: Task = task(dir, file, Vec::new());
-    world.tree.projects[0].task.children.push(leaf);
-    world
+fn each(index: u32) -> NodeKey {
+    NodeKey::new("each", 1).in_branch("split", index)
 }
 
-fn start_task(
-    engine: &WorkflowEngine,
-    world: &World,
-    task_id: &str,
-    cx: &mut TestAppContext,
-) -> String {
-    let request = StartRequest {
-        workflow: Some("single".to_string()),
-        ..StartRequest::new(task_id)
-    };
-    let run = cx
-        .update(|cx| engine.start_in(request, &world.tree, cx))
-        .unwrap();
-    for _ in 0..4 {
-        engine.lifecycle().tick();
-        cx.update(|cx| engine.publish(cx));
+fn started(key: NodeKey) -> Event {
+    Event::NodeStarted {
+        key,
+        try_number: 1,
+        pid: 0,
+        pid_start_time: 0,
     }
-    run
 }
 
-fn rows_of(engine: &WorkflowEngine) -> Vec<RunRow> {
-    RunRow::all(&engine.lifecycle())
+fn finished(key: NodeKey, failure: Option<Failure>) -> Event {
+    Event::NodeFinished {
+        key,
+        try_number: 1,
+        result: None,
+        failure,
+        cost_usd: 0.0,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        tokens: None,
+        stop: Default::default(),
+        confinement_refusals: Vec::new(),
+    }
 }
 
-#[gpui::test]
-fn runs_across_two_tasks_are_listed_with_state_and_cost(cx: &mut TestAppContext) {
-    let world = two_task_world();
-    let engine = engine_of(&world, cx);
-    let first = start_task(&engine, &world, LEAF, cx);
-    let second = start_task(&engine, &world, SECOND, cx);
-    cx.update(|cx| engine.cancel(&second, cx)).unwrap();
-
-    let rows = rows_of(&engine);
-    assert_eq!(rows.len(), 2);
-    let a = rows.iter().find(|row| row.run == first).unwrap();
-    let b = rows.iter().find(|row| row.run == second).unwrap();
-    assert_eq!((a.task_id.as_str(), b.task_id.as_str()), (LEAF, SECOND));
-    assert_eq!(a.todo, "implement");
-    assert_eq!(b.status, RunStatus::Cancelled);
-    assert_ne!(a.status, RunStatus::Cancelled);
-    assert_ne!(a.project, b.project);
-    assert!(a.text().contains(a.status.label()), "{}", a.text());
-    assert!(a.text().contains("$0.00"), "{}", a.text());
-
-    // The active run sorts above the cancelled one.
-    let shown = Filters::default().apply(&rows);
-    assert_eq!(shown[0].run, first);
-    assert_eq!(shown[1].run, second);
-}
-
-#[gpui::test]
-fn rows_filter_by_task_project_and_state(cx: &mut TestAppContext) {
-    let world = two_task_world();
-    let engine = engine_of(&world, cx);
-    let first = start_task(&engine, &world, LEAF, cx);
-    let second = start_task(&engine, &world, SECOND, cx);
-    cx.update(|cx| engine.cancel(&second, cx)).unwrap();
-    let rows = rows_of(&engine);
-    let runs = |filters: &Filters| -> Vec<String> {
-        filters
-            .apply(&rows)
-            .into_iter()
-            .map(|row| row.run)
-            .collect()
-    };
-
-    assert_eq!(runs(&Filters::default()).len(), 2);
-
-    let mut by_task = Filters::default();
-    by_task.cycle_task(&rows);
-    assert_eq!(runs(&by_task).len(), 1);
-    by_task.cycle_task(&rows);
-    assert_eq!(runs(&by_task).len(), 1);
-    by_task.cycle_task(&rows);
-    assert_eq!(by_task.task, None, "cycles back to every task");
-    by_task.task = Some(rows.iter().find(|r| r.run == second).unwrap().task.clone());
-    assert_eq!(runs(&by_task), vec![second.clone()]);
-
-    let mut by_project = Filters::default();
-    by_project.project = Some(
-        rows.iter()
-            .find(|r| r.run == first)
-            .unwrap()
-            .project
-            .clone(),
-    );
-    assert_eq!(runs(&by_project), vec![first]);
-
-    let by_state = Filters {
-        state: Some(RunStatus::Cancelled),
-        ..Filters::default()
-    };
-    assert_eq!(runs(&by_state), vec![second]);
-
-    // Filters combine: the cancelled run is not in the first task.
-    let both = Filters {
-        task: by_task.task.clone(),
-        state: Some(RunStatus::Running),
-        ..Filters::default()
-    };
-    assert!(runs(&both).is_empty());
-
-    let mut cycled = Filters::default();
-    cycled.cycle_state();
-    assert_eq!(cycled.state, Some(RunStatus::WaitingOnYou));
-    assert!(cycled.text().unwrap().contains("waiting on you"));
-}
-
-#[gpui::test]
-fn a_cap_halted_row_shows_its_reason(cx: &mut TestAppContext) {
-    let world = two_task_world();
-    let engine = engine_of(&world, cx);
-    start_task(&engine, &world, LEAF, cx);
-    let mut row = rows_of(&engine).remove(0);
-    assert_eq!(cap_label(&row), None);
-    row.cap_reason = Some("cost cap of $1.00 reached at node a".to_string());
-    assert_eq!(
-        cap_label(&row).as_deref(),
-        Some("cost cap of $1.00 reached at node a")
-    );
-    assert!(row.text().contains("cost cap of $1.00"), "{}", row.text());
-}
-
-#[gpui::test]
-fn a_row_shows_whether_its_run_is_unattended_and_why(cx: &mut TestAppContext) {
-    let world = two_task_world();
-    let engine = engine_of(&world, cx);
-    start_task(&engine, &world, LEAF, cx);
-    let mut row = rows_of(&engine).remove(0);
-    assert_eq!(
-        row.unattended,
-        Some(UnattendedChoice {
-            value: true,
-            source: UnattendedSource::Project,
-        })
-    );
-    assert!(
-        row.text().contains("unattended: on (project setting)"),
-        "{}",
-        row.text()
-    );
-    row.unattended = None;
-    assert!(row.text().contains("unattended: not recorded"));
-    row.unattended = Some(UnattendedChoice {
-        value: false,
-        source: UnattendedSource::Start,
-    });
-    assert!(row.text().contains("unattended: off (your choice)"));
+fn link(request: &str, key: &NodeKey) -> Option<String> {
+    Some(format!(
+        "https://example.test/{request}/{}",
+        key.branch[0].1
+    ))
 }
 
 #[test]
-fn a_run_holding_a_question_shows_its_attention_text_without_env_waits() {
-    use bongos_workflow_model::record::{NodeKey, Question};
-
-    let mut state = bongos_workflow_model::RunState::default();
-    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
-    state.questions.insert(
-        NodeKey::new("work", 1),
-        Question {
-            question: "Which parser?".to_string(),
-            options: vec!["nom".to_string(), "pest".to_string()],
-            recommended: None,
-            why: String::new(),
+fn a_run_lists_a_lost_a_retried_a_failed_and_an_inside_branch() {
+    let lost_failure = Failure::new(FailureReason::RunnerLost, Some(each(2)), "gone");
+    let events = vec![
+        Event::FanPlaced {
+            fan: NodeKey::new("split", 1),
+            request: "f1".to_string(),
+            keys: vec![each(0), each(1), each(2), each(3)],
         },
+        // Branch 0 was lost and runs again inside the run.
+        Event::FanReturned {
+            key: each(0),
+            reason: "runner lost".to_string(),
+            lost: true,
+        },
+        // Branch 1 came back done; branch 2 failed; branch 3 is still in its hosted job.
+        finished(each(1), None),
+        finished(each(2), Some(lost_failure)),
+    ];
+    let jobs = branch_jobs(&events, &link);
+    let texts: Vec<String> = jobs.iter().map(|job| job.text()).collect();
+    assert_eq!(
+        texts,
+        vec![
+            "branch  each  0  lost, running again (runner lost)  https://example.test/f1/0",
+            "branch  each  1  done  https://example.test/f1/1",
+            "branch  each  2  failed (runner lost)  https://example.test/f1/2",
+            "branch  each  3  running in a hosted job  https://example.test/f1/3",
+        ]
     );
-    assert!(state.env_waits.is_empty());
-    let text = crate::runs_panel::env_wait_text(&state).expect("a held question shows");
-    assert!(text.contains("Which parser?"), "{text}");
+
+    let mut events = events;
+    events.push(started(each(0)));
+    let jobs = branch_jobs(&events, &|_, _| None);
+    assert_eq!(jobs[0].stage, BranchStage::InsideTheRun);
+    assert_eq!(jobs[0].text(), "branch  each  0  inside the run");
 }
 
 #[test]
-fn a_cancelled_run_at_a_gate_shows_no_attention_text() {
-    use bongos_workflow_model::record::NodeKey;
-
-    let mut state = bongos_workflow_model::RunState::default();
-    state
-        .open_gates
-        .insert(NodeKey::new("review", 1), "Ship it?".to_string());
-    assert!(crate::runs_panel::env_wait_text(&state).is_some());
-    state.cancelled = true;
-    assert_eq!(crate::runs_panel::env_wait_text(&state), None);
+fn a_branch_that_hit_the_job_time_limit_names_it() {
+    let failure = Failure::new(FailureReason::JobTimeLimit, Some(each(0)), "");
+    let events = vec![
+        Event::FanPlaced {
+            fan: NodeKey::new("split", 1),
+            request: "f1".to_string(),
+            keys: vec![each(0)],
+        },
+        finished(each(0), Some(failure)),
+    ];
+    let jobs = branch_jobs(&events, &|_, _| None);
+    assert_eq!(
+        jobs[0].text(),
+        "branch  each  0  failed (job time limit reached)"
+    );
 }
 
-#[gpui::test]
-fn explain_on_the_selected_run_asks_for_that_run(cx: &mut TestAppContext) {
-    let world = two_task_world();
-    cx.update(|cx| {
-        workspace::AppState::test(cx);
-    });
-    let engine = engine_of(&world, cx);
-    let run = start_task(&engine, &world, LEAF, cx);
-    cx.update(|cx| cx.set_global(engine.clone()));
+#[test]
+fn a_given_back_branch_reads_its_reason() {
+    let events = vec![
+        Event::FanPlaced {
+            fan: NodeKey::new("split", 1),
+            request: "f1".to_string(),
+            keys: vec![each(0)],
+        },
+        Event::FanReturned {
+            key: each(0),
+            reason: "the job was cancelled".to_string(),
+            lost: false,
+        },
+    ];
+    let jobs = branch_jobs(&events, &|_, _| None);
+    assert_eq!(
+        jobs[0].text(),
+        "branch  each  0  given back, running again (the job was cancelled)"
+    );
+}
 
-    let (panel, cx) = cx.add_window_view(|_, cx| RunsPanel::new(WeakEntity::new_invalid(), cx));
-    let handle = panel.read_with(cx, |panel, cx| panel.focus_handle(cx));
-    cx.update(|window, cx| window.focus(&handle, cx));
-    cx.dispatch_action(bongos_wait_graph::Explain);
-    cx.run_until_parked();
+fn row_with(branches: Vec<crate::runs_panel::BranchJob>) -> crate::runs_panel::RunRow {
+    crate::runs_panel::RunRow {
+        run: "r1".to_string(),
+        task_id: "t1".to_string(),
+        task: "task".to_string(),
+        project: String::new(),
+        workflow: "w".to_string(),
+        todo: String::new(),
+        status: crate::lifecycle::RunStatus::Running,
+        nodes: Vec::new(),
+        elapsed_ms: 0,
+        cost_usd: 0.0,
+        cap_reason: None,
+        outcomes: Vec::new(),
+        failure_class: None,
+        refusal: None,
+        env_wait: None,
+        unattended: None,
+        system: None,
+        run_url: None,
+        branches,
+    }
+}
 
-    let key = cx.update(|_, cx| bongos_wait_graph::take_explain_request(cx));
-    assert_eq!(key, Some(format!("run:{run}")));
+#[test]
+fn a_row_draws_its_branch_lines_with_the_links_the_lanes_published() {
+    let events = vec![Event::FanPlaced {
+        fan: NodeKey::new("split", 1),
+        request: "f1".to_string(),
+        keys: vec![each(0), each(1)],
+    }];
+    let row = row_with(branch_jobs(&events, &|_, _| None));
+    assert_eq!(
+        row.branch_lines(),
+        vec![
+            "branch  each  0  running in a hosted job",
+            "branch  each  1  running in a hosted job",
+        ]
+    );
+    let links = crate::runs_panel::HostedBranchLinks(
+        [(
+            ("f1".to_string(), 1),
+            "https://example.test/jobs/1".to_string(),
+        )]
+        .into(),
+    );
+    let rows = links.apply(vec![row]);
+    assert_eq!(
+        rows[0].branch_lines(),
+        vec![
+            "branch  each  0  running in a hosted job",
+            "branch  each  1  running in a hosted job  https://example.test/jobs/1",
+        ]
+    );
+    assert!(row_with(Vec::new()).branch_lines().is_empty());
+}
+
+#[test]
+fn a_lost_hosted_job_and_its_second_round_show_in_the_branch_lines() {
+    let events = vec![Event::FanPlaced {
+        fan: NodeKey::new("split", 1),
+        request: "f1".to_string(),
+        keys: vec![each(0), each(1), each(2)],
+    }];
+    let row = row_with(branch_jobs(&events, &|_, _| None));
+    let retries = crate::runs_panel::HostedBranchRetries(
+        [
+            (("f1".to_string(), 0), None),
+            (("f1".to_string(), 1), Some(2)),
+        ]
+        .into(),
+    );
+    let rows = retries.apply(vec![row]);
+    assert_eq!(
+        rows[0].branch_lines(),
+        vec![
+            "branch  each  0  lost, running again",
+            "branch  each  1  lost, running again (round 2)",
+            "branch  each  2  running in a hosted job",
+        ]
+    );
 }

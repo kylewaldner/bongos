@@ -619,6 +619,84 @@ pub fn append_top_level_array_value_in_json_text(
     }
 }
 
+/// Where the value at a key path is in a JSON text, as [`locate_value_in_json_text`] found it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ValueLocation {
+    /// Every key on the path appears once, and the value is at this byte range.
+    Found(Range<usize>),
+    /// The text is blank, a key on the path is missing, or a value on the way is `null`; each key
+    /// before that appears once.
+    Absent,
+    /// A key on the path appears more than once in its object.
+    Duplicated,
+    /// The text, or a value on the way, is not an object, or the text could not be parsed.
+    NotLocated,
+}
+
+/// Finds the value at `key_path` in `text` by following object keys down from the top-level
+/// object, telling a missing key apart from one that appears more than once.
+pub fn locate_value_in_json_text(text: &str, key_path: &[&str]) -> ValueLocation {
+    let mut parser = tree_sitter::Parser::new();
+    if parser
+        .set_language(&tree_sitter_json::LANGUAGE.into())
+        .is_err()
+    {
+        return ValueLocation::NotLocated;
+    }
+    let Some(tree) = parser.parse(text, None) else {
+        return ValueLocation::NotLocated;
+    };
+    let root = tree.root_node();
+    let mut cursor = root.walk();
+    let Some(mut node) = root
+        .named_children(&mut cursor)
+        .find(|child| child.kind() != TS_COMMENT_KIND)
+    else {
+        return if text.trim().is_empty() {
+            ValueLocation::Absent
+        } else {
+            ValueLocation::NotLocated
+        };
+    };
+    for key in key_path {
+        match node.kind() {
+            "object" => {}
+            "null" => return ValueLocation::Absent,
+            _ => return ValueLocation::NotLocated,
+        }
+        let Ok(wanted) = serde_json::to_string(key) else {
+            return ValueLocation::NotLocated;
+        };
+        let mut cursor = node.walk();
+        let values: Vec<_> = node
+            .named_children(&mut cursor)
+            .filter(|child| child.kind() == "pair")
+            .filter(|pair| {
+                pair.child_by_field_name("key")
+                    .and_then(|key| text.get(key.byte_range()))
+                    == Some(wanted.as_str())
+            })
+            .filter_map(|pair| pair.child_by_field_name("value"))
+            .collect();
+        node = match values.as_slice() {
+            [] => return ValueLocation::Absent,
+            [value] => *value,
+            _ => return ValueLocation::Duplicated,
+        };
+    }
+    ValueLocation::Found(node.byte_range())
+}
+
+/// The byte range of the value at `key_path` in `text`, found by following object keys down from
+/// the top-level object. `None` when a key on the way is missing or appears more than once, or a
+/// value on the way is not an object.
+pub fn value_range_in_json_text(text: &str, key_path: &[&str]) -> Option<Range<usize>> {
+    match locate_value_in_json_text(text, key_path) {
+        ValueLocation::Found(range) => Some(range),
+        _ => None,
+    }
+}
+
 /// Infers the indentation size used in JSON text by analyzing the tree structure.
 /// Returns the detected indent size, or a default of 2 if no indentation is found.
 pub fn infer_json_indent_size(text: &str) -> usize {
@@ -2631,5 +2709,67 @@ mod tests {
   "d": "value2"
 }"#;
         assert_eq!(infer_json_indent_size(json_mixed), 2);
+    }
+
+    #[test]
+    fn locate_value_tells_absent_duplicated_and_not_located_apart() {
+        let path = ["work", "repositories"];
+        let text = r#"{ // c
+  "work": { "repositories": [1], "other": 2 }
+}"#;
+        let start = text.find('[').unwrap();
+        assert_eq!(
+            locate_value_in_json_text(text, &path),
+            ValueLocation::Found(start..start + 3)
+        );
+        assert_eq!(
+            value_range_in_json_text(text, &path),
+            Some(start..start + 3)
+        );
+        let found_null = r#"{"work": {"repositories": null}}"#;
+        let start = found_null.find("null").unwrap();
+        assert_eq!(
+            locate_value_in_json_text(found_null, &path),
+            ValueLocation::Found(start..start + 4)
+        );
+
+        for absent in [
+            "",
+            " \n",
+            "{}",
+            r#"{"work": null}"#,
+            r#"{"work": {}}"#,
+            r#"{"work": {"other": [1]}}"#,
+        ] {
+            assert_eq!(
+                locate_value_in_json_text(absent, &path),
+                ValueLocation::Absent,
+                "{absent}"
+            );
+        }
+        for duplicated in [
+            r#"{"work": {"repositories": [1], "repositories": null}}"#,
+            r#"{"work": {"repositories": [1]}, "work": {}}"#,
+            r#"{"work": null, "work": null}"#,
+        ] {
+            assert_eq!(
+                locate_value_in_json_text(duplicated, &path),
+                ValueLocation::Duplicated,
+                "{duplicated}"
+            );
+            assert_eq!(value_range_in_json_text(duplicated, &path), None);
+        }
+        for not_located in [
+            "// only a comment\n",
+            r#"[1]"#,
+            r#"{"work": 3}"#,
+            r#"{"work": []}"#,
+        ] {
+            assert_eq!(
+                locate_value_in_json_text(not_located, &path),
+                ValueLocation::NotLocated,
+                "{not_located}"
+            );
+        }
     }
 }

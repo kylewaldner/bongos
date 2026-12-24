@@ -13,9 +13,9 @@ use bongos_project_repo::{Location, StateApplyHooks, StateStore, StateWriter};
 
 use crate::{LockWait, MachineStore, StoreContext};
 
-pub(crate) const NOW: Timestamp = Timestamp(1_700_000_000_000);
+pub const NOW: Timestamp = Timestamp(1_700_000_000_000);
 
-pub(crate) fn host(pid: u32) -> HostRef {
+pub fn host(pid: u32) -> HostRef {
     HostRef {
         pid,
         start: 1_000 + u64::from(pid),
@@ -24,20 +24,20 @@ pub(crate) fn host(pid: u32) -> HostRef {
 
 /// Which pids are dead; every other pid lives.
 #[derive(Default)]
-pub(crate) struct Liveness {
+pub struct Liveness {
     dead: Mutex<BTreeSet<u32>>,
 }
 
 impl Liveness {
-    pub(crate) fn new() -> Arc<Liveness> {
+    pub fn new() -> Arc<Liveness> {
         Arc::new(Liveness::default())
     }
 
-    pub(crate) fn kill(&self, pid: u32) {
+    pub fn kill(&self, pid: u32) {
         self.dead.lock().unwrap().insert(pid);
     }
 
-    pub(crate) fn is_dead(&self, pid: u32) -> bool {
+    pub fn is_dead(&self, pid: u32) -> bool {
         self.dead.lock().unwrap().contains(&pid)
     }
 
@@ -46,18 +46,18 @@ impl Liveness {
     }
 }
 
-pub(crate) fn context(host: HostRef, live: &Arc<Liveness>) -> StoreContext {
+pub fn context(host: HostRef, live: &Arc<Liveness>) -> StoreContext {
     let live = live.clone();
     StoreContext::new(host, move |pid, start| live.alive(pid, start), || NOW)
 }
 
 /// A machine store in `dir` for `host` that tries the lock once.
-pub(crate) fn machine(dir: &Path, host: HostRef, live: &Arc<Liveness>) -> MachineStore {
+pub fn machine(dir: &Path, host: HostRef, live: &Arc<Liveness>) -> MachineStore {
     MachineStore::open(dir.to_path_buf(), context(host, live), LockWait::once()).unwrap()
 }
 
 /// A machine store in `dir` that waits for the lock as long as it takes, yielding between tries.
-pub(crate) fn patient_machine(dir: &Path, host: HostRef, live: &Arc<Liveness>) -> MachineStore {
+pub fn patient_machine(dir: &Path, host: HostRef, live: &Arc<Liveness>) -> MachineStore {
     MachineStore::open(
         dir.to_path_buf(),
         context(host, live),
@@ -66,7 +66,7 @@ pub(crate) fn patient_machine(dir: &Path, host: HostRef, live: &Arc<Liveness>) -
     .unwrap()
 }
 
-pub(crate) fn holder(project: &str, owner: &str, host: HostRef) -> Holder {
+pub fn holder(project: &str, owner: &str, host: HostRef) -> Holder {
     Holder {
         project: project.to_string(),
         path: HolderPath {
@@ -79,7 +79,7 @@ pub(crate) fn holder(project: &str, owner: &str, host: HostRef) -> Holder {
     }
 }
 
-pub(crate) fn need(pool: &str, count: u32) -> Need {
+pub fn need(pool: &str, count: u32) -> Need {
     Need {
         pool: pool.to_string(),
         mode: None,
@@ -87,7 +87,7 @@ pub(crate) fn need(pool: &str, count: u32) -> Need {
     }
 }
 
-pub(crate) fn request(id: u64, holder: Holder, mixed: bool, needs: &[(&str, u32)]) -> Request {
+pub fn request(id: u64, holder: Holder, mixed: bool, needs: &[(&str, u32)]) -> Request {
     Request {
         id: RequestId(id),
         holder,
@@ -100,19 +100,19 @@ pub(crate) fn request(id: u64, holder: Holder, mixed: bool, needs: &[(&str, u32)
 }
 
 /// Adds an empty pool to `table`.
-pub(crate) fn add_pool(table: &mut PoolTable, name: &str, kind: PoolKind, size: u32) {
+pub fn add_pool(table: &mut PoolTable, name: &str, kind: PoolKind, size: u32) {
     table
         .pools
         .insert(name.to_string(), PoolState::new(kind, size));
 }
 
 /// Queues `request` in `table`.
-pub(crate) fn enqueue(table: &mut PoolTable, request: &Request) {
+pub fn enqueue(table: &mut PoolTable, request: &Request) {
     table.enqueue(request, NOW).unwrap();
 }
 
 /// The holds of `pool`, by request id.
-pub(crate) fn holds(table: &PoolTable, pool: &str) -> Vec<u64> {
+pub fn holds(table: &PoolTable, pool: &str) -> Vec<u64> {
     table.pools[pool]
         .holds
         .iter()
@@ -121,7 +121,7 @@ pub(crate) fn holds(table: &PoolTable, pool: &str) -> Vec<u64> {
 }
 
 /// The waiters of `pool`, by request id.
-pub(crate) fn waiters(table: &PoolTable, pool: &str) -> Vec<u64> {
+pub fn waiters(table: &PoolTable, pool: &str) -> Vec<u64> {
     table.pools[pool]
         .waiters
         .iter()
@@ -130,7 +130,7 @@ pub(crate) fn waiters(table: &PoolTable, pool: &str) -> Vec<u64> {
 }
 
 /// A project location whose parts are all inside `root`, with an empty state directory.
-pub(crate) fn location(root: &Path) -> Location {
+pub fn location(root: &Path) -> Location {
     let folder = root.join("project");
     let state = folder.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -147,6 +147,6 @@ pub(crate) fn location(root: &Path) -> Location {
 }
 
 /// The project's writer, with no state apply hook.
-pub(crate) fn writer(location: &Location) -> Arc<StateWriter> {
+pub fn writer(location: &Location) -> Arc<StateWriter> {
     Arc::new(StateStore::open_writer_with_hooks(location, &StateApplyHooks::new()).unwrap())
 }

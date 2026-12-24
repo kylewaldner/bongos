@@ -28,10 +28,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
-use bongos_lanes::{
-    LanesViewSection, LanesViewSections, SectionActions, SectionCommand, SummarySection,
-    SummarySections,
-};
+use bongos_lanes::{SummarySection, SummarySections};
 use bongos_pools_model::{
     EffectiveSchedule, GuardCheck, GuardState, GuardValue, Item, ItemState, Level, Need, NeedMode,
     On, PoolDecl, PoolKind, PoolScope, PoolState, PoolTable, QUEUES_NAMESPACE, QueueDecl,
@@ -39,10 +36,10 @@ use bongos_pools_model::{
     parse_need, parse_pools, parse_pulls, parse_queues, parse_triggers,
 };
 use bongos_project_repo::ProjectRepo;
-use bongos_wait_graph::{ItemRef, WaitGraph};
-use bongos_work::OpenProjectRepos;
+use bongos_wait_graph::ItemRef;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use chrono::{DateTime, Utc};
-use gpui::{App, Div, InteractiveElement as _, Stateful, Task};
+use gpui::{App, Task};
 use settings::Settings as _;
 
 use crate::hooks::hook_decls;
@@ -53,7 +50,7 @@ use crate::queues::read_all_items;
 use crate::store::StoreContext;
 use crate::trigger_scheduler::{Zone, slot_after, slot_label};
 use crate::triggers::{TriggerRecord, parse_stamp, read_all_records};
-use crate::{PoolsSettings, trigger_book};
+use crate::{PoolsSettings, QueuesSettings, trigger_book};
 
 /// The key context of the Pools section.
 pub const POOLS_CONTEXT: &str = "LanesPoolsSection";
@@ -89,16 +86,21 @@ pub struct ViewFacts {
     /// `pools.max_hold`, which a pool's own `max_hold` wins over.
     pub max_hold: Option<Duration>,
     pub items: Vec<Item>,
+    /// `queues.links`: pulls are taken before the picker, so an entry's priority no longer applies.
+    pub links: bool,
     pub records: BTreeMap<String, TriggerRecord>,
     /// The effective schedule of a timer trigger, where its project profile is known (the writer
     /// of this process); the declaration's own otherwise.
     pub effective: BTreeMap<String, EffectiveSchedule>,
     /// The commit's definitions; `None` until they are read.
     pub texts: Option<Arc<DefinitionTexts>>,
+    /// Where the rows come from and how old they are, under a remote authority; `None` under
+    /// local authority, where nothing is added to a row.
+    pub source_note: Option<String>,
 }
 
 impl ViewFacts {
-    pub(crate) fn pool_decls(&self) -> Vec<PoolDecl> {
+    pub fn pool_decls(&self) -> Vec<PoolDecl> {
         self.texts
             .as_ref()
             .and_then(|texts| parse_pools(&texts.pools).ok())
@@ -106,7 +108,7 @@ impl ViewFacts {
             .unwrap_or_default()
     }
 
-    pub(crate) fn queue_decls(&self) -> Vec<QueueDecl> {
+    pub fn queue_decls(&self) -> Vec<QueueDecl> {
         self.texts
             .as_ref()
             .and_then(|texts| parse_queues(&texts.queues).ok())
@@ -114,7 +116,7 @@ impl ViewFacts {
             .unwrap_or_default()
     }
 
-    pub(crate) fn trigger_decls(&self) -> Vec<TriggerDecl> {
+    pub fn trigger_decls(&self) -> Vec<TriggerDecl> {
         self.texts
             .as_ref()
             .and_then(|texts| parse_triggers(&texts.triggers).ok())
@@ -122,7 +124,7 @@ impl ViewFacts {
             .unwrap_or_default()
     }
 
-    pub(crate) fn lane_table(&self) -> Option<&str> {
+    pub fn lane_table(&self) -> Option<&str> {
         self.texts.as_ref().and_then(|texts| texts.lanes.as_deref())
     }
 }
@@ -152,26 +154,6 @@ pub enum Target {
     },
     Queue(String),
     Trigger(String),
-}
-
-impl Target {
-    /// What `enter` does on a row with this target.
-    pub fn enter(&self) -> Option<SectionCommand> {
-        match self {
-            Target::None | Target::Hold { run: None, .. } => None,
-            Target::Run(run) | Target::Hold { run: Some(run), .. } => {
-                Some(SectionCommand::OpenRun(run.clone()))
-            }
-            Target::Queue(name) => Some(SectionCommand::Action {
-                action: QUEUE_SHOW.to_string(),
-                subject: name.clone(),
-            }),
-            Target::Trigger(name) => Some(SectionCommand::Action {
-                action: TRIGGER_SHOW.to_string(),
-                subject: name.clone(),
-            }),
-        }
-    }
 }
 
 /// One row of a section: its text and what a key on it asks for.
@@ -384,6 +366,9 @@ pub fn pool_rows_with(facts: &ViewFacts, arrival: &dyn Fn(&Waiter) -> Option<Str
     let now = u64::try_from(facts.now.timestamp_millis()).unwrap_or(0);
     let since = |at: u64| Duration::from_millis(now.saturating_sub(at));
     let mut rows = Vec::new();
+    if let Some(note) = &facts.source_note {
+        rows.push(Row::new(note.clone(), Target::None));
+    }
     for pool in shown_pools(facts) {
         let state = &pool.state;
         let limit = pool
@@ -407,6 +392,12 @@ pub fn pool_rows_with(facts: &ViewFacts, arrival: &dyn Fn(&Waiter) -> Option<Str
             state.holds.len(),
             state.waiters.len()
         ));
+        if let Some(note) = bongos_project_repo_model::authority::machine_only_note(
+            pool.scope == PoolScope::Machine,
+            facts.source_note.is_some(),
+        ) {
+            head.push_str(&format!("  {note}"));
+        }
         let first_run = state
             .holds
             .first()
@@ -496,7 +487,7 @@ fn oldest_open_age(items: &[&Item], now: DateTime<Utc>) -> Option<Duration> {
 }
 
 /// The queues the views list: the declared ones, and any with items.
-pub(crate) fn queue_names(facts: &ViewFacts) -> BTreeSet<String> {
+pub fn queue_names(facts: &ViewFacts) -> BTreeSet<String> {
     facts
         .queue_decls()
         .into_iter()
@@ -507,7 +498,7 @@ pub(crate) fn queue_names(facts: &ViewFacts) -> BTreeSet<String> {
 
 /// The rows of the Queues section.
 pub fn queue_rows(facts: &ViewFacts) -> Vec<Row> {
-    queue_names(facts)
+    let mut rows: Vec<Row> = queue_names(facts)
         .into_iter()
         .map(|name| {
             let items: Vec<&Item> = facts
@@ -521,10 +512,32 @@ pub fn queue_rows(facts: &ViewFacts) -> Vec<Row> {
             }
             Row::new(text, Target::Queue(name))
         })
+        .collect();
+    rows.extend(
+        legacy_priority_notes(facts)
+            .into_iter()
+            .map(|note| Row::new(note, Target::None)),
+    );
+    rows
+}
+
+/// With links on, a note for each `pulls` entry of the lane table that names `after_picker`;
+/// never an error.
+fn legacy_priority_notes(facts: &ViewFacts) -> Vec<String> {
+    if !facts.links {
+        return Vec::new();
+    }
+    let Some(Ok(kinds)) = facts.lane_table().map(lane_fields) else {
+        return Vec::new();
+    };
+    kinds
+        .values()
+        .flat_map(|fields| &fields.pulls)
+        .flat_map(|entry| crate::queues::legacy_priority_notes(&entry.value, entry.line))
         .collect()
 }
 
-pub(crate) fn on_text(on: &On) -> String {
+pub fn on_text(on: &On) -> String {
     match on {
         On::Timer(_) => "timer".to_string(),
         On::Queue { queue, .. } => format!("queue {queue}"),
@@ -534,10 +547,13 @@ pub(crate) fn on_text(on: &On) -> String {
             Some(workflow) => format!("run of {workflow} ended"),
             None => "run ended".to_string(),
         },
+        On::Push { repository, branch } => format!("push to {repository} {branch}"),
+        On::Halt => "halt".to_string(),
+        On::Alert { .. } => "alert".to_string(),
     }
 }
 
-pub(crate) fn layer_text(layer: ScheduleLayer) -> &'static str {
+pub fn layer_text(layer: ScheduleLayer) -> &'static str {
     match layer {
         ScheduleLayer::Profile => "project profile",
         ScheduleLayer::Definition => "definition",
@@ -546,7 +562,7 @@ pub(crate) fn layer_text(layer: ScheduleLayer) -> &'static str {
 
 /// A timer trigger's next slot, with the layer the schedule comes from; `None` for another kind
 /// of trigger.
-pub(crate) fn next_firing(decl: &TriggerDecl, facts: &ViewFacts) -> Option<String> {
+pub fn next_firing(decl: &TriggerDecl, facts: &ViewFacts) -> Option<String> {
     let On::Timer(default) = &decl.on else {
         return None;
     };
@@ -574,7 +590,7 @@ fn trigger_head(decl: &TriggerDecl, facts: &ViewFacts) -> String {
     format!("{}  {}  {next}", decl.name, on_text(&decl.on))
 }
 
-pub(crate) fn last_firing(decl: &TriggerDecl, facts: &ViewFacts) -> String {
+pub fn last_firing(decl: &TriggerDecl, facts: &ViewFacts) -> String {
     let record = facts.records.get(&decl.name);
     let fired = record.and_then(TriggerRecord::last_fired);
     match (fired, record.and_then(|record| record.last_result.as_ref())) {
@@ -630,7 +646,7 @@ fn kind_needs(facts: &ViewFacts) -> Vec<(String, Vec<Need>)> {
         .collect()
 }
 
-pub(crate) fn need_text(need: &Need) -> String {
+pub fn need_text(need: &Need) -> String {
     let mut text = need.pool.clone();
     if need.count() > 1 {
         text.push_str(&format!(" x{}", need.count()));
@@ -736,134 +752,6 @@ pub fn hook_summary(facts: &ViewFacts) -> Vec<String> {
         .collect()
 }
 
-#[derive(Default)]
-struct SectionState {
-    rows: Vec<Row>,
-    point: Option<usize>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Which {
-    Pools,
-    Queues,
-    Triggers,
-}
-
-/// One of the three sections of the Lanes view.
-pub struct FactsSection {
-    which: Which,
-    source: Arc<dyn PoolsViewSource>,
-    state: Arc<Mutex<SectionState>>,
-}
-
-impl FactsSection {
-    fn new(which: Which, source: Arc<dyn PoolsViewSource>) -> FactsSection {
-        FactsSection {
-            which,
-            source,
-            state: Arc::default(),
-        }
-    }
-
-    /// The Pools section.
-    pub fn pools(source: Arc<dyn PoolsViewSource>) -> FactsSection {
-        Self::new(Which::Pools, source)
-    }
-
-    /// The Queues section.
-    pub fn queues(source: Arc<dyn PoolsViewSource>) -> FactsSection {
-        Self::new(Which::Queues, source)
-    }
-
-    /// The Triggers section.
-    pub fn triggers(source: Arc<dyn PoolsViewSource>) -> FactsSection {
-        Self::new(Which::Triggers, source)
-    }
-}
-
-impl LanesViewSection for FactsSection {
-    fn key_context(&self) -> &'static str {
-        match self.which {
-            Which::Pools => POOLS_CONTEXT,
-            Which::Queues => QUEUES_CONTEXT,
-            Which::Triggers => TRIGGERS_CONTEXT,
-        }
-    }
-
-    fn title(&self) -> String {
-        match self.which {
-            Which::Pools => "Pools",
-            Which::Queues => "Queues",
-            Which::Triggers => "Triggers",
-        }
-        .to_string()
-    }
-
-    fn rows(&self, cx: &App) -> Vec<String> {
-        let rows = match self.source.facts(cx) {
-            Ok(facts) => match self.which {
-                Which::Pools => {
-                    let now = facts.now.timestamp_millis();
-                    pool_rows_with(&facts, &|waiter| {
-                        let item = ItemRef::PoolRequest {
-                            host: waiter.holder.host,
-                            id: waiter.request,
-                        };
-                        WaitGraph::arrival_text(&waiter.holder.project, &item, now, cx)
-                    })
-                }
-                Which::Queues => queue_rows(&facts),
-                Which::Triggers => trigger_rows(&facts),
-            },
-            Err(error) => {
-                log::debug!("lanes view: {} are not shown: {error:#}", self.title());
-                Vec::new()
-            }
-        };
-        let texts = rows.iter().map(|row| row.text.clone()).collect();
-        self.state.lock().unwrap().rows = rows;
-        texts
-    }
-
-    fn decorate(&self, element: Stateful<Div>) -> Stateful<Div> {
-        if self.which != Which::Pools {
-            return element;
-        }
-        let state = self.state.clone();
-        element.on_action(move |_: &crate::pool::Release, window, cx| {
-            let hold = {
-                let state = state.lock().unwrap();
-                state
-                    .point
-                    .and_then(|row| state.rows.get(row))
-                    .and_then(|row| match &row.target {
-                        Target::Hold { id, .. } => Some(id.clone()),
-                        _ => None,
-                    })
-            };
-            match hold {
-                Some(hold) => {
-                    SectionActions::run(POOL_RELEASE, &hold, window, cx);
-                }
-                // Not on a hold: the workspace's `pool: release` offers the holds.
-                None => cx.propagate(),
-            }
-        })
-    }
-
-    fn enter(&self, row: usize, _cx: &App) -> Option<SectionCommand> {
-        self.state.lock().unwrap().rows.get(row)?.target.enter()
-    }
-
-    fn point_at(&self, row: Option<usize>) {
-        self.state.lock().unwrap().point = row;
-    }
-
-    fn explain_item(&self, row: usize) -> Option<String> {
-        self.state.lock().unwrap().rows.get(row)?.item.clone()
-    }
-}
-
 /// One section of the `lanes: start` summary.
 pub struct SummaryPart {
     title: &'static str,
@@ -902,11 +790,8 @@ impl SummarySection for SummaryPart {
     }
 }
 
-/// Registers the three sections of the Lanes view and the summary's four, all reading `source`.
-pub fn register_sections(source: Arc<dyn PoolsViewSource>, cx: &mut App) {
-    LanesViewSections::register(Arc::new(FactsSection::pools(source.clone())), cx);
-    LanesViewSections::register(Arc::new(FactsSection::queues(source.clone())), cx);
-    LanesViewSections::register(Arc::new(FactsSection::triggers(source.clone())), cx);
+/// Registers the summary's four sections of the `lanes: start` summary, all reading `source`.
+pub fn register_summary_sections(source: Arc<dyn PoolsViewSource>, cx: &mut App) {
     let parts: [(&'static str, fn(&ViewFacts) -> Vec<String>); 4] = [
         ("Pools", pool_summary),
         ("Queues", queue_summary),
@@ -933,6 +818,18 @@ struct TextsCache {
 #[derive(Default)]
 pub struct StoreViewSource {
     cache: Arc<Mutex<TextsCache>>,
+}
+
+/// What runs when the definitions a [`StoreViewSource`] reads in the background are in: the views
+/// register one to read their sections again.
+#[derive(Default)]
+struct FactsChanged(Vec<fn(&mut App)>);
+
+impl gpui::Global for FactsChanged {}
+
+/// Runs `hook` each time a [`StoreViewSource`] has read the definitions of a new commit.
+pub fn on_facts_changed(hook: fn(&mut App), cx: &mut App) {
+    cx.default_global::<FactsChanged>().0.push(hook);
 }
 
 impl StoreViewSource {
@@ -965,7 +862,12 @@ impl StoreViewSource {
                         }
                     }
                 }
-                cx.update(LanesViewSections::changed);
+                cx.update(|cx| {
+                    let hooks = cx.default_global::<FactsChanged>().0.clone();
+                    for hook in hooks {
+                        hook(cx);
+                    }
+                });
             })
             .detach();
         }
@@ -1043,13 +945,16 @@ impl PoolsViewSource for StoreViewSource {
                 }
             }
         }
+        let now = Utc::now();
         Ok(ViewFacts {
-            now: Utc::now(),
+            source_note: repo.source_note(u64::try_from(now.timestamp()).unwrap_or(0)),
+            now,
             zone: Zone::Local,
             project_pools,
             machine: machine_file(cx),
             max_hold: PoolsSettings::get_global(cx).max_hold,
             items,
+            links: QueuesSettings::get_global(cx).links,
             records: records.into_iter().collect(),
             effective,
             texts: self.texts(&repo, cx),

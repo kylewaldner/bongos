@@ -120,6 +120,34 @@ pub struct PickOptions {
     pub waiting_limit: Option<usize>,
     /// The recorded graph stamp (`stamp.toml`); `None` turns the stamp check (rule 1) off.
     pub stamp: Option<StampFile>,
+    /// Owner tasks a claim on the project's remote authority passed over (a lane holds them, or
+    /// they cannot be claimed), each with what a lane waiting on it shows ([`WaitReason::Held`]
+    /// with who holds it, or why it cannot be claimed): a free lane does not take them. Empty
+    /// under a local authority.
+    pub claimed_elsewhere: BTreeMap<TaskId, WaitReason>,
+    /// The preferences for hosted lanes, judged from one fresh read; `None` changes nothing.
+    pub hosted: Option<HostedPick>,
+    /// Tasks a queued fix holds, each with what a lane shows. A leaf under a held task (or the
+    /// task itself) is not started, whether or not a lane owns it; an already-started leaf is
+    /// never paused.
+    pub holds: BTreeMap<TaskId, WaitReason>,
+}
+
+/// The engine id prefix of a hosted engine.
+pub const HOSTED_ENGINE_PREFIX: &str = "hosted-";
+
+/// What the pick prefers for hosted lanes. Both are preferences judged from one fresh read of the
+/// remote claims, not guarantees.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HostedPick {
+    /// Whether two hosted lanes may work under one top-level task. When off, a task under a
+    /// top-level task that another `hosted-` engine holds is passed over.
+    pub two_lanes: bool,
+    /// Whether a hosted kind may run ahead. When off, a hosted kind's `ahead` is treated as
+    /// absent.
+    pub stacking: bool,
+    /// The holder's engine id of each remotely claimed task.
+    pub holders: BTreeMap<TaskId, String>,
 }
 
 /// A change to an owner record that an assignment implies. The pick stays pure; the
@@ -148,17 +176,18 @@ pub enum AssignedWork {
         kind: String,
         task: Option<TaskId>,
         payload: serde_json::Value,
-        /// Where a job with no task runs: `None` (and any job with a task) runs where the lane's
-        /// jobs run.
+        /// Where the job runs: a group job (a task-group job with the group as its task) runs on
+        /// the group branch's tree, a job with no task on the tree given here; `None` runs where
+        /// the lane's jobs run.
         #[serde(skip_serializing_if = "Option::is_none")]
         tree: Option<ExtensionTree>,
     },
 }
 
-/// The tree of an extension job with no task (a project subject): a fresh run worktree of the
-/// repository `repo` (by name; `None` is the project's only repository) on a new run branch from
-/// `base` (by default the branch its primary checkout has out), merged into `merge_into` at
-/// success (`None` merges nothing).
+/// The tree of an extension job with no task (a project subject), or of a group job (whose `base`
+/// is the group branch): a fresh run worktree of the repository `repo` (by name; `None` is the
+/// project's only repository) on a new run branch from `base` (by default the branch its primary
+/// checkout has out), merged into `merge_into` at success (`None` merges nothing).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub struct ExtensionTree {
     pub repo: Option<String>,
@@ -361,6 +390,30 @@ pub fn pick(
     picker.pick(state, lane)
 }
 
+/// The owner tasks `lane` could take now, best ranked first, each once: the tasks the eligible
+/// leaves of [`pick`] give the lane (rules 1 to 7). A lane under a remote authority asks to claim
+/// them in this order, so a task another engine holds gives way to the next one.
+pub fn claim_candidates(
+    graph: &PickGraph,
+    state: &LanesState,
+    table: &LaneTable,
+    lane: &LaneId,
+    opts: &PickOptions,
+) -> Vec<TaskId> {
+    let Ok(evaluation) = Picker::new(graph, table, opts).evaluate(state, lane) else {
+        return Vec::new();
+    };
+    let mut seen = BTreeSet::new();
+    evaluation
+        .eligible
+        .into_iter()
+        .filter_map(|ranked| ranked.value.owner_change)
+        .filter(|change| change.lane.as_ref() == Some(lane) && change.to != OwnerState::Done)
+        .map(|change| change.task)
+        .filter(|task| seen.insert(task.clone()))
+        .collect()
+}
+
 /// The dry run: [`pick`] for every lane in index order against a scratch copy of the state, so
 /// a later lane sees an earlier lane's hypothetical claim. A paused, stopped or halted lane's
 /// outcome is listed but its claim is not applied. Writes nothing.
@@ -558,10 +611,14 @@ pub fn table_lanes(table: &LaneTable, opts: &PickOptions) -> Vec<LaneId> {
 }
 
 fn effective_count(table: &LaneTable, opts: &PickOptions, kind: &str) -> Option<u32> {
+    count_of(table, &opts.counts, kind)
+}
+
+fn count_of(table: &LaneTable, counts: &BTreeMap<String, u32>, kind: &str) -> Option<u32> {
     if !table.kinds.iter().any(|declared| declared.name == kind) {
         return None;
     }
-    opts.counts.get(kind).copied().or_else(|| {
+    counts.get(kind).copied().or_else(|| {
         table
             .kinds
             .iter()
@@ -573,7 +630,14 @@ fn effective_count(table: &LaneTable, opts: &PickOptions, kind: &str) -> Option<
 
 /// Whether the lane still exists: its kind is declared and its index is within the count.
 fn lane_exists(table: &LaneTable, opts: &PickOptions, lane: &LaneId) -> bool {
-    effective_count(table, opts, &lane.kind).is_some_and(|count| lane.index <= count)
+    lane_in_table(table, &opts.counts, lane)
+}
+
+/// Whether `lane` exists by `table` and the effective `counts` (a kind not listed uses the
+/// table's count), as the picker decides it: a stopped or ahead owner naming a lane that does
+/// not exist may be taken by any lane.
+pub fn lane_in_table(table: &LaneTable, counts: &BTreeMap<String, u32>, lane: &LaneId) -> bool {
+    count_of(table, counts, &lane.kind).is_some_and(|count| lane.index <= count)
 }
 
 /// Whether the lane can take work: it has no record yet, or its record is not paused, stopped or
@@ -843,8 +907,15 @@ impl<'a> Picker<'a> {
     /// rule reads and the ahead count.
     fn lane_context(&self, state: &LanesState, lane: &LaneId) -> LaneContext<'a> {
         let kind = self.table.kinds.iter().find(|kind| kind.name == lane.kind);
+        let no_stacking = self
+            .opts
+            .hosted
+            .as_ref()
+            .is_some_and(|hosted| !hosted.stacking)
+            && kind.is_some_and(LaneKind::is_hosted);
         let ahead_cap = kind
             .and_then(|kind| kind.ahead.as_ref())
+            .filter(|_| !no_stacking)
             .map(|ahead| ahead.cap);
         let areas = kind.is_some_and(|kind| kind.areas) && ahead_cap.is_none();
         let units = if areas {
@@ -975,6 +1046,18 @@ impl<'a> Picker<'a> {
         } else {
             Some(self.claim(state, lane, leaf)?)
         };
+        // A claim on the remote passed the task over: a free lane leaves it.
+        if !owned
+            && let Some(reason) = self
+                .opts
+                .claimed_elsewhere
+                .get(&owner_key(self.graph, self.table, &leaf.id))
+        {
+            return Err(reason.clone());
+        }
+        if !owned && let Some(reason) = self.hosted_holder(leaf) {
+            return Err(reason);
+        }
         self.check_bound(leaf, owned)?;
         let path = self.graph.path(&leaf.id);
         for step in path.iter().rev() {
@@ -991,6 +1074,13 @@ impl<'a> Picker<'a> {
                     on: edge.target.clone(),
                     progress: edge.progress.clone(),
                 });
+            }
+        }
+        if leaf.active_run.is_none() {
+            for step in &path {
+                if let Some(reason) = self.opts.holds.get(step) {
+                    return Err(reason.clone());
+                }
             }
         }
         if ahead {
@@ -1040,6 +1130,23 @@ impl<'a> Picker<'a> {
             refresh: matched.staleness.filter(|_| refresh_first),
             exemptions,
         })
+    }
+
+    /// With `two_lanes` off, why a free lane passes over `leaf`: another hosted engine holds its
+    /// top-level task.
+    fn hosted_holder(&self, leaf: &PickTask) -> Option<WaitReason> {
+        let hosted = self
+            .opts
+            .hosted
+            .as_ref()
+            .filter(|hosted| !hosted.two_lanes)?;
+        let top = self.graph.top_level_of(&leaf.id);
+        let holder = hosted.holders.get(&top)?;
+        holder
+            .starts_with(HOSTED_ENGINE_PREFIX)
+            .then(|| WaitReason::Held {
+                reason: format!("{top} is held by hosted engine {holder}"),
+            })
     }
 
     /// Rule 5's strict rule: every edge target of the leaf's top-level task is finished, not

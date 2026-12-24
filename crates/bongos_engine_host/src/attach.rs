@@ -64,6 +64,7 @@ pub fn open_state_with_hooks(
                 // Won the lock during a move: let go and wait like the others.
                 Ok(None) => None,
                 Err(OpenError::HeldBy { pid }) => Some(pid),
+                Err(error @ OpenError::SchemaTooNew { .. }) => return Err(error.into()),
                 Err(OpenError::Store(error)) => return Err(error),
             }
         };

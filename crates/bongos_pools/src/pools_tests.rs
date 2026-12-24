@@ -68,6 +68,7 @@ fn settings_defaults_match_the_design(cx: &mut TestAppContext) {
             QueuesSettings {
                 max_attempts: 3,
                 failures_kept: 10,
+                links: true,
             }
         );
         assert_eq!(
@@ -165,6 +166,49 @@ fn enabling_registers_the_folders_and_the_lane_table_keys(cx: &mut TestAppContex
     assert!(validate_pools_folder(Path::new("pools/pools.toml"), BAD_POOLS).is_empty());
 }
 
+// The app registers the group jobs right after the pools; with `pools.enabled` turned on only
+// later, the queue pull registered then is still asked before the group jobs, so it keeps first
+// claim on a free lane.
+#[gpui::test]
+fn the_queue_pull_is_asked_before_the_group_jobs_whenever_it_registers(cx: &mut TestAppContext) {
+    use bongos_lanes_model::{JobRecord, LaneId, LaneRecord, LaneState, LanesState, RunSubject};
+
+    use_disabled_settings(cx);
+    cx.update(bongos_lanes::group_jobs::init);
+    cx.update(|cx| assert_eq!(bongos_lanes::PickExtensions::extensions(cx).len(), 1));
+    set_enabled(cx, true);
+
+    // A lane running a group job, which only the group jobs explain.
+    let lane = LaneId::new("build", 1);
+    let mut record = LaneRecord::new(&lane, LaneState::Running);
+    record.job = Some(JobRecord {
+        run_id: "0190run".to_string(),
+        subject: RunSubject::Task(bongos_lanes_model::TaskId::new("g")),
+        workflow: "design".to_string(),
+        started: "2026-01-01T00:00:00Z".to_string(),
+        definition_commit: None,
+        extension: Some(bongos_lanes_model::GROUP_JOB_KIND.to_string()),
+    });
+    let state = LanesState {
+        lanes: [(lane, record)].into_iter().collect(),
+        ..LanesState::default()
+    };
+    let table =
+        bongos_lanes_model::parse("schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n").unwrap();
+    cx.update(|cx| {
+        let extensions = bongos_lanes::PickExtensions::extensions(cx);
+        assert_eq!(extensions.len(), 2);
+        let explains_group = |index: usize| {
+            extensions[index]
+                .explain("p1", &state, &table)
+                .iter()
+                .any(|line| line.contains("for group g"))
+        };
+        assert!(!explains_group(0), "the queue pull is asked first");
+        assert!(explains_group(1), "the group jobs are asked last");
+    });
+}
+
 #[test]
 fn the_lane_table_seam_accepts_only_registered_keys() {
     let path = Path::new("lanes/lanes.toml");
@@ -222,4 +266,22 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
     crate::ENABLED.store(false, std::sync::atomic::Ordering::SeqCst);
     std::fs::remove_file(definitions.join("pools/pools.toml")).unwrap();
     assert!(workflow_reference_diagnostics(&definition, &dir).is_empty());
+}
+
+/// With no views installed, a trigger's lanes start goes to the engine's own starter, which
+/// answers that the project is not open here rather than that no starter is installed.
+#[gpui::test]
+async fn a_trigger_lanes_start_has_an_engine_starter_with_no_views(cx: &mut TestAppContext) {
+    use crate::{AppTriggerHost, TriggerHost as _};
+
+    use_default_settings(cx);
+    let starting = cx.update(|cx| {
+        assert!(cx.has_global::<crate::LanesStarter>());
+        AppTriggerHost {
+            project: "p1".to_string(),
+        }
+        .start_lanes("p1", None, cx)
+    });
+    let error = starting.await.unwrap_err();
+    assert_eq!(error, "project p1 is not open in this process");
 }

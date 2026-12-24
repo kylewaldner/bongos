@@ -54,6 +54,9 @@ impl NodeKind for AgentNodes {
     ) -> Result<ProcessRecord, Failure> {
         let key = node.key;
         let fail = |reason, detail: String| Failure::new(reason, Some(key.clone()), detail);
+        if let Some(detail) = binding.setup.refused_env() {
+            return Err(fail(FailureReason::PolicyUnenforced, detail));
+        }
         let cli = match &inputs.claude {
             Some(Ok(cli)) => cli.clone(),
             Some(Err(failure)) => {
@@ -203,6 +206,9 @@ impl NodeKind for AgentNodes {
             task_id: binding.task_id.clone(),
             task_dir: binding.task_dir.clone(),
             mcp_scope: node.definition.mcp_scope,
+            own_subtree_edits: node.definition.graph_edits.as_ref().is_some_and(|decl| {
+                decl.scope.value == bongos_workflow_model::definition::Scope::OwnSubtree
+            }),
             session,
             usage_limit_patterns: inputs.usage_limit_patterns.clone(),
             confinement,
@@ -303,13 +309,22 @@ fn render_node_prompt(node: &NodeStart<'_>, binding: &RunBinding) -> Result<Stri
     Ok(prompt_with_revision(node.state, node.key, &base))
 }
 
+/// The fields of a succeeded finish whose result is an object; any other finish adds nothing to
+/// a rendering.
+pub(crate) fn object_result(
+    finished: &bongos_workflow_model::record::FinishedNode,
+) -> Option<&serde_json::Map<String, serde_json::Value>> {
+    finished
+        .result
+        .as_ref()
+        .filter(|_| finished.succeeded())?
+        .as_object()
+}
+
 /// `nodes.<node>.<field>` from the last successful result of each node.
-fn add_results(scope: &mut Scope, state: &RunState) {
+pub(crate) fn add_results(scope: &mut Scope, state: &RunState) {
     for finished in &state.finished {
-        let Some(result) = finished.result.as_ref().filter(|_| finished.succeeded()) else {
-            continue;
-        };
-        let Some(fields) = result.as_object() else {
+        let Some(fields) = object_result(finished) else {
             continue;
         };
         for (field, value) in fields {

@@ -14,7 +14,7 @@ use bongos_linear_model::ident::parse_identifier;
 use bongos_linear_model::import::{self as model, ImportError, ImportPlan};
 use bongos_linear_model::sync::{linked_task, task_path};
 use bongos_linear_model::{ApiError, Issue, IssueRef, IssueSummary};
-use bongos_work::{Focus, WorkSettings};
+use bongos_work::Focus;
 use bongos_work_model::commands::{NewTask, Placement};
 use bongos_work_model::derive::{self, Shape};
 use bongos_work_model::rules::Place;
@@ -205,7 +205,7 @@ pub(crate) fn leaf_kind(tree: &WorkTree, placement: &str, cx: &App) -> Kind {
         tree,
         &Placement::Under(placement.to_string()),
         &NewTask::default(),
-        &WorkSettings::get_global(cx).repositories,
+        &bongos_work::RepositorySource::all(cx),
     )
     .unwrap_or(Kind::PrShip)
 }

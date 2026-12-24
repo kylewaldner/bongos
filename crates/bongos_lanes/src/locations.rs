@@ -57,7 +57,7 @@ impl LocationInputs {
             .try_global::<bongos_project_repo::RepositoryLocations>()
             .and_then(|locations| locations.location(project_id).cloned())
             .or_else(|| {
-                let path = bongos_work::WorkStore::global(cx)
+                let path = bongos_work_engine::WorkStore::global(cx)
                     .map(|store| store.read(cx).locations_path())
                     .unwrap_or_else(bongos_project_repo::RepositoryLocations::default_path);
                 bongos_project_repo::RepositoryLocations::load(path)
@@ -66,27 +66,13 @@ impl LocationInputs {
                     .cloned()
             })
             .ok_or_else(|| format!("project {project_id} has no location on this machine"))?;
-        let central = bongos_work::central_worktrees_dir(cx)
+        let central = bongos_work_engine::central_worktrees_dir(cx)
             .ok_or_else(|| "the central worktree directory is not known".to_string())?;
-        let settings = bongos_work::WorkSettings::get_global(cx);
-        let repositories = settings
-            .repositories
-            .iter()
-            .map(|repository| RepositoryPlace {
-                name: repository.name.clone(),
-                path: bongos_work::expand_home(&repository.path),
-                template: repository
-                    .worktree_root
-                    .clone()
-                    .map(|text| (text, TemplateLayer::Own))
-                    .or_else(|| {
-                        settings
-                            .default_worktree_root
-                            .clone()
-                            .map(|text| (text, TemplateLayer::Default))
-                    }),
-            })
-            .collect();
+        let settings = bongos_work_engine::WorkSettings::get_global(cx);
+        let repositories = Self::places(
+            &bongos_work_engine::repositories_engine::RepositorySource::checked_out(cx),
+            settings.default_worktree_root.as_ref(),
+        );
         Ok(Self {
             project_id: project_id.to_string(),
             project_folder: location.folder,
@@ -95,6 +81,27 @@ impl LocationInputs {
             central,
             repositories,
         })
+    }
+
+    /// The places of `repositories`; a repository with no path is not a place, so a lane that
+    /// binds a tree of it is refused with its name.
+    pub fn places(
+        repositories: &[bongos_work_engine::settings::Repository],
+        default_root: Option<&String>,
+    ) -> Vec<RepositoryPlace> {
+        repositories
+            .iter()
+            .filter(|repository| repository.has_path())
+            .map(|repository| RepositoryPlace {
+                name: repository.name.clone(),
+                path: bongos_work_engine::worktrees_engine::expand_home(&repository.path),
+                template: repository
+                    .worktree_root
+                    .clone()
+                    .map(|text| (text, TemplateLayer::Own))
+                    .or_else(|| default_root.map(|text| (text.clone(), TemplateLayer::Default))),
+            })
+            .collect()
     }
 }
 
@@ -271,19 +278,21 @@ pub fn resolve_lane(
     }
 }
 
-/// The lanes of `table` at their effective counts (the profile's count when it sets one).
+/// The lanes of `table` at their effective counts ([`crate::dispatcher::effective_counts`]: the
+/// profile's count when it sets one, none for a hosted kind this engine does not run, and with
+/// `only_kind` just `<kind>-1`).
 pub fn table_lane_ids(
     table: &LaneTable,
     project: &str,
     profile: Option<&dyn LaneProfileSource>,
+    scope: &crate::EngineScope,
 ) -> Vec<LaneId> {
+    let counts = crate::dispatcher::effective_counts(table, project, profile, scope);
     table
         .kinds
         .iter()
         .flat_map(|kind| {
-            let count = profile
-                .and_then(|profile| profile.count(project, &kind.name))
-                .unwrap_or(kind.count);
+            let count = counts.get(&kind.name).copied().unwrap_or(0);
             (1..=count).map(|index| LaneId::new(kind.name.clone(), index))
         })
         .collect()

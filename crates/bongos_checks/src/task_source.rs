@@ -9,8 +9,8 @@ use std::sync::Arc;
 use bongos_checks_model::{EffectiveSet, effective_set};
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use bongos_project_repo_model::DefinitionTree;
-use bongos_work::model::derive::{self, State};
 use bongos_work::{WorkSettings, WorkStore};
+use bongos_work_model::derive::{self, State};
 use gpui::App;
 use settings::Settings as _;
 
@@ -82,6 +82,12 @@ pub trait TaskSource: 'static {
         let _ = (project_id, cx);
         None
     }
+
+    /// Every open project repository. None by default.
+    fn projects(&self, cx: &App) -> Vec<ProjectRepo> {
+        let _ = cx;
+        Vec::new()
+    }
 }
 
 /// [`TaskSource`] over the Work tree and the open project repositories.
@@ -98,10 +104,10 @@ impl TaskSource for WorkTaskSource {
                 matches!(derive::state(other, &tree), State::Done | State::Cancelled)
             })
         })?;
-        let repo = bongos_work::resolve_repository(
+        let repo = bongos_work::repositories_engine::resolve_repository(
             &tree,
             task_id,
-            &WorkSettings::get_global(cx).repositories,
+            &bongos_work::repositories_engine::RepositorySource::all(cx),
         )
         .map(|repository| repository.name.clone());
         let settings = TaskChecksSettings::get_global(cx);
@@ -131,29 +137,38 @@ impl TaskSource for WorkTaskSource {
     }
 
     fn code_repository(&self, name: &str, cx: &App) -> Option<PathBuf> {
-        let repositories = &WorkSettings::get_global(cx).repositories;
-        let repository = bongos_work::find_repository(repositories, name)?;
-        Some(bongos_work::expand_home(&repository.path))
+        let repository = bongos_work::repositories_engine::RepositorySource::resolve(name, cx)?;
+        Some(bongos_work::worktrees_engine::expand_home(&repository.path))
     }
 
     fn code_repositories(&self, cx: &App) -> Vec<PathBuf> {
         WorkSettings::try_get(cx)
-            .map(|settings| {
-                settings
-                    .repositories
+            .map(|_| {
+                bongos_work::repositories_engine::RepositorySource::checked_out(cx)
                     .iter()
-                    .map(|repository| bongos_work::expand_home(&repository.path))
+                    .map(|repository| bongos_work::worktrees_engine::expand_home(&repository.path))
                     .collect()
             })
             .unwrap_or_default()
     }
 
     fn project(&self, project_id: &str, cx: &App) -> Option<ProjectRepo> {
-        cx.try_global::<bongos_work::OpenProjectRepos>()?
+        cx.try_global::<bongos_work::project_repos::OpenProjectRepos>()?
             .list()
             .into_iter()
             .map(|loaded| loaded.repo().clone())
             .find(|repo| repo.location().id == project_id)
+    }
+
+    fn projects(&self, cx: &App) -> Vec<ProjectRepo> {
+        cx.try_global::<bongos_work::project_repos::OpenProjectRepos>()
+            .map(|open| {
+                open.list()
+                    .into_iter()
+                    .map(|loaded| loaded.repo().clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 

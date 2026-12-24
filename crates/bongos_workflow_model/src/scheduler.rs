@@ -13,7 +13,10 @@
 //! - Fan-out: `to = [a, b]` starts one branch per listed node; `fan_out = { over, to, width }` one
 //!   branch of `to` per entry of the list field. A list longer than `width` (default
 //!   [`Limits::fan_out_width`]) fails the fan-out node `branch limit exceeded`. Branch `i` of fan
-//!   node `f` adds `(f, i)` to the key's branch.
+//!   node `f` adds `(f, i)` to the key's branch. With [`Limits::place_spread`], a fan-out whose
+//!   route sets `spread` is first offered whole for placement ([`Command::Spread`]); its keys
+//!   start here only once the log keeps it (`FanKept`), and a placed key (`FanPlaced`) counts as
+//!   running but holds no session or branch slot.
 //! - Joins: a branch that routes to a node with `join` arrives there. `all` waits until every
 //!   branch has arrived or ended, merges the arrived ones in branch order and runs the join once;
 //!   `any` takes the first arrival in log order, cancels the branches still going and merges only
@@ -87,6 +90,10 @@ pub struct Limits {
     pub loop_bound: u32,
     /// `workflows.run_max_cost_usd`: the cost cap of one run; `None` is no cap.
     pub run_max_cost_usd: Option<f64>,
+    /// Whether a spreading fan-out (`fan_out.spread`) is offered for placement elsewhere
+    /// ([`Command::Spread`]) before its branches start here. Off: a spreading fan-out runs as a
+    /// plain one.
+    pub place_spread: bool,
 }
 
 impl Default for Limits {
@@ -99,6 +106,7 @@ impl Default for Limits {
             retries: 2,
             loop_bound: 5,
             run_max_cost_usd: None,
+            place_spread: false,
         }
     }
 }
@@ -206,6 +214,11 @@ pub enum Command {
     /// Stop every running key of the branch: a join `any` took another branch. Whatever the
     /// stopped tries record is ignored, since the branch no longer counts.
     CancelBranch { join: String, branch: Branch },
+    /// Offer the branches of the spreading fan-out instance `fan` for placement elsewhere: `keys`
+    /// are its branch keys in branch order, none started. The engine records `FanPlaced` (the
+    /// keys run elsewhere and count as running) or `FanKept` (they start here as plain keys);
+    /// until one of them is in the log the command is given again and the keys do not start.
+    Spread { fan: NodeKey, keys: Vec<NodeKey> },
     /// Hold the run on `key` (`Held`): a checks node gave no verdict and nothing routes it. The
     /// run then waits for a resume, which reruns the key.
     Hold { key: NodeKey, failure: Failure },
@@ -301,6 +314,10 @@ pub struct Plan {
     pub delivered: Vec<Outcome>,
     /// Nodes the walk reached, cancelled branches included.
     pub visited: BTreeSet<String>,
+    /// Spreading fan-out instances to offer for placement, as `(fan key, branch keys in branch
+    /// order)`: only with [`Limits::place_spread`], every branch key ready and none started, and
+    /// no `FanPlaced` or `FanKept` of the fan in the log. Their keys are also in `ready`.
+    pub spreads: Vec<(NodeKey, Vec<NodeKey>)>,
 }
 
 impl Plan {
@@ -411,7 +428,14 @@ pub fn step(
                 }),
         );
         commands.extend(plan.gates_to_open.iter().cloned().map(Command::OpenGate));
-        commands.extend(starts(definition, &plan, limits, free));
+        // A spread's keys wait for its placement or its keep: they get no start in this step.
+        let spreading: BTreeSet<&NodeKey> =
+            plan.spreads.iter().flat_map(|(_, keys)| keys).collect();
+        commands.extend(plan.spreads.iter().map(|(fan, keys)| Command::Spread {
+            fan: fan.clone(),
+            keys: keys.clone(),
+        }));
+        commands.extend(starts(definition, state, &plan, limits, free, &spreading));
     }
     if commands.is_empty() && plan.is_idle() && nothing_runs {
         commands.push(finish(&plan));
@@ -420,18 +444,29 @@ pub fn step(
 }
 
 /// The keys to start now, within `free` and the per-run branch limit. A checks node's key takes
-/// no session slot (pools govern checks), so it starts whatever `free` is.
-fn starts(definition: &Definition, plan: &Plan, limits: &Limits, free: usize) -> Vec<Command> {
+/// no session slot (pools govern checks), so it starts whatever `free` is. A key placed elsewhere
+/// (`FanPlaced`) holds no branch slot either, and the keys of `spreading` do not start.
+fn starts(
+    definition: &Definition,
+    state: &RunState,
+    plan: &Plan,
+    limits: &Limits,
+    free: usize,
+    spreading: &BTreeSet<&NodeKey>,
+) -> Vec<Command> {
     let mut executing: BTreeSet<&Branch> = plan
         .running
         .iter()
         .chain(&plan.cancelling)
-        .filter(|key| !key.branch.is_empty())
+        .filter(|key| !key.branch.is_empty() && !state.placed.contains_key(*key))
         .map(|key| &key.branch)
         .collect();
     let mut commands = Vec::new();
     let mut sessions = 0;
     for key in &plan.ready {
+        if spreading.contains(key) {
+            continue;
+        }
         let takes_session = !definition
             .node(&key.node)
             .is_some_and(crate::definition::Node::is_checks);
@@ -500,14 +535,15 @@ pub fn plan(definition: &Definition, state: &RunState, limits: &Limits) -> Plan 
 
 /// The keys a resume reruns, each as a new try that does not count against `retries`: every key
 /// interrupted, still recorded running (a halt) or held. Other completed keys are never in it,
-/// and a key waiting on an open gate stays a gate.
+/// a key waiting on an open gate stays a gate, and a key placed elsewhere (`FanPlaced`) runs
+/// there still, so it is never rerun here.
 pub fn resume_set(state: &RunState) -> Vec<NodeKey> {
     let keys: BTreeSet<&NodeKey> = state
         .running
         .keys()
         .chain(state.interrupted.keys())
         .chain(state.held.keys())
-        .filter(|key| !state.open_gates.contains_key(*key))
+        .filter(|key| !state.open_gates.contains_key(*key) && !state.placed.contains_key(*key))
         .collect();
     keys.into_iter().cloned().collect()
 }
@@ -633,9 +669,9 @@ fn compatible(old: &FieldType, new: &FieldType) -> bool {
 /// Whether a failure with this reason is retried automatically. Not retried: failures a rerun of
 /// the same key cannot change (routing, bounds, width, outcomes, a merge conflict, a merge that
 /// merged only some repositories), and those that are Kyle's or the engine's decision (a cancelled
-/// gate, an interruption not resumed, a missing OS sandbox that needs or got an answer), and a
-/// pool request refused (an undeclared pool, a kind clash or a deadlock, which an immediate rerun
-/// meets again).
+/// gate, an interruption not resumed, a missing OS sandbox that needs or got an answer), a pool
+/// request refused (an undeclared pool, a kind clash or a deadlock, which an immediate rerun meets
+/// again), and a post that did not go through, since it may have been sent.
 ///
 /// Environment failures keep the answer they had before the class existed (retried, as any
 /// failure a rerun may change). When environment waits are on, the runtime records a wait for
@@ -650,6 +686,7 @@ pub fn is_retried(reason: FailureReason) -> bool {
             | FailureReason::MergeConflict
             | FailureReason::GateCancelled
             | FailureReason::InterruptedNotResumed
+            | FailureReason::PostNotSent
             | FailureReason::SandboxRequired
             | FailureReason::SandboxRefused
             | FailureReason::GraphEditRefused
@@ -699,6 +736,10 @@ struct Fan {
     seed: Option<String>,
     branches: Vec<BranchEnd>,
     resolved: bool,
+    /// A per-item fan-out whose route sets `spread`.
+    spread: bool,
+    /// The first key of each branch (`None` when the branch went straight to an end or join).
+    entries: Vec<Option<NodeKey>>,
 }
 
 /// What one chain stopped at.
@@ -868,6 +909,11 @@ impl<'a> Walk<'a> {
         if self.state.interrupted.contains_key(key) {
             return Status::Interrupted;
         }
+        // An open gate holds the key whatever the node declares: a built-in's start gate is
+        // opened by the runtime on a key whose node has no gate of its own.
+        if self.state.open_gates.contains_key(key) {
+            return Status::Gated;
+        }
         // Its environment wait cleared: it reruns from its start, whatever its last try says.
         if self.state.env_cleared.contains(key) {
             return Status::Ready;
@@ -887,7 +933,12 @@ impl<'a> Walk<'a> {
             .gate
             .as_ref()
             .is_some_and(|gate| gate.when == GateWhen::Before);
-        if !gated || self.state.closed_gates.iter().any(|gate| &gate.key == key) {
+        let closed = self
+            .state
+            .closed_gates
+            .iter()
+            .any(|gate| &gate.key == key && !gate.person_only);
+        if !gated || closed {
             Status::Ready
         } else if self.state.open_gates.contains_key(key) {
             Status::Gated
@@ -918,6 +969,18 @@ impl<'a> Walk<'a> {
             .filter(|(index, _)| !self.state.finished[*index].stop.uncounted)
             .map(|(_, failure)| failure)
             .collect();
+        // No failed try since a retry step's floor: the step's start gate was approved and the new
+        // try has not started yet, whatever the reason of the failure it reruns. Counted before the
+        // environment-wait and uncounted filters, which may leave `failures` empty without a retry
+        // step.
+        let failed_since_floor = indices
+            .iter()
+            .filter(|index| self.state.finished[**index].failure.is_some())
+            .count()
+            > floor;
+        if !failed_since_floor {
+            return Status::Ready;
+        }
         let last = *indices.last().unwrap_or(&0);
         // A stop that holds the retry fails the branch whatever the budget says.
         let held = self.state.finished[last].stop.hold_retry;
@@ -957,7 +1020,7 @@ impl<'a> Walk<'a> {
                 .state
                 .closed_gates
                 .iter()
-                .filter(|gate| &gate.key == key)
+                .filter(|gate| &gate.key == key && !gate.person_only)
                 .collect();
             let Some(close) = closes.last().filter(|_| closes.len() >= successes) else {
                 return if self.state.open_gates.contains_key(key) {
@@ -966,7 +1029,7 @@ impl<'a> Walk<'a> {
                     Status::NeedsGate
                 };
             };
-            if close.comment.is_some() {
+            if close.revises() {
                 return Status::Ready;
             }
             if let (Some(Value::Object(edit)), Value::Object(result)) = (&close.edit, &mut value) {
@@ -1050,7 +1113,7 @@ impl<'a> Walk<'a> {
                 self.enter(chain.scope.clone(), branch, Some(&chain.key), &target, time)
             }
             Some(Target::Many(targets)) => {
-                self.spawn_fan(chain, targets.clone(), None, time);
+                self.spawn_fan(chain, targets.clone(), None, time, false);
                 None
             }
             None => {
@@ -1174,7 +1237,13 @@ impl<'a> Walk<'a> {
             return;
         }
         let targets = vec![fan_out.to.clone(); count];
-        self.spawn_fan(chain, targets, Some(fan_out.to.clone()), time);
+        self.spawn_fan(
+            chain,
+            targets,
+            Some(fan_out.to.clone()),
+            time,
+            fan_out.spread,
+        );
     }
 
     fn spawn_fan(
@@ -1183,6 +1252,7 @@ impl<'a> Walk<'a> {
         targets: Vec<String>,
         seed: Option<String>,
         time: usize,
+        spread: bool,
     ) {
         let id = self.fans.len();
         self.fans.push(Fan {
@@ -1192,15 +1262,50 @@ impl<'a> Walk<'a> {
             seed,
             branches: vec![BranchEnd::Open; targets.len()],
             resolved: false,
+            spread,
+            entries: vec![None; targets.len()],
         });
         for (index, target) in targets.iter().enumerate() {
             let mut scope = chain.scope.clone();
             scope.push((id, index));
             let branch = self.branch_of(id, index);
             if let Some(next) = self.enter(scope, branch, Some(&chain.key), target, time) {
+                self.fans[id].entries[index] = Some(next.key.clone());
                 self.queue.push_back(next);
             }
         }
+    }
+
+    /// The spreading fan-out instances to offer for placement ([`Plan::spreads`]), from the
+    /// log alone: a fan already placed or kept is never offered again.
+    fn spreads(&self, ready: &[NodeKey]) -> Vec<(NodeKey, Vec<NodeKey>)> {
+        if !self.limits.place_spread {
+            return Vec::new();
+        }
+        let mut spreads = Vec::new();
+        for fan in &self.fans {
+            if !fan.spread || fan.entries.is_empty() || self.state.fans_handled.contains(&fan.key) {
+                continue;
+            }
+            let Some(keys) = fan
+                .entries
+                .iter()
+                .cloned()
+                .collect::<Option<Vec<NodeKey>>>()
+            else {
+                continue;
+            };
+            let untouched = keys.iter().all(|key| {
+                ready.contains(key)
+                    && !self.finishes.contains_key(key)
+                    && !self.state.running.contains_key(key)
+                    && !self.state.interrupted.contains_key(key)
+            });
+            if untouched {
+                spreads.push((fan.key.clone(), keys));
+            }
+        }
+        spreads
     }
 
     /// The branch of a fan's branch `index`.
@@ -1367,14 +1472,14 @@ impl<'a> Walk<'a> {
             })
     }
 
-    fn finish(self) -> Plan {
+    fn finish(mut self) -> Plan {
         let cancelled: Vec<(usize, usize)> = self.cancelled.iter().map(|(pair, _)| *pair).collect();
         let mut plan = Plan {
-            visited: self.visited,
+            visited: std::mem::take(&mut self.visited),
             ..Plan::default()
         };
         let mut failed = Vec::new();
-        for (scope, item) in self.items {
+        for (scope, item) in std::mem::take(&mut self.items) {
             if scope.iter().any(|pair| cancelled.contains(pair)) {
                 if let Item::Running(key) = item {
                     plan.cancelling.push(key);
@@ -1415,6 +1520,7 @@ impl<'a> Walk<'a> {
                 plan.cancels.push((join.clone(), branch));
             }
         }
+        plan.spreads = self.spreads(&plan.ready);
         plan
     }
 }

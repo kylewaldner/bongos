@@ -93,7 +93,7 @@ const PERSON_WORD: &str = "person";
 
 /// A project's `[approval]` policy. Unattributed changes and outside commits always need
 /// `project: approve`; nothing configures that.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ApprovalPolicy {
     pub person: PersonRule,
     /// `None`: an agent's change always needs a person.
@@ -101,6 +101,12 @@ pub struct ApprovalPolicy {
     pub workflow: Option<AutomaticRule>,
     pub healer: Option<AutomaticRule>,
     pub weaker: WeakerRule,
+    /// `require_confined_agents`, true by default. The proof of a person for a protected change
+    /// reads it: while agents are unconfined, the keyring signs only when it is false.
+    pub require_confined_agents: bool,
+    /// `paired_key_ids`, empty by default. The proof of a person for a protected change reads it:
+    /// while agents are unconfined, only a key it lists passes.
+    pub paired_key_ids: Vec<String>,
 }
 
 impl Default for ApprovalPolicy {
@@ -111,6 +117,8 @@ impl Default for ApprovalPolicy {
             workflow: Some(AutomaticRule::DeclaredScope),
             healer: Some(AutomaticRule::IndependentReview),
             weaker: WeakerRule::Count,
+            require_confined_agents: true,
+            paired_key_ids: Vec::new(),
         }
     }
 }
@@ -125,6 +133,8 @@ impl ApprovalPolicy {
             workflow: None,
             healer: None,
             weaker: WeakerRule::Count,
+            require_confined_agents: true,
+            paired_key_ids: Vec::new(),
         }
     }
 
@@ -172,6 +182,22 @@ impl ApprovalPolicy {
                         Some("refuse") => policy.weaker = WeakerRule::Refuse,
                         _ => bad("\"count\" or \"refuse\""),
                     },
+                    "require_confined_agents" => match value.as_bool() {
+                        Some(flag) => policy.require_confined_agents = flag,
+                        None => bad("true or false"),
+                    },
+                    "paired_key_ids" => {
+                        let ids: Option<Vec<String>> = value.as_array().and_then(|items| {
+                            items
+                                .iter()
+                                .map(|item| item.as_str().map(str::to_string))
+                                .collect()
+                        });
+                        match ids {
+                            Some(ids) => policy.paired_key_ids = ids,
+                            None => bad("a list of strings"),
+                        }
+                    }
                     "unattributed" | "outside" => problems.push(format!(
                         "{APPROVAL_TABLE}.{key}: unattributed changes and outside commits always \
                          need project: approve; it is not configurable"

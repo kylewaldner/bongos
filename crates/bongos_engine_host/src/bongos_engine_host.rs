@@ -6,10 +6,13 @@
 
 mod access;
 mod attach;
+mod authority_handoff;
+pub mod checkout;
 mod checks;
 mod client;
 mod commands;
 mod ensure;
+mod groups;
 mod handover;
 mod host_file;
 mod host_process;
@@ -24,16 +27,21 @@ mod writer_host;
 
 pub use access::{EngineAccess, EngineAccesses};
 pub use attach::{OpenedState, open_state, open_state_with_hooks};
+pub use authority_handoff::register_authority_handoff;
 pub use checks::{checks_handler, register_checks};
 pub use client::{
     ANSWER_TIMEOUT, ClientOptions, HostClient, MOVING_RETRY, MOVING_TIMEOUT, Welcomed,
     not_answering,
 };
-pub use commands::{HostCommands, HostHandler, VerbHandler, local_identity};
+pub use commands::{
+    ConnectionClosed, ConnectionHandler, ConnectionId, HostCommands, HostHandler, VerbHandler,
+    local_identity,
+};
 pub use ensure::{
     Attach, ENGINE_HOST_FLAG, EnsureHost, HostSpawner, POLL_INTERVAL, ProgramSpawner, SpawnedHost,
     ensure_host,
 };
+pub use groups::register_groups;
 pub use handover::{
     CANCELLED, DrainChoice, DrainPrompt, EngineRuns, HandoverRequest, HandoverRuns, HandoverTimes,
     HandoverWatch, MOVING_REFUSAL, QueueSink, StartTimeoutPassed, TAKE_BACK_WARN_EVERY,
@@ -47,8 +55,8 @@ pub use host_file::{
 };
 pub use host_process::{
     BUSY_RECHECK, EngineHostProcess, HostBusy, HostBusySources, HostDrain, HostProcessOptions,
-    held_by_message, host_is_busy, open_host_writer, stop_serving, take_host_writer,
-    wait_until_idle,
+    held_by_message, host_is_busy, is_newer_schema_refusal, open_host_writer, stop_serving,
+    take_host_writer, wait_until_idle,
 };
 pub use participants::{WriterParticipant, WriterParticipants};
 pub use protocol::{
@@ -58,20 +66,26 @@ pub use protocol::{
 pub use read_modes::{AsyncReadHandler, ReadExit, ReadHandler, ReadModes, ReadProject};
 pub use server::EngineServer;
 pub use socket::{
-    bind_socket, default_host_log_path, default_hosts_dir, host_log_path, project_hex, socket_path,
+    bind_project_socket, bind_socket, default_host_log_path, default_hosts_dir, host_log_path,
+    project_hex, socket_path,
 };
 pub use window::{WindowHosting, WriterHosts, install_window};
 pub use workflow::{install_workflow_remote, register_workflow};
 pub use writer_host::{WriterHost, WriterOptions};
 
-/// Registers the commands this feature serves in the writer (task checks' `checks`, the
-/// workflow engine's commands) and routes this process's workflow commands to a writer elsewhere.
+/// Registers the commands this feature serves in the writer (task checks' `checks`, the group run records' `groups`, the
+/// workflow engine's commands, the handoff of a project's authority) and routes this process's
+/// workflow commands to a writer elsewhere.
 pub fn init(cx: &mut gpui::App) {
     register_checks(cx);
+    register_groups(cx);
+    register_authority_handoff(cx);
     register_workflow(cx);
     install_workflow_remote(cx);
 }
 
+#[cfg(test)]
+mod checkout_tests;
 #[cfg(test)]
 mod engine_host_tests;
 #[cfg(test)]

@@ -32,7 +32,9 @@ use bongos_pools_model::decl::RunResult;
 use bongos_workflow::{RunStatus, WorkflowEvent};
 use gpui::{App, Task};
 
-use crate::queues::{TriggerRunEnd, settle_trigger_claim, trigger_claim_runs};
+use crate::queues::{
+    Repair, TriggerRunEnd, settle_remote_copies, settle_trigger_claim, trigger_claim_runs,
+};
 use crate::triggers::{FireWith, Take, Triggers};
 use crate::{FireOutcome, Firing};
 
@@ -197,12 +199,27 @@ impl Triggers {
                 .and_then(|queue| queue.max_attempts)
                 .unwrap_or(limits.max_attempts)
         };
-        if let Err(error) =
-            writer.transact(|tx| settle_trigger_claim(tx, run, end, limits, max_attempts, &now))
+        // Self-healing decides as on a lane's claim: under a remote authority the remote's settle
+        // swap files the repair and requeues the subject, so only the notice is written here.
+        let remote = self.remote_queues();
+        let rule = (queues.repair)().map(|rule| {
+            let decl = queues.book.queue(&project, &rule.queue);
+            rule.declared_by(decl.as_ref())
+        });
+        let repair = Repair {
+            rule: rule.as_ref(),
+            remote: remote.is_some(),
+        };
+        match writer
+            .transact(|tx| settle_trigger_claim(tx, run, end, limits, max_attempts, &now, repair))
         {
-            log::error!(
+            // Under a remote authority the item is settled there too: done once, or open again
+            // for the next evaluation (which follows this change) to take.
+            Ok(Some(item)) => settle_remote_copies(remote.as_deref(), &[item]),
+            Ok(None) => {}
+            Err(error) => log::error!(
                 "triggers: {project}: settling the queue item of run {run} ({end:?}): {error:#}"
-            );
+            ),
         }
     }
 
@@ -255,6 +272,9 @@ impl Triggers {
     /// Evaluates the queue triggers now and after every write of the `queues` or `triggers`
     /// namespace of the project's store, while the writer lives; dropping the task stops it.
     pub fn run_watch(&self, cx: &mut App) -> Task<()> {
+        if !self.hosted_role().sweeps_triggers() {
+            return Task::ready(());
+        }
         let Some(writer) = self.writer() else {
             return Task::ready(());
         };

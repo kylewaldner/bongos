@@ -10,14 +10,14 @@ use std::any::{Any, TypeId};
 use std::sync::Arc;
 
 use anyhow::Result;
-use bongos_scratch_model::{NoteId, title_of};
+use bongos_scratch_model::NoteId;
 use editor::{Editor, EditorEvent};
 use gpui::{
     AnyEntity, App, AppContext as _, Context, Entity, EntityId, EventEmitter, FocusHandle,
     Focusable, IntoElement, ParentElement as _, Pixels, Point, Render, SharedString, Styled as _,
     Subscription, Task, Window, div,
 };
-use language::{Buffer, BufferEvent};
+use language::Buffer;
 use project::Project;
 use workspace::item::{Item, ItemBufferKind, ItemEvent, ItemHandle, SaveOptions};
 use workspace::searchable::SearchableItemHandle;
@@ -25,11 +25,8 @@ use workspace::{ItemNavHistory, MultiWorkspace, Pane, SaveIntent, Workspace};
 
 use crate::{ScratchNotes, ScratchNotesEvent};
 
-/// What the tab of a note with no title reads.
+/// What the tab of a note whose name is not known yet reads.
 pub const UNTITLED_NOTE: &str = "Untitled note";
-
-/// How much of the start of a note is read for its title.
-const TITLE_SCAN_LIMIT: usize = 64 * 1024;
 
 /// The tab of one scratch note.
 pub struct NoteView {
@@ -53,11 +50,6 @@ impl NoteView {
             cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
                 cx.emit(event.clone())
             }),
-            cx.subscribe(&buffer, |this, buffer, event, cx| {
-                if let BufferEvent::Edited { .. } = event {
-                    this.refresh_title(&buffer, cx);
-                }
-            }),
             // A tab gaining focus reloads a clean note that another process changed.
             cx.on_focus_in(&editor.focus_handle(cx), window, |this, _, cx| {
                 if let Some(notes) = ScratchNotes::global(cx) {
@@ -74,6 +66,8 @@ impl NoteView {
                     this.id = to.clone();
                     cx.notify();
                 }
+                // A name is known once the store has opened; typing never changes it.
+                this.refresh_title(cx);
             }));
         }
         cx.on_release(|this, cx| {
@@ -82,10 +76,11 @@ impl NoteView {
             }
         })
         .detach();
+        let title = ScratchNotes::global(cx).and_then(|notes| notes.read(cx).note_name(&id));
         Self {
             id,
             editor,
-            title: title_for(buffer.read(cx)),
+            title,
             _subscriptions: subscriptions,
         }
     }
@@ -100,25 +95,13 @@ impl NoteView {
         &self.editor
     }
 
-    fn refresh_title(&mut self, buffer: &Entity<Buffer>, cx: &mut Context<Self>) {
-        let title = title_for(buffer.read(cx));
+    fn refresh_title(&mut self, cx: &mut Context<Self>) {
+        let title = ScratchNotes::global(cx).and_then(|notes| notes.read(cx).note_name(&self.id));
         if title != self.title {
             self.title = title;
             cx.emit(EditorEvent::TitleChanged);
         }
     }
-}
-
-/// The title of the text of `buffer`, read from its first [`TITLE_SCAN_LIMIT`] bytes only.
-fn title_for(buffer: &Buffer) -> Option<SharedString> {
-    let mut head = String::new();
-    for chunk in buffer.as_rope().chunks() {
-        head.push_str(chunk);
-        if head.len() >= TITLE_SCAN_LIMIT {
-            break;
-        }
-    }
-    title_of(&head).map(SharedString::from)
 }
 
 impl EventEmitter<EditorEvent> for NoteView {}

@@ -29,6 +29,8 @@ pub enum WorkflowVerb {
     Restart,
     Approve,
     Revise,
+    /// Cancels a built-in's start gate: its step fails with `GateCancelled` and is not retried.
+    CancelGate,
     ClearFinished,
     /// Answers the run's pending sandbox ask with "run this once without a sandbox".
     AllowUnsandboxedOnce,
@@ -108,7 +110,7 @@ impl InstalledWorkflowRemote {
         cx.set_global(Self(remote));
     }
 
-    pub(crate) fn get(cx: &App) -> Option<Rc<dyn WorkflowRemote>> {
+    pub fn get(cx: &App) -> Option<Rc<dyn WorkflowRemote>> {
         cx.try_global::<Self>().map(|installed| installed.0.clone())
     }
 }
@@ -137,7 +139,7 @@ impl InstalledJudgePass {
         cx.set_global(Self(sender));
     }
 
-    pub(crate) fn get(cx: &App) -> Option<JudgePassSender> {
+    pub fn get(cx: &App) -> Option<JudgePassSender> {
         cx.try_global::<Self>().map(|installed| installed.0.clone())
     }
 }
@@ -243,7 +245,8 @@ pub fn execute_awaited(
 /// was done, or the engine's refusal. `person` is whether the sender may attest a person at a
 /// bongos window (the host passes `may_attest_person` of its peer): an allow to run without the
 /// sandbox from any other sender is refused before anything is read; a refusal is taken from
-/// anyone.
+/// anyone; and every verb that closes or cancels a gate refuses a built-in's start gate without
+/// one.
 pub fn execute(
     verb: WorkflowVerb,
     payload: WorkflowPayload,
@@ -309,6 +312,9 @@ pub fn execute(
                 .next()
                 .ok_or_else(|| "The run is not waiting at a gate".to_string())?;
             engine
+                .refuse_unattested(&run, &key, person)
+                .map_err(refused)?;
+            engine
                 .approve(&run, &key, payload.edit, cx)
                 .map(|()| "Approved".to_string())
                 .map_err(refused)
@@ -320,8 +326,25 @@ pub fn execute(
                 .next()
                 .ok_or_else(|| "The run is not waiting at a gate".to_string())?;
             engine
+                .refuse_unattested(&run, &key, person)
+                .map_err(refused)?;
+            engine
                 .revise(&run, &key, payload.comment.unwrap_or_default(), cx)
                 .map(|()| "Sent back for revision".to_string())
+                .map_err(refused)
+        }
+        WorkflowVerb::CancelGate => {
+            let key = engine
+                .start_gates(&run)
+                .into_iter()
+                .next()
+                .ok_or_else(|| crate::commands::NO_START_GATE.to_string())?;
+            engine
+                .refuse_unattested(&run, &key, person)
+                .map_err(refused)?;
+            engine
+                .cancel_gate(&run, &key, cx)
+                .map(|()| crate::commands::GATE_CANCELLED.to_string())
                 .map_err(refused)
         }
         WorkflowVerb::AllowUnsandboxedOnce => engine

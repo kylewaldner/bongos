@@ -58,11 +58,13 @@ jobs:
     env:
       VERSION: ${{ needs.verify.outputs.version }}
       # The root disk has too little room for a release build; /mnt has about 60 GB more. env.sh
-      # keeps these values, and setting them here lets the cache action see the same directories.
+      # keeps these values.
       BONGOS_WORKSPACE: /mnt/bongos-workspace
       RUSTUP_HOME: /mnt/bongos-workspace/rustup
       CARGO_HOME: /mnt/bongos-workspace/cargo
       CARGO_TARGET_DIR: /mnt/bongos-workspace/target
+      # The release build is cold on purpose (no dependency cache, so none of the repository's cache budget goes to it).
+      CARGO_INCREMENTAL: '0'
       BONGOS_BUNDLE_BIN_DIR: ${{ inputs.package_only && '/tmp/bongos-stub' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -87,20 +89,6 @@ jobs:
           sudo chown "$USER" /mnt/bongos-workspace
           mkdir -p "$CARGO_HOME" "$CARGO_TARGET_DIR"
           rustup toolchain install
-      - name: Find the target directory relative to the checkout
-        id: target
-        run: echo "rel=$(realpath -m --relative-to="$GITHUB_WORKSPACE" "$CARGO_TARGET_DIR")" >> "$GITHUB_OUTPUT"
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          # The target directory is outside the checkout; rust-cache joins it onto the workspace
-          # path, so it is given relative to the checkout.
-          workspaces: ". -> ${{ steps.target.outputs.rel }}"
-          shared-key: release
-          # Save even when a later step fails, so a packaging retry reuses the compile.
-          cache-on-failure: true
-          # A packaging-only run builds nothing, so it must not save a cache that a real build would then hit.
-          save-if: ${{ !inputs.package_only }}
       - name: Make the stand-in binaries
         if: ${{ inputs.package_only }}
         run: script/bongos/make-stub-binaries "$BONGOS_BUNDLE_BIN_DIR"
@@ -108,13 +96,24 @@ jobs:
         run: |
           set -euo pipefail
           . script/bongos/env.sh
+          # A version tag names the release version (the verify job checked it against the tree), so the
+          # binaries print it and the archives carry it; a run by hand stays a dev build.
+          if [ "$GITHUB_EVENT_NAME" = push ] && [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            export BONGOS_RELEASE_VERSION="${GITHUB_REF_NAME#v}"
+            headless="bongos-headless-$BONGOS_RELEASE_VERSION-linux-$(uname -m).tar.gz"
+          else
+            headless="bongos-headless-linux-$(uname -m).tar.gz"
+          fi
           script/bongos/bundle-linux --out "$RUNNER_TEMP/dist"
           mkdir -p dist
           cp "$RUNNER_TEMP/dist/bongos-linux-$(uname -m).tar.gz" "dist/bongos-$VERSION-linux-x86_64.tar.gz"
+          cp "$RUNNER_TEMP/dist/$headless" "dist/bongos-headless-$VERSION-linux-x86_64.tar.gz"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: linux
-          path: dist/bongos-${{ needs.verify.outputs.version }}-linux-x86_64.tar.gz
+          path: |
+            dist/bongos-${{ needs.verify.outputs.version }}-linux-x86_64.tar.gz
+            dist/bongos-headless-${{ needs.verify.outputs.version }}-linux-x86_64.tar.gz
           if-no-files-found: error
 
   macos:
@@ -124,6 +123,8 @@ jobs:
       VERSION: ${{ needs.verify.outputs.version }}
       # The secrets context is not available in step conditions, so the switch is made here.
       SIGNED: ${{ secrets.MACOS_CERTIFICATE != '' }}
+      # The release build is cold on purpose (no dependency cache, so none of the repository's cache budget goes to it).
+      CARGO_INCREMENTAL: '0'
       BONGOS_BUNDLE_BIN_DIR: ${{ inputs.package_only && '/tmp/bongos-stub' || '' }}
     outputs:
       signed: ${{ env.SIGNED }}
@@ -143,13 +144,6 @@ jobs:
           test -x "$tools/node_modules/.bin/dmg-license"
           rustup toolchain install
           rustup target add aarch64-apple-darwin
-      - name: Cache Rust dependencies
-        uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
-        with:
-          shared-key: release-aarch64-apple-darwin
-          cache-on-failure: true
-          # A packaging-only run builds nothing, so it must not save a cache that a real build would then hit.
-          save-if: ${{ !inputs.package_only }}
       - name: Make the stand-in binaries
         if: ${{ inputs.package_only }}
         run: script/bongos/make-stub-binaries "$BONGOS_BUNDLE_BIN_DIR"
@@ -225,7 +219,8 @@ jobs:
       - name: Write the checksums and the notes
         run: |
           set -euo pipefail
-          (cd dist && sha256sum "bongos-$VERSION-linux-x86_64.tar.gz" "bongos-$VERSION-macos-aarch64.dmg" > SHA256SUMS)
+          # One line for each published file (bundle-linux's own SHA256SUMS is not among them).
+          (cd dist && sha256sum "bongos-$VERSION-linux-x86_64.tar.gz" "bongos-headless-$VERSION-linux-x86_64.tar.gz" "bongos-$VERSION-macos-aarch64.dmg" > SHA256SUMS)
           previous="$(git describe --tags --abbrev=0 --match 'v[0-9]*' "$TAG^" 2>/dev/null || true)"
           if [ -n "$previous" ]; then range="$previous..$TAG"; else range="$TAG"; fi
           {
@@ -244,4 +239,5 @@ jobs:
       - name: Create the release
         run: |
           gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --prerelease --title "bongos $VERSION" --notes-file notes.md \
-            "dist/bongos-$VERSION-linux-x86_64.tar.gz" "dist/bongos-$VERSION-macos-aarch64.dmg" dist/SHA256SUMS
+            "dist/bongos-$VERSION-linux-x86_64.tar.gz" "dist/bongos-headless-$VERSION-linux-x86_64.tar.gz" \
+            "dist/bongos-$VERSION-macos-aarch64.dmg" dist/SHA256SUMS

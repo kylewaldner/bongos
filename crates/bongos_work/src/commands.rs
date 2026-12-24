@@ -31,11 +31,12 @@ use crate::modals::{self, Then};
 use crate::registry::{DoneHolds, LiveModesRegistry};
 use crate::repositories::default_kind;
 use crate::task_at_point;
-use crate::{WorkSettings, WorkStore, WriteError};
+use crate::{RepositorySource, WorkSettings, WorkStore, WriteError};
 use crate::{
-    approval_key_commands, artifacts, backup_commands, convert_commands, detail, filters, focus,
-    landing_commands, links, modes, open, panel, projects, rebase, repositories, restore_commands,
-    structure, verify_commands, working_copy_commands, worktrees,
+    approval_key_commands, artifacts, authority_commands, backup_commands, convert_commands,
+    detail, filters, focus, group_branch_commands, landing_commands, links, modes, open, panel,
+    projects, rebase, repositories, restore_commands, structure, verify_commands,
+    working_copy_commands, worktrees,
 };
 
 /// The activity a task made with `task: new` goes under: it names no parent, and the Work view
@@ -87,6 +88,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<task::OpenPr>(),
         TypeId::of::<task::CopyPath>(),
         TypeId::of::<project::New>(),
+        TypeId::of::<project::SetUp>(),
         TypeId::of::<project::Archive>(),
         TypeId::of::<project::Unarchive>(),
         TypeId::of::<project::OpenFolder>(),
@@ -139,8 +141,10 @@ pub fn action_types() -> Vec<TypeId> {
 
 /// Hides the actions from the command palette while `work.enabled` is false and shows them
 /// while it is true; the repository actions also stay hidden while
-/// `project_repository.enabled` is false. Call after `command_palette_hooks::init`.
+/// `project_repository.enabled` is false. Call after `command_palette_hooks::init`. Also installs
+/// the hooks through which engine code reaches the views (`install_view_hooks`).
 pub fn init_palette(cx: &mut App) {
+    crate::install_view_hooks(cx);
     sync_palette(cx);
     cx.observe_global::<SettingsStore>(sync_palette).detach();
 }
@@ -178,7 +182,23 @@ fn sync_palette(cx: &mut App) {
     let repository_types = repository_action_types();
     let mut key_types = approval_key_commands::action_types();
     key_types.extend(verify_commands::action_types());
+    // The authority actions also wait for project authority to be on.
+    let authority_types = authority_commands::action_types();
+    let authority = repositories && authority_commands::authority_enabled(cx);
+    // The group branch actions also wait for task group branches to be on.
+    let group_types = group_branch_commands::action_types();
+    let group_branches = enabled && group_branch_commands::branches_enabled(cx);
     CommandPaletteFilter::update_global(cx, |filter, _| {
+        if group_branches {
+            filter.show_action_types(&group_types);
+        } else {
+            filter.hide_action_types(&group_types);
+        }
+        if authority {
+            filter.show_action_types(&authority_types);
+        } else {
+            filter.hide_action_types(&authority_types);
+        }
         if enabled {
             filter.show_action_types(&types);
         } else {
@@ -231,6 +251,8 @@ pub fn register(workspace: &mut Workspace) {
     approval_key_commands::register(workspace);
     verify_commands::register(workspace);
     backup_commands::register(workspace);
+    authority_commands::register(workspace);
+    group_branch_commands::register(workspace);
     restore_commands::register(workspace);
     convert_commands::register(workspace);
     master_files::register(workspace);
@@ -245,6 +267,9 @@ pub fn register(workspace: &mut Workspace) {
 pub fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastWorkToast(message.clone()));
+    // The toast is also logged at debug, so a script that drives the window can read what it said
+    // (with `RUST_LOG=info,bongos_work=debug`).
+    log::debug!("work toast: {message}");
     workspace.show_toast(
         Toast::new(NotificationId::unique::<WorkToast>(), message),
         cx,
@@ -570,8 +595,8 @@ pub(crate) fn new_task_with_default_kind(placement: &Placement, goal: String, cx
         ..NewTask::default()
     };
     if let Some(tree) = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()) {
-        let repositories = &WorkSettings::get_global(cx).repositories;
-        new.kind = default_kind(&tree, placement, &new, repositories);
+        let repositories = RepositorySource::all(cx);
+        new.kind = default_kind(&tree, placement, &new, &repositories);
     }
     new
 }

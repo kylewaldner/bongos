@@ -910,3 +910,95 @@ fn the_agent_step_of_a_progress_report_is_a_report_step() {
     assert_eq!(work.kind, StepKind::Report);
     assert!((work.cost_usd - 0.5).abs() < 1e-9);
 }
+
+#[test]
+fn a_job_and_a_step_row_without_the_hosted_fields_still_read() {
+    let job: crate::ledger::JobRow = serde_json::from_value(serde_json::json!({
+        "run": RUN, "workflow": "ship", "subject": "task:t",
+        "started": "2026-12-01T10:00:00Z", "outcome": "succeeded",
+    }))
+    .unwrap();
+    assert_eq!(
+        (&job.system[..], &job.runs_on[..], &job.run_url[..]),
+        ("", "", "")
+    );
+    assert_eq!(job.bongos_version, "");
+    let step: crate::ledger::StepRow = serde_json::from_value(serde_json::json!({
+        "run": RUN, "key": "work#1", "try": 1, "node": "work", "kind": "agent",
+        "outcome": "succeeded",
+    }))
+    .unwrap();
+    assert!(!step.gate_not_asked);
+}
+
+#[test]
+fn the_export_carries_the_hosted_columns_and_an_old_line_still_imports() {
+    let events = succeeded_run();
+    let mut all = rows(&events, &[]);
+    for row in &mut all {
+        if let Row::Job(job) = row {
+            job.system = "github".to_string();
+            job.runs_on = "ubuntu-latest".to_string();
+            job.bongos_version = "0.9.1".to_string();
+            job.run_url = "https://example.test/runs/7".to_string();
+        }
+        if let Row::Step(step) = row {
+            step.gate_not_asked = true;
+        }
+    }
+    let files = export_files(&all).unwrap();
+    let text = &files
+        .iter()
+        .find(|(name, _)| name.starts_with("jobs-"))
+        .unwrap()
+        .1;
+    let first = text.lines().next().unwrap();
+    assert!(
+        first.contains("\tgithub\tubuntu-latest\t0.9.1\thttps://example.test/runs/7\t"),
+        "{first}"
+    );
+    let back = import_rows(&files).unwrap();
+    let job = jobs(&back)[0].clone();
+    assert_eq!(job.system, "github");
+    assert_eq!(job.run_url, "https://example.test/runs/7");
+    assert!(steps(&back).iter().all(|step| step.gate_not_asked));
+
+    // A line written before the columns existed has fewer cells and no new keys.
+    let json = r#"{"run":"run-1","workflow":"ship","subject":"task:t","started":"2026-12-01T10:00:00Z","outcome":"succeeded"}"#;
+    let old = format!(
+        "job\trun-1\tship\t2026-12-01T10:00:00Z\t\tsucceeded\t0.0000\t0\t0.00\t0.00\t\t\t{json}\n"
+    );
+    let rows = import_rows(&[("jobs-2026-12.tsv".to_string(), old)]).unwrap();
+    assert_eq!(jobs(&rows)[0].system, "");
+}
+
+#[test]
+fn a_step_whose_gate_a_project_rule_closed_records_that_nobody_was_asked() {
+    let gate = |node: &str, by: &str| {
+        [
+            Event::GateOpened {
+                key: key(node),
+                question: "Go?".to_string(),
+                person_only: false,
+            },
+            Event::GateClosed {
+                key: key(node),
+                by: by.to_string(),
+                edit: None,
+                comment: None,
+            },
+        ]
+    };
+    let mut events = vec![Event::Created];
+    events.extend(gate("work", bongos_workflow_model::record::BY_POLICY));
+    events.push(started("work", 1));
+    events.push(finished("work", 1, 0.0, 1, 1000, None, None));
+    events.extend(gate("review", "kyle"));
+    events.push(started("review", 1));
+    events.push(finished("review", 1, 0.0, 1, 1000, None, None));
+    let all = rows(&events, &[]);
+    let steps = steps(&all);
+    let of = |node: &str| steps.iter().find(|step| step.node == node).unwrap();
+    assert!(of("work").gate_not_asked);
+    assert!(!of("review").gate_not_asked);
+}

@@ -216,6 +216,10 @@ impl PrereqWaits {
     /// What `facts`' run waits on: a person first (and a wait whose prerequisite cannot arrive
     /// or that a classifier hands to a person waits on one), then the environment, then work.
     pub fn attention(&self, facts: &RunFacts, cx: &App) -> Option<Attention> {
+        // Halted for an approval given in a verified window elsewhere: that first.
+        if let Some(halted) = crate::deferred_approvals::shown_attention(&facts.run, cx) {
+            return Some(halted);
+        }
         let base = facts.state.attention();
         if let Some(Attention::WaitingOnYou(_)) = base {
             return base;
@@ -676,7 +680,7 @@ pub struct SystemPrereqSources;
 
 impl PrereqSources for SystemPrereqSources {
     fn tree(&self, cx: &App) -> Option<Arc<WorkTree>> {
-        bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
+        bongos_work_engine::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
     }
 
     fn runs(&self, project: &str, cx: &App) -> Vec<RunFacts> {

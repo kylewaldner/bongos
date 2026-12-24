@@ -30,7 +30,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bongos_checks_model::evidence::{EvidenceRecord, Params, Scope, StartedBy, TreeKind};
+use bongos_checks_model::decl::CheckDecl;
+use bongos_checks_model::evidence::{
+    EvidenceRecord, Params, Scope, StartedBy, TreeKind, cleared_fail,
+};
+use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
 use bongos_workflow::runtime::Finish;
 use bongos_workflow::{
@@ -145,6 +149,7 @@ impl NodeJob {
             items: self.items.clone().unwrap_or_default(),
             repeat_index: (self.repeat > 1).then_some(repeat_index),
             tree: (self.tree == TreeKind::Base).then_some(TreeKind::Base),
+            at: None,
         });
         RunChecksRequest {
             task_id: task_id.to_string(),
@@ -619,7 +624,24 @@ impl Worker {
                     .ok()
             })
             .unwrap_or_default();
-        let result = node_result(&job.results, &records);
+        let decls: Vec<CheckDecl> = job
+            .task_id
+            .as_deref()
+            .and_then(|task_id| {
+                self.engine
+                    .read_with(cx, |engine, cx| engine.task(task_id, cx))
+                    .ok()
+                    .flatten()
+            })
+            .map(|task| {
+                task.set
+                    .judged()
+                    .iter()
+                    .map(|row| row.decl.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let result = node_result(&job.results, &records, &decls);
         self.report(&job, Ok(result));
     }
 
@@ -675,8 +697,25 @@ fn no_verdict(summary: &str) -> Outcome {
 /// `fail` when any check failed, else `no_verdict` when any had none (or none ran), else `pass`.
 /// `failing` names the checks that did not pass, `evidence` the records, and `summary` says why
 /// there was no verdict, or how many checks passed.
-pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value {
-    let failed = results.iter().any(|result| result.verdict == Verdict::Fail);
+pub fn node_result(
+    results: &[CheckResult],
+    records: &[EvidenceRecord],
+    decls: &[CheckDecl],
+) -> Value {
+    // A failed result whose record's failures were all cleared as registered flakes is satisfied.
+    let cleared = |result: &CheckResult| {
+        result.verdict == Verdict::Fail
+            && result
+                .record_id
+                .as_deref()
+                .and_then(|id| records.iter().find(|record| record.id == id))
+                .zip(decls.iter().find(|decl| decl.name == result.check))
+                .is_some_and(|(record, decl)| cleared_fail(decl, record))
+    };
+    let satisfied = |result: &CheckResult| result.verdict.is_pass() || cleared(result);
+    let failed = results
+        .iter()
+        .any(|result| result.verdict == Verdict::Fail && !cleared(result));
     let first_no_verdict = results.iter().find_map(|result| match &result.verdict {
         Verdict::NoVerdict(reason) => Some((result.check.as_str(), reason.text())),
         _ => None,
@@ -689,7 +728,7 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
         "pass"
     };
     let mut failing: Vec<&str> = Vec::new();
-    for result in results.iter().filter(|result| !result.verdict.is_pass()) {
+    for result in results.iter().filter(|result| !satisfied(result)) {
         if !failing.contains(&result.check.as_str()) {
             failing.push(&result.check);
         }
@@ -717,11 +756,21 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
         ("no_verdict", Some((_, reason))) => reason,
         ("no_verdict", None) => "no check ran".to_string(),
         _ => {
-            let passed = results
-                .iter()
-                .filter(|result| result.verdict.is_pass())
-                .count();
-            format!("{passed} of {} checks passed", results.len())
+            let passed = results.iter().filter(|result| satisfied(result)).count();
+            let mut summary = format!("{passed} of {} checks passed", results.len());
+            let mut notes: Vec<String> = Vec::new();
+            for result in results.iter().filter(|result| cleared(result)) {
+                let note = results_record(records, result)
+                    .and_then(|record| record.flaky.as_ref().map(|outcome| outcome.note()))
+                    .unwrap_or_default();
+                if !note.is_empty() && !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+            if !notes.is_empty() {
+                summary = format!("{summary} ({})", notes.join("; "));
+            }
+            summary
         }
     };
     json!({
@@ -731,6 +780,44 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
         "evidence": evidence,
         "summary": summary,
     })
+}
+
+fn results_record<'a>(
+    records: &'a [EvidenceRecord],
+    result: &CheckResult,
+) -> Option<&'a EvidenceRecord> {
+    let id = result.record_id.as_deref()?;
+    records.iter().find(|record| record.id == id)
+}
+
+/// The flaky note of `check`: that of its latest record whose reruns cleared its failing tests.
+/// `None` when it has none.
+fn flaky_note(records: &[EvidenceRecord], check: &str) -> Option<String> {
+    let outcome = records
+        .iter()
+        .rev()
+        .find(|record| record.check == check && record.flaky.is_some())?
+        .flaky
+        .as_ref()?;
+    let note = outcome.note();
+    (!outcome.blocks_accepting() && !note.is_empty()).then_some(note)
+}
+
+/// The status line of a running checks node: what each check is doing, with the flaky note of
+/// a check whose earlier record carries one.
+pub fn status_line(live: &BTreeMap<String, Live>, records: &[EvidenceRecord]) -> String {
+    let lines: Vec<String> = live
+        .iter()
+        .map(|(check, live)| match flaky_note(records, check) {
+            Some(note) => format!("{check}: {} ({note})", live.text()),
+            None => format!("{check}: {}", live.text()),
+        })
+        .collect();
+    if lines.is_empty() {
+        "checks starting".to_string()
+    } else {
+        lines.join("; ")
+    }
 }
 
 /// The run view's line for a running checks node: what each of its checks is doing.
@@ -743,16 +830,9 @@ impl NodeStatusSource for ChecksNodeStatus {
     fn status(&self, run_id: &str, key: &NodeKey, cx: &App) -> Option<NodeStatus> {
         let engine = self.engine.upgrade()?;
         let engine = engine.read(cx);
-        if let Some((_, live)) = engine.node_live(run_id, key) {
-            let lines: Vec<String> = live
-                .iter()
-                .map(|(check, live)| format!("{check}: {}", live.text()))
-                .collect();
-            let line = if lines.is_empty() {
-                "checks starting".to_string()
-            } else {
-                lines.join("; ")
-            };
+        if let Some((task_id, live)) = engine.node_live(run_id, key) {
+            let records = engine.records(task_id, cx);
+            let line = status_line(live, &records);
             return Some(NodeStatus { line, detail: None });
         }
         let worker = self.worker.try_borrow().ok()?;

@@ -21,11 +21,11 @@ pub struct WorkspaceSettingsContent {
     pub text_rendering_mode: Option<TextRenderingMode>,
     /// Direction to split horizontally.
     ///
-    /// Default: "up"
+    /// Default: down
     pub pane_split_direction_horizontal: Option<PaneSplitDirectionHorizontal>,
     /// Direction to split vertically.
     ///
-    /// Default: "left"
+    /// Default: right
     pub pane_split_direction_vertical: Option<PaneSplitDirectionVertical>,
     /// Centered layout related settings.
     pub centered_layout: Option<CenteredLayoutSettings>,
@@ -42,13 +42,15 @@ pub struct WorkspaceSettingsContent {
     /// Default: off
     pub autosave: Option<AutosaveSetting>,
     /// Controls previous session restoration in freshly launched bongos instance.
-    /// Values: empty_tab, last_workspace, last_session, launchpad
+    /// Values: empty_tab, last_workspace, last_session
     /// Default: last_session
+    #[schemars(extend("x-restart" = true))]
     pub restore_on_startup: Option<RestoreOnStartupBehavior>,
     /// The default behavior when opening paths from the CLI without
     /// an explicit `-e` or `-n` flag.
     ///
     /// Default: existing_window
+    #[schemars(extend("x-label" = "CLI default open behavior"))]
     pub cli_default_open_behavior: Option<CliDefaultOpenBehavior>,
     /// The default behavior when opening projects from the UI.
     ///
@@ -66,12 +68,15 @@ pub struct WorkspaceSettingsContent {
     /// The size of the workspace split drop targets on the outer edges.
     /// Given as a fraction that will be multiplied by the smaller dimension of the workspace.
     ///
-    /// Default: `0.2` (20% of the smaller dimension of the workspace)
+    /// Default: 0.2
     #[serde(serialize_with = "serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 1.0))]
     pub drop_target_size: Option<f32>,
     /// Whether to close the window when using 'close active item' on a workspace with no tabs
     ///
-    /// Default: auto ("on" on macOS, "off" otherwise)
+    /// Leave it unset to follow the platform: the window stays open on macOS and closes elsewhere.
+    ///
+    /// Default: platform_default
     pub when_closing_with_no_tabs: Option<CloseWindowWhenNoItems>,
     /// Whether to use the system provided dialogs for Open and Save As.
     /// When set to false, bongos will use the built-in keyboard-first pickers.
@@ -90,15 +95,18 @@ pub struct WorkspaceSettingsContent {
     ///
     /// Default: {}
     #[serde(default)]
+    #[schemars(extend("x-hidden" = "Each value names a command, and the editor has no list of commands to pick from; edit the aliases in the settings file."))]
     pub command_aliases: HashMap<String, CommandAliasTarget>,
     /// Maximum open tabs in a pane. Will not close an unsaved
     /// tab. Set to `None` for unlimited tabs.
     ///
-    /// Default: none
+    /// Default: null
     pub max_tabs: Option<NonZeroUsize>,
     /// What to do when the last window is closed
     ///
-    /// Default: auto (nothing on macOS, "app quit" otherwise)
+    /// Leave it unset to follow the platform: the app keeps running on macOS and quits elsewhere.
+    ///
+    /// Default: platform_default
     pub on_last_window_closed: Option<OnLastWindowClosed>,
     /// Whether to automatically close files that have been deleted on disk.
     ///
@@ -122,6 +130,7 @@ pub struct WorkspaceSettingsContent {
     pub close_panel_on_toggle: Option<bool>,
     /// What draws window decorations/titlebar, the client application (bongos) or display server
     /// Default: client
+    #[schemars(extend("x-restart" = true))]
     pub window_decorations: Option<WindowDecorations>,
     /// Whether the focused panel follows the mouse location
     /// Default: false
@@ -154,7 +163,7 @@ pub struct ItemSettingsContent {
     pub show_diagnostics: Option<ShowDiagnostics>,
     /// Whether to always show the close button on tabs.
     ///
-    /// Default: false
+    /// Default: hover
     pub show_close_button: Option<ShowCloseButton>,
 }
 
@@ -287,6 +296,7 @@ pub struct ActivePaneModifiers {
     ///
     /// Default: `0.0`
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub border_size: Option<f32>,
     /// Opacity of inactive panels.
     /// When set to 1.0, the inactive panes have the same opacity as the active one.
@@ -427,10 +437,11 @@ pub enum RestoreOnStartupBehavior {
     /// Restore the workspace that was closed last.
     LastWorkspace,
     /// Restore all workspaces that were open when quitting bongos.
+    ///
+    /// The retired `launchpad` value still loads and means this.
     #[default]
+    #[serde(alias = "launchpad")]
     LastSession,
-    /// Show the launchpad with recent projects (no tabs).
-    Launchpad,
 }
 
 #[with_fallible_options]
@@ -693,6 +704,7 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: 240
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 5000.0))]
     pub default_width: Option<f32>,
     /// Spacing between worktree entries in the project panel.
     ///
@@ -714,6 +726,7 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: 20
     #[serde(serialize_with = "serialize_optional_f32_with_two_decimal_places")]
+    #[schemars(range(min = 0.0, max = 100.0))]
     pub indent_size: Option<f32>,
     /// Whether to reveal it in the project panel automatically,
     /// when a corresponding project entry becomes active.
@@ -887,7 +900,9 @@ impl From<ProjectPanelSortOrder> for util::paths::SortOrder {
 pub struct ProjectPanelScrollbarSettingsContent {
     /// When to show the scrollbar in the project panel.
     ///
-    /// Default: inherits editor scrollbar settings
+    /// Leave it unset to inherit the editor scrollbar settings.
+    ///
+    /// Default: null
     pub show: Option<ShowScrollbar>,
     /// Whether to allow horizontal scrolling in the project panel.
     /// When false, the view is locked to the leftmost position and
@@ -902,6 +917,7 @@ pub struct ProjectPanelScrollbarSettingsContent {
     Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq, Default,
 )]
 pub struct ProjectPanelIndentGuidesSettings {
+    /// When to show indent guides in the project panel.
     pub show: Option<ShowIndentGuides>,
 }
 
@@ -1011,6 +1027,45 @@ impl DocumentSymbols {
 #[with_fallible_options]
 #[derive(Copy, Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
 pub struct FocusFollowsMouse {
+    /// Whether the panel under the mouse pointer takes focus.
+    ///
+    /// Default: false
     pub enabled: Option<bool>,
+    #[schemars(range(min = 0, max = 10000))]
+    /// Time in milliseconds the mouse must rest on a panel before it takes focus.
+    ///
+    /// Default: 250
     pub debounce_ms: Option<u64>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::RestoreOnStartupBehavior;
+    use crate::SettingsContent;
+    use serde_json::json;
+
+    #[test]
+    fn retired_launchpad_value_loads_as_the_default_behavior() {
+        let content: SettingsContent =
+            serde_json::from_value(json!({ "restore_on_startup": "launchpad" }))
+                .expect("a settings file with the retired launchpad value loads");
+        assert_eq!(
+            content.workspace.restore_on_startup,
+            Some(RestoreOnStartupBehavior::default())
+        );
+        assert_eq!(
+            RestoreOnStartupBehavior::default(),
+            RestoreOnStartupBehavior::LastSession
+        );
+    }
+
+    #[test]
+    fn launchpad_is_not_offered_as_a_choice() {
+        let names = <RestoreOnStartupBehavior as strum::VariantNames>::VARIANTS;
+        assert!(!names.is_empty());
+        assert!(!names.iter().any(|n| n.eq_ignore_ascii_case("launchpad")));
+        for variant in <RestoreOnStartupBehavior as strum::VariantArray>::VARIANTS {
+            assert_ne!(serde_json::to_value(variant).unwrap(), json!("launchpad"));
+        }
+    }
 }

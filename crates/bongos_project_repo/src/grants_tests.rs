@@ -520,3 +520,30 @@ fn no_grant_and_no_row_waits_and_the_engine_never_signs() {
     assert!(host.approvals(&change_id).unwrap().is_empty());
     assert_eq!(stored_grants(&host), 0);
 }
+
+// A grant a person recorded while approvals were given here is kept, but once the project's
+// authority gives them elsewhere (a handoff to github) it stands in for no one: the change waits
+// for a person with the deferred message, and no grant row is written.
+#[test]
+fn a_grant_recorded_before_the_handoff_is_not_honored_under_github() {
+    let root = TempDir::new().unwrap();
+    let (host, _clock) = headless_host(&root);
+    let (lane, change_id) = workflow_change(&host, "amber-otter-0001", "alpha");
+    add(
+        &host,
+        &grant(
+            &host,
+            "grant-1",
+            GrantScope::Changes(vec![change_id.clone()]),
+        ),
+    )
+    .unwrap();
+    assert_eq!(stored_grants(&host), 1);
+
+    crate::approval_tests::ApprovalsElsewhere::open(&host);
+    let reason = waits_for_a_person(&host, &change_id, engine_request("lane", &lane));
+    assert!(reason.starts_with("waiting for approval"), "{reason}");
+    assert!(reason.contains(crate::APPROVALS_DEFERRED), "{reason}");
+    assert!(host.approvals(&change_id).unwrap().is_empty());
+    assert_eq!(stored_grants(&host), 1, "the grant itself is kept");
+}

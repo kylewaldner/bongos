@@ -81,6 +81,19 @@ pub mod task {
             OpenWorktree,
             /// Picks a task whose result is a PR and opens it in the browser.
             OpenPr,
+            /// Makes the group at point own one branch for its children: asks for the branch name
+            /// and how it lands. Hidden while `task_groups.branches` is off.
+            OwnBranch,
+            /// Asks for the branch of the group at point to be brought up to date with its base.
+            /// Hidden while `task_groups.branches` is off.
+            UpdateGroupBranch,
+            /// Asks for the finish run of the group at point once every child is done, landed or
+            /// cancelled; retakes a failed design or finish. Hidden while `task_groups.branches`
+            /// is off.
+            ShipGroup,
+            /// Opens the pull request of the group at point, or says why it has none. Hidden while
+            /// `task_groups.branches` is off.
+            OpenGroupPullRequest,
             /// Picks a task and copies the path of its worktree, or of its directory when it has
             /// no worktree.
             CopyPath,
@@ -160,6 +173,10 @@ pub mod project {
         [
             /// Asks for a name and creates the project.
             New,
+            /// Asks the questions of `project: new` that come after the name about the focused
+            /// project, or one picked, each with its current answer, and writes only the
+            /// answers given. Never creates a project or touches its notes.
+            SetUp,
             /// Picks a project and archives it.
             Archive,
             /// Picks an archived project and brings it back.
@@ -264,6 +281,21 @@ pub mod project {
             /// directory and opens it, and writes the verify buffer, the landing view and the
             /// history as text to `approvals.txt` in the logs directory. Unbound.
             DumpApprovals,
+            /// Shows the project's authority in a read-only buffer: the system, the handoff
+            /// number, the remote, the engines with a ledger on it and when each last wrote,
+            /// and for a flip of the authority nobody confirmed, what to do about it. Hidden
+            /// and refused while `project_authority.enabled` is off. Bound to `ctrl-c w g p`.
+            ShowAuthority,
+            /// Hands the project's authority over to another system. Hidden and refused while
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g H`.
+            HandOverAuthority,
+            /// Reads the remote's shared state again and says what changed; under the local
+            /// authority there is nothing to refresh. Hidden and refused while
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g f`.
+            RefreshFromRemote,
+            /// Breaks a lock another engine holds on the remote. Hidden and refused while
+            /// `project_authority.enabled` is off. Bound to `ctrl-c w g u`.
+            BreakLock,
         ]
     );
 }

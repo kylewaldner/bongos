@@ -1,7 +1,8 @@
 //! A diagram as artifacts of its task: the canvas and the notes of its boxes. Their descriptions
 //! and visibility are written into the task's `artifacts.toml` through the work store's writer,
 //! never directly. A description write leaves visibility alone; [`toggle_human_only`] hides or
-//! shares the canvas, its outline, its drafts and every note of the diagram in one write, and a new note of a human-only
+//! shares the canvas, its outline, its drafts, its exports and publish job files and every note of
+//! the diagram in one write, and a new note of a human-only
 //! diagram gets its human-only entry before its file appears.
 
 use std::path::{Path, PathBuf};
@@ -17,7 +18,7 @@ use bongos_work_model::commands::{Change, Context as WorkContext, Outcome, Write
 use bongos_work_model::files::write_atomic;
 use bongos_work_model::layout::NOTES_DIR;
 use bongos_work_model::store::{Task as WorkTask, WorkTree};
-use bongos_work_model::{Artifact, Extra, HistoryEntry, Visibility};
+use bongos_work_model::{Artifact, ArtifactsFile, Extra, HistoryEntry, Visibility};
 use gpui::{App, AppContext as _, Entity, Task};
 
 use super::disk::{canvas_key, outline_key};
@@ -56,6 +57,22 @@ pub fn diagram_visibility(task: &WorkTask, slug: &str) -> Visibility {
     )
 }
 
+/// Whether the note `note` of the diagram `slug` is shared outside the machine (with an agent, on a
+/// published page): a Markdown file under `notes/<slug>/` written as its manifest key
+/// ([`crate::notes::agent_note_path`]) that `manifest` resolves as shared the way the artifact list
+/// does ([`manifest_visibility`]: every spelling of the path counts and one human-only entry hides
+/// the note; a note it does not list takes `default`). Whether the diagram itself is shared is the
+/// caller's to check.
+pub(crate) fn shared_note(
+    slug: &str,
+    manifest: Option<&ArtifactsFile>,
+    default: Visibility,
+    note: &str,
+) -> bool {
+    crate::notes::agent_note_path(slug, note)
+        && manifest_visibility(manifest, note, default) == Visibility::Shared
+}
+
 /// The visibility a new file of `task` gets: human-only when its `task.toml` never parsed.
 pub fn task_default(task: &WorkTask) -> Visibility {
     task.file
@@ -82,22 +99,37 @@ pub fn export_key(slug: &str, extension: &str) -> String {
     format!("exports/{slug}.{extension}")
 }
 
-/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, its default exports, the files under its notes
+/// The manifest key of the folder that holds the files of a publish job of the diagram `slug`
+/// (`exports/.publish/<slug>`), without a trailing `/`.
+pub fn publish_dir_key(slug: &str) -> String {
+    format!("exports/.publish/{slug}")
+}
+
+/// The manifest keys of the diagram `slug` of `task`: its canvas, its outline, its default exports
+/// (SVG, PNG and HTML), its publish job folder and the files in it, the files under its notes
 /// folder, its drafts and the notes `box_notes` its boxes name, each once. Paths that can never be
 /// artifacts are left out.
 pub fn diagram_keys(task: &WorkTask, slug: &str, box_notes: &[String]) -> Vec<String> {
     let prefix = notes_prefix(slug);
+    let publish_dir = publish_dir_key(slug);
+    let publish_prefix = format!("{publish_dir}/");
     let mut keys = vec![
         canvas_key(slug),
         outline_key(slug),
         export_key(slug, "svg"),
         export_key(slug, "png"),
+        export_key(slug, "html"),
+        publish_dir,
     ];
     keys.extend(
         task.files
             .keys()
             .filter_map(|path| artifact_key(path))
-            .filter(|key| key.starts_with(&prefix) || is_draft_of(task, key, slug)),
+            .filter(|key| {
+                key.starts_with(&prefix)
+                    || key.starts_with(&publish_prefix)
+                    || is_draft_of(task, key, slug)
+            }),
     );
     keys.extend(box_notes.iter().cloned());
     let mut seen = Vec::new();
@@ -220,13 +252,72 @@ pub fn toggle_human_only(
     })
 }
 
+/// The command that keeps a copy of a diagram as private as its original: the copy `to` of the
+/// diagram `from` of the task `task_id` is human-only when `from` is, and each note of the copy
+/// whose original (one of `source_notes`, the notes the boxes of `from` name) is human-only is
+/// human-only too, in one write. `None` when the task is not loaded or nothing is to be hidden: a
+/// shared original gives a copy the task's default, as any new file gets.
+pub fn inherit_human_only(
+    work: &Entity<WorkStore>,
+    ctx: WorkContext,
+    task_id: &str,
+    from: &str,
+    to: &str,
+    source_notes: &[String],
+    cx: &mut App,
+) -> Option<Task<Result<(), WriteError>>> {
+    let tree = work.read(cx).snapshot()?;
+    let task = tree.task_by_id(task_id)?;
+    let keys = copied_hidden_keys(task, from, to, source_notes);
+    if keys.is_empty() {
+        return None;
+    }
+    let id = task_id.to_string();
+    let write = work.update(cx, |work, cx| {
+        work.write(
+            ctx,
+            move |tree, ctx| set_visibility(tree, ctx, &id, &keys, Visibility::HumanOnly),
+            cx,
+        )
+    });
+    Some(cx.background_spawn(async move { write.await.map(|_| ()) }))
+}
+
+/// The manifest keys of the copy `to` of the diagram `from` that must be human-only.
+fn copied_hidden_keys(
+    task: &WorkTask,
+    from: &str,
+    to: &str,
+    source_notes: &[String],
+) -> Vec<String> {
+    let mut keys = Vec::new();
+    if diagram_visibility(task, from) == Visibility::HumanOnly {
+        keys.push(canvas_key(to));
+        keys.push(outline_key(to));
+    }
+    let (old_prefix, new_prefix) = (notes_prefix(from), notes_prefix(to));
+    let default = task_default(task);
+    for note in source_notes {
+        let Some(rest) = note.strip_prefix(&old_prefix) else {
+            continue;
+        };
+        if manifest_visibility(task.artifacts.as_ref(), note, default) == Visibility::HumanOnly {
+            keys.push(format!("{new_prefix}{rest}"));
+        }
+    }
+    keys
+}
+
 /// Gives the draft file `name` (`diagram-draft-<slug>[-<n>].json`) of the diagram `slug` of the
 /// task `task_id` a human-only entry when the diagram is human-only, so a regenerated diagram's
 /// draft is never shared; the entry may be written before the file exists. `None` when the diagram
 /// is shared or the task is not loaded: nothing is written. The diagram's visibility is checked
 /// again on the writer's turn, so a toggle queued before this write is not undone: when the diagram
 /// is shared by then, nothing is written and the task resolves `Ok`. An entry that only waits to
-/// land resolves with an error, as the entry is not applied yet.
+/// land resolves with an error, as the entry is not applied yet. The diagram's visibility is the
+/// one a published page follows ([`crate::publish::snapshot::ShareRules`]), so a diagram whose
+/// manifest cannot be read counts as human-only; its task refuses writes, so the task resolves
+/// with that refusal and the caller writes nothing.
 pub fn hide_draft(
     work: &Entity<WorkStore>,
     ctx: WorkContext,
@@ -237,7 +328,7 @@ pub fn hide_draft(
 ) -> Option<Task<Result<(), WriteError>>> {
     let tree = work.read(cx).snapshot()?;
     let task = tree.task_by_id(task_id)?;
-    if diagram_visibility(task, slug) != Visibility::HumanOnly {
+    if shared_visibility(task, slug) != Visibility::HumanOnly {
         return None;
     }
     let (id, slug, key) = (task_id.to_string(), slug.to_string(), name.to_string());
@@ -248,7 +339,7 @@ pub fn hide_draft(
                 let task = tree
                     .task_by_id(&id)
                     .ok_or_else(|| format!("no task {id} is loaded"))?;
-                if diagram_visibility(task, &slug) != Visibility::HumanOnly {
+                if shared_visibility(task, &slug) != Visibility::HumanOnly {
                     return Err(DIAGRAM_SHARED.to_string());
                 }
                 set_visibility(
@@ -272,6 +363,13 @@ pub fn hide_draft(
             other => other.map(|_| ()),
         }
     }))
+}
+
+/// The visibility of the diagram `slug` of `task` under the rules a published page and the
+/// writers of its files follow: human-only when its `artifacts.toml` has an error badge or never
+/// parsed, or when its `task.toml` has an error badge and the manifest does not list the canvas.
+fn shared_visibility(task: &WorkTask, slug: &str) -> Visibility {
+    crate::publish::snapshot::ShareRules::of_task(task, slug).diagram_visibility()
 }
 
 /// The refusal the first request of [`write_box_note`] answers when the diagram is shared: there

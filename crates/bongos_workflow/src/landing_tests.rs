@@ -501,7 +501,7 @@ async fn setup_files(cx: &mut TestAppContext, files: &[(&str, String)]) -> Setup
     let open = cx.update(|cx| {
         ProjectRepositorySettings::register(cx);
         landing::register(cx);
-        bongos_work::register_project_repo(LoadedProject::new(repo.clone()), cx)
+        bongos_work::project_repos::register_project_repo(LoadedProject::new(repo.clone()), cx)
     });
     Setup {
         repo,
@@ -644,19 +644,16 @@ async fn edit_definition_opens_a_project_definition_in_a_working_copy(cx: &mut T
     };
     assert_eq!(folder, PathBuf::from("workflows/review"));
 
-    let opened = cx
-        .update(|cx| {
-            bongos_work::working_copy_to_edit(
-                repo,
-                "edit-review".to_string(),
-                Some(folder),
-                bongos_work_model::Author::agent("tester"),
-                "work/".to_string(),
-                cx,
-            )
+    let author = bongos_work_model::Author::agent("tester");
+    let made = cx
+        .background_executor
+        .spawn(async move {
+            repo.create_working_copy("edit-review", "work/", &author, chrono::Utc::now())
+                .await
         })
         .await
         .unwrap();
+    let opened = made.path.join("definitions").join(folder);
     let copy = setup.repo.working_copy_path("edit-review");
     assert_eq!(opened, copy.join("definitions/workflows/review"));
     assert_eq!(
@@ -1099,7 +1096,7 @@ async fn a_restore_that_starts_while_a_run_starts_cancels_the_run(cx: &mut TestA
     let _open = cx.update(|cx| {
         ProjectRepositorySettings::register(cx);
         landing::register(cx);
-        bongos_work::register_project_repo(LoadedProject::new(repo.clone()), cx)
+        bongos_work::project_repos::register_project_repo(LoadedProject::new(repo.clone()), cx)
     });
     cx.run_until_parked();
 
@@ -1172,7 +1169,7 @@ async fn a_lane_run_starts_on_a_branch_only_further_repository_and_a_hand_start_
     let _open = cx.update(|cx| {
         ProjectRepositorySettings::register(cx);
         landing::register(cx);
-        bongos_work::register_project_repo(LoadedProject::new(repo.clone()), cx)
+        bongos_work::project_repos::register_project_repo(LoadedProject::new(repo.clone()), cx)
     });
     cx.run_until_parked();
 

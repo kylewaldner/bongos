@@ -32,6 +32,33 @@ fn a_registered_folder_passes_the_layout() {
 }
 
 #[test]
+fn only_bongos_workflows_pass_the_layout_outside_definitions() {
+    let paths = [
+        ".github/workflows/bongos-dispatch.yml",
+        ".github/workflows/bongos-lane-ci.yml",
+        ".github/workflows/other.yml",
+        ".github/workflows/bongos-dispatch.yaml",
+        ".github/workflows/nested/bongos-x.yml",
+        ".github/workflows/bongos-a/b.yml",
+        ".github/bongos-x.yml",
+        "README.md",
+    ];
+    let problems = layout_problems(paths, &[]);
+    let named: Vec<&str> = problems.iter().map(|p| p.path.as_str()).collect();
+    assert_eq!(
+        named,
+        [
+            ".github/workflows/other.yml",
+            ".github/workflows/bongos-dispatch.yaml",
+            ".github/workflows/nested/bongos-x.yml",
+            ".github/workflows/bongos-a/b.yml",
+            ".github/bongos-x.yml",
+            "README.md",
+        ]
+    );
+}
+
+#[test]
 fn the_schema_check_reports_unparsable_definitions() {
     let files = vec![
         (

@@ -1,0 +1,30 @@
+[package]
+name = "bongos_settings_model"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/lib.rs"
+doctest = false
+
+[dependencies]
+jsonschema.workspace = true
+serde_json.workspace = true
+serde_json_lenient.workspace = true
+settings_content.workspace = true
+settings_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+bongos_work.workspace = true
+collections.workspace = true
+gpui = { workspace = true, features = ["test-support"] }
+json_schema_store.workspace = true
+schemars.workspace = true
+serde.workspace = true
+settings = { workspace = true, features = ["test-support"] }

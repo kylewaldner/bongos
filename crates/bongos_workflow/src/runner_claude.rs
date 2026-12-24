@@ -242,6 +242,8 @@ pub struct ClaudeNode {
     pub task_dir: PathBuf,
     /// The workflow's `mcp_scope`: how far the node's MCP tools reach (the launch seam).
     pub mcp_scope: bongos_workflow_model::McpScope,
+    /// The workflow declares graph edits of scope `own-subtree` (the launch seam).
+    pub own_subtree_edits: bool,
     /// `BONGOS_NODE_RESULT`.
     pub node_result: PathBuf,
     /// The session the try runs in: a new one (`--session-id`) or one it resumes (`--resume`).
@@ -309,7 +311,7 @@ impl ClaudeCli {
             HealthState::LoggedOut => {
                 return Err(refuse(fix_logged_out(Agent::Claude, &command.command)));
             }
-            HealthState::Unchecked | HealthState::Ready { .. } => {}
+            HealthState::Unchecked | HealthState::Waiting | HealthState::Ready { .. } => {}
         }
         let Some(caps) = health.caps.clone() else {
             return Err(refuse(format!(
@@ -575,11 +577,12 @@ pub fn apply_env_edits(env: &mut BTreeMap<String, String>, edits: &[EnvEdit]) {
                 env.insert(name.clone(), value.clone());
             }
             // A secret read back from a record has no value: the variable is left as it is.
-            EnvEdit::SetSecret { name, value } => {
+            EnvEdit::SetSecret { name, value, .. } => {
                 if let Some(value) = value.get() {
                     env.insert(name.clone(), value.to_string());
                 }
             }
+            EnvEdit::Refused { .. } => {}
             EnvEdit::Unset { name } => {
                 env.remove(name);
             }
@@ -1092,6 +1095,7 @@ impl ClaudeRunner {
             project: node.project.clone(),
             mcp_scope: node.task_dir.clone(),
             scope: node.mcp_scope,
+            own_subtree_edits: node.own_subtree_edits,
             try_dir: node.try_dir.clone(),
         }))
     }

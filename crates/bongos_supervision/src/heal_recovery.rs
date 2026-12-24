@@ -629,6 +629,11 @@ impl Coordinator {
 
         // After the heals: one whose run was cancelled while no writer was live left its row.
         self.finish_cancelled(&project, &mut recovered)?;
+        // After the heals too: the fix-queue claims no heal in progress holds are ended. While the
+        // fix queue is not ready yet this sweeps nothing, and the timer sweeps again until it is.
+        if let Err(error) = self.sweep_claims() {
+            log::error!("supervision: sweeping the fix-queue claims of {project}: {error}");
+        }
         self.recover_copies(&project, &mut recovered)?;
         Ok(recovered)
     }

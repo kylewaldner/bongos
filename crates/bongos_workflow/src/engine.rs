@@ -28,7 +28,7 @@ use bongos_chat::{AgentCommand, ChatHealth, Health, HealthState};
 use bongos_project_repo::{
     ActivitySources, CommitId, LiveSources, PeerIdentity, PinGuard, ProjectRepo, SnapshotReason,
 };
-use bongos_work::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
+use bongos_work::registry_engine::{ActiveRun, LiveModesRegistry, NeedsYouRegistry};
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::layout::WORKFLOWS_DIR;
 use bongos_work_model::now;
@@ -60,7 +60,7 @@ use crate::landing::{ChangeRun, LandingRunEnd, LandingRunReport, LandingRuns, se
 use crate::lifecycle::{
     ClearOutcome, ClearedRun, GateField, GitWorktrees, HaltWorktrees, Lifecycle, Refusal,
     RefusalKind, RunId, RunStatus, RunTree, StartChecks, StartContext, StartRequest, StartSubject,
-    WorkflowEvent, find_cleared,
+    WorkflowEvent, find_cleared, group_run_of,
 };
 use crate::mcp::{self, McpCache};
 use crate::outcomes::{self, Delivered, Reported, RunOutcome};
@@ -135,6 +135,14 @@ pub struct WorkflowEngine {
     merger: Merger,
     /// The project repository of each run started in a new-format project.
     projects: RunProjects,
+    /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
+    /// at every tick ([`crate::gate_policy`]).
+    gate_policy_on: Arc<AtomicBool>,
+    /// Project id to the master commit its unattended approvals are on at.
+    unattended: crate::gate_policy::UnattendedProjects,
+    /// Project id to why every run start in it is refused, whatever started it
+    /// ([`Self::refuse_starts`]).
+    start_refusals: Arc<Mutex<BTreeMap<String, String>>>,
     /// The runs loaded from disk whose project is not known yet ([`Self::place_runs`]).
     unplaced: Arc<Mutex<BTreeSet<RunId>>>,
     /// The runs whose `runs.unsandboxed` was warned about as misread.
@@ -358,6 +366,27 @@ pub(crate) struct AppReading {
     pub(crate) mcp: BTreeMap<AgentKind, BTreeSet<String>>,
 }
 
+/// The Claude CLI check (`ClaudeCli::check`) as a start in this process would make it now: `Ok`
+/// with the CLI's command, `Err` with why none may start. `None` while the agent's health has not
+/// been read yet (no health in this process, or its first check has not answered), so a caller
+/// may wait for it.
+pub fn claude_check_now(cx: &App) -> Option<Result<String, String>> {
+    let health = ChatHealth::global(cx)?;
+    let health = health.read(cx);
+    let claude = health.health(Agent::Claude);
+    if matches!(claude.state, HealthState::Unchecked | HealthState::Waiting)
+        && claude.caps.is_none()
+    {
+        return None;
+    }
+    let command = bongos_chat::ChatsSettings::get_global(cx).claude.clone();
+    Some(
+        crate::runner_claude::ClaudeCli::check(&command, claude, health.env())
+            .map(|cli| format!("{} ({})", cli.command, cli.program.display()))
+            .map_err(|failure| failure.to_string()),
+    )
+}
+
 /// The agent health part of an [`AppReading`].
 pub(crate) struct HealthReading {
     pub(crate) command: AgentCommand,
@@ -459,7 +488,7 @@ impl Global for DecisionObservers {}
 /// The files folders of the open project repositories whose state this process reads as a
 /// client: another process holds their writer, and their runs.
 fn files_held_elsewhere(cx: &App) -> Vec<PathBuf> {
-    bongos_work::OpenProjectRepos::listed(cx)
+    bongos_work::project_repos::OpenProjectRepos::listed(cx)
         .iter()
         .map(|loaded| loaded.repo())
         .filter(|repo| {
@@ -490,12 +519,20 @@ impl WorkflowEngine {
     /// [`crate::task_link`]), so the lifecycle's runtime is set to hold it.
     pub fn with_lifecycle(dirs: LayerDirs, mut lifecycle: Lifecycle<EngineRunner>) -> Self {
         lifecycle.runtime_mut().hold_success(true);
+        let projects = RunProjects::default();
+        let gate_rules = crate::gate_policy::VerifiedGateRules::new(projects.clone());
+        let gate_policy_on = gate_rules.enabled();
+        let unattended = gate_rules.unattended_projects();
+        lifecycle.runtime_mut().set_gate_rules(Box::new(gate_rules));
         Self {
             dirs,
             runs: Arc::new(Mutex::new(lifecycle)),
             writes: Arc::new(StoreWrites),
             merger: git_merger(),
-            projects: Arc::default(),
+            projects,
+            gate_policy_on,
+            unattended,
+            start_refusals: Arc::default(),
             unplaced: Arc::default(),
             misread: Arc::default(),
             lookup: ProjectLookup::default(),
@@ -514,10 +551,71 @@ impl WorkflowEngine {
         }
     }
 
+    /// Switches the unattended approvals of project `project_id` on at master commit `commit`
+    /// (`Some`) or off (`None`). Read at each gate that opens, so a change applies at the next one.
+    pub fn set_unattended_approvals(&self, project_id: &str, commit: Option<String>) {
+        let mut projects = self
+            .unattended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match commit {
+            Some(commit) => {
+                projects.insert(project_id.to_string(), commit);
+            }
+            None => {
+                projects.remove(project_id);
+            }
+        }
+    }
+
+    /// Refuses every run start in project `project_id`, whoever starts it (a hand start, a lane, a
+    /// trigger, the dispatcher, a landing check), with `reason`; `None` lifts the refusal.
+    pub fn refuse_starts(&self, project_id: &str, reason: Option<String>) {
+        let mut refusals = self
+            .start_refusals
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match reason {
+            Some(reason) => {
+                refusals.insert(project_id.to_string(), reason);
+            }
+            None => {
+                refusals.remove(project_id);
+            }
+        }
+    }
+
+    /// The master commit project `project_id` has unattended approvals switched on at; `None`
+    /// while they are off.
+    pub fn unattended_approvals(&self, project_id: &str) -> Option<String> {
+        self.unattended
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(project_id)
+            .cloned()
+    }
+
     /// What the runner reads from the app (the [`AppRunner`]'s inputs for an engine made by
     /// [`WorkflowEngine::new`]).
     pub fn runner_inputs(&self) -> &RunnerInputs {
         &self.inputs
+    }
+
+    /// Reads the runner's inputs from the app now. An engine refreshes them on each tick of its
+    /// runs, so one with no run (a branch job that runs a node detached) reads them here before
+    /// [`Self::run_detached_node`], or its agent node finds Claude Code not checked.
+    pub fn refresh_inputs(&self, cx: &App) {
+        self.refresh_runner_inputs(cx);
+    }
+
+    /// Runs one node detached ([`crate::detached`]) through the shipped runners, blocking until it
+    /// ends: call it off the main thread.
+    pub fn run_detached_node(
+        &self,
+        request: crate::detached::DetachedNode,
+    ) -> crate::detached::DetachedOutcome {
+        let mut runner = AppRunner::new(self.inputs.clone());
+        crate::detached::run_detached(&mut runner, request)
     }
 
     /// A bench for workflow test cases ([`crate::workflow_tests::CaseBench`]) started by
@@ -853,6 +951,11 @@ impl WorkflowEngine {
         self.refresh_runner_inputs(cx);
         let settings = WorkflowsSettings::get_global(cx).clone();
         let graph_edits = GraphEditSinks::is_set(cx);
+        self.gate_policy_on.store(
+            bongos_project_repo::GithubLanesSettings::try_get(cx)
+                .is_some_and(|settings| settings.enabled),
+            Ordering::SeqCst,
+        );
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
@@ -1438,6 +1541,19 @@ impl WorkflowEngine {
         let task_dirs = self.dirs_at(subject_task, request.definition_commit.clone(), cx)?;
         if let Some(repo) = &task_dirs.repo {
             self.refuse_held(repo)?;
+            let reason = self
+                .start_refusals
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&repo.location().id)
+                .cloned();
+            if let Some(reason) = reason {
+                return Err(Refusal::new(
+                    RefusalKind::Held,
+                    reason,
+                    "Change the setting named above, then try again.",
+                ));
+            }
         }
         // A start that states no choice (a hand start) records the project's, whoever started it.
         if request.unattended.is_none() {
@@ -1816,6 +1932,7 @@ impl WorkflowEngine {
 
     fn resume_by(&self, run: &RunId, person: Option<&str>, cx: &mut App) -> Result<(), Refusal> {
         self.refuse_held_run(run)?;
+        self.refuse_deferred(run, cx)?;
         // A resume may let a start that waited on the environment go on.
         self.act_on_start(run, cx, |engine, cx| {
             engine.act(cx, |lifecycle, _| lifecycle.resume_as(run, person))
@@ -2000,7 +2117,15 @@ impl WorkflowEngine {
         edit: Option<(String, Value)>,
         cx: &mut App,
     ) -> Result<(), Refusal> {
+        self.refuse_deferred(run, cx)?;
         self.act(cx, |lifecycle, _| lifecycle.approve(run, key, edit))
+    }
+
+    /// Refuses a path that would let `run` go on while it is halted for an approval given in a
+    /// verified window elsewhere ([`crate::DeferredApprovalHook`]).
+    pub fn refuse_deferred(&self, run: &str, cx: &App) -> Result<(), Refusal> {
+        let run_dir = self.lifecycle().run_dir(run).map(Path::to_path_buf);
+        crate::DeferredApprovalHook::refuse(run, run_dir.as_deref(), cx)
     }
 
     pub fn revise(
@@ -2010,7 +2135,23 @@ impl WorkflowEngine {
         comment: String,
         cx: &mut App,
     ) -> Result<(), Refusal> {
+        self.refuse_deferred(run, cx)?;
         self.act(cx, |lifecycle, _| lifecycle.revise(run, key, comment))
+    }
+
+    /// Cancels the start gate of a built-in's `key`: the key fails with `GateCancelled`.
+    pub fn cancel_gate(&self, run: &RunId, key: &NodeKey, cx: &mut App) -> Result<(), Refusal> {
+        self.act(cx, |lifecycle, _| lifecycle.cancel_gate(run, key))
+    }
+
+    /// Refuses closing a built-in's start gate at `key` for a peer that cannot attest a person.
+    pub fn refuse_unattested(
+        &self,
+        run: &RunId,
+        key: &NodeKey,
+        attested: bool,
+    ) -> Result<(), Refusal> {
+        self.lifecycle().refuse_unattested(run, key, attested)
     }
 
     /// Answers `run`'s pending ask to run without the OS sandbox ([`Lifecycle::answer_unsandboxed`]):
@@ -2057,6 +2198,11 @@ impl WorkflowEngine {
     /// The open gates of `run`.
     pub fn open_gates(&self, run: &RunId) -> Vec<NodeKey> {
         self.lifecycle().open_gates(run)
+    }
+
+    /// The open start gates of built-ins in `run`, which `workflow: cancel gate` cancels.
+    pub fn start_gates(&self, run: &RunId) -> Vec<NodeKey> {
+        self.lifecycle().start_gates(run)
     }
 
     /// The fields of the held result of the gate at `key`, which `workflow: approve` may edit.
@@ -2304,6 +2450,7 @@ impl WorkflowEngine {
             } = event;
             self.export_run(run, *state, cx);
             self.end_landing_wait(run, *state);
+            self.watch_pull_requests_at_end(run, *state, cx);
             if matches!(state, RunStatus::Succeeded | RunStatus::Cancelled) {
                 self.pinned
                     .lock()
@@ -2378,6 +2525,44 @@ impl WorkflowEngine {
                 }
             })
             .detach();
+        }
+    }
+
+    /// When a `ship PR` or `babysit PR` run ends, reads the pull requests of the tasks' results
+    /// once ([`bongos_work::pr_watch`]): a pull request the run merged, or one merged meanwhile,
+    /// is then recorded as merged. A no-op while `github_lanes.enabled` is off.
+    fn watch_pull_requests_at_end(&self, run: &str, state: RunStatus, cx: &mut App) {
+        if !matches!(
+            state,
+            RunStatus::Succeeded | RunStatus::Cancelled | RunStatus::Failed
+        ) {
+            return;
+        }
+        let Some(workflow) = self
+            .lifecycle()
+            .record(run)
+            .map(|record| record.workflow.clone())
+        else {
+            return;
+        };
+        if workflow != crate::shipped::SHIP_PR && workflow != crate::shipped::BABYSIT_PR {
+            return;
+        }
+        let authority = match self
+            .projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+        {
+            Some(repo) if bongos_work::branch_sync::shares_remotely(Some(repo)) => {
+                bongos_work::pr_watch::Authority::Remote
+            }
+            _ => bongos_work::pr_watch::Authority::Local,
+        };
+        if let Some(watching) =
+            bongos_work::pr_watch::run(bongos_work::pr_watch::Trigger::RunEnded, authority, cx)
+        {
+            watching.detach();
         }
     }
 
@@ -2576,6 +2761,10 @@ pub struct LiveRun {
     pub state: RunState,
     /// The definition the attempt runs: its copy in the attempt, at its current revision.
     pub definition: Definition,
+    /// The keys whose graph edits are landing now
+    /// ([`crate::runtime::Runtime::landing_graph_edits`]): each is
+    /// still in `state.running` until its landing ends.
+    pub landing: Vec<NodeKey>,
 }
 
 /// What [`WorkflowEngine::live_run`] reads, shared with the engine: a landing engine's thread may
@@ -2595,11 +2784,13 @@ impl LiveRunIndex {
         let attempt = record.attempts.last()?.clone();
         let state = lifecycle.state(run)?;
         let definition = lifecycle.runtime().definition(run)?.clone();
+        let landing = lifecycle.runtime().landing_graph_edits(run);
         Some(LiveRun {
             record,
             attempt,
             state,
             definition,
+            landing,
         })
     }
 
@@ -2852,7 +3043,8 @@ struct SettleContext {
     run: RunId,
     workflow: String,
     task_id: String,
-    todo: TodoRef,
+    /// `None` for a group run, which completes no todo.
+    todo: Option<TodoRef>,
     task: Option<Task>,
     definition: Definition,
     state: RunState,
@@ -2872,14 +3064,24 @@ pub(crate) const COMPLETION_HOOKS_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10 * 60);
 
 impl WorkflowEngine {
+    /// Whether `run` has what settling it needs, as a test of which records qualify.
+    #[cfg(test)]
+    pub(crate) fn can_settle(&self, run: &str, cx: &App) -> bool {
+        self.settle_context(run, cx).is_some()
+    }
+
     fn settle_context(&self, run: &str, cx: &App) -> Option<SettleContext> {
         let (workflow, task_id, todo, definition, state, checkout, worktree, attempt_dir) = {
             let lifecycle = self.lifecycle();
             let record = lifecycle.record(run)?;
+            // Only a group run may have no todo; any other run without one is not settled.
+            if record.todo.is_none() && group_run_of(record).is_none() {
+                return None;
+            }
             (
                 record.workflow.clone(),
                 record.task_id.clone(),
-                record.todo.clone()?,
+                record.todo.clone(),
                 lifecycle.runtime().definition(run)?.clone(),
                 lifecycle.state(run)?,
                 lifecycle.task_checkout(run)?.clone(),
@@ -3261,7 +3463,7 @@ impl WorkflowEngine {
             let finale = Finale::read(
                 &context.definition,
                 context.task.as_ref(),
-                &context.todo,
+                context.todo.as_ref(),
                 context.merge_is_ship,
             );
             let mut merged = context
@@ -3337,9 +3539,15 @@ impl WorkflowEngine {
                     }
                 }
                 Next::CompleteTodo => {
+                    // A group run has no todo to complete: it ends succeeded, and neither @todo
+                    // nor @refused opens.
+                    let Some(todo) = context.todo.clone() else {
+                        return Some(Settlement::Succeed);
+                    };
                     let verify = cx.update(|cx| self.verifies_ends(cx));
                     let advancing = context.state.advancing.clone();
-                    let (task_id, todo) = (context.task_id.clone(), context.todo.clone());
+                    let task_id = context.task_id.clone();
+                    let todo_id = task_link::todo_id(context.task.as_ref(), &todo);
                     let command: WriteCommand = match advancing.clone() {
                         // The advance may have happened before a crash or a wait: exactly the
                         // todo `Advancing` named, and only while it is still open.
@@ -3357,7 +3565,6 @@ impl WorkflowEngine {
                         }),
                     };
                     if verify && advancing.is_none() {
-                        let todo_id = task_link::todo_id(context.task.as_ref(), &context.todo);
                         if !cx.update(|_| self.mark_end(run, Event::Advancing { todo_id })) {
                             return None;
                         }
@@ -3542,7 +3749,7 @@ fn merge_request(context: &SettleContext) -> Option<MergeRequest> {
         run_branch: context.worktree.branch.clone(),
         run_id: context.run.clone(),
         workflow: context.workflow.clone(),
-        todo: context.todo.name.clone(),
+        todo: context.todo.as_ref()?.name.clone(),
         style: MergeStyle::default(),
         job: false,
     })
@@ -3563,6 +3770,8 @@ pub(crate) struct AppChecks {
     /// The servers each discovered CLI has, less `workflows.mcp_exclude`.
     mcp: BTreeMap<AgentKind, BTreeSet<String>>,
     mcp_exclude: Vec<String>,
+    /// `work.repositories` and the project's declarations, for `task.merge_method`.
+    repositories: Vec<bongos_work::settings::Repository>,
 }
 
 impl AppChecks {
@@ -3589,6 +3798,7 @@ impl AppChecks {
             env: BTreeMap::new(),
             mcp,
             mcp_exclude,
+            repositories: Vec::new(),
         }
     }
 
@@ -3605,17 +3815,21 @@ impl AppChecks {
                 let health = health.health(agent);
                 let verdict = match health.state {
                     HealthState::NotFound | HealthState::LoggedOut => Err(health.fix.clone()),
-                    HealthState::Ready { .. } | HealthState::Unchecked => Ok(()),
+                    HealthState::Ready { .. } | HealthState::Unchecked | HealthState::Waiting => {
+                        Ok(())
+                    }
                 };
                 agents.insert(kind, verdict);
             }
         }
+        let repositories = known_repositories(cx);
         let settings = WorkflowsSettings::get_global(cx);
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("/"));
         Self {
             agents,
             python: settings.programs.python.clone(),
             env,
+            repositories,
             ..Self::from_cache(
                 settings.validation_context(),
                 cache,
@@ -3652,12 +3866,41 @@ impl StartChecks for AppChecks {
     fn validation(&self) -> ValidationContext {
         self.validation.clone()
     }
+
+    fn merge_method(&self, tree: &WorkTree, task_id: &str) -> Option<String> {
+        repository_merge_method(tree, task_id, &self.repositories)
+    }
+}
+
+/// `work.repositories` and the open projects' declarations; none before the work settings load.
+fn known_repositories(cx: &App) -> Vec<bongos_work::settings::Repository> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_some() {
+        bongos_work::repositories_engine::RepositorySource::all(cx)
+    } else {
+        Vec::new()
+    }
+}
+
+fn repository_merge_method(
+    tree: &WorkTree,
+    task_id: &str,
+    repositories: &[bongos_work::settings::Repository],
+) -> Option<String> {
+    bongos_work::repositories_engine::resolve_repository(tree, task_id, repositories)
+        .and_then(|repository| repository.merge_method.clone())
+}
+
+/// The merge method the repository of task `task_id` declares, which a run's `task.merge_method`
+/// reads; `None` when it declares none (the input is then `squash`).
+pub fn declared_merge_method(tree: &WorkTree, task_id: &str, cx: &App) -> Option<String> {
+    repository_merge_method(tree, task_id, &known_repositories(cx))
 }
 
 /// The project layer of an old-format `task`: `<root>/projects/<project>/workflows`, where the
 /// project is the first folder of the task's directory under the projects folder. `None` for a
 /// new-format task or a task outside the work root.
-pub(crate) fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
+pub fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
     if task.definition.is_some() {
         return None;
     }
@@ -3669,4 +3912,10 @@ pub(crate) fn old_format_layer(root: &Path, task: &Task) -> Option<PathBuf> {
 /// Creates the global engine when `workflows.enabled` is true. Call after [`crate::init`].
 pub(crate) fn init(cx: &mut App) {
     WorkflowEngine::ensure(cx);
+}
+
+/// The version of the running app as `major.minor.patch`.
+pub fn app_version_text(cx: &App) -> String {
+    let version = release_channel::AppVersion::global(cx);
+    format!("{}.{}.{}", version.major, version.minor, version.patch)
 }

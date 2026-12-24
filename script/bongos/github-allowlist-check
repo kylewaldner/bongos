@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Print the tracked .github paths that are not allowed (standard library only).
+
+Reads tracked paths one per line from stdin; the exact allowed names are the arguments. Besides those, any file
+directly in .github/workflows/ named bongos-*.yml is allowed (the pipeline generates those). Prints each bad path
+and exits 1 if there is any.
+"""
+import sys
+
+GENERATED_DIR = ".github/workflows/"
+
+
+def is_generated(path):
+    if not path.startswith(GENERATED_DIR):
+        return False
+    name = path[len(GENERATED_DIR):]
+    return "/" not in name and name.startswith("bongos-") and name.endswith(".yml")
+
+
+def disallowed(paths, allowed):
+    exact = set(allowed)
+    return [p for p in paths if p not in exact and not is_generated(p)]
+
+
+def main(argv):
+    paths = [line.rstrip("\n") for line in sys.stdin if line.strip()]
+    bad = disallowed(paths, argv)
+    for path in bad:
+        print(path)
+    return 1 if bad else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

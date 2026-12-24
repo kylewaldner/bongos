@@ -18,7 +18,7 @@ use bongos_project_repo::{
     ChangeFilter, ChangeState, CheckInput, CheckOutcome, CheckPhase, LandingCheck, LandingEvent,
     MAIN_BRANCH,
 };
-use bongos_work::NeedsYouSource as _;
+use bongos_work_engine::registry_engine::NeedsYouSource as _;
 use bongos_workflow::NodeStatusSource as _;
 use bongos_workflow::graph_edits::{
     GraphEditReceipt, GraphEditSink as _, RUN_END_FAILED_PREFIX, RUN_END_HANDED_OVER,

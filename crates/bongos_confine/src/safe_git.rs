@@ -174,6 +174,25 @@ pub struct SafeGit {
     job_objects: Option<PathBuf>,
     untrusted_tree: bool,
     allow_nested: bool,
+    token: Option<TokenVariable>,
+}
+
+/// A secret environment variable one command gets (see [`SafeGit::token_variable`]). Its value
+/// is never shown: the `Debug` output names the variable only.
+#[derive(Clone)]
+struct TokenVariable {
+    name: OsString,
+    value: OsString,
+}
+
+impl std::fmt::Debug for TokenVariable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("TokenVariable")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .finish()
+    }
 }
 
 impl SafeGit {
@@ -199,12 +218,13 @@ impl SafeGit {
             job_objects: None,
             untrusted_tree: false,
             allow_nested: false,
+            token: None,
         }
     }
 
     /// This git (binary, environment and configuration) for another git directory and work
-    /// tree. A [`SafeGit::job_object_directory`], [`SafeGit::untrusted_tree`] or
-    /// [`SafeGit::allow_nested_repositories`] is not carried over.
+    /// tree. A [`SafeGit::job_object_directory`], [`SafeGit::untrusted_tree`],
+    /// [`SafeGit::allow_nested_repositories`] or [`SafeGit::token_variable`] is not carried over.
     pub fn for_git_dir(&self, git_dir: impl Into<PathBuf>, work_tree: Option<PathBuf>) -> Self {
         Self {
             binary: self.binary.clone(),
@@ -215,6 +235,7 @@ impl SafeGit {
             job_objects: None,
             untrusted_tree: false,
             allow_nested: false,
+            token: None,
         }
     }
 
@@ -272,6 +293,21 @@ impl SafeGit {
         self
     }
 
+    /// Sets the secret environment variable `name` to `value` for the command itself only (not
+    /// the configuration listing a job tree's command runs first), so a credential helper git
+    /// starts can read it. The value goes into no argument, file or `Debug` output. The name
+    /// must look like a token's, so it cannot change what git or a program it starts does: of the
+    /// form `[A-Z][A-Z0-9_]*`, ending in `_TOKEN`, `_KEY`, `_SECRET` or `_PAT`, starting with
+    /// `BONGOS_`, or one of `GH_TOKEN`, `GITHUB_TOKEN` and `GITLAB_TOKEN`, and not starting with
+    /// `GIT_`, `LD_` or `DYLD_`. A command with any other name is refused.
+    pub fn token_variable(mut self, name: impl AsRef<OsStr>, value: impl AsRef<OsStr>) -> Self {
+        self.token = Some(TokenVariable {
+            name: name.as_ref().to_owned(),
+            value: value.as_ref().to_owned(),
+        });
+        self
+    }
+
     /// The git command running `args`, which start with the subcommand (global options go through
     /// [`SafeGit::config`]). Refuses when the git directory or its common directory lies inside
     /// a registered job root.
@@ -319,6 +355,10 @@ impl SafeGit {
         };
 
         let mut command = self.base_command(&program);
+        if let Some(token) = &self.token {
+            check_token_name(&token.name)?;
+            command.env(&token.name, &token.value);
+        }
         let subcommand_text = subcommand.to_string_lossy();
         if READ_ONLY_COMMANDS.contains(&subcommand_text.as_ref()) {
             command.arg("--no-optional-locks");
@@ -733,6 +773,36 @@ fn check_job_tree_args<S: AsRef<OsStr>>(args: &[S]) -> Result<()> {
         if refused {
             bail!("refusing the git option {arg} in a job tree");
         }
+    }
+    Ok(())
+}
+
+/// Accepts only a token variable name of the form `[A-Z][A-Z0-9_]*` that ends in `_TOKEN`,
+/// `_KEY`, `_SECRET` or `_PAT`, starts with `BONGOS_`, or is `GH_TOKEN`, `GITHUB_TOKEN` or
+/// `GITLAB_TOKEN`, and does not start with `GIT_`, `LD_` or `DYLD_`. Any other name could be one
+/// a program reads for its behavior (a proxy, a certificate file, a shell startup file, a pager).
+fn check_token_name(name: &OsStr) -> Result<()> {
+    let text = name.to_string_lossy();
+    let accepted = name.to_str().is_some_and(|name| {
+        let plain = name
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_uppercase())
+            && name.chars().all(|character| {
+                character.is_ascii_uppercase() || character.is_ascii_digit() || character == '_'
+            });
+        let token_like = ["_TOKEN", "_KEY", "_SECRET", "_PAT"]
+            .iter()
+            .any(|suffix| name.ends_with(suffix))
+            || name.starts_with("BONGOS_")
+            || ["GH_TOKEN", "GITHUB_TOKEN", "GITLAB_TOKEN"].contains(&name);
+        let reserved = ["GIT_", "LD_", "DYLD_"]
+            .iter()
+            .any(|prefix| name.starts_with(prefix));
+        plain && token_like && !reserved
+    });
+    if !accepted {
+        bail!("refusing the token variable name {text:?}");
     }
     Ok(())
 }

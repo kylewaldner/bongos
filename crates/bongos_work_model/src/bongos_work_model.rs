@@ -15,6 +15,7 @@ pub mod files;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 pub mod graph;
+pub mod groups;
 pub mod io;
 pub mod journal;
 pub mod layout;
@@ -76,6 +77,9 @@ mod done_hold_tests;
 
 #[cfg(test)]
 mod graph_tests;
+
+#[cfg(test)]
+mod groups_tests;
 
 #[cfg(test)]
 mod mentions_tests;

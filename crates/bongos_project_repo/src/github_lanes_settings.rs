@@ -1,0 +1,196 @@
+use settings::{RegisterSetting, Settings, SettingsContent};
+
+/// The `github_lanes` settings (user level).
+#[derive(Clone, Debug, PartialEq, RegisterSetting)]
+pub struct GithubLanesSettings {
+    /// While false, GitHub-hosted lanes are off and nothing here is used.
+    pub enabled: bool,
+    /// How many seconds pass between two polls of the pull requests of hosted lanes; at least one.
+    pub pr_poll_seconds: u32,
+    /// How many seconds pass between two refreshes of the status of hosted lanes; at least one.
+    pub status_refresh_seconds: u32,
+    /// Whether a hosted lane may fan its work out over several hosted jobs.
+    pub fan_out: bool,
+    /// The headless setup of a hosted project.
+    pub setup: GithubLanesSetup,
+}
+
+/// The `github_lanes.setup` settings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GithubLanesSetup {
+    pub headless: bool,
+    pub api_attempts: u32,
+    pub api_timeout_seconds: u32,
+    pub files_wait_seconds: u32,
+    pub verify_wait_seconds: u32,
+    pub poll_seconds: u32,
+    pub handoff_statement_seconds: u32,
+}
+
+impl Default for GithubLanesSetup {
+    fn default() -> Self {
+        Self {
+            headless: true,
+            api_attempts: DEFAULT_SETUP_API_ATTEMPTS,
+            api_timeout_seconds: DEFAULT_SETUP_API_TIMEOUT_SECONDS,
+            files_wait_seconds: DEFAULT_SETUP_FILES_WAIT_SECONDS,
+            verify_wait_seconds: DEFAULT_SETUP_VERIFY_WAIT_SECONDS,
+            poll_seconds: DEFAULT_SETUP_POLL_SECONDS,
+            handoff_statement_seconds: DEFAULT_SETUP_HANDOFF_STATEMENT_SECONDS,
+        }
+    }
+}
+
+/// The default of `pr_poll_seconds`.
+pub const DEFAULT_PR_POLL_SECONDS: u32 = 120;
+/// The default of `status_refresh_seconds`.
+pub const DEFAULT_STATUS_REFRESH_SECONDS: u32 = 60;
+/// The default of `setup.api_attempts`.
+pub const DEFAULT_SETUP_API_ATTEMPTS: u32 = 3;
+/// The default of `setup.api_timeout_seconds`.
+pub const DEFAULT_SETUP_API_TIMEOUT_SECONDS: u32 = 30;
+/// The default of `setup.files_wait_seconds`.
+pub const DEFAULT_SETUP_FILES_WAIT_SECONDS: u32 = 600;
+/// The default of `setup.verify_wait_seconds`.
+pub const DEFAULT_SETUP_VERIFY_WAIT_SECONDS: u32 = 600;
+/// The default of `setup.poll_seconds`.
+pub const DEFAULT_SETUP_POLL_SECONDS: u32 = 10;
+/// The default of `setup.handoff_statement_seconds`.
+pub const DEFAULT_SETUP_HANDOFF_STATEMENT_SECONDS: u32 = 900;
+
+impl Settings for GithubLanesSettings {
+    fn from_settings(content: &SettingsContent) -> Self {
+        let settings = content
+            .github_lanes
+            .clone()
+            .expect("default.json defines `github_lanes`");
+        Self {
+            enabled: settings
+                .enabled
+                .expect("default.json defines `github_lanes.enabled`"),
+            pr_poll_seconds: settings
+                .pr_poll_seconds
+                .unwrap_or(DEFAULT_PR_POLL_SECONDS)
+                .max(1),
+            status_refresh_seconds: settings
+                .status_refresh_seconds
+                .unwrap_or(DEFAULT_STATUS_REFRESH_SECONDS)
+                .max(1),
+            fan_out: settings.fan_out.unwrap_or(true),
+            setup: {
+                let setup = settings.setup.unwrap_or_default();
+                GithubLanesSetup {
+                    headless: setup.headless.unwrap_or(true),
+                    api_attempts: setup.api_attempts.unwrap_or(DEFAULT_SETUP_API_ATTEMPTS),
+                    api_timeout_seconds: setup
+                        .api_timeout_seconds
+                        .unwrap_or(DEFAULT_SETUP_API_TIMEOUT_SECONDS),
+                    files_wait_seconds: setup
+                        .files_wait_seconds
+                        .unwrap_or(DEFAULT_SETUP_FILES_WAIT_SECONDS),
+                    verify_wait_seconds: setup
+                        .verify_wait_seconds
+                        .unwrap_or(DEFAULT_SETUP_VERIFY_WAIT_SECONDS),
+                    poll_seconds: setup.poll_seconds.unwrap_or(DEFAULT_SETUP_POLL_SECONDS),
+                    handoff_statement_seconds: setup
+                        .handoff_statement_seconds
+                        .unwrap_or(DEFAULT_SETUP_HANDOFF_STATEMENT_SECONDS),
+                }
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use settings::RootUserSettings as _;
+
+    fn settings_from(json: &str) -> GithubLanesSettings {
+        let content = SettingsContent::parse_json_with_comments(json).unwrap();
+        GithubLanesSettings::from_settings(&content)
+    }
+
+    #[test]
+    fn default_json_defines_the_block_with_the_defaults() {
+        let content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let settings = GithubLanesSettings::from_settings(&content);
+        assert!(settings.enabled);
+        assert!(settings.fan_out);
+        assert_eq!(settings.pr_poll_seconds, DEFAULT_PR_POLL_SECONDS);
+        assert_eq!(
+            settings.status_refresh_seconds,
+            DEFAULT_STATUS_REFRESH_SECONDS
+        );
+    }
+
+    #[test]
+    fn the_setup_defaults_come_from_default_json_and_from_empty_settings() {
+        let content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let from_default_json = GithubLanesSettings::from_settings(&content).setup;
+        let from_empty = settings_from(r#"{ "github_lanes": { "enabled": true } }"#).setup;
+        assert_eq!(from_default_json, GithubLanesSetup::default());
+        assert_eq!(from_empty, GithubLanesSetup::default());
+        assert!(from_empty.headless);
+        assert_eq!(from_empty.api_attempts, 3);
+        assert_eq!(from_empty.api_timeout_seconds, 30);
+        assert_eq!(from_empty.files_wait_seconds, 600);
+        assert_eq!(from_empty.verify_wait_seconds, 600);
+        assert_eq!(from_empty.poll_seconds, 10);
+        assert_eq!(from_empty.handoff_statement_seconds, 900);
+    }
+
+    #[test]
+    fn the_setup_overrides_apply() {
+        let setup = settings_from(
+            r#"{ "github_lanes": { "enabled": true, "setup": { "headless": false,
+                 "api_attempts": 5, "api_timeout_seconds": 7, "files_wait_seconds": 1,
+                 "verify_wait_seconds": 2, "poll_seconds": 3,
+                 "handoff_statement_seconds": 4 } } }"#,
+        )
+        .setup;
+        assert_eq!(
+            setup,
+            GithubLanesSetup {
+                headless: false,
+                api_attempts: 5,
+                api_timeout_seconds: 7,
+                files_wait_seconds: 1,
+                verify_wait_seconds: 2,
+                poll_seconds: 3,
+                handoff_statement_seconds: 4,
+            }
+        );
+    }
+
+    #[test]
+    fn user_values_are_taken() {
+        let settings = settings_from(
+            r#"{ "github_lanes": { "enabled": true, "pr_poll_seconds": 30,
+                 "status_refresh_seconds": 15 } }"#,
+        );
+        assert!(settings.enabled);
+        assert_eq!(settings.pr_poll_seconds, 30);
+        assert_eq!(settings.status_refresh_seconds, 15);
+    }
+
+    #[test]
+    fn fan_out_is_on_by_default_and_can_be_turned_off() {
+        assert!(settings_from(r#"{ "github_lanes": { "enabled": true } }"#).fan_out);
+        assert!(
+            !settings_from(r#"{ "github_lanes": { "enabled": true, "fan_out": false } }"#).fan_out
+        );
+    }
+
+    #[test]
+    fn the_intervals_are_never_zero() {
+        let settings = settings_from(
+            r#"{ "github_lanes": { "enabled": true, "pr_poll_seconds": 0,
+                 "status_refresh_seconds": 0 } }"#,
+        );
+        assert_eq!(settings.pr_poll_seconds, 1);
+        assert_eq!(settings.status_refresh_seconds, 1);
+    }
+}

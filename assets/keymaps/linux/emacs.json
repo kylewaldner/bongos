@@ -1,6 +1,6 @@
-// documentation: https://zed.dev/docs/key-bindings
+// The Emacs base keymap.
 //
-// To see the default key bindings run `zed: open default keymap`
+// To see the default key bindings run `bongos: open default keymap`
 // from the command palette.
 //
 // Write Option-Shift chords as `alt-shift-<letter>`, matched by key code, never by the character Option produces.
@@ -392,6 +392,7 @@
       "ctrl-c w x x": "task::RunChecks",
       "ctrl-c w x r": "task::RunCheck",
       "ctrl-c w x k": "task::CancelChecks",
+      "ctrl-c w x f": "checks::FlakyTests",
       "ctrl-c w g h": "project::ShowHistory",
       "ctrl-c w g r": "project::Revert",
       "ctrl-c w g v": "project::ShowChanges",
@@ -401,6 +402,14 @@
       "ctrl-c w g R": "project::Restore",
       "ctrl-c w g C": "project::Convert",
       "ctrl-c w g m": "task::MoveToProject",
+      "ctrl-c w g p": "project::ShowAuthority",
+      "ctrl-c w g H": "project::HandOverAuthority",
+      "ctrl-c w g f": "project::RefreshFromRemote",
+      "ctrl-c w g u": "project::BreakLock",
+      "ctrl-c w g B o": "task::OwnBranch",
+      "ctrl-c w g B u": "task::UpdateGroupBranch",
+      "ctrl-c w g B s": "task::ShipGroup",
+      "ctrl-c w g B p": "task::OpenGroupPullRequest",
       "ctrl-c w L L": "task::NewFromLinear",
       "ctrl-c w L l": "task::LinkToLinear",
       "ctrl-c w L u": "task::UnlinkFromLinear",
@@ -455,6 +464,14 @@
       "ctrl-c f L b": "graph::Rebalance",
       "ctrl-c f L e": "graph::ShowEdits",
       "ctrl-c f L r": "repository::ShowTrees",
+      // GitHub-hosted lanes (C-c f G): requirements, status, sync, set-up, regenerate, switch, cancel.
+      "ctrl-c f G r": "github::Requirements",
+      "ctrl-c f G s": "github::Status",
+      "ctrl-c f G f": "github::Sync",
+      "ctrl-c f G u": "github::SetUp",
+      "ctrl-c f G w": "github::RegenerateWorkflows",
+      "ctrl-c f G x": "github::Switch",
+      "ctrl-c f G c": "github::CancelRun",
       // Rich markdown (C-c M): the commands act on the active markdown editor.
       "ctrl-c M v": "markdown::ToggleLiveView", // toggle the live view
       "ctrl-c M i": "markdown::InsertBlock", // insert a block
@@ -559,8 +576,12 @@
       "ctrl-c d h": "diagram::ToggleHumanOnly", // keep the diagram from chat sessions, or share it
       "ctrl-c d n": "diagram::NewFreeform", // a new empty freeform diagram
       "ctrl-c d r": "diagram::ConvertToReview", // turn a freeform diagram into a review diagram
-      "ctrl-c d e": "diagram::Export", // export the diagram as SVG or PNG
+      "ctrl-c d e": "diagram::Export", // export the diagram as SVG, PNG or HTML
       "ctrl-c d b": "diagram::Rebind", // rebind a box of the diagram to the code at point
+      "ctrl-c d p": "diagram::Publish", // publish the diagram as a web page, or republish it
+      "ctrl-c d w": "diagram::OpenPublished", // open the published page in the browser
+      "ctrl-c d u": "diagram::Unpublish", // take the published page down
+      "ctrl-c d s": "diagram::ToggleSuggestions", // turn the suggestions of diagrams on or off
       "ctrl-g": "emacs::KeyboardQuit", // keyboard-quit
     },
   },
@@ -636,6 +657,16 @@
       "ctrl--": "diagram::ZoomOut",
       "escape": "diagram::ClearSelection",
       "q": "diagram::Close",
+      "alt-]": "diagram::NextSuggestion",
+      "alt-[": "diagram::PreviousSuggestion",
+    },
+  },
+  {
+    // A suggestion is shown on the canvas: Tab accepts it. Keep this block after the `DiagramCanvas`
+    // block, which it outranks (Tab is the next box without a suggestion).
+    "context": "DiagramCanvas && suggestion",
+    "bindings": {
+      "tab": "diagram::AcceptSuggestion",
     },
   },
   {
@@ -707,6 +738,8 @@
       "up": "diagram::NewSiblingUp",
       "down": "diagram::NewSiblingDown",
       "ctrl-k": "diagram::SetKind",
+      "alt-]": "diagram::NextSuggestion", // outranks the next edit prediction
+      "alt-[": "diagram::PreviousSuggestion",
     },
   },
   {
@@ -835,12 +868,6 @@
     "context": "KeymapEditor",
     "bindings": {
       "ctrl-c": "keymap_editor::CopyAction",
-    },
-  },
-  {
-    "context": "NotebookEditor",
-    "bindings": {
-      "ctrl-c": "notebook::InterruptKernel",
     },
   },
   {

@@ -419,4 +419,15 @@
       "t": "review::ToggleFileTree", // files as a list or a tree
     },
   },
+  // The flaky tests list (`checks: flaky tests`): `enter` opens the test's fix-queue item, `e` its latest evidence.
+  {
+    "context": "FlakyTestsView",
+    "bindings": {
+      "enter": "checks::FlakyOpenItem",
+      "e": "checks::FlakyEvidence",
+      "g": "checks::FlakyRefresh",
+      "n": "menu::SelectNext",
+      "p": "menu::SelectPrevious",
+    },
+  },
 ]

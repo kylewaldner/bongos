@@ -7,7 +7,7 @@
 
 use bongos_lanes_model::LaneId;
 use bongos_project_repo::ProjectRepo;
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow_model::{ClearedBy, RunState};
 use gpui::{App, AppContext as _, Task};
@@ -101,6 +101,8 @@ impl WaitProbes for EngineWaits {
 
     fn keep(&self, project: &str, cx: &mut App) {
         keep_run_waits(project, cx);
+        crate::deferred_approvals::restore_project(project, cx);
+        crate::sync_unattended_approvals(project, cx);
     }
 
     fn watch(&self, project: &str, cx: &mut App) -> Option<Task<()>> {

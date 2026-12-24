@@ -43,7 +43,7 @@ pub use crate::theme_settings_provider::*;
 pub use crate::ui_density::*;
 
 /// The name of the default dark theme.
-pub const DEFAULT_DARK_THEME: &str = "One Dark";
+pub const DEFAULT_DARK_THEME: &str = "True Dark";
 
 /// Defines window border radius for platforms that use client side decorations.
 pub const CLIENT_SIDE_DECORATION_ROUNDING: Pixels = px(10.0);
@@ -207,7 +207,7 @@ impl SystemAppearance {
 
 /// A theme family is a grouping of themes under a single name.
 ///
-/// For example, the "One" theme family contains the "One Light" and "One Dark" themes.
+/// For example, a theme family may contain a light and a dark theme that share one name.
 ///
 /// It can also be used to package themes with many variants.
 ///
@@ -328,11 +328,6 @@ impl GlobalTheme {
     /// Updates the active theme.
     pub fn update_theme(cx: &mut App, theme: Arc<Theme>) {
         cx.update_global::<Self, _>(|this, _| this.theme = theme);
-    }
-
-    /// Updates the active icon theme.
-    pub fn update_icon_theme(cx: &mut App, icon_theme: Arc<IconTheme>) {
-        cx.update_global::<Self, _>(|this, _| this.icon_theme = icon_theme);
     }
 
     /// Returns the active theme.

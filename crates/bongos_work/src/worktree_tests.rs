@@ -503,6 +503,10 @@ pub(crate) fn test_repository(name: &str, path: &str, worktree_root: Option<&str
         deployments: true,
         branch_template: "{slug}".to_string(),
         worktree_root: worktree_root.map(str::to_string),
+        url: None,
+        default_branch: None,
+        merge_method: None,
+        token: None,
     }
 }
 
@@ -576,6 +580,10 @@ fn documents_others_groups_and_gone_worktrees_are_refused() {
         deployments: true,
         branch_template: "{slug}".to_string(),
         worktree_root: None,
+        url: None,
+        default_branch: None,
+        merge_method: None,
+        token: None,
     }];
     let layout = test_layout(&root.join("data"));
     let refused = |id: &str| refusal(plan(&tree, id, &repositories, &layout));
@@ -660,6 +668,10 @@ fn started_branch(group: Link, engine: Link, template: &str) -> String {
         deployments: true,
         branch_template: template.to_string(),
         worktree_root: None,
+        url: None,
+        default_branch: None,
+        merge_method: None,
+        token: None,
     }];
     match plan(
         &tree,
@@ -980,6 +992,10 @@ async fn github_repository_finds_the_repository_by_its_remote(cx: &mut TestAppCo
         deployments: true,
         branch_template: "{slug}".to_string(),
         worktree_root: None,
+        url: None,
+        default_branch: None,
+        merge_method: None,
+        token: None,
     };
     let repositories = [
         repository("first", &first),

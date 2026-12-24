@@ -2,10 +2,12 @@
 //! on without a person.
 
 #[cfg(test)]
-mod decision_command_tests;
-#[cfg(test)]
+mod decision_engine_tests;
+#[cfg(any(test, feature = "test-support"))]
 mod decisions_tests;
 #[cfg(test)]
+mod deferred_approvals_tests;
+#[cfg(any(test, feature = "test-support"))]
 mod env_tests;
 #[cfg(test)]
 mod inbox_bridge_tests;
@@ -13,13 +15,11 @@ mod inbox_bridge_tests;
 mod judge_tests;
 #[cfg(test)]
 mod lane_waits_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod ledger_tests;
 #[cfg(test)]
-mod ledger_view_tests;
-#[cfg(test)]
 mod policy_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod prereq_waits_tests;
 #[cfg(test)]
 mod routing_tests;
@@ -42,29 +42,34 @@ mod trigger_waits_tests;
 #[cfg(test)]
 mod usage_waits_tests;
 #[cfg(test)]
-mod wait_command_tests;
+mod wait_engine_tests;
 #[cfg(test)]
 mod wait_graph_runs_tests;
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 mod wait_keeping_tests;
 #[cfg(test)]
 mod wait_participant_tests;
 #[cfg(test)]
 mod waiting_tests;
+#[cfg(test)]
+mod wiring_tests;
 
+use std::collections::BTreeSet;
 use std::rc::Rc;
 
-use bongos_workflow::{EngineRoots, OnRefusal, StartRefusalPolicy};
+use bongos_workflow::start_preflight::{ProjectId, StartPreflight, StartPreflights};
+use bongos_workflow::{EngineRoots, OnRefusal, StartRefusalPolicy, WorkflowsSettings};
 use bongos_workflow_model::Failure;
 use bongos_workflow_model::record::RunToml;
 
 use bongos_engine_host::{WriterParticipant as _, WriterParticipants};
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Global};
 use settings::{Settings as _, SettingsStore};
 
-pub mod decision_command;
+pub mod decision_engine;
 pub mod decisions;
+pub mod deferred_approvals;
 pub mod engine_waits;
 pub mod env;
 pub mod inbox_bridge;
@@ -72,29 +77,29 @@ pub mod judge;
 pub mod lane_waits;
 pub mod ledger;
 pub mod ledger_modes;
-pub mod ledger_view;
 pub mod mounts;
 pub mod participant;
 pub mod policy;
 pub mod prereq_waits;
-pub mod progress_report;
+pub mod progress_engine;
 pub mod project_default;
 pub mod routing;
-pub mod routing_command;
 pub mod run_checks;
 pub mod samples;
 pub mod summary_choice;
 pub mod texts;
-pub mod throughput_command;
 pub mod trigger_waits;
 pub mod unattended_settings;
 pub mod usage_waits;
-pub mod wait_command;
+pub mod wait_engine;
 pub mod wait_graph_runs;
 pub mod wait_keeping;
 pub mod waiting;
 
-pub use decision_command::{DECISION_NAMESPACE, DecisionCommand};
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_support;
+
+pub use decision_engine::{DECISION_NAMESPACE, DecisionCommand};
 pub use decisions::{
     DecisionStore, DecisionsExporter, OverturnChange, OverturnedDecisionHook, Overturner,
     land_overturn, overturn,
@@ -102,14 +107,15 @@ pub use decisions::{
 pub use engine_waits::EngineWaits;
 pub use env::{AlertTarget, EnvAlert, EnvironmentHandler};
 pub use lane_waits::{LANE_WAIT_PREFIX, LaneWaitRow, UNATTENDED_NAMESPACE, lane_wait_key};
-pub use ledger::{Ledger, LedgerExporter, LedgerParticipant, Rebuild, open_jobs, open_waits};
-pub use ledger_view::{LedgerSource, LedgerView, LedgerViewCommand, StoreLedger, show_ledger_view};
+pub use ledger::{
+    Ledger, LedgerExporter, LedgerParticipant, Rebuild, ledger_for_repo, open_jobs, open_waits,
+};
 pub use participant::{Asked, ProbeTarget, RECHECK_INTERVAL, UnattendedParticipant, WaitProbes};
 pub use prereq_waits::{
     ArrivalClassifier, ArrivalClassifiers, PrereqSources, PrereqWaits, RunFacts, UnattendedRuns,
     WaitInfo,
 };
-pub use progress_report::{ProgressInput, ProgressInputs, ProgressReport};
+pub use progress_engine::{ProgressInput, ProgressInputs};
 pub use routing::{RoutingSource, RoutingSources, RoutingTables};
 pub use run_checks::{CheckSources, VerificationEvent, VerificationEvents};
 pub use trigger_waits::{DispatcherWaitRow, TriggerWaitRow, TriggerWaits};
@@ -117,9 +123,7 @@ pub use unattended_settings::{RoutingSettings, SamplerSetting, UnattendedRunsSet
 pub use usage_waits::{
     CliProber, LimitFiles, ProbeResult, UsageCoordinator, UsageGate, UsageProber, UsageWaits,
 };
-pub use wait_command::{
-    ProbeNow, WAIT_NAMESPACE, WaitCommand, action_types, init_palette, register,
-};
+pub use wait_engine::{WAIT_NAMESPACE, WaitCommand};
 pub use wait_keeping::{LongRow, NoticeRow, ReleasedRow, WaitKeeper};
 pub use waiting::{DecisionFilter, open_waiting, sync_environment_waits};
 
@@ -140,6 +144,12 @@ struct Registration {
     ledger: bool,
     /// Whether the wait graph's source of run facts is registered.
     wait_graph: bool,
+    /// The projects whose runs fail at start because `approvals.unattended` meets an `ask`
+    /// policy ([`ApprovalsSwitch::Refused`]).
+    refused: BTreeSet<String>,
+    /// Whether the start check of those projects is registered (only once one is refused, so a
+    /// process with the setting off gates no start).
+    refusing: bool,
 }
 
 impl Global for Registration {}
@@ -162,6 +172,7 @@ pub fn participant(cx: &App) -> Option<UnattendedParticipant> {
 pub fn init(cx: &mut App) {
     UnattendedRunsSettings::register(cx);
     StartRefusalPolicy::set(start_refusal, cx);
+    deferred_approvals::register(cx);
     project_default::register(cx);
     routing::register(cx);
     summary_choice::register(cx);
@@ -169,11 +180,8 @@ pub fn init(cx: &mut App) {
     lane_waits::register(cx);
     prereq_waits::register(cx);
     bongos_pools::HookPoints::register(env::CLEANUP_POINT, cx);
-    wait_command::register_host_command(cx);
-    decision_command::register_host_command(cx);
-    inbox_bridge::register_actions(cx);
-    throughput_command::declare_prefix(cx);
-    progress_report::declare_prefix(cx);
+    wait_engine::register_host_command(cx);
+    decision_engine::register_host_command(cx);
     sync_registration(cx);
     cx.observe_global::<SettingsStore>(sync_registration)
         .detach();
@@ -270,6 +278,7 @@ fn observe_run_waits(cx: &mut App) {
                 ledger::run_changed(&run, cx);
                 engine_waits::keep_run(&run, cx);
                 prereq_waits::run_changed(&run, cx);
+                deferred_approvals::run_changed(&run, cx);
             }
         });
     });
@@ -303,10 +312,134 @@ pub fn unattended_dir(cx: &App) -> std::path::PathBuf {
 
 /// A run the start preflight refused waits on the environment while unattended runs are on, so
 /// it goes on by itself once the environment is fixed; off, it ends as before.
-fn start_refusal(_run: &RunToml, _failure: &Failure, cx: &App) -> OnRefusal {
+fn start_refusal(_run: &RunToml, failure: &Failure, cx: &App) -> OnRefusal {
+    // Nothing fixes this by waiting: a person changes a setting.
+    if failure.detail == ASK_CONFLICT {
+        return OnRefusal::End;
+    }
     if UnattendedRunsSettings::get_global(cx).enabled {
         OnRefusal::Wait
     } else {
         OnRefusal::End
     }
+}
+
+/// Why a run of a project fails at start while its hosted setting `approvals.unattended` is on and
+/// the effective `unattended.policy` is `"ask"`: the policy holds every question for a person,
+/// which the setting would leave to no one.
+pub const ASK_CONFLICT: &str = "approvals.unattended is on but unattended.policy is \"ask\", \
+    which holds every question for a person: turn one of the two off";
+
+/// What one project's unattended approvals are in the engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ApprovalsSwitch {
+    /// On, at this master commit.
+    On(String),
+    /// Off: the engine asks as before.
+    Off,
+    /// Off, and the project's runs fail at start ([`ASK_CONFLICT`]).
+    Refused,
+}
+
+/// The switch of a project: on only while its authority defers approvals (`deferred`), its hosted
+/// setting is on (`hosted_on`) and a master commit is verified (`commit`); refused when the
+/// setting would be on and the effective `unattended.policy` is `"ask"` (`ask`), a setting hosted
+/// validation cannot see.
+pub fn approvals_switch(
+    deferred: bool,
+    hosted_on: bool,
+    ask: bool,
+    commit: Option<String>,
+) -> ApprovalsSwitch {
+    if !deferred || !hosted_on {
+        return ApprovalsSwitch::Off;
+    }
+    if ask {
+        return ApprovalsSwitch::Refused;
+    }
+    commit.map_or(ApprovalsSwitch::Off, ApprovalsSwitch::On)
+}
+
+/// Sets `switch` for `project` in `engine`, and in the projects whose runs fail at start.
+pub fn apply_approvals_switch(
+    engine: &bongos_workflow::WorkflowEngine,
+    project: &str,
+    switch: &ApprovalsSwitch,
+    cx: &mut App,
+) {
+    let commit = match switch {
+        ApprovalsSwitch::On(commit) => Some(commit.clone()),
+        ApprovalsSwitch::Off | ApprovalsSwitch::Refused => None,
+    };
+    engine.set_unattended_approvals(project, commit);
+    // Every start source is refused, not only the ones the start check gates.
+    engine.refuse_starts(
+        project,
+        matches!(switch, ApprovalsSwitch::Refused).then(|| ASK_CONFLICT.to_string()),
+    );
+    let refused = matches!(switch, ApprovalsSwitch::Refused);
+    let registration = cx.default_global::<Registration>();
+    if refused {
+        registration.refused.insert(project.to_string());
+    } else {
+        registration.refused.remove(project);
+    }
+    if refused && !registration.refusing {
+        registration.refusing = true;
+        StartPreflights::register(std::sync::Arc::new(AskConflictCheck), cx);
+    }
+}
+
+/// Refuses the start of a run of a project whose switch is [`ApprovalsSwitch::Refused`].
+struct AskConflictCheck;
+
+impl StartPreflight for AskConflictCheck {
+    fn check(
+        &self,
+        project: &ProjectId,
+        _run: &RunToml,
+        cx: &mut App,
+    ) -> gpui::Task<Result<(), String>> {
+        let refused = cx
+            .try_global::<Registration>()
+            .is_some_and(|registration| registration.refused.contains(project));
+        gpui::Task::ready(if refused {
+            Err(ASK_CONFLICT.to_string())
+        } else {
+            Ok(())
+        })
+    }
+}
+
+/// Clears the unattended approvals of `project` and its refused starts (its writer drained, or
+/// unattended runs are off).
+pub fn clear_unattended_approvals(project: &str, cx: &mut App) {
+    if let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>().cloned() {
+        apply_approvals_switch(&engine, project, &ApprovalsSwitch::Off, cx);
+    }
+}
+
+/// Whether the effective `unattended.policy` is `"ask"`.
+pub fn policy_asks(cx: &App) -> bool {
+    WorkflowsSettings::try_get(cx).is_some_and(|settings| settings.unattended_rules.ask)
+}
+
+/// Sets the engine's unattended approvals of `project` from its hosted setting `approvals.unattended`
+/// as last read, its authority (deferred approvals only) and the `ask` policy; run at each tick of
+/// the project's writer and as it starts, so a setting turned off or an authority changed clears it.
+pub fn sync_unattended_approvals(project: &str, cx: &mut App) {
+    let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>().cloned() else {
+        return;
+    };
+    let Some(repo) = engine_waits::repo_of(project, cx) else {
+        apply_approvals_switch(&engine, project, &ApprovalsSwitch::Off, cx);
+        return;
+    };
+    let deferred = deferred_approvals::system_or_log(&repo, cx)
+        .is_some_and(|system| deferred_approvals::deferred(system.as_ref()));
+    let hosted_on = bongos_lanes::github_host::last_hosted_settings(project, cx)
+        .is_some_and(|settings| settings.approvals.unattended);
+    let commit = repo.verified_commit().ok().flatten().map(|commit| commit.0);
+    let switch = approvals_switch(deferred, hosted_on, policy_asks(cx), commit);
+    apply_approvals_switch(&engine, project, &switch, cx);
 }

@@ -56,6 +56,8 @@ pub struct QueuesSettings {
     pub max_attempts: u32,
     /// Failures kept with each item.
     pub failures_kept: u32,
+    /// Whether queue items link to each other and to what they were made from.
+    pub links: bool,
 }
 
 impl Settings for QueuesSettings {
@@ -64,6 +66,7 @@ impl Settings for QueuesSettings {
         Self {
             max_attempts: queues.max_attempts.expect(DEFINED),
             failures_kept: queues.failures_kept.expect(DEFINED),
+            links: queues.links.expect(DEFINED),
         }
     }
 }

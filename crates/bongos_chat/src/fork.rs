@@ -28,7 +28,7 @@ use bongos_chat_model::{
     CODEX_TABLE, Capabilities, ChatRecord, Fork, HandoffParent, LaunchKind, adapter_for,
     read_record, resolve,
 };
-use bongos_work::{WorkSettings, pick, with_task};
+use bongos_work::{pick, with_task};
 use bongos_work_model::session_context;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use project::Project;
@@ -157,7 +157,7 @@ pub(crate) fn fork_chat(
         Ok(tree) => tree,
         Err(message) => return Task::ready(Err(message)),
     };
-    let repositories = WorkSettings::get_global(cx).repositories.clone();
+    let repositories = bongos_work::RepositorySource::all(cx);
     let placement = match &request.target {
         ForkTarget::SameScope => {
             let Some(task_id) = indexed.task_id.clone() else {

@@ -31,6 +31,9 @@ use crate::test_support::{SINCE, tree, writer};
 
 const DISPATCHER_RUN: &str = "0190dispatcher";
 
+/// The time between two timed snapshots of a running job, in the tests.
+pub(crate) const SNAPSHOT_INTERVAL: Duration = Duration::from_secs(60);
+
 pub(crate) struct TestHost {
     project: String,
     writer: Arc<StateWriter>,
@@ -40,7 +43,7 @@ pub(crate) struct TestHost {
     writes_on_graph: Cell<usize>,
     live_hosts: RefCell<BTreeSet<String>>,
     /// Job preparations wait until released.
-    gated: Cell<bool>,
+    pub(crate) gated: Cell<bool>,
     gates: RefCell<Vec<oneshot::Sender<Result<JobSetup, WaitReason>>>>,
     /// Job preparations fail with this.
     setup_error: RefCell<Option<WaitReason>>,
@@ -61,6 +64,27 @@ pub(crate) struct TestHost {
     /// An ahead job's landings resolve only when the test sends what they came to.
     pub(crate) landing_gated: Cell<bool>,
     landing_gates: RefCell<Vec<(String, oneshot::Sender<AheadLanding>)>>,
+    /// The project's authority, when a test gives it one.
+    pub(crate) authority: RefCell<Option<crate::remote_claims::LanesAuthority>>,
+    /// The graph is not loaded: every snapshot answers none.
+    pub(crate) no_graph: Cell<bool>,
+    /// Runs once at the next graph snapshot, as another writer of the store would.
+    pub(crate) on_graph: RefCell<Option<Box<dyn FnOnce(&StateWriter)>>>,
+    /// What `now` answers instead of [`SINCE`], when a test moves the clock.
+    pub(crate) now: RefCell<Option<String>>,
+    /// The trees every job's preparation runs it in.
+    pub(crate) job_trees: RefCell<Option<crate::JobTrees>>,
+    /// Where every task's branch syncs, when a test gives one.
+    pub(crate) sync_target: RefCell<Option<(bongos_work_engine::branch_sync::SyncTarget, String)>>,
+    /// Every task branch a job's end gave back: the lane, the task and what the push came to.
+    pub(crate) given_back: RefCell<Vec<(LaneId, TaskId, Result<(), String>)>>,
+    /// Told at each give-back.
+    pub(crate) given_back_waiters: RefCell<Vec<oneshot::Sender<()>>>,
+    /// Runs at each give-back, before the dispatcher goes on: what a process that died right
+    /// after the push answered would leave.
+    pub(crate) on_given_back: RefCell<Option<Box<dyn Fn()>>>,
+    /// The checkout of the project's only repository, when a test gives it one.
+    pub(crate) repository: RefCell<Option<std::path::PathBuf>>,
 }
 
 /// A policy that answers every job with one commit decision.
@@ -101,6 +125,14 @@ impl LanesHost for TestHost {
         gpui::Task::ready(self.staleness.borrow().clone())
     }
 
+    fn authority(&self) -> Option<crate::remote_claims::LanesAuthority> {
+        self.authority.borrow().clone()
+    }
+
+    fn claim_waiter(&self, _cx: &App) -> Arc<dyn bongos_project_repo::RetryWaiter> {
+        Arc::new(crate::test_support::InstantWaiter::default())
+    }
+
     fn snapshot_after_job(&self, lane: &LaneId, run: &str, status: RunStatus, _cx: &mut App) {
         self.snapshots
             .borrow_mut()
@@ -139,6 +171,13 @@ impl LanesHost for TestHost {
     }
 
     fn graph(&self, _cx: &App) -> Option<PickGraph> {
+        if self.no_graph.get() {
+            return None;
+        }
+        let hook = self.on_graph.borrow_mut().take();
+        if let Some(hook) = hook {
+            hook(&self.writer);
+        }
         let left = self.writes_on_graph.get();
         if left > 0 {
             self.writes_on_graph.set(left - 1);
@@ -156,16 +195,59 @@ impl LanesHost for TestHost {
         "this-host".to_string()
     }
 
+    fn project_repository(&self, name: Option<&str>, _cx: &App) -> Option<std::path::PathBuf> {
+        name.is_none()
+            .then(|| self.repository.borrow().clone())
+            .flatten()
+    }
+
+    fn repository_count(&self, _cx: &App) -> usize {
+        usize::from(self.repository.borrow().is_some())
+    }
+
     fn host_live(&self, host: &str) -> bool {
         self.live_hosts.borrow().contains(host)
     }
 
     fn now(&self) -> String {
-        SINCE.to_string()
+        self.now
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| SINCE.to_string())
     }
 
     fn reevaluate_interval(&self, _cx: &App) -> Duration {
         Duration::from_secs(60)
+    }
+
+    fn snapshot_interval(&self, _cx: &mut App) -> gpui::Task<Duration> {
+        gpui::Task::ready(SNAPSHOT_INTERVAL)
+    }
+
+    fn task_sync_target(
+        &self,
+        _task: &TaskId,
+        _cx: &App,
+    ) -> Option<(bongos_work_engine::branch_sync::SyncTarget, String)> {
+        self.sync_target.borrow().clone()
+    }
+
+    fn branch_given_back(
+        &self,
+        lane: &LaneId,
+        task: &TaskId,
+        pushed: Result<(), String>,
+        _cx: &mut App,
+    ) {
+        if let Some(hook) = self.on_given_back.borrow().as_ref() {
+            hook();
+        }
+        self.given_back
+            .borrow_mut()
+            .push((lane.clone(), task.clone(), pushed));
+        for waiter in self.given_back_waiters.borrow_mut().drain(..) {
+            waiter.send(()).ok();
+        }
     }
 
     fn prepare_job(
@@ -180,6 +262,7 @@ impl LanesHost for TestHost {
         if !self.gated.get() {
             return gpui::Task::ready(Ok(JobSetup {
                 lane_trees: self.lane_trees.borrow().clone(),
+                trees: self.job_trees.borrow().clone(),
                 ..JobSetup::default()
             }));
         }
@@ -217,7 +300,7 @@ impl TestHost {
             .collect()
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         for gate in self.gates.borrow_mut().drain(..) {
             gate.send(Ok(JobSetup::default())).ok();
         }
@@ -231,14 +314,14 @@ type Observer = Box<dyn Fn(&WorkflowEvent, &mut App)>;
 pub(crate) struct FakeEngine {
     writer: Arc<StateWriter>,
     /// Every job start, in order, with the lanes state the store held when it was asked.
-    jobs: RefCell<Vec<(StartRequest, LanesState)>>,
+    pub(crate) jobs: RefCell<Vec<(StartRequest, LanesState)>>,
     dispatcher_starts: RefCell<Vec<StartRequest>>,
     status: RefCell<BTreeMap<String, (String, RunStatus)>>,
     /// Runs with a record on disk that the engine did not load (a damaged log, say).
     pub(crate) unloaded: RefCell<BTreeSet<String>>,
     limits: BTreeMap<String, u32>,
     /// The next job start is refused with this.
-    refuse: RefCell<Option<Refusal>>,
+    pub(crate) refuse: RefCell<Option<Refusal>>,
     observers: RefCell<Vec<Rc<Observer>>>,
     /// Every end of the dispatcher's run.
     ends: RefCell<Vec<(String, RunEnd, String)>>,
@@ -252,9 +335,21 @@ pub(crate) struct FakeEngine {
     pub(crate) resumes: RefCell<Vec<(String, Option<crate::recovery::InterruptionRecord>)>>,
     /// Every call that closes a run: `interrupt <run>`, `end <run> <note>`, in order.
     pub(crate) closes: RefCell<Vec<String>>,
+    /// The fresh run worktree every job's run gets, when set.
+    pub(crate) run_worktree: RefCell<Option<bongos_work_engine::branch_sync::RunWork>>,
+    /// How many tasks each run's landed graph edits created.
+    pub(crate) created: RefCell<BTreeMap<String, u32>>,
 }
 
 impl JobEngine for FakeEngine {
+    fn run_worktree(&self, run: &str) -> Option<bongos_work_engine::branch_sync::RunWork> {
+        self.status
+            .borrow()
+            .contains_key(run)
+            .then(|| self.run_worktree.borrow().clone())
+            .flatten()
+    }
+
     fn start(&self, request: StartRequest, _cx: &mut App) -> Result<RunId, Refusal> {
         if matches!(request.subject, StartSubject::Project { .. }) && request.run_id.is_none() {
             self.dispatcher_starts.borrow_mut().push(request);
@@ -295,6 +390,11 @@ impl JobEngine for FakeEngine {
 
     fn instance_limit(&self, workflow: &str) -> Option<u32> {
         self.limits.get(workflow).copied()
+    }
+
+    fn run_created(&self, run: &str) -> Option<u32> {
+        self.knows(run)
+            .then(|| self.created.borrow().get(run).copied().unwrap_or(0))
     }
 
     fn observe(&self, f: Observer, _cx: &mut App) {
@@ -346,6 +446,13 @@ impl JobEngine for FakeEngine {
 }
 
 impl FakeEngine {
+    /// The engine knows run `run` of `workflow` at `status`, as one an earlier process started.
+    pub(crate) fn know(&self, run: &str, workflow: &str, status: RunStatus) {
+        self.status
+            .borrow_mut()
+            .insert(run.to_string(), (workflow.to_string(), status));
+    }
+
     /// The run's status becomes `status`, and every observer hears it.
     fn set(&self, run: &str, status: RunStatus, cx: &mut App) {
         if let Some(entry) = self.status.borrow_mut().get_mut(run) {
@@ -404,6 +511,8 @@ fn fake_engine(writer: &Arc<StateWriter>, limits: &[(&str, u32)]) -> Rc<FakeEngi
         interrupted: RefCell::new(BTreeSet::new()),
         resumes: RefCell::new(Vec::new()),
         closes: RefCell::new(Vec::new()),
+        run_worktree: RefCell::new(None),
+        created: RefCell::new(BTreeMap::new()),
     })
 }
 
@@ -452,6 +561,16 @@ fn harness_of(
         snapshots: RefCell::new(Vec::new()),
         landing_gated: Cell::new(false),
         landing_gates: RefCell::new(Vec::new()),
+        authority: RefCell::new(None),
+        no_graph: Cell::new(false),
+        on_graph: RefCell::new(None),
+        now: RefCell::new(None),
+        job_trees: RefCell::new(None),
+        sync_target: RefCell::new(None),
+        given_back: RefCell::new(Vec::new()),
+        given_back_waiters: RefCell::new(Vec::new()),
+        on_given_back: RefCell::new(None),
+        repository: RefCell::new(None),
     });
     let engine = fake_engine(&writer, limits);
     let lanes = Lanes::new(LanesParts {
@@ -474,6 +593,7 @@ pub(crate) fn start_request() -> StartLanes {
         bound: None,
         max_jobs: None,
         unattended: None,
+        only_kind: None,
         by: Author::Person("kim".to_string()),
     }
 }
@@ -499,7 +619,7 @@ impl Harness {
     }
 
     /// The run id of the job of the lane that works on `task`.
-    fn run_of(&self, task: &str) -> String {
+    pub(crate) fn run_of(&self, task: &str) -> String {
         self.state()
             .lanes
             .values()
@@ -509,13 +629,13 @@ impl Harness {
             .unwrap_or_else(|| panic!("no lane works on {task}"))
     }
 
-    fn set_run(&self, task: &str, status: RunStatus, cx: &mut TestAppContext) {
+    pub(crate) fn set_run(&self, task: &str, status: RunStatus, cx: &mut TestAppContext) {
         let run = self.run_of(task);
         cx.update(|cx| self.engine.set(&run, status, cx));
         cx.run_until_parked();
     }
 
-    fn update_graph(&self, f: impl FnOnce(&mut Vec<PickTask>)) {
+    pub(crate) fn update_graph(&self, f: impl FnOnce(&mut Vec<PickTask>)) {
         let graph = self.host.graph.borrow().clone();
         let top = graph.top().to_vec();
         let mut tasks: Vec<PickTask> = graph.walk().cloned().collect();
@@ -1153,6 +1273,27 @@ async fn an_environment_refusal_leaves_the_lane_waiting(cx: &mut TestAppContext)
     assert_eq!(harness.lane("build", 1).state, LaneState::Running);
 }
 
+// A project held back (restored, or its remote out of reach) leaves the lane waiting, not halted.
+#[gpui::test]
+async fn a_held_project_leaves_the_lane_waiting(cx: &mut TestAppContext) {
+    let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+    *harness.engine.refuse.borrow_mut() = Some(Refusal::new(
+        RefusalKind::Held,
+        "This project is being restored, so no workflow work starts in it.",
+        "Try again when the restore is over.",
+    ));
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    let lane = harness.lane("build", 1);
+    assert_eq!(lane.state, LaneState::Waiting);
+    assert!(matches!(lane.reason, Some(WaitReason::Environment(_))));
+    assert_eq!(
+        harness.state().owners[&TaskId::new("a")].state,
+        OwnerState::Active
+    );
+}
+
 // Any other refusal halts the lane and its task with the refusal's text.
 #[gpui::test]
 async fn another_refusal_halts_the_lane_and_its_task(cx: &mut TestAppContext) {
@@ -1501,7 +1642,7 @@ mod lane_control_tests;
 pub(crate) mod adopt_tests;
 
 #[path = "counts_tests.rs"]
-mod counts_tests;
+pub(crate) mod counts_tests;
 #[path = "job_hooks_tests.rs"]
 mod job_hooks_tests;
 
@@ -1522,7 +1663,8 @@ mod recovery_tests;
 #[test]
 fn a_fresh_home_with_no_profile_and_no_lane_table_runs_exactly_one_lane() {
     let table = LaneTable::implicit();
-    let lanes = crate::locations::table_lane_ids(&table, "project-1", None);
+    let lanes =
+        crate::locations::table_lane_ids(&table, "project-1", None, &crate::EngineScope::default());
     assert_eq!(lanes, [LaneId::new("default", 1)]);
 }
 
@@ -1560,4 +1702,408 @@ fn a_refusal_of_the_profile_says_the_problem_and_its_hint() {
         "the project profile refused the dispatcher: drive 'fast' is not mounted; mount the \
          drive, then retry; link workspace is missing"
     );
+}
+
+// Hosted kinds: a kind with `runner` runs only on the engine that has the label.
+fn hosted_table() -> LaneTable {
+    parse(
+        "schema = 1\n[[kind]]\nname = \"build\"\ncount = 2\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\ncount = 3\n",
+    )
+    .unwrap()
+}
+
+fn scope(runner: Option<&str>, only_kind: Option<&str>) -> crate::EngineScope {
+    crate::EngineScope {
+        runner: runner.map(str::to_string),
+        only_kind: only_kind.map(str::to_string),
+    }
+}
+
+fn counts_for(scope: &crate::EngineScope) -> Vec<(String, u32)> {
+    crate::dispatcher::effective_counts(&hosted_table(), "project-1", None, scope)
+        .into_iter()
+        .collect()
+}
+
+fn lane_ids_for(scope: &crate::EngineScope) -> Vec<String> {
+    crate::locations::table_lane_ids(&hosted_table(), "project-1", None, scope)
+        .iter()
+        .map(ToString::to_string)
+        .collect()
+}
+
+#[test]
+fn a_machine_without_the_label_counts_zero_hosted_lanes() {
+    for scope in [scope(None, None), scope(Some("gh-2"), None)] {
+        assert_eq!(
+            counts_for(&scope),
+            [("build".to_string(), 2), ("ci".to_string(), 0)]
+        );
+        assert_eq!(lane_ids_for(&scope), ["build-1", "build-2"]);
+    }
+}
+
+#[test]
+fn the_engine_with_the_label_counts_one_hosted_lane() {
+    let scope = scope(Some("gh-1"), None);
+    assert_eq!(
+        counts_for(&scope),
+        [("build".to_string(), 2), ("ci".to_string(), 1)]
+    );
+    assert_eq!(lane_ids_for(&scope), ["build-1", "build-2", "ci-1"]);
+}
+
+#[test]
+fn with_only_kind_that_kind_counts_one_and_every_other_kind_zero() {
+    let scope = scope(Some("gh-1"), Some("ci"));
+    assert_eq!(
+        counts_for(&scope),
+        [("build".to_string(), 0), ("ci".to_string(), 1)]
+    );
+    assert_eq!(lane_ids_for(&scope), ["ci-1"]);
+    let plain = crate::EngineScope {
+        runner: None,
+        only_kind: Some("build".to_string()),
+    };
+    assert_eq!(lane_ids_for(&plain), ["build-1"]);
+}
+
+#[test]
+fn only_kind_resolves_no_location_of_another_kind() {
+    // build binds a directory; with only-kind ci only ci's locations are resolved.
+    let table = parse(
+        "schema = 1\n[[kind]]\nname = \"build\"\n[kind.binding]\ndirs = [\"out\"]\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n",
+    )
+    .unwrap();
+    let lanes = crate::locations::table_lane_ids(
+        &table,
+        "project-1",
+        None,
+        &scope(Some("gh-1"), Some("ci")),
+    );
+    assert_eq!(lanes, [LaneId::new("ci", 1)]);
+    let inputs = crate::locations::LocationInputs {
+        project_id: "project-1".to_string(),
+        project_folder: "/w/project".into(),
+        project_repository: None,
+        home: "/home".into(),
+        central: "/central".into(),
+        repositories: Vec::new(),
+    };
+    let resolved = crate::locations::check_lanes(&inputs, &table, &lanes, None).unwrap();
+    let kinds: Vec<&str> = resolved
+        .iter()
+        .map(|locations| locations.lane.kind.as_str())
+        .collect();
+    assert_eq!(kinds, ["ci"]);
+}
+
+#[gpui::test]
+async fn a_start_with_only_kind_runs_that_kinds_one_lane_and_keeps_it_engine_wide(
+    cx: &mut TestAppContext,
+) {
+    let table =
+        "[[kind]]\nname = \"build\"\ncount = 2\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n";
+    let harness = harness(table, graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(Some("gh-1"), None).set(cx));
+    let request = StartLanes {
+        only_kind: Some("ci".to_string()),
+        ..start_request()
+    };
+    let _started = start(&harness, request, cx).await;
+    let ids: Vec<String> = harness
+        .state()
+        .lanes
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(ids, ["ci-1"]);
+    let kept = cx.update(|cx| crate::EngineScope::current(cx));
+    assert_eq!(kept, scope(Some("gh-1"), Some("ci")));
+}
+
+#[gpui::test]
+async fn a_hosted_engine_without_only_kind_is_refused(cx: &mut TestAppContext) {
+    let table =
+        "[[kind]]\nname = \"build\"\ncount = 2\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n";
+    let harness = harness(table, graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(Some("gh-1"), None).set(cx));
+    let task = cx.update(|cx| harness.lanes.start(start_request(), cx));
+    let error = task.await.err().expect("the start is refused");
+    assert_eq!(
+        error.downcast_ref::<crate::dispatcher::StartRefusal>(),
+        Some(&crate::dispatcher::StartRefusal::HostedNeedsOnlyKind(
+            "gh-1".to_string()
+        ))
+    );
+    assert!(error.to_string().contains("only-kind"), "{error}");
+    assert!(harness.state().lanes.is_empty());
+}
+
+#[gpui::test]
+async fn a_machine_that_is_not_a_hosted_runner_starts_without_only_kind(cx: &mut TestAppContext) {
+    let table =
+        "[[kind]]\nname = \"build\"\ncount = 2\n[[kind]]\nname = \"ci\"\nrunner = \"gh-1\"\n";
+    let harness = harness(table, graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(None, None).set(cx));
+    let _started = start(&harness, start_request(), cx).await;
+    let ids: Vec<String> = harness
+        .state()
+        .lanes
+        .keys()
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(ids, ["build-1", "build-2"]);
+}
+
+#[gpui::test]
+async fn an_unknown_only_kind_is_refused(cx: &mut TestAppContext) {
+    let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+    cx.update(|cx| scope(None, None).set(cx));
+    let request = StartLanes {
+        only_kind: Some("nope".to_string()),
+        ..start_request()
+    };
+    let task = cx.update(|cx| harness.lanes.start(request, cx));
+    let error = task.await.err().expect("the start is refused");
+    assert_eq!(
+        error.downcast_ref::<crate::dispatcher::StartRefusal>(),
+        Some(&crate::dispatcher::StartRefusal::UnknownOnlyKind(
+            "nope".to_string()
+        ))
+    );
+}
+
+/// The hold seam of the pick extensions: the tasks an extension holds join each pick's options,
+/// read in the lane's transaction, and its refresh runs beside the passes without blocking them.
+pub(crate) mod hold_seam_tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    use bongos_project_repo::{StateRead, StateTx};
+    use gpui::Task;
+
+    use super::*;
+    use crate::pick_extension::{ExtensionPick, Holds, PickExtension, PickExtensions};
+
+    /// The namespace the test extension keeps the tasks it holds in.
+    pub(crate) const HELD: &str = "test-holds";
+
+    /// What a lane waiting on a task the test extension holds shows.
+    pub(crate) fn fix_reason() -> WaitReason {
+        WaitReason::Fix {
+            fix: "fixes#3".to_string(),
+            exhausted: false,
+        }
+    }
+
+    /// A pick extension that holds the tasks the test set, and those named in [`HELD`] in the
+    /// store, with [`fix_reason`]; it is not ready while `not_ready` is set.
+    #[derive(Default)]
+    pub(crate) struct HoldExtension {
+        pub(crate) held: Mutex<BTreeSet<TaskId>>,
+        pub(crate) not_ready: Mutex<Option<String>>,
+        /// `before_pick` writes this task into [`HELD`] once.
+        pub(crate) write_before: Mutex<Option<TaskId>>,
+        /// Every refresh waits until the test answers it.
+        pub(crate) gated: AtomicBool,
+        pub(crate) gates: Mutex<Vec<oneshot::Sender<bool>>>,
+        /// What an ungated refresh answers.
+        pub(crate) changed: AtomicBool,
+        pub(crate) refreshes: AtomicUsize,
+    }
+
+    impl HoldExtension {
+        /// Answers every refresh in flight with `changed`.
+        pub(crate) fn land(&self, changed: bool) {
+            for gate in self.gates.lock().unwrap().drain(..) {
+                gate.send(changed).ok();
+            }
+        }
+    }
+
+    impl PickExtension for HoldExtension {
+        fn before_pick(&self, tx: &mut StateTx, _lane: &LaneId) -> ExtensionPick {
+            if let Some(task) = self.write_before.lock().unwrap().take() {
+                tx.kv(HELD)
+                    .put(&task.0, toml::Value::Boolean(true))
+                    .unwrap();
+            }
+            ExtensionPick::Pass
+        }
+
+        fn holds(&self, read: &StateRead, _project: &str, graph: &PickGraph) -> Holds {
+            if let Some(why) = self.not_ready.lock().unwrap().clone() {
+                return Holds::NotReady(why);
+            }
+            let mut held: BTreeMap<TaskId, WaitReason> = self
+                .held
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|task| (task.clone(), fix_reason()))
+                .collect();
+            for task in graph.walk() {
+                if read.kv(HELD).get(&task.id.0).unwrap().is_some() {
+                    held.insert(task.id.clone(), fix_reason());
+                }
+            }
+            Holds::Ready(held)
+        }
+
+        fn refresh(&self, _project: &str, cx: &App) -> Task<bool> {
+            self.refreshes.fetch_add(1, Ordering::SeqCst);
+            if !self.gated.load(Ordering::SeqCst) {
+                return Task::ready(self.changed.load(Ordering::SeqCst));
+            }
+            let (sender, receiver) = oneshot::channel();
+            self.gates.lock().unwrap().push(sender);
+            cx.background_executor()
+                .spawn(async move { receiver.await.unwrap_or(false) })
+        }
+    }
+
+    pub(crate) fn register(cx: &mut TestAppContext, extension: &Arc<HoldExtension>) {
+        let extension = extension.clone();
+        cx.update(|cx| PickExtensions::register(extension, cx));
+    }
+
+    fn pick_now(started: &LanesStarted, cx: &mut TestAppContext) {
+        cx.update(|cx| started.dispatcher.as_ref().unwrap().pick_now(cx));
+        cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_held_task_makes_a_lane_wait_with_the_hold_reason(cx: &mut TestAppContext) {
+        let harness = harness(&builds(2), graph(vec![leaf("a"), leaf("b")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        extension.held.lock().unwrap().insert(TaskId::new("a"));
+        register(cx, &extension);
+
+        let _started = start(&harness, start_request(), cx).await;
+
+        assert_eq!(harness.engine.job_tasks(), ["b"]);
+        let waiting = harness.lane("build", 2);
+        assert_eq!(waiting.state, LaneState::Idle);
+        assert!(waiting.job.is_none());
+        assert_eq!(waiting.reason, Some(fix_reason()));
+    }
+
+    #[gpui::test]
+    async fn a_hold_written_by_before_pick_is_seen_in_the_same_transaction(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        *extension.write_before.lock().unwrap() = Some(TaskId::new("a"));
+        register(cx, &extension);
+
+        let _started = start(&harness, start_request(), cx).await;
+
+        assert!(harness.engine.job_tasks().is_empty());
+        assert_eq!(harness.lane("build", 1).reason, Some(fix_reason()));
+        let written = harness.writer.read(|read| read.kv(HELD).get("a")).unwrap();
+        assert_eq!(written, Some(toml::Value::Boolean(true)));
+    }
+
+    // While the extension is not ready no lane picks, and a pass while its refresh is in flight
+    // starts none; the refresh's landing passes again and the lanes pick.
+    #[gpui::test]
+    async fn a_not_ready_extension_keeps_every_lane_from_picking_until_its_refresh_lands(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = harness(&builds(2), graph(vec![leaf("a"), leaf("b")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        *extension.not_ready.lock().unwrap() = Some("the fix queue is not read yet".to_string());
+        extension.gated.store(true, Ordering::SeqCst);
+        register(cx, &extension);
+
+        let started = start(&harness, start_request(), cx).await;
+        assert!(harness.engine.job_tasks().is_empty());
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 1);
+        let passes = started.dispatcher.as_ref().unwrap().passes();
+        pick_now(&started, cx);
+        assert!(started.dispatcher.as_ref().unwrap().passes() > passes);
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 1);
+        assert!(harness.engine.job_tasks().is_empty());
+        for index in [1, 2] {
+            assert_eq!(harness.lane("build", index).state, LaneState::Idle);
+        }
+
+        *extension.not_ready.lock().unwrap() = None;
+        extension.land(true);
+        cx.run_until_parked();
+
+        let mut tasks = harness.engine.job_tasks();
+        tasks.sort();
+        assert_eq!(tasks, ["a", "b"]);
+    }
+
+    #[gpui::test]
+    async fn a_not_ready_extension_leaves_something_to_take(cx: &mut TestAppContext) {
+        let harness = harness(&builds(1), graph(Vec::new()), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        *extension.not_ready.lock().unwrap() = Some("the fix queue is not read yet".to_string());
+        register(cx, &extension);
+
+        let started = start(&harness, start_request(), cx).await;
+        let dispatcher = started.dispatcher.as_ref().unwrap();
+        assert!(!cx.update(|cx| dispatcher.nothing_left_to_take(cx)));
+
+        *extension.not_ready.lock().unwrap() = None;
+        assert!(cx.update(|cx| dispatcher.nothing_left_to_take(cx)));
+    }
+
+    // A refresh that changed nothing adds no hold and clears its flag, so the next pass starts a
+    // new one; with no hold the lanes pick as with no extension.
+    #[gpui::test]
+    async fn a_refresh_that_changed_nothing_clears_its_flag_and_adds_no_hold(
+        cx: &mut TestAppContext,
+    ) {
+        let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        register(cx, &extension);
+
+        let started = start(&harness, start_request(), cx).await;
+        assert_eq!(harness.engine.job_tasks(), ["a"]);
+        let refreshes = extension.refreshes.load(Ordering::SeqCst);
+        assert!(refreshes >= 1);
+
+        pick_now(&started, cx);
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), refreshes + 1);
+    }
+
+    // A gated refresh that lands clears its flag too, whatever it answers.
+    #[gpui::test]
+    async fn a_landed_refresh_lets_the_next_pass_start_another(cx: &mut TestAppContext) {
+        let harness = harness(&builds(1), graph(vec![leaf("a")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        extension.gated.store(true, Ordering::SeqCst);
+        register(cx, &extension);
+
+        let started = start(&harness, start_request(), cx).await;
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 1);
+        extension.land(false);
+        cx.run_until_parked();
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 1);
+
+        pick_now(&started, cx);
+        assert_eq!(extension.refreshes.load(Ordering::SeqCst), 2);
+    }
+
+    // No lane transaction waits on a refresh: one that never lands leaves the lanes picking.
+    #[gpui::test]
+    async fn a_refresh_that_never_lands_does_not_block_the_picks(cx: &mut TestAppContext) {
+        let harness = harness(&builds(2), graph(vec![leaf("a"), leaf("b")]), &[]);
+        let extension = Arc::new(HoldExtension::default());
+        extension.gated.store(true, Ordering::SeqCst);
+        extension.held.lock().unwrap().insert(TaskId::new("b"));
+        register(cx, &extension);
+
+        let _started = start(&harness, start_request(), cx).await;
+
+        assert_eq!(harness.engine.job_tasks(), ["a"]);
+        assert_eq!(harness.lane("build", 2).reason, Some(fix_reason()));
+        assert_eq!(extension.gates.lock().unwrap().len(), 1);
+    }
 }

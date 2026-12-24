@@ -23,14 +23,13 @@ use bongos_diagram_model::listing::{self, DiagramListing, NoteFacts, build, form
 use bongos_diagram_model::notes::{NoteHeader, new_note};
 use bongos_review_model::{Clock, SystemClock};
 use bongos_work::WorkStore;
-use bongos_work_model::artifacts::manifest_visibility;
 use bongos_work_model::commands::Context as WorkContext;
 use bongos_work_model::{ArtifactsFile, Visibility};
 use futures::lock::Mutex as AsyncMutex;
 use gpui::{App, AppContext as _, Entity, Task};
 
 use crate::notes::{self, Target};
-use crate::store::artifacts::{diagram_visibility, task_default, write_box_note};
+use crate::store::artifacts::{diagram_visibility, shared_note, task_default, write_box_note};
 use crate::store::disk::{self, canvas_key};
 use crate::store::{DiagramEvent, DiagramStore};
 
@@ -357,9 +356,8 @@ impl Access {
 }
 
 /// Which notes of a shared diagram an agent may reach: Markdown files under `notes/<slug>/`,
-/// written as their manifest key, that the task's manifest resolves as shared, the way the
-/// artifact list does ([`manifest_visibility`]: every spelling of the path counts and one
-/// human-only entry hides the note; a note it does not list takes the task's default).
+/// written as their manifest key, that the task's manifest resolves as shared ([`shared_note`],
+/// the rule a published snapshot follows too).
 #[derive(Clone)]
 struct NoteRules {
     slug: String,
@@ -369,8 +367,7 @@ struct NoteRules {
 
 impl NoteRules {
     fn allows(&self, note: &str) -> bool {
-        notes::agent_note_path(&self.slug, note)
-            && manifest_visibility(self.manifest.as_ref(), note, self.default) == Visibility::Shared
+        shared_note(&self.slug, self.manifest.as_ref(), self.default, note)
     }
 }
 

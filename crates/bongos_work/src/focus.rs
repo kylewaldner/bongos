@@ -27,8 +27,7 @@ use crate::commands::{ready, show_toast, task_choices, with_project};
 use crate::worktrees::expand_home;
 use crate::{WorkStore, WorkStoreEvent, modals};
 
-/// The key value store namespace of the Work view's UI state (D20).
-pub const KVP_NAMESPACE: &str = "bongos_work";
+pub use crate::engine::KVP_NAMESPACE;
 /// The key of the focused task id, a JSON string.
 pub const FOCUS_KEY: &str = "focus";
 

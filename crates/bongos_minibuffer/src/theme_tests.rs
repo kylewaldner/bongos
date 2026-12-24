@@ -1,5 +1,5 @@
-//! Tests that the strip takes its colors from the theme, in One Light and in One Dark: the line
-//! uses `status_bar_background` and `border`, the candidate list `elevated_surface_background`,
+//! Tests that the strip takes its colors from the theme, in True Dark and in The Inner Light: the line
+//! uses `editor_background` and `border`, the candidate list `elevated_surface_background`,
 //! and the input text is readable on the line.
 
 use std::sync::Arc;
@@ -17,8 +17,7 @@ use crate::{Candidate, Session, Source, open};
 
 const HOST: &str = "test_host";
 
-/// The themes of the One family, as they ship with the app.
-const ONE_THEMES: &str = include_str!("../../../assets/themes/one/one.json");
+/// The bongos themes, as they ship with the app.
 const TRUE_DARK_THEMES: &str = include_str!("../../../assets/themes/true-dark/true-dark.json");
 const INNER_LIGHT_THEMES: &str =
     include_str!("../../../assets/themes/inner-light/inner-light.json");
@@ -39,7 +38,7 @@ fn init(cx: &mut TestAppContext) -> Arc<AppState> {
         editor::init(cx);
         crate::init(cx);
         let registry = ThemeRegistry::global(cx);
-        for themes in [ONE_THEMES, TRUE_DARK_THEMES, INNER_LIGHT_THEMES] {
+        for themes in [TRUE_DARK_THEMES, INNER_LIGHT_THEMES] {
             theme_settings::load_user_theme(&registry, themes.as_bytes()).expect("the themes load");
         }
         app_state
@@ -72,7 +71,7 @@ fn expected(cx: &mut VisualTestContext) -> Expected {
     cx.update(|_, cx| {
         let colors = cx.theme().colors();
         Expected {
-            line: colors.status_bar_background,
+            line: colors.editor_background,
             border: colors.border,
             list: colors.elevated_surface_background,
             text: colors.text,
@@ -111,7 +110,7 @@ fn lightness_gap(a: Hsla, b: Hsla) -> f32 {
 }
 
 #[gpui::test]
-async fn minibuffer_strip_colors_come_from_the_theme_in_one_light_and_one_dark(
+async fn minibuffer_strip_colors_come_from_the_theme_in_true_dark_and_the_inner_light(
     cx: &mut TestAppContext,
 ) {
     let (workspace, mut cx) = window_with_session(cx).await;
@@ -121,7 +120,7 @@ async fn minibuffer_strip_colors_come_from_the_theme_in_one_light_and_one_dark(
     }));
 
     let mut seen = Vec::new();
-    for name in ["One Light", "One Dark", "True Dark", "The Inner Light"] {
+    for name in ["True Dark", "The Inner Light"] {
         use_theme(name, cx);
         let theme = expected(cx);
 
@@ -141,8 +140,16 @@ async fn minibuffer_strip_colors_come_from_the_theme_in_one_light_and_one_dark(
             "{name}: the candidate list is drawn"
         );
 
-        // The list sits on the elevated surface, apart from the line it rises from.
-        assert_ne!(theme.list, theme.line, "{name}: list and line differ");
+        // The list sits on the elevated surface. The line is on the editor background, which The
+        // Inner Light shares with the elevated surface (the border and shadow set them apart).
+        if name == "The Inner Light" {
+            assert_eq!(
+                theme.list, theme.line,
+                "{name}: list and line are one color"
+            );
+        } else {
+            assert_ne!(theme.list, theme.line, "{name}: list and line differ");
+        }
         // The input has no background of its own, so its text must read on the line.
         assert_ne!(theme.text, theme.line, "{name}: input text and line differ");
         assert!(
@@ -153,14 +160,9 @@ async fn minibuffer_strip_colors_come_from_the_theme_in_one_light_and_one_dark(
     }
 
     // The two themes really differ, so the checks above are not vacuous.
-    let [light, dark, true_dark, inner_light] = &seen[..] else {
+    let [true_dark, inner_light] = &seen[..] else {
         unreachable!()
     };
-    assert_ne!(light.line, dark.line);
-    assert_ne!(light.border, dark.border);
-    assert_ne!(light.list, dark.list);
-    assert_ne!(light.text, dark.text);
-    assert!(light.line.l > dark.line.l, "One Light is the light theme");
     assert_ne!(inner_light.line, true_dark.line);
     assert_ne!(inner_light.border, true_dark.border);
     assert_ne!(inner_light.list, true_dark.list);

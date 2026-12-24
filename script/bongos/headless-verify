@@ -1,0 +1,322 @@
+#!/usr/bin/env bash
+# Checks that the headless binary and the app's headless mode do the same work, with no display.
+#   headless-verify <APP_DIR>
+#
+# APP_DIR holds bin/bongos-headless and bin/bongos, or holds one bongos*.app/ directory that does (a Linux release
+# archive unpacked, or the directory install-headless prints as APP_DIR). A missing or non-executable
+# bin/bongos-headless is "no bongos-headless in <APP_DIR>", a missing or non-executable bin/bongos is
+# "no bongos in <APP_DIR>".
+#
+# Each binary runs a fresh copy of the fixture built by fixtures/headless-project.sh: a project under local
+# authority whose one task is already started, and a workflow of two nodes (a program that writes a file and
+# commits, then an agent node whose agent is a script that runs the MCP bridge command the engine handed it, the
+# binary itself with --mcp-bridge, asks it for tools/list and commits the reply). `bin/bongos-headless` and
+# `bin/bongos` (the app's headless mode, which runs libexec/bongos-editor --engine-host) each get
+# `lanes start --max-jobs 1 --project <checkout>`; the script polls `lanes status --json` until the task's job ended, then runs
+# `host stop`. It then checks the run, field by field, for each binary:
+#   - the run.toml of the task's run records the version the binary reports;
+#   - the task's run ended succeeded (completing a task is a person's step, so the task itself stays open);
+#   - the program node's commit and the agent node's commit are on the task's branch (the merge node brought them
+#     in), and the agent node's file holds a tool list;
+# and compares the two results field by field, and the two `--version` first lines (the program name aside).
+#
+# Everything runs with DISPLAY and WAYLAND_DISPLAY unset, its own HOME and its own XDG data, state, config and
+# cache directories, all under one mktemp -d in TMPDIR (or RUNNER_TEMP, or ~/.cache, never under /tmp, which the engine's sandbox
+# hides with a tmpfs; the caller's are never read or written), removed on exit,
+# whatever the outcome; an engine host still alive is stopped first.
+#   HEADLESS_VERIFY_START_SECONDS  how long `lanes start` may be refused while the host loads (default 120)
+#   HEADLESS_VERIFY_JOB_SECONDS    how long the task's job may run (default 600, ten minutes)
+# Exit 0 when everything passes. Exit 1 with one line per failure otherwise, and for any unexpected error, a binary
+# that cannot start included. It never exits with another code.
+set -Eeuo pipefail
+
+prog="headless-verify"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fixture_script="$here/fixtures/headless-project.sh"
+start_seconds="${HEADLESS_VERIFY_START_SECONDS:-120}"
+job_seconds="${HEADLESS_VERIFY_JOB_SECONDS:-600}"
+scratch=""
+failures=()
+
+say_failure() { failures+=("$prog: $*"); }
+
+# Stops any engine host a run left behind, then removes the scratch directory. A host's pid is read from its
+# host.json and only a process that really is an engine host is signalled.
+cleanup() {
+  [ -n "$scratch" ] && [ -d "$scratch" ] || return 0
+  local file pid
+  while IFS= read -r file; do
+    pid=$(sed -n 's/.*"pid" *: *\([0-9][0-9]*\).*/\1/p' "$file" | head -n1) || true
+    if [ -n "$pid" ] && tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null | grep -q -- '--engine-host'; then
+      kill "$pid" 2>/dev/null || true
+    fi
+  done < <(find "$scratch" -name host.json 2>/dev/null)
+  # The engine pins definitions read-only.
+  chmod -R u+w "$scratch" 2>/dev/null || true
+  rm -rf "$scratch"
+}
+
+# The one place that leaves the script: the failures, then the exit code, which is 0 or 1 and nothing else.
+finish() {
+  local code=$?
+  trap - EXIT ERR
+  if [ "$code" -ne 0 ] && [ "$code" -ne 1 ]; then
+    failures+=("$prog: unexpected exit code $code")
+  fi
+  if [ "$code" -eq 0 ] && [ "${#failures[@]}" -gt 0 ]; then
+    code=1
+  fi
+  if [ "$code" -ne 0 ] && [ "${#failures[@]}" -eq 0 ]; then
+    failures+=("$prog: unexpected error")
+  fi
+  cleanup
+  [ "${#failures[@]}" -eq 0 ] || printf '%s\n' "${failures[@]}" >&2
+  exit "$code"
+}
+trap finish EXIT
+trap 'failures+=("$prog: unexpected error at line $LINENO"); exit 1' ERR
+trap 'failures+=("$prog: interrupted"); exit 1' INT TERM HUP
+
+usage() { echo "usage: headless-verify <APP_DIR>" >&2; exit 1; }
+case "${1:-}" in
+  -h|--help) sed -n '2,29p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; trap - EXIT ERR; exit 0 ;;
+esac
+[ $# -eq 1 ] && [ -n "$1" ] || usage
+app_dir=$1
+
+# --- The two binaries -----------------------------------------------------------------------------------
+
+# root_of <dir>: the directory holding bin/bongos-headless: <dir>, else its one bongos*.app/.
+root_of() {
+  local dir=$1 apps=() app
+  if [ -e "$dir/bin/bongos-headless" ]; then
+    echo "$dir"
+    return 0
+  fi
+  for app in "$dir"/bongos*.app; do
+    [ -d "$app" ] && apps+=("$app")
+  done
+  if [ "${#apps[@]}" -eq 1 ]; then
+    echo "${apps[0]}"
+    return 0
+  fi
+  echo "$dir"
+}
+
+root=$(root_of "$app_dir")
+headless="$root/bin/bongos-headless"
+app="$root/bin/bongos"
+missing=0
+[ -f "$headless" ] && [ -x "$headless" ] || { say_failure "no bongos-headless in $app_dir"; missing=1; }
+[ -f "$app" ] && [ -x "$app" ] || { say_failure "no bongos in $app_dir"; missing=1; }
+[ "$missing" -eq 0 ] || exit 1
+for tool in git python3; do
+  command -v "$tool" >/dev/null || { say_failure "$tool is not installed; the check needs it"; exit 1; }
+done
+[ -x "$fixture_script" ] || { say_failure "$fixture_script is missing or not executable"; exit 1; }
+
+# The base is never under /tmp: the engine's OS sandbox mounts a fresh tmpfs over /tmp, which would hide the fixture.
+base=${TMPDIR:-}
+case "$base" in "" | /tmp | /tmp/*) base=${RUNNER_TEMP:-} ;; esac
+if [ -z "$base" ] || [ ! -d "$base" ]; then
+  base=${XDG_CACHE_HOME:-$HOME/.cache}
+  mkdir -p "$base"
+fi
+
+# The MCP host binds a unix socket under the fixture, and the OS refuses a path over 100 bytes (MAX_SOCKET_PATH_BYTES
+# in crates/bongos_mcp_model/src/socket.rs); the engine then starts agent nodes without --mcp-config. So the scratch
+# names are short: `hv.XXXXXX/<h|a>/fixture/...`. The worst case is a seven-digit pid.
+socket_limit=${HEADLESS_VERIFY_SOCKET_LIMIT:-100}
+worst_socket="$base/hv.XXXXXX/h/fixture/xdg/data/bongos/run/mcp-host-9999999.sock"
+if [ -n "${HEADLESS_VERIFY_PRINT_SOCKET_PATH:-}" ]; then
+  echo "$worst_socket"
+  exit 0
+fi
+if [ "${#worst_socket}" -gt "$socket_limit" ]; then
+  say_failure "socket path too long (${#worst_socket} bytes, the limit is $socket_limit): $worst_socket; set TMPDIR to a shorter directory"
+  exit 1
+fi
+scratch=$(mktemp -d -p "$base" hv.XXXXXX)
+
+# --- One run -----------------------------------------------------------------------------------------------
+
+# The first line of `<binary> --version` without the program name, and the version it names: a dev build's
+# `0.1.0-dev (dev build)` is recorded in run.toml as `0.1.0`.
+version_text() { printf '%s\n' "$1" | sed -n '1s/^[^ ]* //p'; }
+version_number() {
+  local text
+  text=$(version_text "$1")
+  text=${text%% *}
+  echo "${text%-dev}"
+}
+
+# The sixty-second guard of one command of the engine's command line.
+CLI_OUT=""
+CLI_CODE=0
+cli() {
+  CLI_CODE=0
+  CLI_OUT=$(env -i PATH="$PATH" LANG=C.UTF-8 HOME="$run_home" TMPDIR="$run_tmp" \
+    XDG_CONFIG_HOME="$fixture/xdg/config" XDG_DATA_HOME="$fixture/xdg/data" \
+    XDG_STATE_HOME="$fixture/xdg/state" XDG_CACHE_HOME="$fixture/xdg/cache" \
+    GIT_CONFIG_GLOBAL="$run_home/.gitconfig" GIT_CONFIG_NOSYSTEM=1 \
+    GIT_AUTHOR_NAME=bongos GIT_AUTHOR_EMAIL=bongos@example.invalid \
+    GIT_COMMITTER_NAME=bongos GIT_COMMITTER_EMAIL=bongos@example.invalid \
+    timeout 60 "$binary" "$@" 2>&1 </dev/null) || CLI_CODE=$?
+}
+
+# until_true <seconds> <command...>: runs the command until it succeeds or the seconds are over (at least once).
+until_true() {
+  local deadline=$((SECONDS + $1))
+  shift
+  until "$@"; do
+    [ "$SECONDS" -lt "$deadline" ] || return 1
+    sleep 0.5
+  done
+}
+
+start_taken() { cli lanes start --max-jobs 1 --project "$checkout"; [ "$CLI_CODE" -eq 0 ]; }
+
+# job_ended: `lanes status --json` shows a lane that finished a job and none still running one, or a halted lane.
+job_ended() {
+  cli lanes status --json --project "$checkout"
+  [ "$CLI_CODE" -eq 0 ] || return 1
+  printf '%s' "$CLI_OUT" | python3 -I -c '
+import json, sys
+try:
+    lanes = json.load(sys.stdin)["lanes"]
+except (ValueError, KeyError):
+    sys.exit(1)
+halted = any(lane["state"] == "halted" for lane in lanes)
+busy = any(lane["state"] == "running" or lane.get("run") for lane in lanes)
+done = sum(lane.get("jobs_done") or 0 for lane in lanes)
+sys.exit(0 if halted or (done >= 1 and not busy) else 1)'
+}
+
+# run_one <label> <binary>: runs the fixture under the binary and writes its results, one `field=value` line each,
+# to $scratch/<label>.result. Returns 1 after saying why when a step fails.
+run_one() {
+  local label=$1 binary=$2 version_line last_status=''
+  local base="$scratch/${label:0:1}" # one letter: h or a, to keep socket paths short
+  local fixture="$base/fixture" run_home="$base/home" run_tmp="$base/tmp"
+  local checkout result="$scratch/$label.result"
+  mkdir -p "$run_home" "$run_tmp"
+  printf '[user]\n\tname = bongos\n\temail = bongos@example.invalid\n' >"$run_home/.gitconfig"
+  : >"$result"
+
+  # The fixture first: the binary may create its data directories on any start, and the fixture wants an empty one.
+  if ! "$fixture_script" "$fixture" >"$base/fixture.log" 2>&1; then
+    say_failure "$label: the fixture could not be built: $(tail -n1 "$base/fixture.log")"
+    return 1
+  fi
+  checkout="$fixture/project"
+
+  cli --version
+  if [ "$CLI_CODE" -ne 0 ]; then
+    say_failure "$label: $binary --version exited $CLI_CODE: $(printf '%s' "$CLI_OUT" | head -n1)"
+    return 1
+  fi
+  version_line=$(printf '%s\n' "$CLI_OUT" | head -n1)
+  [ -n "$version_line" ] || { say_failure "$label: $binary --version printed nothing"; return 1; }
+  echo "version_line=$(version_text "$version_line")" >>"$result"
+
+  if ! until_true "$start_seconds" start_taken; then
+    say_failure "$label: lanes start failed (exit $CLI_CODE): $(printf '%s' "$CLI_OUT" | head -n3 | tr '\n' ' ') $(find "$fixture" -name 'engine-host-*.log' -print0 2>/dev/null | xargs -0 -r tail -qn 3 2>/dev/null | cut -c1-300 | tr '\n' ' ')"
+    cli host stop --now --project "$checkout" || true
+    return 1
+  fi
+  if ! until_true "$job_seconds" job_ended; then
+    say_failure "$label: the task's job did not end within $job_seconds seconds: $(printf '%s' "$CLI_OUT" | head -c 300 | tr '\n' ' ')"
+    cli host stop --now --project "$checkout" || true
+    return 1
+  fi
+  last_status=$(printf '%s' "$CLI_OUT" | python3 -I -c '
+import json, sys
+try:
+    lanes = json.load(sys.stdin)["lanes"]
+except (ValueError, KeyError):
+    lanes = []
+print("; ".join(",".join("%s=%s" % (k, lane[k]) for k in sorted(lane) if k not in ("id",) and lane[k] not in (None, "", [], {})) for lane in lanes))' | head -c 900)
+  cli host stop --project "$checkout"
+  if [ "$CLI_CODE" -ne 0 ]; then
+    say_failure "$label: host stop exited $CLI_CODE: $(printf '%s' "$CLI_OUT" | head -n1)"
+    return 1
+  fi
+
+  local expected recorded status program agent tools code="$fixture/code"
+  expected=$(version_number "$version_line")
+
+  # The run.toml of the task's run: every attempt names the binary's version.
+  recorded=$(find "$fixture/parts" -path '*/runs/*/run.toml' -print0 2>/dev/null | xargs -0 -r python3 -I -c '
+import sys, tomllib
+versions = set()
+for path in sys.argv[1:]:
+    with open(path, "rb") as handle:
+        for attempt in tomllib.load(handle).get("attempts", []):
+            versions.add(attempt.get("bongos_version", "none"))
+print(",".join(sorted(versions)) or "no run")' ) || recorded="unreadable"
+  [ -n "$recorded" ] || recorded="no run"
+  echo "run_version=$recorded" >>"$result"
+  [ "$recorded" = "$expected" ] || say_failure "$label: run.toml records version $recorded, not $expected"
+
+  # The task's run: the one run of the task ended succeeded (completing the task is a person's step, so the
+  # task's own state stays open). The lane takes one job, so there is one run.
+  status=$(find "$fixture/parts" -path '*/files/2b8e4f10-*/runs/*/attempts/*/events.jsonl' -print0 2>/dev/null | xargs -0 -r python3 -I -c '
+import json, sys
+states = []
+for path in sys.argv[1:]:
+    state = "unfinished"
+    with open(path) as handle:
+        for line in handle:
+            event = json.loads(line)
+            if event.get("event") == "Ended":
+                state = event.get("state", "unknown")
+    states.append(state)
+print(",".join(states) if states else "no run")' ) || status="unreadable"
+  echo "run_state=$status" >>"$result"
+  [ "$status" = succeeded ] || say_failure "$label: the task's run ended ${status:-unknown}, not succeeded"
+  if [ "$status" != succeeded ]; then
+    # Why: the run record's failure lines.
+    find "$fixture/parts" -path '*/runs/*/events.jsonl' -print0 2>/dev/null | xargs -0 -r grep -h '"failure"' 2>/dev/null | tail -n 1 | cut -c1-300 | while IFS= read -r line; do echo "  run: $line" >&2; done || true
+  fi
+
+  # The commits of both nodes are on the task's branch, and the agent node's file holds a tool list.
+  program=no
+  git -C "$code" show "add-greeting:headless-check/program.txt" >/dev/null 2>&1 && program=yes
+  agent=no
+  tools=0
+  if git -C "$code" show "add-greeting:tools-list.json" >"$base/tools-list.json" 2>/dev/null; then
+    agent=yes
+    tools=$(python3 -I -c '
+import json, sys
+try:
+    print(len(json.load(open(sys.argv[1]))["result"]["tools"]))
+except Exception:
+    print(0)' "$base/tools-list.json")
+  fi
+  echo "program_commit=$program" >>"$result"
+  echo "agent_commit=$agent" >>"$result"
+  echo "tool_count=$tools" >>"$result"
+  [ "$program" = yes ] || say_failure "$label: the program node's commit is not on the task's branch"
+  [ "$agent" = yes ] || say_failure "$label: the agent node's commit is not on the task's branch"
+  [ "$agent" = no ] || [ "$tools" -gt 0 ] || say_failure "$label: the agent node's file holds no tool list"
+  return 0
+}
+
+# Each binary runs on its own; a failure of the first does not skip the second.
+ok_headless=0
+ok_app=0
+run_one headless "$headless" && ok_headless=1 || true
+run_one app "$app" && ok_app=1 || true
+
+# --- The comparison ----------------------------------------------------------------------------------------
+
+if [ "$ok_headless" -eq 1 ] && [ "$ok_app" -eq 1 ]; then
+  while IFS='=' read -r field value; do
+    other=$(sed -n "s/^$field=//p" "$scratch/app.result" | head -n1)
+    [ "$value" = "$other" ] || say_failure "$field differs: bongos-headless has \"$value\", bongos has \"$other\""
+  done <"$scratch/headless.result"
+fi
+
+[ "${#failures[@]}" -eq 0 ] || exit 1
+echo "$prog: ok: bongos-headless and bongos did the same work"
+exit 0

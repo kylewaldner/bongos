@@ -22,7 +22,7 @@
 #   7. Design captures (`design-<name>.png`, the whole window, no crop). On a fresh inbox directory
 #      twelve items are written with ages from 4 minutes to 4 days; nine are read (cur/<u>:2,S) and
 #      the three unread are the first three rows. The view is shown at 1280x720 (16:9, full screen)
-#      and at 640x720 (8:9, half screen), each in One Dark and One Light, in two states: the list with
+#      and at 640x720 (8:9, half screen), each in True Dark and The Inner Light, in two states: the list with
 #      the first row under the cursor and the list focused, and RET on the first row (focus in the
 #      item pane). `u` then puts the first row back to unread for the next capture.
 # Deviations:
@@ -181,7 +181,7 @@ resize() {
 title_has() { title_matches "$1"; }
 
 # use_theme <name>: the theme of the running app, with the screen settled.
-THEME="One Dark"
+THEME="True Dark"
 use_theme() {
   if [ "$THEME" != "$1" ]; then
     THEME=$1
@@ -202,7 +202,7 @@ quiet_shot() {
 step "inbox: setup, the app is launched with the Emacs base and the default settings for the inbox"
 mkdir -p "$RUN/config-backup"
 cp "$SETTINGS_FILE" "$RUN/config-backup/settings-32.json"
-write_settings "One Dark"
+write_settings "True Dark"
 rm -rf "$INBOX"
 # A rescan interval of a day: no periodic rescan happens, so the watcher alone delivers items.
 export BONGOS_INBOX_RESCAN_SECS=86400
@@ -365,7 +365,7 @@ item 12 read decision-default 5770 "bongos/overnight-refactor" "Kept the old mod
 [ "$(file_count new)" = 3 ] || fail "three items should be unread: $(find "$INBOX/new" -type f)"
 [ "$(file_count cur)" = 9 ] || fail "nine items should be read: $(find "$INBOX/cur" -type f)"
 
-write_settings "One Dark"
+write_settings "True Dark"
 # An empty project, so the window does not restore the base flow's panes: the inbox view is all
 # there is in the window.
 mkdir -p "$RUN/inbox-project"
@@ -398,9 +398,9 @@ capture() {
   dump_until "the first design row is not unread again" unread_is 3
 }
 
-capture fullscreen 1280 720 dark "One Dark"
-capture fullscreen 1280 720 light "One Light"
-capture halfscreen 640 720 dark "One Dark"
-capture halfscreen 640 720 light "One Light"
+capture fullscreen 1280 720 dark "True Dark"
+capture fullscreen 1280 720 light "The Inner Light"
+capture halfscreen 640 720 dark "True Dark"
+capture halfscreen 640 720 light "The Inner Light"
 quit_app
 cp "$RUN/config-backup/settings-32.json" "$SETTINGS_FILE"

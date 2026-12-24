@@ -24,6 +24,9 @@ pub mod security_modal;
 pub mod session_buffers;
 pub mod session_projects;
 mod status_bar;
+#[cfg(test)]
+mod status_bar_tests;
+mod status_item_style;
 pub mod tasks;
 mod theme_preview;
 mod toast_layer;
@@ -107,10 +110,7 @@ use project::{
     toolchain_store::ToolchainStoreEvent,
     trusted_worktrees::{RemoteHostLocation, TrustedWorktrees, TrustedWorktreesEvent},
 };
-use remote::{
-    RemoteClientDelegate, RemoteConnection, RemoteConnectionOptions,
-    remote_client::ConnectionIdentifier,
-};
+use remote::RemoteConnectionOptions;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use session::AppSession;
@@ -124,7 +124,15 @@ use sqlez::{
     statement::Statement,
 };
 use status_bar::StatusBar;
-pub use status_bar::{HideStatusItem, StatusItemView, add_hide_button_entry};
+pub use status_bar::{
+    EXTENSION_BUILD_SHRINK, HideStatusItem, KEY_HINT_SHRINK, SERVER_SHRINK, STATUS_DIVIDER_HEIGHT,
+    SlotShrink, StatusGroup, StatusItemView, StatusSlot, TASK_MIN_WIDTH, TASK_SHRINK,
+    add_hide_button_entry,
+};
+pub use status_item_style::{
+    STATUS_ITEM_HEIGHT, STATUS_ITEM_PADDING, StatusText, StatusTone, status_button,
+    status_text_size,
+};
 use std::{
     any::TypeId,
     borrow::Cow,
@@ -287,8 +295,6 @@ actions!(
         OpenFiles,
         /// Opens the current location in terminal.
         OpenInTerminal,
-        /// Opens the component preview.
-        OpenComponentPreview,
         /// Reloads the active item.
         ReloadActiveItem,
         /// Resets all panes in the center group to equal sizes, preserving the split layout.
@@ -1490,6 +1496,8 @@ pub struct Workspace {
     toast_layer: Entity<ToastLayer>,
     titlebar_item: Option<AnyView>,
     bottom_item: Option<AnyView>,
+    /// The height the status bar was last drawn at, for what is laid out above it.
+    status_bar_drawn_height: Rc<Cell<Pixels>>,
     notifications: Notifications,
     suppressed_notifications: HashSet<NotificationId>,
     project: Entity<Project>,
@@ -1525,8 +1533,6 @@ pub struct Workspace {
     /// Whether this workspace's last close left its hidden-buffer items unasked, counting on
     /// another window to keep them.
     kept_hidden_buffers: bool,
-    open_in_dev_container: bool,
-    _dev_container_task: Option<Task<Result<()>>>,
     _panels_task: Option<Task<Result<()>>>,
     multi_workspace: Option<WeakEntity<MultiWorkspace>>,
     /// Shared with the parent `MultiWorkspace` and any sibling workspaces: holds
@@ -1862,7 +1868,6 @@ impl Workspace {
                 *SystemAppearance::global_mut(cx) = SystemAppearance(window_appearance.into());
 
                 theme_settings::reload_theme(cx);
-                theme_settings::reload_icon_theme(cx);
             }),
             cx.on_release({
                 let weak_handle = weak_handle.clone();
@@ -1896,6 +1901,7 @@ impl Workspace {
             toast_layer,
             titlebar_item: None,
             bottom_item: None,
+            status_bar_drawn_height: Rc::new(Cell::new(px(0.))),
             notifications: Notifications::default(),
             suppressed_notifications: HashSet::default(),
             _panels_task: None,
@@ -1936,8 +1942,6 @@ impl Workspace {
             multi_workspace,
             active_workspace_id: None,
             active_worktree_creation: ActiveWorktreeCreation::default(),
-            open_in_dev_container: false,
-            _dev_container_task: None,
             deferred_save_items: Vec::new(),
         }
     }
@@ -2369,6 +2373,21 @@ impl Workspace {
 
     pub fn status_bar_visible(&self, cx: &App) -> bool {
         StatusBarSettings::get_global(cx).show
+    }
+
+    /// The bounds of the center area, as last drawn.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn center_bounds_for_test(&self) -> Bounds<Pixels> {
+        self.bounds
+    }
+
+    /// The height the status bar is drawn at; zero while it is hidden.
+    pub fn status_bar_height(&self, cx: &App) -> Pixels {
+        if self.status_bar_visible(cx) {
+            self.status_bar_drawn_height.get()
+        } else {
+            px(0.)
+        }
     }
 
     pub fn multi_workspace(&self) -> Option<&WeakEntity<MultiWorkspace>> {
@@ -2910,18 +2929,6 @@ impl Workspace {
 
     pub fn set_debugger_provider(&mut self, provider: impl DebuggerProvider + 'static) {
         self.debugger_provider = Some(Arc::new(provider));
-    }
-
-    pub fn set_open_in_dev_container(&mut self, value: bool) {
-        self.open_in_dev_container = value;
-    }
-
-    pub fn open_in_dev_container(&self) -> bool {
-        self.open_in_dev_container
-    }
-
-    pub fn set_dev_container_task(&mut self, task: Task<Result<()>>) {
-        self._dev_container_task = Some(task);
     }
 
     pub fn debugger_provider(&self) -> Option<Arc<dyn DebuggerProvider>> {
@@ -6585,7 +6592,7 @@ impl Workspace {
 
             let Some(task) = task else {
                 anyhow::bail!(
-                    "failed to construct view from leader (maybe from a different version of zed?)"
+                    "failed to construct view from leader (maybe from a different version of bongos?)"
                 );
             };
 
@@ -8129,12 +8136,49 @@ impl Render for Workspace {
                             .children(self.render_notifications(window, cx)),
                     )
                     .when(self.status_bar_visible(cx), |parent| {
-                        parent.child(self.status_bar.clone())
+                        let drawn_height = self.status_bar_drawn_height.clone();
+                        parent.child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .debug_selector(|| "status-bar".into())
+                                .child(
+                                    gpui::canvas(
+                                        move |bounds, window, cx| {
+                                            // A plain refresh is ignored while drawing, so ask
+                                            // for one once the draw is done: whatever is placed
+                                            // above the status bar then follows its new height.
+                                            if drawn_height.replace(bounds.size.height)
+                                                != bounds.size.height
+                                            {
+                                                window.defer(cx, |window, _| window.refresh());
+                                            }
+                                        },
+                                        |_bounds, _state, _window, _cx| {},
+                                    )
+                                    .size_full()
+                                    .absolute()
+                                    .top_0()
+                                    .left_0(),
+                                )
+                                .child(self.status_bar.clone()),
+                        )
                     })
                     .children(self.bottom_item.clone())
                     .child(self.toast_layer.clone()),
             )
     }
+}
+
+/// The height of the status bar of the workspace showing in `window`, for placing a list right
+/// above it. Zero without a workspace.
+pub fn strip_list_lift(window: &Window, cx: &App) -> Pixels {
+    let workspace = if let Some(multi_workspace) = window.root::<MultiWorkspace>() {
+        multi_workspace.map(|multi_workspace| multi_workspace.read(cx).workspace().clone())
+    } else {
+        window.root::<Workspace>().flatten()
+    };
+    workspace.map_or(px(0.), |workspace| workspace.read(cx).status_bar_height(cx))
 }
 
 impl WorkspaceStore {
@@ -8281,10 +8325,12 @@ pub async fn last_opened_workspace_location(
     db: &WorkspaceDb,
     fs: &dyn fs::Fs,
 ) -> Option<(WorkspaceId, SerializedWorkspaceLocation, PathList)> {
-    db.last_workspace(fs)
+    // Saved remote workspaces are skipped silently; their rows stay in the database.
+    db.recent_project_workspaces(fs)
         .await
-        .log_err()
-        .flatten()
+        .log_err()?
+        .into_iter()
+        .find(|workspace| matches!(workspace.location, SerializedWorkspaceLocation::Local))
         .map(|workspace| (workspace.workspace_id, workspace.location, workspace.paths))
 }
 
@@ -8294,9 +8340,13 @@ pub async fn last_session_workspace_locations(
     last_session_window_stack: Option<Vec<WindowId>>,
     fs: &dyn fs::Fs,
 ) -> Option<Vec<SessionWorkspace>> {
-    db.last_session_workspace_locations(last_session_id, last_session_window_stack, fs)
+    let mut workspaces = db
+        .last_session_workspace_locations(last_session_id, last_session_window_stack, fs)
         .await
-        .log_err()
+        .log_err()?;
+    // Saved remote workspaces are skipped silently; their rows stay in the database.
+    workspaces.retain(|workspace| matches!(workspace.location, SerializedWorkspaceLocation::Local));
+    Some(workspaces)
 }
 
 /// How a save prompt names a buffer the session keeps: its path, or
@@ -8448,7 +8498,8 @@ pub async fn apply_restored_multiworkspace_state(
         let mut resolved_groups: Vec<SerializedProjectGroupState> = Vec::new();
         for serialized in project_groups.iter().cloned() {
             let SerializedProjectGroupState { key, expanded } = serialized.into_restored_state();
-            if key.path_list().paths().is_empty() {
+            if key.path_list().paths().is_empty() || key.host().is_some() {
+                // Remote groups are skipped, never deleted from the database.
                 continue;
             }
             let mut resolved_paths = Vec::new();
@@ -8481,7 +8532,7 @@ pub async fn apply_restored_multiworkspace_state(
 }
 
 actions!(
-    zed,
+    bongos,
     [
         /// Opens the bongos log file.
         OpenLog,
@@ -8510,7 +8561,7 @@ pub async fn get_any_active_multi_workspace(
         })
         .await?;
     }
-    activate_any_workspace_window(&mut cx).context("could not open zed")
+    activate_any_workspace_window(&mut cx).context("could not open bongos")
 }
 
 pub fn activate_any_workspace_window(cx: &mut AsyncApp) -> Option<WindowHandle<MultiWorkspace>> {
@@ -8689,7 +8740,7 @@ pub enum WorkspaceMatching {
     /// Match paths against existing worktrees including subdirectories, and
     /// fall back to any existing window if no worktree matched.
     ///
-    /// For example, `zed -a foo/bar` will activate the `bar` workspace if it
+    /// For example, `bongos -a foo/bar` will activate the `bar` workspace if it
     /// exists, otherwise it will open a new window with `foo/bar` as the root.
     MatchSubdirectory,
 }
@@ -8707,7 +8758,6 @@ pub struct OpenOptions {
     pub requesting_window: Option<WindowHandle<MultiWorkspace>>,
     pub open_mode: OpenMode,
     pub env: Option<HashMap<String, String>>,
-    pub open_in_dev_container: bool,
 }
 
 impl Default for OpenOptions {
@@ -8721,7 +8771,6 @@ impl Default for OpenOptions {
             requesting_window: None,
             open_mode: OpenMode::default(),
             env: None,
-            open_in_dev_container: false,
         }
     }
 }
@@ -8944,17 +8993,12 @@ pub fn open_paths(
             }
         }
 
-        let open_in_dev_container = open_options.open_in_dev_container;
-
         let result = if let Some((existing, target_workspace)) = existing {
             let open_task = existing
                 .update(cx, |multi_workspace, window, cx| {
                     window.activate_window();
                     multi_workspace.activate(target_workspace.clone(), None, window, cx);
                     target_workspace.update(cx, |workspace, cx| {
-                        if open_in_dev_container {
-                            workspace.set_open_in_dev_container(true);
-                        }
                         workspace.open_paths(
                             abs_paths,
                             OpenOptions {
@@ -8982,13 +9026,6 @@ pub fn open_paths(
 
             Ok(OpenResult { window: existing, workspace: target_workspace, opened_items: open_task })
         } else {
-            let init = if open_in_dev_container {
-                Some(Box::new(|workspace: &mut Workspace, _window: &mut Window, _cx: &mut Context<Workspace>| {
-                    workspace.set_open_in_dev_container(true);
-                }) as Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + Send>)
-            } else {
-                None
-            };
             let result = cx
                 .update(move |cx| {
                     Workspace::new_local(
@@ -8996,7 +9033,7 @@ pub fn open_paths(
                         app_state.clone(),
                         open_options.requesting_window,
                         open_options.env,
-                        init,
+                        None,
                         open_options.open_mode,
                         cx,
                     )
@@ -9122,64 +9159,6 @@ pub fn create_and_open_local_file(
             })?
             .await?
             .await
-    })
-}
-
-pub fn open_remote_project_with_new_connection(
-    window: WindowHandle<MultiWorkspace>,
-    remote_connection: Arc<dyn RemoteConnection>,
-    cancel_rx: oneshot::Receiver<()>,
-    delegate: Arc<dyn RemoteClientDelegate>,
-    app_state: Arc<AppState>,
-    paths: Vec<PathBuf>,
-    cx: &mut App,
-) -> Task<Result<Vec<Option<Box<dyn ItemHandle>>>>> {
-    cx.spawn(async move |cx| {
-        let (workspace_id, serialized_workspace) =
-            deserialize_remote_project(remote_connection.connection_options(), paths.clone(), cx)
-                .await?;
-
-        let session = match cx
-            .update(|cx| {
-                remote::RemoteClient::new(
-                    ConnectionIdentifier::Workspace(workspace_id.0),
-                    remote_connection,
-                    cancel_rx,
-                    delegate,
-                    cx,
-                )
-            })
-            .await?
-        {
-            Some(result) => result,
-            None => return Ok(Vec::new()),
-        };
-
-        let project = cx.update(|cx| {
-            project::Project::remote(
-                session,
-                app_state.client.clone(),
-                app_state.node_runtime.clone(),
-                app_state.user_store.clone(),
-                app_state.languages.clone(),
-                app_state.fs.clone(),
-                true,
-                cx,
-            )
-        });
-
-        open_remote_project_inner(
-            project,
-            paths,
-            workspace_id,
-            serialized_workspace,
-            app_state,
-            window,
-            None,
-            None,
-            cx,
-        )
-        .await
     })
 }
 

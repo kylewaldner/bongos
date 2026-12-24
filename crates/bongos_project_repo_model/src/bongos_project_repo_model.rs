@@ -3,12 +3,16 @@
 //! state), and the layout of the repository and of the project folder around it. Pure data and
 //! functions; no UI. Only the loader of definitions reads files.
 
+pub mod authority;
 mod change_record;
 pub mod checks;
 pub mod convert;
+mod declared;
 mod definitions;
+pub mod hosted_approvals;
 pub mod layout;
 pub mod moves;
+pub mod release;
 mod split;
 mod summary;
 
@@ -16,6 +20,10 @@ pub use bongos_work_model::{Author, AuthorKind, PersonAtKeyboard};
 pub use change_record::{
     ChangeMeta, CompatibilityMark, LandingFacts, TRAILER_PREFIX, author_kind_word, commit_message,
     parse_trailers, strip_trailers,
+};
+pub use declared::{
+    CODE_REPOSITORY_TABLE, DeclaredRepository, GATE_LAYERS, GATES_TABLE, GateRule, MERGE_METHODS,
+    declaration_problems, declared_repositories, gate_rules,
 };
 pub use definitions::{
     DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, work_tree_from,
@@ -27,17 +35,25 @@ pub use split::{
 pub use summary::{ChangeSummary, EdgeChange, EdgeKind, FileChange, Finding, summarize};
 
 #[cfg(test)]
+mod authority_tests;
+#[cfg(test)]
 mod change_record_tests;
 #[cfg(test)]
 mod checks_tests;
 #[cfg(test)]
 mod convert_tests;
 #[cfg(test)]
+mod declared_tests;
+#[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod hosted_approvals_tests;
 #[cfg(test)]
 mod layout_tests;
 #[cfg(test)]
 mod moves_tests;
+#[cfg(test)]
+mod release_tests;
 #[cfg(test)]
 mod split_tests;
 #[cfg(test)]

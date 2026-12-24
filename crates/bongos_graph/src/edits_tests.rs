@@ -17,7 +17,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::Author;
 use bongos_project_repo_model::ChangeMeta;
-use bongos_work::NeedsYouSource as _;
+use bongos_work_engine::registry_engine::NeedsYouSource as _;
 use bongos_workflow::NodeStatusSource as _;
 use bongos_workflow::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, GraphEditRequest, GraphEditSink as _, SubmittedNote,
@@ -1133,4 +1133,138 @@ async fn a_submission_the_record_does_not_take_is_refused_and_never_lands(cx: &m
     assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
     assert_eq!(open_changes(&world, &run), 0);
     assert!(!working_copies_left(&world));
+}
+
+/// The request of a step's field `field` whose batch creates `reference` with `goal` under the
+/// run's task, as a tool call of the step makes it (`create_children#<token>`): nothing of it is
+/// recorded by the engine.
+fn field_request(
+    world: &World,
+    submission: &GraphEditSubmission,
+    field: &str,
+    reference: &str,
+    goal: &str,
+) -> GraphEditRequest {
+    let mut request = world.request(GraphEditSubmission {
+        batch: json!({ "ops": [
+            { "op": "create", "ref": reference, "parent": RUN_TASK, "goal": goal },
+        ]}),
+        ..submission.clone()
+    });
+    request.field = field.to_string();
+    request
+}
+
+// Two calls of one step, each its own field of the same key and attempt: they land as two changes
+// in order, and the second is never answered with the first's landing.
+#[gpui::test]
+async fn two_fields_of_one_key_land_as_two_changes_in_order(cx: &mut TestAppContext) {
+    let mut world = World::new(cx, Approval::Hook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, unused" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+
+    let one = field_request(
+        &world,
+        &submission,
+        "create_children#1",
+        "api",
+        "Design the API",
+    );
+    let first = submit_request(&world, one, cx).await;
+    let two = field_request(
+        &world,
+        &submission,
+        "create_children#2",
+        "ui",
+        "Design the UI",
+    );
+    let second = submit_request(&world, two, cx).await;
+
+    let (
+        GraphEditReceipt::Landed { commit: one, .. },
+        GraphEditReceipt::Landed { commit: two, .. },
+    ) = (&first, &second)
+    else {
+        panic!("two landings: {first:?} {second:?}");
+    };
+    assert_ne!(landed_change(&first), landed_change(&second));
+    assert_eq!(created(&first).keys().collect::<Vec<_>>(), ["api"]);
+    assert_eq!(created(&second).keys().collect::<Vec<_>>(), ["ui"]);
+    assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), *two);
+    assert_eq!(git(&world.repo, &["rev-parse", &format!("{two}~1")]), *one);
+    assert_eq!(
+        git(&world.repo, &["rev-parse", &format!("{one}~1")]),
+        before
+    );
+    for slug in ["design-the-api", "design-the-ui"] {
+        assert_eq!(tasks_named(&world, slug), 1, "{slug}");
+    }
+    assert_eq!(open_changes(&world, &run), 0);
+}
+
+// Two fields of one key waiting for approval at once each keep their landing: both show, and a
+// stopped run abandons both.
+#[gpui::test]
+async fn two_fields_of_one_key_waiting_to_land_are_both_abandoned_when_the_run_stops(
+    cx: &mut TestAppContext,
+) {
+    let mut world = World::new(cx, Approval::ClosedHook);
+    let before = git(&world.repo, &["rev-parse", MAIN_BRANCH]);
+    let mut events = world.repo.landing_events();
+    let run = world.add_run(
+        definition("own-subtree"),
+        json!({ "ops": [{ "op": "set", "task": "a", "goal": "Goal a, unused" }] }),
+    );
+    let [submission] = world.tick_to_submissions().try_into().unwrap();
+    let waiting = |event: &LandingEvent| matches!(event, LandingEvent::Waiting { reason, .. } if reason.starts_with("waiting for approval"));
+
+    let sink = world.sink.clone();
+    let one = field_request(
+        &world,
+        &submission,
+        "create_children#1",
+        "api",
+        "Design the API",
+    );
+    let first = cx.update(|cx| sink.submit(one, cx));
+    let (first_change, _) = wait_for_event(&mut events, |_, event| waiting(event)).await;
+    let two = field_request(
+        &world,
+        &submission,
+        "create_children#2",
+        "ui",
+        "Design the UI",
+    );
+    let second = cx.update(|cx| sink.submit(two, cx));
+    let (second_change, _) = wait_for_event(&mut events, |change, event| {
+        change != first_change && waiting(event)
+    })
+    .await;
+
+    let pending = world.sink.pending();
+    assert_eq!(pending.borrow().len(), 2);
+    let line = cx.update(|cx| LandingStatus(pending.clone()).status(&run, &plan_key(), cx));
+    assert_eq!(line.unwrap().line, approval_wait_line(PROJECT_TITLE));
+
+    cx.update(|cx| sink.run_stopped(&run, cx));
+    let (first, second) = futures::join!(first, second);
+    for receipt in [&first, &second] {
+        assert!(
+            matches!(receipt, GraphEditReceipt::Refused { .. }),
+            "{receipt:?}"
+        );
+    }
+    for change in [&first_change, &second_change] {
+        assert_eq!(
+            world.repo.change(change).unwrap().unwrap().state,
+            ChangeState::Abandoned
+        );
+    }
+    assert!(pending.borrow().is_empty());
+    assert_eq!(git(&world.repo, &["rev-parse", MAIN_BRANCH]), before);
+    assert_eq!(open_changes(&world, &run), 0);
 }

@@ -1,0 +1,187 @@
+//! The one place that talks to the code-hosting provider.
+//!
+//! This crate is UI-free. [`Forge`] is the object-safe trait callers hold as `Arc<dyn Forge>`;
+//! [`GhForge`] implements it by running the `gh` command line tool, and [`FakeForge`] implements
+//! it in memory for tests. Every call carries its own [`CallOptions`], so a token given to one call
+//! never reaches another. No method returns the value of a secret.
+
+mod classify;
+mod fake;
+mod gh;
+mod types;
+
+pub use classify::{ForgeError, classify};
+pub use fake::{FakeForge, ForgeCall};
+pub use gh::{
+    GhForge, actions_permissions_args, branch_required_checks_args, branch_rules_args,
+    environment_create_args, environment_secret_names_args, environment_view_args, file_view_args,
+    owner_view_args, pr_find_args, pr_open_args, pr_view_args, repo_organization_secret_names_args,
+    repo_view_args, run_cancel_args, run_jobs_args, run_view_args, runs_list_args,
+    secret_names_args, secret_set_args, selected_actions_args, workflow_disable_args,
+    workflow_dispatch_args, workflow_enable_args, workflow_view_args,
+};
+pub use types::*;
+
+/// Everything the app asks of the provider. Methods block; call them from a background thread.
+pub trait Forge: Send + Sync {
+    /// Opens a pull request and returns it.
+    fn pr_open(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        request: &PrRequest,
+    ) -> Result<PrInfo, ForgeError>;
+    /// Finds the newest pull request whose head is `head_branch`, in any state.
+    fn pr_find(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        head_branch: &str,
+    ) -> Result<Option<PrInfo>, ForgeError>;
+    /// Reads one pull request by number.
+    fn pr_view(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+    ) -> Result<PrInfo, ForgeError>;
+    /// Starts a workflow run on `git_ref` with string inputs.
+    fn workflow_dispatch(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        workflow: &str,
+        git_ref: &str,
+        inputs: &[(String, String)],
+    ) -> Result<(), ForgeError>;
+    fn workflow_enable(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        workflow: &str,
+    ) -> Result<(), ForgeError>;
+    fn workflow_disable(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        workflow: &str,
+    ) -> Result<(), ForgeError>;
+    fn workflow_view(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        workflow: &str,
+    ) -> Result<WorkflowInfo, ForgeError>;
+    /// Lists the newest runs of a workflow file, newest first.
+    fn runs_list(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        workflow: &str,
+        limit: u32,
+    ) -> Result<Vec<RunInfo>, ForgeError>;
+    fn run_view(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        run_id: u64,
+    ) -> Result<RunInfo, ForgeError>;
+    fn run_cancel(&self, opts: &CallOptions, repo: &RepoRef, run_id: u64)
+    -> Result<(), ForgeError>;
+    /// The jobs of one run, in the order the provider lists them.
+    fn run_jobs(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        run_id: u64,
+    ) -> Result<Vec<JobInfo>, ForgeError>;
+    /// Names of the secrets in a scope. Values are never readable through this crate.
+    fn secret_names(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        scope: &SecretScope,
+    ) -> Result<Vec<String>, ForgeError>;
+    /// Creates the environment if needed and stores the secret `name` in it. Write only.
+    fn environment_put(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        environment: &str,
+        name: &str,
+        value: &str,
+    ) -> Result<(), ForgeError>;
+    fn repo_view(&self, opts: &CallOptions, repo: &RepoRef) -> Result<RepoInfo, ForgeError>;
+    /// Whether `owner` is a personal account (`false` for an organization).
+    fn owner_is_user(&self, opts: &CallOptions, owner: &str) -> Result<bool, ForgeError>;
+    /// Reads a text file at `git_ref`.
+    fn file_view(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        path: &str,
+        git_ref: &str,
+    ) -> Result<FileContent, ForgeError>;
+    /// Reads an environment. A missing environment is `Ok` with `exists: false`.
+    fn environment_view(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _environment: &str,
+    ) -> Result<EnvironmentInfo, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Names of the secrets of one environment (names only).
+    fn environment_secret_names(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _environment: &str,
+    ) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Names of the organization secrets the repository can use.
+    fn repo_organization_secret_names(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+    ) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// The required status check contexts of a branch's protection, without duplicates. A branch
+    /// with no protection (HTTP 404) has none.
+    fn branch_required_checks(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _branch: &str,
+    ) -> Result<Vec<String>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// The rules (from rulesets) that apply to a branch.
+    fn branch_rules(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _branch: &str,
+    ) -> Result<Vec<BranchRule>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    fn actions_permissions(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+    ) -> Result<ActionsPermissions, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    fn selected_actions(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+    ) -> Result<SelectedActions, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+}
+
+#[cfg(test)]
+mod tests;

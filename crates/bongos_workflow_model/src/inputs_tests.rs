@@ -8,7 +8,9 @@ use bongos_work_model::{
 };
 
 use crate::definition::{Definition, parse};
-use crate::inputs::{Input, InputValue, OVERRIDE_SOURCE, resolve, shared_artifact_paths};
+use crate::inputs::{
+    Input, InputValue, OVERRIDE_SOURCE, resolve, resolve_declared, shared_artifact_paths,
+};
 
 fn definition(inputs: &str) -> Definition {
     let text = format!(
@@ -334,4 +336,140 @@ fn a_project_subject_input_that_reads_the_task_is_an_error() {
     let error = resolve(&todo, None, &tree, None, &BTreeMap::new()).unwrap_err();
     assert_eq!(error.input, "todo");
     assert_eq!(error.from, "todo.name");
+}
+
+#[test]
+fn merge_method_is_the_declared_one_and_squash_when_none_is_declared() {
+    let (tree, leaf) = fixture();
+    let definition = definition(r#"method = { type = "text", from = "task.merge_method" }"#);
+    let method = |declared: Option<&str>| {
+        let inputs = resolve_declared(
+            &definition,
+            Some(&leaf),
+            &tree,
+            None,
+            &BTreeMap::new(),
+            declared,
+        )
+        .unwrap();
+        inputs[0].value.clone()
+    };
+    let text = |text: &str| Some(InputValue::Text(text.to_string()));
+    assert_eq!(method(Some("rebase")), text("rebase"));
+    assert_eq!(method(Some("merge")), text("merge"));
+    assert_eq!(method(Some("squash")), text("squash"));
+    assert_eq!(method(None), text("squash"));
+    // A declaration that is not a method is no declaration.
+    assert_eq!(method(Some("fast")), text("squash"));
+    // Plain `resolve` has no declaration.
+    let inputs = resolve(&definition, Some(&leaf), &tree, None, &BTreeMap::new()).unwrap();
+    assert_eq!(inputs[0].value, text("squash"));
+}
+
+const GROUP_BRANCH_INPUTS: &str = r#"name = { type = "text", from = "task.group_branch.name", required = false }
+landing = { type = "text", from = "task.group_branch.landing", required = false }
+default = { type = "text", from = "task.group_branch.default_branch", required = false }
+retries = { type = "text", from = "task.group_branch.landing_retries", required = false }"#;
+
+/// A project whose top holds a branch-owning group `group/parser` (based on `release`, landing
+/// direct with 4 retries) with the parser leaf under it, and a leaf outside any group.
+fn group_fixture() -> (WorkTree, Task, Task, Task) {
+    let leaf = task(LEAF_DIR, Some(leaf_file()), &["task.toml"], None);
+    let outside = task(
+        "/root/projects/p/tasks/outside",
+        Some(leaf_file()),
+        &["task.toml"],
+        None,
+    );
+    let mut group_file = TaskFile::new("The parser group", Kind::Other);
+    group_file.base = Some("release".to_string());
+    group_file.group_branch = Some(Box::new(bongos_work_model::GroupBranch {
+        name: "group/parser".to_string(),
+        repository: None,
+        landing: Some(bongos_work_model::LandingMode::Direct),
+        landing_retries: Some(4),
+        update_when_behind: None,
+        design_workflow: None,
+        finish_workflow: None,
+        extra: Extra::new(),
+    }));
+    let mut group = task(
+        "/root/projects/p/tasks/parser",
+        Some(group_file),
+        &["task.toml"],
+        None,
+    );
+    group.children.push(leaf.clone());
+    let mut top = task(
+        "/root/projects/p",
+        Some(TaskFile::new("The project", Kind::Other)),
+        &["task.toml"],
+        None,
+    );
+    top.children.push(group.clone());
+    top.children.push(outside.clone());
+    (tree(top), group, leaf, outside)
+}
+
+#[test]
+fn group_branch_sources_read_the_group_itself_or_the_nearest_group_above() {
+    let (tree, group, leaf, outside) = group_fixture();
+    let definition = definition(GROUP_BRANCH_INPUTS);
+    for task in [&group, &leaf] {
+        let inputs = resolve(&definition, Some(task), &tree, None, &BTreeMap::new()).unwrap();
+        assert_eq!(
+            value(&inputs, "name"),
+            text("group/parser"),
+            "{}",
+            task.slug
+        );
+        assert_eq!(value(&inputs, "landing"), text("direct"), "{}", task.slug);
+        assert_eq!(value(&inputs, "default"), text("release"), "{}", task.slug);
+        assert_eq!(value(&inputs, "retries"), text("4"), "{}", task.slug);
+        assert_eq!(
+            inputs[0].source, "task.group_branch.name",
+            "the source is recorded"
+        );
+    }
+    let inputs = resolve(&definition, Some(&outside), &tree, None, &BTreeMap::new()).unwrap();
+    assert!(
+        inputs.iter().all(|input| input.value.is_none()),
+        "a task in no branch group has no group branch: {inputs:?}"
+    );
+}
+
+#[test]
+fn group_branch_landing_and_retries_have_no_value_when_the_group_declares_none() {
+    let (mut tree, _, _, _) = group_fixture();
+    let group = &mut tree.projects[0].task.children[0];
+    let file = group.file.as_mut().unwrap();
+    file.base = None;
+    let declared = file.group_branch.as_mut().unwrap();
+    declared.landing = None;
+    declared.landing_retries = None;
+    let group = group.clone();
+    let definition = definition(GROUP_BRANCH_INPUTS);
+    let inputs = resolve(&definition, Some(&group), &tree, None, &BTreeMap::new()).unwrap();
+    assert_eq!(value(&inputs, "name"), text("group/parser"));
+    assert_eq!(value(&inputs, "landing"), None);
+    assert_eq!(value(&inputs, "default"), None);
+    assert_eq!(value(&inputs, "retries"), None);
+}
+
+#[test]
+fn group_branch_landing_and_retries_fall_back_to_the_projects_task_groups_defaults() {
+    let (mut tree, _, _, _) = group_fixture();
+    let mut project = bongos_work_model::ProjectFile::new("p");
+    project.extra =
+        toml::from_str("[task_groups]\nlanding = \"pull-request\"\nlanding_retries = 7").unwrap();
+    tree.projects[0].file = Some(project);
+    let group = &mut tree.projects[0].task.children[0];
+    let declared = group.file.as_mut().unwrap().group_branch.as_mut().unwrap();
+    declared.landing = None;
+    declared.landing_retries = None;
+    let group = group.clone();
+    let definition = definition(GROUP_BRANCH_INPUTS);
+    let inputs = resolve(&definition, Some(&group), &tree, None, &BTreeMap::new()).unwrap();
+    assert_eq!(value(&inputs, "landing"), text("pull-request"));
+    assert_eq!(value(&inputs, "retries"), text("7"));
 }

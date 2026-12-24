@@ -14,7 +14,8 @@
 //! passes again, until the condition is satisfied, fails, or `with.give_up_minutes` (default 7
 //! days) pass, which ends the try with "wait timed out". Its other `with` keys are `condition`,
 //! `pr`, `command` (an argv list), `merge_is_ship` and `env`: the names of the writer's variables
-//! the wait's process gets besides its own (a name that is not set is skipped).
+//! the wait's process gets besides its own (a name that is not set is skipped). Text values are
+//! expanded first (`{{inputs.x}}`, `{{nodes.n.f}}`), a name with no value left as written.
 //!
 //! How the passes start is decided once, in `start` before the poll thread (a wait that runs no
 //! process needs no decision): the wait's sandbox policy (see [`builtin_wait`]) and the sandbox
@@ -24,9 +25,9 @@
 //! runtime asks or refuses before anything runs, and one answer covers the run's program nodes
 //! and waits alike.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use bongos_workflow_model::unsandboxed;
@@ -63,6 +64,40 @@ const GH_VARS: &[&str] = &[
     "GITHUB_ENTERPRISE_TOKEN",
 ];
 
+/// Variables a node never receives through `with.env`, whatever the project declares: the usual
+/// names of the project and Actions tokens, and the Actions runtime credentials a hosted job has.
+const ENGINE_ONLY_FALLBACK: &[&str] = &[
+    "PROJECT_TOKEN",
+    "ACTIONS_TOKEN",
+    "ACTIONS_RUNTIME_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_TOKEN",
+    "ACTIONS_ID_TOKEN_REQUEST_URL",
+    "ACTIONS_CACHE_URL",
+    "ACTIONS_RESULTS_URL",
+];
+
+/// The engine-only secrets the open project declares (its project, wake and Actions token
+/// names), kept current by the crate that reads the hosted settings
+/// ([`set_engine_only_secrets`]).
+static ENGINE_ONLY: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
+
+/// Sets the declared engine-only secrets a `wait` node refuses in `with.env`, besides the fixed
+/// ones; an empty name is ignored. A later call replaces the earlier names.
+pub fn set_engine_only_secrets(names: impl IntoIterator<Item = String>) {
+    *ENGINE_ONLY.write().unwrap_or_else(PoisonError::into_inner) =
+        names.into_iter().filter(|name| !name.is_empty()).collect();
+}
+
+/// Whether `name` is a variable only the engine may hold: a declared engine-only secret or one
+/// of the fixed names.
+pub fn is_engine_only_secret(name: &str) -> bool {
+    ENGINE_ONLY_FALLBACK.contains(&name)
+        || ENGINE_ONLY
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(name)
+}
+
 /// The refusal when a `gh` condition has no host to reach.
 pub const NO_GH_HOST: &str =
     "cannot tell which host gh needs; declare permissions.network on the wait node";
@@ -75,7 +110,8 @@ const DEFAULT_GIVE_UP: Duration = Duration::from_secs(7 * 24 * 60 * 60);
 /// The longest a sleeping wait goes without looking at whether it was stopped.
 const SLEEP_SLICE: Duration = Duration::from_secs(1);
 
-/// Registers the `merge` and `wait` built-ins in the global registry.
+/// Registers the `merge`, `wait`, `publish`, `group-update`, `group-give-back`, `land-group` and
+/// `group-finish-guard` built-ins in the global registry.
 pub fn register(cx: &mut gpui::App) {
     let merge = MergeNode::new(Git::new("git"));
     follow_checkouts(merge.checkouts.clone(), cx);
@@ -85,6 +121,13 @@ pub fn register(cx: &mut gpui::App) {
         Arc::new(WaitNode::new(Arc::new(SystemClock::new()), "gh")),
         cx,
     );
+    let publish = crate::builtin_publish::PublishNode::new(Arc::new(bongos_forge::GhForge::new()));
+    publish.follow_landing(cx);
+    BuiltinNodes::register(crate::builtin_publish::PUBLISH_USE, Arc::new(publish), cx);
+    crate::builtin_group_update::register(cx);
+    crate::builtin_land_group::register(cx);
+    crate::builtin_group_give_back::register(cx);
+    crate::builtin_group_guard::register(cx);
 }
 
 /// The primary checkout of each repository of `work.repositories` by name, kept current with the
@@ -92,33 +135,114 @@ pub fn register(cx: &mut gpui::App) {
 fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
     use ::settings::Settings as _;
     fn read(cx: &gpui::App) -> BTreeMap<String, PathBuf> {
-        let Some(settings) = bongos_work::WorkSettings::try_get(cx) else {
+        if bongos_work::WorkSettings::try_get(cx).is_none() {
             return BTreeMap::new();
-        };
-        settings
-            .repositories
+        }
+        bongos_work::repositories_engine::RepositorySource::checked_out(cx)
             .iter()
             .map(|repository| {
                 (
                     repository.name.clone(),
-                    bongos_work::expand_home(&repository.path),
+                    bongos_work::worktrees_engine::expand_home(&repository.path),
                 )
             })
             .collect()
     }
     if cx.has_global::<::settings::SettingsStore>() {
         *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
+        let open = bongos_work::OpenProjectRepos::global(cx);
+        let open_ships = open.clone();
+        crate::repo_access::set_open_declared(move || open_declared_access(&open));
+        crate::repo_access::set_open_ships(move || open_declared_ships(&open_ships));
+        crate::repo_access::set_declared(declared_access(cx));
+        crate::repo_access::set_ships(repository_ships(cx));
         cx.observe_global::<::settings::SettingsStore>(move |cx| {
             *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
+            crate::repo_access::set_declared(declared_access(cx));
+            crate::repo_access::set_ships(repository_ships(cx));
         })
         .detach();
     }
 }
 
+/// The declared repositories that have a URL and a token, for [`crate::repo_access`].
+fn declared_access(cx: &gpui::App) -> Vec<crate::repo_access::RepoAccess> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_none() {
+        return Vec::new();
+    }
+    bongos_work::repositories_engine::RepositorySource::all(cx)
+        .into_iter()
+        .filter_map(|repository| {
+            Some(crate::repo_access::RepoAccess {
+                name: repository.name,
+                url: repository.url?,
+                token: repository.token?,
+            })
+        })
+        .collect()
+}
+
+/// Each repository's `merge_is_ship`, as the settings and the open projects had them.
+fn repository_ships(cx: &gpui::App) -> Vec<(String, bool)> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_none() {
+        return Vec::new();
+    }
+    bongos_work::repositories_engine::RepositorySource::all(cx)
+        .into_iter()
+        .map(|repository| (repository.name, repository.merge_is_ship))
+        .collect()
+}
+
+/// Each repository's `merge_is_ship` as the projects open in `open` declare it now, the first
+/// declaration of a name winning.
+fn open_declared_ships(open: &bongos_work::OpenProjectRepos) -> Vec<(String, bool)> {
+    let mut found: Vec<(String, bool)> = Vec::new();
+    for loaded in open.list() {
+        let Some(project) = loaded.definitions().project.clone() else {
+            continue;
+        };
+        for declared in bongos_project_repo_model::declared_repositories(&project) {
+            if !found.iter().any(|(name, _)| *name == declared.name) {
+                found.push((declared.name, declared.merge_is_ship));
+            }
+        }
+    }
+    found
+}
+
+/// The repositories with a URL and a token that the projects open in `open` declare now, the first
+/// declaration of a name winning.
+pub(crate) fn open_declared_access(
+    open: &bongos_work::OpenProjectRepos,
+) -> Vec<crate::repo_access::RepoAccess> {
+    let mut found: Vec<crate::repo_access::RepoAccess> = Vec::new();
+    for loaded in open.list() {
+        let Some(project) = loaded.definitions().project.clone() else {
+            continue;
+        };
+        for declared in bongos_project_repo_model::declared_repositories(&project) {
+            let Some(token) = declared.token.filter(|token| !token.is_empty()) else {
+                continue;
+            };
+            if declared.url.is_empty() || found.iter().any(|known| known.name == declared.name) {
+                continue;
+            }
+            found.push(crate::repo_access::RepoAccess {
+                name: declared.name,
+                url: declared.url,
+                token,
+            });
+        }
+    }
+    found
+}
+
 /// The primary checkout of each repository by name.
 type Checkouts = Arc<Mutex<BTreeMap<String, PathBuf>>>;
 
-type TryId = (String, NodeKey, u32);
+pub(crate) type TryId = (String, NodeKey, u32);
 
 #[derive(Default)]
 struct TryState {
@@ -132,7 +256,7 @@ struct TryState {
 
 /// The tries a built-in runs on threads, and the ones that ended.
 #[derive(Clone, Default)]
-struct Tries(Arc<(Mutex<TryState>, Condvar)>);
+pub(crate) struct Tries(Arc<(Mutex<TryState>, Condvar)>);
 
 impl Tries {
     fn lock(&self) -> std::sync::MutexGuard<'_, TryState> {
@@ -161,11 +285,11 @@ impl Tries {
         self.0.1.notify_all();
     }
 
-    fn poll(&self) -> Vec<Finish> {
+    pub(crate) fn poll(&self) -> Vec<Finish> {
         std::mem::take(&mut self.lock().finished)
     }
 
-    fn stop(&self, tries: &[(String, NodeKey)]) {
+    pub(crate) fn stop(&self, tries: &[(String, NodeKey)]) {
         let mut state = self.lock();
         let matches = |run: &str, key: &NodeKey| {
             tries
@@ -185,7 +309,7 @@ impl Tries {
     }
 
     /// Runs `work` on a thread and reports its result as the end of `id`.
-    fn spawn(
+    pub(crate) fn spawn(
         &self,
         id: TryId,
         work: impl FnOnce(&Tries, &TryId) -> Result<Value, Failure> + Send + 'static,
@@ -218,7 +342,7 @@ impl Tries {
     }
 
     #[cfg(test)]
-    fn wait_for(&self, count: usize) -> Vec<Finish> {
+    pub(crate) fn wait_for(&self, count: usize) -> Vec<Finish> {
         let mut state = self.lock();
         while state.finished.len() < count {
             state = self.0.1.wait(state).unwrap_or_else(PoisonError::into_inner);
@@ -229,7 +353,7 @@ impl Tries {
     /// Blocks until `count` tries ended in all, polled or not; panics after a minute, so a try
     /// that never started fails its test instead of hanging it.
     #[cfg(test)]
-    fn wait_ended(&self, count: usize) {
+    pub(crate) fn wait_ended(&self, count: usize) {
         let (state, timeout) = self
             .0
             .1
@@ -245,15 +369,15 @@ impl Tries {
     }
 }
 
-fn failure(reason: FailureReason, key: &NodeKey, detail: impl Into<String>) -> Failure {
+pub(crate) fn failure(reason: FailureReason, key: &NodeKey, detail: impl Into<String>) -> Failure {
     Failure::new(reason, Some(key.clone()), detail)
 }
 
-fn invalid(key: &NodeKey, detail: impl Into<String>) -> Failure {
+pub(crate) fn invalid(key: &NodeKey, detail: impl Into<String>) -> Failure {
     failure(FailureReason::ProgramResultInvalid, key, detail)
 }
 
-fn binding<'a>(start: &BuiltinStart<'a>) -> Result<&'a RunBinding, Failure> {
+pub(crate) fn binding<'a>(start: &BuiltinStart<'a>) -> Result<&'a RunBinding, Failure> {
     start.binding.ok_or_else(|| {
         failure(
             FailureReason::WorktreeUnavailable,
@@ -263,7 +387,7 @@ fn binding<'a>(start: &BuiltinStart<'a>) -> Result<&'a RunBinding, Failure> {
     })
 }
 
-fn node_with<'a>(start: &BuiltinStart<'a>) -> Result<&'a toml::Table, Failure> {
+pub(crate) fn node_with<'a>(start: &BuiltinStart<'a>) -> Result<&'a toml::Table, Failure> {
     start
         .definition
         .node(&start.key.node)
@@ -565,6 +689,9 @@ pub struct WaitNode {
     /// How a sandboxed pass sets up its sandbox, [`builtin_wait::wrap_in_sandbox`] unless a test
     /// says otherwise.
     sandbox_wrap: SandboxWrap,
+    /// The declared engine-only secrets `with.env` refuses besides the fixed ones; `None` reads
+    /// the process's set ([`set_engine_only_secrets`]).
+    engine_only: Option<BTreeSet<String>>,
 }
 
 impl WaitNode {
@@ -577,6 +704,20 @@ impl WaitNode {
             git: Git::new("git"),
             vars: Arc::new(|name| std::env::var(name).ok()),
             sandbox_wrap: builtin_wait::wrap_in_sandbox,
+            engine_only: None,
+        }
+    }
+
+    /// Refuses `names` in `with.env` (besides the fixed names) instead of the process's set.
+    pub fn with_engine_only_secrets(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.engine_only = Some(names.into_iter().filter(|name| !name.is_empty()).collect());
+        self
+    }
+
+    fn refuses_in_env(&self, name: &str) -> bool {
+        match &self.engine_only {
+            Some(declared) => ENGINE_ONLY_FALLBACK.contains(&name) || declared.contains(name),
+            None => is_engine_only_secret(name),
         }
     }
 
@@ -616,7 +757,13 @@ impl WaitNode {
     /// The first pass's request, and the poll interval.
     fn request(&self, start: &BuiltinStart<'_>) -> Result<(WaitRequest, Duration), Failure> {
         let binding = binding(start)?;
-        let with = node_with(start)?;
+        // `{{inputs.x}}` and `{{nodes.n.f}}` in `with` read the run's inputs and the results of
+        // the nodes that finished, so `pr = "{{nodes.publish.pr}}"` is the published pull request.
+        let with = &crate::dispatch_program::program_settings(
+            node_with(start)?,
+            &binding.inputs,
+            start.state,
+        );
         let key = start.key;
         let condition = with
             .get("condition")
@@ -666,6 +813,12 @@ impl WaitNode {
                 })
                 .ok_or_else(|| invalid(key, "`with.env` must be a list of variable names"))?,
         };
+        if let Some(name) = names.iter().find(|name| self.refuses_in_env(name)) {
+            return Err(invalid(
+                key,
+                format!("`with.env` cannot pass the engine-only secret {name}"),
+            ));
+        }
         let mut env = BTreeMap::new();
         let gh_vars = if condition.uses_gh() { GH_VARS } else { &[] };
         for name in BASE_VARS
@@ -678,6 +831,19 @@ impl WaitNode {
             if let Some(value) = (self.vars)(name) {
                 env.insert(name.to_string(), value);
             }
+        }
+        if condition.uses_gh() {
+            let declared = crate::repo_access::declared();
+            let access =
+                crate::repo_access::task_access(&declared, &binding.setup.repositories, &|| {
+                    task_remote_url(&self.git, binding)
+                });
+            crate::repo_access::use_repository_token(
+                &mut env,
+                &declared,
+                access.as_ref(),
+                &*self.vars,
+            );
         }
         let interval = minutes("interval_minutes", DEFAULT_INTERVAL)?.max(Duration::from_secs(60));
         let give_up = minutes("give_up_minutes", DEFAULT_GIVE_UP)?;
@@ -697,10 +863,16 @@ impl WaitNode {
                     .unwrap_or_default()
                     .to_string(),
                 command,
-                merge_is_ship: with
-                    .get("merge_is_ship")
-                    .and_then(toml::Value::as_bool)
-                    .unwrap_or(false),
+                // `with.merge_is_ship` when given, else the task's own (as a `deploy` wait of
+                // `ship PR`, which names none, needs it).
+                merge_is_ship: match with.get("merge_is_ship") {
+                    Some(value) => value.as_bool().unwrap_or(false),
+                    None => crate::repo_access::merge_is_ship(
+                        &binding.setup.repositories,
+                        crate::builtin_publish::task_file(binding)
+                            .and_then(|task| task.merge_is_ship),
+                    ),
+                },
                 scratch: scratch_dir(binding, key, start.try_number),
                 worktree,
                 gh: self.gh.clone(),

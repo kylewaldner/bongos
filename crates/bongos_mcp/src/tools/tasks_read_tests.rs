@@ -103,6 +103,7 @@ fn step(scope: Scope, project: Option<&str>, task: Option<&str>) -> SessionIdent
             node: "n".into(),
             workflow: "w".into(),
             scope,
+            own_subtree_edits: false,
         },
         project,
         task,

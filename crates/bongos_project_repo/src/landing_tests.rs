@@ -138,7 +138,8 @@ fn a_landing_is_one_squashed_commit_with_subject_body_and_trailers() {
         trailer(&message, "Bongos-Checks").as_deref(),
         Some(
             "schema=pass, no-state=pass, no-cycle=pass, references=pass, \
-             started-unchanged=pass, size-and-kind=pass, secrets=pass, approval=pass"
+             started-unchanged=pass, group-branches=pass, size-and-kind=pass, secrets=pass, \
+             protected-changes=pass, hosted-protected=pass, release-pin=pass, declarations-valid=pass, approval=pass"
         )
     );
     assert_eq!(
@@ -371,7 +372,7 @@ fn two_simultaneous_landings_serialize_and_the_second_lands_rebased() {
     let results = repo
         .check_results_on(&second.change_id, &landed_tree)
         .unwrap();
-    assert_eq!(results.len(), 8, "{results:?}");
+    assert_eq!(results.len(), 13, "{results:?}");
     assert!(
         results
             .iter()
@@ -730,21 +731,21 @@ fn check_only_runs_the_checks_without_queueing_or_landing() {
     let LandingResult::Checked { checks, .. } = result else {
         panic!("expected check results, got {result:?}");
     };
-    assert_eq!(checks.len(), 8);
+    assert_eq!(checks.len(), 13);
     assert_eq!(checks[0].check, "schema");
-    assert_eq!(checks[7].check, "approval");
+    assert_eq!(checks[12].check, "approval");
     assert!(
         matches!(&checks[0].outcome, crate::CheckOutcome::Fail { message, .. } if message.contains("junk.txt"))
     );
     assert!(
-        checks[1..7]
+        checks[1..8]
             .iter()
             .all(|result| result.outcome == crate::CheckOutcome::Pass),
         "{checks:?}"
     );
     // A check is no approval: nobody approved the change yet.
     assert!(matches!(
-        &checks[7].outcome,
+        &checks[12].outcome,
         crate::CheckOutcome::NoVerdict { reason, .. } if reason.starts_with("waiting for approval")
     ));
     assert_eq!(main_commit(&repo), before);
@@ -1314,4 +1315,41 @@ fn a_landed_malformed_compatibility_line_stays_and_the_change_is_unmarked() {
         "{message}"
     );
     assert_eq!(trailer(&message, "Bongos-Compatibility"), None);
+}
+
+#[test]
+fn under_the_local_route_an_outside_commit_is_still_recorded_and_landings_refuse() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let system = Arc::new(crate::LocalAuthority::new(
+        bongos_project_repo_model::authority::EngineId::new("engine-a").unwrap(),
+        bongos_project_repo_model::authority::AuthorityRecord::default(),
+    ));
+    repo.use_authority(system);
+    assert!(matches!(
+        crate::AuthoritySystem::landing(repo.opened_authority().unwrap().as_ref()),
+        crate::LandingRoute::LocalQueue
+    ));
+    let author = person();
+    let first = new_copy(&repo, "first-change-0000", &author);
+    add_task(&first, "first", "f1");
+    let before = landed(land(&repo, &first, &author));
+
+    let outside = crate::test_support::outside_document(&repo, "note.md", "an edit made with git");
+    let crate::MasterStatus::Outside(seen) = block_on(repo.check_master()).unwrap() else {
+        panic!("expected an outside change");
+    };
+    assert_eq!(seen.commit, outside);
+    assert_eq!(repo.outside_change().unwrap().unwrap().commit, outside);
+
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    assert_eq!(
+        land(&repo, &copy, &author),
+        LandingResult::Refused {
+            reasons: vec![crate::UNAPPROVED_OUTSIDE_CHANGE.to_string()]
+        }
+    );
+    assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
+    assert_eq!(main_commit(&repo), outside);
 }

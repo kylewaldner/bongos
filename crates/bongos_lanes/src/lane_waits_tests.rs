@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use bongos_lanes_model::{LaneId, LaneState, OwnerState, Problem, TaskId, WaitReason, short_run};
 use bongos_project_repo::StateEvent;
-use bongos_work::NeedsYouRegistry;
+use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_model::{fixtures, rollup};
 use bongos_workflow::RunStatus;
 use futures::channel::oneshot;

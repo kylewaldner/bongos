@@ -51,7 +51,7 @@ async fn run_by_name_is_handled_and_says_workflows_are_off(cx: &mut TestAppConte
     let workspace = multi_workspace
         .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
         .unwrap();
-    let id = NotificationId::unique::<bongos_workflow::WorkflowToast>();
+    let id = NotificationId::unique::<bongos_workflow_ui::WorkflowToast>();
     assert!(!workspace.read_with(cx, |workspace, _| {
         workspace.notification_ids().contains(&id)
     }));
@@ -102,14 +102,14 @@ async fn the_runs_view_is_absent_while_workflows_are_off_and_made_when_turned_on
     multi_workspace
         .update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                bongos_workflow::init_surface(workspace, window, cx)
+                bongos_workflow_ui::init_surface(workspace, window, cx)
             })
         })
         .unwrap();
     cx.run_until_parked();
     let has_view = |cx: &mut TestAppContext| {
         workspace.read_with(cx, |workspace, cx| {
-            workspace::buffers::surface::<bongos_workflow::RunsPanel>(workspace, cx).is_some()
+            workspace::buffers::surface::<bongos_workflow_ui::RunsPanel>(workspace, cx).is_some()
         })
     };
     assert!(!has_view(cx), "absent while workflows.enabled is off");
@@ -148,6 +148,7 @@ const ANSWERS: &[(&str, Answer)] = &[
     ("workflow::Cancel", Answer::Toast),
     ("workflow::Approve", Answer::Toast),
     ("workflow::Revise", Answer::Toast),
+    ("workflow::CancelGate", Answer::Toast),
     ("workflow::AllowUnsandboxedOnce", Answer::Toast),
     ("workflow::RefuseUnsandboxed", Answer::Toast),
     ("workflow::OpenLogs", Answer::Toast),
@@ -252,17 +253,17 @@ async fn every_workflow_action_is_covered(cx: &mut TestAppContext) {
     );
     // `workflow::Roll` and `workflow::RunTests` belong to supervision and are in its palette list.
     let supervision_workflow_actions = [
-        std::any::TypeId::of::<bongos_supervision::roll_command::workflow::Roll>(),
-        std::any::TypeId::of::<bongos_supervision::roll_command::workflow::RunTests>(),
+        std::any::TypeId::of::<bongos_supervision_ui::roll_command::workflow::Roll>(),
+        std::any::TypeId::of::<bongos_supervision_ui::roll_command::workflow::RunTests>(),
     ];
     assert!(
         supervision_workflow_actions
             .iter()
-            .all(|id| bongos_supervision::roll_command::action_types().contains(id))
+            .all(|id| bongos_supervision_ui::roll_command::action_types().contains(id))
     );
     assert_eq!(
-        bongos_workflow::action_types().len()
-            + bongos_workflow::unattended_action_types().len()
+        bongos_workflow_ui::action_types().len()
+            + bongos_workflow_ui::unattended_action_types().len()
             + supervision_workflow_actions.len(),
         ANSWERS.len(),
         "the palette lists and ANSWERS differ"
@@ -282,12 +283,12 @@ async fn every_workflow_action_answers_with_no_task_and_no_run(cx: &mut TestAppC
     multi_workspace
         .update(cx, |_, window, cx| {
             workspace.update(cx, |workspace, cx| {
-                bongos_workflow::init_surface(workspace, window, cx)
+                bongos_workflow_ui::init_surface(workspace, window, cx)
             })
         })
         .unwrap();
     cx.run_until_parked();
-    let id = NotificationId::unique::<bongos_workflow::WorkflowToast>();
+    let id = NotificationId::unique::<bongos_workflow_ui::WorkflowToast>();
 
     for (name, answer) in ANSWERS {
         let available = multi_workspace
@@ -313,7 +314,7 @@ async fn every_workflow_action_answers_with_no_task_and_no_run(cx: &mut TestAppC
                         workspace
                             .active_item(cx)
                             .map(|item| item.tab_content_text(0, cx)),
-                        workspace::buffers::surface::<bongos_workflow::RunsPanel>(workspace, cx)
+                        workspace::buffers::surface::<bongos_workflow_ui::RunsPanel>(workspace, cx)
                             .map(|panel| panel.focus_handle(cx).contains_focused(window, cx)),
                     )
                 })
@@ -380,14 +381,14 @@ async fn type_retry_keys(keys: &str, cx: &mut TestAppContext) -> (usize, usize, 
         let (plain, fresh) = (plain.clone(), fresh.clone());
         editor.update(cx, |editor, _| {
             editor
-                .register_action(move |_: &bongos_workflow::workflow::RetryStep, _, cx| {
+                .register_action(move |_: &bongos_workflow_ui::workflow::RetryStep, _, cx| {
                     plain.set(plain.get() + 1);
                     cx.propagate();
                 })
                 .detach();
             editor
                 .register_action(
-                    move |_: &bongos_workflow::workflow::RetryStepFresh, _, cx| {
+                    move |_: &bongos_workflow_ui::workflow::RetryStepFresh, _, cx| {
                         fresh.set(fresh.get() + 1);
                         cx.propagate();
                     },
@@ -398,7 +399,7 @@ async fn type_retry_keys(keys: &str, cx: &mut TestAppContext) -> (usize, usize, 
     });
     cx.simulate_keystrokes(keys);
     cx.run_until_parked();
-    let id = NotificationId::unique::<bongos_workflow::WorkflowToast>();
+    let id = NotificationId::unique::<bongos_workflow_ui::WorkflowToast>();
     let toast = workspace.read_with(&cx, |workspace, _| {
         workspace.notification_ids().contains(&id)
     });

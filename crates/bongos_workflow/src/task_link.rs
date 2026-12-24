@@ -330,10 +330,21 @@ fn uses<'a>(definition: &'a Definition, name: &'a str) -> impl Iterator<Item = &
     })
 }
 
+/// The `use` name of the node that gives a group run's branch back to the group branch: a group
+/// run's merge node.
+pub const GROUP_GIVE_BACK_USE: &str = bongos_workflow_model::validate::GROUP_GIVE_BACK;
+
+/// Whether a node of `definition` gives a group run back to its group branch
+/// ([`GROUP_GIVE_BACK_USE`]).
+pub fn has_group_give_back(definition: &Definition) -> bool {
+    uses(definition, GROUP_GIVE_BACK_USE).next().is_some()
+}
+
 /// What the end of a successful run must still do, read from its definition and task.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Finale {
-    /// The definition has a `merge` node, so the engine offers no final merge.
+    /// The definition has a `merge` node, or a `group-give-back` node (how a group run's work
+    /// reaches its group branch), so the engine offers no final merge.
     pub merge_node: bool,
     /// The definition waits on `deploy`.
     pub deploy_wait: bool,
@@ -344,10 +355,12 @@ pub struct Finale {
 }
 
 impl Finale {
+    /// The finale of a run of `definition` on `task` for its todo `todo`; a group run has no todo,
+    /// so its todo is never the ships todo.
     pub fn read(
         definition: &Definition,
         task: Option<&Task>,
-        todo: &TodoRef,
+        todo: Option<&TodoRef>,
         merge_is_ship: bool,
     ) -> Self {
         let deploy_wait = uses(definition, "wait").any(|node| {
@@ -357,17 +370,19 @@ impl Finale {
                 .and_then(WaitCondition::parse)
                 == Some(WaitCondition::Deploy)
         });
-        let ship_todo = task
-            .and_then(|task| task.file.as_ref())
-            .and_then(|file| {
-                let index = task
-                    .and_then(|task| locate_todo(task, todo))
-                    .unwrap_or(todo.index);
-                file.todos.get(index)
-            })
-            .is_some_and(|found| found.role == Some(TodoRole::Ships));
+        let ship_todo = todo.is_some_and(|todo| {
+            task.and_then(|task| task.file.as_ref())
+                .and_then(|file| {
+                    let index = task
+                        .and_then(|task| locate_todo(task, todo))
+                        .unwrap_or(todo.index);
+                    file.todos.get(index)
+                })
+                .is_some_and(|found| found.role == Some(TodoRole::Ships))
+        });
         Self {
-            merge_node: uses(definition, "merge").next().is_some(),
+            merge_node: uses(definition, "merge").next().is_some()
+                || has_group_give_back(definition),
             deploy_wait,
             ship_todo,
             merge_is_ship,
@@ -496,6 +511,6 @@ impl TaskWrites for StoreWrites {
     }
 
     fn merge_is_ship(&self, task: &Task, cx: &App) -> bool {
-        bongos_work::merge_is_ship(task, cx)
+        bongos_work::repositories_engine::merge_is_ship(task, cx)
     }
 }

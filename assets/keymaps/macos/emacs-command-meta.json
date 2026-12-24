@@ -86,14 +86,6 @@
     },
   },
   {
-    "context": "NotebookEditor",
-    "bindings": {
-      // Not `ctrl-c m`: that is the prefix of the `mcp` chords in the Workspace.
-      "ctrl-c b": "notebook::AddMarkdownBlock",
-      "ctrl-c r": "notebook::RestartKernel",
-    },
-  },
-  {
     // `ctrl-c` is the interrupt key in a terminal, so this chord has no `ctrl-c` prefix.
     "context": "Terminal",
     "bindings": {
@@ -120,12 +112,6 @@
   },
   {
     "context": "ImageViewer > menu",
-    "bindings": {
-      "ctrl-c": "menu::Cancel",
-    },
-  },
-  {
-    "context": "NotebookEditor > menu",
     "bindings": {
       "ctrl-c": "menu::Cancel",
     },

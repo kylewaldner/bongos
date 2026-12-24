@@ -65,6 +65,12 @@ pub enum FailureReason {
     /// A checks node gave no verdict and the definition has no route for that. The run is held
     /// on the node rather than failed, so a resume reruns just that node.
     CheckNoVerdict,
+    /// A service a built-in step talks to could not be reached or refused for now (a network
+    /// error, a server error, a rate limit past its wait). Retried like any task failure.
+    ServiceUnavailable,
+    /// A built-in step's outward post did not go through or may not have. Never retried: a post
+    /// that may have been sent is not sent again.
+    PostNotSent,
     /// A program start found no OS sandbox and needs a person's answer before it may run
     /// unsandboxed. Internal: the runtime turns it into a question and never records it as a try.
     SandboxRequired,
@@ -91,6 +97,8 @@ pub enum FailureReason {
     MountMissing,
     /// The network is unavailable.
     NetworkUnavailable,
+    /// The shared remote of the project cannot be reached.
+    RemoteUnreachable,
     /// A pool never became available within the wait's hold limit. Distinct from `PoolRefused`.
     PoolUnavailable,
     /// The node said it had done its work but the claim could not be verified.
@@ -117,10 +125,31 @@ pub enum FailureReason {
     Overrun,
     /// A node that declares `outcome_channel` ended its try without reporting an outcome.
     NoOutcomeReported,
+    /// A hosted job reached the hosting provider's time limit.
+    JobTimeLimit,
+    /// The hosted runner went away before the job finished.
+    RunnerLost,
+    /// The hosting provider's rate limit refused a call.
+    HostingRateLimit,
+    /// A secret the job needs is not available.
+    MissingSecret,
+    /// The hosted repository could not be read or reached.
+    RepositoryUnavailable,
+    /// A push was rejected by the remote.
+    PushRejected,
+    /// A change touched a path the repository protects.
+    ProtectedPath,
+    /// A task of a branch-owning group starts from the group's branch on the remote, and the
+    /// remote has no such branch.
+    GroupBranchMissing,
+    /// A write to a branch-owning group's branch lost more races to other writes (landings,
+    /// updates, give-backs) than it tolerates; nothing was pushed by it. Retried like any task
+    /// failure: the branch settles once the other writes are done.
+    LandingContended,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 44] = [
+    pub const ALL: [FailureReason; 56] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -144,6 +173,8 @@ impl FailureReason {
         Self::InterruptedNotResumed,
         Self::FailureEndReached,
         Self::CheckNoVerdict,
+        Self::ServiceUnavailable,
+        Self::PostNotSent,
         Self::SandboxRequired,
         Self::SandboxRefused,
         Self::GraphEditRefused,
@@ -154,6 +185,7 @@ impl FailureReason {
         Self::DiskBelowFloor,
         Self::MountMissing,
         Self::NetworkUnavailable,
+        Self::RemoteUnreachable,
         Self::PoolUnavailable,
         Self::ClaimNotVerified,
         Self::NoProgress,
@@ -165,6 +197,15 @@ impl FailureReason {
         Self::Stalled,
         Self::Overrun,
         Self::NoOutcomeReported,
+        Self::JobTimeLimit,
+        Self::RunnerLost,
+        Self::HostingRateLimit,
+        Self::MissingSecret,
+        Self::RepositoryUnavailable,
+        Self::PushRejected,
+        Self::ProtectedPath,
+        Self::GroupBranchMissing,
+        Self::LandingContended,
     ];
 
     /// The text the run view and the run record show.
@@ -193,6 +234,8 @@ impl FailureReason {
             Self::InterruptedNotResumed => "interrupted and not resumed",
             Self::FailureEndReached => "failure end reached",
             Self::CheckNoVerdict => "check had no verdict",
+            Self::ServiceUnavailable => "service unavailable",
+            Self::PostNotSent => "post not sent",
             Self::SandboxRequired => "needs an answer: no OS sandbox",
             Self::SandboxRefused => crate::unsandboxed::REFUSED_TEXT,
             Self::GraphEditRefused => "graph edit refused",
@@ -203,6 +246,7 @@ impl FailureReason {
             Self::DiskBelowFloor => "disk below floor",
             Self::MountMissing => "mount missing",
             Self::NetworkUnavailable => "network unavailable",
+            Self::RemoteUnreachable => "remote unreachable",
             Self::PoolUnavailable => "pool unavailable",
             Self::ClaimNotVerified => "claim not verified",
             Self::NoProgress => "no progress",
@@ -214,6 +258,15 @@ impl FailureReason {
             Self::Stalled => "stalled",
             Self::Overrun => "overrun",
             Self::NoOutcomeReported => "no outcome reported",
+            Self::JobTimeLimit => "job time limit reached",
+            Self::RunnerLost => "runner lost",
+            Self::HostingRateLimit => "hosting rate limit reached",
+            Self::MissingSecret => "missing secret",
+            Self::RepositoryUnavailable => "repository unavailable",
+            Self::PushRejected => "push rejected",
+            Self::ProtectedPath => "protected path touched",
+            Self::GroupBranchMissing => "group branch missing",
+            Self::LandingContended => "landing contended",
         }
     }
 
@@ -249,6 +302,8 @@ impl FailureReason {
             | Self::GateCancelled
             | Self::InterruptedNotResumed
             | Self::FailureEndReached
+            | Self::ServiceUnavailable
+            | Self::PostNotSent
             | Self::GraphEditRefused
             | Self::PartlyMerged
             | Self::ClaimNotVerified
@@ -261,7 +316,11 @@ impl FailureReason {
             // A declared reason's class comes from its declaration ([`Failure::declared`]); this
             // is only the fallback.
             | Self::ProgramDeclared
-            | Self::NoOutcomeReported => FailureClass::Task,
+            | Self::NoOutcomeReported
+            | Self::PushRejected
+            | Self::ProtectedPath
+            | Self::GroupBranchMissing
+            | Self::LandingContended => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable
@@ -272,8 +331,14 @@ impl FailureReason {
             | Self::DiskBelowFloor
             | Self::MountMissing
             | Self::NetworkUnavailable
+            | Self::RemoteUnreachable
             | Self::PoolUnavailable
-            | Self::PolicyUnenforced => FailureClass::Environment,
+            | Self::PolicyUnenforced
+            | Self::JobTimeLimit
+            | Self::RunnerLost
+            | Self::HostingRateLimit
+            | Self::MissingSecret
+            | Self::RepositoryUnavailable => FailureClass::Environment,
             // A missing sandbox is the machine, not the definition. Both stay Task even if an
             // environment class appears: an unattended run must end, not wait for the machine.
             Self::SandboxRequired | Self::SandboxRefused => FailureClass::Task,

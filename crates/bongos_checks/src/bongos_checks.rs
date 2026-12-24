@@ -14,24 +14,33 @@
 //! `[[landing.checks]]`, run by the engine with master's copy of its scripts, and the approval
 //! hook over loosened checks of started tasks.
 
-mod actions;
 mod base_tree;
 mod changed_files;
 pub mod command_logic;
 mod completion;
 pub mod decider;
 mod definitions;
-mod edit;
+pub mod edit;
 pub mod engine;
 mod evidence_store;
 mod exporter;
+mod flaky_close;
+mod flaky_file;
+pub mod flaky_guard;
+mod flaky_history;
+mod flaky_repo;
+mod flaky_run;
+pub mod flaky_seams;
+pub mod flaky_state;
+pub mod flaky_writer;
 pub mod group_decider;
 pub mod holds;
 pub mod host;
 pub mod landing;
+pub mod landing_group;
 pub mod live;
 mod output;
-mod output_view;
+pub mod output_view;
 pub mod owed;
 mod pin;
 pub mod pools;
@@ -39,8 +48,7 @@ pub mod process;
 mod retained;
 mod retention;
 pub mod run;
-mod section_source;
-mod settings;
+pub mod settings;
 pub mod task_git;
 mod task_source;
 mod task_tree;
@@ -49,7 +57,6 @@ mod trees;
 mod work_tree;
 pub mod workflow_node;
 
-pub use actions::{ChecksToast, action_types, init_palette, register, task};
 pub use changed_files::{ChangedFiles, ChangedFilesError, ChangedSet, changed_files};
 pub use completion::ChecksCompletionHook;
 pub use decider::{CHECKING_TREE, CLOSING_CHECKS, NO_TREE, OPEN_CHILDREN, missing_reason};
@@ -66,16 +73,17 @@ pub use evidence_store::{
 };
 pub use exporter::{ChecksExporter, EXPORT_NAMESPACE};
 pub use holds::{
-    CHECKING, CHECKS_CHIPS_SOURCE, CHECKS_HOLD_SOURCE, ChecksChips, ChecksHoldSource, ChecksHolds,
-    owing_tasks, owing_tasks_in, read_hold_rows, read_holds,
+    CHECKING, CHECKS_HOLD_SOURCE, ChecksHoldSource, ChecksHolds, owing_tasks, owing_tasks_in,
+    read_hold_rows, read_holds,
 };
 pub use host::{
     CHECKS_NAMESPACE, ChecksAccess, ChecksCommand, ChecksForwarder, ChecksForwarderRegistry,
     ChecksReply, checks_access,
 };
 pub use landing::{
-    CHECKS_LOOSENING, CHECKS_OFF, ChecksLoosening, LANDING_KIND, LandingJob, MOVING_TO_HOST,
-    NO_PROJECT_ID, TaskCheckLanding, parse_landing_check,
+    CHECKS_LOOSENING, CHECKS_OFF, ChecksLoosening, GroupLandingChecks, LANDING_KIND, LandingJob,
+    MOVING_TO_HOST, NO_PROJECT_ID, TaskCheckLanding, TreeIdOf, parse_landing_check,
+    parse_landing_decl,
 };
 pub use live::{HoldRow, LiveRow, clear_live, hold_key, live_rows, part_key};
 pub use output::{OutputSummary, cut_marker};
@@ -101,7 +109,11 @@ pub use workflow_node::{ChecksNode, ChecksNodeStatus, NodeJob, node_result};
 /// `checks` state exporter, the `checks` definition folder, the `checks-valid` landing check, the
 /// global [`ChecksEngine`], its workflow completion hook, the built-in behind `use = "checks"`
 /// workflow nodes with its run view status, the `check` landing kind whose jobs the engine
-/// receives, and the approval hook over loosened checks (inert while the setting is off).
+/// receives, and the approval hook over loosened checks (inert while the setting is off),
+/// the `flaky-registry` landing check and the parsing of `checks/flaky.toml` in the folder
+/// validator, whatever `task_checks.flaky_registry` says at startup (the engine reads it afresh
+/// and, while it is on, also files flaky tests in the fix queue and their entries in the
+/// registry, `flaky_file`).
 /// Runs before any project opens: the first state writer seals the registry of state hooks.
 pub fn init(cx: &mut gpui::App) {
     use ::settings::Settings as _;
@@ -112,9 +124,9 @@ pub fn init(cx: &mut gpui::App) {
     definitions::register(cx);
     let engine = ChecksEngine::install(ChecksEngine::for_app(cx), cx);
     decider::init(engine.clone(), cx);
-    section_source::init(&engine, cx);
     completion::register(cx);
     landing::register(&engine, cx);
+    flaky_guard::register(&engine, cx);
     workflow_node::ChecksNode::register(&engine, cx);
     // What a crash left in the scratch folder goes at load. The parts it left running go as the
     // decider (started above) follows each project's store: `ChecksEngine::follow_project`.
@@ -126,8 +138,6 @@ pub fn init(cx: &mut gpui::App) {
     }
 }
 
-#[cfg(test)]
-mod actions_tests;
 #[cfg(test)]
 mod base_run_tests;
 #[cfg(test)]
@@ -145,13 +155,35 @@ mod evidence_store_tests;
 #[cfg(test)]
 mod exporter_tests;
 #[cfg(test)]
+mod flaky_close_tests;
+#[cfg(test)]
+mod flaky_file_tests;
+#[cfg(test)]
+mod flaky_guard_tests;
+#[cfg(test)]
+mod flaky_history_tests;
+#[cfg(test)]
+mod flaky_repo_tests;
+#[cfg(test)]
+mod flaky_run_tests;
+#[cfg(test)]
+mod flaky_seams_tests;
+#[cfg(test)]
+mod flaky_state_tests;
+#[cfg(test)]
+mod flaky_writer_tests;
+#[cfg(test)]
 mod group_decider_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod landing_group_tests;
+#[cfg(test)]
 mod landing_tests;
 #[cfg(test)]
 mod live_tests;
+#[cfg(test)]
+mod output_view_tests;
 #[cfg(test)]
 mod owed_tests;
 #[cfg(test)]

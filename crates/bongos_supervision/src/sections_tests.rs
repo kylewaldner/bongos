@@ -1,85 +1,18 @@
 //! The supervision sections built from plain rows with an injected clock.
 
-use bongos_supervision_model::alert::{ALERT_SCHEMA, AlertLine};
 use bongos_supervision_model::compat::{Kind, Mark};
-use bongos_supervision_model::heal::{
-    ActiveHeal, HealLine, HealLogRow, KeptCopy, QueueItem, Trigger,
-};
+use bongos_supervision_model::heal::{HealLine, HealLogRow, KeptCopy, QueueItem, Trigger};
 use bongos_supervision_model::roll::{ChangeRow, CommitAt, LaneCommit, SetBy, StopRow, StopState};
-use bongos_supervision_model::router::{AlertRow, AlertState, RoutedTo, WakeMode};
-use bongos_supervision_model::snapshot::Timestamp;
-use bongos_supervision_model::watchers::{BUILTINS, Severity, Target, To};
+use bongos_supervision_model::router::{AlertState, WakeMode};
+use bongos_supervision_model::watchers::BUILTINS;
 
 use crate::sections::{
-    AskAction, DeclaredWatcher, HealerContext, HealingState, LaneCounts, OpenTarget, SectionsInput,
+    AskAction, DeclaredWatcher, HealerContext, HealingState, LaneCounts, OpenTarget,
     SupervisionSections, WatcherSource, WatcherState,
 };
 use crate::supervision_rows::{QueuedHeal, SupervisionRows};
 
-pub(crate) const T0: Timestamp = 1_800_000_000_000;
-
-pub(crate) fn alert(seq: u64, watcher: &str, text: &str, state: AlertState) -> (String, AlertRow) {
-    (
-        format!("supervision/alert/{seq}"),
-        AlertRow {
-            line: AlertLine {
-                schema: ALERT_SCHEMA.into(),
-                seq,
-                at: T0 + seq as i64 * 1000,
-                watcher: watcher.into(),
-                kind: Severity::Alert,
-                key: format!("{watcher}:{seq}"),
-                target: Target::Project,
-                severity: Severity::Alert,
-                to: To::Person,
-                text: text.into(),
-                late: false,
-                again: false,
-                notified: false,
-            },
-            state,
-            routed_to: RoutedTo::Shown,
-            at: T0 + seq as i64 * 1000,
-        },
-    )
-}
-
-pub(crate) fn active(workflow: &str) -> ActiveHeal {
-    ActiveHeal {
-        heal_id: format!("heal-{workflow}"),
-        workflow: workflow.into(),
-        run: "run-1".into(),
-        job: "job-1".into(),
-        key: "boom".into(),
-        trigger: Trigger::Failure,
-        started_at: T0 - 90 * 60_000,
-        muted: 0,
-        heal_number: 1,
-        of: 3,
-        class: None,
-        edit_by: None,
-        cause: Some("a bad prompt".into()),
-        landing: None,
-        rerun: None,
-        recurring: false,
-        overrun_line: None,
-    }
-}
-
-pub(crate) fn input(rows: SupervisionRows) -> SectionsInput {
-    SectionsInput {
-        rows,
-        lanes: LaneCounts {
-            running: 2,
-            waiting_on_environment: 1,
-            waiting_on_you: 1,
-            stopped: 0,
-        },
-        healing_on: true,
-        now: T0,
-        ..SectionsInput::default()
-    }
-}
+pub(crate) use crate::test_support::{T0, active, alert, input};
 
 #[test]
 fn the_watch_list_shows_the_eleven_shipped_watchers_with_their_last_report() {
@@ -231,6 +164,7 @@ fn heals_healers_kept_copies_rolling_changes_and_asks_are_listed() {
             trigger: Trigger::Now,
             edit_by: None,
             overrun_line: None,
+            watcher: None,
         },
     });
     rows.log.push((

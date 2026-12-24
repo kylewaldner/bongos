@@ -1,7 +1,7 @@
 //! The IDE MCP server's lifecycle (design D16): the [`McpService`] global entity starts the
 //! socket server when `mcp.enabled` turns true, stops it when it turns false and on quit, and
 //! restarts it on the same socket path. It owns the session registry, the call log and the tool
-//! host, and fills the two launch seams: a chat launch (`bongos_chat`) and a workflow node try
+//! host, and fills the two launch seams: a chat launch (`bongos_chat_engine`) and a workflow node try
 //! (`bongos_workflow`) each register a session and get a client configuration naming the socket
 //! and the session's token. While the server is down the seams answer why, so chats launch without
 //! it and nodes that declare the outcome channel fail up front.
@@ -25,7 +25,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bongos_chat::{ChatLaunchExtras, ChatLaunchInfo, ChatRuntime, ChatRuntimeEvent, LaunchExtras};
+use bongos_chat_engine::{ChatLaunchExtras, ChatLaunchInfo, ChatSessions, LaunchExtras};
 use bongos_mcp_model::{
     Clock, Dispatch, DispatchFlags, LogEntry, LogFlags, McpConfig, Scope, SessionIdentity,
     SessionKind, SocketDirInputs, SystemClock, ToolSpec, bind_socket, dispatch, tool_error_reply,
@@ -209,6 +209,7 @@ pub fn node_identity(node: &NodeLaunchInfo) -> SessionIdentity {
                 McpScope::Task => Scope::Task,
                 McpScope::Project => Scope::Project,
             },
+            own_subtree_edits: node.own_subtree_edits,
         },
         project: node.project.as_deref().and_then(dir_name),
         task: Some(node.task.clone()),
@@ -228,7 +229,7 @@ fn manual_identity() -> SessionIdentity {
 
 /// The name of chat `chat_id`, or the id when the chat store does not know it.
 fn chat_name(chat_id: &str, cx: &App) -> String {
-    bongos_chat::ChatStore::global(cx)
+    bongos_chat_engine::ChatStore::global(cx)
         .and_then(|store| {
             store
                 .read(cx)
@@ -237,6 +238,14 @@ fn chat_name(chat_id: &str, cx: &App) -> String {
                 .map(|record| record.name.clone())
         })
         .unwrap_or_else(|| chat_id.to_string())
+}
+
+/// The installed chat sessions and the ids of the chats running now; `None` when no chat runtime
+/// is installed (a headless process), which the server treats as no chat open.
+pub fn running_chats(cx: &App) -> Option<(Arc<dyn ChatSessions>, HashSet<String>)> {
+    let sessions = bongos_chat_engine::sessions::global(cx)?;
+    let live = sessions.running_ids(cx).into_iter().collect();
+    Some((sessions, live))
 }
 
 /// The chat launch seam: `--mcp-config <launch dir>/bongos-mcp.json`, that file, and the
@@ -618,7 +627,7 @@ impl McpService {
     fn install_seams(&mut self, cx: &mut Context<Self>) {
         (self.options.node_seam)(Some(self.node_seam()));
         if self.options.chat_seam {
-            bongos_chat::set_launch_extras(self.chat_seam(), cx);
+            bongos_chat_engine::set_launch_extras(self.chat_seam(), cx);
         }
         self.seams_installed = true;
     }
@@ -629,7 +638,7 @@ impl McpService {
         }
         (self.options.node_seam)(None);
         if self.options.chat_seam {
-            bongos_chat::clear_launch_extras(cx);
+            bongos_chat_engine::clear_launch_extras(cx);
         }
         self.seams_installed = false;
     }
@@ -779,39 +788,28 @@ impl McpService {
         })
     }
 
-    /// Follows the chat runtime's live processes, so `list_chats` reports "running".
+    /// Follows the running chats' live processes, so `list_chats` reports "running".
     fn watch_chats(&mut self, cx: &mut Context<Self>) {
         if self.liveness.is_some() || !self.options.chat_seam {
             return;
         }
-        let (Some(runtime), Some(host)) = (ChatRuntime::global(cx), self.host.clone()) else {
+        let (Some((sessions, live)), Some(host)) = (running_chats(cx), self.host.clone()) else {
             return;
-        };
-        let live: HashSet<String> = {
-            let runtime = runtime.read(cx);
-            runtime
-                .live_ids()
-                .filter(|id| !runtime.state(id).is_final())
-                .map(str::to_string)
-                .collect()
         };
         let live = Arc::new(Mutex::new(live));
         host.update(cx, |host, _| {
             host.set_chat_liveness(Some(Arc::new(RuntimeLiveness(live.clone()))));
         });
-        self.liveness = Some(cx.subscribe(
-            &runtime,
-            move |_, runtime, event: &ChatRuntimeEvent, cx| match event {
-                ChatRuntimeEvent::Changed(id) => {
-                    let running = !runtime.read(cx).state(id).is_final();
-                    let mut live = live.lock();
-                    if running {
-                        live.insert(id.clone());
-                    } else {
-                        live.remove(id);
-                    }
+        self.liveness = Some(sessions.observe(
+            Box::new(move |id, running, _| {
+                let mut live = live.lock();
+                if running {
+                    live.insert(id.to_string());
+                } else {
+                    live.remove(id);
                 }
-            },
+            }),
+            cx,
         ));
     }
 

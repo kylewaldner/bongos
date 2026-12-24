@@ -46,7 +46,8 @@ use bongos_project_profile_model::requirements::{
     GB, Kind, Recorded, Requirement, SecretSource, installed,
 };
 use bongos_project_repo::RepositoryLocations;
-use bongos_work::WorkSettings;
+use bongos_work_engine::WorkSettings;
+use bongos_work_engine::repositories_engine::RepositorySource;
 use chrono::{DateTime, Utc};
 use futures::future::{Either, LocalBoxFuture};
 use futures::stream::FuturesUnordered;
@@ -277,15 +278,14 @@ impl ProfileLaneSource {
     }
 
     /// What the checks of `project` read from this machine and from the app.
-    pub(crate) fn checker(&self, project: &str, scripts: Scripts, cx: &App) -> Checker {
+    pub fn checker(&self, project: &str, scripts: Scripts, cx: &App) -> Checker {
         let repository = cx
             .try_global::<RepositoryLocations>()
             .and_then(|locations| locations.location(project))
             .map(|location| location.repository.clone());
         let repos = WorkSettings::try_get(cx)
-            .map(|settings| {
-                settings
-                    .repositories
+            .map(|_| {
+                RepositorySource::checked_out(cx)
                     .iter()
                     .map(|repo| (repo.name.clone(), home_path(&repo.path)))
                     .collect()
@@ -309,7 +309,7 @@ impl ProfileLaneSource {
 /// The requirements of the active profile: master's graph, but with the probes and tool
 /// version checks of the confirmed profile when one is trusted (master's are kept only to say
 /// "not reviewed"; they never run).
-pub(crate) fn trusted_requirements(inputs: &VerifyInputs, scripts: &Scripts) -> Vec<Requirement> {
+pub fn trusted_requirements(inputs: &VerifyInputs, scripts: &Scripts) -> Vec<Requirement> {
     use bongos_project_profile_model::requirements::graph;
     let runs = |requirement: &Requirement| {
         matches!(
@@ -554,19 +554,19 @@ fn probe_limit(
 }
 
 /// What the checks read besides the requirement itself.
-pub(crate) struct Checker {
-    pub(crate) secrets: SecretReader,
+pub struct Checker {
+    pub secrets: SecretReader,
     /// Where 46's record says the project's repository is.
-    pub(crate) repository: Option<PathBuf>,
+    pub repository: Option<PathBuf>,
     /// The checkout of each code repository of 38's `work.repositories`, by name.
-    pub(crate) repos: BTreeMap<String, PathBuf>,
+    pub repos: BTreeMap<String, PathBuf>,
     /// What may run of the profile's scripts.
-    pub(crate) scripts: Scripts,
+    pub scripts: Scripts,
     /// The timeout of a probe that sets none, and of a deep one.
-    pub(crate) probe_timeout: Duration,
-    pub(crate) deep_probe_timeout: Duration,
+    pub probe_timeout: Duration,
+    pub deep_probe_timeout: Duration,
     /// Where installed timers are asked about.
-    pub(crate) scheduler: Arc<dyn SchedulerRunner>,
+    pub scheduler: Arc<dyn SchedulerRunner>,
 }
 
 impl Checker {
@@ -584,11 +584,11 @@ impl Checker {
 }
 
 /// The answers of a run so far, by requirement id.
-pub(crate) type Sink = RefCell<HashMap<String, Status>>;
+pub type Sink = RefCell<HashMap<String, Status>>;
 
 /// Runs `requirements` concurrently, each once every requirement it depends on has an answer;
 /// one whose dependency failed or was skipped is skipped, naming the requirement that failed.
-pub(crate) async fn run(
+pub async fn run(
     requirements: Vec<Requirement>,
     checker: &Checker,
     cx: &AsyncApp,
@@ -602,12 +602,7 @@ pub(crate) async fn run(
 
 /// [`run`], putting each answer into `sink` as it comes, so that a caller that stops waiting
 /// still holds what answered.
-pub(crate) async fn run_into(
-    requirements: &[Requirement],
-    checker: &Checker,
-    cx: &AsyncApp,
-    sink: &Sink,
-) {
+pub async fn run_into(requirements: &[Requirement], checker: &Checker, cx: &AsyncApp, sink: &Sink) {
     let known: Vec<&str> = requirements.iter().map(|r| r.id.as_str()).collect();
     let answered = |id: &str| sink.borrow().contains_key(id);
     let mut started: HashSet<&str> = HashSet::new();
@@ -650,7 +645,7 @@ pub(crate) async fn run_into(
 
 /// The results of `requirements` in order from what `sink` holds; `missing` answers for one
 /// with no answer.
-pub(crate) fn results_of(
+pub fn results_of(
     requirements: &[Requirement],
     sink: &Sink,
     missing: impl Fn(&Requirement) -> Status,
@@ -1187,7 +1182,7 @@ fn check_machine(
 
 /// Whether `mount` is a mount point of the mount table and on a device other than its
 /// parent's: an unmounted mount point is an empty folder, so the path alone proves nothing.
-pub(crate) fn is_mounted(facts: &dyn MachineFacts, mount: &Path) -> bool {
+pub fn is_mounted(facts: &dyn MachineFacts, mount: &Path) -> bool {
     let real = mount.canonicalize().unwrap_or_else(|_| mount.to_path_buf());
     let listed = facts
         .mount_points()

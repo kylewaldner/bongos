@@ -7,6 +7,11 @@
 //!   `writable`, `free` and `length` requirements of its applied locations, the `separate`
 //!   groups that hold one of them, and `tool` (presence only). No probe and no subprocess runs
 //!   per lane job, so the budget holds.
+//! - A participant labeled as one of the profile's runners ([`RunnerPlan`]) runs the profile's
+//!   install actions before the checks of a `Run` or `Dispatcher` start only, once per
+//!   (project, profile, install actions) in the process: a start that arrives while they run
+//!   waits for them and shares how they ended, and only a success is remembered. A `Lane` or
+//!   `Trigger` start never installs; it checks its requirements as any participant does.
 //! - The requirements run concurrently and the whole preflight has
 //!   `project_profile.preflight_budget_ms` (on the executor's clock); a requirement still
 //!   running at the deadline fails "did not finish within the preflight budget" and is named.
@@ -21,20 +26,30 @@
 //!   that an installed profile put in the scheduler is refused "project profile 'desk' is not
 //!   active here" while that profile is no longer the active one or no longer on master.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash as _, Hasher as _};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_lanes::Problem;
 use bongos_lanes_model::LaneId;
 use bongos_pools::TriggerPreflight;
-use bongos_project_profile_model::requirements::{Kind, Requirement};
+use bongos_project_profile_model::Profile;
+use bongos_project_profile_model::requirements::{Kind, Requirement, SecretSource, secret_sources};
+use bongos_workflow_model::FailureReason;
+use futures::FutureExt as _;
+use futures::channel::oneshot;
+use futures::future::BoxFuture;
 use gpui::{App, AsyncApp, Task};
 use settings::Settings as _;
 
+use crate::confirmation::{ConfirmedCopy, Ran, Scripts, run_confirmed, untrusted_text};
 use crate::exporter::KV_NAMESPACE;
-use crate::lane_source::{ProfileLaneSource, global_source};
+use crate::lane_source::{ProfileLaneSource, VerifyInputs, global_source};
 use crate::profile_settings::ProjectProfileSettings;
 use crate::profiles::{ProfileEvent, ProjectProfiles};
+use crate::secrets::Resolved;
 use crate::verify::{
     Sink, Status, VerifyScope, results_of, run_into, select, trusted_requirements,
 };
@@ -76,6 +91,298 @@ impl PreflightScope {
             Self::Lane(lane) => format!("lane {lane}"),
             Self::Trigger(name) => format!("trigger {name}"),
         }
+    }
+}
+
+/// One step a participant runs when it starts with nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RunnerStep {
+    /// The install action with this id.
+    Install(String),
+    /// The verify step.
+    Verify,
+}
+
+/// What a participant runs for a profile: [`RunnerPlan::steps`] is every install action in the
+/// profile's order, then verify, when the participant's label matches one of the profile's
+/// `[runner]` labels; otherwise it is empty and the participant keeps today's behavior.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RunnerPlan {
+    /// Whether verify runs on this participant.
+    pub runs_verify: bool,
+    /// Whether the copy at the verified commit of main is the confirmed copy on this
+    /// participant: no person reviews a profile on a runner, so its scripts are main's.
+    pub main_is_confirmed: bool,
+    /// The ordered steps: install actions, then verify.
+    pub steps: Vec<RunnerStep>,
+}
+
+impl RunnerPlan {
+    /// The plan of the participant labeled `label` (`None` when it has none). A profile with no
+    /// `[runner]` table, or a label no runner label equals, gives the empty plan.
+    pub fn for_participant(profile: &Profile, label: Option<&str>) -> Self {
+        let matches = label.is_some_and(|label| profile.runner.labels.iter().any(|l| l == label));
+        if !matches {
+            return Self::default();
+        }
+        let mut steps: Vec<RunnerStep> = profile
+            .install
+            .iter()
+            .map(|action| RunnerStep::Install(action.id.clone()))
+            .collect();
+        steps.push(RunnerStep::Verify);
+        Self {
+            runs_verify: true,
+            main_is_confirmed: true,
+            steps,
+        }
+    }
+}
+
+/// The longest one install command of a runner may take before it is stopped.
+const INSTALL_STEP_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// One install action a runner participant runs before its verify.
+#[derive(Clone)]
+pub struct RunnerInstall {
+    pub project: String,
+    /// The action, as the active profile declares it.
+    pub action: bongos_project_profile_model::format::Install,
+    /// The project's checkout, where a command runs unless it names its own folder.
+    pub checkout: Option<PathBuf>,
+    /// The confirmed copy of the profile, whose scripts alone may run; `None` when nothing was
+    /// confirmed on this machine.
+    pub copy: Option<Arc<ConfirmedCopy>>,
+}
+
+/// Runs the install actions of a runner participant ([`RunnerPlan`]) before its verify. A test
+/// gives its own with [`ProfileLaneSource::set_installer`].
+pub trait RunnerInstaller: Send + Sync + 'static {
+    /// Runs `step`: `Err` carries why it failed.
+    fn install(&self, step: RunnerInstall) -> BoxFuture<'static, Result<(), String>>;
+}
+
+/// The installer of the app: a `run_command` action runs its script from the confirmed copy
+/// (as an install does) in its `cwd`, else in the project's checkout, else in the copy's
+/// folder; its `skip_if` script, when it exits 0, skips it. The other actions (folders, links,
+/// variables, timers, files) are left to `project profile: install` and only logged.
+pub struct RealRunnerInstaller;
+
+impl RunnerInstaller for RealRunnerInstaller {
+    fn install(&self, step: RunnerInstall) -> BoxFuture<'static, Result<(), String>> {
+        let id = step.action.id.clone();
+        let Some(command) = step.action.run_command.clone() else {
+            log::info!(
+                "project profile: {}: install action {id} is not a command; a runner leaves it \
+                 to project profile: install",
+                step.project
+            );
+            return futures::future::ready(Ok(())).boxed();
+        };
+        let Some(copy) = step.copy else {
+            return futures::future::ready(Err(
+                "the profile's scripts were never confirmed on this machine: run project \
+                 profile: install to review them"
+                    .to_string(),
+            ))
+            .boxed();
+        };
+        let trusted = |script: &str| {
+            copy.trusted(script)
+                .map_err(|why| format!("script {script} {}", untrusted_text(&why)))
+        };
+        let program = match trusted(&command.script) {
+            Ok(program) => program,
+            Err(message) => return futures::future::ready(Err(message)).boxed(),
+        };
+        let skip_if = match command.skip_if.as_deref().map(trusted).transpose() {
+            Ok(skip_if) => skip_if,
+            Err(message) => return futures::future::ready(Err(message)).boxed(),
+        };
+        let cwd = match (&command.cwd, &step.checkout) {
+            (Some(cwd), checkout) => {
+                let cwd = match checkout {
+                    Some(checkout) if Path::new(cwd).is_relative() => checkout.join(cwd),
+                    _ => PathBuf::from(cwd),
+                };
+                if !cwd.is_dir() {
+                    let message = format!("{} is not a directory", cwd.display());
+                    return futures::future::ready(Err(message)).boxed();
+                }
+                cwd
+            }
+            (None, Some(checkout)) if checkout.is_dir() => checkout.clone(),
+            (None, _) => copy.dir().to_path_buf(),
+        };
+        let continue_on_failure = command.continue_on_failure;
+        let project = step.project;
+        async move {
+            if let Some(check) = skip_if {
+                let ran = run_confirmed(check, Vec::new(), cwd.clone(), INSTALL_STEP_TIMEOUT).await;
+                if matches!(ran, Ran::Exited { success: true, .. }) {
+                    log::info!("project profile: {project}: install action {id} is satisfied");
+                    return Ok(());
+                }
+            }
+            let ran = run_confirmed(program, command.args, cwd, INSTALL_STEP_TIMEOUT).await;
+            let failure = match ran {
+                Ran::Exited { success: true, .. } => return Ok(()),
+                Ran::Exited {
+                    code, first_line, ..
+                } => {
+                    let code = code.map_or("a signal".to_string(), |code| format!("{code}"));
+                    match first_line {
+                        Some(line) => format!("{} exited with {code}: {line}", command.script),
+                        None => format!("{} exited with {code}", command.script),
+                    }
+                }
+                Ran::CouldNotStart(error) => {
+                    format!("{} could not start: {error}", command.script)
+                }
+                Ran::TimedOut { .. } => format!(
+                    "{} did not finish within {} s and was stopped",
+                    command.script,
+                    INSTALL_STEP_TIMEOUT.as_secs()
+                ),
+            };
+            if continue_on_failure {
+                log::warn!(
+                    "project profile: {project}: install action {id}: {failure}; it continues on \
+                     failure"
+                );
+                return Ok(());
+            }
+            Err(failure)
+        }
+        .boxed()
+    }
+}
+
+/// The requirement a failed install action of a runner is reported under: `install:<id>`.
+pub fn install_requirement(id: &str) -> String {
+    format!("install:{id}")
+}
+
+/// The install actions of `plan`, in its order, as `profile` declares them.
+fn install_steps(
+    plan: &RunnerPlan,
+    profile: &Profile,
+) -> Vec<bongos_project_profile_model::format::Install> {
+    plan.steps
+        .iter()
+        .filter_map(|step| match step {
+            RunnerStep::Install(id) => profile.install.iter().find(|action| &action.id == id),
+            RunnerStep::Verify => None,
+        })
+        .cloned()
+        .collect()
+}
+
+/// What a runner install is known by: the project, the profile's slug, and the
+/// [`install_fingerprint`] of its actions.
+pub type InstallKey = (String, String, u64);
+
+/// How a runner install ended: `Err` is the problem that refuses the start.
+pub type InstallOutcome = Result<(), Problem>;
+
+/// A fingerprint of `actions` and, when one of them runs a command, of the confirmed scripts:
+/// an edited install action (or a confirmed script) gives another, so it runs again.
+fn install_fingerprint(
+    actions: &[bongos_project_profile_model::format::Install],
+    copy: Option<&ConfirmedCopy>,
+) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    format!("{actions:?}").hash(&mut hasher);
+    if actions.iter().any(|action| action.run_command.is_some()) {
+        copy.map(|copy| &copy.confirmed().record.files)
+            .hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// The runner installs of this process, by [`InstallKey`]: the ones that succeeded are not run
+/// again, and a start that arrives while one runs waits for it and shares how it ended.
+#[derive(Default)]
+pub struct RunnerInstalls {
+    done: BTreeSet<InstallKey>,
+    running: BTreeMap<InstallKey, Vec<oneshot::Sender<InstallOutcome>>>,
+}
+
+/// What a start does about a runner install.
+pub enum InstallTurn {
+    /// It succeeded before: nothing runs.
+    Done,
+    /// Another start is running it: this one waits for how it ends.
+    Wait(oneshot::Receiver<InstallOutcome>),
+    /// This start runs it, and must [`RunnerInstalls::finish`] it.
+    Run,
+}
+
+impl RunnerInstalls {
+    fn begin(&mut self, key: &InstallKey) -> InstallTurn {
+        if self.done.contains(key) {
+            return InstallTurn::Done;
+        }
+        if let Some(waiting) = self.running.get_mut(key) {
+            let (sender, receiver) = oneshot::channel();
+            waiting.push(sender);
+            return InstallTurn::Wait(receiver);
+        }
+        self.running.insert(key.clone(), Vec::new());
+        InstallTurn::Run
+    }
+
+    /// Ends the install of `key`: it is marked done only when it succeeded, and every start
+    /// waiting for it is told.
+    fn finish(&mut self, key: &InstallKey, outcome: &InstallOutcome) {
+        if outcome.is_ok() {
+            self.done.insert(key.clone());
+        }
+        for waiter in self.running.remove(key).unwrap_or_default() {
+            waiter.send(outcome.clone()).ok();
+        }
+    }
+}
+
+/// The install a start runs; dropped before it finished (the start was stopped), it ends the
+/// install as failed so that the starts waiting for it go on.
+struct RunningInstall {
+    source: ProfileLaneSource,
+    key: Option<InstallKey>,
+    /// The action running now.
+    current: String,
+}
+
+impl RunningInstall {
+    fn finish(mut self, outcome: &InstallOutcome) {
+        if let Some(key) = self.key.take() {
+            self.source.runner_installs().finish(&key, outcome);
+        }
+    }
+}
+
+impl Drop for RunningInstall {
+    fn drop(&mut self) {
+        if let Some(key) = self.key.take() {
+            let outcome = Err(install_problem(
+                &self.current,
+                "the start that ran it was stopped",
+            ));
+            self.source.runner_installs().finish(&key, &outcome);
+        }
+    }
+}
+
+/// The problem a failed install action `id` refuses the start with.
+fn install_problem(id: &str, message: &str) -> Problem {
+    Problem {
+        requirement: install_requirement(id),
+        message: format!("install action {id} failed: {message}"),
+        hint: Some(
+            "fix the action and start again: verify runs once every install action of this \
+             runner succeeded"
+                .to_string(),
+        ),
     }
 }
 
@@ -139,8 +446,43 @@ impl ProfileLaneSource {
                 // let through. A read master that lacks the profile runs as if none is active.
                 return (!self.master_is_read(project)).then_some(Err(()));
             };
-            let scripts =
-                crate::confirmation::Scripts::read(self.profiles().store(), project, &inputs.slug);
+            // A participant labeled as one of the profile's runners starts a run or a
+            // dispatcher by installing (once per profile and set of install actions in this
+            // process, until every action succeeded), then verifies; any other plans nothing and
+            // keeps today's behavior. A lane job or a firing never installs: it checks its
+            // requirements as any participant does.
+            let plan = self.plan_for(&inputs.profile);
+            // Under a runner label the copy at the verified commit of main is the confirmed
+            // copy; any other participant runs only what a person confirmed.
+            let scripts = if plan.main_is_confirmed {
+                self.main_scripts(project, &inputs.slug)
+            } else {
+                Scripts::read(self.profiles().store(), project, &inputs.slug)
+            };
+            let wanted_secrets = if plan.main_is_confirmed {
+                required_secrets(&inputs)
+            } else {
+                Vec::new()
+            };
+            let reader = (!wanted_secrets.is_empty()).then(|| self.secret_reader(project, cx));
+            let installs_here = matches!(scope, PreflightScope::Run | PreflightScope::Dispatcher);
+            let actions = if installs_here {
+                install_steps(&plan, &inputs.profile)
+            } else {
+                Vec::new()
+            };
+            let install = (!actions.is_empty()).then(|| {
+                let copy = match &scripts {
+                    Scripts::Confirmed(copy) => Some(copy.clone()),
+                    _ => None,
+                };
+                let key = (
+                    project.to_string(),
+                    inputs.slug.clone(),
+                    install_fingerprint(&actions, copy.as_deref()),
+                );
+                (key, actions, copy)
+            });
             let all = trusted_requirements(&inputs, &scripts);
             // A declared directory at a protected location refuses every start, whatever the
             // scope: no job could write it.
@@ -162,22 +504,61 @@ impl ProfileLaneSource {
             secrets.extend(protected);
             let budget = ProjectProfileSettings::try_get(cx)
                 .map_or(DEFAULT_BUDGET, |settings| settings.preflight_budget);
+            let checker = self.checker(project, scripts, cx);
+            let install = install.map(|(key, actions, copy)| {
+                let steps: Vec<RunnerInstall> = actions
+                    .into_iter()
+                    .map(|action| RunnerInstall {
+                        project: project.to_string(),
+                        action,
+                        checkout: checker.repository.clone(),
+                        copy: copy.clone(),
+                    })
+                    .collect();
+                (key, steps)
+            });
             Some(Ok((
                 requirements,
-                self.checker(project, scripts, cx),
+                checker,
                 budget,
                 secrets,
+                install,
+                wanted_secrets,
+                reader,
             )))
         });
-        let (requirements, checker, budget, mut problems) = match prepared {
-            None => return Ok(()),
-            Some(Err(())) => {
-                return Err(vec![crate::lane_source::unreadable(format!(
-                    "the project profile of {project} is not read yet"
-                ))]);
+        let (requirements, checker, budget, mut problems, install, wanted_secrets, reader) =
+            match prepared {
+                None => return Ok(()),
+                Some(Err(())) => {
+                    return Err(vec![crate::lane_source::unreadable(format!(
+                        "the project profile of {project} is not read yet"
+                    ))]);
+                }
+                Some(Ok(prepared)) => prepared,
+            };
+
+        // A required secret of a runner that is empty everywhere it is looked for refuses the
+        // start: no install or verify runs without it.
+        if let Some(reader) = reader {
+            for (name, sources) in wanted_secrets {
+                if let Resolved::Missing { tried } = reader.resolve(&name, &sources, cx).await {
+                    problems.push(missing_secret_problem(&name, &tried));
+                }
             }
-            Some(Ok(prepared)) => prepared,
-        };
+            if !problems.is_empty() {
+                return Err(problems);
+            }
+        }
+
+        // The runner's install actions, in order and outside the verify budget; the first that
+        // fails refuses the start, and verify does not run.
+        if let Some((key, steps)) = install
+            && let Err(problem) = self.install_once(project, key, steps).await
+        {
+            problems.push(problem);
+            return Err(problems);
+        }
 
         let sink = Sink::default();
         let timer = cx.background_executor().timer(budget);
@@ -213,6 +594,55 @@ impl ProfileLaneSource {
         }
     }
 
+    /// Runs the install `steps` of `key` once: not again after they all succeeded, and not a
+    /// second time alongside a start that is running them, whose outcome this one shares.
+    async fn install_once(
+        &self,
+        project: &str,
+        key: InstallKey,
+        steps: Vec<RunnerInstall>,
+    ) -> InstallOutcome {
+        let turn = self.runner_installs().begin(&key);
+        match turn {
+            InstallTurn::Done => Ok(()),
+            InstallTurn::Wait(outcome) => {
+                log::info!(
+                    "project profile: {project}: waits for the install of this runner that is \
+                     running"
+                );
+                outcome.await.unwrap_or_else(|_| {
+                    Err(install_problem("", "the start that ran it was stopped"))
+                })
+            }
+            InstallTurn::Run => {
+                log::info!(
+                    "project profile: {project}: this runner installs {} action(s), then verifies",
+                    steps.len()
+                );
+                let mut running = RunningInstall {
+                    source: self.clone(),
+                    key: Some(key),
+                    current: String::new(),
+                };
+                let installer = self.installer();
+                for step in steps {
+                    let id = step.action.id.clone();
+                    running.current = id.clone();
+                    if let Err(message) = installer.install(step).await {
+                        log::warn!(
+                            "project profile: {project}: install action {id} failed: {message}"
+                        );
+                        let outcome = Err(install_problem(&id, &message));
+                        running.finish(&outcome);
+                        return outcome;
+                    }
+                }
+                running.finish(&Ok(()));
+                Ok(())
+            }
+        }
+    }
+
     /// Records a refusal: the writer stores it as `last-refusal`, and the followers of the
     /// profiles' events are told.
     fn refuse(&self, project: &str, scope: &PreflightScope, problems: &[Problem]) {
@@ -238,6 +668,44 @@ impl ProfileLaneSource {
             problems: problems.to_vec(),
         });
     }
+}
+
+/// The requirement a missing required secret of a runner is reported under: `secret:<name>`.
+pub fn missing_secret_requirement(name: &str) -> String {
+    format!("secret:{name}")
+}
+
+/// The problem of a required secret that resolves to nothing: its failure reason is
+/// [`FailureReason::MissingSecret`], and the message names the secret and the sources looked in,
+/// never a value.
+fn missing_secret_problem(name: &str, tried: &[String]) -> Problem {
+    Problem {
+        requirement: missing_secret_requirement(name),
+        message: format!(
+            "{}: required secret '{name}' is empty or not set (looked in: {})",
+            FailureReason::MissingSecret.label(),
+            tried.join(", ")
+        ),
+        hint: Some(format!(
+            "give the runner a value for '{name}' from a source the profile names"
+        )),
+    }
+}
+
+/// The `required` secrets the profile declares, with the sources each is read from.
+fn required_secrets(inputs: &VerifyInputs) -> Vec<(String, Vec<SecretSource>)> {
+    inputs
+        .profile
+        .secrets
+        .iter()
+        .filter(|(_, secret)| secret.required == Some(true))
+        .map(|(name, _)| {
+            (
+                name.clone(),
+                secret_sources(&inputs.profile, name, &inputs.scope),
+            )
+        })
+        .collect()
 }
 
 /// What a requirement is called in a message about it.
@@ -393,7 +861,7 @@ pub fn register_trigger(source: &ProfileLaneSource, cx: &mut App) {
 
 /// The check 51 runs for a firing: the fast set, its problems' messages prefixed so that the
 /// failed firing reads "project profile verify failed: drive 'fast' not mounted".
-pub(crate) fn trigger_check(
+pub fn trigger_check(
     source: ProfileLaneSource,
 ) -> impl Fn(&str, &str, &mut App) -> Task<Result<(), Vec<Problem>>> + 'static {
     move |project, trigger, cx| {

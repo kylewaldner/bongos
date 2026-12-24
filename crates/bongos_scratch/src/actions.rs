@@ -7,7 +7,7 @@ use gpui::{Action, App, Context, Entity, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::Workspace;
 
-use crate::{ScratchNotes, ScratchSettings, delete, list_view, note_view};
+use crate::{ScratchNotes, ScratchSettings, delete, list_view, note_view, rename};
 
 pub mod scratch {
     use gpui::actions;
@@ -29,6 +29,8 @@ pub mod scratch {
             SortByLastOpened,
             /// Deletes a scratch note.
             Delete,
+            /// Renames a scratch note.
+            Rename,
         ]
     );
 }
@@ -63,11 +65,12 @@ fn reading_names() -> [&'static str; 4] {
 }
 
 /// The action names of the `scratch` namespace that ignore the prefix argument.
-fn ignoring_names() -> [&'static str; 3] {
+fn ignoring_names() -> [&'static str; 4] {
     [
         scratch::New::name_for_type(),
         scratch::List::name_for_type(),
         scratch::Delete::name_for_type(),
+        scratch::Rename::name_for_type(),
     ]
 }
 
@@ -81,6 +84,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<scratch::SortByModified>(),
         TypeId::of::<scratch::SortByLastOpened>(),
         TypeId::of::<scratch::Delete>(),
+        TypeId::of::<scratch::Rename>(),
     ]
 }
 
@@ -182,6 +186,11 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &scratch::Delete, window, cx| {
         if let Some(notes) = ready_notes(window, cx) {
             delete::delete(workspace, notes, window, cx);
+        }
+    });
+    workspace.register_action(|workspace, _: &scratch::Rename, window, cx| {
+        if let Some(notes) = ready_notes(window, cx) {
+            rename::rename(workspace, notes, window, cx);
         }
     });
 }

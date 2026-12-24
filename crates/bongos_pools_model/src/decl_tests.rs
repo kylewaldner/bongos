@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use crate::decl::{
     Action, AllDone, ExhaustedAction, FieldType, GuardCheck, On, PoolKind, PoolScope, RunResult,
-    lane_fields, parse_pools, parse_queues, parse_triggers,
+    lane_fields, parse_pools, parse_queues, parse_triggers, parse_triggers_for_tests,
 };
 use crate::schedule::{Schedule, TimeOfDay};
 
@@ -135,6 +135,54 @@ unattended = true
     assert_eq!(queue.key_line("task_field"), 5);
 }
 
+/// The `on_exhausted` of a queue with `on_exhausted = <value>` (or none when `None`), and the
+/// diagnostics of the file.
+fn on_exhausted_of(value: Option<&str>) -> (ExhaustedAction, Vec<(usize, String)>) {
+    let line = value.map_or(String::new(), |value| {
+        format!("on_exhausted = \"{value}\"\n")
+    });
+    let text = format!("schema = 1\n[[queue]]\nname = \"fixes\"\n{line}");
+    let parsed = parse_queues(&text).unwrap();
+    let diagnostics = parsed
+        .diagnostics
+        .iter()
+        .map(|diagnostic| (diagnostic.line, diagnostic.message.clone()))
+        .collect();
+    (parsed.decls[0].on_exhausted, diagnostics)
+}
+
+#[test]
+fn on_exhausted_parses_repair_beside_notify_and_stop() {
+    assert_eq!(on_exhausted_of(None), (ExhaustedAction::Notify, vec![]));
+    assert_eq!(
+        on_exhausted_of(Some("notify")),
+        (ExhaustedAction::Notify, vec![])
+    );
+    assert_eq!(
+        on_exhausted_of(Some("stop")),
+        (ExhaustedAction::Stop, vec![])
+    );
+    assert_eq!(
+        on_exhausted_of(Some("repair")),
+        (ExhaustedAction::Repair, vec![])
+    );
+}
+
+#[test]
+fn an_unknown_on_exhausted_is_refused_on_its_line_and_reads_as_notify() {
+    assert_eq!(
+        on_exhausted_of(Some("mend")),
+        (
+            ExhaustedAction::Notify,
+            vec![(
+                4,
+                "queue `fixes`: on_exhausted must be notify, stop or repair, not \"mend\""
+                    .to_string()
+            )]
+        )
+    );
+}
+
 const TRIGGERS: &str = r#"schema = 1
 [[trigger]]
 name = "nightly-check"
@@ -226,8 +274,11 @@ fn trigger_examples_parse() {
             result: RunResult::Failed
         }
     );
-    assert!(matches!(&decls[3].action, Action::Push { queue, fields }
-        if queue == "fixes" && fields["test"] == "literal:see the release check run"));
+    assert!(
+        matches!(&decls[3].action, Action::Push { queue, fields, before, after }
+        if queue == "fixes" && fields["test"] == "literal:see the release check run"
+            && before.is_empty() && after.is_empty())
+    );
     assert_eq!(decls[4].on, On::TaskDone("0193def".to_string()));
     assert_eq!(decls[4].action, Action::Dispatcher);
     assert_eq!(
@@ -297,4 +348,219 @@ fn lane_fields_are_raw_located_values() {
     assert_eq!(docs.pulls.len(), 2);
     assert_eq!(docs.pulls[1].value["queue"].as_str(), Some("fixes"));
     assert!(docs.hooks.is_empty());
+}
+
+fn push_trigger(on: &str) -> String {
+    format!(
+        "schema = 1\n[[trigger]]\nname = \"deploy\"\non = {on}\naction = {{ dispatcher = {{}} }}\n"
+    )
+}
+
+#[test]
+fn a_push_trigger_names_a_repository_and_a_branch() {
+    let parsed = parse_triggers(&push_trigger(
+        "{ push = { repository = \"app\", branch = \"release/1\" } }",
+    ))
+    .unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(
+        parsed.decls[0].on,
+        On::Push {
+            repository: "app".to_string(),
+            branch: "release/1".to_string()
+        }
+    );
+}
+
+#[test]
+fn a_push_trigger_with_no_repository_or_an_empty_branch_is_refused() {
+    for (on, message) in [
+        (
+            "{ push = { branch = \"main\" } }",
+            "trigger `deploy`: push needs a repository",
+        ),
+        (
+            "{ push = { repository = \"\", branch = \"main\" } }",
+            "trigger `deploy`: push needs a repository",
+        ),
+        (
+            "{ push = { repository = \"app\" } }",
+            "trigger `deploy`: push needs a branch",
+        ),
+        (
+            "{ push = { repository = \"app\", branch = \"\" } }",
+            "trigger `deploy`: push needs a branch",
+        ),
+        (
+            "{ push = { repository = \"app\", branch = \"--upload-pack=x\" } }",
+            "trigger `deploy`: push branch \"--upload-pack=x\" must not start with a dash",
+        ),
+        (
+            "{ push = { repository = \"app\", branch = \"a b\" } }",
+            "trigger `deploy`: push branch \"a b\" must not hold a space or a control character",
+        ),
+        (
+            "{ push = { repository = \"app\", branch = \"main\", paths = [\"x\"] } }",
+            "trigger `deploy`: unknown key \"paths\" in push",
+        ),
+        (
+            "{ push = \"app\" }",
+            "trigger `deploy`: push must be a table",
+        ),
+    ] {
+        let parsed = parse_triggers(&push_trigger(on)).unwrap();
+        assert!(parsed.decls.is_empty(), "{on}");
+        assert_eq!(
+            parsed.diagnostics.len(),
+            1,
+            "{on}: {:?}",
+            parsed.diagnostics
+        );
+        assert_eq!(parsed.diagnostics[0].message, message, "{on}");
+        assert_eq!(parsed.diagnostics[0].line, 4, "{on}");
+    }
+}
+
+#[test]
+fn the_landing_check_refuses_a_push_trigger_with_an_empty_branch() {
+    let problems = crate::validate_triggers(
+        "triggers/triggers.toml",
+        &push_trigger("{ push = { repository = \"app\", branch = \"\" } }"),
+    );
+    assert_eq!(problems.len(), 1);
+    assert_eq!(
+        problems[0].to_string(),
+        "triggers/triggers.toml line 4: trigger `deploy`: push needs a branch"
+    );
+}
+
+const DEDUPE_QUEUE: &str = r#"schema = 1
+[[queue]]
+name = "fixes"
+item = { signature = { type = "text" } }
+dedupe = "signature"
+"#;
+
+#[test]
+fn dedupe_names_a_declared_field() {
+    let parsed = parse_queues(DEDUPE_QUEUE).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(parsed.decls[0].dedupe.as_deref(), Some("signature"));
+}
+
+#[test]
+fn dedupe_of_an_undeclared_field_is_refused_with_its_line() {
+    let text = DEDUPE_QUEUE.replace("dedupe = \"signature\"", "dedupe = \"other\"");
+    let parsed = parse_queues(&text).unwrap();
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert_eq!(parsed.diagnostics[0].line, 5);
+    assert!(parsed.diagnostics[0].message.contains("`other`"));
+    assert_eq!(parsed.decls[0].dedupe, None);
+}
+
+#[test]
+fn dedupe_is_accepted_by_the_project_parse() {
+    let problems = crate::validate_queues("queues/queues.toml", DEDUPE_QUEUE);
+    assert!(problems.is_empty(), "{problems:?}");
+    let parsed = parse_queues(DEDUPE_QUEUE).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(parsed.decls[0].dedupe.as_deref(), Some("signature"));
+}
+
+const STOP_PUSH: &str = r#"schema = 1
+[[trigger]]
+name = "on-stop"
+on = "halt"
+action = { push = { queue = "fixes", fields = { run = "run.id", why = "run.failure" }, before = ["run.task"], after = ["run.evidence"] } }
+"#;
+
+#[test]
+fn halt_and_alert_parse_with_the_test_allowance() {
+    let parsed = parse_triggers_for_tests(STOP_PUSH).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(parsed.decls[0].on, On::Halt);
+    let Action::Push { before, after, .. } = &parsed.decls[0].action else {
+        panic!("not a push");
+    };
+    assert_eq!(before, &vec!["run.task".to_string()]);
+    assert_eq!(after, &vec!["run.evidence".to_string()]);
+    for on in ["\"alert\"", "{ alert = {} }"] {
+        let text = STOP_PUSH.replace("\"halt\"", on);
+        let parsed = parse_triggers_for_tests(&text).unwrap();
+        assert_eq!(parsed.diagnostics, vec![]);
+        assert_eq!(parsed.decls[0].on, On::Alert { watcher: None });
+    }
+}
+
+#[test]
+fn an_alert_names_its_watcher() {
+    let text = STOP_PUSH.replace("\"halt\"", "{ alert = { watcher = \"stuck\" } }");
+    let parsed = parse_triggers_for_tests(&text).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert_eq!(
+        parsed.decls[0].on,
+        On::Alert {
+            watcher: Some("stuck".to_string())
+        }
+    );
+    let text = STOP_PUSH.replace("\"halt\"", "{ alert = { watcher = \"a\", other = 1 } }");
+    let parsed = parse_triggers_for_tests(&text).unwrap();
+    assert_eq!(parsed.diagnostics.len(), 1);
+    assert!(parsed.decls.is_empty());
+}
+
+#[test]
+fn halt_and_alert_are_accepted_without_the_test_allowance() {
+    for on in ["\"halt\"", "\"alert\""] {
+        let text = STOP_PUSH.replace("\"halt\"", on);
+        let parsed = parse_triggers(&text).unwrap();
+        assert_eq!(parsed.diagnostics, vec![]);
+        assert_eq!(parsed.decls.len(), 1);
+    }
+}
+
+#[test]
+fn a_stop_trigger_refuses_a_workflow_or_dispatcher_action() {
+    for on in ["\"halt\"", "\"alert\""] {
+        for action in ["{ workflow = \"fix\" }", "{ dispatcher = {} }"] {
+            let text =
+                format!("schema = 1\n[[trigger]]\nname = \"s\"\non = {on}\naction = {action}\n");
+            let parsed = parse_triggers_for_tests(&text).unwrap();
+            assert_eq!(parsed.diagnostics.len(), 1, "{parsed:?}");
+            assert_eq!(parsed.diagnostics[0].line, 5);
+            assert!(parsed.decls.is_empty());
+        }
+    }
+}
+
+#[test]
+fn a_run_source_is_refused_outside_a_stop_trigger() {
+    let text = "schema = 1\n[[trigger]]\nname = \"t\"\non = { timer = { every = \"1d\" } }\naction = { push = { queue = \"q\", fields = { a = \"run.task\" } } }\n";
+    let parsed = parse_triggers_for_tests(text).unwrap();
+    assert_eq!(parsed.diagnostics.len(), 1, "{parsed:?}");
+    assert_eq!(parsed.diagnostics[0].line, 5);
+    assert!(parsed.diagnostics[0].message.contains("run.task"));
+}
+
+#[test]
+fn a_push_with_before_and_after_parses_and_old_pushes_are_unchanged() {
+    let text = "schema = 1\n[[trigger]]\nname = \"t\"\non = { timer = { every = \"1d\" } }\naction = { push = { queue = \"q\", before = [\"item.a\"], after = [\"item.b\", \"item.c\"] } }\n";
+    let parsed = parse_triggers(text).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert!(
+        matches!(&parsed.decls[0].action, Action::Push { before, after, .. }
+        if before == &["item.a"] && after == &["item.b", "item.c"])
+    );
+    let old = text.replace(
+        ", before = [\"item.a\"], after = [\"item.b\", \"item.c\"]",
+        "",
+    );
+    let parsed = parse_triggers(&old).unwrap();
+    assert_eq!(parsed.diagnostics, vec![]);
+    assert!(
+        matches!(&parsed.decls[0].action, Action::Push { before, after, .. }
+        if before.is_empty() && after.is_empty())
+    );
+    let bad = text.replace("[\"item.a\"]", "\"item.a\"");
+    assert_eq!(parse_triggers(&bad).unwrap().diagnostics.len(), 1);
 }

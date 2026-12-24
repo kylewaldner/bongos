@@ -83,16 +83,24 @@ use crate::admission::{Admission, NodeAdmission, NodeWait};
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::consent::{self, ConsentScope, Grant, RunConsentStore, RunConsents};
 use crate::env_waits::{NodeGo, StartGateQueue, WaitDue};
+use crate::fan_placement::{self, FanNews, FanPlacement, FanSpec, Placed};
+use crate::gate_policy::{
+    BY_POLICY, GateClose, GateFacts, GateRuleSource, RunEndClose, UNATTENDED_REASON, closing_rule,
+    run_end_close,
+};
 use crate::graph_edits::{
     GRAPH_EDITS_OFF, GraphEditReceipt, graph_edit_fields, refs_of_others, refused_detail,
     run_end_batches,
 };
+use crate::lifecycle::BY_PERSON;
 use crate::process::{OrphanOutcome, ProcessRecord, kill_orphans};
 use crate::reports::{self, Deletions, UnattendedRules};
 use crate::worktrees::{self, Git, RunWorktree, TaskCheckout, WorktreeError};
 
 /// The name of the checkpoint log in an attempt directory (D5).
 pub const EVENTS_FILE: &str = "events.jsonl";
+/// Who closes a start gate the built-in lifted ([`BuiltinNode::start_gate_lifted`]).
+pub const BY_LIFTED: &str = "lifted";
 
 /// Creates the run worktree of a run with the app's settings and the real free-space check
 /// ([`worktrees::disk_free_bytes`]); when the free space cannot be read the start goes ahead with
@@ -243,6 +251,9 @@ pub struct RunSetup {
     /// run's record keeps it (`RunToml::repos`): where the `merge` node merges each of them. Empty
     /// for a lane run, whose further repositories were started branch-only.
     pub repos: Vec<record::RepoTree>,
+    /// What the run's gates are matched on against the project's `[[gates]]` rules; `None` when
+    /// the run's record was not read, and then every gate asks.
+    pub gate: Option<GateFacts>,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
@@ -299,6 +310,17 @@ impl RunSetup {
         self.snapshot || self.work_dir
     }
 
+    /// Why a node of this run is refused: a variable of the run's environment is bound to a
+    /// secret only the engine may hold. `None` when no variable is.
+    pub fn refused_env(&self) -> Option<String> {
+        self.env.iter().find_map(|edit| match edit {
+            EnvEdit::Refused { name, secret } => Some(format!(
+                "variable {name} is bound to the engine-only secret {secret}, which no node may get"
+            )),
+            _ => None,
+        })
+    }
+
     /// The edits every node of the run gets, in order: the run's own, less any that names one of
     /// bongos's own `BONGOS_*` variables, then for a lane run `BONGOS_LANE`, `BONGOS_LANE_KIND`
     /// and one `BONGOS_LANE_DIR_<NAME>` per named directory. So no edit changes a `BONGOS_*`
@@ -311,6 +333,7 @@ impl RunSetup {
             .filter(|edit| match edit {
                 EnvEdit::Set { name, .. }
                 | EnvEdit::SetSecret { name, .. }
+                | EnvEdit::Refused { name, .. }
                 | EnvEdit::Unset { name } => !name.starts_with("BONGOS_"),
                 EnvEdit::PrependPath { .. } => true,
             })
@@ -701,6 +724,42 @@ impl LiveRun {
         self.events.push(event);
     }
 
+    /// Appends `events` to the log in one write (their lines together, then `sync_data`) and to
+    /// the events in memory. A failed write is logged as [`Self::append`]'s is.
+    fn append_all(&mut self, events: Vec<Event>) {
+        let lines: String = events.iter().map(Event::to_line).collect();
+        let written = std::io::Write::write_all(&mut self.log, lines.as_bytes())
+            .and_then(|()| self.log.sync_data());
+        if let Err(error) = written {
+            log::error!(
+                "workflows: could not append to the log of run {}: {error}",
+                self.id
+            );
+        }
+        self.events.extend(events);
+    }
+
+    /// What a built-in started for this run is told of it: its binding's facts, unattended as
+    /// [`Runtime::set_unattended`] said and started by whom [`Runtime::set_started_by`] said when
+    /// either was said. A run that was told neither and has no binding is a person's.
+    fn facts(&self) -> RunFacts {
+        let bound = self
+            .binding
+            .as_ref()
+            .map(|binding| binding.setup.facts)
+            .unwrap_or_default();
+        let started_by = if self.started_by != StartedBy::Person {
+            Some(self.started_by)
+        } else {
+            bound.started_by.or(Some(StartedBy::Person))
+        };
+        RunFacts {
+            unattended: self.unattended.unwrap_or(bound.unattended),
+            started_by,
+            test_mode: bound.test_mode,
+        }
+    }
+
     /// Appends `event` only when the write succeeds: on a failed write the event is neither in
     /// memory nor taken as done, so the caller can refuse what it records.
     fn try_append(&mut self, event: Event) -> std::io::Result<()> {
@@ -709,15 +768,9 @@ impl LiveRun {
         Ok(())
     }
 
-    /// The number of the next try of `key`: one more than its `NodeStarted` events.
+    /// The number of the next try of `key` ([`record::next_try`]).
     fn next_try(&self, key: &NodeKey) -> u32 {
-        self.events
-            .iter()
-            .filter(
-                |event| matches!(event, Event::NodeStarted { key: started, .. } if started == key),
-            )
-            .count() as u32
-            + 1
+        record::next_try(&self.events, key)
     }
 
     /// The tries in flight that hold a session slot: every one but a checks node's and the
@@ -772,13 +825,12 @@ impl LiveRun {
     }
 
     /// Whether nothing of the run runs: no try in flight, and no key recorded running but the
-    /// ones a resume is still waiting to start.
+    /// ones a resume is still waiting to start, the ones landing and the ones placed elsewhere.
     fn idle(&self, state: &RunState) -> bool {
         self.in_flight.is_empty()
-            && state
-                .running
-                .keys()
-                .all(|key| self.forced(key) || self.landing.contains_key(key))
+            && state.running.keys().all(|key| {
+                self.forced(key) || self.landing.contains_key(key) || state.placed.contains_key(key)
+            })
     }
 
     /// Whether the run waits for Kyle or the environment, or is done, so it gets no command and
@@ -823,6 +875,11 @@ pub enum RuntimeError {
     Duplicate(String),
     #[error("{0}")]
     Io(String),
+    #[error("no gate is open at {0}")]
+    NoGate(NodeKey),
+    /// A built-in's start gate asks about an exact text: it is approved as is or cancelled.
+    #[error("{0}")]
+    StartGate(String),
     #[error("workflows are draining: no node starts until the drain is cancelled")]
     Draining,
     #[error(
@@ -850,6 +907,9 @@ impl RuntimeError {
     }
 }
 
+/// Why a built-in's start gate takes no edit and no revision.
+pub const START_GATE_AS_IS: &str = "This step asks about an exact text: approve it as is, or cancel it and start a new run to change the text.";
+
 /// How the engine settles a run the scheduler would end succeeded ([`Runtime::hold_success`]).
 #[derive(Debug, Clone, PartialEq)]
 pub enum Settlement {
@@ -858,7 +918,10 @@ pub enum Settlement {
     /// End it failed with this failure.
     Fail(Failure),
     /// Open a gate on `key` (a key of no node, so the scheduler never walks it) and wait on Kyle;
-    /// once it closes, the scheduler offers the end again and the engine settles it again.
+    /// once it closes, the scheduler offers the end again and the engine settles it again. With
+    /// the run's project's unattended approvals on it does not ask
+    /// ([`crate::gate_policy::run_end_close`]): `@merge` and `@todo` open and close in one write,
+    /// and `@refused` and `@deploy` end the run failed instead.
     Wait { key: NodeKey, question: String },
     /// Wait on the environment as a whole (`EnvWaitStarted` with no key): a check of the run's
     /// success end could not decide. Once the wait clears the engine settles it again, from the
@@ -915,7 +978,20 @@ pub struct Runtime<R: Runner> {
     /// ([`Runtime::set_test_mode_rules`]): their refusals are recorded as `TestModeRefused`, and
     /// a `command` wait of a test-mode run that one refuses never runs.
     test_mode_rules: Vec<bongos_unattended_model::policy::Rule>,
+    /// Where a node's gate reads the project's `[[gates]]` rules when it opens
+    /// ([`Runtime::set_gate_rules`]); with none every gate asks.
+    gate_rules: Option<Box<dyn GateRuleSource>>,
+    /// Where a spreading fan-out is placed ([`Runtime::set_fan_placement`]); with none every
+    /// spread is kept here and runs as a plain fan-out.
+    fan_placement: Option<Box<dyn FanPlacement>>,
+    /// The runs the placement was told to give up (once each, whichever way the run ended).
+    placement_released: BTreeSet<String>,
+    /// The runs loaded from disk whose placed fans the placement has not been offered yet.
+    to_adopt: Vec<String>,
 }
+
+/// Why a spread is kept when no placement is set.
+pub const NO_PLACEMENT_SEAM: &str = "no placement seam";
 
 /// The most rounds one [`Runtime::tick`] runs; a round that changes nothing ends it sooner.
 const MAX_ROUNDS: usize = 10_000;
@@ -947,7 +1023,57 @@ impl<R: Runner> Runtime<R> {
             start_gates: StartGateQueue::default(),
             rules: UnattendedRules::default(),
             test_mode_rules: Vec::new(),
+            gate_rules: None,
+            fan_placement: None,
+            placement_released: BTreeSet::new(),
+            to_adopt: Vec::new(),
         }
+    }
+
+    /// Reads the project's `[[gates]]` rules from `source` each time a node's gate opens, from now
+    /// on ([`crate::gate_policy`]).
+    pub fn set_gate_rules(&mut self, source: Box<dyn GateRuleSource>) {
+        self.gate_rules = Some(source);
+    }
+
+    /// Offers every spreading fan-out to `placement` before its branches start, from now on
+    /// ([`crate::fan_placement`]).
+    pub fn set_fan_placement(&mut self, placement: Box<dyn FanPlacement>) {
+        self.fan_placement = Some(placement);
+    }
+
+    /// How the gate about to open on `key` of run `index` closes (a matching rule, else the
+    /// project's unattended approvals); `None` when it asks: no source, the key's node has no
+    /// gate of its own, the run's record was not read, or nothing closes it.
+    fn gate_policy(&self, index: usize, key: &NodeKey) -> Option<GateClose> {
+        let source = self.gate_rules.as_ref()?;
+        let run = &self.runs[index];
+        run.definition.node(&key.node)?.gate.as_ref()?;
+        let facts = run.binding.as_ref()?.setup.gate.as_ref()?;
+        let unattended = source.unattended(&run.id);
+        closing_rule(
+            &source.rules(&run.id),
+            facts,
+            &key.node,
+            unattended.as_deref(),
+        )
+    }
+
+    /// How the run-end gate about to open on `key` of run `index` is settled without asking
+    /// ([`run_end_close`]); `None` when it asks: no source, the run's project not switched on, the
+    /// run's record not read, or nothing closes it.
+    fn run_end_policy(&self, index: usize, key: &NodeKey, question: &str) -> Option<RunEndClose> {
+        let source = self.gate_rules.as_ref()?;
+        let run = &self.runs[index];
+        let unattended = source.unattended(&run.id)?;
+        let facts = run.binding.as_ref()?.setup.gate.as_ref()?;
+        run_end_close(
+            &source.rules(&run.id),
+            facts,
+            &key.node,
+            question,
+            Some(&unattended),
+        )
     }
 
     /// Asks `admission` before every start of a key from now on ([`NodeAdmission`]).
@@ -1293,6 +1419,10 @@ impl<R: Runner> Runtime<R> {
                 "run {id} is not waiting to end succeeded"
             )));
         }
+        let run_end = match &settlement {
+            Settlement::Wait { key, question } => self.run_end_policy(index, key, question),
+            _ => None,
+        };
         let run = &mut self.runs[index];
         match settlement {
             Settlement::Succeed => run.append(Event::Ended {
@@ -1305,7 +1435,29 @@ impl<R: Runner> Runtime<R> {
                 failure: Some(failure),
                 note,
             }),
-            Settlement::Wait { key, question } => run.append(Event::GateOpened { key, question }),
+            Settlement::Wait { key, question } => {
+                let opened = Event::GateOpened {
+                    key: key.clone(),
+                    question: question.clone(),
+                    person_only: false,
+                };
+                match run_end {
+                    None => run.append(opened),
+                    // Closed by policy: the scheduler offers the end again, as after a person's
+                    // approval.
+                    Some(RunEndClose::Close(close)) => {
+                        run.append_all(policy_close(opened, key, question, close));
+                        self.hold(index);
+                        self.requeue(index);
+                        return Ok(());
+                    }
+                    Some(RunEndClose::Fail(reason, text)) => run.append(Event::Ended {
+                        state: record::EndState::Failed,
+                        failure: Some(Failure::new(reason, None, text)),
+                        note,
+                    }),
+                }
+            }
             Settlement::EnvWait(wait) => run.append(Event::EnvWaitStarted { key: None, wait }),
         }
         self.hold(index);
@@ -1324,10 +1476,12 @@ impl<R: Runner> Runtime<R> {
         self.limits = limits;
     }
 
-    /// The limits for run `index`: the current ones with the loop bound of the run's attempt.
+    /// The limits for run `index`: the current ones with the loop bound of the run's attempt, and
+    /// spreads offered for placement only while a placement is set and no drain is in force.
     fn limits_for(&self, index: usize) -> Limits {
         Limits {
             loop_bound: self.runs[index].loop_bound,
+            place_spread: self.fan_placement.is_some() && !self.draining,
             ..self.limits
         }
     }
@@ -1478,6 +1632,8 @@ impl<R: Runner> Runtime<R> {
                 state
                     .running
                     .iter()
+                    // A key placed elsewhere has no process here.
+                    .filter(|(key, _)| !state.placed.contains_key(*key))
                     .chain(state.interrupted.iter().filter_map(|(key, running)| {
                         running.as_ref().map(|running| (key, running))
                     }))
@@ -1503,9 +1659,10 @@ impl<R: Runner> Runtime<R> {
                     .collect::<Vec<_>>(),
             );
             let state = run.state();
-            if !state.running.is_empty() && !state.halted && !state.is_over() {
-                let keys: Vec<NodeKey> = state.running.keys().cloned().collect();
-                run.append(Event::Interrupted { keys });
+            // A key placed elsewhere still runs there: it is not interrupted.
+            let interrupted = local_running(&state);
+            if !interrupted.is_empty() && !state.halted && !state.is_over() {
+                run.append(Event::Interrupted { keys: interrupted });
             }
             if state.verify_running.is_some() && !state.is_over() {
                 // Its phase runs again from its start; the process itself was stopped above.
@@ -1547,6 +1704,9 @@ impl<R: Runner> Runtime<R> {
                 run.status = Status::Queued;
                 self.queue.push_back(run.id.clone());
             }
+            if !state.placed.is_empty() {
+                self.to_adopt.push(run.id.clone());
+            }
             self.runs.push(run);
         }
         let mut orphans = orphans.into_iter();
@@ -1575,10 +1735,11 @@ impl<R: Runner> Runtime<R> {
         let mut changed = self.take_finishes();
         changed |= self.check_caps();
         for _ in 0..MAX_ROUNDS {
+            let lifted = self.lift_start_gates();
             let woken = self.wake_parked();
             let admitted = self.start_processes() | self.admit_queued();
             let stepped = self.step_runs();
-            if !woken && !admitted && !stepped {
+            if !lifted && !woken && !admitted && !stepped {
                 return changed;
             }
             changed = true;
@@ -1649,16 +1810,54 @@ impl<R: Runner> Runtime<R> {
         Ok(())
     }
 
-    /// Cancels run `id` (also closing out a Failed run): stops its processes within 5 s and
-    /// appends `Cancelled`.
+    /// Cancels run `id` (also closing out a Failed run): stops its processes within 5 s, tells
+    /// the placement to give up what of it is placed, and appends `Cancelled`.
     pub fn cancel(&mut self, id: &str) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         self.stop_in_flight(&[index]);
+        self.release_placed(id);
         self.drop_landings(index);
         self.runs[index].append(Event::Cancelled);
         self.hold(index);
         self.notify_drained();
         Ok(())
+    }
+
+    /// Tells the placement once to give up what of run `id` is placed.
+    fn release_placed(&mut self, id: &str) {
+        if let Some(placement) = self.fan_placement.as_mut()
+            && self.placement_released.insert(id.to_string())
+        {
+            placement.cancel(id);
+        }
+    }
+
+    /// Gives up what a run that ended (whichever way) had placed, once per run.
+    fn release_ended_placements(&mut self) {
+        if self.fan_placement.is_none() {
+            return;
+        }
+        let ended: Vec<String> = self
+            .runs
+            .iter()
+            .filter(|run| {
+                !self.placement_released.contains(&run.id)
+                    && run
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, Event::FanPlaced { .. }))
+            })
+            // Over, not only with keys still placed: a join that takes its first branch ends
+            // the others as failed finishes, which also takes them out of the placed set.
+            .filter(|run| {
+                let state = run.state();
+                state.cancelled || state.ended.is_some()
+            })
+            .map(|run| run.id.clone())
+            .collect();
+        for id in ended {
+            self.release_placed(&id);
+        }
     }
 
     /// Refuses the start of run `id`: appends a failed `Ended` with `failure`, then `Cancelled`,
@@ -1764,9 +1963,10 @@ impl<R: Runner> Runtime<R> {
         self.resume(id)
     }
 
-    /// Starts a new try of `key` now (a retry step) and queues the run for a slot. On a failed
-    /// run the start reopens it and gives the key its retries again
-    /// ([`RunState::retry_floors`]).
+    /// Starts a new try of `key` now (a retry step) and queues the run for a slot; a built-in with
+    /// a start gate opens it instead and its approval starts the try. On a failed run the start,
+    /// or that gate, reopens it and gives the key its full retries again
+    /// ([`RunState::retry_floors`]), whatever the earlier tries spent or a cancelled gate failed.
     pub fn rerun(&mut self, id: &str, key: NodeKey) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
         if self.draining {
@@ -1808,7 +2008,9 @@ impl<R: Runner> Runtime<R> {
         Ok(())
     }
 
-    /// Closes the open gate of `key` (`GateClosed`); the run continues at its next tick.
+    /// Closes the open gate of `key` (`GateClosed`); the run continues at its next tick. Refused
+    /// when no gate is open there (a second approval finds none), and for a built-in's start
+    /// gate with an edit or a comment: its question is the exact text, so it is approved as is.
     pub fn close_gate(
         &mut self,
         id: &str,
@@ -1818,11 +2020,56 @@ impl<R: Runner> Runtime<R> {
         comment: Option<String>,
     ) -> Result<(), RuntimeError> {
         let index = self.live(id)?;
+        let state = self.runs[index].state();
+        if !state.open_gates.contains_key(&key) {
+            return Err(RuntimeError::NoGate(key));
+        }
+        if state.person_only_gates.contains(&key) && (edit.is_some() || comment.is_some()) {
+            return Err(RuntimeError::StartGate(START_GATE_AS_IS.to_string()));
+        }
         self.runs[index].append(Event::GateClosed {
             key,
             by: by.to_string(),
             edit,
             comment,
+        });
+        self.requeue(index);
+        Ok(())
+    }
+
+    /// Cancels the start gate of `key`: the key fails with `GateCancelled`, which is never
+    /// retried, as one try that never ran (`NodeStarted` with pid 0, then its `NodeFinished`).
+    /// The start spends the gate. Refused when no start gate is open at `key`.
+    pub fn cancel_gate(&mut self, id: &str, key: NodeKey) -> Result<(), RuntimeError> {
+        let index = self.live(id)?;
+        if !self.runs[index].state().person_only_gates.contains(&key) {
+            return Err(RuntimeError::NoGate(key));
+        }
+        let run = &mut self.runs[index];
+        let try_number = run.next_try(&key);
+        let failure = Failure::new(
+            FailureReason::GateCancelled,
+            Some(key.clone()),
+            "a person cancelled the step before it started",
+        );
+        run.append(Event::NodeStarted {
+            key: key.clone(),
+            try_number,
+            pid: 0,
+            pid_start_time: 0,
+        });
+        run.append(Event::NodeFinished {
+            key,
+            try_number,
+            result: None,
+            failure: Some(failure),
+            cost_usd: 0.0,
+            turns: None,
+            elapsed_ms: 0,
+            session_id: None,
+            confinement_refusals: Vec::new(),
+            tokens: None,
+            stop: Default::default(),
         });
         self.requeue(index);
         Ok(())
@@ -1861,6 +2108,7 @@ impl<R: Runner> Runtime<R> {
         self.queue.retain(|queued| *queued != run.id);
         self.settling.retain(|settling| *settling != run.id);
         self.held_back.remove(&run.id);
+        self.placement_released.remove(&run.id);
         self.start_gates.forget_run(&run.id);
         self.runner.unbind(&run.id);
         // A run dropped here (a restart, a handover) takes its grant with it.
@@ -2234,15 +2482,15 @@ impl<R: Runner> Runtime<R> {
         let mut changed = false;
         for index in indices {
             let state = self.runs[index].state();
-            if state.running.is_empty() || state.halted || state.is_over() || state.ending.is_some()
-            {
+            // A key placed elsewhere still runs there: it is not interrupted.
+            let keys = local_running(&state);
+            if keys.is_empty() || state.halted || state.is_over() || state.ending.is_some() {
                 // Its waiting keys drop their requests; the scheduler offers them again.
                 if !self.runs[index].pool_waiting.is_empty() {
                     self.release_run(index, false);
                 }
                 continue;
             }
-            let keys: Vec<NodeKey> = state.running.keys().cloned().collect();
             self.drop_landings(index);
             self.runs[index].append(Event::Interrupted { keys });
             self.hold(index);
@@ -2289,6 +2537,64 @@ impl<R: Runner> Runtime<R> {
                 && !run.has_begun()
             {
                 run.append(Event::Queued);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Closes every open start gate whose built-in says it no longer needs a person (a channel
+    /// was allowed since it asked), so the key starts as if it had never asked. A run waiting on
+    /// such a gate is parked; once the gate is closed it has work again and [`Self::wake_parked`]
+    /// queues it.
+    fn lift_start_gates(&mut self) -> bool {
+        let mut changed = false;
+        for index in 0..self.runs.len() {
+            if !matches!(self.runs[index].status, Status::Executing | Status::Parked) {
+                continue;
+            }
+            let state = self.runs[index].state();
+            let run = &self.runs[index];
+            // As the start gives them: the runner's mode and the run's word on going unsandboxed.
+            let mode = self.runner.unsandboxed_mode(&run.id);
+            let grant = self.sandbox_grant(&run.id);
+            let permit = run.binding.as_ref().map_or(Permit::Refuse, |binding| {
+                crate::dispatch_program::program_permit(&binding.setup.facts, mode, grant.as_ref())
+            });
+            let lifted: Vec<NodeKey> = state
+                .person_only_gates
+                .iter()
+                .filter(|key| state.open_gates.contains_key(*key))
+                .filter(|key| {
+                    self.builtins
+                        .for_key(&run.definition, key)
+                        .is_some_and(|builtin| {
+                            builtin.start_gate_lifted(&BuiltinStart {
+                                run: &run.id,
+                                definition: &run.definition,
+                                state: &state,
+                                key,
+                                try_number: run.next_try(key),
+                                binding: run.binding.as_ref(),
+                                facts: run.facts(),
+                                permit: permit.clone(),
+                                mode,
+                                unattended_approvals: self
+                                    .gate_rules
+                                    .as_ref()
+                                    .is_some_and(|source| source.unattended(&run.id).is_some()),
+                            })
+                        })
+                })
+                .cloned()
+                .collect();
+            for key in lifted {
+                self.runs[index].append(Event::GateClosed {
+                    key,
+                    by: BY_LIFTED.to_string(),
+                    edit: None,
+                    comment: None,
+                });
                 changed = true;
             }
         }
@@ -2413,11 +2719,14 @@ impl<R: Runner> Runtime<R> {
         started
     }
 
-    /// Carries out one [`scheduler::step`] for each executing run, in start order. A run with
-    /// nothing running and nothing to do now (its only work waits for an admission) is parked and
-    /// frees its slot.
+    /// Carries out one [`scheduler::step`] for each executing run, in start order, after taking
+    /// the placement's news ([`Self::take_fan_news`]). A run with nothing running and nothing to
+    /// do now (its only work waits for an admission or runs elsewhere) is parked and frees its
+    /// slot.
     fn step_runs(&mut self) -> bool {
-        let mut changed = false;
+        self.adopt_placed();
+        let mut changed = self.take_fan_news();
+        self.release_ended_placements();
         for index in 0..self.runs.len() {
             // A run executing only for a verification process of its success end gets no
             // command: what it waits for is its checks.
@@ -2506,7 +2815,20 @@ impl<R: Runner> Runtime<R> {
                     .and_then(|node| node.gate.as_ref())
                     .map(|gate| gate.question.clone())
                     .unwrap_or_default();
-                self.runs[index].append(Event::GateOpened { key, question });
+                let opened = Event::GateOpened {
+                    key: key.clone(),
+                    question: question.clone(),
+                    person_only: false,
+                };
+                match self.gate_policy(index, &key) {
+                    // A close by policy: the gate opens and closes in one write, so a log that
+                    // ends after the open alone replays as an open gate that asks. An unattended
+                    // close also records the decision, for a person to review later.
+                    Some(close) => {
+                        self.runs[index].append_all(policy_close(opened, key, question, close))
+                    }
+                    None => self.runs[index].append(opened),
+                }
             }
             Command::MergeBranch { join, branch, key } => {
                 let run = &mut self.runs[index];
@@ -2569,8 +2891,170 @@ impl<R: Runner> Runtime<R> {
                     note: None,
                 });
             }
+            Command::Spread { fan, keys } => self.spread(index, fan, keys),
         }
         (true, true)
+    }
+
+    /// Offers the spread `fan` of run `index` (branch keys `keys`) to the placement: placed, its
+    /// `FanPlaced` is one write once the request exists; kept (a drain, no placement, what its
+    /// node reads, its width, or a placement that refused or failed), its `FanKept` names why and
+    /// the next step starts its keys here.
+    fn spread(&mut self, index: usize, fan: NodeKey, keys: Vec<NodeKey>) {
+        match self.place_spread(index, &fan, &keys) {
+            Ok(request) => {
+                // A run a retry reopened can place again: that placement is to be released too.
+                let id = self.runs[index].id.clone();
+                self.placement_released.remove(&id);
+                self.runs[index].append_all(vec![Event::FanPlaced { fan, request, keys }])
+            }
+            Err(reason) => {
+                log::info!(
+                    "workflows: run {} keeps the spread {fan} here: {reason}",
+                    self.runs[index].id
+                );
+                self.runs[index].append(Event::FanKept { fan, reason });
+            }
+        }
+    }
+
+    /// The request the placement placed the spread `fan` under, or why it stays here.
+    fn place_spread(
+        &mut self,
+        index: usize,
+        fan: &NodeKey,
+        keys: &[NodeKey],
+    ) -> Result<String, String> {
+        if self.draining {
+            return Err("workflows are draining".to_string());
+        }
+        if self.fan_placement.is_none() {
+            return Err(NO_PLACEMENT_SEAM.to_string());
+        }
+        let spec = self.fan_spec(index, fan, keys)?;
+        // A spread wider than the limit is kept only when it asks for `inside`; `over_limit`
+        // `refuse` is the definition validator's, and the runtime keeps such a fan here as well.
+        fan_placement::size_check(keys.len(), fan_placement::spread_limit().as_ref())?;
+        let placement = self
+            .fan_placement
+            .as_mut()
+            .ok_or_else(|| NO_PLACEMENT_SEAM.to_string())?;
+        // A placement that fails keeps the fan here rather than taking the run down with it.
+        let placed =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| placement.place(spec)));
+        match placed {
+            Ok(Placed::Request(request)) => Ok(request),
+            Ok(Placed::Kept(reason)) => Err(reason),
+            Err(_) => Err("the placement failed".to_string()),
+        }
+    }
+
+    /// What the placement is handed for the spread `fan` of run `index`, or why it stays here
+    /// ([`fan_placement::spec_for`]).
+    fn fan_spec(&self, index: usize, fan: &NodeKey, keys: &[NodeKey]) -> Result<FanSpec, String> {
+        let run = &self.runs[index];
+        fan_placement::spec_for(
+            &run.id,
+            &run.definition,
+            run.binding.as_ref(),
+            &run.state(),
+            fan,
+            keys,
+        )
+    }
+
+    /// Offers the placement the fans each run loaded from disk still has placed, once per run
+    /// ([`FanPlacement::adopt`]); with no placement set they wait for one.
+    fn adopt_placed(&mut self) {
+        if self.fan_placement.is_none() || self.to_adopt.is_empty() {
+            return;
+        }
+        for id in std::mem::take(&mut self.to_adopt) {
+            let Some(index) = self.find(&id) else {
+                continue;
+            };
+            let run = &self.runs[index];
+            let fans =
+                fan_placement::adoptions(&id, &run.events, run.binding.as_ref(), &run.state());
+            let Some(placement) = self.fan_placement.as_mut() else {
+                return;
+            };
+            for fan in fans {
+                let adopted =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| placement.adopt(fan)));
+                if adopted.is_err() {
+                    log::warn!("workflows: run {id}: the placement failed to adopt a fan");
+                }
+            }
+        }
+    }
+
+    /// Takes what the placement heard of the keys it placed, on the runtime's thread: a finish
+    /// of a placed key is appended as a local try's would be, a returned key gets only its
+    /// `FanReturned` (the scheduler starts it again here, as a first try), a fan still waiting
+    /// is logged. News of a key no run has placed changes nothing. Whether anything changed.
+    fn take_fan_news(&mut self) -> bool {
+        let Some(placement) = self.fan_placement.as_mut() else {
+            return false;
+        };
+        let mut changed = false;
+        for news in placement.news() {
+            changed |= self.apply_fan_news(news);
+        }
+        changed
+    }
+
+    fn apply_fan_news(&mut self, news: FanNews) -> bool {
+        let (run, key) = match &news {
+            FanNews::Finished { run, key, .. } | FanNews::Returned { run, key, .. } => (run, key),
+            FanNews::Waited { run, fan, minutes } => {
+                log::info!(
+                    "workflows: the spread {fan} of run {run} has waited {minutes} minutes for its branches"
+                );
+                return false;
+            }
+        };
+        let placed = self.find(run).filter(|index| {
+            let state = self.runs[*index].state();
+            !state.is_over() && state.placed.contains_key(key)
+        });
+        let Some(index) = placed else {
+            log::warn!("workflows: news of {key} of run {run}, which is not placed, was dropped");
+            return false;
+        };
+        match news {
+            FanNews::Finished {
+                run,
+                key,
+                outcome,
+                cost_usd,
+                elapsed_ms,
+            } => {
+                let try_number = self.runs[index]
+                    .state()
+                    .running
+                    .get(&key)
+                    .map_or(1, |running| running.try_number);
+                let finish = Finish {
+                    run,
+                    key,
+                    try_number,
+                    outcome,
+                    cost_usd,
+                    turns: None,
+                    elapsed_ms,
+                    session_id: None,
+                    confinement_refusals: Vec::new(),
+                    agent: AgentEnd::default(),
+                };
+                self.finish_try(index, finish);
+            }
+            FanNews::Returned {
+                key, reason, lost, ..
+            } => self.runs[index].append(Event::FanReturned { key, reason, lost }),
+            FanNews::Waited { .. } => return false,
+        }
+        true
     }
 
     /// Starts a try of `key`. The process is spawned before its `NodeStarted` is appended, since
@@ -2580,7 +3064,11 @@ impl<R: Runner> Runtime<R> {
     /// record written before the spawn (an intent line) and is not done in v1.
     ///
     /// A key of a registered built-in is started through it, with no process of its own: it is
-    /// recorded with pid 0.
+    /// recorded with pid 0. When the built-in asks a question first ([`BuiltinNode::start_gate`]),
+    /// the key starts only once a person approved exactly that question since its last start;
+    /// otherwise a `person_only` gate with the question is opened and the key waits on it (what
+    /// the admission let go is given back). A failed write of that gate still holds the key, so it
+    /// never starts without the approval.
     ///
     /// The admission is asked first: a key it makes wait appends nothing and is kept in
     /// `pool_waiting` (`forced` for a resume or a retry step, which the scheduler does not offer
@@ -2693,21 +3181,53 @@ impl<R: Runner> Runtime<R> {
                         grant.as_ref(),
                     )
                 });
-                builtin
-                    .start(BuiltinStart {
-                        run: &run.id,
-                        definition: &run.definition,
-                        state: &state,
-                        key: &key,
-                        try_number,
-                        binding: run.binding.as_ref(),
-                        permit,
-                        mode,
-                    })
-                    .map(|()| ProcessRecord {
-                        pid: 0,
-                        start_time: 0,
-                    })
+                let switch_on = self
+                    .gate_rules
+                    .as_ref()
+                    .is_some_and(|source| source.unattended(&run.id).is_some());
+                let mut start = BuiltinStart {
+                    run: &run.id,
+                    definition: &run.definition,
+                    state: &state,
+                    key: &key,
+                    try_number,
+                    binding: run.binding.as_ref(),
+                    facts: run.facts(),
+                    permit,
+                    mode,
+                    unattended_approvals: false,
+                };
+                // With the switch on a built-in may refuse where it would have asked, and then it
+                // has no question to match. A person's approval of the question it asks with the
+                // switch off still sends: only a key nobody approved is subject to the switch.
+                if switch_on {
+                    let approved = builtin.start_gate(&start).is_some_and(|question| {
+                        record::start_gate_approved(&run.events, &key, &question, BY_PERSON)
+                    });
+                    start.unattended_approvals = !approved;
+                }
+                if let Some(question) = builtin.start_gate(&start)
+                    && !record::start_gate_approved(&run.events, &key, &question, BY_PERSON)
+                {
+                    // Not a try: what the admission let go is given back; the key is admitted
+                    // again once the gate is approved.
+                    if let Some(admission) = self.admission.as_mut() {
+                        admission.finished(&run.id, &key);
+                    }
+                    if state.open_gates.contains_key(&key) {
+                        return false;
+                    }
+                    run.append(Event::GateOpened {
+                        key,
+                        question,
+                        person_only: true,
+                    });
+                    return true;
+                }
+                builtin.start(start).map(|()| ProcessRecord {
+                    pid: 0,
+                    start_time: 0,
+                })
             }
             None => {
                 let state = run.state();
@@ -3140,14 +3660,17 @@ impl<R: Runner> Runtime<R> {
     fn append_finish_with(&mut self, index: usize, mut finish: Finish, stop: StopOptions) {
         let id = self.runs[index].id.clone();
         // Only an agent step runs under the tool-call policy (a program's try directory has a
-        // `policy.json` of its own, the sandbox's).
+        // `policy.json` of its own, the sandbox's). A try placed elsewhere ran under that
+        // place's policy: nothing of it is here to read.
+        // The placement side owns policy enforcement for a placed branch (see `FanNews`).
+        let placed = self.runs[index].state().placed.contains_key(&finish.key);
         let is_agent = self.runs[index]
             .definition
             .node(&finish.key.node)
             .is_some_and(|node| {
                 node.kind.value == bongos_workflow_model::definition::NodeKind::Agent
             });
-        let proof = if is_agent {
+        let proof = if is_agent && !placed {
             self.runner.policy_proof(
                 &id,
                 &finish.key,
@@ -3403,7 +3926,8 @@ impl<R: Runner> Runtime<R> {
         &self.rules
     }
 
-    /// Records whether run `id` is unattended, over what its binding says.
+    /// Records whether run `id` is unattended, over what its binding says. Its built-ins are told
+    /// ([`BuiltinStart::facts`]).
     pub fn set_unattended(&mut self, id: &str, unattended: bool) {
         if let Some(index) = self.find(id) {
             self.runs[index].unattended = Some(unattended);
@@ -4129,6 +4653,35 @@ impl<R: Runner> Runtime<R> {
     }
 }
 
+/// The events of a gate closed by policy: `opened`, its close by [`BY_POLICY`] with `close`'s
+/// comment and, for an unattended close, the decision a person reviews later. They are appended in
+/// one write, so a log that ends after the open alone replays as an open gate that asks.
+fn policy_close(opened: Event, key: NodeKey, question: String, close: GateClose) -> Vec<Event> {
+    let mut events = vec![
+        opened,
+        Event::GateClosed {
+            key: key.clone(),
+            by: BY_POLICY.to_string(),
+            edit: None,
+            comment: Some(close.comment),
+        },
+    ];
+    if close.unattended {
+        events.push(Event::DecisionRecorded {
+            key,
+            decision_id: bongos_work_model::new_id(),
+            decision: bongos_workflow_model::record::DecisionEntry {
+                question,
+                options: vec!["approve".to_string(), "cancel".to_string()],
+                default: "approve".to_string(),
+                why: UNATTENDED_REASON.to_string(),
+            },
+            resumes: false,
+        });
+    }
+    events
+}
+
 /// Whether a run whose state is `state` is held at its success end by its verification
 /// markers: checking, passed the checks before the advance, or advancing. Such a run never
 /// executes again; the engine re-enters its settlement from the markers.
@@ -4151,6 +4704,16 @@ fn cap_crossing(state: &RunState, cap: Option<f64>) -> Option<(NodeKey, f64)> {
         }
     }
     None
+}
+
+/// The keys recorded running here: every running key but the ones placed elsewhere.
+fn local_running(state: &RunState) -> Vec<NodeKey> {
+    state
+        .running
+        .keys()
+        .filter(|key| !state.placed.contains_key(*key))
+        .cloned()
+        .collect()
 }
 
 fn process_record(running: &RunningNode) -> ProcessRecord {

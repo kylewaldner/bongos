@@ -161,6 +161,7 @@ impl CheckRun {
             staged_moves: &self.staged_moves,
             size_limits: options.size_limits,
             secret_patterns: &options.secret_patterns,
+            authority_enabled: options.authority_enabled,
         }
     }
 }
@@ -174,6 +175,21 @@ impl ProjectRepo {
         treeish: &str,
         meta: &ChangeMeta,
         author: &Author,
+    ) -> Result<CheckRun> {
+        self.prepare_checks_with_live(change_id, master, treeish, meta, author, None)
+            .await
+    }
+
+    /// [`Self::prepare_checks`] whose live facts also read `extra` (the started tasks of a
+    /// remote authority, as just fetched) and what the registered prefetches read now.
+    pub(crate) async fn prepare_checks_with_live(
+        &self,
+        change_id: &str,
+        master: &str,
+        treeish: &str,
+        meta: &ChangeMeta,
+        author: &Author,
+        extra: Option<std::sync::Arc<dyn bongos_project_repo_model::checks::LiveSource>>,
     ) -> Result<CheckRun> {
         let registry = self.check_registry();
         let folders: Vec<String> = registry
@@ -197,7 +213,17 @@ impl ProjectRepo {
             .ok()
             .and_then(|tree| tree.project.clone());
         let plan = plan(master_project.as_ref(), &registry);
-        let live = self.live_facts(&registry, &facts.task_ids())?;
+        let mut live = self.live_facts(&registry, &facts.task_ids())?;
+        if let Some(source) = extra {
+            live.register(source);
+        }
+        // The prefetched sources are read here, before any check runs; a failed read fails the
+        // landing. A new tree that does not parse is refused by the schema check without them.
+        if let Ok(new) = &facts.new.definitions {
+            for prefetch in &registry.prefetch {
+                live.register(prefetch.fetch(self, new).await?);
+            }
+        }
         let staged = self
             .read_state(|read| read.staged(change_id))?
             .unwrap_or_default();

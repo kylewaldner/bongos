@@ -1,0 +1,3071 @@
+//! The `github` host verbs over a real project repository in a temporary directory: the profiles
+//! and the workflow hashes read at a commit, and the preflight and prepare refusals.
+
+use std::collections::BTreeMap;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use bongos_forge::{CallOptions, FakeForge, RepoRef};
+use bongos_hosted::dispatch::{
+    DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, Stored,
+};
+use bongos_hosted::github_words::AUTHORITY_REFUSAL;
+use bongos_hosted_model::HostedSettings;
+use bongos_lanes_model::{
+    LanesState, NodeProgress, Progress, ProgressLifecycle, TaskId, TaskState,
+};
+use bongos_project_repo::{
+    Git, Identity, Location, MAIN_BRANCH, ProjectRepo, SharedState as _, StateApplyHooks,
+    StateHandle, StateStore,
+};
+use bongos_project_repo_model::authority::{EngineId, RecordKey};
+use bongos_work_engine::pr_watch::Verdict;
+use bongos_work_model::fixtures::{after, done, file_mut, group, id_of, pr_ship, tree};
+use bongos_work_model::store::WorkTree;
+use bongos_work_model::{Extra, ResultKind, ResultState, TaskResult, UnblockPoint};
+use futures::executor::block_on;
+use gpui::{Task, TestAppContext};
+use tempfile::TempDir;
+
+use crate::github_host::{
+    HostWatch, HostedQueues, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain,
+    hosted_view, preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
+    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_fix_lines,
+    with_record_results,
+};
+use crate::remote_claims_tests::FakeRemote;
+
+const GITHUB_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n[authority]\nsystem = \"github\"\nhandoff = 1\n";
+const LOCAL_AUTHORITY: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n";
+
+/// A project repository inside `root` whose `definitions/` holds `files`, committed on `main`
+/// once, with its state store open for writing.
+fn project(root: &TempDir, files: &[(&str, &str)]) -> ProjectRepo {
+    let folder = root.path().join("project");
+    let state = folder.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let location = Location {
+        id: "project-1".to_string(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        files: folder.join("files"),
+        state,
+        folder,
+        remote: None,
+        converted_from: None,
+    };
+    let definitions = location.repository.join("definitions");
+    for (path, text) in files {
+        let path = definitions.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+    std::fs::create_dir_all(&location.files).unwrap();
+    let git = Git::locate().expect("git is installed").isolated();
+    block_on(async {
+        git.init_repo(&location.repository, MAIN_BRANCH)
+            .await
+            .unwrap();
+        git.commit_all(&location.repository, "create", &Identity::default())
+            .await
+            .unwrap();
+    });
+    let writer =
+        Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
+    ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer))
+}
+
+fn main_commit(repo: &ProjectRepo) -> String {
+    block_on(
+        repo.git()
+            .run(&repo.location().repository, &["rev-parse", MAIN_BRANCH]),
+    )
+    .unwrap()
+    .trim()
+    .to_string()
+}
+
+#[test]
+fn the_profiles_at_a_commit_leave_out_one_that_does_not_parse() {
+    let root = TempDir::new().unwrap();
+    let repo = project(
+        &root,
+        &[
+            ("project.toml", GITHUB_AUTHORITY),
+            (
+                "profiles/desk/profile.toml",
+                "schema = 1\nname = \"Desk\"\n",
+            ),
+            (
+                "profiles/hosted/profile.toml",
+                "schema = 1\nname = \"Hosted\"\n",
+            ),
+            (
+                "profiles/broken/profile.toml",
+                "schema = 1\nname = \"B\"\nspeed = 3\n",
+            ),
+            ("profiles/empty/notes.md", "no profile here\n"),
+        ],
+    );
+    let commit = main_commit(&repo);
+
+    let profiles = block_on(profiles_at(&repo, &commit)).unwrap();
+
+    let mut names: Vec<String> = profiles
+        .iter()
+        .map(|profile| profile.name.clone())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Desk", "Hosted"]);
+}
+
+#[test]
+fn a_project_with_no_profiles_has_none() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+    let commit = main_commit(&repo);
+    assert!(block_on(profiles_at(&repo, &commit)).unwrap().is_empty());
+}
+
+#[test]
+fn each_project_workflow_hashes_as_a_run_copied_from_its_folder_records() {
+    let root = TempDir::new().unwrap();
+    let repo = project(
+        &root,
+        &[
+            ("project.toml", GITHUB_AUTHORITY),
+            ("workflows/build/workflow.toml", "name = \"build-it\"\n"),
+            ("workflows/build/prompts/work.md", "Build it.\n"),
+            ("workflows/check/workflow.toml", "name = \"check\"\n"),
+            ("workflows/nameless/workflow.toml", "schema = 1\n"),
+            ("workflows/no-definition/notes.md", "nothing\n"),
+            ("workflows/loose.toml", "name = \"loose\"\n"),
+        ],
+    );
+    let commit = main_commit(&repo);
+    let folder = |name: &str| {
+        repo.location()
+            .repository
+            .join("definitions/workflows")
+            .join(name)
+    };
+
+    let hashes = block_on(project_workflow_hashes(&repo, &commit));
+
+    let names: Vec<&str> = hashes.keys().map(String::as_str).collect();
+    assert_eq!(names, ["build-it", "check"], "by the name, not the folder");
+    assert_eq!(
+        hashes["build-it"],
+        bongos_workflow::definitions::definition_hash(&folder("build"))
+    );
+    assert_eq!(
+        hashes["check"],
+        bongos_workflow::definitions::definition_hash(&folder("check"))
+    );
+    assert_ne!(hashes["build-it"], hashes["check"]);
+}
+
+#[test]
+fn a_commit_with_no_workflows_has_no_hashes() {
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+    let commit = main_commit(&repo);
+    assert!(block_on(project_workflow_hashes(&repo, &commit)).is_empty());
+    assert!(block_on(project_workflow_hashes(&repo, "not-a-commit")).is_empty());
+}
+
+#[test]
+fn the_watcher_files_at_a_commit_are_those_under_watchers() {
+    let root = TempDir::new().unwrap();
+    let repo = project(
+        &root,
+        &[
+            ("project.toml", GITHUB_AUTHORITY),
+            ("watchers/stall.toml", "use = \"stall\"\nenabled = false\n"),
+            ("watchers/scripts/look.sh", "echo hi\n"),
+            ("triggers/triggers.toml", "schema = 1\n"),
+        ],
+    );
+    let commit = main_commit(&repo);
+
+    let files = block_on(watcher_files_at(&repo, &commit)).unwrap();
+
+    let paths: Vec<&str> = files.keys().map(String::as_str).collect();
+    assert_eq!(paths, ["watchers/scripts/look.sh", "watchers/stall.toml"]);
+    assert_eq!(
+        files["watchers/stall.toml"],
+        "use = \"stall\"\nenabled = false\n"
+    );
+    assert!(block_on(watcher_files_at(&repo, "not-a-commit")).is_err());
+}
+
+/// The records of hosted lane `hosted-build-1/build-1` working task `t1` in provider run 6501,
+/// silent since its record was first seen an hour before `now`.
+fn silent_lane(now: u64) -> Records {
+    let runner = 7_000_000_000_000_i64;
+    let minute = 60_000;
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        started_at: Some(runner),
+        progress_at: Some(runner + minute),
+        last_event_at: Some(runner + minute),
+        checked: true,
+        nodes: vec![NodeProgress {
+            key: "build".into(),
+            attempt: Some(1),
+            try_started_at: Some(runner),
+            last_output_at: Some(runner + minute),
+            ..NodeProgress::default()
+        }],
+        ..Progress::default()
+    };
+    let engine = EngineId::new("hosted-build-1").unwrap();
+    let stored = |version: &str, body: String| Stored {
+        version: version.into(),
+        body,
+    };
+    let mut records = Records::new();
+    let mut lane = toml::Table::new();
+    lane.insert("task".into(), "t1".into());
+    lane.insert("progress".into(), toml::Value::try_from(&progress).unwrap());
+    records.insert(
+        RecordKey::Lane {
+            engine,
+            lane: "build-1".into(),
+        },
+        stored("lane-v", toml::to_string(&lane).unwrap()),
+    );
+    let claim = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+         [run]\nrun_id = \"6501\"\nattempt = 1\nurl = \"https://example.invalid/runs/6501\"\n";
+    records.insert(
+        RecordKey::Task("t1".into()),
+        stored("task-v", claim.to_string()),
+    );
+    let pass = PassRecord {
+        at: now - 3600,
+        lanes_seen: vec![LaneSeen {
+            lane: "hosted-build-1/build-1".into(),
+            version: "lane-v".into(),
+            at: now - 3600,
+            ..LaneSeen::default()
+        }],
+        ..PassRecord::default()
+    };
+    records.insert(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        stored("pass-v", pass.to_toml_string()),
+    );
+    records
+}
+
+// The pass's watchers step judges the hosted lanes with the declarations it was given: a lane
+// silent past the bound raises the overrun watcher's line, delivered once as an inbox item on the
+// remote, and the first sightings are handed back for the pass record.
+#[test]
+fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
+    let now = 1_800_000_000;
+    let remote = Arc::new(FakeRemote::default());
+    let overrun =
+        bongos_supervision_model::watchers::parse("watchers/overrun.toml", "use = \"overrun\"\n")
+            .unwrap();
+    let mut watch = HostWatch {
+        state: remote.clone(),
+        project: "project-1".into(),
+        rules: PassWatchRules {
+            declarations: Ok(vec![overrun]),
+            thresholds: Default::default(),
+        },
+    };
+    let records = silent_lane(now);
+    let mut settings = HostedSettings::default();
+    settings.switches.health_actions = true;
+    let forge = FakeForge::new();
+    let repo = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let input = SeamInput {
+        records: &records,
+        settings: &settings,
+        report_only: false,
+        now,
+        engine: DISPATCHER_ENGINE,
+        forge: &*forge,
+        repo: &repo,
+        call: &call,
+        runs: None,
+    };
+
+    let report = watchers_step(Some(&mut watch), &input);
+
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("overran by silence")),
+        "{report:?}"
+    );
+    let item = RecordKey::Inbox("hosted-watch-overrun-6501-build".into());
+    let read = block_on(remote.read_fresh(std::slice::from_ref(&item))).unwrap();
+    assert!(
+        read.get(&item).is_some(),
+        "the line is an item on the remote"
+    );
+    let seen = report.lanes_seen.expect("the sightings are kept");
+    assert_eq!(seen[0].at, now - 3600);
+
+    // No rules (supervision is off): nothing is judged and the sightings are left as they were.
+    let none = watchers_step(None, &input);
+    assert_eq!(none, SeamReport::default());
+
+    // Declarations that cannot be read are said, and nothing is judged.
+    watch.rules.declarations = Err("git failed".into());
+    let failed = watchers_step(Some(&mut watch), &input);
+    assert!(
+        failed
+            .notes
+            .iter()
+            .any(|note| note.contains("could not be read (git failed)")),
+        "{failed:?}"
+    );
+}
+
+const PR_A: &str = "https://github.com/acme/widgets/pull/1";
+
+/// A project whose task `a` is implemented and reviewed with its pull request open (its ship
+/// todo has no workflow, so no lane takes it), and whose task `b` waits for that pull request to
+/// merge; with its graph and lane table loaded as the pass loads them.
+fn merge_waiting_project() -> (crate::read_modes::Loaded, WorkTree) {
+    let mut a = done(pr_ship("a"), &[0, 1]);
+    file_mut(&mut a).result = Some(TaskResult {
+        kind: ResultKind::Pr,
+        url: Some(PR_A.to_string()),
+        state: Some(ResultState::Open),
+        urls: Vec::new(),
+        extra: Extra::new(),
+    });
+    let mut b = after(pr_ship("b"), "a", UnblockPoint::Merged);
+    file_mut(&mut b).todos[0].workflow = Some("implement".to_string());
+    let tree = tree(vec![a, b]);
+    let live = crate::host::live_facts_on_disk(&tree);
+    let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+    let table =
+        bongos_lanes_model::parse("schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n").unwrap();
+    let loaded = crate::read_modes::Loaded {
+        graph,
+        table,
+        options: Default::default(),
+    };
+    (loaded, tree)
+}
+
+// A hosted pass sequence: while a's pull request is open no job of the kind is planned for b;
+// once the merged step of a pass found it merged, that same pass's plan starts a job for b,
+// though the tree at the commit still says open. A closed pull request frees nothing.
+#[test]
+fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
+    let (loaded, tree) = merge_waiting_project();
+    let b = TaskId::new(id_of(&tree, "b"));
+    let a = id_of(&tree, "a");
+    let merged = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let explain = hosted_explain(
+        loaded,
+        tree.clone(),
+        merged.clone(),
+        LanesState::default(),
+        vec!["build".to_string()],
+        Default::default(),
+        HostedQueues::default(),
+    );
+    let records = Records::new();
+
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "b waits for a's merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a.clone(),
+        url: PR_A.to_string(),
+        state: ResultState::Closed,
+        merge_commit: None,
+    }];
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "a closed PR is no merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a.clone(),
+        url: PR_A.to_string(),
+        state: ResultState::Merged,
+        merge_commit: None,
+    }];
+    assert_eq!(explain(&records)["build"].len(), 1, "b is started");
+    let graph = graph_with_verdicts(&tree, &merged.lock().unwrap()).unwrap();
+    assert_eq!(graph.task(&b).unwrap().state, TaskState::Ready);
+
+    // A verdict about another pull request changes nothing.
+    let other = Verdict {
+        task: a,
+        url: "https://github.com/acme/widgets/pull/9".to_string(),
+        state: ResultState::Merged,
+        merge_commit: None,
+    };
+    assert!(graph_with_verdicts(&tree, &[other]).is_none());
+}
+
+// A dispatcher on a fresh runner has no work store: the tree at the commit holds no result. The
+// pull request a's remote record carries is watched, and once the provider says it merged, the
+// pass starts a job for b.
+#[test]
+fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_task() {
+    let (mut loaded, mut tree) = merge_waiting_project();
+    for project in &mut tree.projects {
+        project
+            .task
+            .walk_mut(&mut |task: &mut bongos_work_model::store::Task| {
+                if let Some(file) = task.file.as_mut() {
+                    file.result = None;
+                }
+            });
+    }
+    let live = crate::host::live_facts_on_disk(&tree);
+    loaded.graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+    assert!(bongos_work_engine::pr_watch::watched(&tree).is_empty());
+    let a = id_of(&tree, "a");
+    let b = TaskId::new(id_of(&tree, "b"));
+
+    let record = crate::remote_claims::TaskClaim {
+        result: Some(crate::remote_claims::ClaimResult {
+            kind: ResultKind::Pr,
+            url: Some(PR_A.to_string()),
+            state: Some(ResultState::Open),
+        }),
+        ..Default::default()
+    };
+    let body = toml::to_string(&record).unwrap();
+    let key = RecordKey::Task(a.clone());
+    let results = crate::remote_claims::record_results([(&key, body.as_str())]);
+    assert_eq!(
+        with_record_results(&mut loaded, &mut tree, &results),
+        1,
+        "a gets its result"
+    );
+    assert_eq!(
+        with_record_results(&mut loaded, &mut tree, &results),
+        0,
+        "laid on once"
+    );
+    assert_eq!(
+        bongos_work_engine::pr_watch::watched(&tree),
+        vec![bongos_work_engine::pr_watch::WatchedPr {
+            task: a.clone(),
+            url: PR_A.to_string(),
+        }]
+    );
+
+    let merged = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let explain = hosted_explain(
+        loaded,
+        tree.clone(),
+        merged.clone(),
+        LanesState::default(),
+        vec!["build".to_string()],
+        Default::default(),
+        HostedQueues::default(),
+    );
+    let mut records = Records::new();
+    records.insert(
+        key,
+        Stored {
+            version: "v".into(),
+            body,
+        },
+    );
+    assert!(
+        explain(&records)["build"].is_empty(),
+        "b waits for a's merge"
+    );
+
+    *merged.lock().unwrap() = vec![Verdict {
+        task: a,
+        url: PR_A.to_string(),
+        state: ResultState::Merged,
+        merge_commit: None,
+    }];
+    assert_eq!(explain(&records)["build"].len(), 1, "b is started");
+    let graph = graph_with_verdicts(&tree, &merged.lock().unwrap()).unwrap();
+    assert_eq!(graph.task(&b).unwrap().state, TaskState::Ready);
+}
+
+// The conditions of the hosted triggers read each task of the graph with its ancestors and
+// whether it is Done.
+#[test]
+fn the_task_facts_carry_each_tasks_ancestors_and_doneness() {
+    let feature = group(
+        "feature",
+        vec![done(pr_ship("x"), &[0, 1, 2]), pr_ship("y")],
+    );
+    let tree = tree(vec![feature, pr_ship("z")]);
+    let live = crate::host::live_facts_on_disk(&tree);
+    let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+
+    let facts = task_facts(&graph);
+
+    let of = |slug: &str| {
+        let id = id_of(&tree, slug);
+        facts.iter().find(|fact| fact.id == id).unwrap().clone()
+    };
+    assert_eq!(facts.len(), 4);
+    assert_eq!(of("x").ancestors, [id_of(&tree, "feature")]);
+    assert!(of("feature").ancestors.is_empty() && of("z").ancestors.is_empty());
+    assert!(of("x").state_done && !of("y").state_done && !of("feature").state_done);
+    assert!(facts.iter().all(|fact| !fact.checks_owed));
+}
+
+const LINKS_TABLE: &str = "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n\
+     pulls = { queue = \"fixes\", workflow = \"fix\" }\n[[kind]]\nname = \"review\"\ncount = 1\n";
+
+/// A project whose task `a` no lane takes (implemented and reviewed, its pull request open) and,
+/// with `open`, a task `b` any kind would take; `build` pulls queue `fixes`, `review` pulls none.
+fn links_project(open: bool) -> (crate::read_modes::Loaded, WorkTree) {
+    let mut tasks = vec![done(pr_ship("a"), &[0, 1])];
+    if open {
+        let mut b = pr_ship("b");
+        file_mut(&mut b).todos[0].workflow = Some("implement".to_string());
+        tasks.push(b);
+    }
+    let tree = tree(tasks);
+    let live = crate::host::live_facts_on_disk(&tree);
+    let graph = bongos_lanes_model::from_work_tree(&tree, "p", &live).unwrap();
+    let table = bongos_lanes_model::parse(LINKS_TABLE).unwrap();
+    let loaded = crate::read_modes::Loaded {
+        graph,
+        table,
+        options: Default::default(),
+    };
+    (loaded, tree)
+}
+
+fn stamp() -> bongos_pools_model::Stamp {
+    bongos_pools_model::Stamp {
+        by: "kyle".to_string(),
+        at: "2026-12-21T00:00:00Z".to_string(),
+    }
+}
+
+/// Open fix `seq` of queue `fixes`, linked before and after the tasks given (id, name).
+fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pools_model::Item {
+    let links = |links: &[(&str, &str)]| {
+        links
+            .iter()
+            .map(|(id, name)| bongos_pools_model::Link {
+                kind: bongos_pools_model::LinkKind::Task,
+                id: id.to_string(),
+                name: name.to_string(),
+                started: false,
+                stopped: false,
+                added: stamp(),
+            })
+            .collect()
+    };
+    bongos_pools_model::Item {
+        id: format!("item-{seq}"),
+        queue: "fixes".to_string(),
+        seq,
+        fields: Default::default(),
+        state: bongos_pools_model::ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: stamp(),
+        ended: None,
+        unattended: None,
+        refused: None,
+        before: links(before),
+        after: links(after),
+        link_notes: Vec::new(),
+        healing: None,
+    }
+}
+
+/// The records of one pass holding queue `fixes`'s record with `items`, each with its holder.
+fn fixes_records(items: &[(Option<&str>, bongos_pools_model::Item)]) -> Records {
+    let items: Vec<toml::Value> = items
+        .iter()
+        .map(|(holder, item)| {
+            let mut entry = toml::Table::new();
+            if let Some(holder) = holder {
+                entry.insert("holder".into(), (*holder).into());
+            }
+            entry.insert("item".into(), toml::Value::try_from(item).unwrap());
+            toml::Value::Table(entry)
+        })
+        .collect();
+    let mut body = toml::Table::new();
+    body.insert("sequence".into(), 1.into());
+    body.insert("items".into(), toml::Value::Array(items));
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Queue("fixes".into()),
+        Stored {
+            version: "q1".into(),
+            body: toml::to_string(&body).unwrap(),
+        },
+    );
+    records
+}
+
+// The health step's read of the fix queue: only its `Done` and `Closed` items ended, each named
+// as a held record's `held_by` names it, with the evidence its stops name.
+#[test]
+fn the_fix_queues_ended_items_are_its_done_and_closed_items_with_their_evidence() {
+    use bongos_pools_model::{Healing, ItemState, StopEntry};
+    let with = |seq: u64, state: ItemState, evidence: &[Option<&str>]| {
+        let mut item = fix(seq, &[], &[]);
+        item.state = state;
+        item.healing = (!evidence.is_empty()).then(|| Healing {
+            stops: evidence
+                .iter()
+                .map(|path| StopEntry {
+                    run: "r".to_string(),
+                    task: "t1".to_string(),
+                    at: "2026-12-21T00:00:00Z".to_string(),
+                    evidence: path.map(str::to_string),
+                })
+                .collect(),
+            ..Healing::default()
+        });
+        (None, item)
+    };
+    let records = fixes_records(&[
+        with(1, ItemState::Done, &[Some("hosted/evidence-r1"), None]),
+        with(2, ItemState::Open, &[Some("hosted/evidence-r2")]),
+        with(3, ItemState::Claimed, &[]),
+        with(4, ItemState::Closed, &[]),
+        with(5, ItemState::Exhausted, &[]),
+    ]);
+    let body = &records[&RecordKey::Queue("fixes".into())].body;
+
+    let ended = crate::github_host::ended_items_of(body).unwrap();
+
+    assert_eq!(
+        ended,
+        vec![
+            bongos_hosted::health::EndedItem {
+                name: "fixes#1".to_string(),
+                evidence: vec!["hosted/evidence-r1".to_string()],
+            },
+            bongos_hosted::health::EndedItem {
+                name: "fixes#4".to_string(),
+                evidence: Vec::new(),
+            },
+        ]
+    );
+    assert!(crate::github_host::ended_items_of("items = 3").is_err());
+}
+
+// Evidence an ended item names is not its to delete while an item of the same queue that has
+// not ended also names it.
+#[test]
+fn an_ended_items_evidence_that_an_open_item_also_names_is_kept() {
+    use bongos_pools_model::{Healing, ItemState, StopEntry};
+    let with = |seq: u64, state: ItemState, evidence: &[&str]| {
+        let mut item = fix(seq, &[], &[]);
+        item.state = state;
+        item.healing = Some(Healing {
+            stops: evidence
+                .iter()
+                .map(|path| StopEntry {
+                    run: "r".to_string(),
+                    task: "t1".to_string(),
+                    at: "2026-12-21T00:00:00Z".to_string(),
+                    evidence: Some(path.to_string()),
+                })
+                .collect(),
+            ..Healing::default()
+        });
+        (None, item)
+    };
+    let records = fixes_records(&[
+        with(
+            1,
+            ItemState::Done,
+            &["hosted/evidence-shared", "hosted/evidence-r1"],
+        ),
+        with(2, ItemState::Open, &["hosted/evidence-shared"]),
+        with(3, ItemState::Closed, &["hosted/evidence-r3"]),
+    ]);
+    let body = &records[&RecordKey::Queue("fixes".into())].body;
+
+    let ended = crate::github_host::ended_items_of(body).unwrap();
+
+    assert_eq!(
+        ended,
+        vec![
+            bongos_hosted::health::EndedItem {
+                name: "fixes#1".to_string(),
+                evidence: vec!["hosted/evidence-r1".to_string()],
+            },
+            bongos_hosted::health::EndedItem {
+                name: "fixes#3".to_string(),
+                evidence: vec!["hosted/evidence-r3".to_string()],
+            },
+        ]
+    );
+}
+
+/// The `explain` of a pass over `project` with the links of the queues `names` followed, and
+/// where it keeps its fix lines.
+fn links_explain(
+    project: (crate::read_modes::Loaded, WorkTree),
+    names: &[&str],
+) -> (
+    impl Fn(&Records) -> BTreeMap<String, Vec<bongos_hosted_model::dispatch::WorkItem>>,
+    Arc<std::sync::Mutex<Vec<String>>>,
+) {
+    let (loaded, tree) = project;
+    let kinds = vec!["build".to_string(), "review".to_string()];
+    let names = names.iter().map(|name| name.to_string()).collect();
+    let queues = HostedQueues::new(names, &loaded.table, &kinds);
+    let lines = queues.lines.clone();
+    let explain = hosted_explain(
+        loaded,
+        tree,
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        LanesState::default(),
+        kinds,
+        Default::default(),
+        queues,
+    );
+    (explain, lines)
+}
+
+/// The number of work items `explain` gives each kind of `project` over `records`, with the
+/// links of `names` followed, and the fix lines of that plan.
+fn explained(
+    project: (crate::read_modes::Loaded, WorkTree),
+    names: &[&str],
+    records: &Records,
+) -> (BTreeMap<String, usize>, Vec<String>) {
+    let (explain, lines) = links_explain(project, names);
+    let counts = explain(records)
+        .into_iter()
+        .map(|(kind, items)| (kind, items.len()))
+        .collect();
+    let lines = lines.lock().unwrap().clone();
+    (counts, lines)
+}
+
+fn counts(build: usize, review: usize) -> BTreeMap<String, usize> {
+    BTreeMap::from([("build".to_string(), build), ("review".to_string(), review)])
+}
+
+// With `queues.links` off the pass names no queue, so it reads no queue key: a queue record the
+// read happens to carry changes no count, and the plan says no fix line.
+#[test]
+fn with_links_off_the_hosted_plan_reads_no_queue_and_counts_as_without_links() {
+    let records = fixes_records(&[(None, fix(1, &[], &[]))]);
+    let (loaded, _) = links_project(true);
+    let off = HostedQueues::new(Vec::new(), &loaded.table, &["build".to_string()]);
+    assert!(off.names.is_empty(), "no queue key is read");
+
+    let (without, _) = explained(links_project(true), &[], &Records::new());
+    let (with_record, lines) = explained(links_project(true), &[], &records);
+
+    assert_eq!(without, counts(1, 1), "b is counted for each kind");
+    assert_eq!(with_record, without);
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+// A free fix of a queue `build` pulls is one more ready item of `build` only, and the plan starts
+// a lane of `build` for it though no task is ready; `review`, which pulls no queue, gets nothing.
+#[test]
+fn a_free_fix_counts_for_the_kind_that_pulls_its_queue_and_starts_a_lane() {
+    use bongos_hosted_model::dispatch::{KindInput, LaneRef, PlanInput, Start, VerifyState, plan};
+    let records = fixes_records(&[(None, fix(1, &[], &[]))]);
+
+    let (none, _) = explained(links_project(false), &["fixes"], &Records::new());
+    let (counted, lines) = explained(links_project(false), &["fixes"], &records);
+
+    assert_eq!(none, counts(0, 0));
+    assert_eq!(counted, counts(1, 0));
+    assert_eq!(lines, ["fixes#1 is free for build"]);
+
+    let (explain, _) = links_explain(links_project(false), &["fixes"]);
+    let mut items = explain(&records);
+    let input = PlanInput {
+        kinds: ["build", "review"]
+            .iter()
+            .map(|kind| KindInput {
+                name: kind.to_string(),
+                cap: 1,
+                explain: items.remove(*kind).unwrap_or_default(),
+                lanes: vec![LaneRef {
+                    slot: 1,
+                    holds_task: false,
+                }],
+            })
+            .collect(),
+        runs: Vec::new(),
+        recent_starts: Vec::new(),
+        firings: Vec::new(),
+        total_cap: 4,
+        trigger_kind: None,
+        switches: bongos_hosted_model::Switches {
+            dispatch: true,
+            ..Default::default()
+        },
+        start_grace_minutes: 10,
+        queued_grace_minutes: 10,
+        max_pause_minutes: 60,
+        verify: VerifyState::Passed,
+        pause: None,
+        report_only: false,
+        fans: Vec::new(),
+        fan_live: 0,
+        fan_cap: 0,
+    };
+    assert_eq!(
+        plan(&input).starts,
+        [Start {
+            kind: "build".to_string(),
+            slot: 1
+        }]
+    );
+}
+
+// A fix linked before task b holds it: no kind counts b, and the fix itself is free for `build`.
+#[test]
+fn a_task_held_by_a_fix_is_not_counted() {
+    let project = links_project(true);
+    let b = id_of(&project.1, "b");
+    let records = fixes_records(&[(None, fix(1, &[(b.as_str(), "b")], &[]))]);
+
+    let (held, lines) = explained(project, &["fixes"], &records);
+
+    assert_eq!(held, counts(1, 0), "b is held; the fix is build's");
+    assert_eq!(lines, ["fixes#1 is free for build"]);
+}
+
+// A fix linked after task b, which is not done, waits: it is not counted, and the report says
+// what it waits for.
+#[test]
+fn a_fix_after_an_open_task_is_not_counted() {
+    let project = links_project(true);
+    let b = id_of(&project.1, "b");
+    let records = fixes_records(&[(None, fix(1, &[], &[(b.as_str(), "b")]))]);
+
+    let (waiting, lines) = explained(project, &["fixes"], &records);
+
+    assert_eq!(waiting, counts(1, 1), "only b is counted");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("fixes#1 waits: after "), "{lines:?}");
+}
+
+// A taken fix (one with a holder) is not free, even while its item still reads open.
+#[test]
+fn a_fix_with_a_holder_is_not_counted() {
+    let records = fixes_records(&[(Some("hosted-build-1"), fix(1, &[], &[]))]);
+
+    let (taken, lines) = explained(links_project(false), &["fixes"], &records);
+
+    assert_eq!(taken, counts(0, 0));
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+// A queue record that does not parse is skipped: it counts nothing, holds nothing, and the
+// report names it.
+#[test]
+fn an_unparsable_queue_record_counts_nothing_and_is_reported() {
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Queue("fixes".into()),
+        Stored {
+            version: "q1".into(),
+            body: "items = [ not toml".into(),
+        },
+    );
+
+    let (skipped, lines) = explained(links_project(true), &["fixes"], &records);
+
+    assert_eq!(skipped, counts(1, 1), "as with no record");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].starts_with("queue fixes: its record could not be read and is skipped"),
+        "{lines:?}"
+    );
+    let text = with_fix_lines("github dispatch: no job to start\n".to_string(), &lines);
+    assert!(
+        text.contains("github dispatch: fix queue fixes: its record could not be read"),
+        "{text}"
+    );
+}
+
+// A kind whose `pulls` does not name the queue gets no work item for its fix, even with the queue
+// read for another kind.
+#[test]
+fn a_kind_that_does_not_pull_the_queue_gets_no_work_item_for_its_fix() {
+    let (loaded, _) = links_project(false);
+    let queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string(), "review".to_string()],
+    );
+    assert_eq!(
+        queues.pulls["build"],
+        std::collections::BTreeSet::from(["fixes".to_string()])
+    );
+    assert!(queues.pulls["review"].is_empty());
+
+    let records = fixes_records(&[(None, fix(1, &[], &[])), (None, fix(2, &[], &[]))]);
+    let (counted, _) = explained(links_project(false), &["fixes"], &records);
+    assert_eq!(counted, counts(2, 0));
+}
+
+#[gpui::test]
+async fn preflight_and_prepare_refuse_under_local_authority(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", LOCAL_AUTHORITY)]);
+
+    let refused = cx.update(|cx| preflight(repo.clone(), cx)).await;
+    assert_eq!(refused.unwrap_err().to_string(), AUTHORITY_REFUSAL);
+    let refused = cx.update(|cx| prepare(repo.clone(), cx)).await;
+    assert_eq!(refused.unwrap_err().to_string(), AUTHORITY_REFUSAL);
+}
+
+#[gpui::test]
+async fn preflight_runs_the_runner_preflight_that_was_set(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+
+    // None set: nothing to run.
+    let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
+    assert_eq!(answer["message"], "no runner preflight");
+
+    // One that passes, for this project.
+    let seen = Rc::new(std::cell::RefCell::new(Vec::new()));
+    let passes: RunnerPreflight = {
+        let seen = seen.clone();
+        Rc::new(move |project, _| {
+            seen.borrow_mut().push(project.to_string());
+            Task::ready(Ok(()))
+        })
+    };
+    cx.update(|cx| set_runner_preflight(passes, cx));
+    let answer = cx.update(|cx| preflight(repo.clone(), cx)).await.unwrap();
+    assert_eq!(answer["message"], "the runner preflight passed");
+    assert_eq!(*seen.borrow(), ["project-1"]);
+
+    // One that fails: its problems are the error.
+    let fails: RunnerPreflight =
+        Rc::new(|_, _| Task::ready(Err("gh is not installed".to_string())));
+    cx.update(|cx| set_runner_preflight(fails, cx));
+    let refused = cx.update(|cx| preflight(repo.clone(), cx)).await;
+    assert_eq!(refused.unwrap_err().to_string(), "gh is not installed");
+}
+
+/// A store of fixed records for a pass that writes nothing it reads back.
+struct Held(Records);
+
+impl bongos_hosted::dispatch::PassStore for Held {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        Ok(keys
+            .iter()
+            .filter_map(|key| Some((key.clone(), self.0.get(key)?.clone())))
+            .collect())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<bongos_hosted::dispatch::PassWrite>) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[gpui::test]
+fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
+    let stored = |body: &str| Stored {
+        version: "v".into(),
+        body: body.into(),
+    };
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Task("t1".into()),
+        stored(
+            "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+             [run]\nrun_id = \"77\"\nattempt = 1\nurl = \"https://example.invalid/runs/77\"\n",
+        ),
+    );
+    records.insert(RecordKey::Task("t2".into()), stored("state = \"halted\"\n"));
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.kinds.insert("build".into(), 1);
+    let kinds = vec!["build".to_string()];
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(vec![bongos_forge::RunInfo {
+        id: 77,
+        status: "in_progress".into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: "bongos-lane-build.yml".into(),
+        url: "https://example.invalid/runs/77".into(),
+        created_at: "2027-01-15T08:00:00Z".into(),
+        name: "bongos build-1".into(),
+    }]));
+    let options = bongos_hosted::dispatch::PassOptions {
+        engine: DISPATCHER_ENGINE.into(),
+        report_only: true,
+        now: 1_800_000_000,
+        settings: settings.clone(),
+        kinds: kinds.clone(),
+        task_ids: vec!["t1".into(), "t2".into()],
+        repo: RepoRef::parse("owner/project").unwrap(),
+        git_ref: "main".into(),
+        call: CallOptions::default(),
+        queues: Vec::new(),
+    };
+    let report = bongos_hosted::dispatch::run_pass(
+        &Held(records),
+        &*forge,
+        &mut bongos_hosted::dispatch::EmptySeams,
+        &|_| Default::default(),
+        &options,
+    )
+    .unwrap();
+
+    cx.update(|cx| publish_hosted_view(hosted_view(&report, &settings, &kinds), cx));
+
+    cx.update(|cx| {
+        use crate::dry_run::{HostedWait, HostedWaits};
+        use crate::lanes_rows::{CapUsage, HostedCapUsage};
+        let usage = |name: &str, live, cap| CapUsage {
+            name: name.into(),
+            live,
+            cap,
+        };
+        assert_eq!(
+            HostedCapUsage::get(cx),
+            vec![usage("total", 1, 4), usage("build", 1, 1)]
+        );
+        let waits = HostedWaits::get(cx);
+        assert!(waits.contains(&HostedWait::CapFull {
+            name: "build".into()
+        }));
+        assert!(waits.contains(&HostedWait::Halted));
+        assert!(waits.contains(&HostedWait::RemoteClaim {
+            engine: "hosted-build-1".into()
+        }));
+        let held = cx.global::<crate::remote_claims::HeldTasks>();
+        assert_eq!(held.0.len(), 1);
+        assert_eq!(held.0[0].0, "t1");
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert_eq!(
+            infos.0.get("77"),
+            Some(&(
+                "github".to_string(),
+                Some("https://example.invalid/runs/77".to_string())
+            ))
+        );
+    });
+}
+
+#[test]
+fn a_hosted_file_that_does_not_parse_is_unreadable_and_no_file_is_none() {
+    use crate::github_host::settings_of_file;
+    assert_eq!(settings_of_file(None), Some(None));
+    assert_eq!(settings_of_file(Some("schema = [[[")), None);
+    assert_eq!(settings_of_file(Some("schema = 99\n")), None);
+    assert!(matches!(
+        settings_of_file(Some("schema = 1\n")),
+        Some(Some(_))
+    ));
+}
+
+static SPREAD_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[test]
+fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
+    use crate::github_host::settings_of_file_placed;
+    use bongos_workflow::fan_placement::spread_limit;
+    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let parsed = HostedSettings::parse("schema = 1\n").unwrap();
+    let (max_branches, setting) = parsed.spread_limit();
+    assert!(settings_of_file_placed(Some("schema = 1\n")).is_some());
+    let limit = spread_limit().expect("a file sets the limit");
+    assert_eq!(limit.max_branches, max_branches);
+    assert_eq!(limit.setting, setting);
+    assert_eq!(settings_of_file_placed(None), Some(None));
+    assert_eq!(spread_limit(), None);
+    settings_of_file_placed(Some("schema = 1\n"));
+    assert!(spread_limit().is_some());
+    assert_eq!(settings_of_file_placed(Some("schema = [[[")), None);
+    assert_eq!(spread_limit(), None);
+}
+
+#[gpui::test]
+fn an_unreadable_hosted_file_keeps_the_last_good_settings(cx: &mut TestAppContext) {
+    use crate::github_host::{hosted_settings_read_kept, on_hosted_settings};
+    let told: Rc<std::cell::RefCell<Vec<Option<HostedSettings>>>> = Rc::default();
+    let seen = told.clone();
+    cx.update(|cx| {
+        on_hosted_settings(
+            Rc::new(move |settings, _cx| seen.borrow_mut().push(settings.cloned())),
+            cx,
+        );
+        let good = HostedSettings::parse("schema = 1\n").unwrap();
+        hosted_settings_read_kept("project-kept", Some(Some(good.clone())), cx);
+        // A failed read tells the observers nothing, so they keep the good settings.
+        hosted_settings_read_kept("project-kept", None, cx);
+        assert_eq!(*told.borrow(), [Some(good)]);
+        // A project with no file is told so.
+        hosted_settings_read_kept("project-kept", Some(None), cx);
+        assert_eq!(told.borrow().last(), Some(&None));
+    });
+}
+
+fn lane_run(id: u64, name: &str, status: &str) -> bongos_forge::RunInfo {
+    bongos_forge::RunInfo {
+        id,
+        status: status.into(),
+        conclusion: None,
+        attempt: 1,
+        workflow: "bongos-lane-build.yml".into(),
+        url: format!("https://example.invalid/runs/{id}"),
+        created_at: "2027-01-15T08:00:00Z".into(),
+        name: name.into(),
+    }
+}
+
+const HELD_T1: &str = "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"\n\
+     [run]\nrun_id = \"77\"\nattempt = 1\nurl = \"https://example.invalid/runs/77\"\n";
+
+#[gpui::test]
+fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut TestAppContext) {
+    use crate::github_host::{desktop_hosted_view, lane_runs_listed};
+    use crate::lane_control::{LaneStatus, LanesStatus};
+    use bongos_lanes_model::{LaneId, LaneState};
+    use bongos_project_repo_model::authority::Provenance;
+
+    let t1 = RecordKey::Task("t1".into());
+    let records = [(&t1, HELD_T1)];
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.kinds.insert("build".into(), 2);
+    let kinds = vec!["build".to_string()];
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(vec![
+        lane_run(77, "bongos build-1", "in_progress"),
+        lane_run(70, "bongos build-2", "completed"),
+    ]));
+    let slug = RepoRef::parse("owner/project").unwrap();
+    let runs = lane_runs_listed(&*forge, &CallOptions::default(), &slug, &kinds);
+    // The lane workflow of each kind is the one listed.
+    let listed: Vec<Vec<String>> = forge
+        .calls()
+        .iter()
+        .filter(|call| call.method == "runs_list")
+        .map(|call| call.args.clone())
+        .collect();
+    assert_eq!(listed.len(), 1);
+    assert!(
+        listed[0].iter().any(|arg| arg == "bongos-lane-build.yml"),
+        "{listed:?}"
+    );
+    let read_at = 1_800_000_000;
+    let view = desktop_hosted_view(
+        records,
+        runs,
+        &settings,
+        &kinds,
+        Provenance::Remote { at: read_at },
+    );
+
+    cx.update(|cx| publish_hosted_view(view, cx));
+
+    cx.update(|cx| {
+        use crate::lanes_rows::{CapUsage, HostedCapUsage, HostedReadProvenance};
+        let usage = |name: &str, live, cap| CapUsage {
+            name: name.into(),
+            live,
+            cap,
+        };
+        // The caps line, the worked-on marks and the Runs panel's link, as a pass sets them.
+        assert_eq!(
+            HostedCapUsage::get(cx),
+            vec![usage("total", 1, 4), usage("build", 1, 2)]
+        );
+        let held = cx.global::<crate::remote_claims::HeldTasks>().0.clone();
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, "t1");
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert_eq!(
+            infos.0.get("77"),
+            Some(&(
+                "github".to_string(),
+                Some("https://example.invalid/runs/77".to_string())
+            ))
+        );
+        assert_eq!(infos.0.get("70"), None, "a completed run has no live link");
+        let provenance = HostedReadProvenance::get(cx);
+        assert_eq!(provenance, Provenance::Remote { at: read_at });
+
+        let lane = |index, task: &str| LaneStatus {
+            id: LaneId::new("build", index),
+            state: LaneState::Running,
+            reason: None,
+            task: Some(TaskId::new(task)),
+            pause_requested: false,
+            stop_requested: false,
+            asked: None,
+            job: None,
+            jobs_done: 0,
+            runs_on: Some(crate::lanes_rows::HOSTED_PLACE.to_string()),
+        };
+        let status = LanesStatus {
+            phase: None,
+            table_commit: None,
+            table_wait: None,
+            // build-2 holds a task whose record names another lane: no run of build-1's shows.
+            lanes: vec![lane(1, "t1"), lane(2, "t1")],
+        };
+        let now = chrono::DateTime::from_timestamp(read_at as i64 + 4, 0).unwrap();
+        let rows = crate::lanes_rows::hosted_rows_of_status(
+            &status,
+            &held,
+            &[],
+            &provenance,
+            now,
+            read_at + 4,
+        );
+        assert_eq!(
+            rows[0].run_url.as_deref(),
+            Some("https://example.invalid/runs/77")
+        );
+        assert!(!rows[0].provenance.is_empty());
+        assert_eq!(rows[0].provenance, provenance.label(read_at + 4));
+        assert_eq!(rows[1].run_url, None);
+    });
+}
+
+#[test]
+fn a_runs_listing_that_fails_leaves_the_caps_out_and_keeps_the_held_tasks() {
+    use crate::github_host::desktop_hosted_view;
+    use bongos_project_repo_model::authority::Provenance;
+    let t1 = RecordKey::Task("t1".into());
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 0;
+    let view = desktop_hosted_view(
+        [(&t1, HELD_T1)],
+        Err("offline".into()),
+        &settings,
+        &["build".to_string()],
+        Provenance::Live,
+    );
+    assert!(view.caps.is_empty());
+    assert!(
+        !view
+            .waits
+            .iter()
+            .any(|wait| matches!(wait, crate::dry_run::HostedWait::CapFull { .. }))
+    );
+    assert_eq!(view.held.len(), 1);
+}
+
+#[test]
+fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::fan::{FanRequest, IndexState, branch_list, request_record};
+    use bongos_hosted_model::note::HostedRun;
+
+    let items: Vec<serde_json::Value> = (0..3)
+        .map(|i| serde_json::json!(format!("item {i}")))
+        .collect();
+    let request = FanRequest {
+        run: "run-one".into(),
+        attempt: 1,
+        workflow: "ship".into(),
+        layer: "project".into(),
+        definition_commit: "d".repeat(40),
+        fan: "tests".into(),
+        node: "each".into(),
+        head: "a".repeat(40),
+        repository: "app".into(),
+        label: "ubuntu-24.04".into(),
+        created_at: 1,
+        branch_list: branch_list(&items),
+        items,
+        inputs: Default::default(),
+        upstream: Default::default(),
+        indexes: vec![
+            IndexState::Dispatched(1),
+            IndexState::Dispatched(1),
+            IndexState::Requested,
+        ],
+        driver: HostedRun {
+            run_id: "77".into(),
+            attempt: 1,
+            url: "https://example.invalid/run/77".into(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+    };
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 3;
+    settings.caps.fan_out = 2;
+    settings.caps.kinds.insert("build".into(), 2);
+    let kinds = vec!["build".to_string()];
+    let runs = vec![lane_run(77, "bongos build-1", "in_progress")];
+    let view = hosted_view_of([(&key, body.as_str())], &runs, &settings, &kinds);
+    let line = crate::lanes_rows::caps_line(&view.caps);
+    assert_eq!(
+        line.as_deref(),
+        Some("hosted jobs: total 3 of 3, fan-out 2 of 2, build 1 of 2")
+    );
+    assert!(view.waits.contains(&HostedWait::CapFull {
+        name: "total".into()
+    }));
+    assert!(view.waits.contains(&HostedWait::FanCapFull {
+        name: "fan-out".into()
+    }));
+
+    // With no fan request the usage is left out and the total counts lane runs only.
+    let view = hosted_view_of(std::iter::empty(), &runs, &settings, &kinds);
+    assert_eq!(
+        crate::lanes_rows::caps_line(&view.caps).as_deref(),
+        Some("hosted jobs: total 1 of 3, build 1 of 2")
+    );
+}
+
+fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
+    use bongos_hosted_model::fan::{FanRequest, IndexState, branch_list};
+    use bongos_hosted_model::note::HostedRun;
+
+    let items: Vec<serde_json::Value> = (0..2)
+        .map(|i| serde_json::json!(format!("item {i}")))
+        .collect();
+    FanRequest {
+        run: "run-one".into(),
+        attempt: 1,
+        workflow: "ship".into(),
+        layer: "project".into(),
+        definition_commit: "d".repeat(40),
+        fan: "tests".into(),
+        node: "each".into(),
+        head: "a".repeat(40),
+        repository: "app".into(),
+        label: "ubuntu-24.04".into(),
+        created_at: 1,
+        branch_list: branch_list(&items),
+        items,
+        inputs: Default::default(),
+        upstream: Default::default(),
+        indexes: vec![IndexState::Dispatched(1), IndexState::Dispatched(1)],
+        driver: HostedRun {
+            run_id: "77".into(),
+            attempt: 1,
+            url: "https://example.invalid/run/77".into(),
+        },
+        rounds: Vec::new(),
+        started_by: String::new(),
+    }
+}
+
+#[test]
+fn a_full_fan_out_cap_waits_only_when_an_index_waits() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::fan::request_record;
+
+    let request = two_dispatched_fan_request();
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.fan_out = 2;
+    let view = hosted_view_of([(&key, body.as_str())], &[], &settings, &[]);
+    assert!(
+        view.caps.iter().any(|cap| cap.name == "fan-out"),
+        "the usage is shown"
+    );
+    assert!(
+        !view
+            .waits
+            .iter()
+            .any(|wait| matches!(wait, HostedWait::FanCapFull { .. })),
+        "nothing waits, so no fan-out wait"
+    );
+}
+
+#[test]
+fn branch_retries_lists_the_branches_given_another_round() {
+    use crate::github_host::branch_retries;
+    use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, LaneId};
+
+    let index = |index: u32, state: BranchState, round: Option<u32>| IndexProgress {
+        index,
+        item: format!("item {index}"),
+        state,
+        round,
+        run_url: None,
+        job_url: None,
+        started_at: None,
+    };
+    let progress = Progress {
+        fans: vec![FanProgress {
+            request: "f1".into(),
+            node: "each".into(),
+            indexes: vec![
+                index(0, BranchState::Retry, Some(1)),
+                index(1, BranchState::Dispatched, Some(2)),
+                index(2, BranchState::Running, Some(3)),
+                index(3, BranchState::Running, Some(1)),
+                index(4, BranchState::Dispatched, Some(1)),
+            ],
+        }],
+        ..Progress::default()
+    };
+    let retries = branch_retries(&[(LaneId::new("build", 1), progress)]);
+    assert_eq!(
+        retries,
+        std::collections::BTreeMap::from([
+            (("f1".to_string(), 0), None),
+            (("f1".to_string(), 1), Some(2)),
+            (("f1".to_string(), 2), Some(3)),
+        ])
+    );
+}
+
+#[test]
+fn a_demand_that_does_not_fit_the_fan_out_cap_whole_names_the_cap() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::fan::{IndexState, branch_list, request_record};
+
+    let mut request = two_dispatched_fan_request();
+    let items: Vec<serde_json::Value> = (0..10)
+        .map(|i| serde_json::json!(format!("item {i}")))
+        .collect();
+    request.branch_list = branch_list(&items);
+    request.items = items;
+    request.indexes = (0..10)
+        .map(|i| {
+            if i < 6 {
+                IndexState::Dispatched(1)
+            } else {
+                IndexState::Requested
+            }
+        })
+        .collect();
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.fan_out = 8;
+    settings.caps.total = 20;
+    // Six live under a cap of eight, and four wanted: 6 + 4 passes 8, so it waits whole.
+    let view = hosted_view_of([(&key, body.as_str())], &[], &settings, &[]);
+    assert!(view.waits.contains(&HostedWait::FanCapFull {
+        name: "fan-out".into()
+    }));
+    // Two wanted fit under the cap, so nothing waits.
+    request.indexes[8] = IndexState::Local;
+    request.indexes[9] = IndexState::Local;
+    let body = request.to_toml_string();
+    let view = hosted_view_of([(&key, body.as_str())], &[], &settings, &[]);
+    assert!(
+        !view
+            .waits
+            .iter()
+            .any(|wait| matches!(wait, HostedWait::FanCapFull { .. }))
+    );
+}
+
+#[test]
+fn a_runs_listing_error_leaves_out_the_fan_out_wait_too() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::desktop_hosted_view;
+    use bongos_hosted_model::fan::{IndexState, request_record};
+
+    let mut request = two_dispatched_fan_request();
+    request.indexes.push(IndexState::Requested);
+    request.items.push(serde_json::json!("item 2"));
+    request.branch_list = bongos_hosted_model::fan::branch_list(&request.items);
+    let key = request_record(&request.id());
+    let body = request.to_toml_string();
+    let mut settings = HostedSettings::default();
+    settings.caps.fan_out = 2;
+    let view = desktop_hosted_view(
+        [(&key, body.as_str())],
+        Err("no listing".to_string()),
+        &settings,
+        &[],
+        bongos_project_repo_model::authority::Provenance::Live,
+    );
+    assert!(!view.waits.iter().any(|wait| matches!(
+        wait,
+        HostedWait::FanCapFull { .. } | HostedWait::CapFull { .. }
+    )));
+}
+
+// A desktop read reads the planned lane slots and the fan records with the tasks' records, so the
+// lane's progress and its fan branches' links show without waiting for a pass.
+#[gpui::test]
+fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAppContext) {
+    use crate::github_host::{desktop_hosted_view, remote_records_with_status};
+    use bongos_hosted_model::fan::request_record;
+    use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, LaneId};
+    use bongos_project_repo_model::authority::Provenance;
+
+    let remote = FakeRemote::default();
+    let t1 = RecordKey::Task("t1".into());
+    remote.put(t1.clone(), HELD_T1.to_string());
+    let request = two_dispatched_fan_request();
+    let progress = Progress {
+        lifecycle: ProgressLifecycle::Running,
+        fans: vec![FanProgress {
+            request: request.id(),
+            node: "each".into(),
+            indexes: vec![
+                IndexProgress {
+                    index: 0,
+                    item: "item 0".into(),
+                    state: BranchState::Running,
+                    round: Some(1),
+                    run_url: Some("https://example.invalid/run/90".into()),
+                    job_url: Some("https://example.invalid/job/91".into()),
+                    started_at: None,
+                },
+                IndexProgress {
+                    index: 1,
+                    item: "item 1".into(),
+                    state: BranchState::Dispatched,
+                    round: Some(1),
+                    run_url: Some("https://example.invalid/run/90".into()),
+                    job_url: None,
+                    started_at: None,
+                },
+            ],
+        }],
+        ..Progress::default()
+    };
+    let mut lane = toml::Table::new();
+    lane.insert("task".into(), "t1".into());
+    lane.insert("progress".into(), toml::Value::try_from(&progress).unwrap());
+    remote.put(
+        RecordKey::Lane {
+            engine: EngineId::new("hosted-build-1").unwrap(),
+            lane: "build-1".into(),
+        },
+        toml::to_string(&lane).unwrap(),
+    );
+    remote.put(request_record(&request.id()), request.to_toml_string());
+    let mut settings = HostedSettings::default();
+    settings.caps.total = 4;
+    settings.caps.fan_out = 2;
+    settings.caps.kinds.insert("build".into(), 1);
+    let kinds = vec!["build".to_string()];
+
+    let records = block_on(remote_records_with_status(
+        &remote,
+        vec![t1],
+        &[("build".to_string(), 1)],
+        2,
+    ))
+    .unwrap();
+    let view = desktop_hosted_view(
+        records
+            .iter()
+            .map(|(key, stored)| (key, stored.body.as_str())),
+        Ok(Vec::new()),
+        &settings,
+        &kinds,
+        Provenance::Remote { at: 1_800_000_000 },
+    );
+    assert!(
+        view.caps
+            .iter()
+            .any(|cap| cap.name == "fan-out" && cap.live == 2),
+        "the fan record is read: {:?}",
+        view.caps
+    );
+    cx.update(|cx| publish_hosted_view(view, cx));
+
+    cx.update(|cx| {
+        let lanes = crate::remote_claims::HostedLaneProgress::get(cx);
+        assert_eq!(lanes.len(), 1);
+        assert_eq!(lanes[0].0, LaneId::new("build", 1));
+        assert_eq!(lanes[0].1.fans[0].indexes.len(), 2);
+        let links = &cx
+            .global::<bongos_workflow::runs_panel::HostedBranchLinks>()
+            .0;
+        assert_eq!(
+            links.get(&(request.id(), 0)).map(String::as_str),
+            Some("https://example.invalid/job/91")
+        );
+        assert_eq!(
+            links.get(&(request.id(), 1)).map(String::as_str),
+            Some("https://example.invalid/run/90"),
+            "a branch whose job is not listed links its round's run"
+        );
+    });
+}
+
+mod stop_facts {
+    use bongos_hosted_model::healing::StopSource;
+    use bongos_workflow_model::failure::{Failure, FailureReason};
+    use bongos_workflow_model::record::{EndState, NodeKey, RunState, StopItem};
+
+    use crate::github_host::{LastRunRead, stop_facts_of};
+
+    const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0123456789ab";
+
+    fn failed(reason: FailureReason) -> LastRunRead {
+        let failure = Failure::new(reason, Some(NodeKey::new("plan", 1)), "");
+        LastRunRead {
+            run: RUN.to_string(),
+            workflow: "ship".to_string(),
+            state: RunState {
+                ended: Some((EndState::Failed, Some(failure))),
+                ..RunState::default()
+            },
+        }
+    }
+
+    fn blocked(item: &str, reason: Option<FailureReason>) -> LastRunRead {
+        let mut last = reason.map_or_else(
+            || LastRunRead {
+                run: RUN.to_string(),
+                workflow: "ship".to_string(),
+                state: RunState::default(),
+            },
+            failed,
+        );
+        last.state.blocked.insert(
+            NodeKey::new("build", 3),
+            StopItem {
+                id: item.to_string(),
+                ..StopItem::default()
+            },
+        );
+        last
+    }
+
+    #[test]
+    fn a_definition_failure_gives_its_facts() {
+        let facts = stop_facts_of("task-1", &failed(FailureReason::NodeOutputInvalid)).unwrap();
+        assert_eq!(facts.run.as_deref(), Some(RUN));
+        assert_eq!(facts.workflow.as_deref(), Some("ship"));
+        assert_eq!(facts.task.as_deref(), Some("task-1"));
+        assert_eq!(facts.reason, "node output invalid");
+        assert_eq!(
+            facts.class,
+            FailureReason::NodeOutputInvalid.class().label()
+        );
+        assert_eq!(facts.source, StopSource::Halt);
+        assert_eq!(
+            facts.evidence.as_deref(),
+            Some(format!("hosted/evidence-{RUN}").as_str())
+        );
+        assert_eq!(facts.person_must_act(false), None);
+    }
+
+    #[test]
+    fn a_third_fix_round_gives_its_facts() {
+        let facts = stop_facts_of("task-1", &blocked("fix-rounds", None)).unwrap();
+        assert_eq!(
+            facts.source,
+            StopSource::Deferred {
+                stop_item: Some("fix-rounds".to_string())
+            }
+        );
+        assert_eq!(facts.reason, "blocked");
+        assert_eq!(facts.person_must_act(false), None);
+        assert!(facts.evidence.is_some());
+    }
+
+    #[test]
+    fn a_missing_secret_is_for_a_person() {
+        let facts = stop_facts_of("task-1", &blocked("secret", None)).unwrap();
+        assert_eq!(facts.person_must_act(false), Some("a secret or a purchase"));
+        let named = stop_facts_of("task-1", &failed(FailureReason::MissingSecret)).unwrap();
+        assert_eq!(named.person_must_act(false), Some("a secret or a purchase"));
+    }
+
+    #[test]
+    fn a_question_with_no_default_is_for_a_person() {
+        let facts = stop_facts_of("task-1", &blocked("question-with-no-default", None)).unwrap();
+        assert_eq!(
+            facts.person_must_act(false),
+            Some("an approval, a gate or a question with no default")
+        );
+    }
+
+    #[test]
+    fn a_runner_loss_gives_no_facts() {
+        for reason in [
+            FailureReason::RunnerLost,
+            FailureReason::JobTimeLimit,
+            FailureReason::UsageLimit,
+            FailureReason::Stalled,
+            FailureReason::Overrun,
+        ] {
+            assert_eq!(stop_facts_of("task-1", &failed(reason)), None, "{reason}");
+        }
+    }
+
+    #[test]
+    fn a_run_that_did_not_stop_gives_no_facts() {
+        let last = LastRunRead {
+            run: RUN.to_string(),
+            workflow: "ship".to_string(),
+            state: RunState::default(),
+        };
+        assert_eq!(stop_facts_of("task-1", &last), None);
+    }
+}
+
+// The give-back of a halted job over this host's seams, with self-healing on or off: what the
+// released record on the remote holds.
+mod held_by_fix {
+    use std::collections::BTreeMap;
+    use std::sync::{Arc, Mutex};
+
+    use bongos_hosted::finish::{Caller, GiveBackRequest, Held, JobOutcome, Release};
+    use bongos_hosted_model::healing::{Ending, Filed, StopFacts, StopSink};
+    use bongos_hosted_model::note::{EndClass, HostedNote};
+    use bongos_lanes_model::{LaneId, OwnerState, TaskId};
+    use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
+    use bongos_workflow_model::failure::{Failure, FailureReason};
+    use bongos_workflow_model::record::{EndState, NodeKey, RunState};
+    use gpui::TestAppContext;
+
+    use crate::github_host::{LastRunRead, give_back_over, kept_halted};
+    use crate::remote_claims::{
+        ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
+        task_key,
+    };
+    use crate::remote_claims_tests::{FakeRemote, task_claim};
+
+    const TASK: &str = "heal-t1";
+
+    fn engine() -> EngineId {
+        EngineId::new("hosted-heal-1").unwrap()
+    }
+
+    fn lane() -> LaneId {
+        LaneId::new("build", 1)
+    }
+
+    /// A fix queue that files every stop as `fixes#4`, or refuses.
+    struct Sink {
+        filed: Arc<Mutex<Vec<StopFacts>>>,
+        fails: bool,
+    }
+
+    impl StopSink for Sink {
+        fn file(&mut self, stop: &StopFacts) -> Result<Filed, String> {
+            if self.fails {
+                return Err("the fix queue cannot be reached".to_string());
+            }
+            let mut filed = self.filed.lock().unwrap();
+            filed.push(stop.clone());
+            Ok(Filed {
+                id: format!("fixes#4.{}", filed.len()),
+                item: "fixes#4".to_string(),
+                new: filed.len() == 1,
+                person: stop.person_must_act(false).is_some(),
+                stops: filed.len() as u32,
+            })
+        }
+    }
+
+    fn last_run(reason: FailureReason) -> BTreeMap<String, LastRunRead> {
+        let failure = Failure::new(reason, Some(NodeKey::new("build", 1)), "");
+        BTreeMap::from([(
+            TASK.to_string(),
+            LastRunRead {
+                run: "0193f2a4-7c1e-7b10-9f00-0123456789ab".to_string(),
+                workflow: "ship".to_string(),
+                state: RunState {
+                    ended: Some((EndState::Failed, Some(failure))),
+                    ..RunState::default()
+                },
+            },
+        )])
+    }
+
+    /// A remote where this engine's lane holds `TASK`, its record carrying `note`.
+    fn holding(note: Option<HostedNote>) -> Arc<FakeRemote> {
+        let remote = Arc::new(FakeRemote::default());
+        let task = TaskId::new(TASK.to_string());
+        let claim = TaskClaim {
+            note,
+            ..TaskClaim::owned(&engine(), &lane())
+        };
+        remote.put(task_key(&task).unwrap(), toml::to_string(&claim).unwrap());
+        let lane_claim = LaneClaim {
+            task,
+            runs_on: None,
+            progress: None,
+        };
+        remote.put(
+            lane_key(&engine(), &lane()),
+            toml::to_string(&lane_claim).unwrap(),
+        );
+        remote
+    }
+
+    fn kept() -> BTreeMap<String, KeptState> {
+        BTreeMap::from([(
+            TASK.to_string(),
+            KeptState {
+                state: OwnerState::Active,
+                prepared_commit: Some("c7".to_string()),
+                finished: Default::default(),
+                finished_todos: Default::default(),
+            },
+        )])
+    }
+
+    fn give_back(
+        remote: &Arc<FakeRemote>,
+        reason: FailureReason,
+        sink: Option<Sink>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
+        give_back_firing(
+            remote,
+            reason,
+            sink,
+            Box::new(bongos_hosted_model::healing::NoStopTriggers),
+            cx,
+        )
+    }
+
+    /// Triggers that record every stop they are asked to fire for.
+    struct Recording(Arc<Mutex<Vec<StopFacts>>>);
+
+    impl bongos_hosted_model::healing::StopTriggers for Recording {
+        fn fire(
+            &mut self,
+            stop: &StopFacts,
+        ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
+            self.0.lock().unwrap().push(stop.clone());
+            Ok(vec![bongos_hosted_model::healing::StopFired {
+                trigger: "on-stop".to_string(),
+                item: "alerts#1".to_string(),
+                folded: false,
+            }])
+        }
+    }
+
+    fn give_back_firing(
+        remote: &Arc<FakeRemote>,
+        reason: FailureReason,
+        sink: Option<Sink>,
+        triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
+        let authority = RemoteAuthority {
+            engine: engine(),
+            state: remote.clone(),
+            retry: RetryPolicy {
+                max: 3,
+                base_delay: std::time::Duration::from_millis(10),
+                max_delay: std::time::Duration::from_millis(40),
+            },
+        };
+        let held = Held {
+            task: TASK.to_string(),
+            run: None,
+            this_run: true,
+            succeeded: false,
+        };
+        give_back_over(
+            authority,
+            lane(),
+            Ok(Some(held)),
+            kept(),
+            last_run(reason),
+            sink.map(|sink| Box::new(sink) as Box<dyn StopSink + Send>),
+            triggers,
+            None,
+            ExecutorWaiter::new(cx.executor()),
+            &GiveBackRequest {
+                caller: Caller::End,
+                outcome: JobOutcome::Halted,
+                pause_until: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn prev_note() -> HostedNote {
+        HostedNote {
+            attempts: 2,
+            class: EndClass::JobTimeLimit,
+            tree: "tree-a".to_string(),
+            cancels: 1,
+            held_by: None,
+            ending: None,
+        }
+    }
+
+    #[gpui::test]
+    fn a_halted_jobs_claim_is_kept_held_by_the_filed_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(Some(prev_note()));
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::NodeOutputInvalid, Some(sink), cx);
+        let item = "fixes#4".to_string();
+        assert_eq!(
+            done.released,
+            Some((TASK.to_string(), Release::HeldByFix { item: item.clone() }))
+        );
+        assert_eq!(filed.lock().unwrap().len(), 1);
+        let record = task_claim(&remote, TASK).unwrap();
+        assert_eq!(record.owner(), None);
+        assert_eq!(record.kept(), Some(kept_halted(kept().get(TASK))));
+        assert_eq!(record.kept().unwrap().state, OwnerState::Halted);
+        let note = record.note.unwrap();
+        assert_eq!(note.held_by, Some(item.clone()));
+        assert_eq!(note.ending, Some(Ending::FixQueued { item }));
+        assert_eq!(
+            (note.attempts, note.class, note.tree.as_str(), note.cancels),
+            (2, EndClass::JobTimeLimit, "tree-a", 1),
+            "the record's own note, as it held"
+        );
+        let task = TaskId::new(TASK.to_string());
+        assert_eq!(ClaimNotes::held_by(&engine(), &task), None, "forgotten");
+        assert!(done.text().contains("fix queued: fixes#4"));
+    }
+
+    #[gpui::test]
+    fn a_person_only_stop_holds_the_claim_by_its_marked_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::MissingSecret, Some(sink), cx);
+        assert!(filed.lock().unwrap()[0].person_must_act(false).is_some());
+        assert!(matches!(
+            done.released,
+            Some((_, Release::HeldByFix { .. }))
+        ));
+        let record = task_claim(&remote, TASK).unwrap();
+        assert_eq!(record.owner(), None);
+        let note = record.note.unwrap();
+        assert_eq!(note.held_by.as_deref(), Some("fixes#4"));
+        assert_eq!(note.attempts, 0, "no note before: no tries counted");
+    }
+
+    #[gpui::test]
+    fn a_sink_error_or_self_healing_off_keeps_todays_halted_claim(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        for sink in [
+            Some(Sink {
+                filed: Arc::default(),
+                fails: true,
+            }),
+            None,
+        ] {
+            let off = sink.is_none();
+            let remote = holding(Some(prev_note()));
+            let done = give_back(&remote, FailureReason::NodeOutputInvalid, sink, cx);
+            assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+            let record = task_claim(&remote, TASK).unwrap();
+            assert_eq!(record.owner(), None);
+            assert_eq!(record.kept().unwrap().state, OwnerState::Halted);
+            assert_eq!(record.note, None, "as today, the note is cleared");
+            assert_eq!(
+                done.notes.iter().any(|note| note.contains("not filed")),
+                !off,
+                "{:?}",
+                done.notes
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_halt_fires_the_stop_triggers_with_self_healing_on_or_off(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        for sink in [
+            Some(Sink {
+                filed: Arc::default(),
+                fails: false,
+            }),
+            None,
+        ] {
+            let remote = holding(None);
+            let fired = Arc::new(Mutex::new(Vec::new()));
+            let done = give_back_firing(
+                &remote,
+                FailureReason::NodeOutputInvalid,
+                sink,
+                Box::new(Recording(fired.clone())),
+                cx,
+            );
+            let fired = fired.lock().unwrap();
+            assert_eq!(fired.len(), 1, "fired once");
+            assert_eq!(fired[0].task.as_deref(), Some(TASK));
+            assert!(done.notes.iter().any(|note| note.contains("alerts#1")));
+        }
+    }
+
+    #[gpui::test]
+    fn an_automatic_end_fires_no_stop_trigger(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let fired = Arc::new(Mutex::new(Vec::new()));
+        give_back_firing(
+            &remote,
+            FailureReason::RunnerLost,
+            None,
+            Box::new(Recording(fired.clone())),
+            cx,
+        );
+        assert!(fired.lock().unwrap().is_empty());
+    }
+
+    #[gpui::test]
+    fn an_automatic_end_files_nothing(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding(None);
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        let done = give_back(&remote, FailureReason::RunnerLost, Some(sink), cx);
+        assert!(filed.lock().unwrap().is_empty());
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+}
+
+// The health step's release of a task held by a settled fix, over the remote's own records.
+mod host_release {
+    use std::sync::Arc;
+
+    use bongos_hosted::health::HealthSeams as _;
+    use bongos_lanes_model::OwnerState;
+    use bongos_project_repo_model::authority::RetryPolicy;
+    use gpui::TestAppContext;
+
+    use crate::github_host::HostHealth;
+    use crate::remote_claims::ClaimNotes;
+    use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
+
+    fn health(remote: &Arc<FakeRemote>, cx: &TestAppContext) -> HostHealth {
+        HostHealth {
+            state: remote.clone(),
+            locks: None,
+            targets: Default::default(),
+            project: "p".to_string(),
+            unattended_approvals: false,
+            sink: None,
+            retry: RetryPolicy {
+                max: 3,
+                base_delay: std::time::Duration::from_millis(10),
+                max_delay: std::time::Duration::from_millis(40),
+            },
+            executor: cx.executor(),
+        }
+    }
+
+    #[gpui::test]
+    fn release_held_frees_only_a_halted_task_held_by_that_item(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = Arc::new(FakeRemote::default());
+        let before = held_halted(&remote, "t1", Some("fixes#1"));
+        let mut health = health(&remote, cx);
+
+        // Another item's release, and a task with no record, leave the record as it is.
+        assert_eq!(health.release_held("t1", "fixes#2"), Ok(false));
+        assert_eq!(health.release_held("nobody", "fixes#1"), Ok(false));
+        let kept = task_claim(&remote, "t1").unwrap();
+        assert_eq!(kept.note, before.note);
+        assert_eq!(kept.kept().unwrap().state, OwnerState::Halted);
+
+        assert_eq!(health.release_held("t1", "fixes#1"), Ok(true));
+        let released = task_claim(&remote, "t1").unwrap();
+        assert_eq!(released.state, None, "no kept halted state");
+        let note = released.note.clone().unwrap();
+        assert_eq!((note.held_by, note.attempts), (None, 0));
+        assert_eq!(released.result, before.result, "the result is kept");
+
+        // Released already: nothing is held by the item any more.
+        assert_eq!(health.release_held("t1", "fixes#1"), Ok(false));
+    }
+}
+
+// The evidence of a hosted run: written at the tick's interval by the caller's clock, only with
+// self-healing on and a run to write of, by one swap of its own key, and once more at the
+// give-back before the claim's release.
+mod evidence_writes {
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use bongos_hosted::evidence::{Scrub, evidence_name};
+    use bongos_hosted::finish::{Caller, GiveBackRequest, Held, JobOutcome, Release};
+    use bongos_hosted::progress::WriteResult;
+    use bongos_hosted_model::plan::{HostedPlan, PlanRepository};
+    use bongos_hosted_model::{HostedSettings, JOB_TOKEN, SelfHealing, Tokens};
+    use bongos_lanes_model::{LaneId, OwnerState, TaskId};
+    use bongos_project_repo::RetryWaiter;
+    use bongos_project_repo_model::authority::{EngineId, RecordKey, RetryPolicy};
+    use bongos_workflow_model::failure::{Failure, FailureReason};
+    use bongos_workflow_model::record::{EndState, NodeKey, RunState};
+    use gpui::{Task, TestAppContext};
+    use tempfile::TempDir;
+
+    use crate::github_host::{
+        EVIDENCE_OFF, EVIDENCE_UNSCRUBBED, EvidenceFlight, EvidenceScrubSource, EvidenceSource,
+        FORCED_EVIDENCE_WAITS, GiveBackEvidence, LastRunRead, SharedEvidence, begin_evidence,
+        evidence_now, give_back_over, scrub_of,
+    };
+    use crate::remote_claims::{
+        ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
+        task_key,
+    };
+    use crate::remote_claims_tests::{FakeRemote, task_claim};
+    use crate::test_support::InstantWaiter;
+
+    const TASK: &str = "evidence-t1";
+    const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e1";
+    /// A Unix time to start the injected clock at; never the wall clock.
+    const T0: u64 = 1_000_000;
+
+    fn engine() -> EngineId {
+        EngineId::new("hosted-evidence-1").unwrap()
+    }
+
+    fn lane() -> LaneId {
+        LaneId::new("build", 1)
+    }
+
+    fn key() -> RecordKey {
+        RecordKey::Hosted(evidence_name(RUN))
+    }
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy {
+            max: 3,
+            base_delay: std::time::Duration::from_millis(10),
+            max_delay: std::time::Duration::from_millis(40),
+        }
+    }
+
+    /// Self-healing on, writing at most every ten minutes.
+    fn on() -> SelfHealing {
+        SelfHealing::on_for_tests("fixes")
+    }
+
+    /// A run that failed at `build#1`, its `run.toml` and events in `dir`, a fresh temp dir.
+    fn source(dir: &TempDir, events: &[&str]) -> EvidenceSource {
+        let run_toml = dir.path().join("run.toml");
+        std::fs::write(&run_toml, "workflow = \"ship\"\n").unwrap();
+        let events_file = dir.path().join("events.jsonl");
+        std::fs::write(&events_file, events.join("\n")).unwrap();
+        let failure = Failure::new(
+            FailureReason::NodeOutputInvalid,
+            Some(NodeKey::new("build", 1)),
+            "",
+        );
+        EvidenceSource {
+            task: TASK.to_string(),
+            last: LastRunRead {
+                run: RUN.to_string(),
+                workflow: "ship".to_string(),
+                state: RunState {
+                    ended: Some((EndState::Failed, Some(failure))),
+                    ..RunState::default()
+                },
+            },
+            run_toml: Some(run_toml),
+            events: Some(events_file),
+        }
+    }
+
+    fn add_event(source: &EvidenceSource, line: &str) {
+        let path = source.events.as_ref().unwrap();
+        let mut text = std::fs::read_to_string(path).unwrap();
+        text.push('\n');
+        text.push_str(line);
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn tick(
+        writer: &Arc<SharedEvidence>,
+        remote: &FakeRemote,
+        now: u64,
+        source: Option<&EvidenceSource>,
+        scrub: &Scrub,
+    ) -> Result<bool, String> {
+        evidence_now(
+            writer,
+            &on(),
+            now,
+            source,
+            scrub,
+            false,
+            remote,
+            retry(),
+            &InstantWaiter::default(),
+        )
+    }
+
+    fn swaps(remote: &FakeRemote) -> usize {
+        remote.swaps.lock().len()
+    }
+
+    #[test]
+    fn evidence_ticks_write_at_the_interval_by_the_injected_clock() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"started"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let scrub = Scrub::default();
+        assert_eq!(tick(&writer, &remote, T0, Some(&source), &scrub), Ok(true));
+        let first = remote.body(&key()).unwrap();
+        assert!(
+            first.contains("reason = \"node output invalid\""),
+            "{first}"
+        );
+        assert!(first.contains("failed_node = \"build#1\""), "{first}");
+        assert!(first.contains(&format!("task = \"{TASK}\"")), "{first}");
+        assert!(first.contains("workflow = \\\"ship\\\""), "{first}");
+        add_event(&source, r#"{"event":"node failed"}"#);
+        // Changed, but not due before ten minutes by the clock.
+        assert_eq!(
+            tick(&writer, &remote, T0 + 60, Some(&source), &scrub),
+            Ok(false)
+        );
+        assert_eq!(
+            tick(&writer, &remote, T0 + 599, Some(&source), &scrub),
+            Ok(false)
+        );
+        assert_eq!(swaps(&remote), 1);
+        assert_eq!(remote.body(&key()).unwrap(), first);
+        assert_eq!(
+            tick(&writer, &remote, T0 + 600, Some(&source), &scrub),
+            Ok(true)
+        );
+        let second = remote.body(&key()).unwrap();
+        assert!(second.contains("node failed"), "{second}");
+        // Unchanged: due, but nothing is written.
+        assert_eq!(
+            tick(&writer, &remote, T0 + 1200, Some(&source), &scrub),
+            Ok(false)
+        );
+        assert_eq!(swaps(&remote), 2);
+    }
+
+    #[test]
+    fn evidence_first_use_with_no_live_run_writes_nothing() {
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        assert_eq!(
+            tick(&writer, &remote, T0, None, &Scrub::default()),
+            Ok(false)
+        );
+        assert_eq!(swaps(&remote), 0);
+        assert_eq!(*remote.reads.lock(), 0);
+        let skipped = begin_evidence(&writer, &on(), T0, None, &Scrub::default(), true).err();
+        assert_eq!(
+            skipped.as_deref(),
+            Some("no live run: no evidence to write")
+        );
+    }
+
+    #[test]
+    fn evidence_off_reads_and_writes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &["{}"]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let off = SelfHealing::default();
+        for force in [false, true] {
+            let skipped =
+                begin_evidence(&writer, &off, T0, Some(&source), &Scrub::default(), force);
+            assert_eq!(skipped.err().as_deref(), Some(EVIDENCE_OFF));
+            let written = evidence_now(
+                &writer,
+                &off,
+                T0,
+                Some(&source),
+                &Scrub::default(),
+                force,
+                &remote,
+                retry(),
+                &InstantWaiter::default(),
+            );
+            assert_eq!(written, Ok(false));
+        }
+        assert_eq!(swaps(&remote), 0);
+        assert_eq!(*remote.reads.lock(), 0);
+        assert!(writer.lock().unwrap().is_none(), "no writer is even made");
+    }
+
+    #[test]
+    fn evidence_a_failed_write_is_dropped_and_retried_at_the_next_due_tick() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &["{}"]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let scrub = Scrub::default();
+        *remote.unreachable.lock() = true;
+        assert!(tick(&writer, &remote, T0, Some(&source), &scrub).is_err());
+        assert_eq!(remote.body(&key()), None);
+        *remote.unreachable.lock() = false;
+        // The failed attempt counts for the interval: the next due tick offers it again.
+        assert_eq!(
+            tick(&writer, &remote, T0 + 60, Some(&source), &scrub),
+            Ok(false)
+        );
+        assert_eq!(
+            tick(&writer, &remote, T0 + 600, Some(&source), &scrub),
+            Ok(true)
+        );
+        assert!(remote.body(&key()).is_some());
+    }
+
+    #[test]
+    fn evidence_a_lost_swap_reads_again_and_writes() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &["{}"]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        *remote.contend.lock() = 1;
+        assert_eq!(
+            tick(&writer, &remote, T0, Some(&source), &Scrub::default()),
+            Ok(true)
+        );
+        assert_eq!(swaps(&remote), 2, "the lost swap and the one that won");
+        assert_eq!(*remote.reads.lock(), 2, "read again after the lost swap");
+        assert!(remote.body(&key()).is_some());
+    }
+
+    #[test]
+    fn evidence_a_crash_between_writes_leaves_the_previous_record_whole() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let scrub = Scrub::default();
+        assert_eq!(tick(&writer, &remote, T0, Some(&source), &scrub), Ok(true));
+        let first = remote.body(&key()).unwrap();
+        add_event(&source, r#"{"event":"two"}"#);
+        // The next write begins and the process dies before its swap: nothing of it lands.
+        let flight =
+            begin_evidence(&writer, &on(), T0 + 600, Some(&source), &scrub, false).unwrap();
+        assert!(flight.record().contains("two"));
+        drop(flight);
+        assert_eq!(remote.body(&key()).unwrap(), first);
+        assert!(!writer.lock().unwrap().as_ref().unwrap().in_flight());
+        assert_eq!(
+            tick(&writer, &remote, T0 + 1200, Some(&source), &scrub),
+            Ok(true)
+        );
+        assert!(remote.body(&key()).unwrap().contains("two"));
+        // Every swap wrote the evidence key alone, whole.
+        for swap in remote.swaps.lock().iter() {
+            assert_eq!(swap.len(), 1);
+            assert_eq!(swap[0].key, key());
+            assert!(
+                swap[0]
+                    .body
+                    .as_deref()
+                    .is_some_and(|body| body.ends_with('\n'))
+            );
+        }
+    }
+
+    #[test]
+    fn evidence_the_record_is_scrubbed_of_the_jobs_secrets_and_repository_names() {
+        let dir = TempDir::new().unwrap();
+        let source = source(
+            &dir,
+            &[r#"{"event":"push","token":"tok-123-secret","repository":"app-code"}"#],
+        );
+        let scrub_source = EvidenceScrubSource {
+            secret_names: ["PROJECT_TOKEN".to_string(), "UNSET".to_string()].into(),
+            repositories: vec![
+                (
+                    "app-code".to_string(),
+                    "https://example.invalid/o/app-code".to_string(),
+                ),
+                (
+                    "workflows".to_string(),
+                    "https://example.invalid/o/workflows".to_string(),
+                ),
+            ],
+            workflow_host: Some("workflows".to_string()),
+            ..EvidenceScrubSource::default()
+        };
+        let scrub = scrub_source
+            .scrub(|name| (name == "PROJECT_TOKEN").then(|| "tok-123-secret".to_string()));
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        assert_eq!(tick(&writer, &remote, T0, Some(&source), &scrub), Ok(true));
+        let body = remote.body(&key()).unwrap();
+        assert!(!body.contains("tok-123-secret"), "{body}");
+        assert!(!body.contains("app-code"), "{body}");
+        assert!(body.contains("<secret>"), "{body}");
+        assert!(body.contains("<repository 1>"), "{body}");
+    }
+
+    /// A remote where this engine's lane holds `TASK`.
+    fn holding() -> Arc<FakeRemote> {
+        let remote = Arc::new(FakeRemote::default());
+        let task = TaskId::new(TASK.to_string());
+        remote.put(
+            task_key(&task).unwrap(),
+            toml::to_string(&TaskClaim::owned(&engine(), &lane())).unwrap(),
+        );
+        let lane_claim = LaneClaim {
+            task,
+            runs_on: None,
+            progress: None,
+        };
+        remote.put(
+            lane_key(&engine(), &lane()),
+            toml::to_string(&lane_claim).unwrap(),
+        );
+        remote
+    }
+
+    fn give_back(
+        remote: &Arc<FakeRemote>,
+        evidence: Option<GiveBackEvidence>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
+        let authority = RemoteAuthority {
+            engine: engine(),
+            state: remote.clone(),
+            retry: retry(),
+        };
+        let held = Held {
+            task: TASK.to_string(),
+            run: None,
+            this_run: true,
+            succeeded: false,
+        };
+        let kept = BTreeMap::from([(
+            TASK.to_string(),
+            KeptState {
+                state: OwnerState::Active,
+                prepared_commit: None,
+                finished: Default::default(),
+                finished_todos: Default::default(),
+            },
+        )]);
+        give_back_over(
+            authority,
+            lane(),
+            Ok(Some(held)),
+            kept,
+            BTreeMap::new(),
+            None,
+            Box::new(bongos_hosted_model::healing::NoStopTriggers),
+            evidence,
+            ExecutorWaiter::new(cx.executor()),
+            &GiveBackRequest {
+                caller: Caller::End,
+                outcome: JobOutcome::Halted,
+                pause_until: None,
+            },
+        )
+        .unwrap()
+    }
+
+    fn at_give_back(
+        writer: &Arc<SharedEvidence>,
+        source: EvidenceSource,
+        now: u64,
+    ) -> GiveBackEvidence {
+        GiveBackEvidence {
+            writer: writer.clone(),
+            healing: on(),
+            sources: BTreeMap::from([(TASK.to_string(), source)]),
+            scrub: Ok(Scrub::default()),
+            now,
+            waiter: Arc::new(InstantWaiter::default()),
+        }
+    }
+
+    #[gpui::test]
+    fn evidence_a_give_back_writes_the_final_record_before_the_release(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = holding();
+        let writer = Arc::<SharedEvidence>::default();
+        assert_eq!(
+            tick(&writer, &remote, T0, Some(&source), &Scrub::default()),
+            Ok(true)
+        );
+        add_event(&source, r#"{"event":"final"}"#);
+        // A second later: the give-back's write is forced past the interval.
+        let done = give_back(&remote, Some(at_give_back(&writer, source, T0 + 1)), cx);
+        assert!(done.evidence_written, "{}", done.text());
+        assert!(remote.body(&key()).unwrap().contains("final"));
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+        let swaps = remote.swaps.lock();
+        let evidence = swaps
+            .iter()
+            .rposition(|swap| swap.iter().any(|write| write.key == key()))
+            .unwrap();
+        let release = swaps
+            .iter()
+            .position(|swap| {
+                swap.iter()
+                    .any(|write| matches!(write.key, RecordKey::Task(_)))
+            })
+            .unwrap();
+        assert!(evidence < release, "{swaps:?}");
+    }
+
+    #[gpui::test]
+    fn evidence_a_failed_give_back_write_is_reported_and_the_release_goes_on(
+        cx: &mut TestAppContext,
+    ) {
+        let _notes = ClaimNotes::scoped();
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &["{}"]);
+        let remote = holding();
+        // Every try of the evidence swap is lost (one more than the retries allow).
+        *remote.contend.lock() = retry().max + 1;
+        let writer = Arc::<SharedEvidence>::default();
+        let done = give_back(&remote, Some(at_give_back(&writer, source, T0)), cx);
+        assert!(!done.evidence_written);
+        assert!(
+            done.notes
+                .iter()
+                .any(|note| note.starts_with("the evidence was not written")),
+            "{:?}",
+            done.notes
+        );
+        assert_eq!(remote.body(&key()), None);
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+        assert_eq!(task_claim(&remote, TASK).unwrap().owner(), None);
+    }
+
+    #[gpui::test]
+    fn evidence_off_a_give_back_writes_none(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = holding();
+        let done = give_back(&remote, None, cx);
+        assert!(!done.evidence_written);
+        assert_eq!(remote.body(&key()), None);
+        assert!(remote.swaps.lock().iter().all(|swap| {
+            swap.iter()
+                .all(|write| !matches!(write.key, RecordKey::Hosted(_)))
+        }),);
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+
+    #[gpui::test]
+    fn evidence_a_give_back_before_the_scrub_is_set_writes_no_record(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"token":"tok-123-secret"}"#]);
+        let remote = holding();
+        let writer = Arc::<SharedEvidence>::default();
+        let mut evidence = at_give_back(&writer, source, T0);
+        evidence.scrub = scrub_of(None, |_| Some("tok-123-secret".to_string()));
+        let done = give_back(&remote, Some(evidence), cx);
+        assert!(!done.evidence_written);
+        assert_eq!(remote.body(&key()), None);
+        assert!(
+            done.notes
+                .iter()
+                .any(|note| note.contains(EVIDENCE_UNSCRUBBED)),
+            "{:?}",
+            done.notes
+        );
+        assert_eq!(done.released, Some((TASK.to_string(), Release::KeepHalted)));
+    }
+
+    /// Whether `text` holds `word` as a whole token (no ASCII letter, digit, `-` or `_` beside
+    /// it), ASCII case-insensitively.
+    fn holds_token(text: &str, word: &str) -> bool {
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .any(|token| token.eq_ignore_ascii_case(word))
+    }
+
+    /// The give-back of a run whose events name every repository of a private project with a
+    /// workflow host, in every form, scrubbed as `github prepare` sets it up.
+    fn private_give_back(
+        project_repository: Option<&str>,
+        environment: &[(&str, &str)],
+        cx: &TestAppContext,
+    ) -> String {
+        let fixture = bongos_hosted_model::plan::fixtures::private_with_host();
+        let plan = fixture.build().unwrap();
+        let origin = project_repository.map(|slug| bongos_forge::RepoRef::parse(slug).unwrap());
+        let scrub_source = EvidenceScrubSource::of(&fixture.hosted, &plan, origin.as_ref());
+        let scrub = scrub_source.scrub(|name| {
+            environment
+                .iter()
+                .find(|(variable, _)| *variable == name)
+                .map(|(_, value)| value.to_string())
+        });
+        let dir = TempDir::new().unwrap();
+        let line = serde_json::json!({
+            "event": "push",
+            "keys": ["app", "APP", "(app)"],
+            "slugs": ["owner/app", "Owner/Project-Repo"],
+            "names": ["project-repo", "PROJECT-REPO"],
+            "urls": [
+                "https://example.com/owner/app.git",
+                "git@example.com:owner/app.git",
+                "https://github.com/owner/project-repo.git",
+                "git@github.com:owner/project-repo.git",
+            ],
+            "host": "actions-host at https://example.com/owner/actions-host.git",
+            "words": "apply happy my_app",
+        })
+        .to_string();
+        let source = source(&dir, &[&line]);
+        let remote = holding();
+        let writer = Arc::<SharedEvidence>::default();
+        let mut evidence = at_give_back(&writer, source, T0);
+        evidence.scrub = Ok(scrub);
+        let done = give_back(&remote, Some(evidence), cx);
+        assert!(done.evidence_written, "{}", done.text());
+        remote.body(&key()).unwrap()
+    }
+
+    #[gpui::test]
+    fn evidence_a_give_back_holds_no_private_repository_name(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let body = private_give_back(Some("owner/project-repo"), &[], cx);
+        for slug in ["owner/app", "owner/project-repo"] {
+            assert!(!body.to_ascii_lowercase().contains(slug), "{slug}: {body}");
+        }
+        for name in ["app", "project-repo"] {
+            assert!(!holds_token(&body, name), "{name}: {body}");
+        }
+        assert!(body.contains("<repository 1>"), "{body}");
+        assert!(body.contains("<repository 2>"), "{body}");
+        assert!(!body.contains("<repository 3>"), "{body}");
+        // The workflow host is kept whole, and so are words a key is part of.
+        assert!(body.contains("owner/actions-host"), "{body}");
+        assert!(body.contains("apply happy my_app"), "{body}");
+    }
+
+    #[gpui::test]
+    fn evidence_without_an_origin_the_project_repository_url_of_the_settings_is_scrubbed(
+        cx: &mut TestAppContext,
+    ) {
+        let _notes = ClaimNotes::scoped();
+        let url = "https://github.com/owner/project-repo.git";
+        let body = private_give_back(None, &[("PROJECT_REPOSITORY", url)], cx);
+        assert!(
+            !body.to_ascii_lowercase().contains("project-repo"),
+            "{body}"
+        );
+        assert!(!holds_token(&body, "app"), "{body}");
+        // With neither an origin nor the variable, only the code repositories are scrubbed.
+        let body = private_give_back(None, &[], cx);
+        assert!(!holds_token(&body, "app"), "{body}");
+        assert!(holds_token(&body, "project-repo"), "{body}");
+    }
+
+    #[test]
+    fn evidence_the_scrub_is_refused_without_a_source() {
+        assert_eq!(
+            scrub_of(None, |_| None).err().as_deref(),
+            Some(EVIDENCE_UNSCRUBBED)
+        );
+        let source = EvidenceScrubSource::default();
+        assert!(scrub_of(Some(&source), |_| None).is_ok());
+    }
+
+    /// A waiter whose first wait ends the tick's write still in flight, as its background task
+    /// would; it counts its waits.
+    #[derive(Default)]
+    struct FinishingWaiter {
+        flight: std::sync::Mutex<Option<EvidenceFlight>>,
+        waits: std::sync::Mutex<usize>,
+    }
+
+    impl RetryWaiter for FinishingWaiter {
+        fn jitter(&self) -> f64 {
+            1.0
+        }
+
+        fn wait(&self, _delay: std::time::Duration) -> Task<()> {
+            *self.waits.lock().unwrap() += 1;
+            if let Some(flight) = self.flight.lock().unwrap().take() {
+                flight.finish(&WriteResult::Written);
+            }
+            Task::ready(())
+        }
+    }
+
+    fn forced(
+        writer: &Arc<SharedEvidence>,
+        remote: &FakeRemote,
+        now: u64,
+        source: &EvidenceSource,
+        waiter: &dyn RetryWaiter,
+    ) -> Result<bool, String> {
+        evidence_now(
+            writer,
+            &on(),
+            now,
+            Some(source),
+            &Scrub::default(),
+            true,
+            remote,
+            retry(),
+            waiter,
+        )
+    }
+
+    #[test]
+    fn evidence_a_forced_write_waits_for_the_ticks_write_in_flight_and_then_writes() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let flight =
+            begin_evidence(&writer, &on(), T0, Some(&source), &Scrub::default(), false).unwrap();
+        add_event(&source, r#"{"event":"final"}"#);
+        let waiter = FinishingWaiter {
+            flight: std::sync::Mutex::new(Some(flight)),
+            ..FinishingWaiter::default()
+        };
+        assert_eq!(forced(&writer, &remote, T0 + 1, &source, &waiter), Ok(true));
+        assert_eq!(*waiter.waits.lock().unwrap(), 1);
+        assert!(remote.body(&key()).unwrap().contains("final"));
+    }
+
+    #[test]
+    fn evidence_a_forced_write_whose_wait_runs_out_is_reported_not_skipped() {
+        let dir = TempDir::new().unwrap();
+        let source = source(&dir, &[r#"{"event":"one"}"#]);
+        let remote = FakeRemote::default();
+        let writer = Arc::<SharedEvidence>::default();
+        let _flight =
+            begin_evidence(&writer, &on(), T0, Some(&source), &Scrub::default(), false).unwrap();
+        add_event(&source, r#"{"event":"final"}"#);
+        let waiter = InstantWaiter::default();
+        let written = forced(&writer, &remote, T0 + 1, &source, &waiter);
+        assert_eq!(
+            written.err(),
+            Some(bongos_hosted::evidence::Outcome::InFlight.text())
+        );
+        assert_eq!(
+            waiter.delays.lock().unwrap().len(),
+            FORCED_EVIDENCE_WAITS as usize
+        );
+        assert_eq!(swaps(&remote), 0);
+    }
+
+    fn repository(name: &str, token: &str, read_token: Option<&str>) -> PlanRepository {
+        PlanRepository {
+            name: name.to_string(),
+            url: format!("https://example.invalid/{name}"),
+            default_branch: None,
+            merge_method: "squash".to_string(),
+            merge_is_ship: false,
+            deployments: false,
+            token: token.to_string(),
+            read_token: read_token.map(str::to_string),
+            is_host: false,
+        }
+    }
+
+    fn names(names: &[&str]) -> std::collections::BTreeSet<String> {
+        names.iter().map(|name| name.to_string()).collect()
+    }
+
+    #[test]
+    fn evidence_the_scrub_source_collects_every_token_name() {
+        let mut hosted = HostedSettings::default();
+        hosted.workflow_host = Some("workflows".to_string());
+        hosted.tokens = Tokens {
+            project: Some("PROJECT_TOKEN".to_string()),
+            project_repository: Some("PROJECT_REPO_TOKEN".to_string()),
+            actions: Some("ACTIONS_SECRET".to_string()),
+            wake: Some("WAKE_TOKEN".to_string()),
+            agent: Some("AGENT_TOKEN".to_string()),
+        };
+        let plan = HostedPlan {
+            repositories: vec![
+                repository("app-code", "APP_TOKEN", Some("APP_READ_TOKEN")),
+                repository("workflows", "WF_TOKEN", None),
+            ],
+            ..HostedPlan::default()
+        };
+        let source = EvidenceScrubSource::of(&hosted, &plan, None);
+        assert_eq!(
+            source.secret_names,
+            names(&[
+                "GITHUB_TOKEN",
+                "ACTIONS_API_TOKEN",
+                "PROJECT_TOKEN",
+                "PROJECT_REPO_TOKEN",
+                "ACTIONS_SECRET",
+                "WAKE_TOKEN",
+                "AGENT_TOKEN",
+                "APP_TOKEN",
+                "APP_READ_TOKEN",
+                "WF_TOKEN",
+            ])
+        );
+        let keys: Vec<&str> = source
+            .repositories
+            .iter()
+            .map(|(key, _)| key.as_str())
+            .collect();
+        assert_eq!(keys, ["app-code", "workflows"]);
+        assert_eq!(source.workflow_host.as_deref(), Some("workflows"));
+        assert_eq!(
+            source.project_repository_variable.as_deref(),
+            Some("PROJECT_REPO_TOKEN")
+        );
+
+        // The Actions credential as the job's own token is scrubbed as that token, not as a name.
+        hosted.tokens.actions = Some(JOB_TOKEN.to_string());
+        hosted.tokens.agent = Some(String::new());
+        let source = EvidenceScrubSource::of(&hosted, &plan, None);
+        assert!(!source.secret_names.contains(JOB_TOKEN));
+        assert!(!source.secret_names.contains(""));
+        assert!(source.secret_names.contains("GITHUB_TOKEN"));
+        assert!(!source.secret_names.contains("ACTIONS_SECRET"));
+
+        // With no tokens set, the job's token and the Actions variable are still scrubbed.
+        let source =
+            EvidenceScrubSource::of(&HostedSettings::default(), &HostedPlan::default(), None);
+        assert_eq!(
+            source.secret_names,
+            names(&["GITHUB_TOKEN", "ACTIONS_API_TOKEN"])
+        );
+    }
+}
+
+// Reading the evidence of a run from the remote: whatever engine wrote it, fresh, or none.
+mod evidence_reads {
+    use bongos_hosted::evidence::evidence_name;
+    use bongos_project_repo_model::authority::RecordKey;
+
+    use crate::github_host::read_evidence;
+    use crate::remote_claims_tests::FakeRemote;
+
+    const RUN: &str = "0193f2a4-7c1e-7b10-9f00-0000000000e2";
+
+    #[test]
+    fn evidence_read_returns_the_record_another_engine_wrote() {
+        // The remote is shared: the writer's engine and this reader hold nothing else in common.
+        let remote = FakeRemote::default();
+        remote.put(
+            RecordKey::Hosted(evidence_name(RUN)),
+            "reason = \"node failed\"\n".to_string(),
+        );
+        let read = smol::block_on(read_evidence(&remote, RUN));
+        assert_eq!(read, Ok(Some("reason = \"node failed\"\n".to_string())));
+        // Fresh: a record changed after the first read is seen by the next one.
+        remote.put(RecordKey::Hosted(evidence_name(RUN)), "second".to_string());
+        assert_eq!(
+            smol::block_on(read_evidence(&remote, RUN)),
+            Ok(Some("second".to_string()))
+        );
+        assert_eq!(*remote.reads.lock(), 2);
+    }
+
+    #[test]
+    fn evidence_read_of_a_run_with_no_record_is_absent() {
+        let remote = FakeRemote::default();
+        assert_eq!(smol::block_on(read_evidence(&remote, RUN)), Ok(None));
+    }
+
+    #[test]
+    fn evidence_read_refuses_a_bad_run_id_without_reading() {
+        let remote = FakeRemote::default();
+        for bad in ["", "a/b", "..", "a..b", "a b", "a\nb"] {
+            assert!(
+                smol::block_on(read_evidence(&remote, bad)).is_err(),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(*remote.reads.lock(), 0);
+    }
+}
+
+mod endings_in_waits {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::hosted_view_of;
+    use bongos_hosted_model::HostedSettings;
+    use bongos_hosted_model::healing::Ending;
+    use bongos_project_repo_model::authority::RecordKey;
+
+    fn body(state: &str, note_extra: &str) -> String {
+        format!(
+            "{state}\n[note]\nattempts = 2\nclass = \"job-time-limit\"\ntree = \"tree-a\"\ncancels = 0\n{note_extra}"
+        )
+    }
+
+    fn settings(enabled: bool) -> HostedSettings {
+        let mut settings = HostedSettings::default();
+        settings.self_healing.enabled = enabled;
+        settings
+    }
+
+    fn waits(body: &str, enabled: bool) -> Vec<HostedWait> {
+        let key = RecordKey::Task("t1".to_string());
+        hosted_view_of([(&key, body)], &[], &settings(enabled), &[])
+            .waits
+            .into_iter()
+            .filter(|wait| {
+                !matches!(
+                    wait,
+                    HostedWait::CapFull { .. } | HostedWait::SwitchOff { .. }
+                )
+            })
+            .collect()
+    }
+
+    fn texts(waits: &[HostedWait]) -> Vec<String> {
+        waits.iter().map(HostedWait::text).collect()
+    }
+
+    #[test]
+    fn a_held_task_shows_its_fix_queued_instead_of_halted() {
+        let body = body("state = \"halted\"", "held_by = \"fixes#3\"\n");
+        assert_eq!(texts(&waits(&body, true)), ["fix queued: fixes#3"]);
+    }
+
+    #[test]
+    fn a_halted_task_with_an_ending_shows_the_ending() {
+        let body = body("state = \"halted\"", "[note.ending]\nkind = \"healing\"\n");
+        assert_eq!(waits(&body, true), [HostedWait::Ended(Ending::Healing)]);
+    }
+
+    #[test]
+    fn a_lane_held_task_with_an_ending_waits_on_the_claim_then_shows_the_ending() {
+        let held = body(
+            "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"active\"",
+            "[note.ending]\nkind = \"healing\"\n",
+        );
+        assert_eq!(
+            waits(&held, true),
+            [
+                HostedWait::RemoteClaim {
+                    engine: "hosted-build-1".to_string()
+                },
+                HostedWait::Ended(Ending::Healing)
+            ]
+        );
+        assert_eq!(
+            waits(&held, false),
+            [HostedWait::RemoteClaim {
+                engine: "hosted-build-1".to_string()
+            }]
+        );
+    }
+
+    fn status_endings(self_healing: bool) -> Vec<(String, Ending)> {
+        use crate::github_host::{remote_records_with_status, status_task_keys};
+        use crate::remote_claims_tests::FakeRemote;
+        use bongos_lanes_model::TaskId;
+
+        let remote = FakeRemote::default();
+        remote.put(
+            RecordKey::Task("t1".to_string()),
+            body("state = \"halted\"", "[note.ending]\nkind = \"healing\"\n"),
+        );
+        let keys = status_task_keys(self_healing, [TaskId("t1".to_string())]);
+        let planned = [("build".to_string(), 1)];
+        let records =
+            futures::executor::block_on(remote_records_with_status(&remote, keys, &planned, 0))
+                .unwrap();
+        bongos_hosted::github_words::LiveCounts::from_records(&planned, 0, &records).endings
+    }
+
+    #[test]
+    fn the_status_read_carries_the_endings_with_self_healing_on() {
+        assert_eq!(status_endings(true), [("t1".to_string(), Ending::Healing)]);
+    }
+
+    #[test]
+    fn with_self_healing_off_the_status_reads_no_task_record() {
+        use crate::github_host::status_task_keys;
+        use bongos_lanes_model::TaskId;
+
+        assert!(status_task_keys(false, [TaskId("t1".to_string())]).is_empty());
+        assert!(status_endings(false).is_empty());
+    }
+
+    #[test]
+    fn a_retried_task_shows_its_ending() {
+        let body = body("", "[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+        assert_eq!(texts(&waits(&body, true)), ["retried"]);
+    }
+
+    #[test]
+    fn a_halted_task_with_no_note_fields_reads_as_it_always_did() {
+        let body = body("state = \"halted\"", "");
+        assert_eq!(texts(&waits(&body, true)), ["halted, needs you"]);
+    }
+
+    #[test]
+    fn with_self_healing_off_a_halted_task_shows_todays_text() {
+        let held = body("state = \"halted\"", "held_by = \"fixes#3\"\n");
+        assert_eq!(texts(&waits(&held, false)), ["halted, needs you"]);
+        let retried = body("", "[note.ending]\nkind = \"retried\"\nattempt = 2\n");
+        assert!(waits(&retried, false).is_empty());
+    }
+}
+
+mod setup_api_limits {
+    use bongos_hosted::requirements_api::ApiLimits;
+    use bongos_project_repo::GithubLanesSettings;
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::{Settings as _, SettingsStore};
+
+    use crate::github_host::api_limits;
+
+    #[gpui::test]
+    fn the_setup_api_settings_reach_the_limits(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            GithubLanesSettings::register(cx);
+            assert_eq!(api_limits(cx), ApiLimits::default());
+
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let setup = content
+                        .github_lanes
+                        .get_or_insert_default()
+                        .setup
+                        .get_or_insert_default();
+                    setup.api_attempts = Some(5);
+                    setup.api_timeout_seconds = Some(7);
+                });
+            });
+            assert_eq!(
+                api_limits(cx),
+                ApiLimits {
+                    attempts: 5,
+                    timeout_seconds: 7,
+                }
+            );
+        });
+    }
+}

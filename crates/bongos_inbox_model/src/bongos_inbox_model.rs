@@ -3,4 +3,5 @@
 pub mod format;
 pub mod maildir;
 pub mod name;
+pub mod remote;
 pub mod view_model;

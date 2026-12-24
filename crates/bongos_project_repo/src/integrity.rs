@@ -13,14 +13,15 @@ use bongos_approvals_model::{
     ApprovalSigner, ApprovalStatement, ApprovalView, ApproverState, AuditInput,
     AuthorKind as GrantAuthorKind, Basis, ChangeFacts, Expected, KeyLookup, LandedApproval,
     LandingState, NotCovered, OUTSIDE_VERIFIED_PATH, RowState, SignedApproval, SignedGrant,
-    TrustedApprovers, UnverifiedReason, classify, covers, from_trailer, parse_trailer_text,
-    verify_grant, words,
+    SignedProtectedChange, TrustedApprovers, UnverifiedReason, classify, covers, from_trailer,
+    parse_trailer_text, verify_grant, words,
 };
 use bongos_project_repo_model::AuthorKind;
 use bongos_project_repo_model::checks::{APPROVAL_CHECK, ApprovalBasis, CheckOutcome};
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
 
+use crate::approval::HandoffProofCheck;
 use crate::changes::{ChangeRow, ChangeState};
 use crate::create::{MAIN_BRANCH, ProjectRepo};
 use crate::landing::LandingRecord;
@@ -197,6 +198,51 @@ impl ProjectRepo {
         local.or_else(ApprovalVerifiers::get)
     }
 
+    /// The root key id of the trusted approvers this project pinned with its first landing that
+    /// recorded verified approval evidence. `None` before that landing.
+    pub fn pinned_approval_root(&self) -> anyhow::Result<Option<String>> {
+        self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))
+    }
+
+    /// Pins `root_key_id` as this project's approvers root, as its first landing that recorded
+    /// verified approval evidence would.
+    #[cfg(feature = "test-support")]
+    pub fn pin_approval_root_for_test(&self, root_key_id: &str) -> anyhow::Result<()> {
+        let writer = self.writer_or_error()?;
+        writer.transact(|tx| tx.set_meta(APPROVAL_ROOT_KEY_ID_KEY, root_key_id))
+    }
+
+    /// [`Self::landed_proof_of`] for the landed change `change_id`: the state `line` would have
+    /// as `claimed_by`'s land approval of it, checked as the audit checks it.
+    #[cfg(feature = "test-support")]
+    pub async fn landed_proof_state_for_test(
+        &self,
+        change_id: &str,
+        line: &str,
+        claimed_by: &str,
+    ) -> anyhow::Result<RowState> {
+        let row = self
+            .change(change_id)?
+            .with_context(|| format!("there is no change {change_id}"))?;
+        let landings = self.read_state(|read| read.landings())?;
+        let (_, text) = landings
+            .iter()
+            .find(|(id, _)| id == change_id)
+            .context("the change has no landing record")?;
+        let record = toml::from_str::<LandingRecord>(text)?;
+        let trusted = self.approval_verifiers();
+        let pinned_root = self.read_state(|read| read.meta(APPROVAL_ROOT_KEY_ID_KEY))?;
+        self.landed_proof_of(
+            (&record.old, &record.commit),
+            line,
+            Some(claimed_by),
+            trusted.as_deref(),
+            pinned_root.as_deref(),
+            row.updated,
+        )
+        .await
+    }
+
     /// Makes this project's approvals use `signer` instead of the process's (`None`: no signer).
     pub fn set_approval_signer(&self, signer: Option<Arc<dyn ApprovalSigner>>) {
         self.engine.integrity.lock().signer = Some(signer);
@@ -235,11 +281,33 @@ impl ProjectRepo {
                 let master = self.git.rev_parse(repository, MAIN_BRANCH).await?;
                 let part = self.author_part(row, &tip, &master).await?;
                 let mut states = Vec::new();
+                let mut policy = None;
                 for approval in self.approvals(&row.change_id)? {
                     // A grant's row is the landing check's own; it is not a person's approval.
                     if approval.author_patch_id != part.patch_id
                         || approval.basis == ApprovalBasis::Grant
                     {
+                        continue;
+                    }
+                    // A land approval carrying a hand-over proof is judged as the landing check
+                    // judges it, under master's rule.
+                    if let Some(line) = approval.signed.as_deref()
+                        && approval.basis == ApprovalBasis::PersonLand
+                        && SignedProtectedChange::from_line(line).is_ok()
+                    {
+                        if policy.is_none() {
+                            policy = Some(self.approval_policy_at(&master).await);
+                        }
+                        states.push(ApproverState::Row(
+                            self.handoff_proof_state(
+                                row,
+                                line,
+                                &approval.name,
+                                policy.as_ref(),
+                                now,
+                            )
+                            .await?,
+                        ));
                         continue;
                     }
                     let expected = Expected {
@@ -324,6 +392,21 @@ impl ProjectRepo {
             Some(LandedApproval::Person { rows }) => {
                 let parts = self.approved_parts(row).await?;
                 for line in rows {
+                    if SignedProtectedChange::from_line(&line).is_ok() {
+                        let record = record.as_ref().context("a landing with evidence")?;
+                        states.push(ApproverState::Row(
+                            self.landed_proof_state(
+                                row,
+                                record,
+                                &line,
+                                &parts,
+                                trusted,
+                                pinned_root,
+                            )
+                            .await?,
+                        ));
+                        continue;
+                    }
                     let Ok(signed) = SignedApproval::from_line(&line) else {
                         states.push(unverified(
                             "unknown".to_string(),
@@ -375,6 +458,77 @@ impl ProjectRepo {
         Ok(states)
     }
 
+    /// The state of `line`, a hand-over proof the landing `record` of `row` recorded as a person
+    /// row: it must be the line of one of the change's land approvals whose author part the
+    /// landing approved (`parts`), and verify as that approver's ([`Self::landed_proof_of`]).
+    async fn landed_proof_state(
+        &self,
+        row: &ChangeRow,
+        record: &LandingRecord,
+        line: &str,
+        parts: &[(String, String)],
+        trusted: Option<&dyn TrustedApprovers>,
+        pinned_root: Option<&str>,
+    ) -> anyhow::Result<RowState> {
+        let approvals = self.approvals(&row.change_id)?;
+        let claimed_by = approvals
+            .iter()
+            .find(|approval| {
+                approval.basis == ApprovalBasis::PersonLand
+                    && approval.signed.as_deref() == Some(line)
+                    && parts.iter().any(|(author, amend)| {
+                        *author == approval.author_patch_id && *amend == approval.amend_patch_id
+                    })
+            })
+            .map(|approval| approval.name.as_str());
+        self.landed_proof_of(
+            (&record.old, &record.commit),
+            line,
+            claimed_by,
+            trusted,
+            pinned_root,
+            row.updated,
+        )
+        .await
+    }
+
+    /// The state of `line`, a hand-over proof a landing from `old` to `commit` at `landed_at`
+    /// recorded as the land approval of `claimed_by` (`None`: no land approval of the change
+    /// carries it, so it is unverified): it must verify as that approver's for the change the
+    /// landing put on master, under the `[approval]` rule master had then, with keys checked at
+    /// the landing time ([`ProjectRepo::handoff_proof_between`]).
+    pub(crate) async fn landed_proof_of(
+        &self,
+        (old, commit): (&str, &str),
+        line: &str,
+        claimed_by: Option<&str>,
+        trusted: Option<&dyn TrustedApprovers>,
+        pinned_root: Option<&str>,
+        landed_at: DateTime<Utc>,
+    ) -> anyhow::Result<RowState> {
+        let Some(claimed_by) = claimed_by else {
+            return Ok(RowState::Unverified {
+                claimed_by: "unknown".to_string(),
+                reason: UnverifiedReason::OtherChange,
+            });
+        };
+        let policy = self.approval_policy_at(old).await;
+        self.handoff_proof_between(
+            HandoffProofCheck {
+                base: old,
+                tip: commit,
+                line,
+                claimed_by,
+                trusted,
+                pinned_root,
+                policy: Some(&policy),
+                landed: true,
+            },
+            landed_at,
+        )
+        .await
+    }
+
     /// The state of a landing that recorded no evidence at `landed_at`: pre-feature before the
     /// project started recording evidence (or when it never did), else an approval recorded
     /// outside the verified path. The same classification as the audit's.
@@ -398,6 +552,7 @@ impl ProjectRepo {
             squashed_without_amendments: false,
             patch_id_matches: false,
             weaker: None,
+            unattended_setting: None,
         });
         Ok(match state {
             LandingState::PreFeature => ApproverState::PreFeature,
@@ -510,5 +665,38 @@ impl ProjectRepo {
             }
             _ => Ok(false),
         })
+    }
+}
+
+#[cfg(test)]
+mod pinned_root_tests {
+    use bongos_approvals_model::{key_id, public_key};
+    use bongos_project_repo_model::Author;
+    use futures::executor::block_on;
+    use tempfile::TempDir;
+
+    use crate::approval_tests::{commit, engine_request};
+    use crate::test_support::{
+        add_task, bare_fixture_project, keyboard, landed, new_copy, start, test_key,
+    };
+
+    #[test]
+    fn the_pinned_approval_root_is_the_first_evidence_landings_root() {
+        let root = TempDir::new().unwrap();
+        let repo = bare_fixture_project(&root);
+        assert_eq!(repo.pinned_approval_root().unwrap(), None);
+
+        let agent = Author::agent("chat 1");
+        let copy = new_copy(&repo, "amber-otter-0001", &agent);
+        add_task(&copy, "alpha", "alpha-1");
+        commit(&repo, &copy, "add alpha");
+        block_on(repo.approve(&copy.change_id, keyboard(), start())).unwrap();
+        landed(
+            block_on(repo.land_now(&copy.change_id, engine_request("land it", &agent), start()))
+                .unwrap(),
+        );
+
+        let test_root = key_id(&public_key(test_key()).unwrap());
+        assert_eq!(repo.pinned_approval_root().unwrap(), Some(test_root));
     }
 }

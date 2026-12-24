@@ -3,66 +3,20 @@
 //! [`BlockerSource`] to say who owns a blocker and what it does now; without one the buffer shows
 //! the edges alone.
 
-use std::rc::Rc;
-
 use bongos_work_model::UnblockPoint;
 use bongos_work_model::deps::DepGraph;
 use bongos_work_model::derive;
 use bongos_work_model::graph::state_label;
+use bongos_work_model::groups::branch_group_of;
 use bongos_work_model::rules::Place;
 use bongos_work_model::store::{Task, WorkTree};
-use gpui::{App, Global};
+
+pub use bongos_work_engine::blockers_engine::{BlockerSource, BlockerSources, Standing};
 
 use crate::wait_arrival::ItemArrival;
 
 /// The title of the blockers buffer.
 pub const BLOCKERS_TITLE: &str = "Blockers";
-
-/// Where a blocker stands, as far as the source knows. Every field is optional; one the source
-/// does not know is left out of the line.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Standing {
-    /// The lane that owns the blocker's top-level task.
-    pub owner_lane: Option<String>,
-    /// The owner record's state, such as `active`.
-    pub owner_state: Option<String>,
-    /// The blocker's active run.
-    pub run: Option<String>,
-    /// The node of that run in flight.
-    pub node: Option<String>,
-    /// Why nothing is working on the blocker now, when nothing is.
-    pub picker_reason: Option<String>,
-}
-
-/// A source of [`Standing`]s.
-pub trait BlockerSource {
-    /// The standing of `task` of `project`, whose top-level task is `top`. `None` when the source
-    /// knows nothing of it.
-    fn standing(&self, project: &str, task: &str, top: &str, cx: &App) -> Option<Standing>;
-}
-
-/// The registered blocker sources, asked in the order they were registered.
-#[derive(Clone, Default)]
-pub struct BlockerSources(Vec<Rc<dyn BlockerSource>>);
-
-impl Global for BlockerSources {}
-
-impl BlockerSources {
-    pub fn register(source: Rc<dyn BlockerSource>, cx: &mut App) {
-        cx.default_global::<Self>().0.push(source);
-    }
-
-    /// The first standing a source gives.
-    pub fn standing(&self, project: &str, task: &str, top: &str, cx: &App) -> Option<Standing> {
-        self.0
-            .iter()
-            .find_map(|source| source.standing(project, task, top, cx))
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-}
 
 fn point_text(point: UnblockPoint) -> &'static str {
     match point {
@@ -171,6 +125,15 @@ pub fn blockers_text_with(
             "  state: {}\n",
             state_label(derive::state(blocker, tree))
         ));
+        if let Some(branch) = shared_branch(tree, place.task, blocker) {
+            let landed = blocker
+                .file
+                .as_ref()
+                .and_then(|file| file.result.as_ref())
+                .is_some_and(|result| result.landed().is_some());
+            let not = if landed { "" } else { "not " };
+            out.push_str(&format!("  {not}landed in {branch}\n"));
+        }
         if let (Some(project), Some(blocker_id)) = (place.project, blocker.id()) {
             let top = top_level_of(&project.task, blocker)
                 .and_then(Task::id)
@@ -193,6 +156,16 @@ pub fn blockers_text_with(
         }
     }
     out
+}
+
+/// The branch name when `task` and `blocker` sit under the same branch-owning group.
+fn shared_branch<'a>(tree: &'a WorkTree, task: &Task, blocker: &Task) -> Option<&'a str> {
+    let group = branch_group_of(task, tree)?;
+    let other = branch_group_of(blocker, tree)?;
+    if group.dir != other.dir {
+        return None;
+    }
+    Some(group.file.as_ref()?.group_branch.as_ref()?.name.as_str())
 }
 
 /// The child of `top_group` that holds `task` (or is it).

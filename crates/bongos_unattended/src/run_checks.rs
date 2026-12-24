@@ -9,7 +9,8 @@
 //! 2. Promised documents: every `document` outcome is in the run's final tree, else
 //!    `OutcomePromisedNotDelivered`.
 //! 3. Progress: the digest of what the attempt started from (`StartFingerprint`, recorded at its
-//!    start) equal to the digest at its end is `NoProgress`.
+//!    start) equal to the digest at its end is `NoProgress`, unless the run claims a merge (check 1
+//!    confirmed it), which is progress made on the repository host.
 //! 4. (below, after the advance)
 //! 5. Unfinished work: a Task-tool child started in an agent's session with no result when the
 //!    session ended is `UnfinishedWork`. Background shells are not checked: no shape of theirs
@@ -250,6 +251,28 @@ pub fn judge_progress(start: Option<&str>, end: Option<&str>) -> VerifyStep {
         (Some(_), None) => unread(PROGRESS_UNREAD, "the task's state at the end"),
         _ => VerifyStep::Pass,
     }
+}
+
+/// Whether one of `prs` (a run's `pr` outcomes) is not yet in the task's result, read from its
+/// state record (the JSON of the record, as the fingerprint reads it; `None` for a task with no
+/// state yet).
+pub fn gives_a_new_pr(prs: &[String], state_record: Option<&str>) -> bool {
+    let record = state_record.and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
+    let result = record.as_ref().and_then(|record| record.get("result"));
+    let held: Vec<&str> = result
+        .into_iter()
+        .flat_map(|result| {
+            let url = result.get("url").and_then(serde_json::Value::as_str);
+            let urls = result
+                .get("urls")
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(serde_json::Value::as_str);
+            url.into_iter().chain(urls)
+        })
+        .collect();
+    prs.iter().any(|pr| !held.contains(&pr.as_str()))
 }
 
 /// The tool names of a Task-tool child (the subagent tool has had both).
@@ -512,10 +535,25 @@ impl RunEndCheck for ProgressCheck {
     }
 
     fn check(&self, run: &RunRef, state: &RunState, cx: &mut App) -> Task<VerifyStep> {
+        // A run that claims a merge (check 1 has confirmed it merged) made progress, though the
+        // merge happened on the repository host and left the task's tree as it was.
+        if !run.claims.merged_prs.is_empty() {
+            return Task::ready(VerifyStep::Pass);
+        }
         let start = state.start_fingerprint.clone();
         let end = self.fingerprints.parts(run, cx);
+        let prs = run.claims.prs.clone();
         cx.background_spawn(async move {
-            let end = end.await.map(|parts| parts.digest());
+            let end = end.await;
+            // A pull request the task's result does not hold yet is progress: the result is
+            // written when the run settles, after this check, and the pull request was opened on
+            // the repository host (a group's finish leaves its tree as it was).
+            if let Some(parts) = &end
+                && gives_a_new_pr(&prs, parts.state_record.as_deref())
+            {
+                return VerifyStep::Pass;
+            }
+            let end = end.map(|parts| parts.digest());
             judge_progress(start.as_deref(), end.as_deref())
         })
     }
@@ -687,14 +725,14 @@ impl Fingerprints for SystemFingerprints {
             return Task::ready(None);
         };
         let Some(tree) =
-            bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
+            bongos_work_engine::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot())
         else {
             return Task::ready(None);
         };
         let Some(task) = tree.task_by_id(task_id) else {
             return Task::ready(None);
         };
-        let Some(repo) = bongos_work::project_repo_of(task, cx) else {
+        let Some(repo) = bongos_work_engine::project_repo_of(task, cx) else {
             return Task::ready(None);
         };
         let state_record = repo
@@ -729,7 +767,7 @@ impl Fingerprints for SystemFingerprints {
 /// that has not read its first snapshot cannot tell (a reload re-enters runs before it has), which
 /// is an error so that the check waits; no store, or a disabled one, has no project.
 pub(crate) fn in_a_project(task_id: &str, cx: &App) -> Result<bool, String> {
-    let Some(store) = bongos_work::WorkStore::global(cx) else {
+    let Some(store) = bongos_work_engine::WorkStore::global(cx) else {
         return Ok(false);
     };
     let store = store.read(cx);
@@ -744,7 +782,7 @@ pub(crate) fn in_a_project(task_id: &str, cx: &App) -> Result<bool, String> {
     };
     Ok(tree
         .task_by_id(task_id)
-        .is_some_and(|task| bongos_work::project_repo_of(task, cx).is_some()))
+        .is_some_and(|task| bongos_work_engine::project_repo_of(task, cx).is_some()))
 }
 
 /// The evidence of a task the checks engine does not know: none owed when the task is in no

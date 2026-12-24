@@ -16,8 +16,11 @@ doctest = false
 test-support = []
 # The constructor of `PersonAtKeyboard`, which takes a window; only UI crates need it.
 gpui = ["dep:gpui"]
+# The constructor of `PersonAtKeyboard` from a verified person proof, for headless commands.
+person-proof = ["dep:bongos_approvals_model"]
 
 [dependencies]
+bongos_approvals_model = { workspace = true, optional = true }
 chrono.workspace = true
 gpui = { workspace = true, optional = true }
 serde.workspace = true
@@ -27,4 +30,6 @@ toml.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+# Turns on `person-proof` for this crate's own tests.
+bongos_work_model = { path = ".", features = ["person-proof"] }
 serde_json.workspace = true

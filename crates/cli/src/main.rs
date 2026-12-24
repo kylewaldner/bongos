@@ -33,6 +33,10 @@ use std::io::IsTerminal;
 
 const URL_PREFIX: [&'static str; 5] = ["bongos://", "http://", "https://", "file://", "ssh://"];
 
+fn is_url(arg: &str) -> bool {
+    URL_PREFIX.iter().any(|&prefix| arg.starts_with(prefix))
+}
+
 struct Detect;
 
 trait InstalledApp {
@@ -128,31 +132,10 @@ struct Args {
     /// Custom path to the bongos app bundle or the editor binary
     #[arg(long)]
     editor: Option<PathBuf>,
-    /// Run bongos in dev-server mode
-    #[arg(long)]
-    dev_server_token: Option<String>,
-    /// The username and WSL distribution to use when opening paths. If not specified,
-    /// bongos will attempt to open the paths directly.
-    ///
-    /// The username is optional, and if not specified, the default user for the distribution
-    /// will be used.
-    ///
-    /// Example: `me@Ubuntu` or `Ubuntu`.
-    ///
-    /// WARN: You should not fill in this field by hand.
-    #[cfg(target_os = "windows")]
-    #[arg(long, value_name = "USER@DISTRO")]
-    wsl: Option<String>,
     /// Not supported in the bongos CLI, only supported on the editor binary
     /// Will attempt to give the correct command to run
     #[arg(long)]
     system_specs: bool,
-    /// Open the project in a dev container.
-    ///
-    /// Automatically triggers "Reopen in Dev Container" if a `.devcontainer/`
-    /// configuration is found in the project directory.
-    #[arg(long)]
-    dev_container: bool,
     /// Pairs of file paths to diff. Can be specified multiple times.
     /// When directories are provided, recurses into them and shows all changed files in a single multi-diff view.
     #[arg(long, action = clap::ArgAction::Append, num_args = 2, value_names = ["OLD_PATH", "NEW_PATH"], value_hint = clap::ValueHint::AnyPath)]
@@ -497,6 +480,28 @@ mod tests {
     }
 
     #[test]
+    fn test_ssh_argument_is_a_url_not_a_path() {
+        assert!(is_url("ssh://me@host/tmp"));
+        assert!(is_url("file:///tmp/a"));
+        assert!(!is_url("ssh:/me@host/tmp"));
+        assert!(!is_url("some/path"));
+    }
+
+    #[test]
+    fn test_removed_remote_flags_are_rejected() {
+        for flag in ["--dev-server-token", "--wsl", "--dev-container"] {
+            let result = Args::try_parse_from(["bongos", flag, "value"]);
+            let error = result.expect_err(flag);
+            assert_eq!(
+                error.kind(),
+                clap::error::ErrorKind::UnknownArgument,
+                "{flag} must be an unknown flag"
+            );
+        }
+        assert!(Args::try_parse_from(["bongos", "some/path"]).is_ok());
+    }
+
+    #[test]
     fn test_parse_non_existing_path() {
         // Absolute path
         let result = parse_path_with_position(path!("/non/existing/path.txt")).unwrap();
@@ -696,51 +701,6 @@ mod tests {
     }
 }
 
-fn parse_path_in_wsl(source: &str, wsl: &str) -> Result<String> {
-    let mut source = PathWithPosition::parse_str(source);
-
-    let (user, distro_name) = if let Some((user, distro)) = wsl.split_once('@') {
-        if user.is_empty() {
-            anyhow::bail!("user is empty in wsl argument");
-        }
-        (Some(user), distro)
-    } else {
-        (None, wsl)
-    };
-
-    let mut args = vec!["--distribution", distro_name];
-    if let Some(user) = user {
-        args.push("--user");
-        args.push(user);
-    }
-
-    let command = [
-        OsStr::new("realpath"),
-        OsStr::new("-s"),
-        source.path.as_ref(),
-    ];
-
-    let output = util::command::new_std_command("wsl.exe")
-        .args(&args)
-        .arg("--exec")
-        .args(&command)
-        .output()?;
-    let result = if output.status.success() {
-        String::from_utf8_lossy(&output.stdout).to_string()
-    } else {
-        let fallback = util::command::new_std_command("wsl.exe")
-            .args(&args)
-            .arg("--")
-            .args(&command)
-            .output()?;
-        String::from_utf8_lossy(&fallback.stdout).to_string()
-    };
-
-    source.path = Path::new(result.trim()).to_owned();
-
-    Ok(source.to_string(&|path| path.to_string_lossy().into_owned()))
-}
-
 fn main() {
     if let Err(error) = run() {
         eprintln!("error: {error:#}");
@@ -774,19 +734,19 @@ fn run() -> Result<()> {
     #[cfg(unix)]
     {
         let words: Vec<String> = std::env::args().skip(1).collect();
-        if cli::lanes_cli::is_lanes_word(words.first().map(String::as_str)) {
+        if bongos_engine_cli::lanes_cli::is_lanes_word(words.first().map(String::as_str)) {
             let app = Detect::detect(None).context("Bundle detection")?;
             let version = release_channel::AppVersion::load(
-                env!("CARGO_PKG_VERSION"),
+                bongos_version::COMMITTED,
                 option_env!("ZED_BUILD_ID"),
                 option_env!("ZED_COMMIT_SHA")
                     .map(|sha| release_channel::AppCommitSha::new(sha.to_string())),
             );
-            let env = cli::lanes_cli::RealEnv {
+            let env = bongos_engine_cli::lanes_cli::RealEnv {
                 program: app.path(),
                 bongos_version: version.to_string(),
             };
-            let outcome = cli::lanes_cli::execute(&words, &env);
+            let outcome = bongos_engine_cli::lanes_cli::execute(&words, &env);
             print!("{}", outcome.stdout);
             eprint!("{}", outcome.stderr);
             std::process::exit(outcome.code);
@@ -798,6 +758,13 @@ fn run() -> Result<()> {
     // `bongos --askpass` Makes bongos operate in nc/netcat mode for use with askpass
     if let Some(socket) = &args.askpass {
         askpass::main(socket);
+        return Ok(());
+    }
+
+    // Before bundle detection, so a CLI without its editor still says which version it is.
+    if args.version {
+        println!("{}", bongos_version::version_line("bongos"));
+        println!("{}", bongos_version::fork_line());
         return Ok(());
     }
 
@@ -821,11 +788,6 @@ fn run() -> Result<()> {
         cmd.set_bin_name(file_name);
         cmd.build();
         crate::completions::main(&cmd, shell);
-        return Ok(());
-    }
-
-    if args.version {
-        println!("{}", bongos_version::version_line());
         return Ok(());
     }
 
@@ -954,13 +916,8 @@ fn run() -> Result<()> {
         let _ = temp_dir.keep();
     }
 
-    #[cfg(target_os = "windows")]
-    let wsl = args.wsl.as_ref();
-    #[cfg(not(target_os = "windows"))]
-    let wsl = None;
-
     for path in args.paths_with_position.iter() {
-        if URL_PREFIX.iter().any(|&prefix| path.starts_with(prefix)) {
+        if is_url(path) {
             urls.push(path.to_string());
         } else if path == "-" && args.paths_with_position.len() == 1 {
             let file = NamedTempFile::new()?;
@@ -972,17 +929,10 @@ fn run() -> Result<()> {
             paths.push(tmp_file.path().to_string_lossy().into_owned());
             let (tmp_file, _) = tmp_file.keep()?;
             anonymous_fd_tmp_files.push((file, tmp_file));
-        } else if let Some(wsl) = wsl {
-            urls.push(format!("file://{}", parse_path_in_wsl(path, wsl)?));
         } else {
             paths.push(parse_path_with_position(path)?);
         }
     }
-
-    anyhow::ensure!(
-        args.dev_server_token.is_none(),
-        "Dev servers are not supported, use SSH remoting instead"
-    );
 
     rayon::ThreadPoolBuilder::new()
         .num_threads(4)
@@ -1000,22 +950,15 @@ fn run() -> Result<()> {
                 let (_, handshake) = server.accept().context("Handshake after bongos spawn")?;
                 let (tx, rx) = (handshake.requests, handshake.responses);
 
-                #[cfg(target_os = "windows")]
-                let wsl = args.wsl;
-                #[cfg(not(target_os = "windows"))]
-                let wsl = None;
-
                 let request = control_request.unwrap_or_else(|| CliRequest::Open {
                     paths,
                     urls,
                     diff_paths,
                     diff_all: diff_all_mode,
-                    wsl,
                     wait: args.wait,
                     open_behavior,
                     env,
                     user_data_dir: user_data_dir_for_thread,
-                    dev_container: args.dev_container,
                     cwd: env::current_dir().ok(),
                     new_window: args.new_window,
                 });

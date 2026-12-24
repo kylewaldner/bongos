@@ -32,7 +32,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full showing_code_actions"],
     &["Workspace", "Pane", "Editor mode=full renaming"],
     &["Workspace", "Pane", "Editor mode=full edit_prediction"],
-    &["Workspace", "Pane", "Editor mode=full jupyter"],
     &[
         "Workspace",
         "Pane",
@@ -46,8 +45,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "MarkdownPreview"],
     &["Workspace", "Pane", "ImageViewer"],
     &["Workspace", "Pane", "InvalidBuffer"],
-    &["Workspace", "Pane", "NotebookEditor notebook_mode=command"],
-    &["Workspace", "Pane", "NotebookEditor", "Editor mode=full"],
     &["Workspace", "Pane", "KeymapEditor"],
     &["Workspace", "Pane", "KeymapEditor", "KeystrokeInput"],
     &["Workspace", "Pane", "Diagnostics"],
@@ -128,6 +125,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "LanesView"],
     &["Workspace", "Pane", "LanesView", "LanesPoolsSection"],
     &["Workspace", "Pane", "QueueView"],
+    &["Workspace", "Pane", "FlakyTestsView"],
     &["Workspace", "Pane", "LedgerView"],
     &["Workspace", "Pane", "SupervisionView"],
     &["Workspace", "ProjectProfileInstall"],
@@ -276,11 +274,15 @@ pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
     ),
     (
         "DiagramTitleEdit",
-        "title being typed on a freeform diagram canvas, named with its `Editor`; its rows are Esc, Tab, C-Tab, S-Tab, Up, Down and C-k",
+        "title being typed on a freeform diagram canvas, named with its `Editor`; its rows are Esc, Tab, C-Tab, S-Tab, Up, Down, C-k, M-] and M-[",
     ),
     (
         "freeform",
         "freeform mode of the diagram canvas, only named together with `DiagramCanvas`",
+    ),
+    (
+        "suggestion",
+        "a diagram suggestion is shown on the diagram canvas, only named together with `DiagramCanvas`; its only row is Tab",
     ),
     (
         "DiagramSearch",

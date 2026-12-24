@@ -62,8 +62,8 @@ use crate::heal_recovery::{HealRecovery, HealerCopy, NO_WORKING_COPY};
 use crate::heal_rerun::{HealRerunEngine, HealRoll, RerunCommit, RetryRefusal};
 use crate::heal_rows::change_digest;
 use crate::heal_seams::{
-    HealBoundsSource, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams, OverrunStops,
-    QueuedStallStops, RunFacts, RunFactsSource,
+    HealBoundsSource, HealBudgets, HealStart, NoDefinitionEdit, OverrunFiring, OverrunSeams,
+    OverrunStops, QueuedStallStops, RunFacts, RunFactsSource, SharedHealBudget,
 };
 use crate::heal_starter::{
     HEAL_WORKFLOW, HealBriefs, HealEngine, HealFailure, HealFailures, HealProject, HealRouting,
@@ -168,6 +168,59 @@ struct Shared {
     inbox_root: Option<PathBuf>,
     /// This process is a window (its own client), not an engine host.
     window: bool,
+    /// The app's background executor, which a ledger's remote rows are sent on.
+    executor: Option<gpui::BackgroundExecutor>,
+    /// Each project's bound on the heals of a stop, with the `[self_healing]` table it was built
+    /// under (on or off: the claims of heals begun while it was on end through it).
+    budgets: BTreeMap<String, (bongos_hosted_model::SelfHealing, SharedHealBudget)>,
+    /// Whether a claim sweep is running, and how long the timer waits after sweeps that stayed due.
+    sweep: SweepPacing,
+}
+
+/// The most timer passes skipped between two sweeps that stayed due.
+const SWEEP_SKIP_MAX: u32 = 31;
+
+/// Paces the timer's claim sweeps: at most one runs at a time, and each sweep that leaves claims
+/// due doubles the passes skipped before the next (up to [`SWEEP_SKIP_MAX`]); a sweep that did
+/// all its work, or a change of the hosted settings, starts the pace over.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct SweepPacing {
+    running: bool,
+    skip: u32,
+    failures: u32,
+}
+
+impl SweepPacing {
+    /// Whether a sweep may start at this pass; when it may, it counts as running.
+    pub(crate) fn begin(&mut self) -> bool {
+        if self.running {
+            return false;
+        }
+        if self.skip > 0 {
+            self.skip -= 1;
+            return false;
+        }
+        self.running = true;
+        true
+    }
+
+    /// A sweep ended; `done` when it left nothing due.
+    pub(crate) fn finish(&mut self, done: bool) {
+        self.running = false;
+        if done {
+            self.failures = 0;
+            self.skip = 0;
+        } else {
+            self.failures = self.failures.saturating_add(1).min(8);
+            self.skip = ((1u32 << self.failures) - 1).min(SWEEP_SKIP_MAX);
+        }
+    }
+
+    /// The next pass sweeps (unless one is running): the settings changed.
+    pub(crate) fn reset(&mut self) {
+        self.skip = 0;
+        self.failures = 0;
+    }
 }
 
 /// The heal wiring of this process.
@@ -271,6 +324,7 @@ impl HealContext {
 
     /// Reads again what the seams need of the app. Main thread only.
     pub fn refresh(&self, cx: &mut App) {
+        self.shared().executor = Some(cx.background_executor().clone());
         let repos: BTreeMap<String, ProjectRepo> = OpenProjectRepos::listed(cx)
             .into_iter()
             .map(|loaded| loaded.repo().clone())
@@ -326,6 +380,68 @@ impl HealContext {
         shared.unattended = unattended;
         shared.max_fix_rounds = max_fix_rounds;
         shared.engine = engine;
+        drop(shared);
+        self.refresh_budgets(cx);
+    }
+
+    /// Builds again the heal budget of each project this process holds the writer of, from its
+    /// `[self_healing]` table as last read, on or off: a budget reads its queues (and the remote
+    /// authority) again on every call, and is made anew on each refresh so the writer and the
+    /// settings it was made with are the current ones. A project whose queues cannot be reached
+    /// has none.
+    fn refresh_budgets(&self, cx: &mut App) {
+        let projects: Vec<String> = self.shared().repos.keys().cloned().collect();
+        let mut budgets = BTreeMap::new();
+        for project in projects {
+            let hosted = bongos_lanes::github_host::last_hosted_settings(&project, cx);
+            let unattended_approvals = hosted
+                .as_ref()
+                .is_some_and(|hosted| hosted.approvals.unattended);
+            let settings = hosted.map(|hosted| hosted.self_healing).unwrap_or_default();
+            if let Some(budget) = bongos_lanes::github_host::heal_budget(
+                &project,
+                &settings,
+                unattended_approvals,
+                cx,
+            ) {
+                let shared: SharedHealBudget = Arc::new(Mutex::new(budget));
+                budgets.insert(project, (settings, shared));
+            }
+        }
+        self.shared().budgets = budgets;
+    }
+
+    /// The heal budget heals of `project` begin through, while self-healing is on and names a
+    /// queue.
+    fn budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.shared()
+            .budgets
+            .get(project)
+            .filter(|(settings, _)| settings.enabled && settings.queue.is_some())
+            .map(|(_, budget)| budget.clone())
+    }
+
+    /// The heal budget the claims of `project`'s heals end through, self-healing on or off.
+    fn claims(&self, project: &str) -> Option<SharedHealBudget> {
+        self.shared()
+            .budgets
+            .get(project)
+            .map(|(_, budget)| budget.clone())
+    }
+
+    /// The ledger of `repo` over `writer`: under the remote authority opened for the project, its
+    /// rows also go to this engine's ledger ref. Before the main thread was read once, a ledger
+    /// that writes the project's own rows only.
+    fn ledger(
+        &self,
+        repo: &ProjectRepo,
+        writer: Arc<bongos_project_repo::StateWriter>,
+    ) -> bongos_unattended::Ledger {
+        let executor = self.shared().executor.clone();
+        match executor {
+            Some(executor) => bongos_unattended::ledger_for_repo(repo, writer, &executor),
+            None => bongos_unattended::Ledger::new(writer),
+        }
     }
 
     fn stalls_of(&self, project: &str) -> Arc<QueuedStallStops> {
@@ -383,13 +499,14 @@ impl HealContext {
                 context: self.clone(),
             }),
             stalls: self.stalls_of(project),
-            jobs: Arc::new(bongos_unattended::Ledger::new(writer)),
+            jobs: Arc::new(self.ledger(&repo, writer)),
             definitions: Arc::new(NoDefinitionEdit),
             engine,
             copies,
             landing: Arc::new(RepoLanding(self.clone())),
             roll: Arc::new(HubRoll(self.clone())),
             rerun: Arc::new(QueuedRerun(self.clone())),
+            budgets: Arc::new(ContextBudgets(self.clone())),
             enabled: Arc::new(move || context.supervision_on()),
         };
         let coordinator = Coordinator::new(
@@ -447,6 +564,43 @@ impl HealContext {
             })
             .detach();
         }
+    }
+
+    /// Sweeps, off the main thread, the fix-queue claims of each started project whose sweep has
+    /// not done its work yet: its fix queue was not ready when it started (the hosted settings or
+    /// the queue book not read yet), or a claim end failed since. A no-op for the others.
+    fn sweep_due_claims(self: &Arc<Self>, cx: &mut App) {
+        if !self.supervision_on() {
+            return;
+        }
+        let projects: Vec<String> = self.shared().recovered.iter().cloned().collect();
+        if projects.is_empty() {
+            return;
+        }
+        let hub = self.hub.clone();
+        // Only when a sweep is due at all: an idle timer neither spawns nor backs off.
+        let due = projects.iter().any(|project| {
+            hub.coordinator(project)
+                .is_some_and(|coordinator| !coordinator.claims_swept())
+        });
+        if !due || !self.shared().sweep.begin() {
+            return;
+        }
+        let context = self.clone();
+        cx.background_spawn(async move {
+            let mut done = true;
+            for project in projects {
+                let Some(coordinator) = hub.coordinator(&project) else {
+                    continue;
+                };
+                if let Some(Err(error)) = coordinator.sweep_claims_due() {
+                    log::error!("supervision: sweeping the fix-queue claims of {project}: {error}");
+                }
+                done &= coordinator.claims_swept();
+            }
+            context.shared().sweep.finish(done);
+        })
+        .detach();
     }
 
     fn hear_landings(self: &Arc<Self>, project: &str, cx: &mut App) {
@@ -563,6 +717,7 @@ impl HealContext {
         if !self.supervision_on() {
             return;
         }
+        self.sweep_due_claims(cx);
         // A project opened since the last look gets its alert toasts in a window.
         if self.shared().window {
             crate::toast_wiring::attach_open_projects(cx);
@@ -635,10 +790,10 @@ impl HealContext {
         let Some(record) = engine.lifecycle().record(run).cloned() else {
             return;
         };
-        let Some(writer) = self
-            .repo(project)
-            .and_then(|repo| repo.state()?.writer().cloned())
-        else {
+        let Some((repo, writer)) = self.repo(project).and_then(|repo| {
+            let writer = repo.state()?.writer().cloned()?;
+            Some((repo, writer))
+        }) else {
             return;
         };
         let store: Arc<dyn HealStore> = Arc::new(StateWriterHealStore(writer.clone()));
@@ -646,7 +801,11 @@ impl HealContext {
         let enabled = self.clone();
         let estimates = EstimateWriter::new(
             store.clone(),
-            Arc::new(bongos_unattended::Ledger::new(writer)),
+            Arc::new(bongos_unattended::ledger_for_repo(
+                &repo,
+                writer,
+                cx.background_executor(),
+            )),
             Arc::new(move || params.shared().estimate_params.unwrap_or_default()),
             crate::supervision_participant::system_clock(),
             Arc::new(move || enabled.supervision_on()),
@@ -875,7 +1034,7 @@ fn definitions_at(repo: &ProjectRepo, commit: &str) -> FileSet {
 
 /// The files of the working copy `copy`'s definitions.
 fn definitions_in(copy: &Path) -> FileSet {
-    crate::heal_promote_command::read_tree(&copy.join(DEFINITIONS_DIR))
+    crate::heal_promote_engine::read_tree(&copy.join(DEFINITIONS_DIR))
 }
 
 /// How each changed path differs between `master` and `change`.
@@ -891,6 +1050,19 @@ fn file_changes(master: &FileSet, change: &FileSet) -> Vec<(String, FileChange)>
             (path.to_string(), kind)
         })
         .collect()
+}
+
+/// The heal budgets the main thread last built.
+struct ContextBudgets(Arc<HealContext>);
+
+impl HealBudgets for ContextBudgets {
+    fn budget(&self, project: &str) -> Option<SharedHealBudget> {
+        self.0.budget(project)
+    }
+
+    fn claims(&self, project: &str) -> Option<SharedHealBudget> {
+        self.0.claims(project)
+    }
 }
 
 /// Run facts read from the engine's records.
@@ -987,7 +1159,7 @@ impl DefinitionBounds {
             return decl.clone();
         }
         let dirs = bongos_workflow::landing::resolver_dirs()?;
-        let (_, dir) = crate::heal_promote_command::origin_of(workflow, &dirs)?;
+        let (_, dir) = crate::heal_promote_engine::origin_of(workflow, &dirs)?;
         let text = std::fs::read_to_string(dir.join("workflow.toml")).ok()?;
         bongos_workflow_model::definition::parse(&text).ok()?.heal
     }
@@ -1418,7 +1590,7 @@ impl HealFailures for EngineFailures {
             .filter(|(record, _)| record.layer != "project")
             .and_then(|(record, _)| {
                 let dirs = bongos_workflow::landing::resolver_dirs()?;
-                crate::heal_promote_command::origin_of(&record.workflow, &dirs).map(|(_, dir)| dir)
+                crate::heal_promote_engine::origin_of(&record.workflow, &dirs).map(|(_, dir)| dir)
             });
         HealFailure {
             text,
@@ -1780,7 +1952,7 @@ impl HealCheckWork for RepoHealCheck {
             })
             .map(|heal| {
                 bongos_workflow::landing::resolver_dirs()
-                    .and_then(|dirs| crate::heal_promote_command::origin_of(&heal.workflow, &dirs))
+                    .and_then(|dirs| crate::heal_promote_engine::origin_of(&heal.workflow, &dirs))
                     .and_then(|(_, dir)| Some(dir.file_name()?.to_string_lossy().into_owned()))
                     .unwrap_or(heal.workflow)
             });
@@ -1923,6 +2095,17 @@ pub fn install_with(
         observed.start_projects(cx);
     })
     .detach();
+    // The heal budgets follow the hosted settings too, like the fix queue of the router.
+    let budgets = context.clone();
+    bongos_lanes::github_host::on_hosted_settings(
+        std::rc::Rc::new(move |_, cx| {
+            budgets.refresh_budgets(cx);
+            // A fix queue ready only now gets the sweep the start could not make.
+            budgets.shared().sweep.reset();
+            budgets.sweep_due_claims(cx);
+        }),
+        cx,
+    );
     let events = context.clone();
     WorkflowEngine::observe(cx, move |event, cx| {
         let WorkflowEvent::Changed { run, state, .. } = event;

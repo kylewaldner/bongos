@@ -42,11 +42,14 @@ use crate::approvers::{
 pub use crate::approvers::{Enrollment, ReEnrolled, Retired};
 use crate::keys::{ApprovalKeyStore, KeyPair, KeyStoreError, load_or_create, process_store};
 
-/// Which kind of process asks: a window, where a person acts, or the headless engine host.
+/// Which kind of process asks: a window, where a person acts; the headless engine host; or a
+/// person's own command at a terminal, which signs only its own statement explicitly (see
+/// [`crate::person_command::acquire`]) and is not a window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessKind {
     Window,
     Headless,
+    PersonCommand,
 }
 
 /// A key store that can be used from any thread.
@@ -141,7 +144,8 @@ pub(crate) async fn enroll_on_approve(
 }
 
 /// The signer a process of `kind` registers: a [`KeyringSigner`] on `store` in a window, none in
-/// a headless host.
+/// a headless host (the engine never signs) and none in a person's command, which signs its one
+/// statement through [`crate::person_command::acquire`] and never makes a key.
 pub fn process_signer(
     kind: ProcessKind,
     store: SharedKeyStore,
@@ -149,7 +153,7 @@ pub fn process_signer(
 ) -> Option<Arc<dyn ApprovalSigner>> {
     match kind {
         ProcessKind::Window => Some(Arc::new(KeyringSigner::new(store, approvals_dir))),
-        ProcessKind::Headless => None,
+        ProcessKind::Headless | ProcessKind::PersonCommand => None,
     }
 }
 
@@ -457,10 +461,24 @@ pub fn init_window(cx: &mut App) {
     });
 }
 
-/// Which kind of process this is: a window once [`init_window`] ran, else headless.
+/// Marks a process that runs a person's own command at a terminal.
+struct PersonCommandProcess;
+
+impl Global for PersonCommandProcess {}
+
+/// Marks this process as a person's own command at a terminal: it registers no signer and signs
+/// only its one statement through [`crate::person_command::acquire`]. Call once, at its start.
+pub fn init_person_command(cx: &mut App) {
+    cx.set_global(PersonCommandProcess);
+}
+
+/// Which kind of process this is: a window once [`init_window`] ran, a person's command once
+/// [`init_person_command`] ran, else headless.
 pub fn process_kind(cx: &App) -> ProcessKind {
     if cx.has_global::<WindowKeys>() {
         ProcessKind::Window
+    } else if cx.has_global::<PersonCommandProcess>() {
+        ProcessKind::PersonCommand
     } else {
         ProcessKind::Headless
     }

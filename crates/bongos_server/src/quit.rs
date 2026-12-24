@@ -27,30 +27,20 @@ use anyhow::Result;
 use bongos_minibuffer::{ReadKey, ReadKeyView};
 use bongos_server_model::{QuitChoice, QuitSummary};
 use collections::{HashMap, HashSet};
-use command_palette_hooks::CommandPaletteFilter;
 use futures::channel::oneshot;
 use futures::{Stream, StreamExt as _};
-use gpui::{
-    AnyWindowHandle, App, AsyncApp, Entity, Global, Task, WeakEntity, WindowHandle, actions,
-};
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Global, Task, WeakEntity, WindowHandle};
 use language::Buffer;
 use project::Project;
-use settings::{Settings as _, SettingsStore};
 use workspace::{MinibufferMessageKind, MinibufferRouting, MultiWorkspace, SessionProjects};
 
 use crate::session::Session;
 use crate::wait::{buffer_name, close_buffer_everywhere};
-use crate::{RecoveryStore, ServerSettings, survival};
+use crate::{RecoveryStore, survival};
 
-actions!(
-    bongos,
-    [
-        /// Quits bongos. While the server is on it first lists the unsaved buffers, running chats
-        /// and live runs, and asks whether to save them all and quit, quit discarding them, or
-        /// cancel.
-        Quit,
-    ]
-);
+/// The app's one quit action: while the server is on, the app's handler hands it over to
+/// [`quit`], which first lists the unsaved buffers, running chats and live runs.
+pub use zed_actions::Quit;
 
 /// The minibuffer host of the quit question.
 const HOST: &str = "quit";
@@ -137,24 +127,6 @@ struct QuitState {
 }
 
 impl Global for QuitState {}
-
-pub(crate) fn init(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
-}
-
-/// Shows [`Quit`] in the command palette only while the server is on.
-fn sync_palette(cx: &mut App) {
-    let enabled = ServerSettings::get_global(cx).enabled;
-    let types = [std::any::TypeId::of::<Quit>()];
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
-}
 
 /// Whether a quit goes through [`quit`]: while the session is on and a host is installed.
 pub fn takes_over(cx: &App) -> bool {

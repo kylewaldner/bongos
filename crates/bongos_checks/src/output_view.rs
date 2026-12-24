@@ -4,10 +4,11 @@
 use std::path::{Path, PathBuf};
 
 use bongos_checks_model::evidence::{EvidenceRecord, Output, Scope};
+use bongos_checks_model::flaky::TestVerdict;
 use bongos_checks_model::verdict::Verdict;
 
 /// What the view says when the output files are gone.
-pub(crate) const DELETED_MESSAGE: &str = "output deleted after 30 days";
+pub const DELETED_MESSAGE: &str = "output deleted after 30 days";
 
 /// The part logs in `folder`, in part order.
 fn part_logs(folder: &Path) -> Vec<(u32, PathBuf)> {
@@ -27,7 +28,7 @@ fn part_logs(folder: &Path) -> Vec<(u32, PathBuf)> {
 
 /// The output of the parts of `record`, each under a line naming it when there are several;
 /// `None` when the record says it was deleted or its folder holds no log.
-pub(crate) fn read_output(record: &EvidenceRecord) -> Option<String> {
+pub fn read_output(record: &EvidenceRecord) -> Option<String> {
     let Output::Path(folder) = &record.output else {
         return None;
     };
@@ -63,7 +64,7 @@ fn verdict_text(record: &EvidenceRecord) -> String {
 }
 
 /// The evidence record as lines, for the top of the view.
-pub(crate) fn header_block(record: &EvidenceRecord) -> String {
+pub fn header_block(record: &EvidenceRecord) -> String {
     let mut lines = vec![
         format!("check: {}", record.check),
         format!("task: {}", record.task_id),
@@ -99,19 +100,56 @@ pub(crate) fn header_block(record: &EvidenceRecord) -> String {
     lines.join("\n")
 }
 
+/// The "Flaky tests" block of `record`: every test outcome of its reruns, with the rerun record
+/// ids, under a count. `None` when the record has no flaky outcome.
+pub fn flaky_block(record: &EvidenceRecord) -> Option<String> {
+    let outcome = record.flaky.as_ref()?;
+    let mut lines = vec![format!("Flaky tests ({})", outcome.tests.len())];
+    if let Some(why) = &outcome.skipped {
+        lines.push(format!("reruns skipped: {why}"));
+    }
+    for test in &outcome.tests {
+        let verdict = match &test.verdict {
+            TestVerdict::Known { reruns } => {
+                format!("known, rerun and passed: {}", reruns.join(", "))
+            }
+            TestVerdict::KnownNotRerun => "known, not rerun".to_string(),
+            TestVerdict::FirstTime { tip, base } => format!(
+                "first time: tip {}, base {}",
+                tip.join(", "),
+                base.join(", ")
+            ),
+            TestVerdict::Regression { rerun } => format!("regression, rerun {rerun} failed"),
+            TestVerdict::Unclassified { why } => format!("unclassified: {why}"),
+            TestVerdict::NotAccepted { why } => format!("not accepted: {why}"),
+        };
+        lines.push(format!("{}: {verdict}", test.key));
+    }
+    Some(lines.join("\n"))
+}
+
 /// The whole view of `record`: the header block, a rule, then `output`, or the message that it
 /// was deleted.
-pub(crate) fn view_text(record: &EvidenceRecord, output: Option<&str>) -> String {
+pub fn view_text(record: &EvidenceRecord, output: Option<&str>) -> String {
     let body = match output {
         Some(output) => output,
         None if record.is_finished() || matches!(record.output, Output::Deleted) => DELETED_MESSAGE,
         None => "",
     };
-    format!("{}\n{}\n{body}", header_block(record), "-".repeat(40))
+    let mut text = format!("{}\n{}\n{body}", header_block(record), "-".repeat(40));
+    if let Some(block) = flaky_block(record) {
+        if !text.ends_with('\n') {
+            text.push('\n');
+        }
+        text.push('\n');
+        text.push_str(&block);
+        text.push('\n');
+    }
+    text
 }
 
 /// The latest record of each check that has one, by check name.
-pub(crate) fn latest_per_check(records: &[EvidenceRecord]) -> Vec<&EvidenceRecord> {
+pub fn latest_per_check(records: &[EvidenceRecord]) -> Vec<&EvidenceRecord> {
     let mut latest: std::collections::BTreeMap<&str, &EvidenceRecord> = Default::default();
     for record in records {
         let slot = latest.entry(record.check.as_str()).or_insert(record);

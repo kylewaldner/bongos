@@ -29,7 +29,8 @@ use futures::channel::oneshot;
 use gpui::{AnyElement, App, AppContext as _, Context, Div, Entity, Subscription, Task};
 
 use crate::notes::{self, DiagramNotes};
-use crate::store::artifacts::{DIAGRAM_AUTHOR, diagram_visibility, hide_draft, task_default};
+use crate::publish::snapshot::ShareRules;
+use crate::store::artifacts::{DIAGRAM_AUTHOR, hide_draft, task_default};
 use crate::store::disk::{canvas_key, outline_key, outline_path};
 use crate::view::{CanvasMode, DiagramView};
 
@@ -185,7 +186,8 @@ pub(crate) fn check_visibility(
         return VisibilityCheck::Refuse(format!("the task {task_id} is not loaded"), Some(work));
     };
     let hidden = |visibility| visibility == Visibility::HumanOnly;
-    if !hidden(diagram_visibility(task, slug))
+    // The rules the snapshot shares by: an unreadable manifest makes the diagram human-only.
+    if !hidden(ShareRules::of_task(task, slug).diagram_visibility())
         || hidden(manifest_visibility(
             task.artifacts.as_ref(),
             key,
@@ -193,6 +195,12 @@ pub(crate) fn check_visibility(
         ))
     {
         VisibilityCheck::Write
+    } else if let Err(refused) = task.check_writable() {
+        // The task's files have error badges, so no entry can hide the file: never write it.
+        VisibilityCheck::Refuse(
+            format!("it could not be hidden from agents: {refused}"),
+            Some(work),
+        )
     } else {
         VisibilityCheck::Hide
     }
@@ -336,7 +344,7 @@ fn finish(
 
 /// The paths of the notes of `notes` that are human-only, or whose visibility cannot be told: the
 /// outline is shared with agents, so these notes stay out of it.
-fn hidden_notes(
+pub(crate) fn hidden_notes(
     work: Option<&Entity<WorkStore>>,
     task_id: &str,
     notes: &DiagramNotes,
@@ -360,7 +368,7 @@ fn hidden_notes(
 
 /// The notes of the boxes as the outline lists them: the text of each note file, except the notes
 /// of `hidden`.
-fn outline_notes(
+pub(crate) fn outline_notes(
     task_dir: &Path,
     notes: &DiagramNotes,
     hidden: &HashSet<String>,

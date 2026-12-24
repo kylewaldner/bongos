@@ -1,21 +1,24 @@
 //! The approval key commands: a person at a window shows the line naming this machine's approval
 //! key, pastes another machine's line to trust its key, enrolls this machine's key as the root,
 //! re-enrolls the root, and retires a key. `project: confirm pairing` signs, on this machine, an
-//! approval another machine without a key store asked for. `project: grant approval` and
-//! `project: revoke approval grant` pick a scope, or a live grant, and sign or revoke it. The
-//! work lives in `bongos_approvals::window`, `bongos_approvals::pairing` and
-//! `bongos_approvals::grants`.
+//! approval or a protected change another machine without a usable key asked for.
+//! `project: grant approval` and `project: revoke approval grant` pick a scope, or a live grant,
+//! and sign or revoke it. The work lives in `bongos_approvals::window`,
+//! `bongos_approvals::pairing`, `bongos_approvals::change_pairing` and `bongos_approvals::grants`.
 
 use std::any::TypeId;
 use std::rc::Rc;
 
+use bongos_approvals::change_pairing::{
+    self, AnyPairingRequest, ChangeConfirmError, ChangeConfirmScreen, ChangePairingRequest,
+};
 use bongos_approvals::grants::{
     self, GRANT_PAIRING_OFFER, GrantError, GrantRequest, OpenChange, RevokeMenu, SystemClock,
 };
-use bongos_approvals::pairing::{self, ConfirmScreen};
+use bongos_approvals::pairing::ConfirmScreen;
 use bongos_approvals::window::{self as approval_keys, Enrollment, Retired, Trusted};
 use bongos_approvals_model::ApprovalStatement;
-use bongos_project_repo::ChangeFilter;
+use bongos_project_repo::{ApprovalPolicy, ChangeFilter};
 use gpui::{App, AppContext as _, ClipboardItem, Context, Task, Window};
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -97,21 +100,130 @@ fn known_subject(request: &ApprovalStatement, cx: &App) -> Option<String> {
         .map(|row| row.name)
 }
 
-/// `project: confirm pairing`: on the machine with the person's key, signs the approval another
-/// machine asked for once the person at the keyboard, who must be its approver, says yes.
+/// The project's `[approval] paired_key_ids`, when a project open here is `project_id`.
+fn paired_key_ids(project_id: &str, cx: &App) -> Option<Vec<String>> {
+    open_repos(cx)
+        .into_iter()
+        .find(|loaded| loaded.repo().location().id == project_id)
+        .and_then(|loaded| ApprovalPolicy::parse(loaded.definitions().project.as_ref()).ok())
+        .map(|policy| policy.paired_key_ids)
+}
+
+/// Copies a pairing response line and says to paste it on the other machine.
+fn show_response(
+    signing: Task<Result<String, String>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    cx.spawn_in(window, async move |workspace, cx| {
+        let message = match signing.await {
+            Ok(line) => {
+                cx.update(|_, cx| cx.write_to_clipboard(ClipboardItem::new_string(line.clone())))
+                    .log_err();
+                format!("Pairing response (copied), paste it on the other machine: {line}")
+            }
+            Err(error) => format!("Cannot confirm the pairing: {error}"),
+        };
+        workspace
+            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+            .log_err();
+    })
+    .detach();
+}
+
+/// `project: confirm pairing` for a protected change's request: shows the plan, the code and
+/// this machine's key of the person, and signs only on yes. With no key here it says so and
+/// signs nothing.
+fn confirm_change_pairing(
+    request: ChangePairingRequest,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let person = keyboard_author(window, cx).name;
+    let paired = paired_key_ids(&request.statement().project_id, cx);
+    let lookup = change_pairing::window_signing_key_id(person.clone(), cx);
+    cx.spawn_in(window, async move |workspace, cx| {
+        let key_id = match lookup.await {
+            Ok(Some(key_id)) => key_id,
+            Ok(None) => {
+                let message = ChangeConfirmError::NoKey { approver: person }.to_string();
+                workspace
+                    .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                    .log_err();
+                return;
+            }
+            Err(error) => {
+                let message = format!("Cannot confirm the pairing: {error}");
+                workspace
+                    .update(cx, |workspace, cx| show_toast(workspace, message, cx))
+                    .log_err();
+                return;
+            }
+        };
+        workspace
+            .update_in(cx, |workspace, window, cx| {
+                let screen = match ChangeConfirmScreen::new(&request, &key_id, paired.as_deref()) {
+                    Ok(screen) => screen,
+                    Err(error) => return show_toast(workspace, error.to_string(), cx),
+                };
+                modals::pick(
+                    workspace,
+                    screen.question(),
+                    vec!["Yes, sign this change".to_string(), "No".to_string()],
+                    1,
+                    Box::new(move |choice, _, window, cx| {
+                        if choice != 0 {
+                            return;
+                        }
+                        let signing =
+                            change_pairing::window_confirm_change(request, person, key_id, cx);
+                        let signing = cx.background_spawn(async move {
+                            signing.await.map_err(|error| error.to_string())
+                        });
+                        show_response(signing, window, cx);
+                    }),
+                    window,
+                    cx,
+                );
+            })
+            .log_err();
+    })
+    .detach();
+}
+
+/// `project: confirm pairing`: on the machine with the person's key, signs what another machine
+/// asked for once the person at the keyboard says yes. An approval's request (`bap1.`) is signed
+/// for its approver, who must be that person; a protected change's request
+/// (`bongos-pair-change/1.`) with that person's key.
 fn confirm_pairing(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let check: modals::Check = Rc::new(|text: &str| {
-        pairing::read_request(text)
-            .map(|request| ConfirmScreen::new(&request, None).lines().join("  "))
-    });
+    let check: modals::Check =
+        Rc::new(|text: &str| match change_pairing::read_any_request(text)? {
+            AnyPairingRequest::Approval(request) => {
+                Ok(ConfirmScreen::new(&request, None).lines().join("  "))
+            }
+            AnyPairingRequest::Change(request) => change_pairing::plan_lines(&request)
+                .map(|plan| {
+                    format!(
+                        "Change: {}  Project: {}  {}  Code: {}",
+                        request.statement().verb.as_word(),
+                        request.statement().project_id,
+                        plan.join("  "),
+                        request.code()
+                    )
+                })
+                .map_err(|error| error.to_string()),
+        });
     modals::ask_checked(
         workspace,
-        "Pairing request line (bap1...) from the machine without your approval key",
+        "Pairing request line (bap1... or bongos-pair-change/1...) from the machine without your approval key",
         "",
         check,
         Box::new(|line, workspace, window, cx| {
-            let request = match pairing::read_request(&line) {
-                Ok(request) => request,
+            let request = match change_pairing::read_any_request(&line) {
+                Ok(AnyPairingRequest::Approval(request)) => request,
+                Ok(AnyPairingRequest::Change(request)) => {
+                    return confirm_change_pairing(request, window, cx);
+                }
                 Err(error) => return show_toast(workspace, error, cx),
             };
             let person = keyboard_author(window, cx).name;
@@ -133,24 +245,10 @@ fn confirm_pairing(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
                         return;
                     }
                     let signing = approval_keys::confirm_pairing(request, cx);
-                    cx.spawn_in(window, async move |workspace, cx| {
-                        let message = match signing.await {
-                            Ok(line) => {
-                                cx.update(|_, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(line.clone()))
-                                })
-                                .log_err();
-                                format!(
-                                    "Pairing response (copied), paste it on the other machine: {line}"
-                                )
-                            }
-                            Err(error) => format!("Cannot confirm the pairing: {error}"),
-                        };
-                        workspace
-                            .update(cx, |workspace, cx| show_toast(workspace, message, cx))
-                            .log_err();
-                    })
-                    .detach();
+                    let signing = cx.background_spawn(async move {
+                        signing.await.map_err(|error| error.to_string())
+                    });
+                    show_response(signing, window, cx);
                 }),
                 window,
                 cx,

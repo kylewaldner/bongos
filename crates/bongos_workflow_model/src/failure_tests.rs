@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 44] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 56] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -43,6 +43,8 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 44] = [
     (InterruptedNotResumed, "interrupted and not resumed", Task),
     (FailureEndReached, "failure end reached", Task),
     (CheckNoVerdict, "check had no verdict", Environment),
+    (ServiceUnavailable, "service unavailable", Task),
+    (PostNotSent, "post not sent", Task),
     (SandboxRequired, "needs an answer: no OS sandbox", Task),
     (SandboxRefused, "refused: no OS sandbox", Task),
     (GraphEditRefused, "graph edit refused", Task),
@@ -57,6 +59,7 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 44] = [
     (DiskBelowFloor, "disk below floor", Environment),
     (MountMissing, "mount missing", Environment),
     (NetworkUnavailable, "network unavailable", Environment),
+    (RemoteUnreachable, "remote unreachable", Environment),
     (PoolUnavailable, "pool unavailable", Environment),
     (ClaimNotVerified, "claim not verified", Task),
     (NoProgress, "no progress", Task),
@@ -68,6 +71,15 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 44] = [
     (Stalled, "stalled", Task),
     (Overrun, "overrun", Task),
     (NoOutcomeReported, "no outcome reported", Task),
+    (JobTimeLimit, "job time limit reached", Environment),
+    (RunnerLost, "runner lost", Environment),
+    (HostingRateLimit, "hosting rate limit reached", Environment),
+    (MissingSecret, "missing secret", Environment),
+    (RepositoryUnavailable, "repository unavailable", Environment),
+    (PushRejected, "push rejected", Task),
+    (ProtectedPath, "protected path touched", Task),
+    (GroupBranchMissing, "group branch missing", Task),
+    (LandingContended, "landing contended", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -97,6 +109,8 @@ fn every_variant_is_named(reason: FailureReason) {
         | InterruptedNotResumed
         | FailureEndReached
         | CheckNoVerdict
+        | ServiceUnavailable
+        | PostNotSent
         | SandboxRequired
         | SandboxRefused
         | GraphEditRefused
@@ -107,6 +121,7 @@ fn every_variant_is_named(reason: FailureReason) {
         | DiskBelowFloor
         | MountMissing
         | NetworkUnavailable
+        | RemoteUnreachable
         | PoolUnavailable
         | ClaimNotVerified
         | NoProgress
@@ -117,7 +132,16 @@ fn every_variant_is_named(reason: FailureReason) {
         | ProgramDeclared
         | Stalled
         | Overrun
-        | NoOutcomeReported => {}
+        | NoOutcomeReported
+        | JobTimeLimit
+        | RunnerLost
+        | HostingRateLimit
+        | MissingSecret
+        | RepositoryUnavailable
+        | PushRejected
+        | ProtectedPath
+        | GroupBranchMissing
+        | LandingContended => {}
     }
 }
 
@@ -172,7 +196,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 44);
+    assert_eq!(FailureReason::ALL.len(), 56);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -192,13 +216,25 @@ fn serde_names_are_stable_and_distinct() {
         ),
         (InterruptedNotResumed, "interrupted_not_resumed"),
         (CheckNoVerdict, "check_no_verdict"),
+        (ServiceUnavailable, "service_unavailable"),
+        (PostNotSent, "post_not_sent"),
         (SandboxRequired, "sandbox_required"),
         (SandboxRefused, "sandbox_refused"),
         (GraphEditRefused, "graph_edit_refused"),
         (PartlyMerged, "partly_merged"),
         (PoolRefused, "pool_refused"),
+        (RemoteUnreachable, "remote_unreachable"),
         (ProfileVerifyFailed, "profile_verify_failed"),
         (NoOutcomeReported, "no_outcome_reported"),
+        (JobTimeLimit, "job_time_limit"),
+        (RunnerLost, "runner_lost"),
+        (HostingRateLimit, "hosting_rate_limit"),
+        (MissingSecret, "missing_secret"),
+        (RepositoryUnavailable, "repository_unavailable"),
+        (PushRejected, "push_rejected"),
+        (ProtectedPath, "protected_path"),
+        (GroupBranchMissing, "group_branch_missing"),
+        (LandingContended, "landing_contended"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
     }
@@ -213,6 +249,12 @@ fn failure_records_round_trip() {
     let json = serde_json::to_string(&failure).unwrap();
     assert_eq!(serde_json::from_str::<Failure>(&json).unwrap(), failure);
     assert_eq!(Failure::new(TurnCapHit, None, "").class, Task);
+}
+
+#[test]
+fn a_post_not_sent_is_never_retried_and_a_service_unavailable_is() {
+    assert!(!crate::scheduler::is_retried(PostNotSent));
+    assert!(crate::scheduler::is_retried(ServiceUnavailable));
 }
 
 #[test]
@@ -267,4 +309,48 @@ fn an_old_record_without_a_key_gets_one() {
     assert_eq!(failure.key, "");
     failure.ensure_key();
     assert_eq!(failure.key, "environment:disk below floor:build##");
+}
+
+#[test]
+fn a_remote_unreachable_is_an_environment_failure_beside_the_network() {
+    assert_eq!(RemoteUnreachable.class(), Environment);
+    assert_eq!(RemoteUnreachable.class_for_cap(true), Environment);
+    assert_eq!(RemoteUnreachable.label(), "remote unreachable");
+    assert!(!RemoteUnreachable.is_retry_dependent_cap());
+    let failure = Failure::new(RemoteUnreachable, None, "origin");
+    assert_eq!(failure.class, Environment);
+}
+
+#[test]
+fn the_hosted_reasons_are_listed_once_with_a_label_and_the_right_class() {
+    let hosted = [
+        (JobTimeLimit, Environment),
+        (RunnerLost, Environment),
+        (HostingRateLimit, Environment),
+        (MissingSecret, Environment),
+        (RepositoryUnavailable, Environment),
+        (PushRejected, Task),
+        (ProtectedPath, Task),
+    ];
+    for (reason, class) in hosted {
+        assert_eq!(reason.class(), class);
+        assert!(!reason.label().is_empty());
+        assert_eq!(
+            FailureReason::ALL.iter().filter(|r| **r == reason).count(),
+            1
+        );
+    }
+    let distinct: HashSet<FailureReason> = FailureReason::ALL.into_iter().collect();
+    assert_eq!(distinct.len(), FailureReason::ALL.len());
+}
+
+#[test]
+fn a_contended_landing_is_a_task_failure_with_its_own_words() {
+    assert_eq!(LandingContended.label(), "landing contended");
+    assert_eq!(LandingContended.class(), Task);
+    assert_eq!(LandingContended.class_for_cap(true), Task);
+    assert_eq!(
+        Failure::new(LandingContended, None, "lost 2 races").class,
+        Task
+    );
 }

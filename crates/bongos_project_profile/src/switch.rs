@@ -12,16 +12,13 @@ use std::sync::Arc;
 
 use bongos_project_repo::StateWriter;
 use chrono::{DateTime, Utc};
-use gpui::{App, AppContext as _, Context, Task, Window};
-use workspace::Workspace;
+use gpui::{App, AppContext as _, Task};
 
 use crate::exporter::{ACTIVE_KEY, KV_NAMESPACE};
-use crate::installed_view::{location_of, uninstall_context};
 use crate::lane_source::ProfileLaneSource;
 use crate::store::{Store, is_slug};
 use crate::uninstall::LaneCheck;
-
-pub fn init(_cx: &mut App) {}
+use crate::uninstall_review::{location_of, uninstall_context};
 
 /// What a switch to a slug with no install record on this machine says.
 pub const NOT_INSTALLED: &str = "not installed here";
@@ -95,7 +92,7 @@ fn export_active(cx: &SwitchContext, slug: &str) {
 }
 
 /// The switch of `project` to `slug` in this process, run off the main thread.
-pub(crate) fn switch_in(
+pub fn switch_in(
     source: &ProfileLaneSource,
     project: &str,
     slug: String,
@@ -110,116 +107,6 @@ pub(crate) fn switch_in(
         now: source.profiles().now(),
     };
     cx.background_spawn(async move { run(&context, &slug) })
-}
-
-/// `project profile: switch` for `project`: picks a slug among master's profiles and the ones
-/// installed here, then switches to it and says how it went in a toast.
-pub(crate) fn switch_command(
-    source: ProfileLaneSource,
-    project: String,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let repos = source.repos().clone();
-    let store = source.profiles().store().clone();
-    cx.spawn_in(window, async move |workspace, cx| {
-        let commit = {
-            let project = project.clone();
-            cx.background_spawn(async move { repos.verified_commit(&project) })
-                .await
-        };
-        let mut slugs: Vec<(String, Option<String>)> = Vec::new();
-        if let Some(commit) = commit
-            && let Ok(loading) = cx.update(|_, cx| source.load_commit(&project, &commit, cx))
-            && let Some(at) = loading.await
-        {
-            for (slug, profile) in &at.profiles {
-                slugs.push((slug.clone(), Some(profile.name.clone())));
-            }
-        }
-        let (installed, active): (Vec<String>, Option<String>) = {
-            let project = project.clone();
-            cx.background_spawn(async move {
-                let installed = store
-                    .installed_in(&project)
-                    .into_iter()
-                    .map(|installed| installed.slug)
-                    .collect();
-                let active = store
-                    .read_pointer(&project)
-                    .ok()
-                    .flatten()
-                    .map(|pointer| pointer.active);
-                (installed, active)
-            })
-            .await
-        };
-        for slug in &installed {
-            if !slugs.iter().any(|(listed, _)| listed == slug) {
-                slugs.push((slug.clone(), None));
-            }
-        }
-        if slugs.is_empty() {
-            workspace
-                .update(cx, |workspace, cx| {
-                    crate::actions::show_toast(
-                        workspace,
-                        "The project has no project profile to switch to",
-                        cx,
-                    )
-                })
-                .ok();
-            return;
-        }
-        let labels: Vec<String> = slugs
-            .iter()
-            .map(|(slug, name)| {
-                let mut label = match name {
-                    Some(name) => format!("{name} ({slug})"),
-                    None => format!("{slug} (not on master)"),
-                };
-                if active.as_deref() == Some(slug.as_str()) {
-                    label.push_str(" (active)");
-                }
-                if !installed.contains(slug) {
-                    label.push_str(&format!(" ({NOT_INSTALLED})"));
-                }
-                label
-            })
-            .collect();
-        let slugs: Vec<String> = slugs.into_iter().map(|(slug, _)| slug).collect();
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                bongos_work::pick(
-                    workspace,
-                    "Switch to which project profile",
-                    labels,
-                    0,
-                    Box::new(move |index, _workspace, window, cx| {
-                        let Some(slug) = slugs.get(index).cloned() else {
-                            return;
-                        };
-                        let switching = switch_in(&source, &project, slug, cx);
-                        cx.spawn_in(window, async move |workspace, cx| {
-                            let message = match switching.await {
-                                Ok(message) => message,
-                                Err(why) => format!("Project profile not switched: {why}"),
-                            };
-                            workspace
-                                .update(cx, |workspace, cx| {
-                                    crate::actions::show_toast(workspace, &message, cx)
-                                })
-                                .ok();
-                        })
-                        .detach();
-                    }),
-                    window,
-                    cx,
-                );
-            })
-            .ok();
-    })
-    .detach();
 }
 
 #[cfg(test)]

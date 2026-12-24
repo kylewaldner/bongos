@@ -20,7 +20,6 @@ use bongos_lanes_model::{
 };
 use bongos_pools_model::{Level, Need, NeedMode, PoolKind, Timestamp};
 use bongos_project_repo::StateWriter;
-use bongos_project_repo_model::{DefinitionTree, RelPath};
 use bongos_workflow::lifecycle::RefusalKind;
 use bongos_workflow::{Refusal, RunId, RunStatus, StartRequest, StartSubject, WorkflowEvent};
 use bongos_workflow_model::NodeKey;
@@ -270,26 +269,13 @@ fn leaf(id: &str) -> PickTask {
     task
 }
 
-fn graph(ids: &[&str]) -> PickGraph {
+pub(crate) fn graph(ids: &[&str]) -> PickGraph {
     let tasks: Vec<PickTask> = ids.iter().map(|id| leaf(id)).collect();
     let top = tasks.iter().map(|task| task.id.clone()).collect();
     PickGraph::new(top, tasks)
 }
 
-pub(crate) fn definitions() -> DefinitionTree {
-    DefinitionTree::parse_files(vec![
-        (
-            RelPath::new("project.toml").unwrap(),
-            b"schema = 1\nid = \"p\"\ntitle = \"P\"\n".to_vec(),
-        ),
-        (
-            RelPath::new("task.toml").unwrap(),
-            b"schema = 1\nid = \"top\"\ngoal = \"top\"\nkind = \"other\"\ncreated = 2026-01-01T10:00:00Z\n"
-                .to_vec(),
-        ),
-    ])
-    .unwrap()
-}
+pub(crate) use crate::test_support::definitions;
 
 /// One project's lanes over a fake host and engine.
 pub(crate) struct LaneBench {
@@ -334,6 +320,7 @@ impl LaneBench {
             bound: None,
             max_jobs: None,
             unattended: None,
+            only_kind: None,
             by: Author::Person("kim".to_string()),
         };
         let task = cx.update(|cx| self.lanes.start(request, cx));

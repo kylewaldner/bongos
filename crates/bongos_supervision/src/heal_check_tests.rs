@@ -108,8 +108,10 @@ fn start(node: &HealCheckNode, run: &str) -> Result<(), bongos_workflow_model::F
         key: &NodeKey::new("check", 1),
         try_number: 1,
         binding: None,
+        facts: bongos_workflow::RunFacts::default(),
         permit: Permit::Refuse,
         mode: Mode::default(),
+        unattended_approvals: false,
     })
 }
 

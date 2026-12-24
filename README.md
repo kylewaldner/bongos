@@ -100,6 +100,135 @@ Any other file in a task directory is an artifact, described and made visible or
   the refs cannot be watched, so the check runs every 5 minutes instead. Starting bongos with
   `ZED_FILE_WATCHER_MODE=poll` does the same for every repository.
 
+## First run and general settings
+
+The first time bongos starts on a machine with no configuration, it opens a setup tab in the center
+pane. It asks three questions, one page at a time:
+
+1. **Keybinding mode.** Emacs (the default), Vim or VS Code.
+2. **Prompt style.** A modal dialog, or the minibuffer, the strip at the bottom of the window.
+3. **Repositories.** The git repositories your tasks can name. Add a folder with the folder picker, or
+   choose "Type a path" and type it.
+
+The last page is a summary of your answers, with the settings file they are saved to. **Finish**
+writes the answers, records the repositories and opens the Work panel. **Skip** keeps a page's
+preselected answer and goes on, and **Skip setup** applies every preselected answer and ends the
+flow. Nothing is written until you finish or skip, and the flow makes no network request.
+
+General settings is a page in the center pane with the same three choices, for changing them later:
+run `settings: open general` from the command palette, or choose Settings, then General Settings in
+the bongos menu. Each repository row shows whether its folder was found and offers Locate and Remove.
+The Settings page's General section has an "Open general settings" link to it too.
+
+To run the first-run setup again, choose Settings, then Run First-Run Setup in the bongos menu (the
+command is `setup: run first run setup`).
+
+Setup is on by default. Set `setup.enabled` to `false` in your settings to turn it off: the flow
+never shows, and the setup commands and General Settings say that setup is off.
+
+```json
+{ "setup": { "enabled": false } }
+```
+
+## Settings editor
+
+The settings editor is a page in the center pane that shows every setting with its description, its
+default and a control to change it. Open it from the bongos menu (Settings, then Settings Editor) or
+run `settings: open editor` from the command palette. The palette also has `settings: save`,
+`settings: apply` and `settings: revert`. The editor is on by default; set `settings_editor.enabled`
+to `false` to turn it off, and the four commands leave the palette.
+
+**Save versus Apply.** Changes are staged in the editor until you save them. Save writes your
+settings file and nothing else; the header then says "Saved, not yet applied". Apply writes the file
+too and also makes the running app use the new values. A setting marked as needing a restart says so
+on its row.
+
+**Reset.** The reset button on a row removes the key from your settings file, so the setting goes
+back to its default. Comments in the file stay where they are.
+
+**Paths.** A setting that holds a file or a folder has a path picker. Browse opens the system file
+dialog; it is absent when the system has no file dialog portal, and you type the path instead.
+
+**Outside edits.** If the settings file changes on disk while you have staged changes, the editor
+shows a notice instead of overwriting the file silently.
+
+**Problems.** A value in the file that does not fit its setting (a wrong type, a number out of range,
+an unknown key) is listed as a problem, and its row shows the raw value.
+
+**Adding a setting.** The coverage tests in `bongos_settings_model` fail until every new setting has:
+
+- a description (the doc comment of the field);
+- a control: a setting that holds a path or a command names its `x-kind` (`file`, `folder`, `command`,
+  `template` or `name`), or the row is unsupported;
+- a default in `assets/settings/default.json`, and a `Default:` line in the description that agrees
+  with it;
+- `x-hidden` only with a non-empty reason, and the setting added to the pinned list in
+  `coverage_tests.rs`.
+
+## Importing settings
+
+To move your setup to another machine or restore it, import it from a folder or a single file. Run
+`bongos: import bongos settings` from M-x (the command palette), or choose Import bongos Settings in
+the bongos menu. No key is bound to it. Pick a folder or a file in the path prompt.
+
+What it imports, from the folder you pick:
+
+- `settings.json`
+- `keymap.json`
+- every theme file in the folder's `themes/` folder
+
+Each file is checked before anything is written, with the same loaders the app uses (an unknown
+setting, an unknown action in the keymap or a missing comma is refused). If any file fails, nothing
+is imported and the message names the file and the problem. Otherwise bongos lists the files it will
+replace and add and asks you to confirm.
+
+What it skips: every other file in the folder, so `credentials.json` and anything else that holds
+secrets is never read or copied.
+
+Backups: each file the import replaces is first copied beside it as `<name>.<date>-<time>.bak`, for
+example `settings.json.20261214-103005.bak`, and the message after the import names the folder. An
+import that adds a file makes no backup of it. Settings, keymap and themes take effect without a
+restart. Only one import runs at a time.
+
+If the path prompt in your build is the system chooser, it picks only folders. To import from a file
+path, set `use_system_path_prompts` to `false` and type the path in bongos's own prompt.
+
+## Shell environment
+
+A program started from a desktop launcher gets a short environment, often without the folders your
+shell puts on `PATH`. bongos reads the environment of your login shell instead, so the tools you
+installed (`claude`, `codex`, `node`, compilers, version managers) are found the way they are in a
+terminal. At startup it runs your login shell (the `SHELL` variable, else the shell of your passwd
+entry) once, in your home folder, and merges what it prints with the environment bongos was started
+with. `PATH` is the part that matters most: the shell's folders come first, and the folders bongos
+started with follow. Chat health, project environments, terminals and language servers all use the
+merged environment. Chat health waits for the first read, so it does not report a CLI as missing
+before the shell has answered.
+
+Two settings change this (they are in the General section of the settings editor):
+
+- `shell_environment.inherit` (default `true`) turns the login shell on or off. Off keeps exactly the
+  environment bongos was started with, and no shell is run.
+- `shell_environment.extra_paths` (default empty) lists folders put on `PATH` ahead of the shell's,
+  in the order given. A folder that does not exist is skipped, and `~` stands for your home folder.
+
+```json
+{ "shell_environment": { "inherit": true, "extra_paths": ["~/.local/bin", "~/tools/bin"] } }
+```
+
+Changing either one takes effect on Apply (`settings: apply`, or the editor's Apply button): the shell
+is read again and new terminals and project environments use the result. Saving alone changes
+nothing until Apply or the next start.
+
+If the shell cannot be read (it is missing, exits without printing an environment, or takes longer
+than 30 seconds), bongos shows a notice once, says what went wrong, and keeps using the environment it
+was started with. Chat health then says a CLI that is not on that `PATH` was not found, and names the
+setting.
+
+The command `shell environment: show` opens a read-only buffer with the shell in use, the inherit
+setting, the status (waiting, ready, off or failed), the extra folders (one that is missing is marked)
+and every folder of `PATH`, one per line. It has no key binding in any keymap.
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of
@@ -460,6 +589,90 @@ stops every request. The keys are for the Emacs keymap; every command is also in
 - **Not there yet.** Todos are not synced, a ticket's status is not mirrored back, and there are no
   webhooks.
 
+## Slack
+
+Read Slack conversations in a buffer, post from the editor, and let workflows and chat agents read
+and post under rules. It is on by default, and until you connect a token bongos makes no request
+to Slack: `slack.enabled` (user settings only) set to `false` hides the commands. Every command
+is in the palette and bound to no key.
+
+- **Connecting.** `slack: connect` offers three choices: paste a token (in a masked box that
+  blocks copy, cut and kill), how to make the Slack app (the manifest below, in a read-only
+  buffer), or a ready-made request text to send a workspace admin who must approve apps. The token
+  is checked with one `auth.test` request and its scopes are compared with the list below before
+  anything is stored. `slack: disconnect` deletes the token and the allowed list. `slack: status`
+  shows the connection. A token of the `xoxp-` (user) or `xoxb-` (bot) kind is accepted; there is no
+  environment-variable fallback.
+- **Reading.** `slack: read channel` picks a conversation and opens a read-only `Slack: <label>`
+  buffer with its newest messages. `slack: load older messages` reads the page before the oldest
+  one shown, and `slack: read thread` opens the thread of the message at point (anywhere else, of
+  a message link you type).
+- **Posting.** `slack: post` sends the selected region (else a text you type) to a conversation
+  or to a thread shown in an open read buffer, and `slack: reply` posts in the thread at point.
+  Every post shows its first lines and asks yes or no before anything is sent. The text is sent
+  as typed with only `&`, `<` and `>` escaped, and a failed post is never resent.
+- **Allowed channels.** `slack: allow channel` and `slack: disallow channel` edit, for the
+  project of the active task, the conversations that unattended workflows and chat agents may post
+  to without asking. The list is kept in `allowed.toml` in bongos's `slack` data directory, and it
+  starts empty. `slack: review pending posts` lists the posts waiting for you and approves or
+  rejects each one.
+- **Workflow steps.** `slack-read` (`with`: `channel` as `#name`, `@user` or a conversation id;
+  `count` from 1 to 200, default 50; `thread` as a timestamp or a message link) answers
+  `messages`, `quoted`, `count` and `has_older`. `slack-post` (`with`: `channel`, `text`,
+  `thread`) posts once and answers `link`, `channel` and `ts`. `channel` and `text` are templates
+  over the run's inputs and earlier results. A failed post is never retried, and a post that a
+  crash or a quit interrupted asks again before it is tried.
+- **Chat agents.** A chat in a connected workspace is told, in its context, to use `bongos
+  --slack`: `channels` lists the conversation names, `read <channel> [--count N] [--thread TS]`
+  prints the newest messages (default 20, at most 100) quoted as data, `post <channel> [--thread
+  TS] (--text-file <path> | --text <text>)` asks to post, and `post-status <id>` says whether a
+  post is pending, posted, rejected, failed or unknown. No operation connects, disconnects, allows
+  a channel or touches the token.
+- **Approval.** You are always asked before your own post. An attended workflow run posts at
+  once. An unattended workflow run or a chat agent posts at once only to a conversation on its
+  project's allowed list, and otherwise the post waits, with its exact text, for your answer. An
+  unattended workflow waits at its start gate and the run shows the needs-you reason `slack:
+  post to #name waits for you`; run `slack: allow channel` for the destination, or approve the
+  post with `workflow: approve` or in the run view. `slack: review pending posts` handles the
+  posts of chat agents. A chat agent's waiting post shows the same reason and
+  is held in memory only: a restart drops it unposted, and `post-status` then says so. A run with
+  no project is allowed nothing.
+- **Scopes.** Bongos asks for no admin scope: `channels:history`, `groups:history`,
+  `im:history`, `mpim:history`, `channels:read`, `groups:read`, `im:read`, `mpim:read`,
+  `users:read` and `chat:write`. They cover the calls bongos makes: `auth.test`,
+  `conversations.list`, `conversations.history`, `conversations.replies`, `users.info`,
+  `users.list` and `chat.postMessage`.
+- **Slack app manifest.** In https://api.slack.com/apps choose Create New App, From a manifest,
+  paste this, install it to your workspace and copy the User OAuth Token (it starts with `xoxp-`):
+
+  ```yaml
+  display_information:
+    name: bongos
+    description: Read and post Slack messages from the bongos editor.
+  oauth_config:
+    scopes:
+      user:
+        - channels:history
+        - groups:history
+        - im:history
+        - mpim:history
+        - channels:read
+        - groups:read
+        - im:read
+        - mpim:read
+        - users:read
+        - chat:write
+  settings:
+    token_rotation_enabled: false
+  ```
+
+- **Token.** The token is kept in the system credential store and is never written to a log, a
+  toast, the clipboard or a chat's context; `connection.toml` and `allowed.toml` hold no secret.
+  A process of the same user can edit `allowed.toml`, so it can allow itself to post without asking.
+  A debug build (the Dev release channel) stores it instead in a plain file, `development_credentials`
+  in the config directory, unless `ZED_DEVELOPMENT_USE_KEYCHAIN` is set. Another process running
+  as the same user can read the token.
+
 ## Workflows
 
 A workflow is a graph of steps that carries a task's todo from its goal toward a pull request: an
@@ -482,7 +695,9 @@ definition. The keys are for the Emacs keymap; every command is also in the pale
   the task: its goal, plan, artifacts or pull request), optional `[defaults]` for the settings every
   node shares, `[nodes.<name>]` and `[ends.<name>]`. A node declares typed `output` fields and
   `routes` that pick the next node from them (`when`, a `default`, a bounded `max_passes` for a loop
-  back, and `fan_out` to run a branch per item with a `join` that waits for `all` or `any`). An end
+  back, and `fan_out` to run a branch per item with a `join` that waits for `all` or `any`; a
+  `fan_out` with `spread = true` may run its branches in GitHub-hosted jobs, and `over_limit =
+  "inside"` lets one wider than the spread limit validate, see "Spreading a fan-out"). An end
   is a `success` or a `failure` and may report outcomes (`pr`, `document` or `tasks`) that the task
   takes as its own. A node can set `gate = { when = "before" | "after", question = "..." }` to stop
   for you, and `polls` to run again after an interval until its result changes.
@@ -720,6 +935,65 @@ scope = "all"
   `task: complete` still refuses a tree edited after its pass. The `task_checks.tree_key_debounce_ms`
   setting is not used yet.
 
+### Flaky test registry
+
+A test that fails a check run but passes when run again alone is a flake. The registry lists the
+known ones in `definitions/checks/flaky.toml`; bongos reruns each failing test itself and never
+takes a script's word for it. A project without the file behaves as if the feature were off.
+
+```toml
+# definitions/checks/flaky.toml
+version = 1
+
+[registry]
+queue = "fixes"            # the fix queue; it must declare dedupe = "signature"
+
+[[test]]
+check = "tests"            # the check whose result file names the test
+key = "billing::retry"     # exactly as in the result file's `failing` list
+group = "billing"          # optional, shown only
+first_seen = "2026-12-20T10:31:00Z"
+evidence = ["0193f0c1-..."]   # the engine's records that added it
+item = "fixes#12"          # the fix-queue item that tracks it
+```
+
+- **The items-list rule.** Only a check with `result_file = true` is classified, and it must honor
+  `BONGOS_CHECK_ITEMS`: a rerun "alone" runs the check with `BONGOS_CHECK_SCOPE=items` and the one
+  key in that file. A check that ignores it runs every test, another test's failure makes the rerun
+  inconclusive, and the check fails.
+- **Policy.** On the check, in a `flaky` table (`flaky = { tip_reruns = 5 }`): `enabled` (true),
+  `tip_reruns` (3, reruns alone on the task's tree), `base_reruns` (3, reruns alone at the base
+  commit for a test not in the registry), `rerun_registered` (true; false counts a registered test
+  flaky without a rerun), `first_time_cap` (2, first-time flakes one run may accept),
+  `rate_percent` (50) and `rate_window` (20) (a registered test flaking in more than that share of
+  its last runs stops counting), `close_repeats` (10) and `hosted_base_budget_minutes` (10, the
+  bound on base reruns on a hosted runner). Lowering a rerun count or raising a cap is a loosening
+  and needs a person's approval.
+- **Outcomes.** Each failing test is rerun alone, and the row reads by the worst one. A registered
+  test whose tip reruns all pass is a known flake: the row passes as "pass, 1 flaky (rerun and
+  passed)". A test not in the registry that passes alone at the tip and at the base commit is a
+  first-time flake: "pass, 1 flaky (first time)". A tip rerun that fails is a regression, registered
+  or not; anything mixed or inconclusive is unclassified; a first-time flake past the cap or a
+  registered test over the rate is not accepted. Any of those three fails the row, whatever an
+  `or_accepted` check says, and the detail view names each test with its reason and rerun records.
+  The registry is read from the pin, so an edit of `flaky.toml` in a working copy changes nothing.
+- **Filing.** Every flake files a sighting on the registry's queue, folded into the one item of its
+  signature. A first-time flake files its item first, then lands its entry naming that item; two
+  lanes that see the same flake end with one item and one entry. Only the engine writes the file
+  for a job, and the `flaky-registry` landing check refuses a job's edit of it without the engine's
+  rerun evidence; a person may edit it freely. Regressions file nothing.
+- **Closing.** When a test's item is `Done` (its fix job succeeded), bongos runs the test alone
+  `close_repeats` times at the head of the task's base branch, in a temporary tree. All pass: the
+  entry is removed and the item closed ("flaky test passed 10 repeat runs"). A repeat that fails
+  reopens the item with an attempt counted and keeps the entry; a sighting meanwhile keeps it open.
+- **Commands.** `checks: flaky tests` (`C-c w x f`; `space w x f` under vim, `ctrl-k b w x f` under
+  VS Code) lists every entry: key, check, first seen, recent flakes ("1 of 20"), item and state;
+  `RET` opens the item in its queue, `e` the latest evidence, `g` refreshes, `n`/`p` move.
+  `bongos checks flaky [--json]` prints the same rows from a shell.
+- **Settings.** `task_checks.flaky_registry` (true) turns it all off: no rerun, filing, landing or
+  closing, and the commands are hidden. `task_checks.flaky_land_retries` (3) is how often a landing
+  of the file is retried after master moved.
+
 ## Lanes
 
 A lane is a worker that takes one job at a time from a project's tasks and runs a workflow on it, so
@@ -866,6 +1140,35 @@ A task can wait on a leaf or a step of another task, not only on a sibling.
 - **Setting.** `work.cross_task_edges` is on by default. Set it to `false` to allow edges between
   siblings only.
 
+## Task group branches
+
+A group of tasks can own a git branch. Every step under it is cut from that branch and lands back
+into it, so the group's work stays together until one pull request takes all of it into the default
+branch.
+
+- **Declaring it.** `task: own branch` (`C-c w g B o`) gives a group its branch: it asks for the
+  branch name (the repository's branch template on the group's name) and for how steps land,
+  `direct` (a merge commit pushed to the group branch) or `pull-request`. It refuses a name the
+  remote already has. A group's `task.toml` can also name a design workflow, which creates the
+  group's steps and their edges in one change, and a finish workflow.
+- **Updating.** `task: update group branch` (`C-c w g B u`) asks a lane to merge the default branch
+  into the group branch. A merge commit does it, so no step's branch is ever rewritten, and a
+  conflict goes to the update workflow's agent.
+- **Finishing.** `task: ship group` (`C-c w g B s`) runs the group's finish once every step has landed
+  or been cancelled: it updates the group branch, checks that each step is in it and opens the one
+  pull request into the default branch. It names a step that is still open. When no lanes run in
+  this window and the group's records are local, it starts the finish itself; otherwise it leaves
+  the request and the next free lane takes it.
+- **Landing checks.** A step's landing into the group branch runs the `run = { check = ... }`
+  entries of the project's `[[landing.checks]]` only. Other kinds (a script, a schema) are skipped,
+  and the log names them.
+- **The pull request.** `task: open group pull request` (`C-c w g B p`) opens the group's pull
+  request, or says why there is none yet.
+- **Setting.** `task_groups.branches` is on by default; `false` turns every one of these commands
+  off. `task_groups.landing`, `landing_retries`, `update_when_behind` and `refresh_interval_seconds`
+  set the defaults that a project's `[task_groups]` table and a group's own `[group_branch]` table
+  can override.
+
 ## Pools, queues and triggers
 
 Pools make jobs and runs wait for a shared thing (the build tree, one compile slot, a GPU), queues
@@ -969,9 +1272,36 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   `pool: release`, `pool: dump`, `hook: show`). Settings, user level: `pools` (`enabled` true,
   `machine_store_dir`, `poll_interval_ms` 1000, `lock_timeout_seconds` 10, `mixed_head_seconds` 60,
   `guard_interval_seconds` 5, `guard_settle_seconds` 5, `guard_script_timeout_seconds` 30, `max_hold`
-  none), `queues` (`max_attempts` 3, `failures_kept` 10), `triggers` (`keep_host_alive` false,
+  none), `queues` (`max_attempts` 3, `failures_kept` 10, `links` true), `triggers` (`keep_host_alive` false,
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
+- **Fix queue links.** A queue item (a fix) can be linked to tasks and to other items of its own
+  queue, so a fix runs in order with the work around it. `bongos queue push <queue> --field name=value
+  [--after <ref>]... [--before <ref>]...` pushes an item with its links, and `bongos queue link
+  [<item>] [--own] [--after <ref>]... [--before <ref>]...` adds links to an open or claimed item
+  (`--own` names the item of the run that calls it, through `BONGOS_RUN_ID`). A link names an item of
+  the same queue (`fixes#3` or `#3`), or a task by id or by a folder name that matches one task. There
+  is no command to remove a link; `queue close` ends the item and with it its links. `--after X` means
+  the fix waits until X is done (or closed); `--before X` means X waits until the fix is done. A
+  fix that comes before a task holds that task: no lane starts it while the fix is open, claimed or
+  exhausted. Lanes take fixes before the picker, oldest first, so three fixes with no links run on three
+  free lanes at once. `queue list --json` shows each item's `before` and `after` links (`kind` of
+  `task` or `item`, `id`, `name`) and, with a task graph, `waits` (why it waits, like `after fixes#2`),
+  `holds` (the tasks it holds), `notes` and a one-line `text`. `bongos lanes dry-run` shows the pick as
+  the lanes would make it; the editor's dry-run buffer also lists each waiting fix and each held task.
+  A push or link is refused (exit 1, the reason on stderr, nothing written) when `queues.links` is off,
+  the queue is not declared, an item or task named does not exist or names several, a link points at
+  the fix itself, or the links make a cycle (`A` after `B` and `B` after `A`), or the item is done or
+  closed. A fix that fails `max_attempts` times is exhausted: it keeps holding the tasks and fixes
+  linked to it, and the engine host (or an attached window) shows a notice that it was exhausted and
+  what it holds. `queue requeue` gives it new attempts; `queue close <item> --reason <text>` releases
+  everything that waited on it. With `queues.links` off no fix holds a task and a push or link with
+  links is refused. Known limit: under a remote (hosted) authority an `after` link to an item that is
+  in no declared queue is never satisfied, so that item waits forever (a local project treats a
+  missing item as done); a push cannot make such a link, so it arises only when a queue is removed
+  from the declarations after the link was made. Close the item to release it. Update warning: old
+  versions ignore links, so a rolling update across machines or lanes that run different versions
+  runs linked fixes out of order. Stop and restart every lane and host together (a full restart).
 
 ## Unattended runs
 
@@ -1310,6 +1640,418 @@ repository holds the profiles; nothing about a machine is in the app. A project 
   `output_tail_kb` 16 and `secret_name_patterns` (`token`, `secret`, `password`, `key`). The
   local record of what is active, confirmed and installed lives in the app's state folder, never in
   a repository.
+
+## Project authority
+
+Project authority says who may write a project's state (its tasks, lane claims, queues, pools,
+triggers and ledger). Turn the feature off with `project_authority.enabled` (true by default); while
+it is off nothing here is used and the four commands refuse.
+
+- **Systems.** The authority is named in the `[authority]` table of the project's
+  `definitions/project.toml`, which changes only by a person's handoff. `local` (the default) keeps
+  the state in the project's state store on one machine. `github` keeps it as refs under
+  `refs/bongos/` on the project's one git remote, so more than one machine can work on the project:
+  each engine keeps a cache of the refs, refreshes it, and writes with compare-and-swap pushes. Under
+  `github` the backup snapshot and push do not run (the remote refs are the state).
+- **Claims.** Under `github` a lane claims a task on the remote before it starts it. Of two engines
+  that want the same task exactly one owns the task ref, and the other lane picks another task. A
+  claim an engine holds is given up when its lane stops. Nothing is released by age: a task whose
+  owner is set stays that owner's until it releases it or a person breaks the claim.
+- **Where the state comes from.** The lanes, ledger, inbox and pools views and a status item show
+  where run state comes from ("remote, 4 s ago", "cache, 4 min ago", "remote unreachable, showing
+  cache from 3m ago"). While the remote cannot be reached the cache is shown, errors are reported,
+  and no new work starts.
+- **Headless engines.** `bongos --engine-host --checkout <path>` starts an engine with no window from
+  a checkout of the project's repository. The checkout's `main` names the authority; no flag can.
+  It exits with code 3 and one line per missing thing on standard error when the project cannot run
+  under that authority (an unreachable remote, a missing credential, a missing location record
+  under `local`). A second engine on the same checkout is refused by the cache's `host.lock`. The
+  engine id can be set with `BONGOS_ENGINE_ID` and the runner label (matched against the project
+  profile's `[runner] labels`) with `BONGOS_RUNNER_LABEL`.
+- **Commands.** `project: authority` shows the system, the handoff number, the remote, the engines
+  with a ledger on it and when each last wrote. `project: hand over authority` moves the authority
+  to the other system (`local` to `github` and back): it shows the plan, asks to confirm, then runs
+  the steps; with a prefix argument (`C-u`) it is a dry run that writes nothing. `project: refresh
+  from remote` reads the remote state again and says what changed. `project: break lock` lists the
+  locks other engines hold on the remote and breaks the one you choose; it offers expired locks, and
+  with `C-u` every lock.
+- **Headless hand over.** `bongos project hand-over [--to local|github] [--dry-run] [--yes]` (also
+  written `project hand over`) does the same from a terminal. It asks the engine host of the
+  project (started when none runs) for the plan and its statement, asks `[y/N]` (`--yes` skips
+  only the question), gets your proof as `github set-up` does (a paired proof from a key listed in
+  `[approval] paired_key_ids`; a job's attempt is refused) and hands the authority over; it
+  prints `handed over to github: handoff 1, remote <url>, landed as <commit>`. Without `--to` it
+  hands over to the system the project is not under; `--to` naming the system the project is under
+  exits 2. The landed definitions change audits as your paired approval. Exit codes: 0 handed over
+  or planned; 1 refused, declined, no proof, or the result unknown; 2 `--to` names the current
+  system; 3 the host did not start; 4 the host's answer is not as expected.
+- **Keys.** Under Emacs: `C-c w g p` authority, `C-c w g H` hand over, `C-c w g f` refresh from
+  remote, `C-c w g u` break lock. The vim and VS Code profiles derive the same chords
+  (`space w g p`, `ctrl-k b w g p`, and so on); see `docs/keybindings.md`.
+- **Settings.** User level `project_authority`: `enabled` true; `retry_max` 5, `retry_base_delay_ms`
+  200 and `retry_max_delay_ms` 5000 (a refused write is retried this way; a project's
+  `state.retry_max`, `state.retry_base_delay_ms` and `state.retry_max_delay_ms` win);
+  `fresh_seconds` 10 (a value fetched within this is shown as remote, an older one as cache);
+  `refresh_interval_seconds` 60 (how often the cache is refreshed from the remote);
+  `max_writes_per_minute` 6 (at most this many remote writes start in a minute, since GitHub
+  recommends at most six pushes a minute per repository; a write over it waits).
+- **Limits.** The limits are the settings above: the retry bound, the freshness and refresh times and
+  the write budget. A supported failure is a lost compare-and-swap (read again, retried within
+  `retry_max`), an unreachable remote (reported as an error, the cache shown) and a clean shutdown
+  (claims and locks released). A killed engine or lane, a dead claimer, a push that lands but
+  reports failure, and refs moved by another actor between two reads inside one operation are not
+  handled: the person fixes them by hand (break the lock, release the claim, run the command again).
+
+## GitHub-hosted lanes
+
+A lane kind can run as a GitHub Actions job instead of on your machine. A dispatcher workflow starts
+one job per planned lane; each job installs `bongos-headless`, clones the project, claims a task and
+works it under the project's GitHub authority. The feature is on by default; set the user setting
+`github_lanes.enabled` to false to hide it (`pr_poll_seconds` 120 and `status_refresh_seconds` 60
+are the polling intervals). While it is off the `github` actions are hidden and every `github` word
+says so. Every verb also refuses under local authority: run `project: hand over authority` first.
+
+- **Declarations.** Four files hold everything; no name is defaulted.
+  - `definitions/lanes.toml`: a `[[kind]]` with `runner = "<label>"` is hosted, for example
+    `runner = "ubuntu-24.04"`. A label ending in `-latest` is a moving alias and the requirements
+    list warns about it.
+  - A project profile: `[runner] labels = ["ubuntu-24.04"]` says which profile a runner with that
+    label uses. `[runner.settings]` is the user-settings layer of such a runner (`github_lanes`
+    among the sections it may hold); no settings file of the runner is read. `[[variable]]` and
+    `[[cache]]` bind secrets and caches to kinds.
+  - `definitions/project.toml`: `[code_repository.<name>]` with `url`, `token`, optional
+    `read_token`, `default_branch` and `merge_method`, and optional `[[gates]]` rules.
+  - `definitions/github/github.toml`: `schema = 1`, `workflow_host` (a code repository name; leave it
+    out to host in the project repository), `release_source` (where hosted jobs download
+    `bongos-headless`), `trigger_kind`, `[switches]`, `[caps]` (`account_jobs` 20, `reserve_jobs` 4,
+    `total` 16, `kind = { implement = 4 }`, 1 per kind otherwise), `[tokens]` (secret names only:
+    `project`, `project_repository`, `actions`, `wake`, `agent`) and `[timing]` (`job_minutes` 330,
+    `stop_new_work_minutes` 210, `max_pause_minutes` 360, and more). Watchers
+    (`definitions/watchers/*.toml`, the `stall` and `overrun` built-ins) judge hosted runs from the
+    progress they publish.
+- **Set up.** `github: requirements` lists what must exist outside bongos (secret names, the
+  repositories, merge methods, workflow files, the `bongos-timer` environment) and whether each is
+  present, missing or unknown; no secret value is ever read. `github: set up` shows the files it will
+  write, asks, then writes `bongos-dispatch.yml`, `bongos-timer.yml`, `bongos-verify.yml` and one
+  `bongos-lane-<kind>.yml` into the host under `.github/workflows/`, and `bongos-wake.yml` into the
+  project repository when another repository hosts the workflows. A separate host gets them on the
+  branch `bongos/workflows` with one pull request; the project repository itself gets a push to its
+  default branch. A rerun changes nothing that is already right, leaves files you edited by hand
+  alone, and finishes the steps a first run left pending after the pull request merges. Set up never
+  turns a switch on. `github: regenerate workflows` opens a pull request with the changes after you
+  edit the definitions.
+- **Switches.** `[switches]` in `github.toml` has `dispatch` (the dispatcher starts jobs),
+  `health_actions` (give back dead jobs' claims, inbox items for stalled runs), `two_lanes`,
+  `stacking` and `cancel` (a watcher may cancel a run that is waiting or silent). All start off.
+  `github: switch` flips one after confirmation as your own commit; a job's same change is refused,
+  and `dispatch` stays off until a verify passed. While `dispatch` or `health_actions` is on the
+  workflows are enabled; with both off they are disabled. A usage limit makes a job record
+  `hosted/pause`, and the dispatcher starts nothing until it passes. `github: cancel run` asks one
+  live run to stop. Also: `github: requirements`, `github: status` (caps, switches, limits),
+  `github: sync`.
+- **Headless set up.** With `github_lanes.setup.headless` on (the default) the same steps run
+  from a terminal, with no window. `bongos github set-up [--yes] [--dry-run] [--no-wait]`
+  (also written `github set up`) shows the files and the steps still pending, asks `[y/N]`, gets
+  your proof, then writes as the window does. `--dry-run` stops after the listing and `--yes` skips
+  only the question; the proof is always acquired. A host repository of its own gets a pull
+  request: the word exits 5 while it is open, and after you merge it a rerun disables the
+  dispatcher and the timer, runs the verify and exits 0. `--no-wait` dispatches the verify and
+  returns. Example: `bongos github set-up --project ~/work/example-repo`.
+  - **Regenerate.** `bongos github regenerate [--yes] [--dry-run]` prints `Nothing to change.` when
+    the definitions give the files that are there, and otherwise lists each file that would
+    change; a file you edited by hand is kept.
+  - **Requirements.** `bongos github requirements [--json]` exits 1 while a secret, repository,
+    workflow file or merge method it lists is missing and 0 once none is. It reads no secret value.
+  - **Switch.** `bongos github switch <name> on|off [--yes]` changes one switch of `github.toml` as
+    one commit made on your proof (`dispatch` needs a passed verify first).
+  - **Proof.** Your own key signs only where agents are confined. Under the shipped defaults
+    (`[approval] require_confined_agents` on) the word prints a pairing request: confirm it on the
+    machine that holds your key (`project: confirm pairing`) and paste the response back. The key
+    must be listed in `[approval] paired_key_ids`; the mode line says `proof: weaker (paired from
+    another machine)`. A process inside a job (it carries `BONGOS_RUN_ID`), a key a job minted into
+    the approvers chain, and an apply started with no person's command in front of it are all
+    refused, naming the missing proof, and change nothing. No word prints a token's value or the
+    project repository's name.
+  - **Exit codes.** 0 done; 1 refused, declined, a step failed or a requirement is missing; 2
+    usage or project not found; 3 the read mode or the proof's process did not start; 4 the
+    read mode's plan is not JSON (a different bongos version) or the host's hand-over answer is
+    not as expected; 5 nothing failed but something waits (the open pull request, a pending step, a verify that has not
+    answered).
+- **Words.** `bongos-headless github requirements|status [--json]` answer anywhere. The workflows
+  run `github dispatch --project <checkout> [--report]`, `github job --project <checkout> --kind
+  <kind>`, `github finish`, `github verify-job --nonce <nonce>` and `github prepare` (clones the
+  declared repositories with a credential helper that reads each token from the environment).
+- **Tokens.** Create one fine-grained token per row, limited to the repositories named, and store it
+  as a secret under the name `github.toml` gives it. The generated files never put a token in a
+  URL. Minimum scopes:
+  - `tokens.project`: contents and pull requests of the project repository, read and write.
+  - `tokens.project_repository`: not a credential; it holds the project's clone URL.
+  - `tokens.actions`: `job` uses the workflow's own token (the files then ask for `actions: write`).
+    Another name is a token with Actions write on the workflow host, to start and cancel runs.
+  - `tokens.wake` (only with a separate host, stored in the project repository): permission to send
+    a repository dispatch to the host, nothing else.
+  - each `code_repository` `token`: contents and pull requests of that repository, read and write.
+    `read_token`: contents of it, read only. Give each repository its own token, not the project's.
+  - `tokens.agent`: whatever the agent's provider issues. Profile secrets: what their tools need.
+- **Worked example.** The project `acme/atlas-app` is private. Its jobs run in the public repository
+  `acme/atlas-lanes`, where standard runners are free (a private host bills its owner's minutes,
+  and a wait timer needs a paid plan; bongos cannot see either and reports them as unknown).
+
+  ```toml
+  # atlas-app: definitions/project.toml
+  [code_repository.app]
+  url = "https://github.com/acme/atlas-app.git"
+  token = "APP_TOKEN"
+  [code_repository.lanes]
+  url = "https://github.com/acme/atlas-lanes.git"
+  token = "LANES_TOKEN"
+
+  # atlas-app: definitions/lanes.toml
+  [[kind]]
+  name = "implement"
+  runner = "ubuntu-24.04"
+
+  # atlas-app: definitions/github/github.toml
+  schema = 1
+  workflow_host = "lanes"
+  release_source = "https://github.com/acme/atlas-app/releases"
+  trigger_kind = "implement"
+  [caps]
+  kind = { implement = 3 }
+  [tokens]
+  project = "PROJECT_TOKEN"
+  project_repository = "PROJECT_REPOSITORY"
+  actions = "ACTIONS_TOKEN"
+  wake = "WAKE_TOKEN"
+  ```
+
+  Steps: run `project: hand over authority`; run `github:
+  requirements`; add the secrets it lists to `acme/atlas-lanes` (all but `WAKE_TOKEN`, which goes to
+  `acme/atlas-app`); run `github: set up` and merge the pull request in `acme/atlas-lanes`; run it
+  again to disable the timer and dispatcher; run the verify job (`github verify-job`) and, once it
+  passes, `github: switch` `dispatch` on. Each repository's `merge_method` must be one its settings
+  allow.
+
+### Spreading a fan-out
+
+A hosted lane job can run the branches of a per-item fan-out in hosted jobs of their own, one job
+per item, instead of one after another inside its run. The join then takes the branches' results
+as if they had run in the run.
+
+- **The route.** Set `spread = true` on the `fan_out` of a route:
+
+  ```toml
+  [nodes.list_pages]
+  kind = "agent"
+  prompt = "list_pages.md"
+  output = { pages = { type = "list", of = "text" } }
+  routes = [{ fan_out = { over = "pages", to = "render_page", width = 6, spread = true } }]
+
+  [nodes.render_page]
+  kind = "agent"
+  prompt = "render_page.md"
+  output = { summary = { type = "text" } }
+  routes = [{ to = "collect" }]
+
+  [nodes.collect]
+  kind = "agent"
+  prompt = "collect.md"
+  join = { wait = "all" }
+  output = { report = { type = "text" } }
+  routes = [{ to = "published" }]
+  ```
+
+  `workflow: validate` refuses a spread whose branch is not exactly one node with one route, to the
+  join; whose branch has a fan-out of its own, or a route with `max_passes`; or whose branch node
+  is a gate, a `checks` node or a builtin (`use`) node; and a spread in a dispatcher workflow. A
+  spread whose `width` is above the spread limit is refused too, unless the route sets
+  `over_limit = "inside"`, which keeps such a fan inside the run. `over_limit` needs `spread`.
+- **The size limit.** The spread limit is `min(fan.max_branches, caps.fan_out, caps.total)` of
+  `github.toml`, and the error names the setting that set it. A fan wider than it runs inside the
+  run. The dispatcher starts a fan's branch jobs all at once or not at all: while `caps.fan_out` or
+  the total cannot hold every waiting branch of a fan, none of them starts and the Lanes view and
+  the dry run say `fan-out waits: cap fan-out is full`.
+- **Settings.** In `github.toml`, `[caps] fan_out` (8) is the most branch jobs live at once; 0
+  turns spreading off. `[fan]` holds `max_branches` (16, the widest one fan may be), `wait_minutes`
+  (30, how long the run waits for its branches; a request whose run is gone is cleaned up after
+  it), `retries` (1, how often a lost or failed branch runs again), `job_minutes` (60, the length
+  of one branch job, within `timing.provider_job_limit_minutes`), `poll_seconds` (60, how often the
+  run looks at its branches) and `cache` (`"restore"`, or `"none"` to skip restoring the profile's
+  caches). `github: set up` writes `bongos-fan.yml` once `caps.fan_out` is above 0, and
+  `github: requirements` lists what it needs.
+- **What a branch job holds.** Each matrix job runs `bongos-headless github branch --project
+  <checkout> --request <id> --round <round> --index <index>`. It holds the project token, the
+  project repository's URL secret and the code repositories' tokens (to fetch the task repository's
+  head and push its branch) and the agent's credential (the node's agent needs it), and no Actions
+  credential, read token, wake token or profile secret. The node itself is given no token and no
+  code repository's token: its environment is `PATH`, `HOME`, `LANG` and `TMPDIR` and the
+  profile's edits. The Lanes view, the Runs panel and the dry run show one row per branch with a
+  link to its job.
+- **Turning it off.** The user setting `github_lanes.fan_out` (on by default, "Spread Fan-Outs
+  Over Hosted Jobs" in the settings editor) lets a hosted lane job spread; with it off every fan
+  runs inside its run. On your own machine, or wherever no placement is installed (local
+  authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
+  fan-out does.
+
+### Hosted self-healing
+
+With self-healing on, a hosted task that stops is never left waiting for a person's computer. Every
+stop ends one of three ways, shown on the task and on the run: `retried` (the automatic retries
+that were always there), `healing` (a heal is working on the run) or `fix queued: <queue>#<n>` (a
+link to the item of the project's fix queue that now holds the task). It is off by default; with it
+off every stop, watcher and trigger behaves as before.
+
+- **Turning it on.** In `definitions/github/github.toml`, which only a person can change (a job's
+  change to it is refused as a hosted declaration):
+
+  ```toml
+  [self_healing]
+  enabled = true
+  queue = "fixes"
+  ```
+
+  `queue` is required with `enabled`. The queue is declared in `definitions/queues/queues.toml` and
+  de-duplicates on the stop's signature; the stops it is filed with name the fields `run`,
+  `workflow`, `task`, `reason`, `class`, `evidence` and `signature`:
+
+  ```toml
+  [[queue]]
+  name = "fixes"
+  dedupe = "signature"
+  item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text" }, class = { type = "text" }, evidence = { type = "text", optional = true }, signature = { type = "text" } }
+  ```
+
+  The other keys of `[self_healing]`:
+
+  | Key | Default | Meaning |
+  |---|---|---|
+  | `enabled` | `false` | self-healing on |
+  | `queue` | none | the fix queue the stops are filed in; required with `enabled` |
+  | `max_heals` | `2` | heals of one failure signature before it goes to the fix workflow |
+  | `heal_wait_minutes` | `45` | how long a job waits for a heal, never past its own deadline |
+  | `repair_depth` | `2` | the last repair level (1 is a stop's repair, 2 a repair of a repair); at least 1 |
+  | `evidence_every_minutes` | `10` | how often a job pushes evidence while its run is live |
+  | `evidence_max_kib` | `256` | the most one evidence record holds |
+  | `stops_kept` | `20` | stop entries an item keeps; its count keeps counting |
+
+- **What is filed.** A halt, a deferred step, a watcher alert and each finding of the dispatcher's
+  health step (a claim naming no run, an unknown run past its grace, a lane ref gone or naming
+  another task, attempts reached) file an item in the fix queue instead of a "needs you" inbox
+  item. The item names the run, workflow, task, failure reason and class and where the evidence is.
+  It is linked before the stopped task, so the claim stays halted, held by the item, until the fix
+  is done. Two stops with the same signature (workflow, task, reason and class) fold into one open
+  item that shows its stop count. A killed job, a lost runner, the job time limit, a cancel, a usage
+  limit, a stall, an overrun and a lost swap keep their automatic handling and file nothing.
+- **Release on settle.** When the item is done or closed, the claim it held is released and the next
+  free hosted lane takes the task again, with nobody present. A swap lost to another engine is read
+  again, so two lanes never take it. The dispatcher's health step is the backstop of the release; it
+  then deletes the evidence records the item names.
+- **Healing.** A definition failure is healed by the job before it exits: while a heal is in
+  flight the lane shows `healing` and the job waits up to `heal_wait_minutes`. A repair that fails
+  files a repair of itself; a repair of a repair that is exhausted is the last level, and it is the
+  only case that sends a notification and a "needs you" inbox item to a person.
+- **Only a person can act.** A stop on a secret or a purchase, the protected section or a hosted
+  declaration, or a gate or a question with no default (while unattended approvals are off) is still
+  filed, marked "a person must act", and no repair run takes it. It also keeps today's note and
+  inbox item, so a person is still told.
+- **Triggers.** A trigger can fire `on = "halt"` or `on = "alert"`; it only pushes to a queue. Its
+  push can use the run's fields (`run.id`, `run.workflow`, `run.task`, `run.failure`, `run.class`,
+  `run.signature`, `run.evidence`) and set `before` and `after` links, and a queue can de-duplicate on
+  one of its fields with `dedupe`.
+- **Evidence.** A hosted job pushes the run's record and a tail of its events to the project
+  remote as `hosted/evidence-<run id>` while the run is live (every `evidence_every_minutes`) and
+  once more when it gives the task back, so a job cut off by the provider's limit still leaves
+  evidence. `bongos github evidence <run id>` prints the record as it is, read fresh from the remote
+  on any runner (the fix workflow's prompt uses it), or says that no evidence was pushed for the
+  run. What is private: every secret value the job holds is replaced with `<secret>` anywhere in the
+  text. With a `workflow_host` named, the project repository and every code repository except the
+  host are replaced by `<repository N>` in each form: the `owner/name` slug (so every URL form), the
+  bare name and, for a code repository, its key in `project.toml`. A slug is replaced anywhere, a key
+  or name only as a whole word (a key `app` stays in "apply", and a name joined to other words by `-`
+  or `_`, or percent-encoded, stays). The host keeps its own names. With no `workflow_host` only
+  secrets are replaced. Evidence is deleted when the item that names it settles.
+- **Host commands.** The words a job uses on its own host are hidden and not typed by hand;
+  `github healing` is one of them. It answers `{"healing": true|false}`: whether a heal for the run
+  of the lane of the given kind is in flight, which is how a halted job knows to wait before it
+  exits. The answer is `false` while self-healing is off, when no heal runs, and when the lane has
+  no run.
+- **Mixed versions.** A heal or repair takes a queue item with `ClaimBy::Heal`, which engines of
+  earlier releases do not know. Update every engine of a project's shared remote queue together:
+  the PCs and the `bongos-headless` release the hosted jobs install (`[release]` in `project.toml`,
+  `release_source` in `github.toml`). Do not let old and new versions of hosts share one queue.
+
+#### Unattended approvals
+
+`[approvals]` in `github.toml` turns off human approvals under GitHub authority:
+
+```toml
+[self_healing]
+enabled = true
+queue = "fixes"
+
+[approvals]
+unattended = true
+```
+
+It is off by default and, like `[self_healing]`, a hosted declaration only a person can change; it is
+read from the project's main branch, never from the change being judged. It needs self-healing on
+(without it the file does not validate, because the fix queue takes the questions with no default)
+and it is refused while `unattended.policy = "ask"` holds questions for a person. It decides:
+
+- A job's change (an agent's, a workflow's or the healer's) that waits only for a person's
+  approval. It lands with the line `approved automatically: unattended approvals (...)`, an
+  `automatic` evidence record and no person's approval row, grant or signature; it never reads as
+  approved by a person. `project: verify approvals` lists it in its own group, "unattended
+  approvals", and reports as failing one whose landing's main did not have the setting on.
+- A workflow node's gate that no `[[gates]]` rule answers. It closes by the unattended policy and
+  the run goes on, with a decision pending review.
+- The run-end gates `@merge` and `@todo`, closed the same way. A refused completion (`@refused`) or
+  an unconfirmed deploy (`@deploy`) ends the run failed instead, so self-healing takes the stop.
+- A Slack post that would ask a person fails (`post not sent`) instead of asking.
+- A question with no default, filed as an ordinary fix-queue item, not marked person-only, that a
+  repair run may take.
+
+Whatever the setting, these stay with a person: secrets and purchases, protected-section changes
+and the hosted declarations, `[authority]` and `[release]` changes, an overturned decision's change,
+a change an approval hook or automatic rule says needs a person, unattributed or outside commits, a
+graph edit that `graph-edits-scope` refuses, a gate an explicit rule says to ask, and the setting
+itself. Their stops are filed as items marked "a person must act".
+
+#### Known minors
+
+- A fix queue without `dedupe = "signature"` leaves a watcher row owed with nobody told.
+- Owed watcher rows are not surfaced after self-healing is turned off.
+- Overlapping passes can file one row twice.
+
+## Headless binary
+
+`bongos-headless` runs a project's lanes with no display and no display libraries: the same engine as
+the app's headless mode, for a server or a CI runner. A release publishes it as
+`bongos-headless-X.Y.Z-linux-<arch>.tar.gz` next to the app archive, with both archives in one
+`SHA256SUMS`.
+
+- Install: `script/bongos/install-headless --from <base URL or directory> --version X.Y.Z --dest <dir>`
+  downloads `SHA256SUMS` and the archive, checks the archive against its line in `SHA256SUMS`, and only
+  then unpacks it into `<dir>` (so `<dir>/bin/bongos-headless`). A wrong checksum installs nothing. It
+  prints the binary's version line and, last, `APP_DIR=<dir>`.
+- Pin: a project can name the release it runs under with `[release] version = "X.Y.Z"` in
+  `definitions/project.toml`; `install-headless --project <checkout> ...` reads the pin instead of
+  `--version`. A project with no pin, or a malformed one, fails.
+- Version: `bongos-headless --version` prints the program name and the version (a debug build prints
+  `X.Y.Z-dev (dev build)`); each run's `run.toml` records the version that ran it.
+- The words: `lanes`, `run`, `host`, `trigger`, `queue`, `pool`, `profile`, `wait`, `decision` and
+  `ledger` work as on the `bongos` command line, for example
+  `bongos-headless lanes start --project <checkout>`, `lanes status --json` and `host stop`. Any
+  other word exits 2 with the usage. `--project` takes a name, an id or a checkout path.
+- A project's `state.db` written by a newer bongos (a higher schema) is refused with one line naming
+  both schema numbers and exit 1, before anything is written.
+- Check: `script/bongos/headless-verify <APP_DIR>` runs one fixture project under `bin/bongos-headless`
+  and under `bin/bongos` (the app's headless mode), both with no display, and compares the runs field by
+  field; it exits 0 or 1.
+- Version bump: `script/bongos/bump-version <patch|minor|major>` sets the version in the two crates and
+  the lockfile for local development (`--show` prints it). Releases never run it: they take their
+  version from `BONGOS_RELEASE_VERSION`, and every archive and the binary's `--version` carry that one
+  number.
 
 ## Emacs keys
 
@@ -1855,10 +2597,11 @@ As in Emacs, prompts open in a one-line strip at the bottom of the window, below
 instead of a centered modal: M-x (the command palette), the file finder, the tab switcher, the
 Work prompts and questions, messages (the echo area) and the hint that lists what keys can follow a
 prefix. It is on by default. The matches show in a list above the strip and focus returns where
-it was when the prompt ends.
+it was when the prompt ends. The list rises above the status bar, and the strip line shows the
+match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name", "scratch_write_file", "scratch_overwrite"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -1924,6 +2667,30 @@ Three settings, under `scratch_buffers`:
 The prompts of this feature are `scratch_buffer_name`, `scratch_write_file` and `scratch_overwrite` in
 `minibuffer.enabled_for`.
 
+## Saving a scratch buffer
+
+With `scratch_buffers.save_flow` on (the default), C-x C-s (and C-x C-w) in a scratch buffer opens a
+save modal instead of asking for a path. It lists your projects, then `Make a new project`,
+`Save as a scratch note` and `Save as a file`; type to filter and RET to pick.
+
+- **A project or `Save as a scratch note`** asks for the note's name, then writes the note in that
+  project's notes folder (or in the scratch notes) and opens it in the tab of the scratch buffer.
+- **`Make a new project`** asks for the project's name first (the hint is `project-<n>`), then the
+  note's name. The project is made only on the last RET, so canceling makes nothing.
+- **`Save as a file`** asks for a path like before (`Write file: `).
+
+Canceling any step writes nothing. A failed write leaves the scratch buffer as it was, with its text.
+
+Two commands move a note that already exists: `notes: copy to other project` and `notes: move to
+other project` work on the project note or scratch note in the active editor or on a row of
+`scratch: list`. They pick the target project in the same modal and ask for a name, the note's own
+name being the hint. A move takes the tabs of the note with it; a taken name is refused. `project:
+set up` is listed with these commands, and `scratch: rename` is a scratch command.
+
+Set `scratch_buffers.save_flow` to `false` to get the plain path prompt back; the `notes:` copy and
+move commands and `project: set up` are then hidden from M-x. There are no key bindings for the
+new commands.
+
 ## Scratch notes
 
 Scratch notes are quick Markdown notes that live outside any project, for a thought you want to keep
@@ -1938,6 +2705,7 @@ is off the scratch commands are hidden from the command palette and only say `Sc
 | `scratch: sort` | ask by which field to sort the list |
 | `scratch: sort by created`, `scratch: sort by modified`, `scratch: sort by last opened` | sort by that field at once, without asking |
 | `scratch: delete` | delete the note on the list's row, or the note of the active tab |
+| `scratch: rename` | rename the note on the list's row, or the note of the active tab: the prompt starts with its current name, selected, and you type the new name; an invalid or taken name is refused and the prompt stays open |
 
 Keys under each profile (the leader is the one of [Keybinding profiles](#keybinding-profiles)):
 
@@ -1963,12 +2731,13 @@ C-p move the cursor, and home and end (alt-< and alt->) go to the first and last
   (1000 by default, held between 200 and 10000), and again when bongos quits.
 - **Sorting.** The list shows the newest first, by modified date until you choose otherwise. The
   choice is kept in `index.json`. A prefix argument (C-u) before a sort command reverses the order.
+- **Names.** A note has a name, and the list shows it. A note without one is asked for a name once, when you first save it through the save modal; `scratch: rename` changes it later.
 - **Delete.** `scratch: delete` asks `Delete note "<title>"? (yes or no)` and deletes only on `yes`.
   The file is removed, not moved to a trash.
 - **Index rebuild.** `index.json` is a cache of the files. If it is missing, or does not parse, it is
   rebuilt from the note files; a damaged one is first kept as `index.json.damaged`.
 - **Minibuffer.** The sort prompt and the delete question are in `minibuffer.enabled_for` as
-  `scratch_sort` and `scratch_delete`.
+  `scratch_sort`, `scratch_delete` and `scratch_rename`; the save modal's steps are `scratch_save_where`, `scratch_save_project` and `scratch_save_name`.
 
 ## Notes
 
@@ -2220,16 +2989,53 @@ sticky an agent wrote at the same time is never overwritten.
 | `diagram.palette` | `true` | the tool palette shows when a sketch opens |
 | `diagram.handoff_prompt` | a build prompt | what the message of send to chat starts with |
 | `diagram.export_scale` | `2` | pixels per diagram unit in a PNG export |
+| `diagram.publish` | `true` | publishing a diagram as a web page on; off hides its commands |
+| `diagram.publish_permalinks` | `false` | a box bound to code links to its lines on GitHub on the page |
+| `diagram.publish_hosts` | `["claude.ai"]` | the hosts a diagram may be published to |
+| `diagram.publish_timeout_secs` | `600` | seconds a publish may take before it gives up |
+| `diagram.suggestions.enabled` | `true` | autocomplete suggestions on |
+| `diagram.suggestions.call_cap` | `300` | the most model calls suggestions make |
+| `diagram.suggestions.model` | `claude-haiku-5-5` | the model that makes suggestions |
+| `diagram.suggestions.local_endpoint` | `null` | a local model endpoint; null uses the hosted model |
+| `diagram.suggestions.idle_ms` | `600` | milliseconds after the last edit before a suggestion is asked for |
+| `diagram.suggestions.turns_per_process` | `30` | suggestions one model process answers before a new one starts |
+| `diagram.suggestions.silence_after` | `20` | suggestions shown before going quiet when too few are accepted |
+| `diagram.suggestions.silence_min_accepted` | `1` | the fewest accepted among the last `silence_after` |
 
 They are also on the settings page under Diagrams.
 
 ### Export
 
-`C-c d e` exports the diagram in view (a review diagram too) as SVG or PNG: it asks for the format,
+`C-c d e` exports the diagram in view (a review diagram too) as SVG, PNG or HTML: it asks for the format,
 for the whole diagram or the selection when something is selected, and for a path
-(`exports/<slug>.svg` or `.png` in the task directory first); a file that exists asks before it is
+(`exports/<slug>.svg`, `.png` or `.html` in the task directory first); a file that exists asks before it is
 replaced. The picture covers the boxes and arrows with a margin of 16 units, and a PNG is the SVG
 at `diagram.export_scale` times its size.
+
+### Publishing diagrams
+
+`C-c d p` publishes the diagram in view as a self-contained web page and copies its address. The
+page loads nothing from outside. Before anything is sent a summary tab lists what the page holds
+and asks Cancel or Publish. The page goes up through a Claude chat that runs the `publish-diagram`
+skill, so publishing needs a Claude agent command (`chats.agents.claude.command`); with Codex alone
+it refuses, and `C-c d e` still writes the page as an HTML file (the third format it offers).
+
+- `C-c d p` publishes, or republishes: a diagram that was published before is updated in place and
+  keeps its address. The address and time are recorded in the diagram's file.
+- `C-c d w` opens the published page in the browser.
+- `C-c d u` unpublishes: it clears the record, then asks whether to delete the page ("Delete the
+  artifact") or keep it live, unlinked.
+- `C-c d l` marks a published diagram's row with "published" and its date and time.
+
+The settings are `diagram.publish` (on by default; off hides the commands), `diagram.publish_hosts`
+(the hosts an address may be on, `claude.ai` by default), `diagram.publish_permalinks` (bound
+boxes link to GitHub at the current commit) and `diagram.publish_timeout_secs`. In the Vim and VS Code
+keymaps the commands follow the usual rule (`space d p`, `ctrl-k b d p`; `cmd-k b d p` on macOS).
+
+Privacy: only what an agent may already read is published. A human-only diagram (`C-c d h`) is
+refused, and a human-only note or sticky is never in the page, whatever the export or publish asks
+for. A copy made by `diagram: duplicate diagram` is as private as its original, and does not
+inherit its page.
 
 ### Send to chat
 
@@ -2240,6 +3046,22 @@ notes, followed by `diagram.handoff_prompt`. `RET` sends and submits it. The out
 line and is never to be edited): every box, arrow, group and note, with kinds, labels and the
 decisions a box still needs. A human-only sketch (`C-c d h`) is refused, and its outline and sticky
 notes are human-only from the moment they exist.
+
+## Diagram suggestions
+
+While a diagram sits idle, bongos proposes the next boxes, edges and titles as ghosts, drawn dimmed
+on the canvas. `Tab` accepts the ghost in view, `M-]` and `M-[` show the next and the previous
+proposal. A box title being typed in a sketch is completed the
+same way, and `M-]` and `M-[` there cycle the proposals instead of the edit predictions of an editor.
+`C-c d s` turns suggestions on or off.
+
+Suggestions use your Claude CLI login, so there is nothing to configure; with
+`diagram.suggestions.local_endpoint` set to the address of a local model they go there instead. The
+settings, all under `diagram.suggestions` and on the settings page under Diagrams (user level
+only), are listed in the table of the freeform diagram settings. `call_cap` is the most model calls
+suggestions make (300 by default), and `idle_ms` is how long a diagram sits idle before one is
+asked for. Suggestions silence themselves when they are not wanted: after `silence_after` (20)
+shown with fewer than `silence_min_accepted` (1) accepted, they stop.
 
 ## Rich markdown
 
@@ -2509,7 +3331,7 @@ nothing is cloned or built until you choose Install.
 
 The status line shows each install as it goes ("Swift extension: building (12s)"), a failure
 with Show log and Dismiss, and "Swift installed" for a few seconds after one finishes. Installed
-extensions are also on the Extensions page (`zed: extensions`), with their source URL and short
+extensions are also on the Extensions page (`bongos: extensions`), with their source URL and short
 commit and Update, Rebuild and Remove buttons.
 
 Settings:
@@ -2618,6 +3440,8 @@ extensions.
 Linear (`api.linear.app`) is contacted only when `linear.enabled` is on (the default) and a token
 is set, for a linked task or a Linear command. The token is stored in the credential store and
 never written to a log or a file.
+
+Slack: `slack.com`, only after you connect and run a Slack command, step or chat request, with your token.
 
 Notion: api.notion.com, only when you run a notion: command or add a Notion link, with your token.
 
@@ -2754,6 +3578,61 @@ JetBrains and stay under JetBrains' terms.
   point `lsp.kotlin.binary.path` at a server you installed yourself.
 - `kotlin.log` in the logs directory records each install and every fallback from IntelliJ to
   kotlin-lsp.
+
+## What bongos removed from Zed
+
+- **Themes.** Only three themes ship: The Inner Light, True Dark and Worker Bee Dark. A settings file
+  that names another theme (such as "One Dark") still loads; bongos falls back to the default.
+- **Icon theme.** There is one icon theme, named bongos, and no `icon_theme` setting. An old
+  `icon_theme` key is ignored.
+- **Zed import.** The Import Zed Settings command and menu entry are gone.
+- **SSH remoting.** The remote connection and remote server crates are deleted, along with WSL and dev
+  container connections and the `ssh_connections`, `wsl_connections`, `dev_container_connections` and
+  `read_ssh_config` settings. Recent projects list local projects only.
+- **REPL.** The Jupyter REPL, its commands and the `jupyter` and `repl` settings are gone.
+- **Other removed settings.** `calls`, the title bar sign-in keys (`show_onboarding_banner`,
+  `show_user_picture`, `show_user_menu`, `show_sign_in`), `telemetry`, `auto_update`, `server_url`,
+  `collaboration_panel` and the audio input device. Old files that still hold these keys load without an
+  error; the keys do nothing.
+- **Links.** Buttons, banners and messages that pointed at Zed documentation, the extension marketplace
+  or other Zed pages are removed.
+
+### The string check
+
+`script/bongos/check-strings` keeps the word "zed" out of what a user can see. The scanner,
+`script/bongos/check_strings.py`, counts one hit per line for the case-insensitive word `zed` when it is not
+next to a letter, digit or underscore (`zed_actions` and `ZED_TERM` do not count). It reads:
+
+- Rust string literals under `crates/` (normal, byte and raw, across lines; comments are skipped, and
+  test files and `tests`, `test_data`, `fixtures` and `benches` directories are left out). Doc comments also
+  count in `settings_content`, `zed_actions`, `workspace` and `agent_ui`, because they become schema and
+  action descriptions;
+- every line of the JSON in `assets/settings` and `assets/keymaps`;
+- shipped markdown: `assets/**/*.md`, `crates/*/builtin/**/*.md` and any `.md` named in an `include_str!`.
+
+`script/bongos/strings-allow.txt` lists the files that may still hit. A line reads
+`<path> <max> <kind>: <reason>`, where the kind is one of:
+
+- `permanent`: a stored id, wire name, ABI, provenance or test fixture that cannot change;
+- `service`: a value a service stops working without, such as a download URL or a header it validates;
+- `queued-fix`: a hit that a queued fix already owns.
+
+To allow a new hit, add a line for its file with the exact count and a one-sentence reason, for example
+`crates/example/src/lib.rs 2 permanent: the stored id "zed-test" in saved data`. A file over its max, a file
+with hits that is not listed, and a line with a missing kind or reason all fail the check. A lower count
+or a listed file with no hits is only reported: lower the max, or delete the line. `check-strings --list`
+prints every count found, and `check-strings --self-test` runs the scanner on the fixtures.
+
+### Settings row guards
+
+The settings page has tests, in `crates/settings_ui/src/row_guard_tests.rs`, that stop removed settings
+from coming back as rows:
+
+- every row's key must be read by code outside the `settings`, `settings_content`, `settings_json` and
+  `settings_ui` crates, or be listed in `ROWS_WITHOUT_READER` with a reason;
+- no key may appear on two pages, unless it is listed in `KEYS_ON_TWO_PAGES` with a reason.
+
+Run them with `BONGOS_TEST_FILTER=row_guard script/bongos/test settings_ui`.
 
 ## Layout
 

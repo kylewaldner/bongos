@@ -533,7 +533,9 @@ fn binding_is_unbound_by_unbind(
                     .action()
                     .as_any()
                     .downcast_ref::<gpui::Unbind>()
-                    .is_some_and(|unbind| unbind.0.as_ref() == binding.action().name())
+                    .is_some_and(|unbind| {
+                        gpui::action_name_refers_to(&unbind.0, binding.action().name())
+                    })
                 && disabled_binding_matches_context(disabled_binding, binding)
         })
 }
@@ -4201,6 +4203,20 @@ mod tests {
             1,
             &unbind_then_binding,
         ));
+
+        let binding_then_unbind = vec![&binding, &unbind];
+        assert!(binding_is_unbound_by_unbind(
+            &binding,
+            0,
+            &binding_then_unbind,
+        ));
+    }
+
+    #[test]
+    fn binding_is_unbound_by_unbind_written_with_aliased_namespace() {
+        let binding = gpui::KeyBinding::new("tab", zed_actions::OpenKeymap, None);
+        assert_eq!(binding.action().name(), "bongos::OpenKeymap");
+        let unbind = gpui::KeyBinding::new("tab", gpui::Unbind("zed::OpenKeymap".into()), None);
 
         let binding_then_unbind = vec![&binding, &unbind];
         assert!(binding_is_unbound_by_unbind(

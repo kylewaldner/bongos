@@ -3,16 +3,22 @@
 //!
 //! Sources: `task.goal`, `task.plan` (the task's `plan.md` when shared, else the nearest ancestor's
 //! shared one), `task.artifacts` (the task's shared artifacts; a human-only artifact is never
-//! listed), `task.pr`, `task.prs`, `task.base`, `task.branch`, `task.merge_is_ship`, `todo.name`
+//! listed), `task.pr`, `task.prs`, `task.base`, `task.branch`, `task.merge_is_ship`, `task.merge_method` (the task repository's declared `squash`, `merge` or
+//! `rebase`, `squash` when none is declared), `task.group_branch.name`, `.landing`,
+//! `.base`, `.default_branch` and `.landing_retries` (the task's own `[group_branch]`, else that of the
+//! nearest branch-owning group above it), `todo.name`
 //! and `literal:<text>`. An override for an input's name wins over its source. A required input
 //! with no value is `missing`.
 
 use std::collections::BTreeMap;
 
 use bongos_work_model::artifacts::task_artifacts;
+use bongos_work_model::groups::{
+    ProjectGroupDefaults, branch_group_of, is_branch_group, project_defaults,
+};
 use bongos_work_model::layout::PLAN_FILE;
 use bongos_work_model::store::{Task, WorkTree};
-use bongos_work_model::{TaskFile, Visibility};
+use bongos_work_model::{LandingMode, TaskFile, Visibility};
 use serde::{Deserialize, Serialize};
 
 use crate::definition::Definition;
@@ -79,6 +85,19 @@ pub fn resolve(
     todo: Option<usize>,
     overrides: &BTreeMap<String, InputValue>,
 ) -> Result<Vec<Input>, NoTaskInput> {
+    resolve_declared(definition, task, tree, todo, overrides, None)
+}
+
+/// [`resolve`] with the merge method the task's repository declares, which `task.merge_method`
+/// reads (the pure work tree does not hold the repositories' declarations).
+pub fn resolve_declared(
+    definition: &Definition,
+    task: Option<&Task>,
+    tree: &WorkTree,
+    todo: Option<usize>,
+    overrides: &BTreeMap<String, InputValue>,
+    merge_method: Option<&str>,
+) -> Result<Vec<Input>, NoTaskInput> {
     definition
         .inputs
         .iter()
@@ -87,7 +106,9 @@ pub fn resolve(
                 Some(value) => (Some(value.clone()), OVERRIDE_SOURCE.to_string()),
                 None => {
                     let value = match task {
-                        Some(task) => source_value(&input.from, task, tree, todo),
+                        Some(task) => {
+                            source_value_declared(&input.from, task, tree, todo, merge_method)
+                        }
                         None if reads_task(&input.from) => {
                             return Err(NoTaskInput {
                                 input: input.name.clone(),
@@ -123,6 +144,20 @@ pub fn source_value(
     tree: &WorkTree,
     todo: Option<usize>,
 ) -> Option<InputValue> {
+    source_value_declared(source, task, tree, todo, None)
+}
+
+/// The merge methods a repository may declare.
+pub const MERGE_METHODS: [&str; 3] = ["squash", "merge", "rebase"];
+
+/// [`source_value`] with the merge method the task's repository declares.
+pub fn source_value_declared(
+    source: &str,
+    task: &Task,
+    tree: &WorkTree,
+    todo: Option<usize>,
+    merge_method: Option<&str>,
+) -> Option<InputValue> {
     if let Some(value) = literal(source) {
         return Some(value);
     }
@@ -148,15 +183,73 @@ pub fn source_value(
         }
         "task.base" => field(|file| file.base.as_deref()),
         "task.branch" => field(|file| file.branch.as_deref()),
+        "task.merge_method" => Some(InputValue::Text(
+            merge_method
+                .map(str::trim)
+                .filter(|method| MERGE_METHODS.contains(method))
+                .unwrap_or(MERGE_METHODS[0])
+                .to_string(),
+        )),
         "task.merge_is_ship" => file
             .and_then(|file| file.merge_is_ship)
             .map(InputValue::Bool),
+        "task.group_branch.name"
+        | "task.group_branch.landing"
+        | "task.group_branch.base"
+        | "task.group_branch.default_branch"
+        | "task.group_branch.landing_retries" => group_branch_value(source, task, tree),
         "todo.name" => text(
             todo.and_then(|index| file?.todos.get(index))
                 .map(|todo| todo.name.as_str()),
         ),
         _ => None,
     }
+}
+
+/// The `[task_groups]` defaults of the project that holds `group`; none when it has no readable
+/// ones.
+fn project_defaults_of(group: &Task, tree: &WorkTree) -> ProjectGroupDefaults {
+    tree.projects
+        .iter()
+        .find(|project| project.task.walk().iter().any(|task| task.dir == group.dir))
+        .and_then(|project| project.file.as_ref())
+        .and_then(|file| project_defaults(file).ok())
+        .unwrap_or_default()
+}
+
+/// A `task.group_branch.*` source: read from the task's own `[group_branch]` when it is a
+/// branch-owning group, else from the nearest branch-owning group above it. `default_branch` is
+/// that group's `base`; `landing` and `landing_retries` are the group's own, else its project's
+/// `[task_groups]` default (no value otherwise, so a reader falls back to the user's setting).
+fn group_branch_value(source: &str, task: &Task, tree: &WorkTree) -> Option<InputValue> {
+    let group = if is_branch_group(task) {
+        task
+    } else {
+        branch_group_of(task, tree)?
+    };
+    let file = group.file.as_ref()?;
+    let declared = file.group_branch.as_deref()?;
+    let project = project_defaults_of(group, tree);
+    let text = match source {
+        "task.group_branch.name" => Some(declared.name.trim().to_string()),
+        "task.group_branch.landing" => declared.landing.or(project.landing).map(|landing| {
+            match landing {
+                LandingMode::Direct => "direct",
+                LandingMode::PullRequest => "pull-request",
+            }
+            .to_string()
+        }),
+        "task.group_branch.base" => file.base.as_deref().map(|base| base.trim().to_string()),
+        "task.group_branch.default_branch" => {
+            file.base.as_deref().map(|base| base.trim().to_string())
+        }
+        "task.group_branch.landing_retries" => declared
+            .landing_retries
+            .or(project.landing_retries)
+            .map(|retries| retries.to_string()),
+        _ => None,
+    };
+    text.filter(|text| !text.is_empty()).map(InputValue::Text)
 }
 
 fn list(items: Vec<String>) -> Option<InputValue> {

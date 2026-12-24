@@ -11,10 +11,10 @@ use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use ::fs::RealFs;
-use bongos_chat::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
+use bongos_chat_engine::{ChatLaunchExtras as _, ChatLaunchInfo, LaunchExtras};
 use bongos_chat_model::Agent;
 use bongos_mcp_model::{
-    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, host_socket_file_name,
+    Clock, SOCKET_ENV, SessionKind, SocketDirInputs, TOKEN_ENV, TOOLS, host_socket_file_name,
     socket_file_name,
 };
 use bongos_work::{WorkDirs, WorkSettings, WorkStore, WorkStoreEvent};
@@ -259,6 +259,7 @@ impl Env {
             project: Some(self.project.clone()),
             mcp_scope: self.project.join(task),
             scope: bongos_workflow_model::McpScope::Task,
+            own_subtree_edits: false,
             try_dir: self.base.join("tries").join(run),
         }
     }
@@ -401,7 +402,7 @@ async fn server_off_has_no_socket_token_or_seams(cx: &mut TestAppContext) {
     // No socket, log or token directory was made.
     assert!(!data.exists());
     assert!(env.node_slot.lock().is_empty());
-    cx.update(|cx| assert!(!bongos_chat::has_launch_extras(cx)));
+    cx.update(|cx| assert!(!bongos_chat_engine::has_launch_extras(cx)));
     let token = env.service.update(cx, |service, _| service.manual_token());
     assert_eq!(token.unwrap_err(), SERVER_OFF);
     assert_eq!(
@@ -419,12 +420,12 @@ async fn server_off_has_no_socket_token_or_seams(cx: &mut TestAppContext) {
         .service
         .update(cx, |service, _| service.manual_token())
         .unwrap();
-    cx.update(|cx| assert!(bongos_chat::has_launch_extras(cx)));
+    cx.update(|cx| assert!(bongos_chat_engine::has_launch_extras(cx)));
     set_enabled(cx, false);
     env.status_becomes(cx, ServerStatus::Off).await;
     assert!(!socket.exists());
     assert_eq!(*env.node_slot.lock(), vec![true, false]);
-    cx.update(|cx| assert!(!bongos_chat::has_launch_extras(cx)));
+    cx.update(|cx| assert!(!bongos_chat_engine::has_launch_extras(cx)));
     env.service.read_with(cx, |service, _| {
         assert!(service.registry().lookup(manual.expose_secret()).is_none());
         assert!(service.socket_path().is_none());
@@ -447,7 +448,7 @@ async fn server_start_failure_is_down_and_seams_answer_the_reason(cx: &mut TestA
     assert!(reason.contains("open to other users"), "{reason}");
     // The chat seam is installed and answers the reason: the chat runtime logs it and launches
     // the chat without the server.
-    cx.update(|cx| assert!(bongos_chat::has_launch_extras(cx)));
+    cx.update(|cx| assert!(bongos_chat_engine::has_launch_extras(cx)));
     assert_eq!(
         env.launch_chat(cx, "c-1", Some("t-1")).err().unwrap(),
         reason
@@ -851,6 +852,7 @@ async fn server_seams_render_configs_and_attribute_writes(cx: &mut TestAppContex
             node: "work#1".into(),
             workflow: "ship".into(),
             scope: bongos_mcp_model::Scope::Task,
+            own_subtree_edits: false,
         }
     );
     assert_eq!(
@@ -881,6 +883,38 @@ async fn server_seams_render_configs_and_attribute_writes(cx: &mut TestAppContex
 }
 
 #[gpui::test]
+async fn headless_server_socket_serves_the_tool_list(cx: &mut TestAppContext) {
+    // The engine host's server, built from this crate alone (no UI crate): a node of a run
+    // connects to the socket and lists the tools.
+    let env = Env::new(cx, true, true).await;
+    env.status_becomes(cx, ServerStatus::Up { clients: 0 })
+        .await;
+    let output = env.launch_node(cx, "run-1", "t-1").unwrap();
+    let (socket, token) = reach(&output.config);
+    let reply = off_thread(move || {
+        let mut client = Client::connect(&socket, &token, false).unwrap();
+        client.initialize();
+        client.request("tools/list", json!({}))
+    })
+    .await;
+    let names: Vec<&str> = reply["result"]["tools"]
+        .as_array()
+        .expect("a tool list")
+        .iter()
+        .filter_map(|tool| tool["name"].as_str())
+        .collect();
+    assert!(names.contains(&"report_outcome"), "{reply}");
+    assert!(
+        names.len() >= 2
+            && names
+                .iter()
+                .all(|name| TOOLS.iter().any(|spec| spec.name == *name)),
+        "{reply}"
+    );
+    drop(output);
+}
+
+#[gpui::test]
 async fn server_engine_host_node_reports_to_its_own_engine(cx: &mut TestAppContext) {
     // The engine host's server: no chat seam, a memory-only log, and the host's own engine.
     let env = Env::new(cx, true, true).await;
@@ -888,7 +922,7 @@ async fn server_engine_host_node_reports_to_its_own_engine(cx: &mut TestAppConte
         .await;
     cx.update(|cx| {
         cx.set_global(WorkflowEngine::new(LayerDirs::default()));
-        assert!(!bongos_chat::has_launch_extras(cx));
+        assert!(!bongos_chat_engine::has_launch_extras(cx));
     });
     assert_eq!(*env.node_slot.lock(), vec![true]);
     let socket = env.socket(cx);
@@ -941,6 +975,7 @@ fn node_identity_follows_the_workflows_mcp_scope() {
         project: Some(PathBuf::from("/p/files")),
         mcp_scope: PathBuf::from("/p/files/t-1"),
         scope,
+        own_subtree_edits: false,
         try_dir: PathBuf::from("/p/tries"),
     };
     let scope_of = |scope| match node_identity(&info(scope)).kind {
@@ -1017,4 +1052,37 @@ async fn server_stop_reports_the_status(cx: &mut TestAppContext) {
             reason: SERVER_STOPPED.to_string()
         }
     );
+}
+
+struct FakeSessions(Vec<String>);
+
+impl ChatSessions for FakeSessions {
+    fn task_id(&self, _: &str, _: &App) -> Option<String> {
+        None
+    }
+
+    fn running_ids(&self, _: &App) -> Vec<String> {
+        self.0.clone()
+    }
+
+    fn observe(&self, _: Box<dyn Fn(&str, bool, &mut App) + 'static>, _: &mut App) -> Subscription {
+        Subscription::new(|| {})
+    }
+}
+
+#[gpui::test]
+fn running_chats_without_chat_sessions_is_no_session(cx: &mut TestAppContext) {
+    cx.update(|cx| assert!(running_chats(cx).is_none()));
+}
+
+#[gpui::test]
+fn running_chats_reads_the_installed_chat_sessions(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        bongos_chat_engine::sessions::set_global(
+            Arc::new(FakeSessions(vec!["chat-1".to_string()])),
+            cx,
+        );
+        let (_, live) = running_chats(cx).expect("sessions are installed");
+        assert_eq!(live, HashSet::from(["chat-1".to_string()]));
+    });
 }

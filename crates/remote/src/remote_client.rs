@@ -1128,15 +1128,14 @@ impl RemoteClient {
     /// Creates a mock connection pair for testing.
     ///
     /// This is the recommended way to create mock remote connections for tests.
-    /// It returns the `MockConnectionOptions` (which can be passed to create a
-    /// `HeadlessProject`), an `AnyProtoClient` for the server side and a
+    /// It returns the `MockConnectionOptions`, an `AnyProtoClient` for the server side and a
     /// `ConnectGuard` for the client side which blocks the connection from
     /// being established until dropped.
     ///
     /// # Example
     /// ```ignore
     /// let (opts, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
-    /// // Set up HeadlessProject with server_session...
+    /// // Serve the server side of the test on server_session...
     /// drop(connect_guard);
     /// let client = RemoteClient::fake_client(opts, cx).await;
     /// ```
@@ -1171,7 +1170,7 @@ impl RemoteClient {
     /// Creates a `RemoteClient` connected to a mock server.
     ///
     /// Call `fake_server` first to get the connection options, set up the
-    /// `HeadlessProject` with the server session, then call this method
+    /// server side of the test with the server session, then call this method
     /// to create the client.
     #[cfg(any(test, feature = "test-support"))]
     pub async fn connect_mock(

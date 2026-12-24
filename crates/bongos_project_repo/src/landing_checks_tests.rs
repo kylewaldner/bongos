@@ -271,6 +271,182 @@ fn a_task_started_while_the_change_waits_is_refused() {
 }
 
 #[test]
+fn a_nested_group_branch_is_refused_and_a_project_without_one_lands_unchanged() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = copy_author();
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "gamma", "c1");
+    let LandingResult::Checked { checks, .. } = check_only(&repo, &copy) else {
+        panic!("expected check results");
+    };
+    assert!(
+        checks
+            .iter()
+            .any(|result| result.check == "group-branches" && result.outcome == CheckOutcome::Pass),
+        "{checks:?}"
+    );
+
+    // A branch on the top group and on a task below it.
+    let branch = "\n[group_branch]\nname = \"feature\"\n";
+    write_definition(
+        &copy,
+        "task.toml",
+        &format!(
+            "{}{branch}",
+            crate::test_support::definition_toml("g1", "Invoicing", "other", &[])
+        ),
+    );
+    write_definition(
+        &copy,
+        "tasks/report/task.toml",
+        &format!(
+            "{}{branch}",
+            crate::test_support::definition_toml("l2", "Report", "other", &[])
+        ),
+    );
+    let reasons = refusals(land(&repo, &copy, &author));
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.starts_with("group-branches:")),
+        "{reasons:?}"
+    );
+}
+
+/// A prefetch that answers the finish facts `started` (group ids), or fails when `fail` is set,
+/// and keeps the branch groups of each tree it was handed.
+#[derive(Default)]
+struct FakeFinishes {
+    started: Vec<String>,
+    fail: bool,
+    seen: parking_lot::Mutex<Vec<Vec<String>>>,
+}
+
+struct StartedFinishes(Vec<String>);
+
+impl crate::LiveSource for StartedFinishes {
+    fn name(&self) -> &str {
+        "fake-groups"
+    }
+
+    fn started(&self, _task_id: &str) -> bool {
+        false
+    }
+
+    fn group_finish_started(&self, group_id: &str) -> bool {
+        self.0.iter().any(|id| id == group_id)
+    }
+}
+
+impl crate::LivePrefetch for FakeFinishes {
+    fn fetch(
+        &self,
+        _repo: &crate::ProjectRepo,
+        new: &bongos_project_repo_model::DefinitionTree,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<Arc<dyn crate::LiveSource>>> {
+        let groups = new
+            .nodes()
+            .into_iter()
+            .filter(|node| node.definition.group_branch.is_some())
+            .map(|node| node.definition.id.clone())
+            .collect();
+        self.seen.lock().push(groups);
+        let answer: anyhow::Result<Arc<dyn crate::LiveSource>> = if self.fail {
+            Err(anyhow::anyhow!("the group records could not be read"))
+        } else {
+            Ok(Arc::new(StartedFinishes(self.started.clone())))
+        };
+        Box::pin(futures::future::ready(answer))
+    }
+}
+
+/// Lands the branch group `feature` (`f1`) with the child `a` (`a1`) under the top group.
+fn with_branch_group(repo: &crate::ProjectRepo) {
+    let author = person();
+    let setup = new_copy(repo, "amber-otter-0001", &author);
+    write_definition(
+        &setup,
+        "tasks/feature/task.toml",
+        &format!(
+            "{}\n[group_branch]\nname = \"feature\"\n",
+            crate::test_support::definition_toml("f1", "Feature", "other", &[])
+        ),
+    );
+    write_definition(
+        &setup,
+        "tasks/feature/tasks/a/task.toml",
+        &crate::test_support::definition_toml("a1", "a", "other", &[]),
+    );
+    landed(land(repo, &setup, &author));
+}
+
+fn add_child(repo: &crate::ProjectRepo) -> crate::WorkingCopy {
+    let copy = new_copy(repo, "calm-heron-0002", &person());
+    write_definition(
+        &copy,
+        "tasks/feature/tasks/b/task.toml",
+        &crate::test_support::definition_toml("b1", "b", "other", &[]),
+    );
+    copy
+}
+
+#[test]
+fn a_child_added_after_the_group_finish_started_is_refused_with_the_prefetched_fact() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    with_branch_group(&repo);
+    let finishes = Arc::new(FakeFinishes {
+        started: vec!["f1".to_string()],
+        ..FakeFinishes::default()
+    });
+    repo.add_live_prefetch(finishes.clone());
+    let old = main_commit(&repo);
+    let copy = add_child(&repo);
+    let reasons = refusals(land(&repo, &copy, &person()));
+    let expected = bongos_project_repo_model::checks::group_finish_has_started("feature");
+    assert!(
+        reasons
+            .iter()
+            .any(|reason| reason.starts_with("group-branches:") && reason.contains(&expected)),
+        "{reasons:?}"
+    );
+    assert_eq!(main_commit(&repo), old);
+    // The facts were read for the new tree's branch groups, before the checks ran.
+    let seen = finishes.seen.lock().clone();
+    assert!(!seen.is_empty());
+    assert!(
+        seen.iter().all(|groups| groups == &vec!["f1".to_string()]),
+        "{seen:?}"
+    );
+}
+
+#[test]
+fn a_failed_read_of_the_prefetched_facts_fails_the_landing() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    with_branch_group(&repo);
+    repo.add_live_prefetch(Arc::new(FakeFinishes {
+        fail: true,
+        ..FakeFinishes::default()
+    }));
+    let old = main_commit(&repo);
+    let copy = add_child(&repo);
+    let error = block_on(land_as(
+        &repo,
+        &copy.change_id,
+        request("land it", &person()),
+        start(),
+    ))
+    .unwrap_err();
+    assert!(
+        format!("{error:#}").contains("the group records could not be read"),
+        "{error:#}"
+    );
+    assert_eq!(main_commit(&repo), old);
+}
+
+#[test]
 fn a_secret_pattern_in_changed_text_is_refused_without_quoting_it() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);

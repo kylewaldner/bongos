@@ -12,8 +12,11 @@ workspace = true
 path = "src/gpui_linux.rs"
 
 [features]
-default = ["wayland", "x11"]
+default = ["wayland", "x11", "keyring"]
 test-support = ["gpui/test-support"]
+# The system keyring (Secret Service) for credentials. Without it, credential calls fail with
+# "keyring not available in this build"; the headless binary leaves it off.
+keyring = ["dep:oo7"]
 wayland = [
     "bitflags",
     "gpui_wgpu",
@@ -75,11 +78,13 @@ strum.workspace = true
 url.workspace = true
 uuid.workspace = true
 
-# Always used
+# Keyring
 oo7 = { version = "0.6", default-features = false, features = [
     "async-std",
     "native_crypto",
-] }
+], optional = true }
+
+# Always used
 calloop = "0.14.3"
 raw-window-handle = "0.6"
 

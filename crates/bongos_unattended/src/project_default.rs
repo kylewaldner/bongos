@@ -2,7 +2,7 @@
 //! default `unattended_runs.runs_unattended`. Lane, trigger and queue starts read it through the
 //! seams of the lanes and the engine.
 
-use bongos_work::OpenProjectRepos;
+use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow::ProjectUnattended;
 use bongos_workflow::UnattendedTextsSource;
 use gpui::App;

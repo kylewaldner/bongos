@@ -1,26 +1,35 @@
-//! The app side of bongos workflows (feature 20): the `workflows` settings, the `workflow`
-//! actions (hidden from the command palette while `workflows.enabled` is false), the engine with
-//! its run lifecycle, the `workflows` live-modes and needs-you sources, gate toasts and the
-//! status bar item. Workflows are on by default, and enabling starts nothing by itself. While
-//! `workflows.enabled` is false each handler only says that workflows are off, nothing is read or
-//! written and no run starts.
+//! The engine of bongos workflows (feature 20): the `workflows` settings, the engine with its run
+//! lifecycle, the `workflows` live-modes and needs-you sources, and what the views show of a run,
+//! which needs no window. The views themselves (the `workflow` actions, gate toasts, run view,
+//! Runs panel and status bar item) live outside this crate and are reached through
+//! [`ViewHooks`]. Workflows are on by default, and enabling starts nothing by itself. While
+//! `workflows.enabled` is false nothing is read or written and no run starts.
 
-mod actions;
+pub mod actions;
 pub mod admission;
 pub mod agent_confinement;
+pub mod builtin_group_give_back;
+pub mod builtin_group_guard;
+pub mod builtin_group_update;
+pub mod builtin_land_group;
 pub mod builtin_merge;
 pub mod builtin_nodes;
+pub mod builtin_publish;
 pub mod builtin_run;
 pub mod builtin_wait;
-mod commands;
+pub mod commands;
 pub mod completion;
 pub mod consent;
+pub mod deferred_approval;
 pub mod definitions;
+pub mod detached;
 pub mod dispatch;
 mod dispatch_agent;
 mod dispatch_program;
-mod engine;
+pub mod engine;
 pub mod env_waits;
+pub mod fan_placement;
+pub mod gate_policy;
 pub mod gates;
 pub mod graph_edits;
 pub mod landing;
@@ -31,12 +40,12 @@ pub mod merge_repos;
 pub mod model_routing;
 pub mod node_status;
 pub mod outcomes;
-pub mod picker;
 pub mod prereq_waits;
 pub mod process;
 pub mod project_sources;
 mod project_unattended;
 pub mod remote;
+pub mod repo_access;
 pub mod repo_trees;
 pub mod reports;
 pub mod run_end_checks;
@@ -53,13 +62,15 @@ mod settings;
 pub mod shipped;
 pub mod sources;
 mod start_overrides;
-mod start_preflight;
+pub mod start_preflight;
 pub mod start_refusal;
 pub mod status_item;
 pub mod summary;
-mod surface;
 pub mod task_link;
+#[cfg(any(test, feature = "test-support"))]
+pub mod test_world;
 pub mod tool_policy;
+mod view_hooks;
 pub mod wait_arrival;
 pub mod workflow_tests;
 pub mod worktrees;
@@ -67,9 +78,6 @@ pub mod worktrees;
 use ::settings::Settings as _;
 use gpui::App;
 
-pub use actions::{
-    WorkflowToast, action_types, init_palette, register, unattended_action_types, workflow,
-};
 pub use admission::{
     Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
     register_admission,
@@ -77,6 +85,7 @@ pub use admission::{
 pub use bongos_workflow_model::record::RepoTree;
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
+pub use deferred_approval::{DeferredApprovalHook, DeferredRefusal, DeferredRelease};
 pub use definitions::{ValidationHook, ValidationHooks};
 pub use engine::{
     EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, StartOutcome,
@@ -100,22 +109,21 @@ pub use remote::{
 };
 pub use reports::{Deletions, UnattendedRules};
 pub use run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
-pub use runs_panel::{RunsPanel, init_surface};
-pub use runtime::{ProcessOutput, ProcessRequest};
+pub use runtime::{ProcessOutput, ProcessRequest, RunFacts};
 pub use settings::WorkflowsSettings;
 pub use start_preflight::{
     ProjectId, REFUSAL as PROFILE_REFUSAL, StartPreflight, StartPreflights, refusal_text,
     refused_problems, summary as refusal_summary,
 };
 pub use start_refusal::{OnRefusal, RefusalChoice, StartRefusalPolicy};
-pub use status_item::WorkflowStatus;
 pub use summary::{
     ChoiceReader, ChoiceWriter, StartChoice, StartPreview, SummaryChoices, SummaryFacts,
     SummaryLine, SummaryLines,
 };
+pub use view_hooks::ViewHooks;
 
 /// Registers the `workflows` settings and, when `workflows.enabled` is already true, creates the
-/// [`WorkflowEngine`]; while it is false nothing is read or written. Call before [`init_palette`].
+/// [`WorkflowEngine`]; while it is false nothing is read or written. Call before the views' init.
 pub fn init(cx: &mut App) {
     WorkflowsSettings::register(cx);
     landing::register(cx);
@@ -151,15 +159,21 @@ fn init_test_job_roots() {
 }
 
 #[cfg(test)]
-mod actions_tests;
-#[cfg(test)]
 mod admission_tests;
+#[cfg(test)]
+mod builtin_group_give_back_tests;
+#[cfg(test)]
+mod builtin_group_guard_tests;
+#[cfg(test)]
+mod builtin_group_update_tests;
+#[cfg(test)]
+mod builtin_land_group_tests;
+#[cfg(test)]
+mod builtin_publish_tests;
 #[cfg(test)]
 mod builtin_run_tests;
 #[cfg(test)]
 mod builtin_wait_tests;
-#[cfg(test)]
-mod commands_tests;
 #[cfg(test)]
 mod definitions_tests;
 #[cfg(test)]
@@ -172,6 +186,10 @@ mod drain_tests;
 mod env_waits_tests;
 #[cfg(test)]
 mod extra_policy_tests;
+#[cfg(test)]
+mod fan_placement_tests;
+#[cfg(test)]
+mod gate_policy_tests;
 #[cfg(test)]
 mod graph_edits_tests;
 #[cfg(test)]
@@ -193,6 +211,8 @@ mod prereq_waits_tests;
 #[cfg(test)]
 mod program_tests;
 #[cfg(test)]
+mod repo_access_tests;
+#[cfg(test)]
 mod reports_tests;
 #[cfg(test)]
 mod runner_claude_tests;
@@ -201,18 +221,26 @@ mod runner_claude_usage_tests;
 #[cfg(test)]
 mod runner_codex_tests;
 #[cfg(test)]
+mod runs_panel_tests;
+#[cfg(test)]
 mod runtime_tests;
 #[cfg(test)]
 mod sandbox_scenario_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod ship_group_tests;
+#[cfg(test)]
 mod shipped_review_tests;
 #[cfg(test)]
 mod shipped_tests;
 #[cfg(test)]
+mod start_gate_tests;
+#[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
 mod verify_runtime_tests;
+#[cfg(test)]
+mod view_hooks_tests;
 #[cfg(test)]
 mod worktree_tests;

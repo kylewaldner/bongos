@@ -17,6 +17,11 @@ pub struct Template {
     pub description: &'static str,
 }
 
+/// The name of the shipped `ship PR` workflow.
+pub const SHIP_PR: &str = "ship PR";
+/// The name of the shipped `babysit PR` workflow.
+pub const BABYSIT_PR: &str = "babysit PR";
+
 /// The shipped definitions, in the order the `workflow: new` list shows them.
 pub const TEMPLATES: &[Template] = &[
     Template {
@@ -30,12 +35,12 @@ pub const TEMPLATES: &[Template] = &[
         description: "One agent implements the current todo",
     },
     Template {
-        name: "ship PR",
+        name: SHIP_PR,
         dir: "ship-pr",
         description: "Rebase when the parent PR merged, wait for CI and fix it, ask before merging, merge and wait for the deploy",
     },
     Template {
-        name: "babysit PR",
+        name: BABYSIT_PR,
         dir: "babysit-pr",
         description: "Watch a pull request: fix red CI (at most five passes), ask before merging when it is green",
     },
@@ -64,7 +69,37 @@ pub const TEMPLATES: &[Template] = &[
         dir: "diagram-code",
         description: "Draw a diagram of some code as a draft the diagram canvas checks, lays out and opens",
     },
+    Template {
+        name: UPDATE_GROUP,
+        dir: "update-group",
+        description: "Merge the default branch into a group's branch, resolve a conflict with an agent in the run's tree, and give the run back to the group branch",
+    },
+    Template {
+        name: DESIGN_GROUP,
+        dir: "design-group",
+        description: "Plan a group's steps with an agent, create them under the group in one call, and give the design documents back to the group branch",
+    },
+    Template {
+        name: SHIP_GROUP,
+        dir: "ship-group",
+        description: "Bring a group's branch up to date, check every step landed in it, open one pull request into the default branch, wait for CI and fix it, ask before merging, and merge",
+    },
 ];
+
+/// The name of the shipped group run that brings a group's branch up to date with its default
+/// branch.
+pub const UPDATE_GROUP: &str = "update group branch";
+
+/// The name of the shipped group run that plans a branch-owning group's steps.
+pub const DESIGN_GROUP: &str = "design group";
+
+/// The name of the shipped group run that finishes a branch-owning group: one pull request from
+/// the group branch into the default branch, merged behind a gate.
+pub const SHIP_GROUP: &str = "ship group";
+
+/// The shipped group runs, each started on a branch-owning group and each with a
+/// `group-give-back` node.
+pub const GROUP_WORKFLOWS: &[&str] = &[DESIGN_GROUP, UPDATE_GROUP, SHIP_GROUP];
 
 /// The name of the shipped review workflow that also draws a diagram of the pull request.
 pub const EXPLAIN_AND_DIAGRAM: &str = "explain and diagram PR";
@@ -161,6 +196,7 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("ship-pr", "push.py"),
     shipped_file!("ship-pr", "rebase_if_parent_merged.py"),
     shipped_file!("ship-pr", "resolve.md"),
+    shipped_file!("ship-pr", "resolve_group.md"),
     shipped_file!("babysit-pr", "workflow.toml"),
     shipped_file!("babysit-pr", "check_ci.py"),
     shipped_file!("babysit-pr", "fix.md"),
@@ -184,6 +220,15 @@ pub const FILES: &[ShippedFile] = &[
     shipped_file!("explain-diagram-pr", "gate-diagram.py"),
     shipped_file!("diagram-code", "workflow.toml"),
     shipped_file!("diagram-code", "draft.md"),
+    shipped_file!("update-group", "workflow.toml"),
+    shipped_file!("update-group", "resolve.md"),
+    shipped_file!("design-group", "workflow.toml"),
+    shipped_file!("design-group", "design.md"),
+    shipped_file!("ship-group", "workflow.toml"),
+    shipped_file!("ship-group", "check_ci.py"),
+    shipped_file!("ship-group", "fix.md"),
+    shipped_file!("ship-group", "merge_pr.py"),
+    shipped_file!("ship-group", "resolve.md"),
     shipped_file!("lanes", "workflow.toml"),
     shipped_file!("review-graph-edit", "workflow.toml"),
     shipped_file!("review-graph-edit", "review.md"),

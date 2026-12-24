@@ -1,10 +1,14 @@
 schema = 1
 name = "ship PR"
 description = "Rebase when the parent PR merged, wait for CI and fix it, ask before merging, merge and wait for the deploy"
-start = "rebase"
+start = "publish"
 
 [inputs]
-pr = { type = "text", from = "task.pr" }
+merge_method = { type = "text", from = "task.merge_method" }
+# A task in a branch-owning group has these; the others have no value and run as ever.
+group_branch = { type = "text", from = "task.group_branch.name", required = false }
+group_landing = { type = "text", from = "task.group_branch.landing", required = false }
+group_landing_retries = { type = "text", from = "task.group_branch.landing_retries", required = false }
 
 [defaults]
 agent = "claude"
@@ -33,12 +37,72 @@ max_cost_usd = 5.0
 max_minutes = 30
 retries = 2
 
+# Pushes the branch and adopts its open pull request, or opens one when it has none; every later
+# node reads the pull request as `nodes.publish.pr`. A task in a branch-owning group is told apart
+# by `target`: a `direct` group lands by a merge (nothing is pushed or opened), and a
+# `pull-request` group's pull request is against the group branch, which no parent pull request
+# stacks it on, so it is never rebased. A task outside a group has no `target`.
+[nodes.publish]
+kind = "program"
+purpose = "Push the branch and make sure it has an open pull request"
+use = "publish"
+output = { pr = { type = "text", outcome = "pr" }, target = { type = "choice", values = ["direct", "group"], optional = true } }
+routes = [
+  { when = { target = "direct" }, to = "land" },
+  { when = { target = "group" }, to = "ci" },
+  { default = true, to = "rebase" },
+]
+
+# A task in a group that lands directly: merges its branch into the group branch, after asking.
+[nodes.land]
+kind = "program"
+purpose = "Land the branch on the group branch"
+use = "land-group"
+# Names the group branch and the (empty) pull request like every node after `publish`.
+with = { pr = "{{nodes.publish.pr}}" }
+gate = { when = "before", question = "Checks passed. Land this step into the group branch?" }
+output = { result = { type = "choice", values = ["landed", "conflict"] }, group_branch = { type = "text" }, commit = { type = "text", optional = true } }
+routes = [
+  { when = { result = "landed" }, to = "done" },
+  { when = { result = "conflict" }, to = "resolve_group" },
+]
+
+[nodes.resolve_group]
+kind = "agent"
+purpose = "Resolve the conflicts with the group branch"
+prompt = "resolve_group.md"
+# The defaults, plus the fetch and merge the prompt asks for; it works in the task's own worktree,
+# where `land` (which merges in a scratch directory) left nothing conflicted.
+allowed_tools = [
+  "Read",
+  "Edit",
+  "Write",
+  "Glob",
+  "Grep",
+  "Bash(git diff:*)",
+  "Bash(git status:*)",
+  "Bash(git add:*)",
+  "Bash(git commit:*)",
+  "Bash(git fetch:*)",
+  "Bash(git merge:*)",
+  "Bash(git rebase --continue:*)",
+  "Bash(gh pr checks:*)",
+  "Bash(gh run view:*)",
+  "Bash(cargo test:*)",
+  "Bash(gradle test:*)",
+  "Bash(npm test:*)",
+  "Bash(make test:*)",
+]
+output = { summary = { type = "text" } }
+routes = [{ to = "land", max_passes = 3, on_bound = "conflicts" }]
+
 # Rebases first, so CI runs on the branch that will merge.
 [nodes.rebase]
 kind = "program"
 purpose = "Rebase the branch when the parent PR has merged"
 script = "rebase_if_parent_merged.py"
 language = "python"
+with = { pr = "{{nodes.publish.pr}}" }
 permissions = { commands = ["gh", "git"], network = ["@remote"], mcp = [] }
 output = { result = { type = "choice", values = ["unchanged", "rebased", "conflict"] } }
 routes = [
@@ -59,6 +123,7 @@ kind = "program"
 purpose = "Push the branch to the pull request"
 script = "push.py"
 language = "python"
+with = { pr = "{{nodes.publish.pr}}" }
 permissions = { commands = ["gh", "git"], network = ["@remote"], mcp = [] }
 output = { result = { type = "choice", values = ["pushed", "rejected"] } }
 routes = [
@@ -73,6 +138,7 @@ kind = "program"
 purpose = "Wait for CI and report green, red or waiting"
 script = "check_ci.py"
 language = "python"
+with = { pr = "{{nodes.publish.pr}}" }
 permissions = { commands = ["gh"], network = ["@remote"], mcp = [] }
 polls = { value = "waiting" }
 output = { result = { type = "choice", values = ["green", "red", "waiting"] } }
@@ -96,8 +162,8 @@ script = "merge_pr.py"
 language = "python"
 gate = { when = "before", question = "CI is green. Merge this pull request?" }
 permissions = { commands = ["gh"], network = ["@remote"], mcp = [] }
-with = { method = "squash" }
-output = { result = { type = "choice", values = ["merged", "blocked"] } }
+with = { pr = "{{nodes.publish.pr}}", method = "{{inputs.merge_method}}" }
+output = { result = { type = "choice", values = ["merged", "blocked"] }, merged = { type = "text", optional = true, outcome = "merged_pr" } }
 routes = [
   { when = { result = "merged" }, to = "deploy" },
   { when = { result = "blocked" }, to = "blocked" },
@@ -108,7 +174,7 @@ routes = [
 kind = "program"
 purpose = "Wait for the deploy"
 use = "wait"
-with = { condition = "deploy", pr = "{{inputs.pr}}" }
+with = { condition = "deploy", pr = "{{nodes.publish.pr}}" }
 polls = { value = "waiting" }
 output = { result = { type = "choice", values = ["satisfied", "waiting"] } }
 routes = [
@@ -134,3 +200,7 @@ reason = "the pull request could not be merged"
 [ends.waiting]
 kind = "failure"
 reason = "gave up waiting"
+
+[ends.conflicts]
+kind = "failure"
+reason = "the group branch still conflicts after three resolve passes"

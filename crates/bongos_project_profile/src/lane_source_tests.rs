@@ -1,334 +1,18 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 
-use anyhow::{Result, anyhow};
 use bongos_lanes::{LaneProfileSource as _, LaneProfiles};
-use bongos_lanes_model::{EnvEdit, LaneId};
+use bongos_lanes_model::EnvEdit;
 use bongos_project_profile_model::parse_profile;
-use bongos_project_repo::{RepoEvent, StateWriter};
-use chrono::{TimeZone as _, Utc};
-use futures::channel::{mpsc, oneshot};
-use futures::future::BoxFuture;
 use gpui::{App, BorrowAppContext as _, Subscription, TestAppContext};
 
-use crate::commits::{CommitProfiles, ProfileCommits, ProfileRepos, RepoMaster};
-use crate::definition_files::DefinitionFiles;
-use crate::lane_source::ProfileLaneSource;
-use crate::lane_values::{GB, MachineTokens, ProfileAt};
-use crate::profiles::ProjectProfiles;
-use crate::store::{STORE_DIR, Store};
+use crate::commits::CommitProfiles;
+use crate::engine_only::EngineOnlySecrets;
+use crate::lane_values::{GB, ProfileAt};
 
-pub(crate) const PROJECT: &str = "p1";
-
-pub(crate) const LANES: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 4\n[kind.binding]\ndirs = [\"target\"]\n\
-trees = [{ repo = \"app\", mode = \"persistent\" }]\n\n[[kind]]\nname = \"review\"\ncount = 1\n";
-
-/// The profile `desk` with a build count, a flag every lane gets and a floor for the build
-/// lanes' `target`.
-pub(crate) fn desk(count: u32, flag: &str, floor_gb: u64) -> String {
-    r#"schema = 1
-name = "Desk"
-
-[drives.fast]
-mount = "{home}/fast"
-floor_gb = 10
-
-[values]
-jobs = 4
-
-[lanes.build]
-count = @COUNT@
-[[lanes.build.lane]]
-match = "build-{lane_index}"
-drive = "fast"
-dirs = { target = { path = "{drive.fast}/lanes/{lane}/target" } }
-trees = { app = { path = "{drive.fast}/lanes/{lane}/app" } }
-floors_gb = { target = @FLOOR@ }
-[lanes.build.lane.env]
-BUILD_PARALLELISM = "{value.jobs}"
-
-[[variable]]
-scope = "all"
-name = "FLAG"
-value = "@FLAG@"
-"#
-    .replace("@COUNT@", &count.to_string())
-    .replace("@FLAG@", flag)
-    .replace("@FLOOR@", &floor_gb.to_string())
-}
-
-pub(crate) fn files(profile: &str) -> DefinitionFiles {
-    DefinitionFiles::new([
-        ("lanes/lanes.toml".to_string(), LANES.to_string()),
-        (
-            "profiles/desk/profile.toml".to_string(),
-            profile.to_string(),
-        ),
-    ])
-}
-
-pub(crate) fn lane(kind: &str, index: u32) -> LaneId {
-    LaneId::new(kind, index)
-}
-
-pub(crate) fn set(name: &str, value: &str) -> EnvEdit {
-    EnvEdit::Set {
-        name: name.to_string(),
-        value: value.to_string(),
-    }
-}
-
-pub(crate) fn machine() -> MachineTokens {
-    MachineTokens {
-        home: "/home/u".to_string(),
-        host: "desk-1".to_string(),
-    }
-}
-
-/// The repository side of one project: its commits' files, the verified commit, the lanes' jobs
-/// and the dispatcher's lane-table commit, as a test sets them.
-#[derive(Default)]
-pub(crate) struct FakeRepos {
-    verified: Mutex<Option<String>>,
-    table: Mutex<Option<String>>,
-    /// The table commit of an ended run's dispatcher record.
-    recorded: Mutex<Option<String>>,
-    jobs: Mutex<HashMap<LaneId, Option<String>>>,
-    jobs_unreadable: Mutex<bool>,
-    files: Arc<Mutex<HashMap<String, DefinitionFiles>>>,
-    gates: Mutex<HashMap<String, oneshot::Receiver<()>>>,
-    pub(crate) reads: Arc<Mutex<Vec<String>>>,
-    events: Mutex<Vec<mpsc::UnboundedSender<RepoEvent>>>,
-    pub(crate) writer: Mutex<Option<Arc<StateWriter>>>,
-    /// The dispatcher hosts that are alive.
-    pub(crate) live_hosts: Mutex<BTreeSet<String>>,
-}
-
-impl FakeRepos {
-    pub(crate) fn commit(&self, commit: &str, files: DefinitionFiles) {
-        self.files.lock().unwrap().insert(commit.to_string(), files);
-    }
-
-    pub(crate) fn verify(&self, commit: &str) {
-        *self.verified.lock().unwrap() = Some(commit.to_string());
-    }
-
-    pub(crate) fn adopt(&self, commit: Option<&str>) {
-        *self.table.lock().unwrap() = commit.map(str::to_string);
-    }
-
-    pub(crate) fn job(&self, lane: LaneId, commit: Option<&str>) {
-        self.jobs
-            .lock()
-            .unwrap()
-            .insert(lane, commit.map(str::to_string));
-    }
-
-    /// Holds the next read of `commit` until the sender is used or dropped.
-    pub(crate) fn gate(&self, commit: &str) -> oneshot::Sender<()> {
-        let (sender, receiver) = oneshot::channel();
-        self.gates
-            .lock()
-            .unwrap()
-            .insert(commit.to_string(), receiver);
-        sender
-    }
-
-    fn reads_of(&self, commit: &str) -> usize {
-        self.reads
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|read| *read == commit)
-            .count()
-    }
-
-    pub(crate) fn land(&self, commit: &str) {
-        self.verify(commit);
-        for sender in self.events.lock().unwrap().iter() {
-            sender
-                .unbounded_send(RepoEvent::VerifiedCommitChanged {
-                    commit: commit.to_string(),
-                })
-                .ok();
-        }
-    }
-}
-
-impl ProfileRepos for FakeRepos {
-    fn verified_commit(&self, project: &str) -> Option<String> {
-        (project == PROJECT)
-            .then(|| self.verified.lock().unwrap().clone())
-            .flatten()
-    }
-
-    fn job_commit(&self, project: &str, lane: &LaneId) -> Result<Option<String>> {
-        if *self.jobs_unreadable.lock().unwrap() {
-            return Err(anyhow!("the lanes' state cannot be read"));
-        }
-        if project != PROJECT {
-            return Ok(None);
-        }
-        Ok(self.jobs.lock().unwrap().get(lane).cloned().flatten())
-    }
-
-    fn table_commit(&self, project: &str) -> Option<String> {
-        (project == PROJECT)
-            .then(|| self.table.lock().unwrap().clone())
-            .flatten()
-    }
-
-    fn recorded_table_commit(&self, project: &str) -> Option<String> {
-        self.table_commit(project).or_else(|| {
-            (project == PROJECT)
-                .then(|| self.recorded.lock().unwrap().clone())
-                .flatten()
-        })
-    }
-
-    fn read(&self, _project: &str, commit: &str) -> BoxFuture<'static, Result<DefinitionFiles>> {
-        self.reads.lock().unwrap().push(commit.to_string());
-        let gate = self.gates.lock().unwrap().remove(commit);
-        let files = self.files.clone();
-        let commit = commit.to_string();
-        Box::pin(async move {
-            if let Some(gate) = gate {
-                gate.await.ok();
-            }
-            files
-                .lock()
-                .unwrap()
-                .get(&commit)
-                .cloned()
-                .ok_or_else(|| anyhow!("commit {commit} cannot be read"))
-        })
-    }
-
-    fn repo_events(&self, _project: &str) -> Option<mpsc::UnboundedReceiver<RepoEvent>> {
-        let (sender, receiver) = mpsc::unbounded();
-        self.events.lock().unwrap().push(sender);
-        Some(receiver)
-    }
-
-    fn writer(&self, project: &str) -> Option<Arc<StateWriter>> {
-        (project == PROJECT)
-            .then(|| self.writer.lock().unwrap().clone())
-            .flatten()
-    }
-
-    fn host_live(&self, _project: &str, host: &str) -> bool {
-        self.live_hosts.lock().unwrap().contains(host)
-    }
-}
-
-/// Whether a start's check got as far as the profile: these tests are about what is read from
-/// the commits, and say nothing of the machine, which a profile of fixed paths does not match.
-fn profile_was_read(outcome: Result<(), Vec<bongos_lanes::Problem>>) -> bool {
-    match outcome {
-        Ok(()) => true,
-        Err(problems) => problems
-            .iter()
-            .all(|problem| problem.requirement != "project profile"),
-    }
-}
-
-/// A machine with nothing on it whose jobs run at once, so a check ends before a test looks.
-struct Bare;
-
-impl crate::machine_facts::MachineFacts for Bare {
-    fn run(&self, _about: &std::path::Path, job: crate::machine_facts::Job) {
-        job();
-    }
-    fn mount_points(&self) -> std::io::Result<Vec<PathBuf>> {
-        Ok(Vec::new())
-    }
-    fn device(&self, _path: &std::path::Path) -> std::io::Result<u64> {
-        Ok(1)
-    }
-    fn free_bytes(&self, _path: &std::path::Path) -> std::io::Result<Option<u64>> {
-        Ok(None)
-    }
-    fn label_of(&self, _mount: &std::path::Path) -> std::io::Result<Option<String>> {
-        Ok(None)
-    }
-    fn labels(&self) -> Vec<String> {
-        Vec::new()
-    }
-    fn host_name(&self) -> String {
-        "desk-1".to_string()
-    }
-    fn os(&self) -> String {
-        "linux".to_string()
-    }
-    fn which(&self, _tool: &str) -> bool {
-        false
-    }
-    fn env_var(&self, _name: &str) -> Option<zeroize::Zeroizing<Vec<u8>>> {
-        None
-    }
-}
-
-pub(crate) struct Harness {
-    pub(crate) repos: Arc<FakeRepos>,
-    pub(crate) profiles: ProjectProfiles,
-    pub(crate) source: ProfileLaneSource,
-    pub(crate) _home: tempfile::TempDir,
-}
-
-impl Harness {
-    pub(crate) fn new(cx: &mut TestAppContext) -> Self {
-        let home = tempfile::tempdir().unwrap();
-        let profiles = ProjectProfiles::new(Store::new(home.path().join(STORE_DIR)), true);
-        let repos = Arc::new(FakeRepos::default());
-        let commits = ProfileCommits::new(repos.clone());
-        profiles.set_master(Arc::new(RepoMaster::new(commits.clone())));
-        let source = ProfileLaneSource::new(profiles.clone(), commits, machine());
-        source.set_machine(Arc::new(Bare), None);
-        cx.update(|cx| source.register(cx));
-        Self {
-            repos,
-            profiles,
-            source,
-            _home: home,
-        }
-    }
-
-    pub(crate) fn point_at(&self, slug: &str) {
-        let at = Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap();
-        self.profiles
-            .store()
-            .write_pointer(PROJECT, slug, at)
-            .unwrap();
-    }
-
-    pub(crate) fn start_dispatcher(&self, cx: &mut TestAppContext) -> bool {
-        let verify = cx.update(|cx| self.source.verify_dispatcher(PROJECT, cx));
-        cx.run_until_parked();
-        profile_was_read(futures::executor::block_on(verify))
-    }
-
-    pub(crate) fn start_job(&self, lane: &LaneId, cx: &mut TestAppContext) -> bool {
-        let verify = cx.update(|cx| self.source.verify_lane(PROJECT, lane, cx));
-        cx.run_until_parked();
-        profile_was_read(futures::executor::block_on(verify))
-    }
-
-    /// The job values of `lane` as 48 asks for them once its `verify_lane` resolved.
-    pub(crate) fn job(
-        &self,
-        lane: &LaneId,
-        cx: &mut TestAppContext,
-    ) -> (Vec<EnvEdit>, Option<u64>) {
-        assert!(self.start_job(lane, cx));
-        (
-            self.source.env(PROJECT, lane),
-            self.source.floor(PROJECT, lane, "target"),
-        )
-    }
-}
+pub(crate) use crate::test_support::*;
 
 /// A dispatcher as 48's keeps its counts: the profile's count of each kind of its table, else
 /// the table's; told of a change, it applies the new counts at its next job boundary.
@@ -854,6 +538,112 @@ from = ["env"]
     );
 }
 
+#[test]
+fn a_variable_bound_to_an_engine_only_secret_is_refused_and_a_repository_token_is_not() {
+    let text = desk(2, "on", 25)
+        + r#"
+[[variable]]
+scope = "all"
+name = "PROJECT_PAT"
+secret = "PROJECT_TOKEN"
+
+[[variable]]
+scope = "all"
+name = "REPO_PAT"
+secret = "APP_TOKEN"
+
+[secrets.PROJECT_TOKEN]
+from = ["env"]
+
+[secrets.APP_TOKEN]
+from = ["env"]
+"#;
+    let at = CommitProfiles::from_files(&files(&text));
+    let profile = at.profiles["desk"].clone();
+    let values = ProfileAt {
+        profile: &profile,
+        slug: "desk",
+        kinds: at.kinds.as_ref(),
+    };
+    let answer = |name: &str| Some(format!("value-of-{name}"));
+    let registry = EngineOnlySecrets::new(["PROJECT_TOKEN".to_string()]);
+    let env = values.env_guarded("p", &lane("build", 1), &machine(), &answer, &registry);
+    // The engine-only secret's value is never read; the repository token's reaches the node.
+    assert!(env.contains(&EnvEdit::Refused {
+        name: "PROJECT_PAT".to_string(),
+        secret: "PROJECT_TOKEN".to_string(),
+    }));
+    assert!(env.contains(&EnvEdit::secret(
+        "REPO_PAT".to_string(),
+        "APP_TOKEN".to_string(),
+        "value-of-APP_TOKEN".to_string()
+    )));
+    assert!(!format!("{env:?}").contains("value-of-PROJECT_TOKEN"));
+
+    // An empty registry (no hosted declaration) refuses nothing.
+    let env = values.env_guarded(
+        "p",
+        &lane("build", 1),
+        &machine(),
+        &answer,
+        &EngineOnlySecrets::default(),
+    );
+    assert!(
+        env.iter()
+            .all(|edit| !matches!(edit, EnvEdit::Refused { .. }))
+    );
+    assert!(env.contains(&EnvEdit::secret(
+        "PROJECT_PAT".to_string(),
+        "PROJECT_TOKEN".to_string(),
+        "value-of-PROJECT_TOKEN".to_string()
+    )));
+}
+
+#[gpui::test]
+async fn a_variable_bound_to_an_engine_only_secret_is_a_problem_of_the_lane(
+    cx: &mut TestAppContext,
+) {
+    let harness = Harness::new(cx);
+    let text = desk(2, "on", 25)
+        + r#"
+[[variable]]
+scope = "all"
+name = "WAKE"
+secret = "WAKE_TOKEN"
+
+[secrets.WAKE_TOKEN]
+from = ["env"]
+"#;
+    harness.repos.commit("c1", files(&text));
+    harness.repos.verify("c1");
+    harness.point_at("desk");
+    assert!(harness.start_dispatcher(cx));
+    let build = lane("build", 1);
+    harness
+        .source
+        .set_engine_only(EngineOnlySecrets::new(["WAKE_TOKEN".to_string()]));
+    let problems = harness
+        .source
+        .lane_secret_problems(PROJECT, &build, "c1", "desk");
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert!(problems[0].message.contains("WAKE_TOKEN"), "{problems:?}");
+    assert!(
+        harness
+            .source
+            .env(PROJECT, &build)
+            .iter()
+            .any(|edit| matches!(edit, EnvEdit::Refused { .. }))
+    );
+
+    harness.source.set_engine_only(EngineOnlySecrets::default());
+    assert!(
+        harness
+            .source
+            .lane_secret_problems(PROJECT, &build, "c1", "desk")
+            .is_empty()
+    );
+}
+
 #[gpui::test]
 async fn a_stale_kind_is_ignored_by_the_source(cx: &mut TestAppContext) {
     let harness = Harness::new(cx);
@@ -1036,7 +826,7 @@ async fn a_profile_worktree_root_wins_over_the_settings_and_reports_the_profile(
     cx: &mut TestAppContext,
 ) {
     use bongos_lanes::{LocationInputs, RepositoryPlace, binding_of, resolve_lane};
-    use bongos_work::WorktreeRootResolvers;
+    use bongos_work_engine::root_resolvers::WorktreeRootResolvers;
     use bongos_work_model::worktree_path::{Source, TemplateLayer};
     use settings::SettingsStore;
 
