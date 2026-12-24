@@ -1,0 +1,235 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: status_bar_tests::dividers_only_between_shown_groups (in-diff: failed 3 of 3 alone)",
+   "regression: status_bar_tests::the_old_calls_place_items_as_before (in-diff: failed 3 of 3 alone)"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798093631,
+    "base": "",
+    "base_runs": [],
+    "binary": "workspace",
+    "failure_excerpt": "FAIL [   0.220s] (2214/2275) workspace status_bar_tests::dividers_only_between_shown_groups\nFAIL [   0.220s] (2214/2275) workspace status_bar_tests::dividers_only_between_shown_groups",
+    "fb": "topic/82-everything-is-a-buffer",
+    "gate": "test-all",
+    "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+    "inside": "crates/workspace/src/status_bar_tests.rs (changed by the feature branch) defines dividers_only_between_shown_groups",
+    "key": "25bb3a1560ef12c9608ae744e8078081e9d8788f+7112238c270b0976",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 10.8,
+     "load1": 4.96,
+     "load15": 2.46,
+     "load5": 4.43,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798093514.499,
+     "t": 1798093620.481
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 6.11,
+      "load1": 4.64,
+      "load15": 2.45,
+      "load5": 4.38,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093625.903
+     },
+     {
+      "cpu_psi_some_avg10": 5.37,
+      "load1": 4.35,
+      "load15": 2.44,
+      "load5": 4.32,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093628.645
+     },
+     {
+      "cpu_psi_some_avg10": 5.12,
+      "load1": 4.35,
+      "load15": 2.44,
+      "load5": 4.32,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093631.386
+     }
+    ],
+    "t": 1798093631.3907294,
+    "test": "status_bar_tests::dividers_only_between_shown_groups",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798093639,
+    "base": "",
+    "base_runs": [],
+    "binary": "workspace",
+    "failure_excerpt": "FAIL [   0.230s] (2219/2275) workspace status_bar_tests::the_old_calls_place_items_as_before\nFAIL [   0.230s] (2219/2275) workspace status_bar_tests::the_old_calls_place_items_as_before",
+    "fb": "topic/82-everything-is-a-buffer",
+    "gate": "test-all",
+    "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+    "inside": "crates/workspace/src/status_bar_tests.rs (changed by the feature branch) defines the_old_calls_place_items_as_before",
+    "key": "25bb3a1560ef12c9608ae744e8078081e9d8788f+7112238c270b0976",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 10.8,
+     "load1": 4.96,
+     "load15": 2.46,
+     "load5": 4.43,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798093514.499,
+     "t": 1798093620.481
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.87,
+      "load1": 4.08,
+      "load15": 2.43,
+      "load5": 4.27,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093634.099
+     },
+     {
+      "cpu_psi_some_avg10": 3.9,
+      "load1": 4.08,
+      "load15": 2.43,
+      "load5": 4.27,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093636.945
+     },
+     {
+      "cpu_psi_some_avg10": 3.75,
+      "load1": 3.83,
+      "load15": 2.42,
+      "load5": 4.21,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093639.737
+     }
+    ],
+    "t": 1798093639.7410467,
+    "test": "status_bar_tests::the_old_calls_place_items_as_before",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "agent",
+  "bongos_buffers_model",
+  "bongos_extensions",
+  "bongos_hosted_model",
+  "bongos_linear_model",
+  "bongos_prompts_model",
+  "bongos_query_replace",
+  "bongos_review_model",
+  "bongos_unattended",
+  "bongos_undo_tree",
+  "copilot_chat",
+  "encoding_selector",
+  "extension_host",
+  "file_finder",
+  "google_ai",
+  "gpui_web",
+  "language",
+  "language_core",
+  "language_extension",
+  "multi_buffer",
+  "oauth_callback_server",
+  "ollama",
+  "proto",
+  "recent_projects",
+  "sandbox",
+  "session",
+  "syntax_theme",
+  "task",
+  "theme_extension",
+  "util_macros",
+  "windows_resources",
+  "workspace",
+  "ztracing"
+ ],
+ "excerpts": {
+  "status_bar_tests::dividers_only_between_shown_groups": "        FAIL [   0.220s] (2214/2275) workspace status_bar_tests::dividers_only_between_shown_groups\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test status_bar_tests::dividers_only_between_shown_groups ... FAILED\n\n    failures:\n\n    failures:\n        status_bar_tests::dividers_only_between_shown_groups\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 258 filtered out; finished in 0.20s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'status_bar_tests::dividers_only_between_shown_groups' (17378) panicked at crates/workspace/src/status_bar_tests.rs:240:5:\n    assertion failed: divider(cx, Docks, Attention)\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n        FAIL [   0.230s] (2219/2275) workspace status_bar_tests::the_old_calls_place_items_as_before\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test status_bar_tests::the_old_calls_place_items_as_before ... FAILED\n\n    failures:\n\n    failures:\n        status_bar_tests::the_old_calls_place_items_as_before\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 258 filtered out; finished in 0.21s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'status_bar_tests::the_old_calls_place_items_as_before' (17382) panicked at crates/workspace/src/status_bar_tests.rs:157:45:\n    RightDock is drawn\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [  96.460s] 2275 tests run: 2273 passed, 2 failed, 13 skipped\n        FAIL [   0.220s] (2214/2275) workspace status_bar_tests::dividers_only_between_shown_groups\n        FAIL [   0.230s] (2219/2275) workspace status_bar_tests::the_old_calls_place_items_as_before\nerror: test run failed\ntest-all: FAIL 106s exit=100 passed=2273 failed=2 skipped=13 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261224-062514.log",
+  "status_bar_tests::the_old_calls_place_items_as_before": "        FAIL [   0.230s] (2219/2275) workspace status_bar_tests::the_old_calls_place_items_as_before\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test status_bar_tests::the_old_calls_place_items_as_before ... FAILED\n\n    failures:\n\n    failures:\n        status_bar_tests::the_old_calls_place_items_as_before\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 258 filtered out; finished in 0.21s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'status_bar_tests::the_old_calls_place_items_as_before' (17382) panicked at crates/workspace/src/status_bar_tests.rs:157:45:\n    RightDock is drawn\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [  96.460s] 2275 tests run: 2273 passed, 2 failed, 13 skipped\n        FAIL [   0.220s] (2214/2275) workspace status_bar_tests::dividers_only_between_shown_groups\n        FAIL [   0.230s] (2219/2275) workspace status_bar_tests::the_old_calls_place_items_as_before\nerror: test run failed\ntest-all: FAIL 106s exit=100 passed=2273 failed=2 skipped=13 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261224-062514.log"
+ },
+ "failed": 2,
+ "failed_tests": [
+  [
+   "workspace",
+   "status_bar_tests::dividers_only_between_shown_groups"
+  ],
+  [
+   "workspace",
+   "status_bar_tests::the_old_calls_place_items_as_before"
+  ]
+ ],
+ "flaky_blob": "b5cebb982bf3c04eba026f1bf57caf25ce6fc82c",
+ "flaky_tests": [],
+ "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+ "line": "test-all: FAIL failed=2 passed=2273 403s",
+ "passed": 2273,
+ "per_crate_secs": {
+  "agent": 48.851,
+  "bongos_buffers_model": 0.142,
+  "bongos_extensions": 7.107,
+  "bongos_hosted_model": 1.544,
+  "bongos_linear_model": 2.819,
+  "bongos_prompts_model": 0.478,
+  "bongos_query_replace": 84.865,
+  "bongos_review_model": 1.043,
+  "bongos_unattended": 25.726,
+  "bongos_undo_tree": 36.193,
+  "copilot_chat": 0.118,
+  "extension_host": 0.674,
+  "file_finder": 44.927,
+  "google_ai": 0.112,
+  "language": 38.16,
+  "language_extension": 0.016,
+  "multi_buffer": 6.585,
+  "ollama": 0.114,
+  "proto": 0.023,
+  "recent_projects": 3.814,
+  "sandbox": 0.368,
+  "syntax_theme": 0.012,
+  "task": 0.268,
+  "workspace": 66.092
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51524430105",
+ "secs": {
+  "classify": 19,
+  "compile": 297,
+  "setup": 0,
+  "test": 105
+ },
+ "shard": "2/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "7112238c270b0976aece90b8d9451f4b25fc3f50",
+ "v": 1,
+ "whole_run": false
+}
