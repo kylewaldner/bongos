@@ -105,7 +105,7 @@ pub struct NeedInputs<'a> {
     /// Why the plan starts nothing, if it holds.
     pub hold: Option<Hold>,
     /// The verify record of the read when it failed (`passed = false`); a passed record reads as
-    /// no failure.
+    /// no failure. The caller passes it for every record with `passed = false`.
     pub verify_failed: Option<&'a VerifyRecord>,
     /// The recorded pause, as the plan sees it.
     pub pause_seen: Option<PauseInput>,
@@ -141,14 +141,20 @@ struct Halted {
     run: Option<HostedRun>,
 }
 
-fn halted_records(records: &Records) -> Vec<Halted> {
+/// The halted task records, and whether a task record's body did not parse (it could be a halted
+/// one the read cannot see).
+fn halted_records(records: &Records) -> (Vec<Halted>, bool) {
+    let mut unparsable = false;
     let mut halted: Vec<Halted> = records
         .iter()
         .filter_map(|(key, stored)| {
             let RecordKey::Task(task) = key else {
                 return None;
             };
-            let table: toml::Table = stored.body.parse().ok()?;
+            let Ok(table) = stored.body.parse::<toml::Table>() else {
+                unparsable = true;
+                return None;
+            };
             if table.contains_key("lane") || str_field(&table, "state") != Some("halted") {
                 return None;
             }
@@ -166,7 +172,7 @@ fn halted_records(records: &Records) -> Vec<Halted> {
         })
         .collect();
     halted.sort_by(|a, b| a.task.cmp(&b.task));
-    halted
+    (halted, unparsable)
 }
 
 /// The evidence record of `task` in the read: the one of its recorded run when there is one,
@@ -224,8 +230,13 @@ fn halted_evidence(records: &Records, halted: &Halted) -> Vec<String> {
     lines
 }
 
-fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need>) {
-    for halted in halted_records(input.records) {
+/// Pushes the needs of the halted tasks; returns false when a halted task's need could not be
+/// judged (its holding item is not in the read, or a task record did not parse), so the kind is
+/// not whole.
+fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need>) -> bool {
+    let (halted_tasks, unparsable) = halted_records(input.records);
+    let mut whole = !unparsable;
+    for halted in halted_tasks {
         let held_by = halted
             .note
             .as_ref()
@@ -239,12 +250,14 @@ fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need
                 format!("bongos github release {}", halted.task),
             ),
             Some(item) => {
-                // Held by an item a person must answer; an item that heals by itself, or one
-                // the read could not see, is no need.
-                let person = items
-                    .and_then(|items| items.iter().find(|fix| fix.name == item))
-                    .is_some_and(|fix| fix.person);
-                if !person {
+                // Held by an item a person must answer; an item that heals by itself is no need,
+                // and one the read could not see leaves the kind not whole.
+                let Some(fix) = items.and_then(|items| items.iter().find(|fix| fix.name == item))
+                else {
+                    whole = false;
+                    continue;
+                };
+                if !fix.person {
                     continue;
                 }
                 (
@@ -265,6 +278,7 @@ fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need
             clear,
         ));
     }
+    whole
 }
 
 fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>) {
@@ -423,7 +437,9 @@ pub fn collect(input: &NeedInputs) -> Collected {
     }
 
     let mut needs = Vec::new();
-    needs_you(input, items, &mut needs);
+    if !needs_you(input, items, &mut needs) {
+        complete.remove(&NeedKind::NeedsYou);
+    }
     if let Some(items) = items {
         repair_exhausted(input, items, &mut needs);
     }

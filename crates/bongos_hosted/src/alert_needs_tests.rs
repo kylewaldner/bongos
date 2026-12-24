@@ -500,3 +500,44 @@ fn alert_needs_automatic_stops_are_never_needs() {
     assert!(collected.needs.is_empty(), "{:?}", keys(&collected));
     assert_eq!(collected.complete, all_kinds());
 }
+
+#[test]
+fn alert_needs_held_by_item_missing_from_a_readable_list_marks_needs_you_incomplete() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#1"));
+    halt(&mut records, "t2", None);
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![item("fixes#9", FixState::Open, 1, true)]));
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["needs-you/t2"]);
+    assert_eq!(collected.complete, all_but(&[NeedKind::NeedsYou]));
+}
+
+#[test]
+fn alert_needs_held_record_with_healing_off_or_no_queue_marks_needs_you_incomplete() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#1"));
+    let off = settings(false);
+    let collected = collect(&inputs(&records, &off));
+    assert!(collected.needs.is_empty());
+    assert_eq!(collected.complete, all_but(&[NeedKind::NeedsYou]));
+
+    let on = settings(true);
+    let mut input = inputs(&records, &on);
+    input.fix_items = None;
+    let collected = collect(&input);
+    assert!(collected.needs.is_empty());
+    assert_eq!(collected.complete, all_but(&[NeedKind::NeedsYou]));
+}
+
+#[test]
+fn alert_needs_unparsable_task_record_marks_needs_you_incomplete() {
+    let mut records = Records::new();
+    put(&mut records, RecordKey::Task("t1".to_string()), "state = [");
+    halt(&mut records, "t2", None);
+    let settings = settings(true);
+    let collected = collect(&inputs(&records, &settings));
+    assert_eq!(keys(&collected), ["needs-you/t2"]);
+    assert_eq!(collected.complete, all_but(&[NeedKind::NeedsYou]));
+}
