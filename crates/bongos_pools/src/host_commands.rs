@@ -24,7 +24,7 @@ use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{HostCommands, MOVING_REFUSAL};
 use bongos_lanes_model::{PickGraph, from_work_tree, short_run};
 use bongos_pools_model::{Action, Item, ItemStanding, ItemState, On, PoolTable, TriggerDecl};
-use bongos_project_repo::{PeerIdentity, ProjectRepositorySettings, StateWriter};
+use bongos_project_repo::{AuthoritySystem, PeerIdentity, ProjectRepositorySettings, StateWriter};
 use bongos_work_engine::WorkStore;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Task};
@@ -771,6 +771,28 @@ fn writer_of(project: &str, cx: &App) -> Result<Arc<StateWriter>> {
         .ok_or_else(|| anyhow!("this process does not hold the writer of project {project}"))
 }
 
+/// The opened authority of `project`, when this process opened one.
+fn opened_authority(project: &str, cx: &App) -> Option<Arc<dyn AuthoritySystem>> {
+    OpenProjectRepos::listed(cx)
+        .into_iter()
+        .map(|loaded| loaded.repo().clone())
+        .find(|repo| repo.location().id == project)
+        .and_then(|repo| repo.opened_authority())
+}
+
+/// Waits for the first refresh of `system` and the adoption it started, as the `github` verbs do
+/// before their first write: a host started for this command refuses a remote write until then.
+async fn settle(system: Option<Arc<dyn AuthoritySystem>>) -> Result<()> {
+    if let Some(system) = system {
+        system
+            .refresh()
+            .await
+            .context("refreshing the project's shared state")?;
+        system.settled().await;
+    }
+    Ok(())
+}
+
 fn handle_pool(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
     pools_enabled(cx)?;
     let command: PoolCommand = parse(payload, "pool")?;
@@ -897,6 +919,11 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         .iter()
         .map(|decl| decl.name.clone())
         .collect();
+    // A write to the remote queue waits for the authority's first refresh and adoption.
+    let authority = remote
+        .is_some()
+        .then(|| opened_authority(&project, cx))
+        .flatten();
     let queues = Queues::new(QueuesParts {
         project,
         writer,
@@ -921,6 +948,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         } if remote.is_some() => {
             let by = by_of(person.as_deref(), may_attest);
             Ok(cx.foreground_executor().spawn(async move {
+                settle(authority).await?;
                 let item = queues
                     .push_shared(
                         &queue,
@@ -950,6 +978,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             let by = by_of(person.as_deref(), may_attest);
             let target = link_target(reference, own)?;
             Ok(cx.foreground_executor().spawn(async move {
+                settle(authority).await?;
                 let links = Links {
                     before,
                     after,
@@ -978,6 +1007,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             }
             let (queue, seq) = queues.find_item(&item)?;
             Ok(cx.foreground_executor().spawn(async move {
+                settle(authority).await?;
                 closed_reply(&queues.close_shared(&queue, seq, &by, &reason).await?)
             }))
         }
