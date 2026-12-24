@@ -1762,9 +1762,28 @@ fn generate_keyed_cache_clean_step_quotes_its_paths_and_refuses_the_home_directo
         "        if: steps.bongos-cache-restore-1.outcome == 'failure'\n        run: |\n"
     ));
     assert!(lane.contains(
-        "          rm -rf -- \"$HOME\"'/.cargo/registry'\n          rm -rf -- 'target'\n"
+        "          rm -rf -- \"$HOME\"'/.cargo/registry'\n          rm -rf -- \"$HOME\"'/.local/state/bongos/repositories/app/target'\n"
     ));
     assert!(lane.contains("          echo 'cache `cargo`: cache miss, building cold'\n"));
+}
+
+#[test]
+fn generate_keyed_cache_relative_paths_are_under_the_warm_clone_in_every_file() {
+    let root = "{home}/.local/state/bongos/repositories/app";
+    assert_eq!(in_clone(root, "target"), format!("{root}/target"));
+    assert_eq!(in_clone(root, "./out/bin"), format!("{root}/out/bin"));
+    assert_eq!(in_clone(root, "!target/tmp"), format!("!{root}/target/tmp"));
+    for kept in ["/opt/cache", "~/.npm", "{home}/.cargo", "!~/.npm/x", ""] {
+        assert_eq!(in_clone(root, kept), kept, "{kept:?}");
+    }
+    // The warm job saves and every lane restores the same paths: an entry's version is its paths.
+    let paths = "          path: |\n            ~/.cargo/registry\n            ~/.local/state/bongos/repositories/app/target\n";
+    let (_, files) = keyed();
+    let warm = &get(&files, WARM_FILE).content;
+    assert_eq!(warm.matches(paths).count(), 2, "{warm}");
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert_eq!(lane.matches(paths).count(), 1, "{lane}");
+    assert!(!lane.contains("            target\n"));
 }
 
 #[test]

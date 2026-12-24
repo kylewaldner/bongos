@@ -27,7 +27,9 @@ use crate::FanCache;
 use crate::actions::{CACHE_RESTORE, CACHE_SAVE};
 use crate::fan::FAN_FILE;
 use crate::note::{RUN_ATTEMPT_ENV, RUN_ID_ENV, RUN_URL_ENV};
-use crate::plan::{HostedPlan, PlanCache, PlanKind, PlanWarm, SecretRole, WorkflowHost};
+use crate::plan::{
+    HostedPlan, PlanCache, PlanKind, PlanRepository, PlanWarm, SecretRole, WorkflowHost,
+};
 use crate::requirements::TIMER_ENVIRONMENT;
 
 /// The version of this generator, written in every header.
@@ -1300,12 +1302,48 @@ fn cache_prefix(cache: &PlanCache) -> String {
     )
 }
 
-fn cache_paths(cache: &PlanCache) -> String {
+fn cache_paths(paths: &[String]) -> String {
     let mut out = String::new();
-    for path in &cache.paths {
+    for path in paths {
         let _ = writeln!(out, "{}", path.replace("{home}", "~"));
     }
     out
+}
+
+/// The folder of the runner's home that holds the clones of the code repositories: `github warm`
+/// clones the warm repository there (its state directory's `repositories`, the default state
+/// directory of a runner with no `XDG_STATE_HOME`), and the warm build runs in that clone.
+pub const CLONES_DIR: &str = "{home}/.local/state/bongos/repositories";
+
+/// The paths of a keyed cache as its restore and save steps give them: a relative path is under
+/// the warm repository's clone ([`CLONES_DIR`]), where the warm build that writes it runs, not
+/// under the job's workspace. The warm and lane files give the same paths, so an entry the warm
+/// job saves is one a lane restores. With no warm repository the paths are as written.
+fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
+    let Some(repository) = warm_repository(plan, &cache.profile) else {
+        return cache.paths.clone();
+    };
+    let root = format!("{CLONES_DIR}/{}", repository.name);
+    cache
+        .paths
+        .iter()
+        .map(|path| in_clone(&root, path))
+        .collect()
+}
+
+/// `path` under `root` when it is relative (an exclusion `!path` too); an absolute path, or one
+/// under the home (`~`, `{home}`), as written.
+fn in_clone(root: &str, path: &str) -> String {
+    let trimmed = path.trim();
+    let (exclude, rest) = match trimmed.strip_prefix('!') {
+        Some(rest) => ("!", rest),
+        None => ("", trimmed),
+    };
+    if rest.is_empty() || rest.starts_with(['/', '~']) || rest.starts_with("{home}") {
+        return path.to_string();
+    }
+    let rest = rest.strip_prefix("./").unwrap_or(rest);
+    format!("{exclude}{root}/{rest}")
 }
 
 // ---- keyed caches ----
@@ -1348,17 +1386,22 @@ fn keyed_index(plan: &HostedPlan, cache: &PlanCache) -> usize {
 /// repository, else the only declared repository. `None` when there is none, and the word then
 /// writes empty keys.
 fn warm_token<'a>(plan: &'a HostedPlan, profile: &str) -> Option<&'a str> {
-    let repository = match plan.warm.iter().find(|warm| warm.profile == profile) {
+    warm_repository(plan, profile).map(|repository| repository.token.as_str())
+}
+
+/// The repository whose tree keys `profile`'s caches: its warm run's repository, else the only
+/// declared repository.
+fn warm_repository<'a>(plan: &'a HostedPlan, profile: &str) -> Option<&'a PlanRepository> {
+    match plan.warm.iter().find(|warm| warm.profile == profile) {
         Some(warm) => plan
             .repositories
             .iter()
-            .find(|repository| repository.name == warm.repository)?,
+            .find(|repository| repository.name == warm.repository),
         None => match plan.repositories.as_slice() {
-            [only] => only,
-            _ => return None,
+            [only] => Some(only),
+            _ => None,
         },
-    };
-    Some(repository.token.as_str())
+    }
 }
 
 /// An `if:` value: plain when it is safe, else single-quoted.
@@ -1437,8 +1480,10 @@ fn cache_keys_step(plan: &HostedPlan, profile: &str, id: &str, condition: Option
 /// `key_step_id`: the restore (id `restore_id`) runs only with a key and may fail or time out
 /// after `restore_minutes`; a failed restore removes what it left; a run with no key or no match
 /// says it builds cold. `extra_condition`, an expression, holds for every step when given.
+/// `paths` are the cache's paths as [`keyed_paths`] gives them.
 fn keyed_restore_steps(
     cache: &PlanCache,
+    paths: &[String],
     n: usize,
     restore_minutes: u32,
     key_step_id: &str,
@@ -1459,7 +1504,7 @@ fn keyed_restore_steps(
             restore_minutes.to_string(),
         )],
         with: vec![
-            ("path".into(), cache_paths(cache)),
+            ("path".into(), cache_paths(paths)),
             ("key".into(), format!("${{{{ {key} }}}}")),
             (
                 "restore-keys".into(),
@@ -1470,13 +1515,13 @@ fn keyed_restore_steps(
     };
 
     let mut script = String::new();
-    let words: Vec<Option<String>> = cache.paths.iter().map(|path| shell_path(path)).collect();
+    let words: Vec<Option<String>> = paths.iter().map(|path| shell_path(path)).collect();
     if words.iter().flatten().any(|word| word.contains("$HOME")) {
         script.push_str(
             "if [ -z \"${HOME:-}\" ]; then\n  echo \"::warning::HOME is not set; the cache is not cleaned\"\n  exit 0\nfi\n",
         );
     }
-    for (path, word) in cache.paths.iter().zip(&words) {
+    for (path, word) in paths.iter().zip(&words) {
         match word {
             Some(word) => {
                 let _ = writeln!(script, "rm -rf -- {word}");
@@ -1553,6 +1598,7 @@ fn keyed_cache_steps(plan: &HostedPlan, caches: &[(&PlanCache, Vec<&str>)]) -> V
             let extra = (!cache_labels.is_empty()).then(|| label_expression(cache_labels));
             steps.extend(keyed_restore_steps(
                 cache,
+                &keyed_paths(plan, cache),
                 keyed_index(plan, cache),
                 plan.cache.restore_minutes,
                 &id,
@@ -1607,7 +1653,7 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
             name: format!("Restore cache {}/{}", cache.profile, cache.name),
             uses: Some(CACHE_RESTORE.uses()),
             with: vec![
-                ("path".into(), cache_paths(cache)),
+                ("path".into(), cache_paths(&cache.paths)),
                 ("key".into(), format!("{prefix}${{{{ github.run_id }}}}")),
                 ("restore-keys".into(), format!("{prefix}\n")),
             ],
@@ -1690,7 +1736,7 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
             condition: Some(condition),
             uses: Some(CACHE_SAVE.uses()),
             with: vec![
-                ("path".into(), cache_paths(cache)),
+                ("path".into(), cache_paths(&cache.paths)),
                 (
                     "key".into(),
                     format!(
@@ -1823,7 +1869,7 @@ fn fan_body(plan: &HostedPlan) -> String {
             condition: Some(label_condition(cache_labels)),
             uses: Some(CACHE_RESTORE.uses()),
             with: vec![
-                ("path".into(), cache_paths(cache)),
+                ("path".into(), cache_paths(&cache.paths)),
                 ("key".into(), format!("{prefix}${{{{ github.run_id }}}}")),
                 ("restore-keys".into(), format!("{prefix}\n")),
             ],
@@ -1974,6 +2020,7 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         let restore_id = format!("bongos-cache-restore-{}", index + 1);
         steps.extend(keyed_restore_steps(
             cache,
+            &keyed_paths(plan, cache),
             keyed_index(plan, cache),
             plan.cache.restore_minutes,
             &keys,
@@ -2022,7 +2069,7 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
                 continue_on_error: true,
                 uses: Some(CACHE_SAVE.uses()),
                 with: vec![
-                    ("path".into(), cache_paths(cache)),
+                    ("path".into(), cache_paths(&keyed_paths(plan, cache))),
                     ("key".into(), format!("${{{{ steps.{keys}.outputs.key-{n} }}}}")),
                 ],
                 ..Step::default()

@@ -1893,6 +1893,36 @@ as if they had run in the run.
   authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
   fan-out does.
 
+### Warm caches
+
+A cache whose entry carries `key_files_in` is keyed: its key comes from the blob shas of those
+folders' files at a commit, so a lane restores the newest cache for the code it checks out. Only
+the warm job writes it. Keyed caches are on by default.
+
+- **The `[cache]` table** of `github.toml`. `keyed` (default `true`; `false` turns keyed caches
+  off, and a profile that declares one is then refused), `quota_gb` (default 10, the most cache
+  storage the project may hold) and `restore_minutes` (default 5, the longest a restore may take
+  before the job goes on cold).
+- **A keyed cache** in the profile's `[[cache]]` list takes `name`, `paths`, `key_files_in`,
+  `restore_prefixes` (prefixes tried in order when the exact key is missing), `writer` (must be
+  `"warm"`), `keep` and `budget`. It sets neither `save`, `key_files` nor `key_env`.
+- **`[warm]`.** `run` (what the warm job runs), `repository` (the declared code repository whose
+  tree gives the keys), and optionally `every_hours` (default 24), `minutes` and `env`.
+- **When the warm job starts.** The dispatcher checks each warm profile and starts a run when the
+  profile has never warmed (`first warm`), when a `budget = "first"` cache has no entry for its
+  current key, which a commit to the repository's default branch that changes the key files does
+  (`key changed`), or when `every_hours` have passed since the last run (`timer`). It starts none
+  while one is queued or running, and none that repeats a key set it ran within `every_hours`.
+- **Pruning.** After a run the newest `keep` saved versions of each keyed cache stay (default 3;
+  `keep` is 1 to 10) and older ones are deleted, except an entry whose key is a current one.
+  Plain caches and other keys are never pruned.
+- **Budget order.** `budget` is `"first"` (the default) or `"last"`. A `first` cache always saves.
+  A `last` cache saves only while its newest size added to the usage stays under 90% of
+  `quota_gb` (under half the quota when it has no entry yet), and not at all when the usage is
+  unknown, so at a short quota the `last` caches are skipped first.
+- **Secrets.** A cache path that reaches a secrets path, such as `{home}/.ssh`, is refused when
+  the profile loads, because a cache is not scrubbed.
+
 ### Hosted self-healing
 
 With self-healing on, a hosted task that stops is never left waiting for a person's computer. Every

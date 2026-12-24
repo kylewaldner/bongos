@@ -324,7 +324,7 @@ impl SelfHealing {
 /// The `[cache]` table: the keyed project caches of a hosted run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheSettings {
-    /// Whether keyed caches are used.
+    /// Whether keyed caches are used; on unless the file sets `keyed = false`.
     pub keyed: bool,
     /// The most cache storage one project may hold, in GB.
     pub quota_gb: u32,
@@ -335,7 +335,7 @@ pub struct CacheSettings {
 impl Default for CacheSettings {
     fn default() -> Self {
         Self {
-            keyed: false,
+            keyed: true,
             quota_gb: 10,
             restore_minutes: 5,
         }
@@ -1187,7 +1187,7 @@ max_attempts = 3
         assert_eq!(
             parsed.cache,
             CacheSettings {
-                keyed: false,
+                keyed: true,
                 quota_gb: 10,
                 restore_minutes: 5,
             }
@@ -1203,6 +1203,23 @@ max_attempts = 3
                 quota_gb: 20,
                 restore_minutes: 7,
             }
+        );
+    }
+
+    #[test]
+    fn cache_keyed_defaults_to_true() {
+        assert!(HostedSettings::parse("schema = 1\n").unwrap().cache.keyed);
+        assert!(
+            HostedSettings::parse("schema = 1\n[cache]\n")
+                .unwrap()
+                .cache
+                .keyed
+        );
+        assert!(
+            !HostedSettings::parse("schema = 1\n[cache]\nkeyed = false\n")
+                .unwrap()
+                .cache
+                .keyed
         );
     }
 
