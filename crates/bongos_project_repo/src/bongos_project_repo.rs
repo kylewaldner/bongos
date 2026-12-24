@@ -37,6 +37,7 @@ mod pins;
 mod project_values;
 mod protected;
 mod quick_edit;
+mod record_checks;
 mod registries;
 mod release;
 mod restore;
@@ -162,6 +163,10 @@ pub use quick_edit::{
     QUICK_EDIT_NEEDS_A_SIGNATURE, QUICK_EDITS_NAMESPACE, QuickEdit, QuickEditStarted,
     STALE_SNAPSHOT, check_fresh, written_tasks,
 };
+pub use record_checks::{
+    RECORD_APPENDS_NAMESPACE, RECORD_CHANGED, RECORD_CONFINED_CHECK, RECORD_UNCHANGED_CHECK,
+    RECORDS_BY_APPEND_CHECK, RecordAppend,
+};
 pub use registries::{ActivitySource, ActivitySources, StateExporter, StateExporters};
 pub use restore::{
     FORMAT_KIND, FORMAT_VERSION, MissingRunRecord, MissingWorktree, NamespaceChange,
@@ -254,6 +259,8 @@ mod protected_tests;
 mod quick_edit_approval_tests;
 #[cfg(test)]
 mod quick_edit_tests;
+#[cfg(test)]
+mod record_checks_tests;
 #[cfg(test)]
 mod release_tests;
 #[cfg(test)]
