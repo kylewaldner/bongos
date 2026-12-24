@@ -808,7 +808,12 @@ impl ChatBufferView {
             .and_then(|live| live.estimate_reason())
             .map(|_| crate::list_view::ESTIMATED_SUFFIX)
             .unwrap_or("");
-        format!("{line}{estimated}  ({CHAT_MODE})")
+        let launch_error = runtime
+            .live(&self.chat_id)
+            .and_then(|live| live.launch_error())
+            .map(|error| format!(" - {error}"))
+            .unwrap_or_default();
+        format!("{line}{estimated}{launch_error}  ({CHAT_MODE})")
     }
 
     fn dispatch_context(&self) -> KeyContext {
