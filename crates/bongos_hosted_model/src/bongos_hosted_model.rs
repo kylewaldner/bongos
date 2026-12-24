@@ -529,7 +529,7 @@ impl Reader<'_> {
             }
             self.report(
                 line,
-                format!("{key} must be a number, {{ min = N }} or \"rest\", not \"{text}\""),
+                format!("wrong type: {key} must be a whole number, {{ min = N }} or \"rest\", not \"{text}\""),
             );
             return None;
         }
@@ -1365,6 +1365,7 @@ max_attempts = 3
                 job_minutes: 45,
                 poll_seconds: 30,
                 cache: FanCache::None,
+                ..FanSettings::default()
             }
         );
         let restore = with_fan("\n[fan]\ncache = \"restore\"\n");
@@ -1387,6 +1388,8 @@ max_attempts = 3
                 job_minutes: 60,
                 poll_seconds: 60,
                 cache: FanCache::Restore,
+                wait_policy: WaitPolicy::Wait,
+                allow_local: false,
             }
         );
     }
