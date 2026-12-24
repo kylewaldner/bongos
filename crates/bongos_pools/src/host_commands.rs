@@ -782,7 +782,7 @@ fn opened_authority(project: &str, cx: &App) -> Option<Arc<dyn AuthoritySystem>>
 
 /// Waits for the first refresh of `system` and the adoption it started, as the `github` verbs do
 /// before their first write: a host started for this command refuses a remote write until then.
-async fn settle(system: Option<Arc<dyn AuthoritySystem>>) -> Result<()> {
+pub(crate) async fn settle(system: Option<Arc<dyn AuthoritySystem>>) -> Result<()> {
     if let Some(system) = system {
         system
             .refresh()
@@ -1005,9 +1005,9 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             if reason.trim().is_empty() {
                 bail!("say why the item is closed (--reason)");
             }
-            let (queue, seq) = queues.find_item(&item)?;
             Ok(cx.foreground_executor().spawn(async move {
                 settle(authority).await?;
+                let (queue, seq) = queues.find_item(&item)?;
                 closed_reply(&queues.close_shared(&queue, seq, &by, &reason).await?)
             }))
         }

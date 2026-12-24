@@ -645,7 +645,7 @@ async fn hosted_settings_readable(
 /// Whether `github_lanes.job_budget` is on; on when no settings are registered, as the default
 /// has it.
 pub fn job_budget(cx: &App) -> bool {
-    GithubLanesSettings::try_get(cx).map_or(true, |settings| settings.job_budget)
+    GithubLanesSettings::try_get(cx).is_none_or(|settings| settings.job_budget)
 }
 
 pub(crate) fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
