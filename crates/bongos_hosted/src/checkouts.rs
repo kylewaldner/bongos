@@ -533,6 +533,57 @@ pub async fn list_remote_refs(
         .collect())
 }
 
+/// The default branch of `repository`'s remote and the commit it is at, read with
+/// `git ls-remote --symref -- <url> HEAD` and the repository's token from this process's
+/// environment; no clone is needed. A remote whose `HEAD` names no branch is an error.
+pub async fn remote_head(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+) -> Result<(String, String), CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    let setup = GitSetup::new(&lookup);
+    let git = remote_only_git(state_dir, headless, repository, &setup).await?;
+    let failed =
+        |stderr: String| CheckoutError::new(repository, classify_git_failure(&stderr), stderr);
+    let output = run(
+        &git,
+        &["ls-remote", "--symref", "--", &repository.url, "HEAD"],
+    )
+    .await
+    .map_err(failed)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut branch = None;
+    let mut commit = None;
+    for line in text.lines() {
+        let Some((value, name)) = line.split_once('\t') else {
+            continue;
+        };
+        if name.trim() != "HEAD" {
+            continue;
+        }
+        match value.strip_prefix("ref:") {
+            Some(target) => {
+                branch = target
+                    .trim()
+                    .strip_prefix("refs/heads/")
+                    .map(str::to_string);
+            }
+            None => commit = Some(value.trim().to_string()),
+        }
+    }
+    match (branch, commit) {
+        (Some(branch), Some(commit)) if !branch.is_empty() && !commit.is_empty() => {
+            Ok((branch, commit))
+        }
+        _ => Err(CheckoutError::new(
+            repository,
+            FailureReason::RepositoryUnavailable,
+            "the remote's HEAD names no default branch",
+        )),
+    }
+}
+
 /// Deletes the ref `ref_name` of `repository`'s remote (`git push <url> :<ref>`), with the
 /// repository's token from this process's environment; no clone is needed.
 pub async fn delete_remote_ref(
