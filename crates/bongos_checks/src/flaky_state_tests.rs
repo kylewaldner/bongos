@@ -21,6 +21,7 @@ fn pending(kind: &str) -> PendingRow {
         run_name: None,
         evidence: "r1".to_string(),
         earlier: Vec::new(),
+        earlier_labels: Default::default(),
         first_time: true,
         note: Some("seen twice".to_string()),
         queue: None,

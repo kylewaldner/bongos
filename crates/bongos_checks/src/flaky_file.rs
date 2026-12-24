@@ -51,7 +51,7 @@ use crate::flaky_guard::{proof_row, prune_proofs};
 use crate::flaky_repo::ProjectRegistryRepo;
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, Sighting};
 use crate::flaky_state::{
-    PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof, scan_pending,
+    EarlierLabel, PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof, scan_pending,
 };
 use crate::flaky_writer::{Applied, RegistryChange, RegistryProof, RegistryRepo, RegistryWriter};
 use crate::run::Now;
@@ -133,6 +133,7 @@ pub(crate) fn owed(
                 run_name: named.clone(),
                 evidence: record.id.clone(),
                 earlier: Vec::new(),
+                earlier_labels: Default::default(),
                 first_time: kind == ADD,
                 note: note.map(str::to_string),
                 queue: Some(registry.queue.clone()),
@@ -166,6 +167,23 @@ fn unfiled(earlier: &PendingRow, evidence: &str) -> Vec<String> {
 /// `row.earlier` the evidence another filing folded into it meanwhile: what the stored row has
 /// not filed, less what `row` already owes and the work already `filed`. Every write of a running
 /// row goes through it, so the work never drops evidence it does not know of.
+fn label_of(row: &PendingRow, evidence: &str) -> EarlierLabel {
+    row.earlier_labels
+        .get(evidence)
+        .cloned()
+        .unwrap_or_else(|| EarlierLabel {
+            task: row.task.clone(),
+            run: row.run.clone(),
+            run_name: row.run_name.clone(),
+        })
+}
+
+/// Keeps in `row` the label of the folded evidence `id` from `from`, which held it.
+fn keep_label(row: &mut PendingRow, from: &PendingRow, id: &str) {
+    row.earlier_labels
+        .insert(id.to_string(), label_of(from, id));
+}
+
 fn absorb(
     tx: &mut bongos_project_repo::StateTx,
     signature: &str,
@@ -177,6 +195,7 @@ fn absorb(
     };
     for id in unfiled(&stored, &row.evidence) {
         if !row.earlier.contains(&id) && !filed.contains(&id) {
+            keep_label(row, &stored, &id);
             row.earlier.push(id);
         }
     }
@@ -185,13 +204,14 @@ fn absorb(
 
 /// The sighting of `row` resting on the record `evidence`.
 fn sighting(signature: &str, row: &PendingRow, evidence: &str) -> Sighting {
+    let label = label_of(row, evidence);
     Sighting {
         check: row.check.clone(),
         key: row.key.clone(),
         group: row.group.clone(),
         signature: signature.to_string(),
-        task: row.run_name.clone().unwrap_or_else(|| row.task.clone()),
-        run: row.run.clone(),
+        task: label.run_name.unwrap_or(label.task),
+        run: label.run,
         evidence: evidence.to_string(),
         first_time: row.first_time,
         note: row.note.clone(),
@@ -392,9 +412,11 @@ impl Filer {
             if working {
                 let mut stored = stored.unwrap_or_else(|| PendingRow {
                     earlier: Vec::new(),
+                    earlier_labels: Default::default(),
                     ..row.clone()
                 });
                 if stored.evidence != row.evidence && !stored.earlier.contains(&row.evidence) {
+                    keep_label(&mut stored, &row, &row.evidence);
                     stored.earlier.push(row.evidence.clone());
                 }
                 put_pending(tx, &signature, &stored)?;
@@ -405,6 +427,9 @@ impl Filer {
                     row.sent = earlier.sent.clone();
                 }
                 row.earlier = unfiled(&earlier, &row.evidence);
+                for id in row.earlier.clone() {
+                    keep_label(&mut row, &earlier, &id);
+                }
             }
             put_pending(tx, &signature, &row)?;
             rows.push((signature, row));
