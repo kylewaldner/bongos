@@ -1,7 +1,7 @@
 # Scenario for feature 105-hosted-job-budget: one number of hosted jobs, fair starts, partial fans,
 # the fan wait policy, areas on fixes and dead holds. Sourced by script/bongos/smoke after the base
 # flow (the app is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN,
-# HOME, DISPLAY, the proxy and the helpers of lib.sh. Debug builds only. Modelled on scenario 96,
+# HOME, DISPLAY, the proxy and the helpers of lib.sh. Debug builds only. Modeled on scenario 96,
 # whose project setup, hand over, verify and run-time fake `gh` it reuses; the scenario acts as the
 # dispatcher (`github dispatch`), and the fake `gh` keeps a run for every workflow it is asked to
 # start. The user setting `github_lanes.job_budget` is named nowhere: it is on by its default.
@@ -27,11 +27,11 @@
 #      and the small fan's wait.
 #   5. wait policy: a `github job` whose run spreads four pages, with no dispatcher, waits past
 #      fan.wait_minutes under `wait`, says so, and no page runs on the job's own runner.
-#   6. a fix wins its start: a fix item in `fixes`; the pass's start carries it as its pick and the
+#   6. a fix wins its start: a fix pushed by `queue push fixes` in a checkout; the pass's start carries it as its pick and the
 #      job started for that slot pulls that item, holding the pool `db`.
 #   7. dead hold: that job is killed; once its run is gone the pass releases its hold of `db` with
 #      a record hosted/released-db-<engine>-...
-#   8. areas: a fix with areas billing waits for the group Invoice export, whose leaf has the area
+#   8. areas: a fix pushed with `--areas billing` reaches the remote with its area, and waits for the group Invoice export, whose leaf has the area
 #      and is worked by a live hosted job (its claim active); once the leaf's claim is halted (the
 #      group parks), a pass starts the fix.
 # The scenario leaves the app quit and restores settings.json.
@@ -866,24 +866,33 @@ say "smoke: request $WAITING waited past its wait under wait; no page ran on the
 
 # ---------------------------------------------------------------------------------------------
 step "a fix wins its start, and the job of that start pulls it"
-FIX_ID=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
-queue_body() {
-  python3 -I - "$@" <<'PY'
-import datetime, sys
-now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-items = [arg.split(":", 2) for arg in sys.argv[1:]]
-out = ["sequence = %d" % len(items), ""]
-for seq, (id, areas, reason) in enumerate(items, 1):
-    out += ["[[items]]", "", "[items.item]", 'id = "%s"' % id, 'queue = "fixes"', "seq = %d" % seq,
-            'state = "open"', "attempts = 0"]
-    if areas:
-        out.append("areas = [%s]" % ", ".join('"%s"' % a for a in areas.split(",")))
-    out += ["", "[items.item.fields]", 'reason = "%s"' % reason, "", "[items.item.pushed]",
-            'by = "person"', 'at = "%s"' % now, ""]
-print("\n".join(out))
+# A fix is pushed as a person pushes one, by `queue push` in a checkout: the command starts the
+# checkout's engine (as `github status` did above), which writes the shared queue/fixes record.
+PUSH_OUT=""
+# The id of the pushed fix whose reason is $1, and its areas, from the remote record.
+pushed_item() {
+  python3 -I - "$1" "$(record_body queue/fixes)" <<'PY'
+import sys, tomllib
+text = sys.argv[2]
+for entry in (tomllib.loads(text).get("items", []) if text.strip() else []):
+    item = entry["item"]
+    if item.get("fields", {}).get("reason") == sys.argv[1]:
+        print(item["id"], ",".join(item.get("areas", [])))
 PY
 }
-write_record queue/fixes "$(queue_body "$FIX_ID::the note is wrong")"
+push_fix() {
+  local reason=$1
+  shift
+  PUSH_OUT=$(status_env timeout 120 "$HEADLESS" queue push fixes --field "reason=$reason" "$@" \
+    --project "$STATUS_CHECKOUT" </dev/null 2>&1) || fail "queue push of \"$reason\" failed: $PUSH_OUT"
+  grep -q '^pushed item fixes#' <<<"$PUSH_OUT" || fail "queue push does not say it pushed: $PUSH_OUT"
+  status_env timeout 120 "$HEADLESS" host stop --now --project "$STATUS_CHECKOUT" </dev/null >/dev/null 2>&1 ||
+    fail "the engine of the push did not stop"
+  [ -n "$(pushed_item "$reason")" ] || fail "the pushed fix \"$reason\" is not on the remote: $(record_body queue/fixes)"
+}
+push_fix "the note is wrong"
+read -r FIX_ID FIX_AREAS <<<"$(pushed_item "the note is wrong")"
+[ -z "$FIX_AREAS" ] || fail "the fix pushed with no areas carries $FIX_AREAS"
 dispatch_pass
 FIX_START=$(pass_field picks | awk -v id="$FIX_ID" '$3 == id { print $2; exit }')
 [ -n "$FIX_START" ] || fail "no start of the pass carries the fix $FIX_ID as its pick: $(pass_field picks) ($PASS_OUT)"
@@ -993,8 +1002,10 @@ state = "active"
 run_id = "6800"
 attempt = 1
 url = "https://example.invalid/runs/6800"'
-AREA_FIX=$(python3 -I -c 'import uuid; print(uuid.uuid4())')
-write_record queue/fixes "$(queue_body "$AREA_FIX:billing:the totals are off")"
+push_fix "the totals are off" --areas billing
+read -r AREA_FIX AREA_TAGS <<<"$(pushed_item "the totals are off")"
+[ "$AREA_TAGS" = billing ] || fail "the fix pushed with --areas billing carries '$AREA_TAGS' on the remote"
+say "smoke: queue push wrote the fix $AREA_FIX with its area billing to the remote"
 dispatch_pass
 grep -q "waits for task Invoice export (area billing)" <<<"$PASS_OUT" ||
   fail "the pass does not say the fix waits for Invoice export: $PASS_OUT"
