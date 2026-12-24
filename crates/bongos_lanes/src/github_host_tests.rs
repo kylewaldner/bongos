@@ -388,7 +388,7 @@ fn the_health_step_adds_the_released_holds() {
     };
     let holds: &mut (dyn PassHolds + 'static) = &mut OneRelease;
 
-    let report = health_step(given.clone(), Some(holds), &NoStore, &input);
+    let report = health_step(given.clone(), Some(holds), true, &NoStore, &input);
 
     assert_eq!(report.gave_back, ["task t1"]);
     assert_eq!(
@@ -396,7 +396,84 @@ fn the_health_step_adds_the_released_holds() {
         ["pool gpu: ticket 1 of hosted-build-1 (no live run)"]
     );
     assert_eq!(report.notes, ["health: given", "health: one note"]);
-    assert_eq!(health_step(given.clone(), None, &NoStore, &input), given);
+    assert_eq!(health_step(given.clone(), None, true, &NoStore, &input), given);
+}
+
+/// A dead-hold step that counts its calls, over a store that counts its reads and writes.
+#[derive(Default)]
+struct CountedHolds {
+    released: usize,
+}
+
+impl PassHolds for CountedHolds {
+    fn release(&mut self, store: &dyn PassStore, _input: &SeamInput) -> SeamReport {
+        self.released += 1;
+        let _ = store.read_fresh(&[]);
+        SeamReport::default()
+    }
+}
+
+/// A store that counts every read and write it is asked for.
+#[derive(Default)]
+struct CountingStore {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl PassStore for CountingStore {
+    fn read_fresh(&self, _keys: &[RecordKey]) -> Result<Records, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Records::new())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<PassWrite>) -> Result<(), String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+// With the job budget off the health step never runs the dead-hold step, so it reads and writes
+// nothing on the remote; on, it runs it once.
+#[test]
+fn the_health_step_releases_no_holds_with_the_job_budget_off() {
+    let records = Records::new();
+    let settings = HostedSettings::default();
+    let forge = FakeForge::new();
+    let repo = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let input = SeamInput {
+        records: &records,
+        settings: &settings,
+        report_only: false,
+        now: 1_800_000_000,
+        engine: DISPATCHER_ENGINE,
+        forge: &*forge,
+        repo: &repo,
+        call: &call,
+        runs: None,
+        kinds: &[],
+    };
+    let given = SeamReport {
+        gave_back: vec!["task t1".into()],
+        ..SeamReport::default()
+    };
+
+    let mut off = CountedHolds::default();
+    let off_store = CountingStore::default();
+    let report = health_step(given.clone(), Some(&mut off), false, &off_store, &input);
+    assert_eq!(report, given);
+    assert_eq!(off.released, 0);
+    assert_eq!(off_store.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let mut on = CountedHolds::default();
+    let on_store = CountingStore::default();
+    health_step(given.clone(), Some(&mut on), true, &on_store, &input);
+    assert_eq!(on.released, 1);
+    assert_eq!(on_store.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 /// The stops a step fired through its triggers, kept for the test to read.
