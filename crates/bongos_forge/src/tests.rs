@@ -333,6 +333,18 @@ fn classify_auth_not_found_other_offline() {
 }
 
 #[test]
+fn classify_a_refused_assignee_apart_from_a_missing_label() {
+    assert_eq!(
+        classify(Some(1), "could not assign user: 'ghost' not found\n"),
+        ForgeError::Other("could not assign user: 'ghost' not found".into())
+    );
+    assert_eq!(
+        classify(Some(1), "could not add label: 'alert' not found"),
+        ForgeError::NotFound
+    );
+}
+
+#[test]
 fn timeout_through_gh_forge_is_offline() {
     // A zero timeout expires at once; the child holds its pipes open until it is killed, so the
     // outcome never depends on how long anything takes.
@@ -1136,10 +1148,16 @@ fn fake_issue_injected_failures() {
     forge.refuse_assignee(&repo(), "ghost");
     let mut request = issue_request("t", &["alert"]);
     request.assignees = strs(&["ghost"]);
-    assert!(matches!(
+    assert_eq!(
         forge.issue_open(&opts, &repo(), &request).unwrap_err(),
-        ForgeError::Other(text) if text.contains("ghost")
-    ));
+        ForgeError::Other("could not assign user: 'ghost' not found".into())
+    );
+    assert_eq!(
+        forge
+            .issue_open(&opts, &repo(), &issue_request("t", &["missing"]))
+            .unwrap_err(),
+        ForgeError::NotFound
+    );
     request.assignees = strs(&["me"]);
     assert_eq!(
         forge
@@ -1220,6 +1238,22 @@ fn token_scope_broader() {
         },
         TokenScope {
             classic_scopes: strs(&["admin:org"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["delete_repo"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["gist"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["read:user", "write:packages"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["a-scope-github-adds-later"]),
             ..base
         },
     ];
@@ -1227,7 +1261,7 @@ fn token_scope_broader() {
         assert!(case.broader(), "{case:?}");
     }
     let harmless = TokenScope {
-        classic_scopes: strs(&["gist"]),
+        classic_scopes: strs(&["read:user", "user:email"]),
         ..base
     };
     assert!(!harmless.broader());

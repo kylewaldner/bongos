@@ -366,6 +366,7 @@ fn full_record() -> AlertsRecord {
             checked_at: NOW - 3600,
             ok: false,
             reason: "contents write on <repository 1>".into(),
+            probed: evidence_hash(&["owner/alerts".into()]),
         },
         open: vec![
             OpenIssue {

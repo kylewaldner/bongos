@@ -7,23 +7,45 @@
 //! works from them. Every call goes through one [`CallBudget`]; a call over the budget is never
 //! made and the rest waits for the next pass. The first [`ForgeError`] ends the sync as
 //! unreachable. Nothing here reads the clock: `now` comes from the caller.
+//!
+//! Before the listing, the sync checks the alert token's reach, at most once a day: a probe of
+//! the alert repository and of every repository the caller names, within its own
+//! [`CallBudget`] of [`ALERT_PROBE_CALLS_PER_PASS`]. A token that can do more than manage issues
+//! anywhere, or cannot list issues on the alert repository, refuses the sync (fail closed): it
+//! writes nothing, and the verdict, kept in the returned record only, refuses again until a day
+//! passed. A record without a token check probes first, and an ok verdict about another set of
+//! repositories probes again. The probes change nothing. The same
+//! daily check reads who can see the alert repository.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bongos_forge::{CallOptions, Forge, ForgeError, IssueInfo, IssueRequest, RepoRef};
+use bongos_forge::{
+    CallOptions, Forge, ForgeError, IssueInfo, IssueRequest, RepoInfo, RepoRef, TokenScope,
+};
 use bongos_hosted_model::Alerts;
 
 pub use crate::alert_needs::Collected;
 use bongos_hosted_model::alerts::{
     ALERT_LABEL, AlertsRecord, Marker, Need, NeedKind, OpenIssue, Scrub, SyncFacts,
-    SyncOutcome as Outcome, comment_due, evidence_hash, marker, parse_marker, render_body,
-    render_closing, render_comment, render_duplicate, render_title,
+    SyncOutcome as Outcome, TokenCheck, Visibility, comment_due, evidence_hash, marker,
+    parse_marker, render_body, render_closing, render_comment, render_duplicate, render_title,
 };
 
 /// At most this many open alert issues are listed; a listing of exactly this many opens nothing.
 pub const ALERT_LIST_LIMIT: u32 = 200;
 /// At most this many calls are made by one sync.
 pub const ALERT_CALLS_PER_PASS: u32 = 40;
+/// At most this many probe calls (one per probed repository, and the visibility read) are made
+/// by one sync, apart from [`ALERT_CALLS_PER_PASS`].
+pub const ALERT_PROBE_CALLS_PER_PASS: u32 = 16;
+/// How long a token check or a visibility read holds, in seconds.
+pub const ALERT_CHECK_EVERY: u64 = 24 * 3600;
+
+/// The reason of a sync whose probe would not fit its budget.
+const TOO_MANY: &str = "too many repositories";
+
+/// The reason of a sync whose probe or visibility read failed with a text of the host's own.
+const PROBE_FAILED: &str = "the probe failed";
 
 /// Why an issue of a gone need is closed.
 const GONE_REASON: &str = "the last pass no longer found this need";
@@ -60,6 +82,13 @@ pub struct SyncInput<'a> {
     pub call: &'a CallOptions,
     /// The alert repository.
     pub repo: &'a RepoRef,
+    /// The repositories the alert token's reach is probed on besides the alert repository: the
+    /// project repository and every code repository.
+    pub probe_repos: Vec<RepoRef>,
+    /// Whether the project repository is private, read by the caller with the pass's own call
+    /// options (the alert token cannot see a private project repository); `None` when it could
+    /// not be read, which counts as private.
+    pub project_private: Option<bool>,
     pub project_id: &'a str,
     pub collected: &'a Collected,
     /// The last record, if any; one about another repository is ignored.
@@ -78,23 +107,38 @@ pub struct SyncOutcome {
     pub notes: Vec<String>,
 }
 
-/// Syncs the alert repository with the pass's needs, within [`ALERT_CALLS_PER_PASS`] calls.
+/// Syncs the alert repository with the pass's needs, within [`ALERT_CALLS_PER_PASS`] calls and
+/// [`ALERT_PROBE_CALLS_PER_PASS`] probe calls.
 pub fn sync(input: &SyncInput<'_>) -> SyncOutcome {
-    sync_within(input, &mut CallBudget::new(ALERT_CALLS_PER_PASS))
+    sync_within(
+        input,
+        &mut CallBudget::new(ALERT_CALLS_PER_PASS),
+        &mut CallBudget::new(ALERT_PROBE_CALLS_PER_PASS),
+    )
 }
 
-/// [`sync`] within a budget the caller holds.
-pub fn sync_within(input: &SyncInput<'_>, budget: &mut CallBudget) -> SyncOutcome {
+/// [`sync`] within budgets the caller holds: `budget` for the issue calls and `probe` for the
+/// daily token probe and visibility read.
+pub fn sync_within(
+    input: &SyncInput<'_>,
+    budget: &mut CallBudget,
+    probe: &mut CallBudget,
+) -> SyncOutcome {
     let mut record = input
         .record
         .filter(|record| record.repository == input.repo.as_str())
         .cloned()
         .unwrap_or_default();
     record.repository = input.repo.to_string();
+    let mut notes = Vec::new();
+    if let Some(end) = check_reach(input, &mut record, probe, &mut notes) {
+        record.sync = end;
+        return SyncOutcome { record, notes };
+    }
     let mut run = Run {
         input,
         budget,
-        notes: Vec::new(),
+        notes,
         open: BTreeMap::new(),
         budget_noted: false,
     };
@@ -275,13 +319,35 @@ impl Run<'_, '_> {
                 return Ok(());
             }
         };
-        let request = IssueRequest {
+        let mut request = IssueRequest {
             title: render_title(need, input.scrub),
             body,
             labels: vec![ALERT_LABEL.to_string()],
             assignees: input.settings.assignees.clone(),
         };
-        let opened = self.call(|forge| forge.issue_open(input.call, input.repo, &request))?;
+        // A missing label is made and the open tried once more; a refused assignee opens the
+        // issue unassigned. Any other failure, or a second missing label, ends the sync.
+        let mut label_made = false;
+        let opened = loop {
+            match self.call(|forge| forge.issue_open(input.call, input.repo, &request)) {
+                Ok(opened) => break opened,
+                Err(Stop::Error(ForgeError::NotFound)) if !label_made => {
+                    label_made = true;
+                    self.call(|forge| forge.label_ensure(input.call, input.repo, ALERT_LABEL))?;
+                }
+                Err(Stop::Error(ForgeError::Other(text)))
+                    if !request.assignees.is_empty() && refuses_assignee(&text) =>
+                {
+                    self.notes.push(format!(
+                        "alerts: the host refused an assignee ({}); the issue of {} is opened unassigned",
+                        (input.scrub)(&text),
+                        (input.scrub)(&key)
+                    ));
+                    request.assignees.clear();
+                }
+                Err(stop) => return Err(stop),
+            }
+        };
         self.open.insert(
             key.clone(),
             OpenIssue {
@@ -459,6 +525,180 @@ fn plan(
         }
     }
     work
+}
+
+/// Whether a check made at `checked_at` is due again by `now`: never made, a day old, or from a
+/// time after `now`.
+fn check_due(checked_at: u64, now: u64) -> bool {
+    checked_at == 0 || now < checked_at || now - checked_at >= ALERT_CHECK_EVERY
+}
+
+/// The repositories the token is probed on: the alert repository first, then each of
+/// `probe_repos` once. A refusal names one as `<repository N>`, counted from 1 in this order.
+fn probed_repos(input: &SyncInput<'_>) -> Vec<RepoRef> {
+    let mut repos = vec![input.repo.clone()];
+    for repo in &input.probe_repos {
+        if !repos.contains(repo) {
+            repos.push(repo.clone());
+        }
+    }
+    repos
+}
+
+/// A hash of the set of probed repositories, in any order; the record keeps it so that a
+/// changed set is probed again, and never names them.
+fn probed_hash(repos: &[RepoRef]) -> String {
+    let names: BTreeSet<String> = repos.iter().map(RepoRef::to_string).collect();
+    let names: Vec<String> = names.into_iter().collect();
+    evidence_hash(&names)
+}
+
+/// Checks the alert token's reach and reads the visibility when they are due, and refuses
+/// again within a day of a refusal. Returns the facts of a sync this ends, which then writes
+/// nothing.
+fn check_reach(
+    input: &SyncInput<'_>,
+    record: &mut AlertsRecord,
+    probe: &mut CallBudget,
+    notes: &mut Vec<String>,
+) -> Option<SyncFacts> {
+    let end = |outcome, reason: String| {
+        Some(SyncFacts {
+            at: input.now,
+            outcome,
+            reason,
+        })
+    };
+    let probed = probed_repos(input);
+    let probed_hash = probed_hash(&probed);
+    // An ok verdict holds only for the repositories it probed; a changed set probes again.
+    let token_due = check_due(record.token.checked_at, input.now)
+        || (record.token.ok && record.token.probed != probed_hash);
+    if !token_due && !record.token.ok {
+        notes.push(format!(
+            "alerts: the alert token was refused within the last day ({}); nothing is written",
+            record.token.reason
+        ));
+        return end(Outcome::Refused, record.token.reason.clone());
+    }
+    let visibility_due = check_due(record.visibility.checked_at, input.now);
+    let repos = if token_due { probed } else { Vec::new() };
+    let needed = repos.len() + usize::from(visibility_due);
+    if needed > probe.left() as usize {
+        notes.push(format!(
+            "alerts: the token check needs {needed} probe calls, over its limit of {}; nothing is written",
+            probe.left()
+        ));
+        return end(Outcome::Refused, TOO_MANY.to_string());
+    }
+
+    // A probe's own failure text may name a repository, so it is recorded as a fixed word.
+    let unreachable = |error: ForgeError, notes: &mut Vec<String>| {
+        let word = match error {
+            ForgeError::Other(_) => PROBE_FAILED.to_string(),
+            error => error_word(&error, input.scrub),
+        };
+        notes.push(format!(
+            "alerts: the token check is unreachable: {word}; nothing is written"
+        ));
+        end(Outcome::Unreachable, word)
+    };
+    if token_due {
+        let mut refusal = None;
+        for (index, repo) in repos.iter().enumerate() {
+            if !probe.take() {
+                return end(Outcome::Refused, TOO_MANY.to_string());
+            }
+            let scope = match input.forge.token_probe(input.call, repo) {
+                Ok(scope) => scope,
+                Err(error) => return unreachable(error, notes),
+            };
+            if let Some(permission) = refused_permission(&scope, index == 0) {
+                refusal = Some(format!("{permission} on <repository {}>", index + 1));
+                break;
+            }
+        }
+        if let Some(reason) = refusal {
+            let reason = (input.scrub)(&reason);
+            record.token = TokenCheck {
+                checked_at: input.now,
+                ok: false,
+                reason: reason.clone(),
+                probed: probed_hash,
+            };
+            notes.push(format!(
+                "alerts: the alert token is refused: {reason}; nothing is written"
+            ));
+            return end(Outcome::Refused, reason);
+        }
+        record.token = TokenCheck {
+            checked_at: input.now,
+            ok: true,
+            reason: String::new(),
+            probed: probed_hash,
+        };
+    }
+
+    if visibility_due {
+        if !probe.take() {
+            return end(Outcome::Refused, TOO_MANY.to_string());
+        }
+        let info = match input.forge.repo_view(input.call, input.repo) {
+            Ok(info) => info,
+            Err(error) => return unreachable(error, notes),
+        };
+        record.visibility = Visibility {
+            checked_at: input.now,
+            alert_public: reads_public(&info),
+            project_private: input.project_private.unwrap_or(true),
+        };
+    }
+    None
+}
+
+/// Whether anyone may read the repository; anything not plainly private counts as public.
+fn reads_public(info: &RepoInfo) -> bool {
+    !info.private || info.visibility == "public"
+}
+
+/// The permission that refuses the token on one repository, if any: anything beyond managing
+/// issues, an answer the probe does not know, or (on the alert repository) no issue access.
+fn refused_permission(scope: &TokenScope, alert_repo: bool) -> Option<String> {
+    if scope.unknown {
+        return Some("an answer the probe does not know".to_string());
+    }
+    if scope.contents_write {
+        return Some("contents write".to_string());
+    }
+    if scope.secrets_read {
+        return Some("secrets read".to_string());
+    }
+    if scope.administration {
+        return Some("administration".to_string());
+    }
+    let broad_classic = scope.classic_scopes.iter().find(|name| {
+        TokenScope {
+            classic_scopes: vec![(*name).clone()],
+            ..TokenScope::default()
+        }
+        .broader()
+    });
+    if let Some(name) = broad_classic {
+        return Some(format!("the classic scope {name}"));
+    }
+    if scope.broader() {
+        return Some("a permission beyond issues".to_string());
+    }
+    if alert_repo && !scope.usable() {
+        return Some("cannot list issues".to_string());
+    }
+    None
+}
+
+/// Whether an open's failure is the host refusing an assignee (`gh issue create` says
+/// "could not assign user: 'x' not found").
+fn refuses_assignee(text: &str) -> bool {
+    text.to_ascii_lowercase().contains("could not assign")
 }
 
 /// The hash of a need's evidence after the scrub.
