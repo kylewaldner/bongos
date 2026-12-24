@@ -8,13 +8,16 @@
 //! store: a second [`open`] over it while the first writer lives is refused.
 //!
 //! The store is seeded with the flake-rate history the request carried ([`history_toml`]), so
-//! the rate threshold reads in the branch what a run at the fan's start would.
+//! the rate threshold reads in the branch what a run at the fan's start would. Every entry the
+//! run appends beyond the seed is journaled whole ([`appended`]), so the bundle carries what the
+//! history window would otherwise have cut.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context as _;
+use bongos_checks_model::bundle::HistoryEntry;
 use bongos_checks_model::flaky::FlakeHistory;
 use bongos_project_repo::{Location, ProjectRepo, StateApplyHooks, StateStore, StateWriter};
 use gpui::App;
@@ -22,6 +25,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::engine::{PreparedRun, Refusal};
 use crate::flaky_history::append_outcomes_in;
+use crate::flaky_state::{AppendedRow, get_appended, put_appended};
 use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks, effective_set_of};
 use crate::task_tree::TaskTree;
 
@@ -149,11 +153,9 @@ fn open_store(project: &ProjectRepo, spec: &EphemeralTask) -> anyhow::Result<Arc
     Ok(Arc::new(writer))
 }
 
-/// Appends each test's frozen outcomes to the empty store, keeping all of them.
+/// Appends each test's frozen outcomes to the empty store, keeping all of them, then starts the
+/// journal of what the run appends beyond them ([`appended`]).
 fn seed(state: &StateWriter, history: &FlakeHistory) -> anyhow::Result<()> {
-    if history.is_empty() {
-        return Ok(());
-    }
     let outcomes: Vec<(String, bool)> = history
         .iter()
         .flat_map(|(signature, outcomes)| {
@@ -163,6 +165,15 @@ fn seed(state: &StateWriter, history: &FlakeHistory) -> anyhow::Result<()> {
         })
         .collect();
     state
-        .transact(|tx| append_outcomes_in(tx, &outcomes, u32::MAX))
+        .transact(|tx| {
+            append_outcomes_in(tx, &outcomes, u32::MAX)?;
+            put_appended(tx, &AppendedRow::default())
+        })
         .context("seeding the flake history")
+}
+
+/// The rate-history entries appended to the store [`open`] made, beyond its seed, in order.
+pub fn appended(state: &StateWriter) -> anyhow::Result<Vec<HistoryEntry>> {
+    let journal = state.read(get_appended)?;
+    Ok(journal.map(|row| row.entries).unwrap_or_default())
 }

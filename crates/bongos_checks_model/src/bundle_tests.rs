@@ -32,6 +32,7 @@ fn history() -> Vec<HistoryEntry> {
 fn bundle(newer_tail: &str, older_tail: &str) -> EvidenceBundle {
     EvidenceBundle {
         schema: BUNDLE_SCHEMA,
+        result: None,
         records: records(),
         outputs: vec![
             BundleOutput {
@@ -149,6 +150,23 @@ fn remote_evidence_bundle_round_trips_byte_for_byte() {
     let parsed = EvidenceBundle::parse(FIXTURE).unwrap();
     assert_eq!(parsed, built);
     assert_eq!(parsed.to_toml().unwrap(), FIXTURE);
+}
+
+#[test]
+fn a_bundle_carries_its_steps_result_and_fit_never_cuts_it() {
+    let result = "{\"verdict\":\"fail\",\"summary\":\"0 of 1 checks passed\"}".to_string();
+    let mut built = EvidenceBundle {
+        result: Some(result.clone()),
+        ..bundle("newer\nend", "older")
+    };
+    let text = built.to_toml().unwrap();
+    assert!(text.starts_with("schema = 1\nresult = "), "{text}");
+    assert_eq!(EvidenceBundle::parse(&text).unwrap(), built);
+
+    let _ = built.fit(1).unwrap();
+    assert_eq!(built.result, Some(result));
+    // A bundle written before results were carried reads as one with none.
+    assert_eq!(EvidenceBundle::parse(FIXTURE).unwrap().result, None);
 }
 
 #[test]
