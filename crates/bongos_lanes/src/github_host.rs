@@ -3595,6 +3595,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             git_ref: String::new(),
             call,
             queues: read_queues,
+            budget: false,
         };
         let state = PassState {
             state: remote.state.clone(),
