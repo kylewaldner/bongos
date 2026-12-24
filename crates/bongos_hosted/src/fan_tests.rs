@@ -3,12 +3,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use bongos_forge::{CallOptions, FakeForge, ForgeError, JobInfo, RepoRef, RunInfo};
-use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
     FAN_FILE, Failure, FanRequest, FanResult, IndexState, branch_ref, cancel_all, head_ref,
     mark_dispatched, ref_prefix, request_record, result_record, round_run_name,
 };
 use bongos_hosted_model::note::{EndClass, HostedRun};
+use bongos_hosted_model::{HostedSettings, WaitPolicy};
 use bongos_project_repo_model::authority::RecordKey;
 use serde_json::{Value, json};
 
@@ -305,9 +305,11 @@ fn finished(id: &str, index: u32) -> FanResult {
 fn indexes_of(news: &[News]) -> Vec<u32> {
     news.iter()
         .map(|news| match news {
-            News::Finished { key, .. } | News::Returned { key, .. } | News::Waited { key } => {
-                key.index
-            }
+            News::Finished { key, .. }
+            | News::Returned { key, .. }
+            | News::Waited { key }
+            | News::WaitedLong { key, .. }
+            | News::GiveBack { key, .. } => key.index,
         })
         .collect()
 }
@@ -1290,5 +1292,262 @@ fn fan_place_stores_the_class_of_its_spec() {
     assert_eq!(
         fake.request(&id).class,
         bongos_hosted_model::dispatch::WorkClass::Fix
+    );
+}
+
+/// A driver under the hosted job budget with `fan.wait_policy = policy`.
+fn budget_driver(fake: &Fake, policy: WaitPolicy) -> Driver<'_> {
+    let host = FanHost {
+        forge: &*fake.forge,
+        repo: RepoRef::parse("acme/widgets").unwrap(),
+        call: CallOptions::default(),
+    };
+    let mut settings = settings();
+    settings.fan.wait_policy = policy;
+    settings.fan.allow_local = policy == WaitPolicy::Local;
+    Driver::new(fake, fake, fake, host, &settings).with_budget(true)
+}
+
+fn swaps(fake: &Fake) -> usize {
+    fake.log()
+        .iter()
+        .filter(|line| line.starts_with("swap"))
+        .count()
+}
+
+fn waited_text() -> String {
+    "no hosted job took a branch within 30 minutes".to_string()
+}
+
+#[test]
+fn fan_wait_policy_wait_keeps_a_requested_index_and_tells_once() {
+    let fake = Fake::new();
+    let mut driver = budget_driver(&fake, WaitPolicy::Wait);
+    let id = placed(&mut driver, 2);
+    let placed_swaps = swaps(&fake);
+    // A request no pass started changes nothing while it waits.
+    fake.now.set(NOW + WAIT - 1);
+    assert_eq!(driver.poll(), PollReport::default());
+    fake.now.set(NOW + WAIT + 59);
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(
+        report.news,
+        vec![News::WaitedLong {
+            key: BranchKey {
+                request: id.clone(),
+                index: 0,
+            },
+            minutes: 30,
+            policy: WaitPolicy::Wait,
+        }]
+    );
+    fake.now.set(NOW + WAIT * 3);
+    assert_eq!(driver.poll(), PollReport::default());
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Requested; 2]);
+    assert_eq!(
+        swaps(&fake),
+        placed_swaps,
+        "nothing is written while it waits"
+    );
+    // A pass that starts it later is followed as usual.
+    fake.dispatch_all(&id);
+    fake.put_result(&finished(&id, 0));
+    fake.put_result(&finished(&id, 1));
+    fake.now.set(NOW + WAIT * 4);
+    assert_eq!(indexes_of(&driver.poll().news), vec![0, 1]);
+}
+
+#[test]
+fn fan_wait_policy_wait_leaves_a_queued_run_queued() {
+    let fake = Fake::new();
+    let mut driver = budget_driver(&fake, WaitPolicy::Wait);
+    let id = placed(&mut driver, 2);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 601, "queued", None)]);
+    fake.now.set(NOW + WAIT);
+    let report = driver.poll();
+    assert!(
+        matches!(&report.news[..], [News::WaitedLong { .. }]),
+        "{report:?}"
+    );
+    fake.now.set(NOW + WAIT * 2);
+    assert!(driver.poll().news.is_empty());
+    assert_eq!(
+        fake.request(&id).indexes,
+        vec![IndexState::Dispatched(1); 2]
+    );
+    assert!(fake.canceled_runs().is_empty());
+}
+
+#[test]
+fn fan_wait_policy_give_back_cancels_every_round_and_the_request_first() {
+    let fake = Fake::new();
+    let mut driver = budget_driver(&fake, WaitPolicy::GiveBack);
+    let id = placed(&mut driver, 3);
+    fake.dispatch(&id, &[0, 1], 1, NOW);
+    fake.dispatch(&id, &[2], 2, NOW);
+    fake.runs(vec![
+        run(&id, 2, 902, "in_progress", None),
+        run(&id, 1, 901, "queued", None),
+    ]);
+    fake.now.set(NOW + WAIT);
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(
+        report.news,
+        vec![News::GiveBack {
+            key: BranchKey {
+                request: id,
+                index: 0,
+            },
+            class: EndClass::FanWaited,
+            reason: waited_text(),
+        }]
+    );
+    let mut canceled = fake.canceled_runs();
+    canceled.sort();
+    assert_eq!(canceled, vec!["901".to_string(), "902".to_string()]);
+    assert!(fake.records.borrow().is_empty(), "the request is gone");
+    assert!(fake.refs.borrow().is_empty());
+    fake.now.set(NOW + WAIT * 2);
+    assert_eq!(driver.poll(), PollReport::default());
+}
+
+#[test]
+fn fan_wait_policy_give_back_with_a_failed_cancel_tells_only_once_it_is_gone() {
+    let fake = Fake::new();
+    let mut driver = budget_driver(&fake, WaitPolicy::GiveBack);
+    let id = placed(&mut driver, 1);
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 911, "queued", None)]);
+    fake.forge.default_run_cancel(Err(ForgeError::Offline));
+    fake.now.set(NOW + WAIT);
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "{:?}", report.news);
+    assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+    // The request was canceled before any news: a restarted driver finds nothing to take up.
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Canceled]);
+    let branch: Box<dyn Fn(u32) -> String> = Box::new(|index| format!("fan/{index}"));
+    assert!(
+        budget_driver(&fake, WaitPolicy::GiveBack)
+            .adopt(&id, "run-one", 1, None, branch)
+            .is_err()
+    );
+    fake.forge.default_run_cancel(Ok(()));
+    fake.now.set(NOW + WAIT + 60);
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert!(
+        matches!(
+            &report.news[..],
+            [News::GiveBack {
+                class: EndClass::FanWaited,
+                ..
+            }]
+        ),
+        "{report:?}"
+    );
+    assert!(fake.records.borrow().is_empty());
+    assert_eq!(
+        fake.canceled_runs(),
+        vec!["911".to_string(), "911".to_string()]
+    );
+    fake.now.set(NOW + WAIT + 120);
+    assert_eq!(driver.poll(), PollReport::default());
+}
+
+#[test]
+fn fan_wait_policy_local_takes_waiting_branches_local_as_before() {
+    let fake = Fake::new();
+    let mut driver = budget_driver(&fake, WaitPolicy::Local);
+    let id = placed(&mut driver, 2);
+    fake.now.set(NOW + WAIT);
+    let report = driver.poll();
+    let key = |index| BranchKey {
+        request: id.clone(),
+        index,
+    };
+    assert_eq!(
+        report.news,
+        vec![News::Waited { key: key(0) }, News::Waited { key: key(1) }]
+    );
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Local; 2]);
+}
+
+#[test]
+fn fan_wait_policy_is_not_followed_without_the_budget() {
+    let fake = Fake::new();
+    let host = FanHost {
+        forge: &*fake.forge,
+        repo: RepoRef::parse("acme/widgets").unwrap(),
+        call: CallOptions::default(),
+    };
+    let mut settings = settings();
+    settings.fan.wait_policy = WaitPolicy::GiveBack;
+    let mut driver = Driver::new(&fake, &fake, &fake, host, &settings);
+    let id = placed(&mut driver, 1);
+    fake.now.set(NOW + WAIT);
+    let report = driver.poll();
+    assert!(
+        matches!(&report.news[..], [News::Waited { .. }]),
+        "{report:?}"
+    );
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Local]);
+}
+
+#[test]
+fn fan_loss_past_retries_goes_local_only_under_local() {
+    for policy in [WaitPolicy::Local, WaitPolicy::Wait, WaitPolicy::GiveBack] {
+        let fake = Fake::new();
+        let mut driver = budget_driver(&fake, policy);
+        let (id, _) = lose_index_3_in_round_1(&fake, &mut driver);
+        fake.dispatch(&id, &[3], 2, NOW + 120);
+        fake.runs(vec![
+            run(&id, 2, 502, "completed", Some("failure")),
+            run(&id, 1, 501, "completed", Some("success")),
+        ]);
+        fake.now.set(NOW + 600);
+        let report = driver.poll();
+        assert!(
+            report.problems.is_empty(),
+            "{policy:?}: {:?}",
+            report.problems
+        );
+        let key = BranchKey {
+            request: id.clone(),
+            index: 3,
+        };
+        if policy == WaitPolicy::Local {
+            assert_eq!(
+                report.news,
+                vec![News::Returned {
+                    key,
+                    reason: "the branch job was lost: runner lost".to_string(),
+                    lost: true,
+                    class: Some(EndClass::RunnerLost),
+                }]
+            );
+            assert_eq!(fake.request(&id).indexes[3], IndexState::Local);
+        } else {
+            assert_eq!(
+                report.news,
+                vec![News::GiveBack {
+                    key,
+                    class: EndClass::RunnerLost,
+                    reason: "a branch job was lost past its retries: runner lost".to_string(),
+                }],
+                "{policy:?}"
+            );
+            assert!(fake.records.borrow().is_empty(), "{policy:?}");
+        }
+    }
+}
+
+#[test]
+fn fan_class_text_names_the_wait() {
+    assert_eq!(
+        class_text(EndClass::FanWaited),
+        "waited for a free hosted job"
     );
 }
