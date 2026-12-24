@@ -73,3 +73,80 @@ fn the_summary_has_no_such_line_when_nothing_was_cleared() {
     assert!(!text.contains("flaky"), "{text}");
     assert!(summary().with_cleared_flakes([]).notes.is_empty());
 }
+
+/// A spread checks node with two branches: the run view shows one line from the branches' last
+/// finishes, and a program node's `cleared` field is not read.
+#[test]
+fn the_run_view_shows_the_tests_the_checks_branches_cleared() {
+    use bongos_workflow_model::record::{FinishedNode, NodeKey, RunState, StopOptions};
+
+    let definition = bongos_workflow_model::parse(
+        r#"
+schema = 1
+name = "shards"
+start = "split"
+
+[nodes.split]
+kind = "program"
+run = "true"
+output = { items = { type = "list", of = "text" } }
+routes = [{ fan_out = { over = "items", to = "suite" } }]
+
+[nodes.suite]
+kind = "program"
+use = "checks"
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let finish = |key: NodeKey, try_number: u32, result: serde_json::Value| FinishedNode {
+        key,
+        try_number,
+        result: Some(result),
+        failure: None,
+        cost_usd: 0.0,
+        turns: None,
+        elapsed_ms: 0,
+        session_id: None,
+        tokens: None,
+        stop: StopOptions::default(),
+        had_start: true,
+    };
+    let first = NodeKey::new("suite", 1).in_branch("split", 0);
+    let second = NodeKey::new("suite", 1).in_branch("split", 1);
+    let state = RunState {
+        finished: vec![
+            finish(
+                NodeKey::new("split", 1),
+                1,
+                json!({ "items": ["a", "b"], "cleared": ["not: a checks node"] }),
+            ),
+            finish(first.clone(), 1, json!({ "verdict": "fail" })),
+            finish(
+                first,
+                2,
+                json!({ "verdict": "pass", "cleared": ["suite: billing::retry (shard-1)"] }),
+            ),
+            finish(
+                second,
+                1,
+                json!({ "verdict": "pass", "cleared": ["suite: ledger::sum (shard-2)"] }),
+            ),
+        ],
+        ..RunState::default()
+    };
+
+    assert_eq!(
+        crate::run_view::cleared_flakes(&definition, &state).as_deref(),
+        Some(
+            "flaky tests cleared: 2 (suite: billing::retry (shard-1); suite: ledger::sum (shard-2))"
+        )
+    );
+    assert_eq!(
+        crate::run_view::cleared_flakes(&definition, &RunState::default()),
+        None
+    );
+}
