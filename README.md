@@ -1554,7 +1554,7 @@ save modal instead of asking for a path. It lists your projects, then `Make a ne
 Canceling any step writes nothing. A failed write leaves the scratch buffer as it was, with its text.
 
 Two commands move a note that already exists: `notes: copy to other project` and `notes: move to
-other project` work on the project note or scratch note in the active editor (or the row of
+other project` work on the project note or scratch note in the active editor (not on a row of
 `scratch: list`). They pick the target project in the same modal and ask for a name, the note's own
 name being the hint. A move takes the tabs of the note with it; a taken name is refused. `project:
 set up` is listed with these commands, and `scratch: rename` is a scratch command.
