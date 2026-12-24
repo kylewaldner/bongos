@@ -1464,3 +1464,334 @@ fn generate_private_names_find_a_group_branch_project_name_only_when_inserted() 
         );
     }
 }
+
+// ---- keyed caches ----
+
+/// A keyed cache (saved by `implement`, which a lane file ignores) and a plain one.
+const KEYED_PROFILE: &str = r#"
+schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04"]
+[[cache]]
+name = "cargo"
+paths = ["{home}/.cargo/registry", "target"]
+key_files = ["Cargo.lock"]
+key_files_in = ["crates"]
+restore_prefixes = ["{cache}", "bongos.ci.old."]
+writer = "implement"
+save = ["implement"]
+[[cache]]
+name = "npm"
+paths = ["{home}/.npm"]
+key_files = ["package-lock.json"]
+save = ["implement"]
+[warm]
+run = "cargo build"
+repository = "app"
+every_hours = 6
+"#;
+
+/// A second profile on the same label, with a keyed cache of its own.
+const KEYED_PROFILE_TWO: &str = r#"
+schema = 1
+name = "web"
+[runner]
+labels = ["ubuntu-24.04"]
+[[cache]]
+name = "node"
+paths = ["{home}/.node"]
+key_files_in = ["web"]
+writer = "warm"
+"#;
+
+/// `host_is_project` with the keyed profile, the switch on and `app` on github.com.
+fn keyed_fixture() -> Fixture {
+    let mut fixture = host_is_project();
+    fixture.profiles =
+        vec![bongos_project_profile_model::parse_profile("profile.toml", KEYED_PROFILE).unwrap()];
+    fixture.hosted.cache.keyed = true;
+    fixture.project = toml::from_str(
+        "title = \"Solo\"\nrepositories = [\"app\"]\n[release]\nversion = \"0.4.7\"\n[code_repository.app]\nurl = \"https://github.com/owner/app.git\"\ntoken = \"APP_TOKEN\"\n",
+    )
+    .unwrap();
+    fixture
+}
+
+fn keyed() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(keyed_fixture(), 0)
+}
+
+fn keyed_fan() -> (HostedPlan, Vec<GeneratedFile>) {
+    with_fan_out(keyed_fixture(), 3)
+}
+
+const GOLDEN_KEYED: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/host_is_project_keyed/bongos-dispatch.yml"),
+    ),
+    (
+        TIMER_FILE,
+        include_str!("golden/host_is_project_keyed/bongos-timer.yml"),
+    ),
+    (
+        VERIFY_FILE,
+        include_str!("golden/host_is_project_keyed/bongos-verify.yml"),
+    ),
+    (
+        ".github/workflows/bongos-lane-implement.yml",
+        include_str!("golden/host_is_project_keyed/bongos-lane-implement.yml"),
+    ),
+];
+
+const GOLDEN_KEYED_FAN: &[(&str, &str)] = &[
+    (
+        DISPATCH_FILE,
+        include_str!("golden/host_is_project_keyed_fan/bongos-dispatch.yml"),
+    ),
+    (
+        FAN_PATH,
+        include_str!("golden/host_is_project_keyed_fan/bongos-fan.yml"),
+    ),
+];
+
+/// The steps of a file, each as its lines.
+fn step_blocks(content: &str) -> Vec<String> {
+    let mut blocks: Vec<String> = Vec::new();
+    let mut in_steps = false;
+    for line in content.lines() {
+        if line == "    steps:" {
+            in_steps = true;
+            continue;
+        }
+        if !in_steps {
+            continue;
+        }
+        if line.starts_with("      - ") {
+            blocks.push(String::new());
+        }
+        if let Some(block) = blocks.last_mut() {
+            block.push_str(line);
+            block.push('\n');
+        }
+    }
+    blocks
+}
+
+/// The lane and fan files of a set of files.
+fn lane_and_fan(files: &[GeneratedFile]) -> Vec<&GeneratedFile> {
+    files
+        .iter()
+        .filter(|file| file.path.contains("bongos-lane-") || file.path == FAN_PATH)
+        .collect()
+}
+
+#[test]
+fn generate_golden_files_of_a_project_with_a_keyed_cache() {
+    let (plan, files) = keyed();
+    assert!(plan.caches[0].keyed.is_some() && plan.caches[1].keyed.is_none());
+    assert_golden(&files, GOLDEN_KEYED);
+    let (_, files) = keyed_fan();
+    assert_fan_golden(&files, GOLDEN_KEYED, GOLDEN_KEYED_FAN);
+}
+
+#[test]
+fn generate_keyed_cache_steps_come_after_the_clone_and_plain_ones_before_the_install() {
+    for (_, files) in [keyed(), keyed_fan()] {
+        for file in lane_and_fan(&files) {
+            let content = &file.content;
+            let order = [
+                "Restore cache ci/npm",
+                "Install bongos-headless",
+                "Clone the project repository",
+                "id: bongos-cache-keys\n",
+                "Restore cache ci/cargo",
+                "Clean cache ci/cargo",
+                "Cache ci/cargo miss",
+            ];
+            let positions: Vec<usize> = order
+                .iter()
+                .map(|needle| {
+                    content
+                        .find(needle)
+                        .unwrap_or_else(|| panic!("{}: no {needle}", file.path))
+                })
+                .collect();
+            assert!(
+                positions.windows(2).all(|pair| pair[0] < pair[1]),
+                "{}: {positions:?}",
+                file.path
+            );
+            assert!(content.contains(
+                "'/tmp/bongos-hosted/headless/bin/bongos-headless' github cache-key --project '/tmp/bongos-hosted/project' --profile 'ci'\n"
+            ));
+            assert_env_keys_unique(file);
+        }
+    }
+}
+
+#[test]
+fn generate_keyed_cache_is_never_saved_from_a_lane_or_fan_file() {
+    for (plan, files) in [keyed(), keyed_fan()] {
+        assert!(plan.caches[0].saved_by.contains(&"implement".to_string()));
+        for file in lane_and_fan(&files) {
+            for block in step_blocks(&file.content) {
+                if block.contains(CACHE_SAVE.action) {
+                    // Only the plain cache is saved.
+                    assert!(
+                        block.contains("Save cache ci/npm"),
+                        "{}: {block}",
+                        file.path
+                    );
+                }
+            }
+            assert!(
+                !file.content.contains("Save cache ci/cargo"),
+                "{}",
+                file.path
+            );
+            assert!(
+                !file.content.contains("Cache key ci/cargo"),
+                "{}",
+                file.path
+            );
+            assert!(!file.content.contains("bongos-ci-cargo-"), "{}", file.path);
+        }
+    }
+}
+
+#[test]
+fn generate_keyed_restore_steps_may_fail_and_time_out_after_restore_minutes() {
+    for minutes in [5, 7] {
+        let mut fixture = keyed_fixture();
+        fixture.hosted.cache.restore_minutes = minutes;
+        let (_, files) = with_fan_out(fixture, 2);
+        let mut seen = 0;
+        for file in lane_and_fan(&files) {
+            for block in step_blocks(&file.content) {
+                if !block.contains("outputs.key-") || !block.contains(CACHE_RESTORE.action) {
+                    continue;
+                }
+                seen += 1;
+                assert!(
+                    block.contains("        continue-on-error: true\n"),
+                    "{block}"
+                );
+                assert!(
+                    block.contains(&format!("        timeout-minutes: {minutes}\n")),
+                    "{block}"
+                );
+                assert!(
+                    block.contains(&format!(
+                        "          SEGMENT_DOWNLOAD_TIMEOUT_MINS: {minutes}\n"
+                    )),
+                    "{block}"
+                );
+                assert!(block.contains(
+                    "          key: ${{ steps.bongos-cache-keys.outputs.key-0 }}\n          restore-keys: ${{ steps.bongos-cache-keys.outputs.restore-0 }}\n"
+                ));
+            }
+        }
+        // The lane file and the fan file.
+        assert_eq!(seen, 2);
+    }
+}
+
+#[test]
+fn generate_cache_key_step_holds_only_the_warm_repository_token() {
+    for (_, files) in [keyed(), keyed_fan()] {
+        for file in lane_and_fan(&files) {
+            let block = step_blocks(&file.content)
+                .into_iter()
+                .find(|block| block.contains("id: bongos-cache-keys\n"))
+                .unwrap();
+            assert!(block.contains(
+                "        continue-on-error: true\n        env:\n          APP_TOKEN: ${{ secrets.APP_TOKEN }}\n        run: |\n"
+            ), "{block}");
+        }
+    }
+}
+
+#[test]
+fn generate_keyed_caches_of_two_profiles_get_a_key_step_each() {
+    let mut fixture = keyed_fixture();
+    fixture.profiles.push(
+        bongos_project_profile_model::parse_profile("profile.toml", KEYED_PROFILE_TWO).unwrap(),
+    );
+    let (_, files) = with_fan_out(fixture, 2);
+    for file in lane_and_fan(&files) {
+        let content = &file.content;
+        assert!(content.contains("id: bongos-cache-keys\n"), "{}", file.path);
+        assert!(
+            content.contains("id: bongos-cache-keys-2\n"),
+            "{}",
+            file.path
+        );
+        assert!(content.contains("--profile 'web'\n"));
+        // Each profile's caches count from 0 in its own step's outputs.
+        assert!(content.contains("key: ${{ steps.bongos-cache-keys.outputs.key-0 }}\n"));
+        assert!(content.contains("key: ${{ steps.bongos-cache-keys-2.outputs.key-0 }}\n"));
+        assert!(content.contains("id: bongos-cache-restore-2\n"));
+        assert_env_keys_unique(file);
+    }
+}
+
+#[test]
+fn generate_keyed_cache_clean_step_quotes_its_paths_and_refuses_the_home_directory() {
+    assert_eq!(
+        shell_path("{home}/.cargo/registry").as_deref(),
+        Some("\"$HOME\"'/.cargo/registry'")
+    );
+    assert_eq!(shell_path("~/.npm").as_deref(), Some("\"$HOME\"'/.npm'"));
+    assert_eq!(shell_path("target").as_deref(), Some("'target'"));
+    assert_eq!(shell_path("it's").as_deref(), Some(r"'it'\''s'"));
+    for refused in ["", "  ", "/", "{home}", "{home}/", "~", "~/"] {
+        assert_eq!(shell_path(refused), None, "{refused:?}");
+    }
+    let (_, files) = keyed();
+    let lane = &get(&files, &lane_file("implement")).content;
+    assert!(lane.contains(
+        "        if: steps.bongos-cache-restore-1.outcome == 'failure'\n        run: |\n"
+    ));
+    assert!(lane.contains(
+        "          rm -rf -- \"$HOME\"'/.cargo/registry'\n          rm -rf -- 'target'\n"
+    ));
+    assert!(lane.contains("          echo 'cache `cargo`: cache miss, building cold'\n"));
+}
+
+#[test]
+fn generate_keyed_fan_steps_hold_only_on_the_labels_of_the_cache() {
+    let (_, files) = keyed_fan();
+    let fan = &get(&files, FAN_PATH).content;
+    assert!(
+        fan.contains("        id: bongos-cache-keys\n        if: inputs.label == 'ubuntu-24.04'\n")
+    );
+    assert!(fan.contains(
+        "        if: (inputs.label == 'ubuntu-24.04') && (steps.bongos-cache-keys.outputs.key-0 != '')\n"
+    ));
+    assert!(fan.contains(
+        "        if: (inputs.label == 'ubuntu-24.04') && (steps.bongos-cache-restore-1.outcome == 'failure')\n"
+    ));
+    // With `fan.cache = none` the fan file restores no keyed cache either.
+    let mut fixture = keyed_fixture();
+    fixture.hosted.fan.cache = crate::FanCache::None;
+    let (_, files) = with_fan_out(fixture, 2);
+    let fan = &get(&files, FAN_PATH).content;
+    assert!(!fan.contains("cache-key"));
+    assert!(!fan.contains(CACHE_RESTORE.action));
+}
+
+#[test]
+fn generate_unkeyed_caches_are_unchanged_with_keyed_caches_on() {
+    for (fixture, plain) in [
+        (host_is_project(), GOLDEN_SOLO),
+        (private_with_host(), GOLDEN_PRIVATE),
+    ] {
+        let mut on = fixture;
+        on.hosted.cache.keyed = true;
+        on.hosted.cache.restore_minutes = 7;
+        let (_, files) = with_fan_out(on, 0);
+        assert_golden(&files, plain);
+    }
+}

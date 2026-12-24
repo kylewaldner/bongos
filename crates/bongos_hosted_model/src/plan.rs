@@ -25,7 +25,7 @@ use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositor
 use bongos_work_model::ProjectFile;
 
 use crate::cache_key;
-use crate::{Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
+use crate::{CacheSettings, Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
 
 /// What a token of the project repository should be able to do.
 pub const SCOPE_PROJECT_TOKEN: &str =
@@ -227,6 +227,8 @@ pub struct HostedPlan {
     pub timing: Timing,
     /// The `[fan]` table: the branch jobs' length and cache.
     pub fan: FanSettings,
+    /// The `[cache]` table: the keyed caches switch, quota and restore limit.
+    pub cache: CacheSettings,
     /// The secret names, as set (`actions` may be [`crate::JOB_TOKEN`]).
     pub tokens: Tokens,
     /// The gate rules that do not ask (`ask = false`): the ones that let work through.
@@ -550,6 +552,7 @@ impl HostedPlan {
             caps: hosted.caps.clone(),
             timing: hosted.timing.clone(),
             fan: hosted.fan.clone(),
+            cache: hosted.cache.clone(),
             tokens: hosted.tokens.clone(),
             gates_not_asked: gate_rules(project)
                 .into_iter()
@@ -1446,10 +1449,12 @@ FLAVOR = "fast"
             let plan = fixture.build().unwrap();
             assert!(plan.warm.is_empty());
             assert!(plan.caches.iter().all(|cache| cache.keyed.is_none()));
-            // Turning the switch on changes nothing for profiles without the new fields.
+            // Turning the switch on changes nothing else for profiles without the new fields.
             let mut on = fixture.clone();
             on.hosted.cache.keyed = true;
-            assert_eq!(on.build().unwrap(), plan);
+            let mut expected = plan.clone();
+            expected.cache.keyed = true;
+            assert_eq!(on.build().unwrap(), expected);
         }
     }
 
