@@ -2861,6 +2861,9 @@
     "status_refresh_seconds": 60,
     // Whether a hosted lane may fan its work out over several hosted jobs.
     "fan_out": true,
+    // Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
+    // several hosted jobs.
+    "fan_out_checks": true,
     // The headless setup of a hosted project. It names no repository or owner.
     "setup": {
       // Whether the setup runs without a window.
@@ -3044,6 +3047,8 @@
       "retries": 5,
       // The most minutes a program node may declare.
       "program_max_minutes": 120,
+      // The most minutes a spread node may declare.
+      "spread_max_minutes": 360,
       // Whether a node may declare the bypassPermissions mode.
       "allow_bypass_permissions": false,
     },
@@ -3547,6 +3552,8 @@
     // passes a known flaky one with a note and files new flakes to the fix queue. A project
     // without the file behaves as if this were off.
     "flaky_registry": true,
+    // Whether the flaky test registry also covers parameterized tests.
+    "flaky_parameterized": true,
     // How many times the registry file's landing is tried again after master moved under it,
     // before the registry writer gives up.
     "flaky_land_retries": 3,

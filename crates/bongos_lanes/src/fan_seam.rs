@@ -36,7 +36,7 @@ use bongos_hosted::fan::{
     News,
 };
 use bongos_hosted_model::HostedSettings;
-use bongos_hosted_model::fan::{IndexState, request_id};
+use bongos_hosted_model::fan::{IndexState, request_id_with_nodes};
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes_model::{BranchState, FanProgress, IndexProgress};
 use bongos_workflow::fan_placement::{Adopt, FanNews, FanPlacement, FanSpec, Placed};
@@ -596,14 +596,22 @@ impl RunWorker<'_> {
                 ));
             }
         };
+        // A list fan whose branches run different nodes names each index's node; a fan whose
+        // indexes all run its node names none, so its request id is a per-item fan's.
+        let nodes = if spec.nodes.iter().all(|listed| *listed == spec.node) {
+            Vec::new()
+        } else {
+            spec.nodes.clone()
+        };
         // The same request still being ended (canceled, its refs deleted) would lose a new
         // placement to that end.
-        let id = request_id(
+        let id = request_id_with_nodes(
             &spec.run,
             spec.attempt,
             &spec.fan.to_string(),
             &spec.node,
             &head,
+            &nodes,
         );
         if self.ending.contains(&id) {
             return Placed::Kept(format!(
@@ -634,6 +642,13 @@ impl RunWorker<'_> {
                 .and_then(|started_by| serde_json::to_value(started_by).ok())
                 .and_then(|value| value.as_str().map(str::to_string))
                 .unwrap_or_default(),
+            nodes,
+            task: Some(spec.task_id.clone()).filter(|task| !task.is_empty()),
+            results: spec.results.clone(),
+            branch: spec.task_branch.clone(),
+            run_branch: spec.branch.clone(),
+            base_branch: spec.base_branch.clone(),
+            frozen: spec.frozen.clone(),
             local_branch: Box::new(move |index| fan_out_branch_name(&run_branch, &fan_node, index)),
         };
         match self.driver.place(hosted) {
@@ -795,6 +810,7 @@ impl RunWorker<'_> {
                 failure,
                 cost_usd,
                 elapsed_ms,
+                bundle,
                 ..
             } => {
                 let outcome = match failure {
@@ -813,6 +829,7 @@ impl RunWorker<'_> {
                     outcome,
                     cost_usd,
                     elapsed_ms,
+                    bundle,
                 }]
             }
             News::Returned { reason, lost, .. } => {

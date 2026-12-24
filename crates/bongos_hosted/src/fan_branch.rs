@@ -19,13 +19,21 @@
 //! again. A head ref that is not there is no transient failure: its result is the failure
 //! `RepositoryUnavailable`. Of two jobs of one index one stands: a ref another job pushed at
 //! another commit, or a result another job wrote, makes this one change nothing and exit 0.
+//!
+//! The index runs `nodes[i]` of a list fan (it gets no item then), else the request's `node`.
+//! A program or checks branch ([`BranchKind`]) holds no agent credential either, and what it
+//! reports (its result, its failure and its evidence bundle) passes through the job's
+//! [`Scrub`] first; with no scrub the branch answers [`UNSCRUBBED`] and runs nothing. An agent
+//! branch reports as it always has. A bundle is written create-only to the round's evidence
+//! record ([`fan::evidence_record`]) before the result, which names it: a result never names
+//! evidence that is not there, and a failed evidence write writes no result.
 
 use std::collections::BTreeSet;
 
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
-    self, Failure, FanRequest, FanResult, IndexState, branch_ref, head_ref, request_record,
-    result_record,
+    self, BranchKind, Failure, FanRequest, FanResult, IndexState, branch_ref, evidence_key,
+    evidence_record, head_ref, request_record, result_record,
 };
 use bongos_project_profile_model::format::Variable;
 use bongos_project_repo_model::DeclaredRepository;
@@ -35,6 +43,10 @@ use serde_json::Value;
 
 use crate::dispatch::{PassWrite, Records};
 use crate::fan::FanStore;
+use crate::scrub::Scrub;
+
+/// The answer of a program or checks branch when the job has no scrub for what it would report.
+pub const UNSCRUBBED: &str = "evidence cannot be scrubbed";
 
 /// The job ran its node and wrote its result, or had nothing to do.
 pub const EXIT_DONE: i32 = 0;
@@ -67,8 +79,12 @@ pub struct BranchRun {
     pub round: u32,
     /// The head commit, fetched into the task repository's clone.
     pub head: String,
-    /// The item of this index.
-    pub item: Value,
+    /// The node this index runs: `nodes[index]` of a list fan, else the request's `node`.
+    pub node: String,
+    /// What that node is.
+    pub kind: BranchKind,
+    /// The item of this index; `None` for a list fan, whose branches are its nodes.
+    pub item: Option<Value>,
     /// The local branch the node's work lands on.
     pub branch: String,
     /// The node's environment edits: the profile's, less what [`branch_env`] drops.
@@ -85,6 +101,8 @@ pub enum NodeOutcome {
         elapsed_ms: u64,
         /// The commit the node's branch is at; `None` when git could not say.
         branch_tip: Option<String>,
+        /// The evidence a detached built-in left for the starting job to adopt.
+        bundle: Option<String>,
     },
     /// The node needs what a branch job does not have; the starting job runs it.
     Unavailable(String),
@@ -100,6 +118,8 @@ pub trait BranchHost: FanStore {
     fn fetch_head(&self, request: &FanRequest, ref_name: &str) -> Result<Option<String>, String>;
     /// The environment edits the profile gives a lane job of the request's runner label.
     fn profile_env(&self, request: &FanRequest) -> Vec<EnvEdit>;
+    /// What the definition's node `node` is; `None` when the definition has no such node.
+    fn node_kind(&self, node: &str) -> Option<BranchKind>;
     /// Runs the node, blocking until it ends.
     fn run_node(&self, run: &BranchRun) -> NodeOutcome;
     /// Creates `ref_name` at `commit` on the request's code repository, create-only.
@@ -177,15 +197,16 @@ fn variable_of(edit: &EnvEdit) -> Option<Variable> {
 }
 
 /// The node's environment of a branch job: `edits` (the profile's) less every edit of a variable
-/// [`fan::branch_dropped`] drops, by name, so no scope sets it again. Answers the kept edits and
-/// the dropped names.
+/// [`fan::branch_dropped`] drops for a node of `kind`, by name, so no scope sets it again.
+/// Answers the kept edits and the dropped names.
 pub fn branch_env(
     settings: &HostedSettings,
     repositories: &[DeclaredRepository],
     edits: Vec<EnvEdit>,
+    kind: BranchKind,
 ) -> (Vec<EnvEdit>, BTreeSet<String>) {
     let variables: Vec<Variable> = edits.iter().filter_map(variable_of).collect();
-    let split = fan::branch_dropped(settings, repositories, &variables);
+    let split = fan::branch_dropped(settings, repositories, &variables, kind);
     let dropped: BTreeSet<String> = split.dropped.into_iter().map(|v| v.name).collect();
     let kept = edits
         .into_iter()
@@ -201,10 +222,70 @@ pub fn branch_env(
 }
 
 /// What the branch job reads besides the request: the hosted settings and the declared code
-/// repositories ([`fan::branch_dropped`]'s inputs).
+/// repositories ([`fan::branch_dropped`]'s inputs), and the job's scrub (`None` when it has none
+/// to build: a program or checks branch then answers [`UNSCRUBBED`]).
 pub struct BranchContext<'a> {
     pub settings: &'a HostedSettings,
     pub repositories: &'a [DeclaredRepository],
+    pub scrub: Option<&'a Scrub>,
+}
+
+/// The node index `index` of `request` runs: `nodes[index]` of a list fan, else `node`.
+pub fn node_of(request: &FanRequest, index: u32) -> Option<&str> {
+    if request.nodes.is_empty() {
+        Some(request.node.as_str())
+    } else {
+        request.nodes.get(index as usize).map(String::as_str)
+    }
+}
+
+/// `value` with every string in it, and every object key, scrubbed.
+fn scrub_value(scrub: &Scrub, value: Value) -> Value {
+    match value {
+        Value::String(text) => Value::String(scrub.text(&text)),
+        Value::Array(items) => Value::Array(
+            items
+                .into_iter()
+                .map(|item| scrub_value(scrub, item))
+                .collect(),
+        ),
+        Value::Object(fields) => Value::Object(
+            fields
+                .into_iter()
+                .map(|(name, item)| (scrub.text(&name), scrub_value(scrub, item)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+fn scrub_toml(scrub: &Scrub, value: toml::Value) -> toml::Value {
+    match value {
+        toml::Value::String(text) => toml::Value::String(scrub.text(&text)),
+        toml::Value::Array(items) => toml::Value::Array(
+            items
+                .into_iter()
+                .map(|item| scrub_toml(scrub, item))
+                .collect(),
+        ),
+        toml::Value::Table(table) => toml::Value::Table(
+            table
+                .into_iter()
+                .map(|(name, item)| (name, scrub_toml(scrub, item)))
+                .collect(),
+        ),
+        other => other,
+    }
+}
+
+/// The bundle `bundle` (a TOML document) with every string in it scrubbed; `None` when it is not
+/// TOML, so it cannot be scrubbed.
+fn scrub_bundle(scrub: &Scrub, bundle: &str) -> Option<String> {
+    let table: toml::Table = toml::from_str(bundle).ok()?;
+    let toml::Value::Table(table) = scrub_toml(scrub, toml::Value::Table(table)) else {
+        return None;
+    };
+    toml::to_string(&table).ok()
 }
 
 /// The job: read, check, fetch, run, push, then write. See the module's documentation.
@@ -278,33 +359,94 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
         }
         Err(error) => return BranchEnd::Failed(error),
     }
+    let Some(node) = node_of(&request, index).map(str::to_string) else {
+        return BranchEnd::Skipped(format!("request {id} has no node {index}"));
+    };
+    // A node the definition does not know fails in the run; until then it is held to a
+    // program's rules, which give it the least.
+    let kind = host.node_kind(&node).unwrap_or(BranchKind::Program);
+    let scrub = match (kind, context.scrub) {
+        (BranchKind::Agent, _) => None,
+        (_, Some(scrub)) => Some(scrub),
+        (_, None) => {
+            let result = FanResult {
+                unavailable: Some(UNSCRUBBED.to_string()),
+                ..empty_result(id, index, round)
+            };
+            return finish(host, job, result);
+        }
+    };
     let (env, _) = branch_env(
         context.settings,
         context.repositories,
         host.profile_env(&request),
+        kind,
     );
     let run = BranchRun {
         id: id.to_string(),
         index,
         round,
         head,
-        item,
+        node,
+        kind,
+        // A list fan's branches are its nodes: there is no item to give.
+        item: request.nodes.is_empty().then_some(item),
         branch: local_branch(id, index, round),
         env,
         request,
     };
     let result = match host.run_node(&run) {
+        // A program or checks branch's reason is scrubbed like the rest of what it reports.
         NodeOutcome::Unavailable(reason) => FanResult {
-            unavailable: Some(reason),
+            unavailable: Some(match scrub {
+                Some(scrub) => scrub.text(&reason),
+                None => reason,
+            }),
             ..empty_result(id, index, round)
         },
         NodeOutcome::Finished {
-            result,
-            failure,
+            mut result,
+            mut failure,
             cost_usd,
             elapsed_ms,
             branch_tip,
+            mut bundle,
         } => {
+            if let Some(scrub) = scrub {
+                result = result.map(|value| scrub_value(scrub, value));
+                if let Some(failure) = &mut failure {
+                    failure.detail = scrub.text(&failure.detail);
+                }
+                if let Some(text) = bundle {
+                    let Some(scrubbed) = scrub_bundle(scrub, &text) else {
+                        let result = FanResult {
+                            unavailable: Some(UNSCRUBBED.to_string()),
+                            ..empty_result(id, index, round)
+                        };
+                        return finish(host, job, result);
+                    };
+                    // The scrub and the rewrite may lengthen a bundle the node fitted to the
+                    // limit: one past it fails, as a bundle that does not fit does on the node.
+                    let limit = context.settings.fan.evidence_bytes as usize;
+                    if scrubbed.len() > limit {
+                        result = None;
+                        failure = Some(Failure {
+                            reason: FailureReason::ProgramResultInvalid.label().to_string(),
+                            detail: format!(
+                                "its scrubbed evidence is {} bytes, above the limit of {limit} \
+                                 (fan.evidence_bytes)",
+                                scrubbed.len()
+                            ),
+                        });
+                        bundle = None;
+                    } else {
+                        bundle = Some(scrubbed);
+                    }
+                }
+            } else {
+                // An agent node leaves no evidence; nothing unscrubbed is written for one.
+                bundle = None;
+            }
             let mut done = FanResult {
                 result,
                 failure,
@@ -337,10 +479,50 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
                 done.branch_ref = Some(name);
                 done.branch_sha = Some(tip);
             }
+            if let Some(bundle) = bundle {
+                match write_evidence(host, job, bundle) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        return BranchEnd::Skipped(format!(
+                            "request {id} index {index}: another job's evidence stands"
+                        ));
+                    }
+                    Err(error) => return BranchEnd::Failed(error),
+                }
+                done.evidence = Some(evidence_key(id, index, round));
+            }
             done
         }
     };
     finish(host, job, result)
+}
+
+/// Writes `bundle` to the round's evidence record, create-only; `false` when another job's
+/// evidence stands there. A write that errs is read back: our own body (the answer was lost) is
+/// written, another body is another job's.
+fn write_evidence(host: &dyn BranchHost, job: &BranchJob, bundle: String) -> Result<bool, String> {
+    let key = evidence_record(&job.request, job.index, job.round);
+    let written = host.swap(vec![PassWrite {
+        key: key.clone(),
+        expected: None,
+        body: bundle.clone(),
+    }]);
+    let Err(error) = written else {
+        return Ok(true);
+    };
+    let failed = |why: String| {
+        format!(
+            "request {} index {}: the evidence was not written: {why}",
+            job.request, job.index
+        )
+    };
+    let records = host
+        .read_fresh(std::slice::from_ref(&key))
+        .map_err(|read| failed(format!("{error}; reading it back: {read}")))?;
+    match records.get(&key) {
+        Some(stored) => Ok(stored.body == bundle),
+        None => Err(failed(error)),
+    }
 }
 
 fn empty_result(id: &str, index: u32, round: u32) -> FanResult {
@@ -355,6 +537,7 @@ fn empty_result(id: &str, index: u32, round: u32) -> FanResult {
         cost_usd: 0.0,
         elapsed_ms: 0,
         failure: None,
+        evidence: None,
     }
 }
 

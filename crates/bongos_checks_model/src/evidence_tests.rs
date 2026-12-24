@@ -3,9 +3,9 @@ use std::collections::BTreeMap;
 use crate::decl::CheckDecl;
 use crate::effective::{Declared, Row, Source};
 use crate::evidence::{
-    CheckState, Current, EvidenceRecord, Freshness, Output, Params, PartRecord, RowStatus, Scope,
-    Stale, StartedBy, TreeKind, Variant, freshness, or_accepted, records_of_task, row_status,
-    satisfied,
+    CheckState, Current, EvidenceRecord, Freshness, Origin, Output, Params, PartRecord, RowStatus,
+    Scope, Stale, StartedBy, TreeKind, Variant, freshness, or_accepted, records_of_task,
+    row_status, satisfied,
 };
 use crate::flaky::{FlakyOutcome, TestOutcome, TestVerdict};
 use crate::verdict::{NoVerdictReason, Verdict};
@@ -63,6 +63,7 @@ pub(crate) fn record(check: &str, id: &str, scope: Scope) -> EvidenceRecord {
         started_by: StartedBy::Person,
         parts: Vec::new(),
         flaky: None,
+        origin: None,
         output: Output::Path("/o".to_string()),
         cut: 0,
     }
@@ -278,6 +279,7 @@ fn a_parameterized_pass_satisfies_nothing() {
         repeat_index: None,
         tree: Some(TreeKind::Base),
         at: None,
+        flaky_rerun: false,
     });
     assert_eq!(status(&row, std::slice::from_ref(&rec)), RowStatus::Missing);
     let sat = satisfied(
@@ -296,11 +298,141 @@ fn a_parameterized_pass_satisfies_nothing() {
         repeat_index: Some(3),
         tree: None,
         at: None,
+        flaky_rerun: false,
     });
     assert!(matches!(
         status(&row, &[pass, failed]),
         RowStatus::Satisfied { .. }
     ));
+}
+
+fn hosted(id: &str, verdict: Verdict) -> EvidenceRecord {
+    let mut rec = record("tests", id, Scope::Unscoped);
+    rec.verdict = verdict;
+    rec.origin = Some(Origin {
+        request: "req-1".to_string(),
+        index: 2,
+        round: 1,
+    });
+    rec
+}
+
+#[test]
+fn remote_evidence_origin_a_record_with_an_origin_satisfies_no_row() {
+    let row = row("");
+    let pass = hosted("1", Verdict::Pass);
+    assert_eq!(
+        status(&row, std::slice::from_ref(&pass)),
+        RowStatus::Missing
+    );
+    let sat = satisfied(
+        std::slice::from_ref(&row),
+        std::slice::from_ref(&pass),
+        &current(&["tests"]),
+        "t1",
+    );
+    assert_eq!(sat.missing, ["tests"]);
+    // Nor does it accept another row.
+    let rows = accepted_rows();
+    let cur = current(&["tests", "flake"]);
+    let mut flake = hosted("2", Verdict::Pass);
+    flake.check = "flake".to_string();
+    assert_eq!(or_accepted(&rows[0], &[flake], &cur, &rows), None);
+}
+
+#[test]
+fn remote_evidence_origin_a_passing_own_record_still_satisfies_beside_one() {
+    let row = row("");
+    let own = record("tests", "1", Scope::Unscoped);
+    // A newer fail with an origin counts neither for nor against the row.
+    let records = [own, hosted("2", Verdict::Fail)];
+    assert_eq!(
+        status(&row, &records),
+        RowStatus::Satisfied {
+            record_id: "1".into(),
+            accepted_by: None,
+            flaky: None,
+        }
+    );
+    // And a newer pass with an origin does not stand in for an own fail.
+    let mut own_fail = record("tests", "1", Scope::Unscoped);
+    own_fail.verdict = Verdict::Fail;
+    assert_eq!(
+        status(&row, &[own_fail, hosted("2", Verdict::Pass)]),
+        RowStatus::Failing
+    );
+}
+
+/// A record written before `origin` and `flaky_rerun` existed.
+const OLD_RECORD: &str = r#"id = "1"
+task_id = "t1"
+check = "tests"
+digest = "d1"
+tree_key = "tree1"
+tree = "tip"
+key_inputs = "k1"
+pin_commit = "c"
+master_path = "/m"
+command = ["t"]
+started = "s"
+ended = "e"
+duration_ms = 1500
+verdict = "Pass"
+failing = []
+started_by = "Person"
+parts = []
+cut = 0
+
+[variant]
+scope = "Unscoped"
+parts = 1
+
+[variant.params]
+items = ["a"]
+repeat_index = 2
+tree = "base"
+
+[output]
+Path = "/o"
+"#;
+
+#[test]
+fn remote_evidence_origin_an_old_record_without_the_new_fields_parses_unchanged() {
+    let old: EvidenceRecord = toml::from_str(OLD_RECORD).unwrap();
+    assert_eq!(old.origin, None);
+    let params = old.variant.params.clone().unwrap();
+    assert!(!params.flaky_rerun);
+    let mut expected = record("tests", "1", Scope::Unscoped);
+    expected.variant.params = Some(Params {
+        items: vec!["a".to_string()],
+        repeat_index: Some(2),
+        tree: Some(TreeKind::Base),
+        at: None,
+        flaky_rerun: false,
+    });
+    assert_eq!(old, expected);
+    // Written back, it is the same text: the defaults add nothing.
+    assert_eq!(toml::to_string(&old).unwrap(), OLD_RECORD);
+    assert_eq!(
+        serde_json::to_string(&params).unwrap(),
+        r#"{"items":["a"],"repeat_index":2,"tree":"base"}"#
+    );
+}
+
+#[test]
+fn remote_evidence_origin_and_flaky_rerun_round_trip_when_set() {
+    let mut rec = hosted("1", Verdict::Pass);
+    rec.variant.params = Some(Params {
+        items: vec![],
+        repeat_index: None,
+        tree: None,
+        at: None,
+        flaky_rerun: true,
+    });
+    let text = toml::to_string(&rec).unwrap();
+    assert!(text.contains("flaky_rerun = true"), "{text}");
+    assert!(text.contains("[origin]"), "{text}");
+    assert_eq!(toml::from_str::<EvidenceRecord>(&text).unwrap(), rec);
 }
 
 fn part(n: u32, verdict: Verdict) -> PartRecord {
@@ -400,6 +532,7 @@ fn accepted_by_b_on_the_same_tree_only() {
         repeat_index: None,
         tree: None,
         at: None,
+        flaky_rerun: false,
     });
     assert_eq!(or_accepted(&rows[0], &[param], &cur, &rows), None);
     let mut failed = flake_pass.clone();
@@ -614,6 +747,7 @@ fn flaky_and_at_are_optional_and_absent_when_unset() {
         repeat_index: None,
         tree: None,
         at: None,
+        flaky_rerun: false,
     };
     assert!(serde_json::to_value(&params).unwrap().get("at").is_none());
     let old: Params =

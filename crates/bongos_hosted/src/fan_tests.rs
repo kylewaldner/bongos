@@ -5,8 +5,9 @@ use std::sync::Arc;
 use bongos_forge::{CallOptions, FakeForge, ForgeError, JobInfo, RepoRef, RunInfo};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
-    FAN_FILE, Failure, FanRequest, FanResult, IndexState, branch_ref, cancel_all, head_ref,
-    mark_dispatched, ref_prefix, request_record, result_record, round_run_name,
+    FAN_FILE, Failure, FanRequest, FanResult, IndexState, branch_ref, cancel_all, evidence_key,
+    evidence_record, head_ref, mark_dispatched, ref_prefix, request_id_with_nodes, request_record,
+    result_record, round_run_name,
 };
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_project_repo_model::authority::RecordKey;
@@ -31,6 +32,8 @@ struct Fake {
     fail_delete: Cell<bool>,
     fail_swap: Cell<bool>,
     fail_read: Cell<bool>,
+    /// Reads that name one of these records fail.
+    fail_read_of: RefCell<Vec<RecordKey>>,
     /// The next swap lands and then reports an error, as a lost answer would.
     swap_lands_then_fails: Cell<bool>,
     /// Written over the request just before the next swap, as another writer would.
@@ -116,7 +119,11 @@ impl Fake {
 
 impl FanStore for Fake {
     fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
-        if self.fail_read.get() {
+        if self.fail_read.get()
+            || keys
+                .iter()
+                .any(|key| self.fail_read_of.borrow().contains(key))
+        {
             return Err("the remote cannot be reached".into());
         }
         let names: Vec<String> = keys.iter().map(name).collect();
@@ -272,6 +279,13 @@ fn spec(items: Vec<Value>) -> FanSpec {
         },
         local_branch: Box::new(|index| format!("fan/tests/{index}")),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
 }
 
@@ -298,6 +312,7 @@ fn finished(id: &str, index: u32) -> FanResult {
         cost_usd: 0.25,
         elapsed_ms: 1200 + u64::from(index),
         failure: None,
+        evidence: None,
     }
 }
 
@@ -417,6 +432,7 @@ fn fan_eight_results_finish_in_branch_order_each_after_its_fetch() {
             failure: None,
             cost_usd: 0.25,
             elapsed_ms: 1203,
+            bundle: None,
         }
     );
     fake.now.set(NOW + 60);
@@ -723,7 +739,7 @@ fn fan_lost_twice_returns_locally_after_the_swap() {
                 request: id.clone(),
                 index: 3,
             },
-            reason: "the branch job was lost: job time limit reached".to_string(),
+            reason: "the branch job was lost: job time limit reached (fan.job_minutes)".to_string(),
             lost: true,
             class: Some(EndClass::JobTimeLimit),
         }]
@@ -1276,4 +1292,326 @@ fn fan_adopt_records_the_restarted_job_as_driver_and_restarts_the_age() {
     let request = fake.request(&id);
     assert_eq!(request.driver, restarted);
     assert_eq!(request.created_at, NOW + 100_000);
+}
+
+/// A program fan's spec: `each` runs a program for every item, with the run's identity.
+fn program_spec(items: Vec<Value>) -> FanSpec {
+    FanSpec {
+        node: "each".to_string(),
+        task: Some("t-7".to_string()),
+        branch: "task/t-7".to_string(),
+        run_branch: "run/t-7-0001".to_string(),
+        base_branch: "main".to_string(),
+        ..spec(items)
+    }
+}
+
+fn placed_spec(driver: &mut Driver, spec: FanSpec) -> String {
+    match driver.place(spec) {
+        Placed::Request(id) => id,
+        kept => panic!("not placed: {kept:?}"),
+    }
+}
+
+/// A result of `round` that names its round's evidence record.
+fn with_evidence(id: &str, index: u32, round: u32) -> FanResult {
+    FanResult {
+        round,
+        branch_ref: Some(branch_ref(id, index, round)),
+        cost_usd: 0.0,
+        evidence: Some(evidence_key(id, index, round)),
+        ..finished(id, index)
+    }
+}
+
+fn reads_of(fake: &Fake, key: &RecordKey) -> usize {
+    let wanted = name(key);
+    fake.log()
+        .iter()
+        .filter(|line| {
+            line.strip_prefix("read ")
+                .is_some_and(|names| names.split(' ').any(|read| read == wanted))
+        })
+        .count()
+}
+
+#[test]
+fn fan_place_writes_the_runs_identity_nodes_and_frozen_text() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let nodes = vec!["unit".to_string(), "verify".to_string(), "unit".to_string()];
+    let id = placed_spec(
+        &mut driver,
+        FanSpec {
+            nodes: nodes.clone(),
+            node: "unit".to_string(),
+            results: BTreeMap::from([("triage".to_string(), json!({ "kind": "bug" }))]),
+            frozen: BTreeMap::from([("verify".to_string(), "[history]\n".to_string())]),
+            ..program_spec(nodes.iter().cloned().map(Value::from).collect())
+        },
+    );
+    assert_eq!(
+        id,
+        request_id_with_nodes("run-one", 1, "tests", "unit", HEAD, &nodes)
+    );
+    let request = fake.request(&id);
+    assert_eq!(request.nodes, nodes);
+    assert_eq!(request.task.as_deref(), Some("t-7"));
+    assert_eq!(request.branch, "task/t-7");
+    assert_eq!(request.run_branch, "run/t-7-0001");
+    assert_eq!(request.base_branch, "main");
+    assert_eq!(request.results["triage"], json!({ "kind": "bug" }));
+    assert_eq!(request.frozen["verify"], "[history]\n");
+}
+
+#[test]
+fn fan_eight_program_results_finish_with_no_bundle_at_no_cost() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(8)));
+    fake.dispatch_all(&id);
+    for index in 0..8 {
+        fake.put_result(&FanResult {
+            cost_usd: 0.0,
+            ..finished(&id, index)
+        });
+    }
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(report.news.len(), 8);
+    for (index, news) in report.news.iter().enumerate() {
+        let News::Finished {
+            key,
+            cost_usd,
+            bundle,
+            failure,
+            ..
+        } = news
+        else {
+            panic!("not finished: {news:?}");
+        };
+        assert_eq!(key.index, index as u32);
+        assert_eq!(*cost_usd, 0.0);
+        assert_eq!(*bundle, None);
+        assert_eq!(*failure, None);
+    }
+    // No result names evidence, so none is read.
+    assert!(
+        !fake.log().iter().any(|line| line.contains("-evidence")),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn fan_checks_result_passes_its_bundle_on_after_reading_it_and_fetching() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(2)));
+    fake.dispatch_all(&id);
+    let bundle = "schema = 1\nresult = \"{}\"\n".to_string();
+    fake.put(evidence_record(&id, 1, 1), bundle.clone());
+    fake.put_result(&with_evidence(&id, 1, 1));
+    let start = fake.log().len();
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    let [
+        News::Finished {
+            key, bundle: told, ..
+        },
+    ] = &report.news[..]
+    else {
+        panic!("{:?}", report.news);
+    };
+    assert_eq!(key.index, 1);
+    assert_eq!(told.as_deref(), Some(bundle.as_str()));
+    let log = fake.log()[start..].to_vec();
+    let read = log
+        .iter()
+        .position(|line| *line == format!("read fan-{id}-1-r1-evidence"))
+        .expect("the evidence is read");
+    let fetched = log
+        .iter()
+        .position(|line| line.starts_with("fetch"))
+        .expect("the branch is fetched");
+    assert!(read < fetched, "{log:?}");
+}
+
+#[test]
+fn fan_failed_evidence_read_emits_nothing_and_the_next_poll_retries() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(1)));
+    fake.dispatch_all(&id);
+    fake.put(evidence_record(&id, 0, 1), "schema = 1\n".to_string());
+    fake.put_result(&with_evidence(&id, 0, 1));
+    fake.runs(vec![run(&id, 1, 501, "completed", Some("success"))]);
+    fake.fail_read_of
+        .borrow_mut()
+        .push(evidence_record(&id, 0, 1));
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "{:?}", report.news);
+    assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+    assert!(
+        fetches(&fake).is_empty(),
+        "nothing is fetched before the evidence is read"
+    );
+    // Not lost: the index is still its round's.
+    assert_eq!(fake.request(&id).indexes[0], IndexState::Dispatched(1));
+    fake.fail_read_of.borrow_mut().clear();
+    fake.now.set(NOW + 60);
+    let again = driver.poll();
+    assert!(matches!(
+        &again.news[..],
+        [News::Finished {
+            bundle: Some(_),
+            ..
+        }]
+    ));
+}
+
+#[test]
+fn fan_missing_evidence_a_result_names_loses_the_round() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(2)));
+    fake.dispatch_all(&id);
+    fake.put_result(&with_evidence(&id, 0, 1));
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "never a pass: {:?}", report.news);
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|problem| problem.contains("is missing")),
+        "{:?}",
+        report.problems
+    );
+    // The round is lost: its result is gone, so the next round's job can write one.
+    assert!(!fake.records.borrow().contains_key(&result_record(&id, 0)));
+    let request = fake.request(&id);
+    assert_eq!(request.indexes[0], IndexState::Retry);
+    assert_eq!(request.indexes[1], IndexState::Dispatched(1));
+    assert!(fetches(&fake).is_empty());
+}
+
+#[test]
+fn fan_result_naming_another_rounds_evidence_loses_the_round() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(2)));
+    fake.dispatch_all(&id);
+    // Round 1's result names round 2's record, which is there but never its to read.
+    fake.put(evidence_record(&id, 0, 2), "schema = 1\n".to_string());
+    fake.put_result(&FanResult {
+        evidence: Some(evidence_key(&id, 0, 2)),
+        ..with_evidence(&id, 0, 1)
+    });
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "never a pass: {:?}", report.news);
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|problem| problem.contains("not its round 1 record: round 1 is lost")),
+        "{:?}",
+        report.problems
+    );
+    assert_eq!(reads_of(&fake, &evidence_record(&id, 0, 2)), 0);
+    assert!(!fake.records.borrow().contains_key(&result_record(&id, 0)));
+    let request = fake.request(&id);
+    assert_eq!(request.indexes[0], IndexState::Retry);
+    assert_eq!(request.indexes[1], IndexState::Dispatched(1));
+    assert!(fetches(&fake).is_empty());
+}
+
+#[test]
+fn fan_lost_rounds_evidence_is_never_read_and_the_retried_rounds_is() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(1)));
+    fake.dispatch_all(&id);
+    // The job of round 1 wrote its evidence and died before its result.
+    fake.put(evidence_record(&id, 0, 1), "partial = true\n".to_string());
+    fake.runs(vec![run(&id, 1, 501, "completed", Some("failure"))]);
+    let lost = driver.poll();
+    assert!(lost.news.is_empty(), "{:?}", lost.news);
+    assert_eq!(fake.request(&id).indexes[0], IndexState::Retry);
+    fake.dispatch(&id, &[0], 2, NOW + 120);
+    fake.put(evidence_record(&id, 0, 2), "whole = true\n".to_string());
+    fake.put_result(&with_evidence(&id, 0, 2));
+    fake.runs(vec![
+        run(&id, 2, 502, "completed", Some("success")),
+        run(&id, 1, 501, "completed", Some("failure")),
+    ]);
+    fake.now.set(NOW + 600);
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert!(
+        matches!(
+            &report.news[..],
+            [News::Finished { bundle: Some(bundle), .. }] if bundle == "whole = true\n"
+        ),
+        "{:?}",
+        report.news
+    );
+    assert_eq!(reads_of(&fake, &evidence_record(&id, 0, 1)), 0);
+    assert_eq!(reads_of(&fake, &evidence_record(&id, 0, 2)), 1);
+}
+
+#[test]
+fn fan_cleanup_leaves_no_evidence_record() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(3)));
+    fake.dispatch(&id, &[0, 1], 1, NOW);
+    fake.dispatch(&id, &[2], 2, NOW + 60);
+    for (index, round) in [(0, 1), (1, 1), (2, 1), (2, 2)] {
+        fake.put(
+            evidence_record(&id, index, round),
+            "schema = 1\n".to_string(),
+        );
+    }
+    fake.put_result(&with_evidence(&id, 0, 1));
+    assert!(driver.cleanup(&id).is_empty());
+    let left: Vec<String> = fake.records.borrow().keys().map(name).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn fan_cancel_of_an_unreadable_request_deletes_the_evidence_its_refs_bound() {
+    let fake = Fake::new();
+    let id = placed(&mut driver(&fake), 2);
+    fake.refs
+        .borrow_mut()
+        .insert(branch_ref(&id, 1, 2), "b".repeat(40));
+    fake.put(evidence_record(&id, 0, 2), "schema = 1\n".to_string());
+    fake.put(evidence_record(&id, 1, 1), "schema = 1\n".to_string());
+    fake.put(request_record(&id), "not = [toml".to_string());
+    let mut fresh = driver(&fake);
+    assert_eq!(fresh.cancel(&id), Vec::<String>::new());
+    let left: Vec<String> = fake.records.borrow().keys().map(name).collect();
+    assert!(left.is_empty(), "{left:?}");
+}
+
+#[test]
+fn fan_job_time_limit_loss_of_a_program_branch_names_fan_job_minutes() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(1)));
+    fake.dispatch_all(&id);
+    fake.runs(vec![run(&id, 1, 501, "completed", Some("timed_out"))]);
+    driver.poll();
+    fake.dispatch(&id, &[0], 2, NOW + 120);
+    fake.runs(vec![
+        run(&id, 2, 502, "completed", Some("timed_out")),
+        run(&id, 1, 501, "completed", Some("timed_out")),
+    ]);
+    fake.now.set(NOW + 600);
+    let report = driver.poll();
+    let [News::Returned { reason, class, .. }] = &report.news[..] else {
+        panic!("{:?}", report.news);
+    };
+    assert_eq!(*class, Some(EndClass::JobTimeLimit));
+    assert!(reason.contains("fan.job_minutes"), "{reason}");
 }

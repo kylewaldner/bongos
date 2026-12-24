@@ -53,6 +53,7 @@ uuid.workspace = true
 [dev-dependencies]
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_builder_model.workspace = true
+bongos_hosted_model.workspace = true
 bongos_work = { package = "bongos_work_engine", path = "../bongos_work_engine", features = ["test-support"] }
 bongos_review_model.workspace = true
 bongos_wait_graph_model.workspace = true

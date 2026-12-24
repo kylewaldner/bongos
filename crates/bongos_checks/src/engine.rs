@@ -132,6 +132,25 @@ pub enum Refusal {
     NoState { task: String },
     #[error("checks of {task} cannot start while the engine moves to the host")]
     Draining { task: String },
+    /// A prepared run could not be made: what it lacks, or what failed.
+    #[error("checks of {task} cannot run: {why}")]
+    NotPrepared { task: String, why: String },
+}
+
+/// A run whose task and tree are known without the engine's lookups: a branch job's task, which
+/// no Work store, tree registry or project state writer knows.
+#[derive(Clone)]
+pub struct PreparedRun {
+    pub task: TaskChecks,
+    /// The tree the checks run on, in place of the task's own tree or a fan-out branch's.
+    pub tree: TaskTree,
+    /// Whether flaky tests are filed (and earlier filings retried) from this run. Off, the run
+    /// still classifies and reruns its failures but leaves filing to whoever adopts its records.
+    pub file_flaky: bool,
+    /// The complete environment every check process of the run starts from, in place of the
+    /// tree's (a lane's, else bongos's own): a branch job's, which holds none of the job's
+    /// withheld secrets. `None` keeps the tree's.
+    pub env: Option<Vec<(String, String)>>,
 }
 
 impl Refusal {
@@ -260,6 +279,10 @@ struct Plan {
     leases: Leases,
     /// The trees the checks run on instead of the task's own, when they are recorded ones.
     recorded: Option<RecordedTrees>,
+    /// [`PreparedRun::file_flaky`].
+    file_flaky: bool,
+    /// [`PreparedRun::env`].
+    env: Option<Vec<(String, String)>>,
 }
 
 impl Plan {
@@ -291,6 +314,8 @@ impl Plan {
             now: self.now.clone(),
             leases: self.leases.clone(),
             recorded: self.recorded.clone(),
+            file_flaky: self.file_flaky,
+            env: self.env.clone(),
         }
     }
 }
@@ -377,12 +402,11 @@ enum Message {
     Live(LiveState),
 }
 
-/// The checks the engine will run and the tree they run in.
+/// The checks the engine will run and the tree they run in. The task has a state writer.
 pub(crate) struct Preflight {
     pub task: TaskChecks,
     pub rows: Vec<Row>,
     pub tree: TaskTree,
-    pub writer: Arc<StateWriter>,
 }
 
 /// The rows to run, in order: every judged row, or those named, in the order of the set with a
@@ -589,23 +613,32 @@ impl ChecksEngine {
         only: Option<&[String]>,
         cx: &App,
     ) -> Result<Preflight, Refusal> {
-        let Some(task) = self.task(task_id, cx) else {
-            return Err(Refusal::NoChecks {
-                task: task_id.to_string(),
-            });
-        };
+        // The refusals keep their order: no task, no checks, no tree, then no state.
+        let task = self.known_task(task_id, cx)?;
         let rows = plan_rows(&task, only)?;
         let tree = self.task_tree(&task, cx).ok_or_else(|| Refusal::NoTree {
             task: task.name.clone(),
         })?;
-        let writer = task.writer().ok_or_else(|| Refusal::NoState {
-            task: task.name.clone(),
-        })?;
-        Ok(Preflight {
-            task,
-            rows,
-            tree,
-            writer,
+        writer_of(&task)?;
+        Ok(Preflight { task, rows, tree })
+    }
+
+    /// The task and the writer of its checks state, with no tree: what adopting a branch's
+    /// records needs once the branch's worktree is gone. Refused as [`Self::preflight`] refuses
+    /// an unknown task or one with no state store.
+    pub fn task_and_writer(
+        &self,
+        task_id: &str,
+        cx: &App,
+    ) -> Result<(TaskChecks, Arc<StateWriter>), Refusal> {
+        let task = self.known_task(task_id, cx)?;
+        let writer = writer_of(&task)?;
+        Ok((task, writer))
+    }
+
+    fn known_task(&self, task_id: &str, cx: &App) -> Result<TaskChecks, Refusal> {
+        self.task(task_id, cx).ok_or_else(|| Refusal::NoChecks {
+            task: task_id.to_string(),
         })
     }
 
@@ -777,8 +810,28 @@ impl ChecksEngine {
         request: RunChecksRequest,
         cx: &mut Context<Self>,
     ) -> Result<Task<RunReport>, Refusal> {
-        let plan = self.plan(request, cx)?;
+        let prepared = self.prepare_run(&request, cx)?;
+        let plan = self.plan(request, prepared, cx)?;
         Ok(self.launch(plan, cx))
+    }
+
+    /// Runs the checks of the request on `prepared`'s task and tree, which the engine does not
+    /// look up: no Work store, tree registry or project state writer need know them, and the
+    /// records go to the task's own writer ([`TaskChecks::writer`]). The rows are planned as for
+    /// any run, and the run is refused as [`Self::start`] refuses one while the engine is drained
+    /// or the task has a live run. The returned task resolves with the report; the run goes on
+    /// if it is dropped.
+    pub fn run_prepared(
+        &mut self,
+        request: RunChecksRequest,
+        prepared: PreparedRun,
+        cx: &mut Context<Self>,
+    ) -> Task<RunReport> {
+        let task_id = request.task_id.clone();
+        match self.plan(request, prepared, cx) {
+            Ok(plan) => self.launch(plan, cx),
+            Err(refusal) => Task::ready(RunReport::refused(&task_id, refusal)),
+        }
     }
 
     /// Starts the checks of the request on `recorded` trees instead of `task`'s own (whose
@@ -796,9 +849,7 @@ impl ChecksEngine {
         cx: &mut Context<Self>,
     ) -> Result<Task<RunReport>, Refusal> {
         let rows = plan_rows(&task, request.checks.as_deref())?;
-        let writer = task.writer().ok_or_else(|| Refusal::NoState {
-            task: task.name.clone(),
-        })?;
+        let writer = writer_of(&task)?;
         let Some(first) = recorded.trees.first() else {
             return Err(Refusal::NoTree { task: task.name });
         };
@@ -830,6 +881,8 @@ impl ChecksEngine {
             now: self.now.clone(),
             leases,
             recorded: Some(recorded),
+            file_flaky: true,
+            env: None,
         };
         Ok(self.launch(plan, cx))
     }
@@ -1076,19 +1129,39 @@ impl ChecksEngine {
         self.live_rows.writes.clone()
     }
 
-    fn plan(&self, request: RunChecksRequest, cx: &App) -> Result<Plan, Refusal> {
-        let Preflight {
-            task,
-            rows,
-            tree,
-            writer,
-        } = self.preflight(&request.task_id, request.checks.as_deref(), cx)?;
-        let tree = match self.node_branch_tree(&request, cx) {
+    /// The prepared run of a request the engine looks up: the task, its tree (a fan-out
+    /// branch's worktree for a node in one) and its writer, filing flaky tests.
+    fn prepare_run(&self, request: &RunChecksRequest, cx: &App) -> Result<PreparedRun, Refusal> {
+        let Preflight { task, tree, .. } =
+            self.preflight(&request.task_id, request.checks.as_deref(), cx)?;
+        let tree = match self.node_branch_tree(request, cx) {
             None => tree,
             Some(Some(branch)) => branch,
             // Never the run's own worktree in its stead.
             Some(None) => return Err(Refusal::NoTree { task: task.name }),
         };
+        Ok(PreparedRun {
+            task,
+            tree,
+            file_flaky: true,
+            env: None,
+        })
+    }
+
+    fn plan(
+        &self,
+        request: RunChecksRequest,
+        prepared: PreparedRun,
+        cx: &App,
+    ) -> Result<Plan, Refusal> {
+        let PreparedRun {
+            task,
+            tree,
+            file_flaky,
+            env,
+        } = prepared;
+        let rows = plan_rows(&task, request.checks.as_deref())?;
+        let writer = writer_of(&task)?;
         if self.drained {
             return Err(Refusal::Draining { task: task.name });
         }
@@ -1109,6 +1182,8 @@ impl ChecksEngine {
             now: self.now.clone(),
             leases: Rc::default(),
             recorded: None,
+            file_flaky,
+            env,
         })
     }
 
@@ -1240,6 +1315,13 @@ impl ChecksEngine {
     }
 }
 
+/// The writer of `task`'s checks state, or the refusal of a task with none.
+fn writer_of(task: &TaskChecks) -> Result<Arc<StateWriter>, Refusal> {
+    task.writer().ok_or_else(|| Refusal::NoState {
+        task: task.name.clone(),
+    })
+}
+
 fn start_failed(what: &str, error: impl std::fmt::Display) -> NoVerdictReason {
     NoVerdictReason::StartFailed(format!("{what}: {error}"))
 }
@@ -1304,7 +1386,7 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
         // Before the next row, so before the row's `or_accepted` check runs or is read.
         let mut classifying_stopped = false;
         if let Some(record) = &ended
-            && plan.request.params.is_none()
+            && flaky_applies(&plan)
             && plan.settings.flaky_registry
         {
             let included = included_of(&plan.task.output_dir, record);
@@ -1316,6 +1398,7 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
                 // The flake history keeps a not-flaked entry for each registered test it ran.
                 record_passed(PassedRow {
                     enabled: true,
+                    parameterized: plan.settings.flaky_parameterized,
                     decl: &row.decl,
                     pin: &pin,
                     writer: &plan.writer,
@@ -1340,8 +1423,8 @@ async fn execute(plan: Plan, this: &WeakEntity<ChecksEngine>, cx: &mut AsyncApp)
             break;
         }
     }
-    // What earlier filings of this project still owe is tried again after each run.
-    if plan.settings.flaky_registry && plan.request.params.is_none() {
+    // What earlier filings of this project still owe is tried again after each run that files.
+    if plan.file_flaky && plan.settings.flaky_registry && flaky_applies(&plan) {
         let project = plan.task.project.location().id.clone();
         this.update(cx, |engine, cx| {
             engine.retry_flaky(&project, &plan.writer, cx)
@@ -1379,6 +1462,16 @@ async fn drive(
     result
 }
 
+/// Whether the flaky registry speaks for `plan`'s run: a whole run always; a parameterized one
+/// (which satisfies nothing, but a workflow node routes on it) only with
+/// `task_checks.flaky_parameterized` on, and never a flaky rerun itself.
+fn flaky_applies(plan: &Plan) -> bool {
+    match &plan.request.params {
+        None => true,
+        Some(params) => plan.settings.flaky_parameterized && !params.flaky_rerun,
+    }
+}
+
 /// Classifies the failing tests of `record`, the fail `row` just ended with, against the flaky
 /// registry at `pin` (see [`crate::flaky_run`]); its reruns run inside this run of the task.
 async fn classify_failed_row(
@@ -1390,12 +1483,12 @@ async fn classify_failed_row(
     this: &WeakEntity<ChecksEngine>,
     cx: &mut AsyncApp,
 ) -> Classified {
-    // A parameterized run satisfies nothing, so there is nothing to clear.
-    if plan.request.params.is_some() {
+    if !flaky_applies(plan) {
         return Classified::NotApplicable;
     }
     let failed = FailedRow {
         enabled: plan.settings.flaky_registry,
+        parameterized: plan.settings.flaky_parameterized,
         decl: &row.decl,
         pin,
         writer: &plan.writer,
@@ -1411,6 +1504,7 @@ async fn classify_failed_row(
         failed,
         &project,
         &plan.writer,
+        plan.file_flaky,
         |params, started_by, stop| {
             let this = this.clone();
             let mut cx = rerun_cx.clone();
@@ -1426,12 +1520,15 @@ async fn classify_failed_row(
 }
 
 /// Classifies the failing tests of `failed` against the flaky registry at its pin through
-/// [`flaky_run::classify_failed`], running each rerun through `rerun`, and files a written
-/// outcome for `project`. The task gate and landing checks both classify through this.
+/// [`flaky_run::classify_failed`], running each rerun through `rerun`, and, when `file` is on,
+/// files a written outcome for `project`. The task gate and landing checks both classify through
+/// this.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn classify_and_file<F, Fut>(
     failed: FailedRow<'_>,
     project: &str,
     writer: &Arc<StateWriter>,
+    file: bool,
     rerun: F,
     this: &WeakEntity<ChecksEngine>,
     cx: &mut AsyncApp,
@@ -1443,8 +1540,10 @@ where
     let pin = failed.pin;
     let record = failed.record;
     let classified = flaky_run::classify_failed(failed, rerun).await;
-    // The outcome alone decides the row; filing it runs on its own and changes nothing of it.
-    if let Classified::Written(outcome) = &classified
+    // The outcome alone decides the row; filing it runs on its own and changes nothing of it. A
+    // run that does not file leaves it to whoever adopts the record.
+    if file
+        && let Classified::Written(outcome) = &classified
         && let Some(registry) = flaky_run::registry_at(pin)
     {
         this.update(cx, |engine, cx| {
@@ -1877,6 +1976,26 @@ async fn prepare(
     ))
 }
 
+/// The base a check process of `plan` starts from on a tree whose own is `tree`: the plan's
+/// environment ([`PreparedRun::env`]) when it has one, keeping the tree's declared directories,
+/// else the tree's own.
+fn run_env(plan: &Plan, tree: EnvBase) -> EnvBase {
+    env_over(plan.env.as_ref(), tree)
+}
+
+/// [`run_env`] with the plan's environment `env`. An empty `env` is an empty environment,
+/// never bongos's own.
+pub(crate) fn env_over(env: Option<&Vec<(String, String)>>, tree: EnvBase) -> EnvBase {
+    match (env, tree) {
+        (None, tree) => tree,
+        (Some(env), EnvBase::Declared { dirs, .. }) if !env.is_empty() => EnvBase::Declared {
+            env: env.clone(),
+            dirs,
+        },
+        (Some(env), _) => EnvBase::Lane(env.clone()),
+    }
+}
+
 /// The run of one check on `trees` (the first is where it runs), keyed `key`.
 #[allow(clippy::too_many_arguments)]
 fn check_run(
@@ -1903,7 +2022,7 @@ fn check_run(
     let other_trees = trees
         .map(|tree| RunTree {
             path: tree.path,
-            env: tree.env,
+            env: run_env(plan, tree.env),
         })
         .collect();
     let changed = sender.clone();
@@ -1921,7 +2040,7 @@ fn check_run(
         key_inputs,
         git: TaskGit::of_task(&task),
         base_branch: task.base_branch.clone(),
-        env: first.env,
+        env: run_env(plan, first.env),
         output_dir: task.output_dir.clone(),
         evidence: leftovers.evidence.clone(),
         params: plan.request.params.clone(),

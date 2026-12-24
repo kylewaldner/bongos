@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::inputs::Input;
-use crate::record::{LandedGraphEdits, RunState, TodoRef, branch_label};
+use crate::record::{LandedGraphEdits, NodeKey, RunState, TodoRef, branch_label};
 
 /// The state document, serialized as `state.json`.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -85,16 +85,27 @@ pub struct RunIdentity {
     pub run_branch: String,
 }
 
-/// Builds the state document of one program node try. Results are the last successful try of each
-/// node instance in `state`; `passes` and `cost_usd` come from `state` too.
-pub fn build(
-    inputs: &[Input],
-    state: &RunState,
-    run: RunIdentity,
-    settings: &toml::Table,
-    paths: Paths,
-) -> StateDoc {
-    let inputs = inputs
+/// What a branch of a spread fan-out reads instead of the run's state: the run's identity, the
+/// branch's place in the fan, and the results of the keys whose branch encloses the fan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrozenBranch {
+    /// The run's id.
+    pub run: String,
+    pub workflow: String,
+    pub task_id: String,
+    /// The task's branch.
+    pub branch: String,
+    /// The run's own branch.
+    pub run_branch: String,
+    /// The branch in words, as `branch 3 of 'shard'`.
+    pub label: String,
+    /// [`results_of`] the enclosing keys, by node, each as the JSON the document holds.
+    pub results: BTreeMap<String, serde_json::Value>,
+}
+
+/// Every input by name, `null` for one without a value: the document's `inputs`.
+pub fn input_values(inputs: &[Input]) -> BTreeMap<String, serde_json::Value> {
+    inputs
         .iter()
         .map(|input| {
             let value = input
@@ -105,19 +116,93 @@ pub fn build(
                 });
             (input.name.clone(), value)
         })
-        .collect();
+        .collect()
+}
 
+/// Builds the state document of one program node try. Results are the last successful try of each
+/// node instance in `state`; `passes` and `cost_usd` come from `state` too.
+pub fn build(
+    inputs: &[Input],
+    state: &RunState,
+    run: RunIdentity,
+    settings: &toml::Table,
+    paths: Paths,
+) -> StateDoc {
+    StateDoc {
+        inputs: input_values(inputs),
+        results: results_of(state, |_| true),
+        run: RunInfo {
+            id: run.id,
+            workflow: run.workflow,
+            todo: run.todo,
+            task_id: run.task_id,
+            task_dir: run.task_dir,
+            branch: run.branch,
+            run_branch: run.run_branch,
+            passes: state.passes.clone(),
+            cost_usd: state.cost_usd,
+        },
+        settings: serde_json::to_value(settings).expect("toml tables always serialize"),
+        paths,
+        graph_edits: state.graph_edits.clone(),
+    }
+}
+
+/// Builds the state document of one try of a spread fan-out's branch from what was frozen for
+/// it: `inputs` as [`input_values`] gives them, the results and identity of `frozen`, no todo,
+/// no passes, no cost and no graph edits, and the scratch directory as `task_dir`.
+pub fn build_branch(
+    inputs: &BTreeMap<String, serde_json::Value>,
+    frozen: &FrozenBranch,
+    settings: &toml::Table,
+    paths: Paths,
+) -> StateDoc {
+    // A frozen value is the JSON of a `NodeResults`; held as `One` it serializes to that JSON.
+    let results = frozen
+        .results
+        .iter()
+        .map(|(node, value)| (node.clone(), NodeResults::One(value.clone())))
+        .collect();
+    StateDoc {
+        inputs: inputs.clone(),
+        results,
+        run: RunInfo {
+            id: frozen.run.clone(),
+            workflow: frozen.workflow.clone(),
+            todo: None,
+            task_id: frozen.task_id.clone(),
+            task_dir: paths.scratch.clone(),
+            branch: frozen.branch.clone(),
+            run_branch: frozen.run_branch.clone(),
+            passes: BTreeMap::new(),
+            cost_usd: 0.0,
+        },
+        settings: serde_json::to_value(settings).expect("toml tables always serialize"),
+        paths,
+        graph_edits: BTreeMap::new(),
+    }
+}
+
+/// The results of the node instances `keep` takes, by node: the last successful finish of each
+/// instance, with the edit of a gate approved over it applied; one node's result alone when it
+/// has one instance, else one entry per branch and pass.
+pub fn results_of(
+    state: &RunState,
+    keep: impl Fn(&NodeKey) -> bool,
+) -> BTreeMap<String, NodeResults> {
     // The last successful finish of each instance wins (a retry replaces an earlier result).
     let mut by_key = BTreeMap::new();
     for finished in &state.finished {
+        if !keep(&finished.key) {
+            continue;
+        }
         if let (Some(result), None) = (&finished.result, &finished.failure) {
             by_key.insert(finished.key.clone(), result.clone());
         }
     }
     // A gate approved with an edit hands on the edited result: the last close of a gate that was
     // approved (not sent back) sets its field in the result of that node.
-    let mut last_close: BTreeMap<&crate::record::NodeKey, &crate::record::ClosedGate> =
-        BTreeMap::new();
+    let mut last_close: BTreeMap<&NodeKey, &crate::record::ClosedGate> = BTreeMap::new();
     for gate in &state.closed_gates {
         last_close.insert(&gate.key, gate);
     }
@@ -142,7 +227,7 @@ pub fn build(
                 result,
             });
     }
-    let results = by_node
+    by_node
         .into_iter()
         .map(|(node, mut instances)| {
             let results = if instances.len() == 1 {
@@ -152,26 +237,7 @@ pub fn build(
             };
             (node, results)
         })
-        .collect();
-
-    StateDoc {
-        inputs,
-        results,
-        run: RunInfo {
-            id: run.id,
-            workflow: run.workflow,
-            todo: run.todo,
-            task_id: run.task_id,
-            task_dir: run.task_dir,
-            branch: run.branch,
-            run_branch: run.run_branch,
-            passes: state.passes.clone(),
-            cost_usd: state.cost_usd,
-        },
-        settings: serde_json::to_value(settings).expect("toml tables always serialize"),
-        paths,
-        graph_edits: state.graph_edits.clone(),
-    }
+        .collect()
 }
 
 impl StateDoc {

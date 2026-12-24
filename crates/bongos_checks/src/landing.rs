@@ -502,6 +502,7 @@ async fn run_landing(
         if record.verdict == Verdict::Fail {
             let failed = FailedRow {
                 enabled: true,
+                parameterized: plan.settings.flaky_parameterized,
                 decl: &plan.decl,
                 pin: &pin,
                 writer: &plan.writer,
@@ -540,8 +541,16 @@ async fn run_landing(
                     }
                 }
             };
-            let classified =
-                classify_and_file(failed, &plan.project_id, &plan.writer, rerun, this, cx).await;
+            let classified = classify_and_file(
+                failed,
+                &plan.project_id,
+                &plan.writer,
+                true,
+                rerun,
+                this,
+                cx,
+            )
+            .await;
             match classified {
                 Classified::Written(outcome) => record.flaky = Some(outcome),
                 Classified::Stopped => {
@@ -553,6 +562,7 @@ async fn run_landing(
         } else if record.verdict == Verdict::Pass {
             record_passed(PassedRow {
                 enabled: true,
+                parameterized: plan.settings.flaky_parameterized,
                 decl: &plan.decl,
                 pin: &pin,
                 writer: &plan.writer,

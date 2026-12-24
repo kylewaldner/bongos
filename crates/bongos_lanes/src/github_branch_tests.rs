@@ -318,5 +318,411 @@ fn request() -> FanRequest {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        nodes: Vec::new(),
+        task: None,
+        results: BTreeMap::new(),
+        branch: String::new(),
+        run_branch: String::new(),
+        base_branch: String::new(),
+        frozen: BTreeMap::new(),
     }
+}
+
+/// A fan's definition with an agent node, a program node and a checks node capped at 150 min.
+const KINDS_TOML: &str = r#"
+schema = 1
+name = "ship"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+purpose = "Do the work"
+prompt = "work.md"
+output = { summary = { type = "text" } }
+routes = [{ to = "build" }]
+
+[nodes.build]
+kind = "program"
+script = "build.py"
+output = { status = { type = "text" } }
+routes = [{ to = "tests" }]
+
+[nodes.tests]
+kind = "program"
+use = "checks"
+max_minutes = 150
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+fn kinds_definition() -> Definition {
+    bongos_workflow_model::parse(KINDS_TOML).unwrap()
+}
+
+#[test]
+fn only_an_agent_branch_waits_for_the_agent() {
+    let definition = kinds_definition();
+    assert_eq!(kind_of(&definition, "work"), Some(BranchKind::Agent));
+    assert_eq!(kind_of(&definition, "build"), Some(BranchKind::Program));
+    assert_eq!(kind_of(&definition, "tests"), Some(BranchKind::Checks));
+    assert_eq!(kind_of(&definition, "missing"), None);
+    let of = |node: &str| FanRequest {
+        node: node.to_string(),
+        ..request()
+    };
+    assert!(runs_agent(&of("work"), 0, &definition));
+    assert!(!runs_agent(&of("build"), 0, &definition));
+    assert!(!runs_agent(&of("tests"), 0, &definition));
+    // A node this job does not know may be an agent: it waits as before.
+    assert!(runs_agent(&of("missing"), 0, &definition));
+    let listed = FanRequest {
+        nodes: vec!["build".into(), "work".into()],
+        ..request()
+    };
+    assert!(!runs_agent(&listed, 0, &definition));
+    assert!(runs_agent(&listed, 1, &definition));
+}
+
+/// A host whose calls go nowhere, for a node that is only built.
+fn idle_host() -> Arc<MainThreadHost> {
+    Arc::new(MainThreadHost {
+        builtins: DetachedBuiltins::default(),
+        calls: mpsc::unbounded().0,
+        clock: Arc::new(SystemClock),
+    })
+}
+
+fn branch_run(request: FanRequest, node: &str, kind: BranchKind, item: Option<Value>) -> BranchRun {
+    BranchRun {
+        id: request.id(),
+        index: 3,
+        round: 1,
+        head: "a".repeat(40),
+        node: node.to_string(),
+        kind,
+        item,
+        branch: fan_branch::local_branch(&request.id(), 3, 1),
+        env: Vec::new(),
+        request,
+    }
+}
+
+#[test]
+fn a_branch_node_runs_under_the_requests_frozen_identity() {
+    let read = BranchDefinition {
+        commit: "d".repeat(40),
+        definition: kinds_definition(),
+        dir: PathBuf::from("/definitions/ship"),
+    };
+    let frozen_request = FanRequest {
+        fan: "split".to_string(),
+        task: Some("T-7".to_string()),
+        branch: "feature/login".to_string(),
+        run_branch: "bongos/run-one".to_string(),
+        base_branch: "main".to_string(),
+        results: BTreeMap::from([("plan".to_string(), json!({ "one": { "files": 3 } }))]),
+        frozen: BTreeMap::from([("tests".to_string(), "history = []\n".to_string())]),
+        ..request()
+    };
+    let node = |node: &str, kind: BranchKind, item: Option<Value>| {
+        detached_node(
+            &read,
+            &branch_run(frozen_request.clone(), node, kind, item),
+            Git::new("git"),
+            PathBuf::from("/clone"),
+            PathBuf::from("/work"),
+            BTreeMap::new(),
+            idle_host(),
+        )
+    };
+    let checks = node("tests", BranchKind::Checks, None);
+    assert_eq!(checks.node, "tests");
+    assert_eq!(checks.item, None);
+    assert_eq!(checks.task.as_deref(), Some("T-7"));
+    assert_eq!(checks.repo.as_deref(), Some("app"));
+    assert_eq!(checks.base_branch.as_deref(), Some("main"));
+    assert_eq!(checks.builtin_frozen.as_deref(), Some("history = []\n"));
+    assert_eq!(
+        checks.frozen,
+        Some(FrozenBranch {
+            run: "run-one".to_string(),
+            workflow: "ship".to_string(),
+            task_id: "T-7".to_string(),
+            branch: "feature/login".to_string(),
+            run_branch: "bongos/run-one".to_string(),
+            label: "branch 3 of 'split'".to_string(),
+            results: frozen_request.results.clone(),
+        })
+    );
+    // The checks node's own cap and the grace, not the hour a detached node waits by default.
+    assert_eq!(
+        checks.deadline,
+        Some(std::time::Duration::from_secs(150 * 60) + bongos_workflow::detached::DEADLINE_GRACE)
+    );
+    assert!(checks.host.is_some() && checks.clock.is_some());
+    // A program branch: its document is built from the same frozen identity.
+    let program = node("build", BranchKind::Program, Some(json!("alpha")));
+    assert_eq!(program.item.as_deref(), Some("alpha"));
+    assert_eq!(program.builtin_frozen, None);
+    assert_eq!(
+        program
+            .frozen
+            .as_ref()
+            .map(|frozen| (frozen.task_id.as_str(), frozen.branch.as_str())),
+        Some(("T-7", "feature/login"))
+    );
+    assert_eq!(
+        program.deadline,
+        Some(bongos_workflow::detached::DEFAULT_DEADLINE)
+    );
+    // A request with no task, base branch or repository gives none.
+    let bare = detached_node(
+        &read,
+        &branch_run(
+            FanRequest {
+                repository: String::new(),
+                ..request()
+            },
+            "build",
+            BranchKind::Program,
+            None,
+        ),
+        Git::new("git"),
+        PathBuf::from("/clone"),
+        PathBuf::from("/work"),
+        BTreeMap::new(),
+        idle_host(),
+    );
+    assert_eq!((bare.task, bare.repo, bare.base_branch), (None, None, None));
+}
+
+/// A project repository the built-in is handed; nothing reads it.
+fn project_repo(root: &Path) -> ProjectRepo {
+    let folder = root.join("project");
+    let location = bongos_project_repo::Location {
+        id: "project-1".to_string(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        files: folder.join("files"),
+        state: folder.join("state"),
+        folder,
+        remote: None,
+        converted_from: None,
+    };
+    ProjectRepo::new(location, bongos_project_repo::Git::at(PathBuf::from("git")))
+}
+
+/// A detached built-in that records where and with what it ran, and either answers at once or
+/// never ends (and records that its run was dropped).
+#[derive(Default)]
+struct FakeBuiltin {
+    endless: bool,
+    ran: std::sync::Mutex<Vec<(std::thread::ThreadId, DetachedBuiltinJob)>>,
+    dropped: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+struct DropGuard(Arc<std::sync::atomic::AtomicUsize>);
+
+impl Drop for DropGuard {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl bongos_workflow::builtin_nodes::DetachedBuiltin for FakeBuiltin {
+    fn run(&self, job: DetachedBuiltinJob, cx: &mut App) -> Task<DetachedBuiltinOutcome> {
+        self.ran
+            .lock()
+            .unwrap()
+            .push((std::thread::current().id(), job));
+        if !self.endless {
+            return Task::ready(DetachedBuiltinOutcome {
+                result: Some(json!({ "verdict": "pass" })),
+                failure: None,
+                bundle: Some("schema = 1\n".to_string()),
+            });
+        }
+        let guard = DropGuard(self.dropped.clone());
+        cx.spawn(async move |_| {
+            let _guard = guard;
+            futures::future::pending::<DetachedBuiltinOutcome>().await
+        })
+    }
+
+    fn freeze(
+        &self,
+        _task: Option<&str>,
+        _node: &str,
+        _with: &toml::Table,
+        _cx: &mut App,
+    ) -> std::result::Result<Option<String>, String> {
+        Ok(None)
+    }
+
+    fn adopt(
+        &self,
+        _key: &NodeKey,
+        _task: Option<&str>,
+        _bundle: &str,
+        _cx: &mut App,
+    ) -> Task<std::result::Result<Value, String>> {
+        Task::ready(Err("not adopted here".to_string()))
+    }
+}
+
+/// A clock that stands still: a wait on it ends only by its answer.
+struct StillClock(std::time::Instant);
+
+impl DetachedClock for StillClock {
+    fn now(&self) -> std::time::Instant {
+        self.0
+    }
+
+    fn pause(&self, _pause: std::time::Duration) {
+        std::thread::yield_now();
+    }
+}
+
+/// A clock each wait moves forward by the pause, but only once the built-in has started its run,
+/// so the deadline can never pass before there is a run to drop.
+struct MovingClock {
+    now: std::sync::Mutex<std::time::Instant>,
+    builtin: Arc<FakeBuiltin>,
+}
+
+impl DetachedClock for MovingClock {
+    fn now(&self) -> std::time::Instant {
+        *self.now.lock().unwrap()
+    }
+
+    fn pause(&self, pause: std::time::Duration) {
+        if !self.builtin.ran.lock().unwrap().is_empty() {
+            *self.now.lock().unwrap() += pause;
+        }
+        std::thread::yield_now();
+    }
+}
+
+fn builtin_job(root: &Path, deadline: std::time::Duration) -> DetachedBuiltinJob {
+    let work_dir = root.join("work");
+    DetachedBuiltinJob {
+        node: "tests".to_string(),
+        label: "branch 3 of 'split'".to_string(),
+        item: None,
+        with: toml::Table::new(),
+        tree: work_dir.join("tree"),
+        scratch: work_dir.join("scratch"),
+        task: Some("T-7".to_string()),
+        repo: Some("app".to_string()),
+        base_branch: Some("main".to_string()),
+        project: None,
+        code_repository: root.join("clone"),
+        frozen: None,
+        deadline,
+        max_minutes: Some(150),
+        env: Vec::new(),
+    }
+}
+
+/// Runs `job` on a branch thread through `host`, driving the main thread until it answers.
+fn run_on_branch_thread(
+    host: &Arc<MainThreadHost>,
+    job: DetachedBuiltinJob,
+    cx: &mut gpui::TestAppContext,
+) -> DetachedBuiltinOutcome {
+    // The branch thread wakes the main thread's tasks from outside the test scheduler.
+    cx.executor().allow_parking();
+    let branch = std::thread::spawn({
+        let host = host.clone();
+        move || host.run(CHECKS_PROGRAM, job)
+    });
+    while !branch.is_finished() {
+        cx.run_until_parked();
+        std::thread::yield_now();
+    }
+    branch.join().unwrap()
+}
+
+#[gpui::test]
+fn a_checks_branch_runs_on_the_main_thread_in_the_branch_tree(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let builtin = Arc::new(FakeBuiltin::default());
+    let builtins = DetachedBuiltins::default();
+    builtins.insert(CHECKS_PROGRAM, builtin.clone());
+    let (calls, receiver) = mpsc::unbounded();
+    let project = project_repo(root.path());
+    let _server = cx.update(|cx| serve_builtins(builtins.clone(), project, receiver, cx));
+    let host = Arc::new(MainThreadHost {
+        builtins,
+        calls,
+        clock: Arc::new(StillClock(std::time::Instant::now())),
+    });
+    assert!(host.serves(CHECKS_PROGRAM));
+    assert!(!host.serves("deploy"));
+
+    let main = std::thread::current().id();
+    let outcome = run_on_branch_thread(
+        &host,
+        builtin_job(root.path(), std::time::Duration::from_secs(60)),
+        cx,
+    );
+    assert_eq!(outcome.result, Some(json!({ "verdict": "pass" })));
+    assert_eq!(outcome.bundle.as_deref(), Some("schema = 1\n"));
+    let ran = builtin.ran.lock().unwrap();
+    assert_eq!(ran.len(), 1);
+    let (thread, job) = &ran[0];
+    assert_eq!(*thread, main, "the built-in ran off the main thread");
+    assert_eq!(job.tree, root.path().join("work").join("tree"));
+    assert_eq!(job.code_repository, root.path().join("clone"));
+    assert_eq!(job.repo.as_deref(), Some("app"));
+    assert_eq!(job.base_branch.as_deref(), Some("main"));
+    assert_eq!(job.task.as_deref(), Some("T-7"));
+    // The project repository the job refreshed.
+    assert_eq!(
+        job.project
+            .as_ref()
+            .map(|project| project.location().id.clone()),
+        Some("project-1".to_string())
+    );
+}
+
+#[gpui::test]
+fn a_built_in_past_its_deadline_fails_and_its_run_is_dropped(cx: &mut gpui::TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let builtin = Arc::new(FakeBuiltin {
+        endless: true,
+        ..FakeBuiltin::default()
+    });
+    let builtins = DetachedBuiltins::default();
+    builtins.insert(CHECKS_PROGRAM, builtin.clone());
+    let (calls, receiver) = mpsc::unbounded();
+    let _server =
+        cx.update(|cx| serve_builtins(builtins.clone(), project_repo(root.path()), receiver, cx));
+    let host = Arc::new(MainThreadHost {
+        builtins,
+        calls,
+        clock: Arc::new(MovingClock {
+            now: std::sync::Mutex::new(std::time::Instant::now()),
+            builtin: builtin.clone(),
+        }),
+    });
+    let outcome = run_on_branch_thread(
+        &host,
+        builtin_job(root.path(), std::time::Duration::from_secs(2)),
+        cx,
+    );
+    let failure = outcome.failure.expect("the run is cut");
+    assert_eq!(failure.reason, FailureReason::TimeCapHit);
+    assert_eq!(
+        failure.detail,
+        "branch 3 of 'split' did not end within 2 seconds"
+    );
+    assert_eq!(outcome.result, None);
+    // The main thread drops the run it started once the branch thread stopped waiting.
+    cx.run_until_parked();
+    let started = builtin.ran.lock().unwrap().len();
+    assert_eq!(started, 1);
+    assert_eq!(builtin.dropped.load(std::sync::atomic::Ordering::SeqCst), 1);
 }

@@ -115,6 +115,7 @@ fn a_user_value_overrides_each_key(cx: &mut TestAppContext) {
             max_passes: 14,
             retries: 15,
             program_max_minutes: 16,
+            spread_max_minutes: 360,
             allow_bypass_permissions: true,
         }
     );
@@ -147,6 +148,26 @@ fn the_validation_context_carries_the_ceilings_and_allow_network(cx: &mut TestAp
     assert!(default.allow_network);
 }
 
+#[gpui::test]
+fn the_validation_context_carries_spread_kinds_and_the_spread_ceiling(cx: &mut TestAppContext) {
+    let user = r#"{
+        "github_lanes": { "fan_out_checks": false },
+        "workflows": { "ceilings": { "spread_max_minutes": 77 } }
+    }"#;
+    let settings = cx.update(|cx| read(user, cx));
+    assert!(!settings.fan_out_checks);
+    let context = settings.validation_context_with(None);
+    assert!(!context.spread_kinds);
+    assert_eq!(context.ceilings.spread_max_minutes, 77);
+
+    let default = cx.update(|cx| read("{}", cx));
+    assert!(default.fan_out_checks);
+    assert!(WorkflowsSettings::default().fan_out_checks);
+    let context = default.validation_context_with(None);
+    assert!(context.spread_kinds);
+    assert_eq!(context.ceilings.spread_max_minutes, 360);
+}
+
 #[test]
 fn the_validation_context_with_carries_the_spread_limit_and_nothing_else() {
     use bongos_workflow_model::{SpreadLimit, ValidationContext};
@@ -154,6 +175,7 @@ fn the_validation_context_with_carries_the_spread_limit_and_nothing_else() {
     let limit = SpreadLimit {
         max_branches: 4,
         setting: "caps.fan_out".to_string(),
+        work_minutes: None,
     };
     let with = settings.validation_context_with(Some(limit.clone()));
     assert_eq!(with.spread_limit, Some(limit));
@@ -182,6 +204,7 @@ fn a_spread_fan_wider_than_the_limit_fails_validation_only_with_a_limit() {
     let limit = SpreadLimit {
         max_branches: 4,
         setting: "workflows.spread_max_branches".to_string(),
+        work_minutes: None,
     };
     let found = validate(&definition, &settings.validation_context_with(Some(limit)));
     assert!(

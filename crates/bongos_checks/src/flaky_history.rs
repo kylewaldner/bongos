@@ -6,8 +6,10 @@
 //! After a finished, not parameterized, tip run of a check, one outcome is appended for each
 //! registered test of that check that the run included: the run's scope was all (or the check is
 //! unscoped), or its items list held the key. A test whose key is not in the items list gets
-//! nothing, since the run said nothing about it. Only the newest `rate_window` outcomes of the
-//! check's flaky policy are kept.
+//! nothing, since the run said nothing about it. With `task_checks.flaky_parameterized` on, a
+//! parameterized tip run that is not a flaky rerun appends too, but only for the registered tests
+//! it failed or whose key its items list names ([`history_included`]). Only the newest
+//! `rate_window` outcomes of the check's flaky policy are kept.
 //!
 //! A test counts as flaked when the run's outcome judged it known (rerun and passed, or not
 //! rerun). Every other test of the run, a registered test that passed or one that failed as a
@@ -33,9 +35,10 @@ use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{StateHandle, StateRead, StateTx, StateWriter};
 
 use crate::flaky_run::registry_at;
-use crate::flaky_state::{HistoryRow, get_history_in, put_history};
+use crate::flaky_state::{HistoryRow, get_appended_in, get_history_in, put_appended, put_history};
 use crate::pin::Pin;
 use crate::run::ITEMS_FILE;
+use bongos_checks_model::bundle::HistoryEntry;
 
 /// The tests a run included.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -71,6 +74,23 @@ pub(crate) fn included_of(output_dir: &Path, record: &EvidenceRecord) -> Include
                 }
             }
         }
+    }
+}
+
+/// The tests whose history a run of `record` speaks for: what the run `included` for a whole run;
+/// for a parameterized run only the tests it failed and those whose key its items list names (a
+/// shard value is not a test key, so the shard's passing tests get nothing).
+pub(crate) fn history_included(record: &EvidenceRecord, included: &Included) -> Included {
+    match &record.variant.params {
+        None => included.clone(),
+        Some(params) => Included::Items(
+            record
+                .failing
+                .iter()
+                .chain(&params.items)
+                .cloned()
+                .collect(),
+        ),
     }
 }
 
@@ -143,13 +163,15 @@ pub(crate) fn outcomes_of(
 }
 
 /// Appends each outcome of `outcomes` (signature, flaked) to its history row in `tx`, keeping the
-/// newest `window` entries.
+/// newest `window` entries. A store that keeps a journal of its appends (a branch job's seeded
+/// throwaway store, [`crate::flaky_state::AppendedRow`]) journals them too, whole, whatever the
+/// window cut from the rows.
 pub(crate) fn append_outcomes_in(
     tx: &mut StateTx,
     outcomes: &[(String, bool)],
     window: u32,
 ) -> anyhow::Result<()> {
-    if window == 0 {
+    if window == 0 || outcomes.is_empty() {
         return Ok(());
     }
     let window = window as usize;
@@ -162,6 +184,15 @@ pub(crate) fn append_outcomes_in(
         }
         put_history(tx, signature, &row)?;
     }
+    if let Some(mut journal) = get_appended_in(tx)? {
+        journal
+            .entries
+            .extend(outcomes.iter().map(|(signature, flaked)| HistoryEntry {
+                signature: signature.clone(),
+                flaked: *flaked,
+            }));
+        put_appended(tx, &journal)?;
+    }
     Ok(())
 }
 
@@ -169,6 +200,8 @@ pub(crate) fn append_outcomes_in(
 pub(crate) struct PassedRow<'a> {
     /// `task_checks.flaky_registry`.
     pub enabled: bool,
+    /// `task_checks.flaky_parameterized`: a parameterized pass appends too.
+    pub parameterized: bool,
     pub decl: &'a CheckDecl,
     /// The pin the run started with; the registry is read from it.
     pub pin: &'a Pin,
@@ -177,17 +210,22 @@ pub(crate) struct PassedRow<'a> {
     pub included: &'a Included,
 }
 
-/// Appends "not flaked" for each registered test of a finished, whole-run, tip pass that the run
-/// included. True when the appends were written.
+/// Appends "not flaked" for each registered test of a finished tip pass that the run included
+/// (a parameterized one only with `parameterized`, never a flaky rerun, and only the tests
+/// [`history_included`] keeps). True when the appends were written.
 pub(crate) fn record_passed(passed: PassedRow<'_>) -> bool {
     let record = passed.record;
     let policy = FlakyPolicy::resolve(passed.decl.flaky.as_ref());
+    let params_allowed = match &record.variant.params {
+        None => true,
+        Some(params) => passed.parameterized && !params.flaky_rerun,
+    };
     if !passed.enabled
         || !policy.enabled
         || !passed.decl.writes_result_file()
         || !record.is_finished()
         || record.verdict != Verdict::Pass
-        || record.variant.params.is_some()
+        || !params_allowed
         || record.tree != TreeKind::Tip
     {
         return false;
@@ -195,7 +233,8 @@ pub(crate) fn record_passed(passed: PassedRow<'_>) -> bool {
     let Some(registry) = registry_at(passed.pin) else {
         return false;
     };
-    let outcomes = outcomes_of(&record.check, &registry, passed.included, None);
+    let included = history_included(record, passed.included);
+    let outcomes = outcomes_of(&record.check, &registry, &included, None);
     if outcomes.is_empty() {
         return false;
     }

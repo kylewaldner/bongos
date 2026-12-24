@@ -1910,7 +1910,7 @@ as if they had run in the run.
 
   `workflow: validate` refuses a spread whose branch is not exactly one node with one route, to the
   join; whose branch has a fan-out of its own, or a route with `max_passes`; or whose branch node
-  is a gate, a `checks` node or a builtin (`use`) node; and a spread in a dispatcher workflow. A
+  is a gate or a builtin (`use`) node other than `checks`; and a spread in a dispatcher workflow. A
   spread whose `width` is above the spread limit is refused too, unless the route sets
   `over_limit = "inside"`, which keeps such a fan inside the run. `over_limit` needs `spread`.
 - **The size limit.** The spread limit is `min(fan.max_branches, caps.fan_out, caps.total)` of
@@ -1939,6 +1939,63 @@ as if they had run in the run.
   runs inside its run. On your own machine, or wherever no placement is installed (local
   authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
   fan-out does.
+
+#### Spreading checks and programs
+
+A spread branch may be an agent node, a program node or a `checks` node, and one fan may mix them.
+The user setting `github_lanes.fan_out_checks` (on by default) allows the program and checks kinds;
+with it off a spread program or checks branch is refused by `workflow: validate` and kept inside the
+run.
+
+- **Branch kinds.** A per-item `fan_out` runs its one node per item. A list route spreads each
+  listed node as a branch of its own, in list order; each target follows the one-node rules above:
+
+  ```toml
+  [nodes.prepare]
+  kind = "program"
+  script = "prepare.py"
+  language = "python"
+  output = { shards = { type = "list", of = "text" } }
+  routes = [{ to = ["unit_suite", "lint_pass", "doc_review"], spread = true }]
+
+  [nodes.unit_suite]
+  kind = "program"
+  use = "checks"
+  with = { checks = ["unit"] }
+  max_minutes = 150
+  routes = [{ to = "gather" }]
+  ```
+
+  A per-item fan of a checks node passes the item with `with = { item = "{{item}}" }`, so each
+  branch runs the checks scoped to its shard, for example `orchard-3`.
+- **The branch state document.** A spread program branch reads a frozen state document, on your
+  own machine and in a branch job alike, so both give the same verdicts: every input of the run,
+  the results of the nodes upstream of the fan in the usual `results` shape, and the run's id,
+  workflow, task and branches. It has no `todo`, its `task_dir` is the branch's scratch folder,
+  `passes` is empty, `cost_usd` is 0 and `graph_edits` is empty. A script that read the run's cost
+  or a result that is not upstream of the fan reads less than it did inside the run.
+- **The ceiling.** The `max_minutes` of a spread branch is checked against the smaller of
+  `workflows.ceilings.spread_max_minutes` (360) and `fan.job_minutes` of `github.toml`, and the
+  error names whichever is smaller ("max_minutes 200 is above the ceiling 180 (fan.job_minutes)").
+  Leave room under `fan.job_minutes`: the branch job also fetches, sets up and pushes, so a
+  150-minute shard fits a 180-minute job. A checks node that is not a spread branch
+  ignores `max_minutes`. A branch cut at its limit fails naming the branch and the limit. Only the
+  hosted (detached) path cuts a branch: a spread checks fan that falls back to running inside the
+  run is not cut at its `max_minutes`.
+- **Checks in a branch.** A checks branch runs its checks on the branch's tree with a task of its
+  own and a throwaway state, and files nothing itself. Its evidence records, output tails and the
+  rate history it appended come back as one bundle (at most `fan.evidence_bytes`, 262144), which
+  the run's own engine adopts before the branch finishes; that engine files the flaky sightings,
+  so a flaky test seen in three branches gets one fix item with three pieces of evidence.
+- **Flaky tests in branches.** A registered flaky test that fails in a branch is rerun inside that
+  branch and passes it with a note, and the run view shows one line, "flaky tests cleared: 2
+  (unit: orchard::pruning (orchard-3); ...)". With `task_checks.flaky_parameterized` (on by
+  default) a parameterized run, such as a shard of a fan, is classified per test too. The rate
+  threshold is judged against the history from before the fan, frozen into the request, so
+  sibling branches of one fan do not see each other's sightings; they count from the next run on.
+  An unregistered failing test fails its branch and the run, with that branch's evidence.
+- **Kept local.** A checks branch whose `with.items_from` names an earlier node's list keeps its
+  whole fan inside the run, as the branch job cannot read the run's state.
 
 ### Warm caches
 

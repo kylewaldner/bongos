@@ -16,6 +16,17 @@ pub const PROOF_NAMESPACE: &str = "checks.flaky.proof";
 pub const PENDING_NAMESPACE: &str = "checks.flaky.pending";
 /// The repeat runs of an item that is closing, by signature.
 pub const CLOSING_NAMESPACE: &str = "checks.flaky.closing";
+/// The history entries appended since the store was seeded, in one row: kept only in a branch
+/// job's throwaway store, whose seeding writes the row; a store without it keeps no journal.
+pub const APPENDED_NAMESPACE: &str = "checks.flaky.appended";
+const APPENDED_KEY: &str = "entries";
+
+/// The history entries appended to a seeded store, in the order they were appended.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppendedRow {
+    #[serde(default)]
+    pub entries: Vec<bongos_checks_model::bundle::HistoryEntry>,
+}
 
 /// The outcomes of a signature, newest last; `true` means the test flaked.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,6 +86,10 @@ pub struct PendingRow {
     pub task: String,
     pub run: Option<String>,
     pub evidence: String,
+    /// The evidence of earlier sightings of the signature folded into this row before their
+    /// own were filed, oldest first; each is filed before `evidence`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub earlier: Vec<String>,
     pub first_time: bool,
     pub note: Option<String>,
     pub queue: Option<String>,
@@ -258,4 +273,18 @@ pub fn scan_closing(read: &StateRead) -> Result<Vec<(String, ClosingRow)>> {
 
 pub fn scan_closing_in(tx: &mut StateTx) -> Result<Vec<(String, ClosingRow)>> {
     scan_in(tx, CLOSING_NAMESPACE)
+}
+
+/// Writes the journal of appended history entries; once written, every append is journaled.
+pub fn put_appended(tx: &mut StateTx, row: &AppendedRow) -> Result<()> {
+    put(tx, APPENDED_NAMESPACE, APPENDED_KEY, row)
+}
+
+/// The journal of appended history entries; `None` in a store that keeps none.
+pub fn get_appended(read: &StateRead) -> Result<Option<AppendedRow>> {
+    get(read, APPENDED_NAMESPACE, APPENDED_KEY)
+}
+
+pub fn get_appended_in(tx: &mut StateTx) -> Result<Option<AppendedRow>> {
+    get_in(tx, APPENDED_NAMESPACE, APPENDED_KEY)
 }

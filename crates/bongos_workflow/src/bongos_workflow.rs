@@ -260,6 +260,8 @@ mod shipped_tests;
 #[cfg(test)]
 mod start_gate_tests;
 #[cfg(test)]
+mod summary_tests;
+#[cfg(test)]
 mod test_mode_tests;
 #[cfg(test)]
 mod verify_runtime_tests;

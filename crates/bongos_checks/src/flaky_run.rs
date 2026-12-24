@@ -10,15 +10,20 @@
 //! the outcome appends the run's entries to the flake history.
 //!
 //! Nothing runs unless `task_checks.flaky_registry` is on, the check's flaky policy is enabled,
-//! the check writes a result file, the record is a finished, not parameterized fail naming its
-//! failing tests and holding no outcome yet, and the run's pin holds a valid registry. The
-//! registry is read from that pin, never from a working copy, so an edit there, or a registry
-//! landed while the run goes on, changes nothing.
+//! the check writes a result file, the record is a finished fail naming its failing tests and
+//! holding no outcome yet, and the run's pin holds a valid registry. A parameterized record is
+//! classified only when `task_checks.flaky_parameterized` is on and it is not itself a flaky
+//! rerun. The registry is read from that pin, never from a working copy, so an edit there, or a
+//! registry landed while the run goes on, changes nothing.
 //!
 //! Each rerun is a run of the same check on the same pin, started clean (no part of an earlier
 //! record is kept, so every rerun is a real process), with the failed record's `StartedBy` and
-//! `Params { items: [key], repeat_index, tree: Tip }`, so it satisfies nothing itself. Its result
-//! is read only from the record the engine just wrote ([`RerunResult::of`]), never from its output.
+//! the params [`rerun_params`] builds (`items: [key]`, or a parameterized record's own items,
+//! `repeat_index`, `tree: Tip`, `flaky_rerun`), so it satisfies nothing itself and is never
+//! classified. Its result is read only from the record the engine just wrote
+//! ([`RerunResult::of`]), never from its output. A parameterized record judges only its
+//! registered tests (lookup by check and key, whatever the shard); a test not in the registry is
+//! not accepted, so the record keeps failing.
 //! A rerun on another tree than the failed record's makes the test unclassified, "the tree
 //! changed while rerunning", and no further rerun runs.
 //!
@@ -30,7 +35,7 @@
 //! registry also get their tip reruns (a failure is a regression); when more of them failed than
 //! the policy's `first_time_cap`, none is rerun at the base commit and each is not accepted.
 //! Otherwise each one whose tip reruns all passed runs again alone on the base tree
-//! ([`base_phase`]): `Params { items: [key], repeat_index, tree: Base, at }`, where `at` is
+//! ([`base_phase`]): `Params { items: [key], repeat_index, tree: Base, at, flaky_rerun }`, where `at` is
 //! `None` for the first base rerun (the engine checks out the merge base) and then the first base
 //! record's `base`, so every base rerun of the phase runs on the same commit. A base rerun counts
 //! only when its record is a base record of the same check with those params on the phase's one
@@ -67,7 +72,9 @@ use bongos_project_repo::StateWriter;
 use futures::future::{Either, select};
 
 use crate::evidence_store::{record_key, scan_records_in, store_record};
-use crate::flaky_history::{Included, append_outcomes_in, history_for, outcomes_of};
+use crate::flaky_history::{
+    Included, append_outcomes_in, history_for, history_included, outcomes_of,
+};
 use crate::pin::{Pin, PinPathError};
 use crate::pools::CheckClock;
 use crate::process::StopHandle;
@@ -86,6 +93,8 @@ pub fn budget_reached(minutes: u32) -> String {
 pub(crate) struct FailedRow<'a> {
     /// `task_checks.flaky_registry`.
     pub enabled: bool,
+    /// `task_checks.flaky_parameterized`: a parameterized record is classified too.
+    pub parameterized: bool,
     pub decl: &'a CheckDecl,
     /// The pin the run started with; the registry is read from it.
     pub pin: &'a Pin,
@@ -128,7 +137,7 @@ where
     if !failed.enabled
         || !policy.enabled
         || !failed.decl.writes_result_file()
-        || !classifiable(record)
+        || !classifiable(record, failed.parameterized)
     {
         return Classified::NotApplicable;
     }
@@ -180,23 +189,30 @@ where
         &registry,
         &policy,
     );
+    let parameterized = record.variant.params.is_some();
     for test in &mut outcome.tests {
         if tips.changed.contains(&test.key) {
             test.verdict = TestVerdict::Unclassified {
                 why: TREE_CHANGED.to_string(),
+            };
+        } else if parameterized && registry.lookup(&record.check, &test.key).is_none() {
+            test.verdict = TestVerdict::NotAccepted {
+                why: NOT_REGISTERED.to_string(),
             };
         }
     }
     if failed.stop.is_stopped() {
         return Classified::Stopped;
     }
-    let appends = outcomes_of(&record.check, &registry, failed.included, Some(&outcome));
+    let included = history_included(record, failed.included);
+    let appends = outcomes_of(&record.check, &registry, &included, Some(&outcome));
     match write_outcome(
         failed.writer,
         record,
         &outcome,
         &appends,
         policy.rate_window,
+        failed.parameterized,
     ) {
         Ok(true) => Classified::Written(outcome),
         Ok(false) => Classified::NotApplicable,
@@ -210,20 +226,71 @@ where
     }
 }
 
-/// A finished, whole-run fail that names its failing tests and has no outcome yet.
-fn classifiable(record: &EvidenceRecord) -> bool {
+/// A finished tip fail that names its failing tests and has no outcome yet: a whole run, or, when
+/// `parameterized` (`task_checks.flaky_parameterized`), a run with params that is not itself a
+/// flaky rerun.
+fn classifiable(record: &EvidenceRecord, parameterized: bool) -> bool {
+    let params_allowed = match &record.variant.params {
+        None => true,
+        Some(params) => parameterized && !params.flaky_rerun,
+    };
     record.is_finished()
         && record.verdict == Verdict::Fail
-        && record.variant.params.is_none()
+        && params_allowed
         && record.tree == TreeKind::Tip
         && !record.failing.is_empty()
         && record.flaky.is_none()
 }
 
+/// Why a test not in the registry is not accepted when a parameterized run failed it: only
+/// registered tests are judged there, so the record keeps failing.
+pub const NOT_REGISTERED: &str =
+    "not in the registry; a parameterized run accepts only registered tests";
+
+/// The params of one rerun of `key` of a record whose params are `parent`: with none, `key` alone;
+/// with some, the parent's items unchanged (a shard is not a test key, so the whole shard runs
+/// again and only `key` is judged). Always marked as a flaky rerun, so it is never classified.
+pub(crate) fn rerun_params(
+    parent: Option<&Params>,
+    key: &str,
+    repeat_index: u32,
+    tree: TreeKind,
+    at: Option<String>,
+) -> Params {
+    let items = match parent {
+        None => vec![key.to_string()],
+        Some(parent) => parent.items.clone(),
+    };
+    Params {
+        items,
+        repeat_index: Some(repeat_index),
+        tree: Some(tree),
+        at,
+        flaky_rerun: true,
+    }
+}
+
+/// The 1-based index of the rerun after `done` reruns.
+fn next_index(done: usize) -> u32 {
+    u32::try_from(done).unwrap_or(u32::MAX).saturating_add(1)
+}
+
+/// Whether the reruns judge `key`: every failing test of a whole run, only the registered ones of
+/// a parameterized run.
+fn judged(record: &EvidenceRecord, registry: &Registry, key: &str) -> bool {
+    record.variant.params.is_none() || registry.lookup(&record.check, key).is_some()
+}
+
 /// The registry in `pin`; `None` when the pin has no registry file or it is invalid (a file with
 /// errors clears nothing).
 pub(crate) fn registry_at(pin: &Pin) -> Option<Registry> {
-    let path = match pin.resolve(REGISTRY_PATH) {
+    registry_in(&pin.definitions())
+}
+
+/// The registry in the `definitions/` folder `definitions` (a pin's, or master's checkout); `None`
+/// as for [`registry_at`].
+pub(crate) fn registry_in(definitions: &std::path::Path) -> Option<Registry> {
+    let path = match crate::pin::resolve_in(definitions, REGISTRY_PATH) {
         Ok(path) => path,
         Err(PinPathError::Missing(_)) => return None,
         Err(error) => {
@@ -318,20 +385,19 @@ where
             }
             return Some(tips);
         }
-        let Some(key) = record
-            .failing
-            .iter()
-            .find(|key| plans.get(*key).is_some_and(|plan| plan.tip > 0))
-        else {
+        let Some(key) = record.failing.iter().find(|key| {
+            judged(record, registry, key) && plans.get(*key).is_some_and(|plan| plan.tip > 0)
+        }) else {
             return Some(tips);
         };
         let done = tips.reruns.get(key).map_or(0, Vec::len);
-        let params = Params {
-            items: vec![key.clone()],
-            repeat_index: Some(u32::try_from(done).unwrap_or(u32::MAX).saturating_add(1)),
-            tree: Some(TreeKind::Tip),
-            at: None,
-        };
+        let params = rerun_params(
+            record.variant.params.as_ref(),
+            key,
+            next_index(done),
+            TreeKind::Tip,
+            None,
+        );
         let ran = rerun(
             params.clone(),
             record.started_by.clone(),
@@ -401,11 +467,9 @@ where
             return None;
         }
         let plans = plan(record, registry, policy, history, tip, &done);
-        let Some(key) = record
-            .failing
-            .iter()
-            .find(|key| plans.get(*key).is_some_and(|plan| plan.base > 0))
-        else {
+        let Some(key) = record.failing.iter().find(|key| {
+            judged(record, registry, key) && plans.get(*key).is_some_and(|plan| plan.base > 0)
+        }) else {
             break;
         };
         let deadline =
@@ -415,12 +479,13 @@ where
             break;
         }
         let count = done.get(key).map_or(0, Vec::len);
-        let params = Params {
-            items: vec![key.clone()],
-            repeat_index: Some(u32::try_from(count).unwrap_or(u32::MAX).saturating_add(1)),
-            tree: Some(TreeKind::Base),
-            at: at.clone(),
-        };
+        let params = rerun_params(
+            record.variant.params.as_ref(),
+            key,
+            next_index(count),
+            TreeKind::Base,
+            at.clone(),
+        );
         let part = StopHandle::default();
         let out_of_time = Cell::new(false);
         let running = rerun(params.clone(), record.started_by.clone(), part.clone());
@@ -558,12 +623,13 @@ fn write_outcome(
     outcome: &FlakyOutcome,
     appends: &[(String, bool)],
     window: u32,
+    parameterized: bool,
 ) -> anyhow::Result<bool> {
     writer.transact(|tx| {
         let stored = scan_records_in(tx, &record_key(record))?
             .into_iter()
             .find(|stored| stored.id == record.id);
-        let Some(mut stored) = stored.filter(classifiable) else {
+        let Some(mut stored) = stored.filter(|stored| classifiable(stored, parameterized)) else {
             return Ok(false);
         };
         stored.flaky = Some(outcome.clone());

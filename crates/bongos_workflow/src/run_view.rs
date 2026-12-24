@@ -243,6 +243,28 @@ pub struct Snapshot {
     pub unsandboxed: Option<&'static str>,
     /// One row per answer to a sandbox ask: what, who and when.
     pub consent_history: Vec<String>,
+    /// The flaky tests the run's checks nodes cleared, as one line (D13); `None` when none did.
+    pub cleared_flakes: Option<String>,
+}
+
+/// The "flaky tests cleared" line from the last finish of every checks key of the run, its
+/// branches included; `None` when no checks node cleared a test.
+pub fn cleared_flakes(definition: &Definition, state: &RunState) -> Option<String> {
+    let mut keys: Vec<&NodeKey> = Vec::new();
+    for finished in &state.finished {
+        let checks = definition
+            .node(&finished.key.node)
+            .is_some_and(|node| node.is_checks());
+        if checks && !keys.contains(&&finished.key) {
+            keys.push(&finished.key);
+        }
+    }
+    crate::summary::cleared_flakes_line(
+        keys.into_iter()
+            .filter_map(|key| state.last_finish(key))
+            .filter(|finished| finished.succeeded())
+            .filter_map(|finished| finished.result.as_ref()),
+    )
 }
 
 /// The status note while a grant to run without the OS sandbox is live.
@@ -347,6 +369,7 @@ impl Snapshot {
                     format!("{what} by {} at {}", answer.by, answer.at)
                 })
                 .collect(),
+            cleared_flakes: cleared_flakes(&data.definition, state),
         }
     }
 
@@ -441,6 +464,9 @@ impl Snapshot {
         }
         for row in &self.consent_history {
             let _ = writeln!(out, "sandbox answer: {row}");
+        }
+        if let Some(line) = &self.cleared_flakes {
+            let _ = writeln!(out, "{line}");
         }
         if !self.outcomes.is_empty() {
             let _ = writeln!(out, "outcomes");

@@ -29,6 +29,8 @@ pub struct TaskChecksSettings {
     pub confine: bool,
     /// Whether the flaky test registry is on.
     pub flaky_registry: bool,
+    /// Whether the flaky test registry also covers parameterized tests.
+    pub flaky_parameterized: bool,
     /// Runs again of a landing check that failed on a registered flaky test.
     pub flaky_land_retries: u32,
 }
@@ -113,9 +115,42 @@ impl Settings for TaskChecksSettings {
             flaky_registry: checks
                 .flaky_registry
                 .expect("default.json defines `task_checks.flaky_registry`"),
+            flaky_parameterized: checks
+                .flaky_parameterized
+                .expect("default.json defines `task_checks.flaky_parameterized`"),
             flaky_land_retries: checks
                 .flaky_land_retries
                 .expect("default.json defines `task_checks.flaky_land_retries`"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use settings::RootUserSettings as _;
+
+    fn settings_from_user(json: &str) -> TaskChecksSettings {
+        let mut content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let user = SettingsContent::parse_json_with_comments(json).unwrap();
+        if let Some(flag) = user
+            .task_checks
+            .and_then(|checks| checks.flaky_parameterized)
+        {
+            content.task_checks.as_mut().unwrap().flaky_parameterized = Some(flag);
+        }
+        TaskChecksSettings::from_settings(&content)
+    }
+
+    #[test]
+    fn flaky_parameterized_is_on_by_default() {
+        assert!(settings_from_user("{}").flaky_parameterized);
+    }
+
+    #[test]
+    fn flaky_parameterized_override_applies() {
+        let json = r#"{ "task_checks": { "flaky_parameterized": false } }"#;
+        assert!(!settings_from_user(json).flaky_parameterized);
     }
 }
