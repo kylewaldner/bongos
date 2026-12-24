@@ -723,8 +723,5 @@ fn a_built_in_past_its_deadline_fails_and_its_run_is_dropped(cx: &mut gpui::Test
     cx.run_until_parked();
     let started = builtin.ran.lock().unwrap().len();
     assert_eq!(started, 1);
-    assert_eq!(
-        builtin.dropped.load(std::sync::atomic::Ordering::SeqCst),
-        1
-    );
+    assert_eq!(builtin.dropped.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
