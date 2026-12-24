@@ -926,7 +926,10 @@ async fn a_bad_request_is_refused_before_anything_is_made(cx: &mut TestAppContex
     let RecordRefusal::Name(rule) = refused else {
         panic!("{refused:?}");
     };
-    assert!(rule.contains(&LogName::parse("Builds").unwrap_err()), "{rule}");
+    assert!(
+        rule.contains(&LogName::parse("Builds").unwrap_err()),
+        "{rule}"
+    );
     assert_eq!(
         world
             .append(append(LOG, "r1", json!([1, 2])), cx)
@@ -941,7 +944,10 @@ async fn a_bad_request_is_refused_before_anything_is_made(cx: &mut TestAppContex
     let RecordRefusal::TooLarge(detail) = refused else {
         panic!("{refused:?}");
     };
-    assert!(detail.ends_with(&format!("bytes, limit {FIELDS_LIMIT}")), "{detail}");
+    assert!(
+        detail.ends_with(&format!("bytes, limit {FIELDS_LIMIT}")),
+        "{detail}"
+    );
     assert!(world.all_changes().is_empty());
 }
 

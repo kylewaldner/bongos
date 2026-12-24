@@ -28,9 +28,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bongos_project_repo_model::records::{
-    FIELDS_LIMIT, LogName, Query, RecordLine, fields_size,
-};
+use bongos_project_repo_model::records::{FIELDS_LIMIT, LogName, Query, RecordLine, fields_size};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
