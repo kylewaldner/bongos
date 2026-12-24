@@ -1,0 +1,502 @@
+use std::collections::BTreeSet;
+
+use bongos_hosted_model::alerts::{NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT};
+use bongos_hosted_model::dispatch::{Hold, PauseInput};
+use bongos_hosted_model::{HostedSettings, SelfHealing};
+use bongos_project_repo_model::authority::RecordKey;
+
+use crate::alert_needs::{Collected, FixItem, FixState, NeedInputs, WatcherLine, collect};
+use crate::dispatch::{Records, Stored, VERIFY_RECORD, VerifyCheck, VerifyRecord};
+
+/// The pass's injected clock; nothing here reads the wall clock.
+const NOW: u64 = 2_000_000_000;
+
+fn settings(healing: bool) -> HostedSettings {
+    let mut settings = HostedSettings::default();
+    if healing {
+        settings.self_healing = SelfHealing::on_for_tests("fixes");
+    }
+    settings
+}
+
+fn put(records: &mut Records, key: RecordKey, body: &str) {
+    records.insert(
+        key,
+        Stored {
+            version: "v1".to_string(),
+            body: body.to_string(),
+        },
+    );
+}
+
+fn halted_body(held_by: Option<&str>) -> String {
+    let held = held_by
+        .map(|item| format!("held_by = \"{item}\"\n"))
+        .unwrap_or_default();
+    format!(
+        "state = \"halted\"\n\n[note]\nattempts = 3\nclass = \"runner-lost\"\ntree = \"abc\"\ncancels = 0\n{held}"
+    )
+}
+
+fn halt(records: &mut Records, task: &str, held_by: Option<&str>) {
+    put(
+        records,
+        RecordKey::Task(task.to_string()),
+        &halted_body(held_by),
+    );
+}
+
+fn item(name: &str, state: FixState, depth: u32, person: bool) -> FixItem {
+    FixItem {
+        name: name.to_string(),
+        state,
+        depth,
+        person,
+        before_tasks: vec!["t1".to_string()],
+        reason: "attempts reached".to_string(),
+        stops: 2,
+    }
+}
+
+fn line(watcher: &str, run: &str, key: &str, hard: bool) -> WatcherLine {
+    WatcherLine {
+        watcher: watcher.to_string(),
+        run: run.to_string(),
+        task: Some("t9".to_string()),
+        key: key.to_string(),
+        text: format!("{watcher} says {key}"),
+        hard,
+    }
+}
+
+fn failed_verify() -> VerifyRecord {
+    VerifyRecord {
+        passed: false,
+        checks: vec![
+            VerifyCheck {
+                name: "token".to_string(),
+                passed: true,
+                reason: "ok".to_string(),
+            },
+            VerifyCheck {
+                name: "cache".to_string(),
+                passed: false,
+                reason: "the cache could not be written".to_string(),
+            },
+        ],
+        ..VerifyRecord::default()
+    }
+}
+
+fn inputs<'a>(records: &'a Records, settings: &'a HostedSettings) -> NeedInputs<'a> {
+    NeedInputs {
+        records,
+        settings,
+        hold: None,
+        verify_failed: None,
+        pause_seen: None,
+        now: NOW,
+        watch: &[],
+        fix_items: settings.self_healing.enabled.then(|| Ok(Vec::new())),
+        runs_complete: true,
+        watch_complete: true,
+    }
+}
+
+fn keys(collected: &Collected) -> Vec<String> {
+    collected.needs.iter().map(|need| need.key()).collect()
+}
+
+fn all_kinds() -> BTreeSet<NeedKind> {
+    NeedKind::ALL.into_iter().collect()
+}
+
+fn all_but(missing: &[NeedKind]) -> BTreeSet<NeedKind> {
+    all_kinds()
+        .into_iter()
+        .filter(|kind| !missing.contains(kind))
+        .collect()
+}
+
+#[test]
+fn alert_needs_empty_state_has_no_needs_and_every_kind_complete() {
+    let records = Records::new();
+    for healing in [false, true] {
+        let settings = settings(healing);
+        let collected = collect(&inputs(&records, &settings));
+        assert!(collected.needs.is_empty());
+        assert_eq!(collected.complete, all_kinds());
+    }
+}
+
+#[test]
+fn alert_needs_halted_task_with_no_holder_needs_you() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", None);
+    put(
+        &mut records,
+        RecordKey::Hosted("evidence-77".to_string()),
+        "run = \"77\"\ntask = \"t1\"\nreason = \"lane ref gone\"\nevents = [\"e1\", \"e2\", \"e3\", \"e4\"]\n",
+    );
+    let settings = settings(false);
+    let collected = collect(&inputs(&records, &settings));
+    assert_eq!(keys(&collected), ["needs-you/t1"]);
+    let need = &collected.needs[0];
+    assert_eq!(need.clear, "bongos github release t1");
+    assert_eq!(
+        need.evidence,
+        [
+            "reason: lane ref gone",
+            "class: runner-lost",
+            "attempts: 3",
+            "e2",
+            "e3",
+            "e4"
+        ]
+    );
+}
+
+#[test]
+fn alert_needs_task_not_kept_halted_is_no_need() {
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Task("t1".to_string()),
+        "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"halted\"\n",
+    );
+    put(
+        &mut records,
+        RecordKey::Task("t2".to_string()),
+        "[note]\nattempts = 1\nclass = \"cancelled\"\ntree = \"abc\"\ncancels = 1\n",
+    );
+    let settings = settings(false);
+    assert!(collect(&inputs(&records, &settings)).needs.is_empty());
+}
+
+#[test]
+fn alert_needs_task_held_by_a_person_item_needs_you_and_a_healing_one_does_not() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#1"));
+    halt(&mut records, "t2", Some("fixes#2"));
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        item("fixes#1", FixState::Open, 1, true),
+        item("fixes#2", FixState::Claimed, 1, false),
+    ]));
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["needs-you/t1"]);
+    assert_eq!(
+        collected.needs[0].clear,
+        "bongos queue close fixes#1 --reason \"<what you did>\""
+    );
+}
+
+#[test]
+fn alert_needs_exhausted_item_at_full_depth_is_repair_exhausted() {
+    let records = Records::new();
+    let settings = settings(true);
+    let depth = settings.self_healing.repair_depth;
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        item("fixes#1", FixState::Exhausted, depth, false),
+        item("fixes#2", FixState::Exhausted, depth - 1, false),
+        item("fixes#3", FixState::Open, depth, false),
+        item("fixes#4", FixState::Done, depth, false),
+    ]));
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["repair-exhausted/fixes#1"]);
+    let need = &collected.needs[0];
+    assert_eq!(
+        need.clear,
+        "bongos queue close fixes#1 --reason \"<what you did>\""
+    );
+    assert!(
+        need.evidence
+            .contains(&"reason: attempts reached".to_string())
+    );
+    assert!(need.evidence.contains(&"stops: 2".to_string()));
+}
+
+#[test]
+fn alert_needs_failed_verify_is_one_need_with_failing_checks_and_no_held_dispatch() {
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Hosted(VERIFY_RECORD.to_string()),
+        "passed = false\n",
+    );
+    let mut settings = settings(false);
+    settings.switches.dispatch = true;
+    let verify = failed_verify();
+    let mut input = inputs(&records, &settings);
+    input.verify_failed = Some(&verify);
+    input.hold = Some(Hold::VerifyNotPassed);
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        [format!("verify-failed/{VERIFY_SUBJECT}")]
+    );
+    let need = &collected.needs[0];
+    assert_eq!(need.evidence, ["cache: the cache could not be written"]);
+    assert_eq!(need.clear, "bongos github set-up");
+}
+
+#[test]
+fn alert_needs_passed_verify_is_no_need() {
+    let records = Records::new();
+    let settings = settings(false);
+    let verify = VerifyRecord {
+        passed: true,
+        ..VerifyRecord::default()
+    };
+    let mut input = inputs(&records, &settings);
+    input.verify_failed = Some(&verify);
+    assert!(collect(&input).needs.is_empty());
+}
+
+#[test]
+fn alert_needs_verify_hold_without_a_failure_is_dispatch_held() {
+    let records = Records::new();
+    let mut settings = settings(false);
+    settings.switches.dispatch = true;
+    let mut input = inputs(&records, &settings);
+    input.hold = Some(Hold::VerifyNotPassed);
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        [format!("dispatch-held/{VERIFY_SUBJECT}")]
+    );
+    assert_eq!(collected.needs[0].clear, "bongos github set-up");
+    assert_eq!(collected.needs[0].evidence, ["no verify record"]);
+
+    // A passed record whose file changed holds as well.
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Hosted(VERIFY_RECORD.to_string()),
+        "passed = true\n",
+    );
+    let mut input = inputs(&records, &settings);
+    input.hold = Some(Hold::VerifyNotPassed);
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        [format!("dispatch-held/{VERIFY_SUBJECT}")]
+    );
+    assert_eq!(
+        collected.needs[0].evidence,
+        ["a hosted file changed since it was verified"]
+    );
+}
+
+#[test]
+fn alert_needs_other_holds_are_no_need() {
+    let records = Records::new();
+    let mut settings = settings(false);
+    for hold in [
+        Hold::DispatchOff,
+        Hold::ReportOnly,
+        Hold::Paused { until_minutes: 30 },
+    ] {
+        settings.switches.dispatch = hold != Hold::DispatchOff;
+        let mut input = inputs(&records, &settings);
+        input.hold = Some(hold);
+        assert!(collect(&input).needs.is_empty(), "{hold:?}");
+    }
+}
+
+#[test]
+fn alert_needs_pause_past_its_limit_is_a_need_and_within_or_ended_is_not() {
+    let records = Records::new();
+    let settings = settings(false);
+    let limit = settings.timing.max_pause_minutes;
+    let mut input = inputs(&records, &settings);
+
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 30,
+        first_seen_age_minutes: limit,
+    });
+    assert!(collect(&input).needs.is_empty(), "within its limit");
+
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 0,
+        first_seen_age_minutes: limit + 100,
+    });
+    assert!(collect(&input).needs.is_empty(), "ended");
+
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 30,
+        first_seen_age_minutes: limit + 1,
+    });
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        [format!("dispatch-held/{PAUSE_OVER_LIMIT}")]
+    );
+    let need = &collected.needs[0];
+    assert_eq!(need.title(), "Pause longer than its limit");
+    assert_eq!(need.clear, "bongos github clear-pause");
+    assert_eq!(need.evidence.len(), 1);
+    assert!(need.evidence[0].starts_with("the pause ends in 30 minutes, at "));
+}
+
+#[test]
+fn alert_needs_hard_line_with_cancel_off_and_deadline_are_watcher_alerts() {
+    let records = Records::new();
+    let settings = settings(false);
+    let lines = [
+        line("overrun", "11", "overrun:11:build", true),
+        line("overrun", "12", "overrun:12:job", false),
+        line("stall", "13", "stall:13", false),
+    ];
+    let mut input = inputs(&records, &settings);
+    input.watch = &lines;
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        ["watcher/overrun:11", "watcher/overrun:12"]
+    );
+    let need = &collected.needs[0];
+    assert_eq!(need.clear, "gh run cancel 11");
+    assert_eq!(need.evidence, ["task: t9", "overrun says overrun:11:build"]);
+    assert_eq!(collected.needs[1].clear, "gh run cancel 12");
+}
+
+#[test]
+fn alert_needs_hard_line_with_cancel_on_is_no_need() {
+    let records = Records::new();
+    let mut settings = settings(false);
+    settings.switches.cancel = true;
+    let lines = [line("overrun", "11", "overrun:11:build", true)];
+    let mut input = inputs(&records, &settings);
+    input.watch = &lines;
+    assert!(collect(&input).needs.is_empty());
+}
+
+#[test]
+fn alert_needs_several_needs_at_once_sorted_by_kind_then_subject() {
+    let mut records = Records::new();
+    halt(&mut records, "t2", None);
+    halt(&mut records, "t1", None);
+    let mut settings = settings(true);
+    settings.switches.dispatch = true;
+    let depth = settings.self_healing.repair_depth;
+    let lines = [
+        line("overrun", "22", "overrun:22:job", false),
+        line("overrun", "21", "overrun:21:job", false),
+    ];
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![item("fixes#9", FixState::Exhausted, depth, false)]));
+    input.hold = Some(Hold::VerifyNotPassed);
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 10,
+        first_seen_age_minutes: settings.timing.max_pause_minutes + 5,
+    });
+    input.watch = &lines;
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        [
+            "needs-you/t1",
+            "needs-you/t2",
+            "repair-exhausted/fixes#9",
+            "dispatch-held/pause-over-limit",
+            "dispatch-held/verify",
+            "watcher/overrun:21",
+            "watcher/overrun:22",
+        ]
+    );
+    assert_eq!(collected.complete, all_kinds());
+}
+
+#[test]
+fn alert_needs_unreadable_fix_record_marks_its_kinds_incomplete_and_keeps_visible_needs() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", None);
+    halt(&mut records, "t2", Some("fixes#2"));
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Err("the queue record does not parse".to_string()));
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["needs-you/t1"]);
+    assert_eq!(
+        collected.complete,
+        all_but(&[NeedKind::NeedsYou, NeedKind::RepairExhausted])
+    );
+}
+
+#[test]
+fn alert_needs_incomplete_runs_with_a_default_plan_mark_hold_and_watchers_incomplete() {
+    let records = Records::new();
+    let mut settings = settings(false);
+    settings.switches.dispatch = true;
+    let mut input = inputs(&records, &settings);
+    input.runs_complete = false;
+    let collected = collect(&input);
+    assert!(collected.needs.is_empty());
+    assert_eq!(
+        collected.complete,
+        all_but(&[NeedKind::DispatchHeld, NeedKind::WatcherAlert])
+    );
+}
+
+#[test]
+fn alert_needs_incomplete_watch_with_no_lines_marks_only_watchers_incomplete() {
+    let records = Records::new();
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.watch_complete = false;
+    let collected = collect(&input);
+    assert!(collected.needs.is_empty());
+    assert_eq!(collected.complete, all_but(&[NeedKind::WatcherAlert]));
+}
+
+#[test]
+fn alert_needs_self_healing_off_makes_repair_exhausted_complete_and_empty() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", None);
+    let settings = settings(false);
+    let input = inputs(&records, &settings);
+    assert!(input.fix_items.is_none());
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["needs-you/t1"]);
+    assert!(
+        collected
+            .needs
+            .iter()
+            .all(|need| need.kind != NeedKind::RepairExhausted)
+    );
+    assert_eq!(collected.complete, all_kinds());
+}
+
+#[test]
+fn alert_needs_automatic_stops_are_never_needs() {
+    // A stop self-healing holds, a run the pass cancels, a stall it retries, a pause within its
+    // limit and items still being repaired.
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#1"));
+    let mut settings = settings(true);
+    settings.switches.dispatch = true;
+    settings.switches.cancel = true;
+    let depth = settings.self_healing.repair_depth;
+    let lines = [
+        line("overrun", "31", "overrun:31:build", true),
+        line("stall", "32", "stall:32", false),
+    ];
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        item("fixes#1", FixState::Claimed, 1, false),
+        item("fixes#2", FixState::Exhausted, depth - 1, false),
+        item("fixes#3", FixState::Closed, depth, false),
+    ]));
+    input.hold = Some(Hold::Paused { until_minutes: 20 });
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 20,
+        first_seen_age_minutes: 5,
+    });
+    input.watch = &lines;
+    let collected = collect(&input);
+    assert!(collected.needs.is_empty(), "{:?}", keys(&collected));
+    assert_eq!(collected.complete, all_kinds());
+}
