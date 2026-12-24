@@ -544,7 +544,10 @@ impl Reader<'_> {
             let value = self.number(path, "min", min)?;
             if value == 0 {
                 let line = self.index.of(min.span());
-                self.report(line, format!("min of {key} is out of range: it must be at least 1"));
+                self.report(
+                    line,
+                    format!("min of {key} is out of range: it must be at least 1"),
+                );
                 return None;
             }
             return Some(KindShare::Min(value));
