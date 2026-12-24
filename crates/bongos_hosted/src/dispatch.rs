@@ -683,7 +683,13 @@ pub fn verify_state(
             Some("the last verify failed".into()),
         ));
     }
-    for path in verify_paths(&options.kinds, options.settings.caps.fan_out) {
+    // The plan's own fan cap: derived under the job budget.
+    let fan_out = if options.budget {
+        derive(&options.settings, &options.kinds).fan_out.number
+    } else {
+        options.settings.caps.fan_out
+    };
+    for path in verify_paths(&options.kinds, fan_out) {
         let (Some(verified), Some(verified_content)) =
             (record.hashes.get(&path), record.contents.get(&path))
         else {

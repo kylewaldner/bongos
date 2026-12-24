@@ -51,7 +51,7 @@ use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
 use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
 use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
-use bongos_hosted_model::dispatch::WorkItem;
+use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::plan::HostedPlan;
@@ -616,7 +616,7 @@ fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
     cx.spawn(async move |cx| {
         use futures::StreamExt as _;
         while events.next().await.is_some() {
-            let read = hosted_settings_readable(&repo).await;
+            let read = hosted_settings_readable(&repo, job_budget_async(&cx)).await;
             cx.update(|cx| hosted_settings_read_kept(&project, read, cx));
         }
     })
@@ -625,29 +625,75 @@ fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
 
 /// The hosted settings of `repo` at the commit it shows; `None` when there are none or they
 /// cannot be read.
-async fn hosted_settings_shown(repo: &ProjectRepo) -> Option<HostedSettings> {
-    hosted_settings_readable(repo).await.flatten()
+async fn hosted_settings_shown(repo: &ProjectRepo, budget: bool) -> Option<HostedSettings> {
+    hosted_settings_readable(repo, budget).await.flatten()
 }
 
 /// The hosted settings of `repo` at the commit it shows: `Some(None)` when the project has none,
 /// and `None` when they cannot be read (no commit, a failed read, a file that does not parse), so
 /// the observers keep the last good settings rather than lose the engine-only secrets.
-async fn hosted_settings_readable(repo: &ProjectRepo) -> Option<Option<HostedSettings>> {
+async fn hosted_settings_readable(
+    repo: &ProjectRepo,
+    budget: bool,
+) -> Option<Option<HostedSettings>> {
     let commit = repo.shown_commit().await.ok()?.0;
     let path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let text = file_at(repo, &commit, &path).await.ok()?;
-    settings_of_file_placed(text.as_deref())
+    settings_of_file_placed(text.as_deref(), budget)
+}
+
+/// Whether `github_lanes.job_budget` is on.
+fn job_budget(cx: &App) -> bool {
+    GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.job_budget)
+}
+
+fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
+    cx.update(|cx| job_budget(cx))
+}
+
+/// The most branches one fan-out may start and the name of the setting behind it: the settings'
+/// own limit, or under the job budget the derived one (which no kind list changes).
+pub(crate) fn spread_limit_of(settings: &HostedSettings, budget: bool) -> (u32, String) {
+    let (written, name) = settings.spread_limit();
+    if !budget {
+        return (written, name.to_string());
+    }
+    let derived = bongos_hosted_model::budget::derive(settings, &[])
+        .spread_limit
+        .number;
+    let name = if derived == written {
+        name
+    } else {
+        "caps.hosted_jobs"
+    };
+    (derived, name.to_string())
+}
+
+/// The cap on fan jobs: `caps.fan_out`, or under the job budget the derived one.
+pub(crate) fn fan_out_of(settings: &HostedSettings, budget: bool) -> u32 {
+    if budget {
+        bongos_hosted_model::budget::derive(settings, &[])
+            .fan_out
+            .number
+    } else {
+        settings.caps.fan_out
+    }
 }
 
 /// [`settings_of_file`], and the spread limit the workflow validator checks is set from the
 /// result: cleared when there is no file or it does not parse.
-pub(crate) fn settings_of_file_placed(text: Option<&str>) -> Option<Option<HostedSettings>> {
+///
+/// With the job budget on (`budget`) the limit is the derived one ([`spread_limit_of`]).
+pub(crate) fn settings_of_file_placed(
+    text: Option<&str>,
+    budget: bool,
+) -> Option<Option<HostedSettings>> {
     let read = settings_of_file(text);
     let limit = read.as_ref().and_then(Option::as_ref).map(|settings| {
-        let (max_branches, setting) = settings.spread_limit();
+        let (max_branches, setting) = spread_limit_of(settings, budget);
         bongos_workflow::fan_placement::SpreadLimit {
             max_branches,
-            setting: setting.to_string(),
+            setting,
         }
     });
     bongos_workflow::fan_placement::set_spread_limit(limit);
@@ -773,7 +819,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             bail!(AUTHORITY_REFUSAL);
         }
         let project = repo.location().id.clone();
-        let read = hosted_settings_readable(&repo).await;
+        let read = hosted_settings_readable(&repo, job_budget_async(&cx)).await;
         cx.update(|cx| {
             hosted_settings_read_kept(&project, read, cx);
             watch_hosted_settings(&repo, cx);
@@ -859,7 +905,7 @@ fn fan_conditions(repo: &ProjectRepo, loaded: &Loaded, cx: &App) -> crate::fan_s
         remote: bongos_work_engine::branch_sync::shares_remotely(Some(repo)),
         fan_out_setting: GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.fan_out),
         dispatch: loaded.hosted.switches.dispatch,
-        fan_cap: loaded.hosted.caps.fan_out,
+        fan_cap: fan_out_of(&loaded.hosted, job_budget(cx)),
     }
 }
 
@@ -1530,7 +1576,9 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         if let Ok(Some(held)) = &held {
             tasks.push(held.task.clone());
         }
-        let settings = hosted_settings_shown(&repo).await.unwrap_or_default();
+        let settings = hosted_settings_shown(&repo, job_budget_async(&cx))
+            .await
+            .unwrap_or_default();
         let project = repo.location().id.clone();
         let (targets, kept) = cx.update(|cx| {
             let mut targets = BTreeMap::new();
@@ -1860,7 +1908,7 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
             }
             None => None,
         };
-        let interval = hosted_settings_shown(&repo)
+        let interval = hosted_settings_shown(&repo, job_budget_async(&cx))
             .await
             .unwrap_or_default()
             .timing
@@ -2311,7 +2359,7 @@ fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Resul
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
         // Off does nothing: the setting is read before the authority or the remote is.
-        let healing = hosted_settings_shown(&repo)
+        let healing = hosted_settings_shown(&repo, job_budget_async(&cx))
             .await
             .unwrap_or_default()
             .self_healing;
@@ -2410,7 +2458,7 @@ fn runs_of_lane(
 fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let kind = payload["kind"].as_str().map(str::to_string);
     cx.spawn(async move |cx| {
-        let enabled = hosted_settings_shown(&repo)
+        let enabled = hosted_settings_shown(&repo, job_budget_async(&cx))
             .await
             .unwrap_or_default()
             .self_healing
@@ -3221,13 +3269,22 @@ struct QueueViewItem {
     item: bongos_pools_model::Item,
 }
 
+/// A fix item that is free for a kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FreeFix {
+    /// The item id.
+    pub(crate) id: String,
+    /// When it was pushed, in unix seconds; `None` when its stamp is not a date.
+    pub(crate) pushed_at: Option<u64>,
+}
+
 /// What the links of the read queues say for one plan.
 #[derive(Default)]
 pub(crate) struct QueueFixes {
     /// The wait reason of each task a live fix holds.
     pub(crate) holds: BTreeMap<bongos_lanes_model::TaskId, bongos_lanes_model::WaitReason>,
-    /// How many free fixes each hosted kind would take.
-    pub(crate) ready: BTreeMap<String, usize>,
+    /// The free fixes each hosted kind would take, in the order of the queues read.
+    pub(crate) ready: BTreeMap<String, Vec<FreeFix>>,
     /// The report's line for each waiting or free fix and each record that could not be read.
     pub(crate) lines: Vec<String>,
 }
@@ -3291,8 +3348,18 @@ pub(crate) fn queue_fixes(
                     .filter(|(_, pulled)| pulled.contains(queue))
                     .map(|(kind, _)| kind.as_str())
                     .collect();
+                let pushed_at = chrono::DateTime::parse_from_rfc3339(&item.pushed.at)
+                    .ok()
+                    .and_then(|at| u64::try_from(at.timestamp()).ok());
                 for kind in &kinds {
-                    *fixes.ready.entry(kind.to_string()).or_default() += 1;
+                    fixes
+                        .ready
+                        .entry(kind.to_string())
+                        .or_default()
+                        .push(FreeFix {
+                            id: item.id.clone(),
+                            pushed_at,
+                        });
                 }
                 if !kinds.is_empty() {
                     fixes
@@ -3304,6 +3371,48 @@ pub(crate) fn queue_fixes(
         }
     }
     fixes
+}
+
+/// The work item of a free fix: a `Fix`, aged from when it was pushed.
+pub(crate) fn free_fix_item(fix: &FreeFix) -> WorkItem {
+    WorkItem {
+        id: fix.id.clone(),
+        class: WorkClass::Fix,
+        since: fix.pushed_at,
+        ..WorkItem::default()
+    }
+}
+
+/// The work item of an assignment: a `Finish` when every leaf under its task (the owner it
+/// changes, else the assigned task) is finished, otherwise a `Step`. Its `since` is left to the
+/// pass, which fills it from the first sighting of the id.
+pub(crate) fn assignment_item(
+    graph: &bongos_lanes_model::PickGraph,
+    assignment: &bongos_lanes_model::Assignment,
+) -> WorkItem {
+    use bongos_lanes_model::AssignedWork;
+    let task = match &assignment.work {
+        AssignedWork::Leaf { task, .. } => Some(task),
+        AssignedWork::Extension { task, .. } => task.as_ref(),
+    };
+    let owner = assignment
+        .owner_change
+        .first()
+        .map(|change| &change.task)
+        .or(task);
+    let finished = owner.is_some_and(|owner| {
+        let leaves = graph.leaves_under(owner);
+        !leaves.is_empty() && leaves.iter().all(|leaf| leaf.is_finished())
+    });
+    WorkItem {
+        id: task.map_or_else(|| assignment.workflow.clone(), |task| task.0.clone()),
+        class: if finished {
+            WorkClass::Finish
+        } else {
+            WorkClass::Step
+        },
+        ..WorkItem::default()
+    }
 }
 
 /// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
@@ -3413,13 +3522,21 @@ pub(crate) fn hosted_explain(
                 let mut items: Vec<WorkItem> = dry
                     .per_lane
                     .iter()
-                    .filter(|(lane, outcome)| {
-                        &lane.kind == kind && matches!(outcome, PickOutcome::Assign(_))
+                    .filter(|(lane, _)| &lane.kind == kind)
+                    .filter_map(|(_, outcome)| match outcome {
+                        PickOutcome::Assign(assignment) => Some(assignment),
+                        _ => None,
                     })
-                    .map(|_| WorkItem::default())
+                    .map(|assignment| assignment_item(graph, assignment))
                     .collect();
-                let free = fixes.ready.get(kind).copied().unwrap_or(0);
-                items.extend(std::iter::repeat_n(WorkItem::default(), free));
+                items.extend(
+                    fixes
+                        .ready
+                        .get(kind)
+                        .into_iter()
+                        .flatten()
+                        .map(free_fix_item),
+                );
                 (kind.clone(), items)
             })
             .collect()
@@ -3451,7 +3568,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             system.settled().await;
         }
         let project = repo.location().id.clone();
-        let settings = hosted_settings_shown(&repo).await;
+        let settings = hosted_settings_shown(&repo, job_budget_async(&cx)).await;
         cx.update(|cx| {
             hosted_settings_read(&project, settings, cx);
             watch_hosted_settings(&repo, cx);
@@ -3642,6 +3759,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             loaded.hosted.switches,
             queues.clone(),
         );
+        let budget = job_budget_async(&cx);
         let options = PassOptions {
             engine: remote.engine.as_str().to_string(),
             report_only,
@@ -3655,7 +3773,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             git_ref: String::new(),
             call,
             queues: read_queues,
-            budget: false,
+            budget,
         };
         let state = PassState {
             state: remote.state.clone(),
@@ -3713,7 +3831,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let written = cx.update(|cx| pr_watch::apply(merged, cx)).await;
             log::info!("github dispatch: {written} pull request result(s) written");
         }
-        let view = hosted_view(&report, &view_settings, &view_kinds);
+        let view = hosted_view(&report, &view_settings, &view_kinds, budget);
         cx.update(|cx| publish_hosted_view(view, cx));
         let fix_lines = std::mem::take(
             &mut *fix_lines
@@ -3749,12 +3867,15 @@ pub struct HostedView {
 }
 
 /// The view of one pass, from what the pass saw: its records and the lane runs it listed.
+///
+/// Under the job budget (`budget`) the cap waits are the plan's own ([`plan_waits`]).
 pub(crate) fn hosted_view(
     report: &bongos_hosted::dispatch::PassReport,
     settings: &HostedSettings,
     kinds: &[String],
+    budget: bool,
 ) -> HostedView {
-    hosted_view_of(
+    hosted_view_with(
         report
             .records
             .iter()
@@ -3762,7 +3883,33 @@ pub(crate) fn hosted_view(
         &report.lane_runs,
         settings,
         kinds,
+        budget.then_some(report.plan.waits.as_slice()),
     )
+}
+
+/// The cap waits a fair plan's `waits` stand for: a full kind or the lanes' room reads as a full
+/// cap, a full fan-out as the fan cap, once each, in the plan's order.
+pub(crate) fn plan_waits(
+    waits: &[bongos_hosted_model::dispatch::Wait],
+) -> Vec<crate::dry_run::HostedWait> {
+    use crate::dry_run::HostedWait;
+    use bongos_hosted_model::dispatch::WaitReason;
+    let mut out: Vec<HostedWait> = Vec::new();
+    for wait in waits {
+        let shown = match (wait.reason, &wait.kind) {
+            (WaitReason::KindCapFull, Some(kind)) => HostedWait::CapFull { name: kind.clone() },
+            (WaitReason::FanOutFull, _) => HostedWait::FanCapFull {
+                name: "fan-out".into(),
+            },
+            _ => HostedWait::CapFull {
+                name: "total".into(),
+            },
+        };
+        if !out.contains(&shown) {
+            out.push(shown);
+        }
+    }
+    out
 }
 
 /// How many runs of one lane workflow a desktop read lists.
@@ -3860,6 +4007,18 @@ pub(crate) fn hosted_view_of<'a>(
     settings: &HostedSettings,
     kinds: &[String],
 ) -> HostedView {
+    hosted_view_with(records, lane_runs, settings, kinds, None)
+}
+
+/// [`hosted_view_of`], with the plan's waits (`plan`) taking the place of the cap waits it works
+/// out itself.
+pub(crate) fn hosted_view_with<'a>(
+    records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
+    lane_runs: &[bongos_forge::RunInfo],
+    settings: &HostedSettings,
+    kinds: &[String],
+    plan: Option<&[bongos_hosted_model::dispatch::Wait]>,
+) -> HostedView {
     use crate::dry_run::HostedWait;
     use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
 
@@ -3956,6 +4115,15 @@ pub(crate) fn hosted_view_of<'a>(
         });
     }
 
+    if let Some(plan) = plan {
+        waits.retain(|wait| {
+            !matches!(
+                wait,
+                HostedWait::CapFull { .. } | HostedWait::FanCapFull { .. }
+            )
+        });
+        waits.extend(plan_waits(plan));
+    }
     let mut held = Vec::new();
     let mut progress = Vec::new();
     for (key, body) in records {
