@@ -2,6 +2,7 @@
 //! headless binary can carry it.
 //!
 //! - [`alert_needs`]: the needs of a pass that only a person can answer, for the person alerts.
+//! - [`alert_sync`]: the sync of person alerts with the issues of the alert repository.
 //! - [`checkouts`]: clones (or fetches) the code repositories a project declares, with a git
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
@@ -26,6 +27,7 @@
 //! - [`verify_wait`]: the wait after set up for the files to land and for the verify record.
 
 pub mod alert_needs;
+pub mod alert_sync;
 pub mod checkouts;
 pub mod dispatch;
 pub mod evidence;
@@ -51,6 +53,8 @@ pub mod watch;
 
 #[cfg(test)]
 mod alert_needs_tests;
+#[cfg(test)]
+mod alert_sync_tests;
 #[cfg(test)]
 mod checkouts_tests;
 #[cfg(test)]
