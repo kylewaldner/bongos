@@ -28,6 +28,7 @@ use crate::fan_pass::{self, FanStarted, FanWaiting};
 use crate::triggers::finished_firings;
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::alerts::ALERTS_RECORD;
 use bongos_hosted_model::dispatch::{
     Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput, RecentStart,
     RunState, VerifyState, WorkItem, plan, workflow_file,
@@ -47,6 +48,9 @@ pub const PASS_RECORD: &str = "pass";
 pub const VERIFY_RECORD: &str = "verify";
 /// The `hosted/` record of a recorded pause.
 pub const PAUSE_RECORD: &str = "pause";
+/// The `hosted/` records every pass reads by name: the pass, verify and pause records and the
+/// alert record ([`ALERTS_RECORD`]), which the alert sync after the pass swaps at the version read.
+const KNOWN_RECORDS: [&str; 4] = [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD, ALERTS_RECORD];
 /// The prefix of a firing record's name.
 pub const FIRING_PREFIX: &str = "firing-";
 /// The timer workflow file the chain starts.
@@ -484,10 +488,7 @@ fn key_set(options: &PassOptions, listed: &[String]) -> Vec<RecordKey> {
         let cap = options.settings.caps.kind_cap(kind);
         keys.extend((1..=cap).filter_map(|slot| lane_key(kind, slot)));
     }
-    let mut names: BTreeSet<String> = [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD]
-        .iter()
-        .map(|name| name.to_string())
-        .collect();
+    let mut names: BTreeSet<String> = KNOWN_RECORDS.iter().map(|name| name.to_string()).collect();
     names.extend(listed.iter().cloned());
     keys.extend(names.iter().map(|name| hosted(name)));
     keys.extend(
@@ -641,6 +642,19 @@ fn holds_task(records: &Records, kind: &str, slot: u32) -> bool {
         .is_some_and(|table| table.get("task").and_then(|v| v.as_str()).is_some())
 }
 
+/// The recorded pause as the plan sees it: the pause record of `records`, first seen as `seen`
+/// says (the pass record's `pause_seen`); `None` with no pause record, or one that does not parse.
+pub fn pause_input(records: &Records, seen: Option<&PauseSeen>, now: u64) -> Option<PauseInput> {
+    records
+        .get(&hosted(PAUSE_RECORD))
+        .and_then(|stored| toml::from_str::<PauseRecord>(&stored.body).ok())
+        .zip(seen)
+        .map(|(record, seen)| PauseInput {
+            ends_in_minutes: (record.until as i64 - now as i64 + 59).div_euclid(60),
+            first_seen_age_minutes: minutes_between(seen.at, now),
+        })
+}
+
 /// Runs one pass.
 pub fn run_pass(
     store: &dyn PassStore,
@@ -664,7 +678,7 @@ pub fn run_pass(
     let listed = store.list_hosted().map_err(PassError::State)?;
     let records = if listed
         .iter()
-        .all(|name| [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD].contains(&name.as_str()))
+        .all(|name| KNOWN_RECORDS.contains(&name.as_str()))
     {
         first
     } else {
@@ -823,13 +837,7 @@ pub fn run_pass(
             at: now,
         },
     });
-    let pause = pause_stored
-        .and_then(|stored| toml::from_str::<PauseRecord>(&stored.body).ok())
-        .zip(pause_seen.as_ref())
-        .map(|(record, seen)| PauseInput {
-            ends_in_minutes: (record.until as i64 - now as i64 + 59).div_euclid(60),
-            first_seen_age_minutes: minutes_between(seen.at, now),
-        });
+    let pause = pause_input(&records, pause_seen.as_ref(), now);
 
     let kinds: Vec<KindInput> = options
         .kinds
