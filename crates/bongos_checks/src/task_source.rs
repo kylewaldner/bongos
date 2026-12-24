@@ -94,6 +94,20 @@ pub trait TaskSource: 'static {
         let _ = cx;
         Vec::new()
     }
+
+    /// The open project repository of the project task `task_id`; `None` when it is unknown or
+    /// its repository is not open. None by default.
+    fn project_of_task(&self, task_id: &str, cx: &App) -> Option<ProjectRepo> {
+        let _ = (task_id, cx);
+        None
+    }
+
+    /// The name `work.repositories` gives the code repository whose primary checkout is `path`.
+    /// None by default.
+    fn repository_name(&self, path: &Path, cx: &App) -> Option<String> {
+        let _ = (path, cx);
+        None
+    }
 }
 
 /// [`TaskSource`] over the Work tree and the open project repositories.
@@ -176,6 +190,19 @@ impl TaskSource for WorkTaskSource {
                     .collect()
             })
             .unwrap_or_default()
+    }
+
+    fn project_of_task(&self, task_id: &str, cx: &App) -> Option<ProjectRepo> {
+        let tree = WorkStore::global(cx)?.read(cx).snapshot()?;
+        bongos_work::project_repo_of(tree.task_by_id(task_id)?, cx)
+    }
+
+    fn repository_name(&self, path: &Path, cx: &App) -> Option<String> {
+        WorkSettings::try_get(cx)?;
+        bongos_work::repositories_engine::RepositorySource::checked_out(cx)
+            .into_iter()
+            .find(|repository| bongos_work::worktrees_engine::expand_home(&repository.path) == path)
+            .map(|repository| repository.name)
     }
 }
 

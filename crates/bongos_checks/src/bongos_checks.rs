@@ -46,6 +46,7 @@ pub mod owed;
 mod pin;
 pub mod pools;
 pub mod process;
+pub mod project_run;
 mod retained;
 mod retention;
 pub mod run;
@@ -99,10 +100,12 @@ pub use pools::{
     PoolRequest, PoolWait, WaitStatus,
 };
 pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, StopHandle, run_part};
+pub use project_run::{NO_CODE_TREE, TREE_NOT_MADE};
 pub use run::{CheckRun, LiveState, RunTree};
 pub use settings::TaskChecksSettings;
+pub use subject::{RUN_SUBJECT_PREFIX, run_of_subject, run_subject};
 pub use task_source::{TaskChecks, TaskSource, WorkTaskSource};
-pub use task_tree::{RunWorktrees, TaskTree, WorkflowRunWorktrees};
+pub use task_tree::{ProjectRunTree, RunWorktrees, TaskTree, WorkflowRunWorktrees};
 pub use tree_key::{TreeError, TreeKey, combine_trees, key_inputs_digest, tree_key};
 pub use trees::{EnvBase, SecondTree, SecondTreeLease, TaskTrees, TaskTreesRegistry};
 pub use workflow_node::{ChecksNode, ChecksNodeStatus, NodeJob, node_result};
@@ -196,6 +199,8 @@ mod owed_tests;
 mod pools_tests;
 #[cfg(test)]
 mod process_tests;
+#[cfg(test)]
+mod project_run_tests;
 #[cfg(test)]
 mod retention_tests;
 #[cfg(test)]

@@ -19,6 +19,20 @@ pub struct TaskTree {
     pub run: Option<RunId>,
 }
 
+/// What a project run works on and where, as the workflow engine knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRunTree {
+    /// The project task id of the run's subject.
+    pub project: String,
+    /// The tree the run works in; `None` for a run in its own work directory, or while its tree
+    /// is not made yet.
+    pub path: Option<PathBuf>,
+    /// The repository the run's tree is a worktree of; `None` unless the tree is of a repository.
+    pub repo: Option<PathBuf>,
+    /// The branch the run's branch was made from; `None` unless the tree is of a repository.
+    pub base: Option<String>,
+}
+
 /// What the workflow engine knows about a task's runs, as a seam so a test needs no engine.
 pub trait RunWorktrees: 'static {
     /// The active run of the task and its worktree.
@@ -32,6 +46,10 @@ pub trait RunWorktrees: 'static {
     /// The worktree of fan-out branch `index` of node `fan` in run `run`, whether or not it
     /// exists now.
     fn branch_worktree(&self, _run: &str, _fan: &str, _index: u32, _cx: &App) -> Option<PathBuf> {
+        None
+    }
+    /// What project run `run` works on and where; `None` for a task run or an unknown run.
+    fn project_run(&self, _run: &str, _cx: &App) -> Option<ProjectRunTree> {
         None
     }
 }
@@ -74,6 +92,17 @@ impl RunWorktrees for WorkflowRunWorktrees {
         Some(bongos_workflow::worktrees::branch_worktree_path(
             run_dir, fan, index,
         ))
+    }
+
+    fn project_run(&self, run: &str, cx: &App) -> Option<ProjectRunTree> {
+        let engine = cx.try_global::<WorkflowEngine>()?;
+        let facts = engine.lifecycle().project_run(run)?;
+        Some(ProjectRunTree {
+            project: facts.project,
+            path: facts.path,
+            repo: facts.repo,
+            base: facts.base,
+        })
     }
 }
 
