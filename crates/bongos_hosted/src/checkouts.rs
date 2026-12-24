@@ -533,6 +533,66 @@ pub async fn list_remote_refs(
         .collect())
 }
 
+/// The default branch of `repository`'s remote and the commit it is at, read with
+/// `git ls-remote --symref -- <url> HEAD` and the repository's token from this process's
+/// environment; no clone is needed. A remote whose `HEAD` names no branch is an error.
+pub async fn remote_head(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+) -> Result<(String, String), CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    remote_head_with(state_dir, headless, repository, &GitSetup::new(&lookup)).await
+}
+
+/// [`remote_head`] with `setup` running git.
+pub(crate) async fn remote_head_with(
+    state_dir: &Path,
+    headless: &Path,
+    repository: &Repository,
+    setup: &GitSetup<'_>,
+) -> Result<(String, String), CheckoutError> {
+    let git = remote_only_git(state_dir, headless, repository, setup).await?;
+    let failed =
+        |stderr: String| CheckoutError::new(repository, classify_git_failure(&stderr), stderr);
+    let output = run(
+        &git,
+        &["ls-remote", "--symref", "--", &repository.url, "HEAD"],
+    )
+    .await
+    .map_err(failed)?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    let mut branch = None;
+    let mut commit = None;
+    for line in text.lines() {
+        let Some((value, name)) = line.split_once('\t') else {
+            continue;
+        };
+        if name.trim() != "HEAD" {
+            continue;
+        }
+        match value.strip_prefix("ref:") {
+            Some(target) => {
+                branch = target
+                    .trim()
+                    .strip_prefix("refs/heads/")
+                    .map(str::to_string);
+            }
+            None => commit = Some(value.trim().to_string()),
+        }
+    }
+    match (branch, commit) {
+        (Some(branch), Some(commit)) if !branch.is_empty() && !commit.is_empty() => {
+            Ok((branch, commit))
+        }
+        _ => Err(CheckoutError::new(
+            repository,
+            FailureReason::RepositoryUnavailable,
+            "the remote's HEAD names no default branch",
+        )),
+    }
+}
+
 /// Deletes the ref `ref_name` of `repository`'s remote (`git push <url> :<ref>`), with the
 /// repository's token from this process's environment; no clone is needed.
 pub async fn delete_remote_ref(
@@ -596,4 +656,79 @@ pub fn credential_helper(headless: &Path, token_variable: &str) -> anyhow::Resul
 /// `text` in single quotes for a POSIX shell.
 fn shell_quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', r"'\''"))
+}
+
+#[cfg(test)]
+mod remote_head_tests {
+    use std::ffi::OsString;
+    use std::path::Path;
+
+    use super::{GitSetup, Repository, remote_head_with};
+
+    /// Git isolated from the user's and the system's configuration.
+    fn isolated(home: &Path) -> Vec<(OsString, OsString)> {
+        vec![
+            ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+            ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+            ("HOME".into(), home.into()),
+        ]
+    }
+
+    fn git(dir: &Path, home: &Path, args: &[&str]) -> String {
+        let mut command = util::command::new_command("git");
+        for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+            command.env_remove(name);
+        }
+        command
+            .current_dir(dir)
+            .envs(isolated(home))
+            .args(["-c", "user.name=test", "-c", "user.email=test@localhost"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args);
+        let output = smol::block_on(command.output()).unwrap();
+        assert!(output.status.success(), "git {args:?}: {output:?}");
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn remote_head_names_the_default_branch_and_its_tip() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = std::fs::canonicalize(temp.path()).unwrap();
+        let home = base.join("home");
+        let source = base.join("source");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&source).unwrap();
+        git(
+            &base,
+            &home,
+            &["init", "-q", "--bare", "-b", "trunk", "app.git"],
+        );
+        git(&source, &home, &["init", "-q", "-b", "trunk"]);
+        std::fs::write(source.join("README"), "one\n").unwrap();
+        git(&source, &home, &["add", "README"]);
+        git(&source, &home, &["commit", "-q", "-m", "one"]);
+        let bare = base.join("app.git");
+        git(
+            &source,
+            &home,
+            &["push", "-q", bare.to_str().unwrap(), "trunk"],
+        );
+        let tip = git(&source, &home, &["rev-parse", "HEAD"]);
+        let repository = Repository {
+            name: "app".into(),
+            url: format!("file://{}", bare.display()),
+            token_variable: "APP_TOKEN".into(),
+        };
+        let lookup = |_: &str| None;
+        let mut setup = GitSetup::new(&lookup);
+        setup.envs = isolated(&home);
+        let head = smol::block_on(remote_head_with(
+            &base.join("state"),
+            &base.join("bongos-headless"),
+            &repository,
+            &setup,
+        ))
+        .unwrap();
+        assert_eq!(head, ("trunk".to_string(), tip));
+    }
 }
