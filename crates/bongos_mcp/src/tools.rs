@@ -11,6 +11,7 @@ mod notes;
 mod outcome;
 mod project_writes;
 mod proposals;
+mod records;
 mod tasks_read;
 mod tasks_write;
 
@@ -32,6 +33,7 @@ pub use diagrams::{DiagramSource, DiagramSourceGlobal, NO_DIAGRAMS_TEXT};
 pub use outcome::OutcomeReporter;
 pub use project_writes::ProjectWriter;
 pub use proposals::{ProposalSink, ProposalSinkGlobal};
+pub use records::RecordKeeper;
 pub use tasks_write::BatchHook;
 
 /// What a handler may read: the work store snapshot and the session that called.
@@ -157,6 +159,14 @@ pub fn writes() -> Vec<WriteToolHandler> {
             name: "queue_push",
             run: project_writes::queue_push,
         },
+        WriteToolHandler {
+            name: "record_append",
+            run: records::record_append,
+        },
+        WriteToolHandler {
+            name: "record_read",
+            run: records::record_read,
+        },
     ]
 }
 
@@ -207,6 +217,8 @@ pub struct ToolHost {
     children_runs: Option<std::rc::Rc<dyn ChildrenRunSource>>,
     /// Where `document_write` and `queue_push` go; the app's workflow engine when unset.
     project_writer: Option<std::rc::Rc<dyn ProjectWriter>>,
+    /// Where `record_append` and `record_read` go; the app's workflow engine when unset.
+    record_keeper: Option<std::rc::Rc<dyn RecordKeeper>>,
     /// The last `create_children` call of each step, which the step's next call waits for.
     children_calls: children::ChildrenCalls,
 }
@@ -222,6 +234,7 @@ impl ToolHost {
             reporter: None,
             children_runs: None,
             project_writer: None,
+            record_keeper: None,
             children_calls: Default::default(),
         }
     }
@@ -243,6 +256,15 @@ impl ToolHost {
 
     pub(crate) fn project_writer(&self) -> Option<std::rc::Rc<dyn ProjectWriter>> {
         self.project_writer.clone()
+    }
+
+    /// Sets where `record_append` and `record_read` go, instead of the workflow engine.
+    pub fn set_record_keeper(&mut self, keeper: Option<std::rc::Rc<dyn RecordKeeper>>) {
+        self.record_keeper = keeper;
+    }
+
+    pub(crate) fn record_keeper(&self) -> Option<std::rc::Rc<dyn RecordKeeper>> {
+        self.record_keeper.clone()
     }
 
     /// Sets where `create_children` reads the facts of a run, instead of the workflow engine.
@@ -393,6 +415,8 @@ mod outcome_tests;
 mod project_writes_tests;
 #[cfg(all(test, unix))]
 mod proposals_tests;
+#[cfg(test)]
+mod records_tests;
 #[cfg(test)]
 mod tasks_read_tests;
 #[cfg(all(test, unix))]

@@ -4,17 +4,27 @@
 //! The sinks are set as globals while `workflows.project_writes` is true. With no sink set, every
 //! write is refused "project writes are off" and nothing is written. The filter scrubs what lands:
 //! secrets in document content, and the text a write puts in logs and results.
+//!
+//! Record logs have their own seams: [`RecordSink`] appends a line and [`RecordsSource`] reads
+//! logs and the project file at a commit. With no record sink set, an append is refused
+//! [`RecordRefusal::Off`].
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath, TaskFolder};
+use bongos_project_repo_model::records::LogName;
 use bongos_workflow_model::NodeKey;
+use chrono::{DateTime, Utc};
 use gpui::{App, Global, Task};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 /// Why a write is refused while no sink is set.
 pub const PROJECT_WRITES_OFF: &str = "project writes are off";
+
+/// Why a record append is refused while records are off.
+pub const RECORDS_OFF: &str = "records are off (workflows.records)";
 
 /// Why a queue push is refused on a hosted job whose project writes are on but whose pools are
 /// off: the queues are served by the pools, which register nothing while `pools.enabled` is off.
@@ -199,6 +209,93 @@ pub trait QueuePushSink {
     ) -> Task<Result<StepPushReceipt, StepPushRefusal>>;
 }
 
+/// One line a node appends to a record log.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct RecordAppend {
+    /// The log's name, as the workflow wrote it; the sink refuses an invalid one [`RecordRefusal::Name`].
+    pub log: String,
+    /// The line's fields: a JSON object (anything else is refused [`RecordRefusal::NotObject`]).
+    pub fields: Value,
+    /// The request id, stable across retries of one append so the line lands at most once.
+    pub id: String,
+}
+
+/// A record line that landed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecordReceipt {
+    /// The line's position in its log, from 1.
+    pub seq: u64,
+    pub at: DateTime<Utc>,
+}
+
+/// Why a record was not appended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecordRefusal {
+    /// `workflows.records` is off, or no record sink is set.
+    Off,
+    /// The log name is not valid; the text is the rule it broke.
+    Name(String),
+    /// The fields, the whole line or the log's day segment are over their size limits; the text
+    /// says how far over (`<n> bytes, limit <limit>`).
+    TooLarge(String),
+    /// The fields are not a JSON object.
+    NotObject,
+    /// The project already has the most logs it may have.
+    TooManyLogs,
+    /// The append lost more races to other writes than it tolerates; nothing landed.
+    Contended,
+    /// The project repository could not be reached; the text says why.
+    Unreachable(String),
+    Other(String),
+}
+
+impl std::fmt::Display for RecordRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Off => f.write_str(RECORDS_OFF),
+            Self::Name(rule) => f.write_str(rule),
+            Self::TooLarge(detail) => write!(f, "record too large: {detail}"),
+            Self::NotObject => f.write_str("record fields are not an object"),
+            Self::TooManyLogs => write!(f, "too many record logs (at most 100)"),
+            Self::Contended => f.write_str("record log is contended, nothing was appended"),
+            Self::Unreachable(cause) => write!(f, "project repository unreachable: {cause}"),
+            Self::Other(reason) => f.write_str(reason),
+        }
+    }
+}
+
+impl std::error::Error for RecordRefusal {}
+
+/// Appends record lines through the project repository.
+pub trait RecordSink {
+    /// The line must land at most once per `request.id`: a retry of the same id returns the
+    /// receipt of the line already landed.
+    fn append(
+        &self,
+        request: RecordAppend,
+        cx: &mut App,
+    ) -> Task<Result<RecordReceipt, RecordRefusal>>;
+
+    /// The receipt of the line that landed for the request id `id`, or `None` when none did.
+    fn state(&self, id: &str, cx: &mut App) -> Task<Option<RecordReceipt>>;
+}
+
+/// Reads record logs and the project file of the project repository.
+pub trait RecordsSource {
+    /// The current main commit. An error is the message of a failed read.
+    fn main_commit(&self, cx: &mut App) -> Task<Result<String, String>>;
+    /// The texts of the segments of the log `name` at `commit`, oldest segment first; empty when
+    /// the log has none.
+    fn read_log(
+        &self,
+        commit: &str,
+        name: &LogName,
+        cx: &mut App,
+    ) -> Task<Result<Vec<String>, String>>;
+    /// The text of the project file at `commit`, or `None` when the commit has none.
+    fn project_file(&self, commit: &str, cx: &mut App) -> Task<Result<Option<String>, String>>;
+}
+
 /// Scrubs what a write lands or logs.
 pub trait HostedWriteFilter {
     /// `content` with its secrets removed, before it lands.
@@ -208,6 +305,25 @@ pub trait HostedWriteFilter {
     /// The label of the document at `index` in text a person reads: `<document N>`.
     fn document_label(&self, index: usize) -> String {
         format!("<document {index}>")
+    }
+    /// `fields` with every string, object keys and values at any depth, passed through
+    /// [`Self::text`].
+    fn record_fields(&self, fields: Value) -> Value {
+        match fields {
+            Value::String(text) => Value::String(self.text(&text)),
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.record_fields(item))
+                    .collect(),
+            ),
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, value)| (self.text(&key), self.record_fields(value)))
+                    .collect(),
+            ),
+            other => other,
+        }
     }
 }
 
@@ -249,6 +365,8 @@ struct ProjectWrites {
     queue: Option<Arc<dyn QueuePushSink>>,
     view_source: Option<Arc<dyn DocumentsSource>>,
     filter: Option<Arc<dyn HostedWriteFilter>>,
+    records: Option<Arc<dyn RecordSink>>,
+    records_source: Option<Arc<dyn RecordsSource>>,
 }
 
 impl Global for ProjectWrites {}
@@ -304,6 +422,40 @@ pub fn queue_push_sink(cx: &App) -> Option<Arc<dyn QueuePushSink>> {
         .and_then(|writes| writes.queue.clone())
 }
 
+/// Appends record lines through `sink` from now on.
+pub fn set_record_sink(sink: Arc<dyn RecordSink>, cx: &mut App) {
+    cx.default_global::<ProjectWrites>().records = Some(sink);
+}
+
+/// No sink: a record append is refused [`RECORDS_OFF`].
+pub fn clear_record_sink(cx: &mut App) {
+    if cx.has_global::<ProjectWrites>() {
+        cx.global_mut::<ProjectWrites>().records = None;
+    }
+}
+
+pub fn record_sink(cx: &App) -> Option<Arc<dyn RecordSink>> {
+    cx.try_global::<ProjectWrites>()
+        .and_then(|writes| writes.records.clone())
+}
+
+/// Reads record logs through `source` from now on.
+pub fn set_records_source(source: Arc<dyn RecordsSource>, cx: &mut App) {
+    cx.default_global::<ProjectWrites>().records_source = Some(source);
+}
+
+/// No source: record logs cannot be read.
+pub fn clear_records_source(cx: &mut App) {
+    if cx.has_global::<ProjectWrites>() {
+        cx.global_mut::<ProjectWrites>().records_source = None;
+    }
+}
+
+pub fn records_source(cx: &App) -> Option<Arc<dyn RecordsSource>> {
+    cx.try_global::<ProjectWrites>()
+        .and_then(|writes| writes.records_source.clone())
+}
+
 /// Scrubs what writes land and log through `filter` from now on.
 pub fn set_write_filter(filter: Arc<dyn HostedWriteFilter>, cx: &mut App) {
     cx.default_global::<ProjectWrites>().filter = Some(filter);
@@ -339,5 +491,16 @@ pub fn push_queue_item(
     match queue_push_sink(cx) {
         Some(sink) => sink.push(request, cx),
         None => Task::ready(Err(StepPushRefusal::Off)),
+    }
+}
+
+/// Appends a record line through the sink, or refuses it while none is set.
+pub fn append_record(
+    request: RecordAppend,
+    cx: &mut App,
+) -> Task<Result<RecordReceipt, RecordRefusal>> {
+    match record_sink(cx) {
+        Some(sink) => sink.append(request, cx),
+        None => Task::ready(Err(RecordRefusal::Off)),
     }
 }

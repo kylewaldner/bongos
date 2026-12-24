@@ -19,9 +19,17 @@ pub const WORKFLOWS_DIR: &str = "workflows";
 pub const WORKFLOW_FILE: &str = "workflow.toml";
 /// Project profiles: `profiles/<name>/...`.
 pub const PROFILES_DIR: &str = "profiles";
+/// Record logs: `records/<name>/<YYYY-MM-DD>.jsonl`.
+pub const RECORDS_DIR: &str = "records";
 
 /// The folders `definitions/` holds before any is registered, besides the files named above.
-pub const KNOWN_FOLDERS: [&str; 4] = [DOCUMENTS_DIR, TASKS_DIR, WORKFLOWS_DIR, PROFILES_DIR];
+pub const KNOWN_FOLDERS: [&str; 5] = [
+    DOCUMENTS_DIR,
+    TASKS_DIR,
+    WORKFLOWS_DIR,
+    PROFILES_DIR,
+    RECORDS_DIR,
+];
 
 /// The only file committed outside `definitions/`, in the first commit.
 pub const GITATTRIBUTES_FILE: &str = ".gitattributes";

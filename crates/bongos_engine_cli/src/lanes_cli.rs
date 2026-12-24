@@ -41,11 +41,13 @@ mod github_dispatch;
 mod github_job;
 #[path = "hosted_setup_cli.rs"]
 mod hosted_setup_cli;
+#[path = "records_cli.rs"]
+pub mod records_cli;
 
 /// The first words that make `bongos` run this module instead of opening paths.
-pub const WORDS: [&str; 13] = [
+pub const WORDS: [&str; 14] = [
     "lanes", "run", "host", "trigger", "queue", "pool", "profile", "wait", "decision", "ledger",
-    "github", "project", "checks",
+    "github", "project", "checks", "records",
 ];
 
 /// What the engine host answers a request with when the writer moves to another process.
@@ -187,6 +189,11 @@ enum Word {
     Checks {
         #[command(subcommand)]
         verb: checks_cli::ChecksWord,
+    },
+    /// Record logs: list the records of a log, read from the project's main.
+    Records {
+        #[command(subcommand)]
+        verb: records_cli::RecordsWord,
     },
 }
 
@@ -1205,6 +1212,10 @@ fn setting_off(word: &Word, env: &dyn Env, runner: Option<&Value>) -> Option<&'s
     if matches!(word, Word::Checks { .. }) {
         return None;
     }
+    // Reading a record log needs no lane, pool or work setting.
+    if matches!(word, Word::Records { .. }) {
+        return None;
+    }
     if matches!(word, Word::Profile { .. }) {
         return if !on("work", true, &|| env.work_enabled()) {
             Some(WORK_OFF)
@@ -1674,6 +1685,7 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
             command
         }
         Word::Checks { verb } => verb.command(None),
+        Word::Records { verb } => verb.command(),
         Word::Decision { verb } => match verb {
             DecisionWord::Accept { id } => extension("decision", "accept", json!({ "id": id })),
             DecisionWord::Overturn { id, option } => extension(
