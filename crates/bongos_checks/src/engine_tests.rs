@@ -111,6 +111,8 @@ pub(crate) struct FakeRuns {
     pub(crate) branch: RefCell<Option<PathBuf>>,
     /// What every project run works on.
     pub(crate) project_run: RefCell<Option<ProjectRunTree>>,
+    /// The task every run works on when set, in place of `l1`: `Some(None)` is no task.
+    pub(crate) task: RefCell<Option<Option<String>>>,
 }
 
 impl RunWorktrees for FakeRuns {
@@ -123,9 +125,12 @@ impl RunWorktrees for FakeRuns {
         self.ended.borrow().clone()
     }
 
-    /// Every workflow run works on the task `l1`.
+    /// Every workflow run works on the task `l1`, unless the test set another answer.
     fn task_of(&self, _: &str, _: &gpui::App) -> Option<String> {
-        Some(TASK.to_string())
+        self.task
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Some(TASK.to_string()))
     }
 
     fn branch_worktree(&self, _: &str, _: &str, _: u32, _: &gpui::App) -> Option<PathBuf> {
