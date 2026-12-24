@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use bongos_forge::{CallOptions, FakeForge, RepoRef};
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::healing::{StopFacts, StopFired, StopSource};
 use bongos_lanes_model::{
     NodeProgress, Progress, ProgressAttention, ProgressLifecycle, ProgressWait, UncountedWait,
 };
@@ -13,6 +14,7 @@ use bongos_supervision_model::watchers::{Declaration, parse};
 
 use crate::dispatch::{
     DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, Stored,
+    WatchAlert,
 };
 use crate::watch::*;
 
@@ -142,6 +144,11 @@ struct Fake {
     estimates: Vec<EstimateEntry>,
     thresholds: Option<Thresholds>,
     created: Vec<RecordKey>,
+    /// Why the declarations cannot be read.
+    declarations_error: Option<String>,
+    /// Every stop the project's triggers were fired for, in order, and why a firing fails.
+    fired: Vec<StopFacts>,
+    fire_error: Option<String>,
 }
 
 impl WatchSeams for Fake {
@@ -167,7 +174,22 @@ impl WatchSeams for Fake {
     }
 
     fn declarations(&mut self) -> Result<Vec<Declaration>, String> {
-        Ok(self.declarations.clone())
+        match &self.declarations_error {
+            Some(error) => Err(error.clone()),
+            None => Ok(self.declarations.clone()),
+        }
+    }
+
+    fn fire_stop_triggers(&mut self, facts: &StopFacts) -> Result<Vec<StopFired>, String> {
+        if let Some(error) = &self.fire_error {
+            return Err(error.clone());
+        }
+        self.fired.push(facts.clone());
+        Ok(vec![StopFired {
+            trigger: "page".into(),
+            item: "alerts#1".into(),
+            folded: false,
+        }])
     }
 
     fn estimates(&mut self, _runs: &[String]) -> Vec<EstimateEntry> {
@@ -515,4 +537,197 @@ fn a_claim_with_no_progress_and_a_missing_time_limit_are_tolerated() {
     assert_eq!(hosted.seen.len(), 1);
     let by_lane: BTreeMap<_, _> = hosted.seen.iter().map(|s| (s.lane.clone(), s.at)).collect();
     assert_eq!(by_lane[&lane_name(2)], NOW);
+}
+
+/// The pass record the pass writes after `report`, as `run_pass` keeps its sightings and keys.
+fn carry(fake: &mut Fake, report: &SeamReport) {
+    let previous = fake
+        .records
+        .get(&RecordKey::Hosted(PASS_RECORD.into()))
+        .and_then(|stored| PassRecord::parse(&stored.body))
+        .unwrap_or_default();
+    let record = PassRecord {
+        at: NOW,
+        lanes_seen: report.lanes_seen.clone().unwrap_or(previous.lanes_seen),
+        stops_fired: report.stops_fired.clone(),
+        ..PassRecord::default()
+    };
+    fake.records.insert(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        stored("pass-next", record.to_toml_string()),
+    );
+}
+
+/// A fake with lane 1 silent for an hour under the overrun watcher: one hard line.
+fn silent_fake() -> Fake {
+    let mut fake = Fake {
+        declarations: vec![declaration("overrun")],
+        ..Fake::default()
+    };
+    put(&mut fake.records, 1, "6501", "lane-v", Some(&progress()));
+    seen(&mut fake.records, 1, "lane-v", 3600);
+    fake
+}
+
+const SILENT_ITEM: &str = "hosted-watch-overrun-6501-build";
+
+#[test]
+fn a_watcher_line_fires_once_while_it_lasts_and_again_when_it_returns() {
+    for actions in [true, false] {
+        let mut fake = silent_fake();
+        let mut pass = Pass::new(false);
+        pass.settings.switches.health_actions = actions;
+
+        let first = pass.run(&mut fake);
+        assert_eq!(first.watch_alerts.len(), 1, "{first:?}");
+        let alert = &first.watch_alerts[0];
+        assert_eq!(
+            (
+                alert.watcher.as_str(),
+                alert.run.as_str(),
+                alert.task.as_deref()
+            ),
+            ("overrun", "6501", Some("t1"))
+        );
+        assert!(alert.hard, "a silence is a hard test");
+        assert_eq!(alert_id(&alert.key), SILENT_ITEM);
+        assert!(alert.text.contains("overran by silence"));
+        assert_eq!(fake.fired.len(), 1, "actions {actions}");
+        let stop = &fake.fired[0];
+        assert_eq!(stop.source, StopSource::Watcher("overrun".into()));
+        assert_eq!(stop.run.as_deref(), Some("6501"));
+        assert_eq!(stop.task.as_deref(), Some("t1"));
+        assert_eq!(stop.reason, alert.key);
+        assert_eq!(first.stops_fired, vec![alert.key.clone()]);
+        assert!(says(&first, "trigger page pushed alerts#1"), "{first:?}");
+        assert!(first.watch_complete());
+        let key = alert.key.clone();
+
+        // Two more passes over the same line: its key is kept and nothing fires again.
+        carry(&mut fake, &first);
+        for _ in 0..2 {
+            let next = pass.run(&mut fake);
+            assert_eq!(fake.fired.len(), 1, "actions {actions}: {next:?}");
+            assert_eq!(next.stops_fired, vec![key.clone()]);
+            carry(&mut fake, &next);
+        }
+
+        // The line clears (the lane is gone): its key is dropped.
+        let lane = fake.records.remove(&lane_key(1)).unwrap();
+        let gone = pass.run(&mut fake);
+        assert!(gone.watch_alerts.is_empty());
+        assert!(gone.stops_fired.is_empty(), "{gone:?}");
+        carry(&mut fake, &gone);
+
+        // It comes back: it fires again.
+        fake.records.insert(lane_key(1), lane);
+        seen(&mut fake.records, 1, "lane-v", 3600);
+        let back = pass.run(&mut fake);
+        assert_eq!(fake.fired.len(), 2, "actions {actions}: {back:?}");
+        assert_eq!(back.stops_fired, vec![key]);
+    }
+}
+
+#[test]
+fn a_failed_firing_is_a_note_its_key_is_left_out_and_the_next_pass_fires_it() {
+    let mut fake = silent_fake();
+    fake.fire_error = Some("the alert queue cannot be reached".into());
+    let pass = Pass::new(false);
+    let first = pass.run(&mut fake);
+    assert!(
+        says(
+            &first,
+            "a halt or alert trigger did not fire (the alert queue cannot be reached)"
+        ),
+        "{first:?}"
+    );
+    assert_eq!(first.watch_alerts.len(), 1);
+    assert!(first.stops_fired.is_empty());
+    assert!(fake.fired.is_empty());
+    carry(&mut fake, &first);
+
+    fake.fire_error = None;
+    let next = pass.run(&mut fake);
+    assert_eq!(fake.fired.len(), 1, "{next:?}");
+    assert_eq!(next.stops_fired, vec![next.watch_alerts[0].key.clone()]);
+}
+
+#[test]
+fn unreadable_declarations_mark_the_step_incomplete_fire_nothing_and_keep_the_keys() {
+    let mut fake = silent_fake();
+    let record = PassRecord {
+        stops_fired: vec!["overrun:6501:build".into(), "stall:6502".into()],
+        ..PassRecord::parse(&fake.records[&RecordKey::Hosted(PASS_RECORD.into())].body).unwrap()
+    };
+    fake.records.insert(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        stored("pass-v", record.to_toml_string()),
+    );
+    fake.declarations_error = Some("git failed".into());
+    let report = Pass::new(false).run(&mut fake);
+    assert!(report.watch_incomplete);
+    assert!(!report.watch_complete());
+    assert!(fake.fired.is_empty());
+    assert!(report.watch_alerts.is_empty());
+    assert_eq!(report.stops_fired, record.stops_fired);
+    assert!(
+        says(&report, "could not be read (git failed)"),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn report_only_fires_nothing() {
+    let mut fake = silent_fake();
+    let mut pass = Pass::new(true);
+    pass.report_only = true;
+    let report = pass.run(&mut fake);
+    assert_eq!(report.watch_alerts.len(), 1, "{report:?}");
+    assert!(fake.fired.is_empty());
+    assert!(report.stops_fired.is_empty());
+    assert!(report.watch_complete());
+}
+
+#[test]
+fn a_line_whose_stop_heals_by_itself_fires_nothing() {
+    let alert = |key: &str| WatchAlert {
+        watcher: "stall".into(),
+        run: "6501".into(),
+        task: Some("t1".into()),
+        key: key.into(),
+        text: "stalled".into(),
+        hard: false,
+    };
+    let mut fake = Fake::default();
+    let mut notes = Vec::new();
+    let fired = fire_alerts(
+        &mut fake,
+        &[alert("stalled"), alert("stall:6501:build")],
+        &[],
+        true,
+        &mut notes,
+    );
+    assert_eq!(fake.fired.len(), 1, "{notes:?}");
+    assert_eq!(fake.fired[0].reason, "stall:6501:build");
+    assert_eq!(fired, vec!["stall:6501:build".to_string()]);
+}
+
+#[test]
+fn no_lanes_to_judge_is_complete_with_nothing_fired() {
+    let mut fake = Fake {
+        declarations: vec![declaration("overrun")],
+        ..Fake::default()
+    };
+    let record = PassRecord {
+        stops_fired: vec!["overrun:6501:build".into()],
+        ..PassRecord::default()
+    };
+    fake.records.insert(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        stored("pass-v", record.to_toml_string()),
+    );
+    let report = Pass::new(true).run(&mut fake);
+    assert!(report.watch_complete());
+    assert!(report.stops_fired.is_empty(), "the line is gone");
+    assert!(fake.fired.is_empty());
 }

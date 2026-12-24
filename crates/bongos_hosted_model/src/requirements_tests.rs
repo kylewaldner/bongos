@@ -576,6 +576,7 @@ fn render_grouped_puts_the_by_hand_items_under_their_heading() {
 }
 
 #[test]
+<<<<<<< HEAD
 fn keyed_cache_row_says_the_warm_job_writes_it_and_how_many_it_keeps() {
     use crate::plan::KeyedCache;
     let mut plan = host_is_project().build().unwrap();
@@ -603,4 +604,41 @@ fn keyed_cache_row_says_the_warm_job_writes_it_and_how_many_it_keeps() {
             crate::prune::DEFAULT_KEEP
         )]
     );
+=======
+fn list_holds_the_alert_token_only_with_alerts_on() {
+    for (fixture, host) in [
+        (host_is_project(), "the project repository"),
+        (private_with_host(), "actions-host"),
+    ] {
+        let off = requirements(&fixture.build().unwrap());
+        assert!(!off.iter().any(|r| r.name.contains("ALERTS_TOKEN")));
+        let mut on = fixture;
+        on.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+        let list = requirements(&on.build().unwrap());
+
+        let token = find(&list, Kind::Token, "ALERTS_TOKEN");
+        assert_eq!(
+            token.scope,
+            "Issues: read and write on owner/alerts; nothing else; checked by the dispatcher, \
+             see github status"
+        );
+        assert_eq!(token.location, format!("Actions secrets of {host}"));
+        assert_eq!(token.presence, Presence::NotChecked);
+        assert!(token.nodes.is_empty());
+        assert!(
+            token
+                .notes
+                .iter()
+                .any(|n| n == "engine only: never bound to a node")
+        );
+        // It is the one row alerts add: no fan secret, no other row.
+        let rest: Vec<Requirement> = list
+            .iter()
+            .filter(|r| r.name != "ALERTS_TOKEN")
+            .cloned()
+            .collect();
+        assert_eq!(rest, off);
+        assert_eq!(list.len(), off.len() + 1);
+    }
+>>>>>>> origin/main
 }

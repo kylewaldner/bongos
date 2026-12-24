@@ -2184,7 +2184,11 @@ fn a_start_word_for_a_checkout_starts_a_host() {
     );
 }
 
+<<<<<<< HEAD
 const GITHUB_VERBS: [&str; 12] = [
+=======
+const GITHUB_VERBS: [&str; 10] = [
+>>>>>>> origin/main
     "requirements",
     "status",
     "dispatch",
@@ -2193,10 +2197,15 @@ const GITHUB_VERBS: [&str; 12] = [
     "prepare",
     "verify-job",
     "branch",
+<<<<<<< HEAD
     "cache-key",
     "warm",
     "cache-budget",
     "cache-prune",
+=======
+    "release",
+    "clear-pause",
+>>>>>>> origin/main
 ];
 
 #[test]
@@ -2224,7 +2233,9 @@ fn the_github_word_is_refused_while_its_setting_is_off() {
     let mut fake = Fake::new();
     fake.github = false;
     for verb in GITHUB_VERBS {
-        let outcome = fake.run(&format!("github {verb}"));
+        // `release` names its task, or it is a usage error first.
+        let task = if verb == "release" { " t1" } else { "" };
+        let outcome = fake.run(&format!("github {verb}{task}"));
         assert_eq!(outcome.code, EXIT_REFUSED, "{verb}");
         assert_eq!(outcome.stderr, format!("{GITHUB_OFF}\n"), "{verb}");
     }
@@ -2316,12 +2327,14 @@ fn the_runner_settings_are_those_of_the_one_profile_listing_the_label() {
 fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
     // `job`, `dispatch`, `verify-job`, `finish` and `branch` are process modes of their own: they
-    // start the host (see below).
+    // start the host (see below). `release` and `clear-pause` write through the host (see
+    // `github_release_and_clear_pause_write_through_the_host`).
     let verbs: Vec<&str> = GITHUB_VERBS
         .into_iter()
         .filter(|verb| {
             !matches!(
                 *verb,
+<<<<<<< HEAD
                 "job"
                     | "dispatch"
                     | "verify-job"
@@ -2331,6 +2344,9 @@ fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
                     | "warm"
                     | "cache-budget"
                     | "cache-prune"
+=======
+                "job" | "dispatch" | "verify-job" | "finish" | "branch" | "release" | "clear-pause"
+>>>>>>> origin/main
             )
         })
         .collect();
@@ -2348,6 +2364,57 @@ fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
     let fake = Fake::new();
     fake.run("github requirements --json");
     assert_eq!(fake.log(), ["read_mode p1 github requirements --json"]);
+}
+
+#[test]
+fn github_release_and_clear_pause_write_through_the_host() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github release t1");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let outcome = fake.run("github clear-pause");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 2, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "release");
+    assert_eq!(payload["task"], "t1");
+    let (namespace, payload) = extension_of(&sent[1]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "clear-pause");
+}
+
+#[test]
+fn a_bare_github_release_is_a_usage_error_that_asks_nothing() {
+    let fake = Fake::new().with_writer(host_writer());
+    let outcome = fake.run("github release");
+    assert_eq!(outcome.code, EXIT_USAGE, "{outcome:?}");
+    assert!(fake.sent().is_empty(), "{:?}", fake.sent());
+    assert!(fake.log().is_empty(), "{:?}", fake.log());
+}
+
+#[test]
+fn a_refusal_of_the_host_to_release_or_clear_exits_one_with_its_text() {
+    let fake = Fake::new()
+        .with_writer(host_writer())
+        .replying(|_| Err(RequestError::Refused("task t1 is not halted".to_string())));
+    let outcome = fake.run("github release t1");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert!(
+        outcome.stderr.contains("task t1 is not halted"),
+        "{outcome:?}"
+    );
+}
+
+#[test]
+fn github_help_lists_release_and_clear_pause() {
+    let help = LanesCli::command()
+        .find_subcommand_mut("github")
+        .unwrap()
+        .render_help()
+        .to_string();
+    assert!(help.contains("release"), "{help}");
+    assert!(help.contains("clear-pause"), "{help}");
 }
 
 #[test]
@@ -2940,6 +3007,8 @@ fn a_hosted_process_on_a_checkout_under_local_authority_is_refused_before_any_ho
         "github warm --profile ci --phase checkout",
         "github finish",
         "github branch --request f0123456789abcdef0123 --round 1 --index 0",
+        "github release t1",
+        "github clear-pause",
     ] {
         let mut fake = Fake::new();
         fake.under_github = Some(false);

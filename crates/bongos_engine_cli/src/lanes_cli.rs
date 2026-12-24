@@ -312,6 +312,14 @@ enum GithubWord {
         /// The id of the run.
         run: String,
     },
+    /// Release a task kept halted, so a lane takes it again: its record loses its kept state and
+    /// its note, in one write. A task a fix item or a lane holds is refused.
+    Release {
+        /// The task, by id.
+        task: String,
+    },
+    /// Clear the recorded pause of the hosted lanes, so the next pass dispatches again.
+    ClearPause,
     /// Set up the hosted workflows without a window (also written `set up`), after a proof of a
     /// person.
     SetUp {
@@ -395,6 +403,8 @@ impl GithubWord {
                 GithubWord::CacheBudget { args } => ("cache-budget", args.clone()),
                 GithubWord::CachePrune { args } => ("cache-prune", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
+                GithubWord::Release { task } => ("release", vec![task.clone()]),
+                GithubWord::ClearPause => ("clear-pause", Vec::new()),
                 // Taken by `hosted_setup_cli` before any read mode is named from this.
                 GithubWord::SetUp { .. }
                 | GithubWord::Regenerate { .. }
@@ -998,6 +1008,8 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             | GithubWord::Finish { .. }
             | GithubWord::Branch { .. }
             | GithubWord::Evidence { .. }
+            | GithubWord::Release { .. }
+            | GithubWord::ClearPause
             | GithubWord::SetUp { .. }
             | GithubWord::Regenerate { .. }
             | GithubWord::Switch { .. },
@@ -1050,6 +1062,30 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     } = &parsed.word
     {
         return github_evidence(&project, run, env);
+    }
+    if let Word::Github {
+        verb: GithubWord::Release { task },
+    } = &parsed.word
+    {
+        return github_dispatch::in_host(
+            &project,
+            env,
+            "bongos github release",
+            "release",
+            json!({ "task": task }),
+        );
+    }
+    if let Word::Github {
+        verb: GithubWord::ClearPause,
+    } = &parsed.word
+    {
+        return github_dispatch::in_host(
+            &project,
+            env,
+            "bongos github clear-pause",
+            "clear-pause",
+            json!({}),
+        );
     }
     if let Word::Github {
         verb: GithubWord::VerifyJob { args },
