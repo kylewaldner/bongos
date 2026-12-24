@@ -1,0 +1,173 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798093906,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos::bin/bongos",
+    "failure_excerpt": "FAIL [   1.810s] ( 489/4310) bongos::bin/bongos zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty\nFAIL [   1.810s] ( 489/4310) bongos::bin/bongos zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty",
+    "fb": "topic/82-everything-is-a-buffer",
+    "gate": "test-all",
+    "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+    "key": "25bb3a1560ef12c9608ae744e8078081e9d8788f+7112238c270b0976",
+    "lane": "shard5",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 3.86,
+     "load1": 3.69,
+     "load15": 3.38,
+     "load5": 4.57,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798093386.372,
+     "t": 1798093896.905
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.2,
+      "load1": 3.47,
+      "load15": 3.37,
+      "load5": 4.51,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093902.601
+     },
+     {
+      "cpu_psi_some_avg10": 3.23,
+      "load1": 3.27,
+      "load15": 3.35,
+      "load5": 4.45,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093906.987
+     }
+    ],
+    "t": 1798093906.9886456,
+    "test": "zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty",
+    "tip": [
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "action_log",
+  "agent_settings",
+  "assets",
+  "bedrock",
+  "bongos",
+  "bongos_approvals_model",
+  "bongos_authority",
+  "bongos_builder",
+  "bongos_diagram",
+  "bongos_diagram_model",
+  "bongos_headless",
+  "bongos_lanes",
+  "bongos_linear",
+  "bongos_notion",
+  "bongos_query_replace_model",
+  "bongos_review",
+  "bongos_server",
+  "bongos_shell_env_ui",
+  "bongos_slack",
+  "bongos_supervision",
+  "bongos_terraform",
+  "bongos_window",
+  "clock",
+  "debug_adapter_extension",
+  "edit_prediction_context",
+  "edit_prediction_ui",
+  "eval_utils",
+  "gpui",
+  "icons",
+  "markdown_preview",
+  "media",
+  "open_ai",
+  "project_symbols",
+  "sqlez_macros",
+  "tab_switcher",
+  "text",
+  "time_format",
+  "ui_input",
+  "util",
+  "watch",
+  "zed_credentials_provider",
+  "zlog"
+ ],
+ "excerpts": {
+  "zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty": "        FAIL [   1.810s] ( 489/4310) bongos::bin/bongos zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty ... FAILED\n\n    failures:\n\n    failures:\n        zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 604 filtered out; finished in 1.76s\n\n  stderr \u2500\u2500\u2500\n    [2026-12-24T06:27:03Z ERROR project::agent_registry_store] AgentRegistryStore::refresh: fetch failed: registry status error 404, response: \"\"\n    [2026-12-24T06:27:03Z ERROR search::buffer_search] loading regex language: language not found\n    [2026-12-24T06:27:04Z ERROR search::buffer_search] loading regex language: language not found\n    [2026-12-24T06:27:04Z ERROR search::buffer_search] loading regex language: language not found\n    [2026-12-24T06:27:04Z ERROR gpui::window] window not found\n\n    thread 'zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty' (16081) panicked at crates/bongos/src/zed/scratch_quit_tests.rs:346:5:\n    assertion `left == right` failed\n      left: [(\"*scratch*\", \"\"), (\"*scratch*\", \"\")]\n     right: [(\"*scratch*\", \"\"), (\"*scratch-2*\", \"\")]\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 505.193s] 4310 tests run: 4309 passed (3 slow), 1 failed, 4 skipped\n        SLOW [  76.035s] ( 246/4310) bongos::bin/bongos zed::emacs_ghost_tests::hints_run_their_action_on_linux\n        SLOW [  80.873s] ( 266/4310) bongos::bin/bongos zed::emacs_ghost_tests::hints_run_their_action_on_macos_with_option_as_meta\n        SLOW [ 145.571s] ( 397/4310) bongos::bin/bongos zed::emacs_ghost_tests::the_hint_check_reports_a_partial_ghost\n        FAIL [   1.810s] ( 489/4310) bongos::bin/bongos zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty\nerror: test run failed\ntest-all: FAIL 510s exit=100 passed=4309 failed=1 skipped=4 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261224-062306.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos::bin/bongos",
+   "zed::scratch_quit_tests::a_restart_restores_two_scratch_tabs_empty"
+  ]
+ ],
+ "flaky_blob": "b5cebb982bf3c04eba026f1bf57caf25ce6fc82c",
+ "flaky_tests": [],
+ "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+ "line": "test-all: FAIL failed=1 passed=4309 981s",
+ "passed": 4309,
+ "per_crate_secs": {
+  "action_log": 7.713,
+  "agent_settings": 0.402,
+  "bedrock": 0.099,
+  "bongos": 1172.607,
+  "bongos_approvals_model": 0.463,
+  "bongos_authority": 196.655,
+  "bongos_builder": 50.858,
+  "bongos_diagram": 81.789,
+  "bongos_diagram_model": 1.113,
+  "bongos_headless": 0.862,
+  "bongos_lanes": 56.141,
+  "bongos_linear": 122.021,
+  "bongos_notion": 38.727,
+  "bongos_query_replace_model": 0.755,
+  "bongos_review": 120.828,
+  "bongos_server": 56.847,
+  "bongos_shell_env_ui": 0.661,
+  "bongos_slack": 2.202,
+  "bongos_supervision": 22.938,
+  "bongos_terraform": 0.625,
+  "bongos_window": 23.817,
+  "edit_prediction_context": 3.773,
+  "edit_prediction_ui": 0.475,
+  "gpui": 2.595,
+  "markdown_preview": 2.933,
+  "open_ai": 0.308,
+  "project_symbols": 1.29,
+  "tab_switcher": 4.435,
+  "text": 5.204,
+  "time_format": 0.154,
+  "util": 1.149,
+  "watch": 9.928,
+  "zlog": 0.1
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51524430105",
+ "secs": {
+  "classify": 9,
+  "compile": 470,
+  "setup": 0,
+  "test": 510
+ },
+ "shard": "5/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "7112238c270b0976aece90b8d9451f4b25fc3f50",
+ "v": 1,
+ "whole_run": false
+}
