@@ -25,6 +25,8 @@ const DEDUPE_FIELD: &str = "signature";
 pub const DEDUPE_REQUIRED: &str = "the fix queue must declare dedupe = \"signature\"";
 /// The most bytes of the `failing_tests` field, as JSON (a record's fields hold 4096 in all).
 const TESTS_FIELD_BYTES: usize = 2500;
+/// Room kept inside [`TESTS_FIELD_BYTES`] for the closing `\nand N more` line (N up to 10 digits).
+const MORE_LINE_BYTES: usize = 24;
 /// How deep a stop's own repair is (a repair of a repair is 2).
 const STOP_DEPTH: u32 = 1;
 
@@ -108,7 +110,7 @@ impl PoolsStopSink {
             // The line as JSON (quotes dropped), plus its separator `\n`.
             let size =
                 serde_json::to_string(line).map_or(line.len() * 6, |json| json.len() - 2) + 2;
-            if used + size > TESTS_FIELD_BYTES {
+            if used + size > TESTS_FIELD_BYTES - MORE_LINE_BYTES {
                 break;
             }
             used += size;

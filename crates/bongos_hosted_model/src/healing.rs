@@ -126,7 +126,7 @@ pub const TEST_LINE_CHARS: usize = 200;
 /// case, with any spacing).
 pub fn is_time_limit(reason: &str) -> bool {
     matches!(
-        reason.trim().to_lowercase().as_str(),
+        normalize(reason).as_str(),
         "job time limit" | "job time limit reached"
     )
 }
@@ -185,7 +185,8 @@ impl StopFacts {
     }
 
     /// The first 16 hex digits of the SHA-256 of `workflow \0 task \0 reason \0 class` (a
-    /// missing part is empty). The same four facts always give the same signature; the run,
+    /// missing part is empty), then `\0 subject` when the stop has a subject, in which case the
+    /// workflow and task are left out. The same facts always give the same signature; the run,
     /// the evidence and the source do not count.
     pub fn signature(&self) -> String {
         let mut hasher = Sha256::new();

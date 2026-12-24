@@ -281,6 +281,9 @@ fn one_run_from_three_sources_gives_one_signature() {
     assert_ne!(job.signature(), plain_run.signature());
     assert!(is_time_limit(" Job Time Limit "));
     assert!(is_time_limit(TIME_LIMIT_REASON));
+    assert!(is_time_limit("job-time-limit"));
+    assert!(is_time_limit("Job_Time_Limit_Reached"));
+    assert!(is_time_limit("job  time   limit"));
     assert!(!is_time_limit("stalled"));
 }
 
