@@ -314,8 +314,9 @@ impl fmt::Display for PlanError {
             ),
             PlanError::WarmRepositoryRequired { profile } => write!(
                 f,
-                "profile \"{profile}\" has a [warm] table without a repository; name the declared \
-                 code repository whose key files it reads"
+                "profile \"{profile}\" has a [warm] table without a repository, and the project \
+                 does not declare exactly one code repository; name the declared code repository \
+                 whose key files it reads"
             ),
             PlanError::UnknownWarmRepository {
                 profile,
@@ -1560,6 +1561,33 @@ FLAVOR = "fast"
         );
         fixture.profiles[0].warm.as_mut().unwrap().repository = "lib".into();
         assert_eq!(fixture.build().unwrap().warm[0].repository, "lib");
+    }
+
+    #[test]
+    fn plan_of_a_warm_table_without_repository_uses_the_only_code_repository() {
+        let mut fixture = keyed_fixture();
+        fixture.profiles = vec![profile(&KEYED_PROFILE.replace("repository = \"app\"\n", ""))];
+        assert_eq!(fixture.profiles[0].warm.as_ref().unwrap().repository, "");
+        assert_eq!(fixture.build().unwrap().warm[0].repository, "app");
+        // Several declared repositories need it named.
+        let mut several = fixture;
+        several.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\", \"lib\"]\n[code_repository.app]\nurl = \"https://github.com/o/app\"\ntoken = \"APP_TOKEN\"\n[code_repository.lib]\nurl = \"https://github.com/o/lib\"\ntoken = \"LIB_TOKEN\"\n",
+        )
+        .unwrap();
+        let error = only_error(&several);
+        assert_eq!(
+            error,
+            PlanError::WarmRepositoryRequired {
+                profile: "ci".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "profile \"ci\" has a [warm] table without a repository, and the project does not \
+             declare exactly one code repository; name the declared code repository whose key \
+             files it reads"
+        );
     }
 
     #[test]

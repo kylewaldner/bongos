@@ -272,7 +272,8 @@ impl Check<'_> {
                         "[warm] is unused: no cache has key_files_in; remove it",
                     );
                 }
-                if !matches!(warm.every_hours, Some(1..=144)) {
+                // Absent means the default of 24 hours.
+                if !matches!(warm.every_hours, None | Some(1..=144)) {
                     self.error("warm.every_hours", "warm every_hours is not 1 to 144");
                 }
                 if warm.run.trim().is_empty() {

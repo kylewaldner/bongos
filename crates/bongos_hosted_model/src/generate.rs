@@ -109,6 +109,9 @@ pub const WARM_PRUNE_STEP: &str = "bongos-cache-prune";
 /// The steps a warm job must keep.
 pub const WARM_SAFETY_STEPS: [&str; 2] = [WARM_BUILD_STEP, WARM_PRUNE_STEP];
 
+/// The timeout of a warm job whose `[warm]` gives no `minutes`.
+pub const DEFAULT_WARM_MINUTES: u32 = 120;
+
 /// The name of the job in a lane file.
 pub const LANE_JOB: &str = "lane";
 /// The step that runs the lane's work.
@@ -2118,10 +2121,9 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         concurrency: Some(format!(
             "      group: bongos-warm-{profile}\n      cancel-in-progress: false\n"
         )),
-        timeout_minutes: Some(
-            warm.minutes
-                .unwrap_or(plan.timing.provider_job_limit_minutes),
-        ),
+        timeout_minutes: Some(warm.minutes.unwrap_or(
+            DEFAULT_WARM_MINUTES.min(plan.timing.provider_job_limit_minutes),
+        )),
         env,
         steps,
         ..Job::default()

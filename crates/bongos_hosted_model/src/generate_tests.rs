@@ -1955,13 +1955,12 @@ fn generate_warm_job_header_inputs_and_concurrency() {
         "    concurrency:\n      group: bongos-warm-ci\n      cancel-in-progress: false\n    timeout-minutes: 45\n"
     ));
     assert!(warm.contains("permissions:\n  actions: write\n"));
-    // `[warm] minutes` unset: the provider's job limit.
+    // `[warm] minutes` unset: 120 minutes, within the provider's job limit.
     let (plan, files) = keyed();
+    assert!(plan.timing.provider_job_limit_minutes >= DEFAULT_WARM_MINUTES);
     let warm = &get(&files, WARM_FILE).content;
-    assert!(warm.contains(&format!(
-        "    timeout-minutes: {}\n",
-        plan.timing.provider_job_limit_minutes
-    )));
+    assert!(warm.contains("    cancel-in-progress: false\n    timeout-minutes: 120\n"));
+    assert_eq!(DEFAULT_WARM_MINUTES, 120);
 }
 
 #[test]

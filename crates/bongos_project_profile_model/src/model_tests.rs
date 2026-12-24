@@ -768,6 +768,30 @@ fn a_well_formed_keyed_cache_with_a_warm_table_is_valid() {
 }
 
 #[test]
+fn a_warm_table_without_every_hours_or_repository_is_valid() {
+    let warm = WARM
+        .replace("every_hours = 6\n", "")
+        .replace("repository = \"o/r\"\n", "");
+    let (text, found) = keyed_errors("my-profile", &format!("{KEYED}{warm}"));
+    assert!(found.is_empty(), "{found:?}");
+    let profile = parsed(&text);
+    let warm = profile.warm.as_ref().unwrap();
+    assert_eq!(warm.every_hours, None);
+    assert_eq!(warm.repository, "");
+    assert_eq!(parsed(&profile.to_toml().unwrap()), profile);
+}
+
+#[test]
+fn the_prd_example_keyed_by_root_files_is_valid() {
+    let cache = KEYED.replace(
+        "[\"crates\"]",
+        "[\"Cargo.lock\", \"rust-toolchain.toml\"]",
+    );
+    let (_, found) = keyed_errors("my-profile", &format!("{cache}{WARM}"));
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
 fn each_bad_keyed_cache_form_is_refused_with_a_message_and_line() {
     let cases: [(&str, String, &str, &str); 14] = [
         (
@@ -905,11 +929,6 @@ fn warm_table_fields_and_keyed_profile_names_are_checked() {
         (
             "many hours",
             WARM.replace("6", "145"),
-            "every_hours is not 1 to 144",
-        ),
-        (
-            "no hours",
-            WARM.replace("every_hours = 6\n", ""),
             "every_hours is not 1 to 144",
         ),
         (
