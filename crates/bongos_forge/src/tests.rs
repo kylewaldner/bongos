@@ -1212,7 +1212,7 @@ fn token_scope_broader() {
         },
         TokenScope {
             classic_scopes: strs(&["admin:org"]),
-            ..base.clone()
+            ..base
         },
     ];
     for case in cases {
