@@ -1,0 +1,307 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor (in-diff: failed 3 of 3 alone)",
+   "regression: preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge (in-diff: failed 3 of 3 alone)",
+   "regression: schema_defaults_tests::schema_defaults_nested_work_dock"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798093654,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_navigation",
+    "failure_excerpt": "FAIL [   0.184s] ( 817/2493) bongos_navigation preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor\nFAIL [   0.184s] ( 817/2493) bongos_navigation preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor",
+    "fb": "topic/82-everything-is-a-buffer",
+    "gate": "test-all",
+    "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+    "inside": "crates/bongos_navigation/src/preview_tests.rs (changed by the feature branch) defines a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor",
+    "key": "25bb3a1560ef12c9608ae744e8078081e9d8788f+7112238c270b0976",
+    "lane": "shard4",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 1.75,
+     "load1": 4.23,
+     "load15": 3.26,
+     "load5": 5.09,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798093266.06,
+     "t": 1798093643.33
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.23,
+      "load1": 3.97,
+      "load15": 3.25,
+      "load5": 5.02,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093648.186
+     },
+     {
+      "cpu_psi_some_avg10": 1.82,
+      "load1": 4.29,
+      "load15": 3.27,
+      "load5": 5.07,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093651.439
+     },
+     {
+      "cpu_psi_some_avg10": 2.7,
+      "load1": 4.29,
+      "load15": 3.27,
+      "load5": 5.07,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093654.589
+     }
+    ],
+    "t": 1798093654.5938737,
+    "test": "preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798093665,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_navigation",
+    "failure_excerpt": "FAIL [   0.921s] ( 821/2493) bongos_navigation preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge\nFAIL [   0.921s] ( 821/2493) bongos_navigation preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge",
+    "fb": "topic/82-everything-is-a-buffer",
+    "gate": "test-all",
+    "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+    "inside": "crates/bongos_navigation/src/preview_tests.rs (changed by the feature branch) defines a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge",
+    "key": "25bb3a1560ef12c9608ae744e8078081e9d8788f+7112238c270b0976",
+    "lane": "shard4",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 1.75,
+     "load1": 4.23,
+     "load15": 3.26,
+     "load5": 5.09,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798093266.06,
+     "t": 1798093643.33
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.97,
+      "load1": 4.11,
+      "load15": 3.26,
+      "load5": 5.02,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093658.208
+     },
+     {
+      "cpu_psi_some_avg10": 3.25,
+      "load1": 4.58,
+      "load15": 3.3,
+      "load5": 5.1,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093661.808
+     },
+     {
+      "cpu_psi_some_avg10": 3.22,
+      "load1": 4.58,
+      "load15": 3.3,
+      "load5": 5.1,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093665.357
+     }
+    ],
+    "t": 1798093665.3622737,
+    "test": "preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798093671,
+    "base": "",
+    "base_runs": [],
+    "binary": "settings",
+    "failure_excerpt": "FAIL [   0.120s] (1678/2493) settings schema_defaults_tests::schema_defaults_nested_work_dock\nFAIL [   0.120s] (1678/2493) settings schema_defaults_tests::schema_defaults_nested_work_dock",
+    "fb": "topic/82-everything-is-a-buffer",
+    "gate": "test-all",
+    "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+    "key": "25bb3a1560ef12c9608ae744e8078081e9d8788f+7112238c270b0976",
+    "lane": "shard4",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 1.75,
+     "load1": 4.23,
+     "load15": 3.26,
+     "load5": 5.09,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798093266.06,
+     "t": 1798093643.33
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.34,
+      "load1": 4.37,
+      "load15": 3.29,
+      "load5": 5.05,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093668.456
+     },
+     {
+      "cpu_psi_some_avg10": 3.82,
+      "load1": 4.1,
+      "load15": 3.28,
+      "load5": 4.98,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798093671.535
+     }
+    ],
+    "t": 1798093671.5368361,
+    "test": "schema_defaults_tests::schema_defaults_nested_work_dock",
+    "tip": [
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "askpass",
+  "audio",
+  "bongos_avy",
+  "bongos_avy_model",
+  "bongos_chat_model",
+  "bongos_checks_ui",
+  "bongos_emacs_model",
+  "bongos_lanes_ui",
+  "bongos_mcp",
+  "bongos_navigation",
+  "bongos_server_model",
+  "bongos_suggest_model",
+  "bongos_unattended_model",
+  "bongos_unattended_ui",
+  "bongos_work_engine",
+  "breadcrumbs",
+  "buffer_diff",
+  "collections",
+  "credentials_provider",
+  "dap",
+  "edit_prediction",
+  "edit_prediction_metrics",
+  "etw_tracing",
+  "fuzzy_nucleo",
+  "go_to_line",
+  "gpui_macros",
+  "gpui_windows",
+  "http_client_tls",
+  "language_tools",
+  "line_ending_selector",
+  "mermaid_render",
+  "migrator",
+  "opencode",
+  "settings",
+  "shell_command_parser",
+  "snippets_ui",
+  "theme_selector",
+  "theme_settings",
+  "toolchain_selector",
+  "vim",
+  "worktree",
+  "zed_actions"
+ ],
+ "excerpts": {
+  "preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge": "        FAIL [   0.921s] ( 821/2493) bongos_navigation preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge ... FAILED\n\n    failures:\n\n    failures:\n        preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 129 filtered out; finished in 0.89s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge' (14686) panicked at crates/bongos_navigation/src/preview_tests.rs:1238:5:\n    the header is drawn\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n        FAIL [   0.120s] (1678/2493) settings schema_defaults_tests::schema_defaults_nested_work_dock\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test schema_defaults_tests::schema_defaults_nested_work_dock ... FAILED\n\n    failures:\n\n    failures:\n        schema_defaults_tests::schema_defaults_nested_work_dock\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.11s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'schema_defaults_tests::schema_defaults_nested_work_dock' (22963) panicked at crates/settings/src/schema_defaults_tests.rs:31:5:\n    assertion `left == right` failed\n      left: None\n     right: Some(String(\"left\"))\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 370.378s] 2493 tests run: 2490 passed, 3 failed, 3 skipped\n        FAIL [   0.184s] ( 817/2493) bongos_navigation preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor\n        FAIL [   0.921s] ( 821/2493) bongos_navigation preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge\n        FAIL [   0.120s] (1678/2493) settings schema_defaults_tests::schema_defaults_nested_work_dock\nerror: test run failed\ntest-all: FAIL 377s exit=100 passed=2490 failed=3 skipped=3 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261224-062106.log",
+  "preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor": "        FAIL [   0.184s] ( 817/2493) bongos_navigation preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor ... FAILED\n\n    failures:\n\n    failures:\n        preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 129 filtered out; finished in 0.16s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor' (14689) panicked at crates/bongos_navigation/src/preview_tests.rs:382:5:\n    row 100 is centered, center is 101.63043403625488\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n        FAIL [   0.921s] ( 821/2493) bongos_navigation preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge ... FAILED\n\n    failures:\n\n    failures:\n        preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 129 filtered out; finished in 0.89s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge' (14686) panicked at crates/bongos_navigation/src/preview_tests.rs:1238:5:\n    the header is drawn\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n        FAIL [   0.120s] (1678/2493) settings schema_defaults_tests::schema_defaults_nested_work_dock\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test schema_defaults_tests::schema_defaults_nested_work_dock ... FAILED\n\n    failures:\n\n    failures:\n        schema_defaults_tests::schema_defaults_nested_work_dock\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.11s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'schema_defaults_tests::schema_defaults_nested_work_dock' (22963) panicked at crates/settings/src/schema_defaults_tests.rs:31:5:\n    assertion `left == right` failed\n      left: None\n     right: Some(String(\"left\"))\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500",
+  "schema_defaults_tests::schema_defaults_nested_work_dock": "        FAIL [   0.120s] (1678/2493) settings schema_defaults_tests::schema_defaults_nested_work_dock\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test schema_defaults_tests::schema_defaults_nested_work_dock ... FAILED\n\n    failures:\n\n    failures:\n        schema_defaults_tests::schema_defaults_nested_work_dock\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 117 filtered out; finished in 0.11s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'schema_defaults_tests::schema_defaults_nested_work_dock' (22963) panicked at crates/settings/src/schema_defaults_tests.rs:31:5:\n    assertion `left == right` failed\n      left: None\n     right: Some(String(\"left\"))\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 370.378s] 2493 tests run: 2490 passed, 3 failed, 3 skipped\n        FAIL [   0.184s] ( 817/2493) bongos_navigation preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor\n        FAIL [   0.921s] ( 821/2493) bongos_navigation preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge\n        FAIL [   0.120s] (1678/2493) settings schema_defaults_tests::schema_defaults_nested_work_dock\nerror: test run failed\ntest-all: FAIL 377s exit=100 passed=2490 failed=3 skipped=3 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261224-062106.log"
+ },
+ "failed": 3,
+ "failed_tests": [
+  [
+   "bongos_navigation",
+   "preview::tests::a_row_is_centered_with_ranges_painted_and_another_row_reuses_the_editor"
+  ],
+  [
+   "bongos_navigation",
+   "preview::tests::a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_badge"
+  ],
+  [
+   "settings",
+   "schema_defaults_tests::schema_defaults_nested_work_dock"
+  ]
+ ],
+ "flaky_blob": "b5cebb982bf3c04eba026f1bf57caf25ce6fc82c",
+ "flaky_tests": [],
+ "head": "25bb3a1560ef12c9608ae744e8078081e9d8788f",
+ "line": "test-all: FAIL failed=3 passed=2490 718s",
+ "passed": 2490,
+ "per_crate_secs": {
+  "audio": 0.07,
+  "bongos_avy": 16.111,
+  "bongos_avy_model": 0.126,
+  "bongos_chat_model": 4.72,
+  "bongos_checks_ui": 1.918,
+  "bongos_emacs_model": 2.141,
+  "bongos_lanes_ui": 6.243,
+  "bongos_mcp": 6.234,
+  "bongos_navigation": 112.523,
+  "bongos_server_model": 0.208,
+  "bongos_suggest_model": 0.595,
+  "bongos_unattended_model": 1.615,
+  "bongos_unattended_ui": 2.682,
+  "bongos_work_engine": 20.245,
+  "buffer_diff": 1.468,
+  "collections": 0.144,
+  "dap": 0.117,
+  "edit_prediction": 9.299,
+  "edit_prediction_metrics": 0.752,
+  "fuzzy_nucleo": 0.17,
+  "go_to_line": 5.842,
+  "gpui_macros": 0.025,
+  "language_tools": 0.312,
+  "mermaid_render": 0.533,
+  "migrator": 0.907,
+  "settings": 8.697,
+  "shell_command_parser": 0.837,
+  "theme_selector": 0.477,
+  "theme_settings": 0.864,
+  "vim": 1170.085,
+  "worktree": 33.623
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51524430105",
+ "secs": {
+  "classify": 28,
+  "compile": 341,
+  "setup": 0,
+  "test": 377
+ },
+ "shard": "4/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "7112238c270b0976aece90b8d9451f4b25fc3f50",
+ "v": 1,
+ "whole_run": false
+}
