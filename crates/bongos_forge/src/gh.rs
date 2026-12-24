@@ -295,8 +295,7 @@ pub fn issue_open_args(repo: &RepoRef, request: &IssueRequest) -> Vec<String> {
     args.push(request.title.clone());
     args.extend(strings(["--body-file", "-"]));
     for label in &request.labels {
-        args.push(s("--label"));
-        args.push(label.clone());
+        args.push(format!("--label={label}"));
     }
     for assignee in &request.assignees {
         args.push(s("--assignee"));
@@ -345,10 +344,11 @@ pub fn label_ensure_args(repo: &RepoRef, label: &str) -> Vec<String> {
     vec![
         s("label"),
         s("create"),
-        s(label),
         s("--repo"),
         s(repo.as_str()),
         s("--force"),
+        s("--"),
+        s(label),
     ]
 }
 
@@ -408,7 +408,7 @@ pub(crate) fn probe_answer(result: Result<String, ForgeError>) -> Result<ProbeAn
     match result {
         Ok(_) => Ok(ProbeAnswer::Allowed),
         Err(ForgeError::Forbidden | ForgeError::NotFound) => Ok(ProbeAnswer::Missing),
-        Err(ForgeError::Other(text)) if text.contains("422") => Ok(ProbeAnswer::Validation),
+        Err(ForgeError::Other(text)) if text.contains("(HTTP 422)") => Ok(ProbeAnswer::Validation),
         Err(ForgeError::Other(_) | ForgeError::Unsupported) => Ok(ProbeAnswer::Unknown),
         Err(error) => Err(error),
     }
@@ -874,6 +874,28 @@ fn issue_number_from_output(output: &str) -> Option<u64> {
         .ok()
 }
 
+/// An issue built from what was asked for and the URL `gh issue create` printed, for when the
+/// follow-up read fails.
+pub(crate) fn issue_from_request(number: u64, output: &str, request: &IssueRequest) -> IssueInfo {
+    let url = output
+        .lines()
+        .rev()
+        .map(str::trim)
+        .find(|line| line.contains("/issues/"))
+        .unwrap_or_default()
+        .to_string();
+    IssueInfo {
+        number,
+        url,
+        title: request.title.clone(),
+        body: request.body.clone(),
+        state: IssueState::Open,
+        labels: request.labels.clone(),
+        assignees: request.assignees.clone(),
+        created_at: String::new(),
+    }
+}
+
 /// The number at the end of a pull request URL, as `gh pr create` prints it.
 fn pr_number_from_output(output: &str) -> Option<u64> {
     output
@@ -1227,8 +1249,12 @@ impl Forge for GhForge {
         let number = issue_number_from_output(&out).ok_or_else(|| {
             ForgeError::Other("gh issue create did not print an issue URL".into())
         })?;
-        let raw: RawIssue = self.json(opts, &issue_view_args(repo, number))?;
-        Ok(raw.into_info())
+        // The issue exists now: a failed read must not surface as an error, or a retry would
+        // create a duplicate.
+        match self.json::<RawIssue>(opts, &issue_view_args(repo, number)) {
+            Ok(raw) => Ok(raw.into_info()),
+            Err(_) => Ok(issue_from_request(number, &out, request)),
+        }
     }
 
     fn issue_edit_body(

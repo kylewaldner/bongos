@@ -979,14 +979,17 @@ fn issue_args_exact() {
             "T",
             "--body-file",
             "-",
-            "--label",
-            "a",
-            "--label",
-            "b",
+            "--label=a",
+            "--label=b",
             "--assignee",
             "me"
         ])
     );
+    let dashed = IssueRequest {
+        labels: strs(&["-x"]),
+        ..IssueRequest::default()
+    };
+    assert!(issue_open_args(&repo(), &dashed).contains(&"--label=-x".to_string()));
     assert!(!args.iter().any(|arg| arg.contains("secret body")));
     assert_eq!(
         issue_edit_body_args(&repo(), 3),
@@ -1021,11 +1024,16 @@ fn issue_args_exact() {
         strs(&[
             "label",
             "create",
-            "alert",
             "--repo",
             "acme/widgets",
-            "--force"
+            "--force",
+            "--",
+            "alert"
         ])
+    );
+    assert_eq!(
+        label_ensure_args(&repo(), "-x").last().map(String::as_str),
+        Some("-x")
     );
 }
 
@@ -1265,6 +1273,12 @@ fn probe_answer_sorting() {
         Ok(ProbeAnswer::Unknown)
     );
     assert_eq!(
+        probe_answer(Err(ForgeError::Other(
+            "request 4221 failed (HTTP 500)".into()
+        ))),
+        Ok(ProbeAnswer::Unknown)
+    );
+    assert_eq!(
         probe_answer(Err(ForgeError::Offline)),
         Err(ForgeError::Offline)
     );
@@ -1272,6 +1286,27 @@ fn probe_answer_sorting() {
         probe_answer(Err(ForgeError::Denied)),
         Err(ForgeError::Denied)
     );
+}
+
+#[test]
+fn issue_from_request_uses_printed_url() {
+    let request = IssueRequest {
+        title: "T".into(),
+        body: "B".into(),
+        labels: strs(&["a"]),
+        assignees: strs(&["me"]),
+    };
+    let info = crate::gh::issue_from_request(
+        12,
+        "Creating issue\nhttps://github.com/acme/widgets/issues/12\n",
+        &request,
+    );
+    assert_eq!(info.number, 12);
+    assert_eq!(info.url, "https://github.com/acme/widgets/issues/12");
+    assert_eq!(info.title, "T");
+    assert_eq!(info.labels, strs(&["a"]));
+    assert_eq!(info.state, IssueState::Open);
+    assert!(info.created_at.is_empty());
 }
 
 #[test]
