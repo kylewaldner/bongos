@@ -66,6 +66,33 @@ pub struct WorkflowsSettings {
     /// `workflows.records`: whether workflows may append to and read the project's record logs
     /// (default true).
     pub records: bool,
+    /// `workflows.record_limit_bytes`: the most bytes one record entry may hold, clamped to
+    /// [`RECORD_LIMIT_BYTES_MIN`]..=[`RECORD_LIMIT_BYTES_MAX`] (default 4096).
+    pub record_limit_bytes: u64,
+}
+
+/// The default of `workflows.record_limit_bytes`.
+pub const RECORD_LIMIT_BYTES_DEFAULT: u64 = 4096;
+/// The least `workflows.record_limit_bytes`.
+pub const RECORD_LIMIT_BYTES_MIN: u64 = 1024;
+/// The most `workflows.record_limit_bytes`.
+pub const RECORD_LIMIT_BYTES_MAX: u64 = 1_048_576;
+
+/// The `workflows.record_limit_bytes` value clamped into range, and whether it was clamped.
+pub fn clamp_record_limit_bytes(value: u64) -> (u64, bool) {
+    let clamped = value.clamp(RECORD_LIMIT_BYTES_MIN, RECORD_LIMIT_BYTES_MAX);
+    (clamped, clamped != value)
+}
+
+fn record_limit_bytes_from(value: Option<u64>) -> u64 {
+    let value = value.unwrap_or(RECORD_LIMIT_BYTES_DEFAULT);
+    let (clamped, was_clamped) = clamp_record_limit_bytes(value);
+    if was_clamped {
+        log::warn!(
+            "workflows.record_limit_bytes is {value}, outside {RECORD_LIMIT_BYTES_MIN} to {RECORD_LIMIT_BYTES_MAX}; using {clamped}"
+        );
+    }
+    clamped
 }
 
 impl WorkflowsSettings {
@@ -112,6 +139,7 @@ impl Default for WorkflowsSettings {
             env_waits: true,
             project_writes: true,
             records: true,
+            record_limit_bytes: RECORD_LIMIT_BYTES_DEFAULT,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
@@ -164,6 +192,7 @@ impl Settings for WorkflowsSettings {
                 .unwrap_or(true),
             project_writes: workflows.project_writes.unwrap_or(true),
             records: workflows.records.unwrap_or(true),
+            record_limit_bytes: record_limit_bytes_from(workflows.record_limit_bytes),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),
                 PatternList::new(secrets::UNATTENDED_LIST, &unattended_patterns),
@@ -355,5 +384,39 @@ mod spread_ceiling_tests {
     #[test]
     fn spread_max_minutes_override_applies() {
         assert_eq!(from_default_json(Some(45)).ceilings.spread_max_minutes, 45);
+    }
+
+    fn with_record_limit(limit: Option<u64>) -> WorkflowsSettings {
+        let mut content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        content.workflows.as_mut().unwrap().record_limit_bytes = limit;
+        WorkflowsSettings::from_settings(&content)
+    }
+
+    #[test]
+    fn record_limit_bytes_defaults_to_4096() {
+        assert_eq!(with_record_limit(None).record_limit_bytes, 4096);
+        let content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        assert_eq!(content.workflows.unwrap().record_limit_bytes, Some(4096));
+        assert_eq!(WorkflowsSettings::default().record_limit_bytes, 4096);
+    }
+
+    #[test]
+    fn record_limit_bytes_override_applies() {
+        assert_eq!(with_record_limit(Some(8192)).record_limit_bytes, 8192);
+    }
+
+    #[test]
+    fn record_limit_bytes_is_clamped_to_both_bounds() {
+        assert_eq!(clamp_record_limit_bytes(10), (1024, true));
+        assert_eq!(clamp_record_limit_bytes(1024), (1024, false));
+        assert_eq!(clamp_record_limit_bytes(1_048_576), (1_048_576, false));
+        assert_eq!(clamp_record_limit_bytes(5_000_000), (1_048_576, true));
+        assert_eq!(with_record_limit(Some(0)).record_limit_bytes, 1024);
+        assert_eq!(
+            with_record_limit(Some(u64::MAX)).record_limit_bytes,
+            1_048_576
+        );
     }
 }
