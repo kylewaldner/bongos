@@ -2663,6 +2663,8 @@ pub(crate) struct HostHealth {
     /// How a release of a held record retries a lost swap, and the executor it waits on.
     pub(crate) retry: RetryPolicy,
     pub(crate) executor: gpui::BackgroundExecutor,
+    /// The project's halt and alert triggers, fired for a halt whether or not self-healing is on.
+    pub(crate) triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
 }
 
 /// The items of a fix queue's record `body` that ended (`Done` or `Closed`), each named
@@ -2729,9 +2731,19 @@ pub(crate) struct HostWatch {
     pub(crate) state: Arc<dyn bongos_project_repo::SharedState>,
     pub(crate) project: String,
     pub(crate) rules: PassWatchRules,
+    /// The project's halt and alert triggers, fired for a watcher's line whether or not
+    /// self-healing is on.
+    pub(crate) triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
 }
 
 impl WatchSeams for HostWatch {
+    fn fire_stop_triggers(
+        &mut self,
+        facts: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
+        self.triggers.fire(facts)
+    }
+
     fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
         read_fresh_blocking(&*self.state, keys)
     }
@@ -2754,6 +2766,13 @@ impl WatchSeams for HostWatch {
 }
 
 impl HealthSeams for HostHealth {
+    fn fire_stop_triggers(
+        &mut self,
+        facts: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
+        self.triggers.fire(facts)
+    }
+
     fn person_must_act(&self, facts: &bongos_hosted_model::healing::StopFacts) -> bool {
         facts.person_must_act(self.unattended_approvals).is_some()
     }
@@ -3402,6 +3421,10 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             Ok(commit) => watcher_files_at(&repo, commit).await,
             Err(error) => Err(format!("{error:#}")),
         };
+        // The project's halt and alert triggers, one for each step that fires them, made before
+        // the pass's thread starts (they fire nothing when none are set).
+        let (watch_triggers, health_triggers) =
+            cx.update(|cx| (stop_triggers(&project, cx), stop_triggers(&project, cx)));
         let watch = cx
             .update(|cx| {
                 let factory = cx.try_global::<HostedHooks>()?.pass_watch.clone()?;
@@ -3411,6 +3434,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 state: remote.state.clone(),
                 project: project.clone(),
                 rules,
+                triggers: watch_triggers,
             });
         let request = PassTriggersRequest {
             project: project.clone(),
@@ -3470,6 +3494,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 sink: health_sink,
                 retry: remote.retry,
                 executor: cx.background_executor().clone(),
+                triggers: health_triggers,
             },
             merged: HostMerged {
                 enabled: merged_enabled,
