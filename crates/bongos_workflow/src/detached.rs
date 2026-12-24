@@ -587,6 +587,12 @@ fn run_through_host(
         code_repository: request.repository.clone(),
         frozen: request.builtin_frozen.clone(),
         deadline,
+        max_minutes: request
+            .definition
+            .nodes
+            .iter()
+            .find(|node| node.name == request.node)
+            .and_then(|node| node.settings.max_minutes),
     };
     let outcome = host.run(program, job);
     let elapsed = clock.now().saturating_duration_since(started_at);

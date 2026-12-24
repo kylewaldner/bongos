@@ -1,6 +1,6 @@
-//! The evidence bundle: what a branch brings back from a check run on another host. Its
-//! records, the tail of each record's output, and the rate-history entries the branch
-//! appended, written as one TOML file. [`EvidenceBundle::fit`] makes the bundle fit a size
+//! The evidence bundle: what a branch brings back from a check run on another host. The result
+//! its step reported, its records, the tail of each record's output, and the rate-history
+//! entries the branch appended, written as one TOML file. [`EvidenceBundle::fit`] makes the bundle fit a size
 //! limit by cutting output tails only, so a record, its verdict, failing list and flaky outcome,
 //! and every history entry always arrive whole.
 
@@ -14,6 +14,10 @@ pub const BUNDLE_SCHEMA: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EvidenceBundle {
     pub schema: u32,
+    /// What the branch's step reported, as JSON text, so the side that adopts the records
+    /// reports the same; never cut by [`EvidenceBundle::fit`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<String>,
     #[serde(default)]
     pub records: Vec<EvidenceRecord>,
     #[serde(default)]
@@ -56,6 +60,7 @@ impl Default for EvidenceBundle {
     fn default() -> Self {
         Self {
             schema: BUNDLE_SCHEMA,
+            result: None,
             records: Vec::new(),
             outputs: Vec::new(),
             history: Vec::new(),

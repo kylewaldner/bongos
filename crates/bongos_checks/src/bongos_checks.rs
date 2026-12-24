@@ -204,4 +204,6 @@ mod test_support;
 #[cfg(test)]
 mod tree_key_tests;
 #[cfg(test)]
+mod workflow_node_detached_tests;
+#[cfg(test)]
 mod workflow_node_tests;

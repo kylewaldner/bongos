@@ -33,7 +33,7 @@ repos = [\"app\"]
 ";
 
 /// A linked worktree of the world's tree at its HEAD, as a branch job adds one to its clone.
-fn linked_tree(world: &World, name: &str) -> PathBuf {
+pub(crate) fn linked_tree(world: &World, name: &str) -> PathBuf {
     let path = world.root().join(name);
     git_in(
         &world.tree,
@@ -50,7 +50,7 @@ fn linked_tree(world: &World, name: &str) -> PathBuf {
 }
 
 /// The world's project with no state store open: the job's copy of it.
-fn stateless(world: &World) -> ProjectRepo {
+pub(crate) fn stateless(world: &World) -> ProjectRepo {
     ProjectRepo::new(world.repo.location().clone(), world.repo.git().clone())
 }
 

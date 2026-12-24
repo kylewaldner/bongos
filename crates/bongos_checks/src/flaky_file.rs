@@ -12,7 +12,10 @@
 //! What a test owes is written as a pending row (`checks.flaky.pending`, by signature) before any
 //! call and deleted once the work is done. A failed call (no fix queue, a refused landing) or a
 //! crash leaves it; once the sighting was filed the row holds its item, so a retry files nothing
-//! twice. A crash between the item and the entry leaves the row without its item: the retry files
+//! twice. A new sighting of a signature whose row is still pending folds into the row: the
+//! evidence not filed yet is kept and filed first, one sighting each, so every record reaches
+//! the item. When the signature's work runs now, the new evidence folds into its row instead and
+//! that work files it before it deletes the row. A crash between the item and the entry leaves the row without its item: the retry files
 //! the sighting again, the fold answers the same item, and the entry lands then. Pending rows are
 //! retried at engine start, after each check run and whenever the fix queue changes; an add whose
 //! entry master already has is deleted unfiled. A registry change the landing sent as a pull
@@ -111,6 +114,7 @@ pub(crate) fn owed(
                 task: record.task_id.clone(),
                 run: run_of(&record.started_by),
                 evidence: record.id.clone(),
+                earlier: Vec::new(),
                 first_time: kind == ADD,
                 note: note.map(str::to_string),
                 queue: Some(registry.queue.clone()),
@@ -123,7 +127,46 @@ pub(crate) fn owed(
         .collect()
 }
 
-fn sighting(signature: &str, row: &PendingRow) -> Sighting {
+/// The evidence of `earlier`, a pending row of the signature, not filed yet and not `evidence`
+/// itself, oldest first: its folded evidence, then its own unless its sighting was filed.
+fn unfiled(earlier: &PendingRow, evidence: &str) -> Vec<String> {
+    let own = earlier
+        .item
+        .is_none()
+        .then_some(&earlier.evidence)
+        .into_iter();
+    let mut ids: Vec<String> = Vec::new();
+    for id in earlier.earlier.iter().chain(own) {
+        if id != evidence && !ids.contains(id) {
+            ids.push(id.clone());
+        }
+    }
+    ids
+}
+
+/// Reads back the stored row of `signature`, whose work runs on `row`, and appends to
+/// `row.earlier` the evidence another filing folded into it meanwhile: what the stored row has
+/// not filed, less what `row` already owes and the work already `filed`. Every write of a running
+/// row goes through it, so the work never drops evidence it does not know of.
+fn absorb(
+    tx: &mut bongos_project_repo::StateTx,
+    signature: &str,
+    row: &mut PendingRow,
+    filed: &[String],
+) -> anyhow::Result<()> {
+    let Some(stored) = get_pending_in(tx, signature)? else {
+        return Ok(());
+    };
+    for id in unfiled(&stored, &row.evidence) {
+        if !row.earlier.contains(&id) && !filed.contains(&id) {
+            row.earlier.push(id);
+        }
+    }
+    Ok(())
+}
+
+/// The sighting of `row` resting on the record `evidence`.
+fn sighting(signature: &str, row: &PendingRow, evidence: &str) -> Sighting {
     Sighting {
         check: row.check.clone(),
         key: row.key.clone(),
@@ -131,7 +174,7 @@ fn sighting(signature: &str, row: &PendingRow) -> Sighting {
         signature: signature.to_string(),
         task: row.task.clone(),
         run: row.run.clone(),
-        evidence: row.evidence.clone(),
+        evidence: evidence.to_string(),
         first_time: row.first_time,
         note: row.note.clone(),
     }
@@ -268,23 +311,16 @@ impl Filer {
     }
 
     /// Writes the pending rows `filing` owes, before any call, and marks them in flight; the rows
-    /// to hand to [`Self::work_owed`]. A row of the same signature and kind that names a sent
-    /// change keeps it: a test that flakes again while its pull request waits files its new
-    /// sighting, but sends no second request.
+    /// to hand to [`Self::work_owed`]. See [`Self::owe_in`] for how a row folds into the
+    /// signature's earlier one.
     pub(crate) fn owe(&self, filing: &Filing<'_>) -> Vec<(String, PendingRow)> {
+        // When the rows cannot be written, their work still runs and writes them as it ends.
         let mut rows = owed(filing.registry, filing.record, filing.outcome);
         if rows.is_empty() {
             return rows;
         }
         let written = filing.state.transact(|tx| {
-            for (signature, row) in &mut rows {
-                if let Some(earlier) = get_pending_in(tx, signature)?
-                    && earlier.kind == row.kind
-                {
-                    row.sent = earlier.sent;
-                }
-                put_pending(tx, signature, row)?;
-            }
+            rows = self.owe_in(tx, filing, &[])?;
             Ok(())
         });
         if let Err(error) = written {
@@ -292,11 +328,68 @@ impl Filer {
                 "checks: writing the flaky filings of {}: {error:#}",
                 filing.record.id
             );
+            // A signature whose work runs now is left to it: a second worker would race it.
+            rows.retain(|(signature, _)| !self.is_in_flight(filing.project, signature));
         }
-        for (signature, _) in &rows {
-            self.enter(filing.project, signature);
-        }
+        self.enter_rows(filing.project, &rows);
         rows
+    }
+
+    /// Writes the pending rows `filing` owes in `tx` and returns them; nothing is marked in
+    /// flight (once `tx` is written, [`Self::enter_rows`] does that). A row of the same signature
+    /// and kind that names a sent change keeps it: a test that flakes again while its pull
+    /// request waits files its new sighting, but sends no second request. A pending row of the
+    /// signature whose work does not run now folds into the new one: the evidence it has not
+    /// filed yet is kept, to be filed first, so sightings of one test from several records (the
+    /// branches of a fan, say) all reach its item instead of the last one only.
+    ///
+    /// A signature whose work runs now (in flight, or in `claimed`, the rows an earlier call in
+    /// the same `tx` returned) is not taken over: the new evidence folds into the stored row
+    /// instead, and its work, which reads the row back before each write, files it too (see
+    /// [`absorb`]). No row is returned for it, so one signature has one worker at a time.
+    pub(crate) fn owe_in(
+        &self,
+        tx: &mut bongos_project_repo::StateTx,
+        filing: &Filing<'_>,
+        claimed: &[(String, PendingRow)],
+    ) -> anyhow::Result<Vec<(String, PendingRow)>> {
+        let mut rows = Vec::new();
+        for (signature, mut row) in owed(filing.registry, filing.record, filing.outcome) {
+            let working = self.is_in_flight(filing.project, &signature)
+                || claimed
+                    .iter()
+                    .chain(rows.iter())
+                    .any(|(claimed, _)| *claimed == signature);
+            let stored = get_pending_in(tx, &signature)?;
+            if working {
+                let mut stored = stored.unwrap_or_else(|| PendingRow {
+                    earlier: Vec::new(),
+                    ..row.clone()
+                });
+                if stored.evidence != row.evidence && !stored.earlier.contains(&row.evidence) {
+                    stored.earlier.push(row.evidence.clone());
+                }
+                put_pending(tx, &signature, &stored)?;
+                continue;
+            }
+            if let Some(earlier) = stored {
+                if earlier.kind == row.kind {
+                    row.sent = earlier.sent.clone();
+                }
+                row.earlier = unfiled(&earlier, &row.evidence);
+            }
+            put_pending(tx, &signature, &row)?;
+            rows.push((signature, row));
+        }
+        Ok(rows)
+    }
+
+    /// Marks `rows` (from [`Self::owe_in`]) in flight, so a retry leaves them alone until their
+    /// work is done.
+    pub(crate) fn enter_rows(&self, project: &str, rows: &[(String, PendingRow)]) {
+        for (signature, _) in rows {
+            self.enter(project, signature);
+        }
     }
 
     /// Does the work of `rows`, which [`Self::owe`] gave, one at a time; each signature's result.
@@ -333,7 +426,7 @@ impl Filer {
     }
 
     /// Retries the pending rows of `project` whose work does not run now. An add whose entry
-    /// master already has is deleted unfiled. A retry that runs already makes this one nothing.
+    /// master already has is deleted unfiled, unless evidence folded into it is still owed. A retry that runs already makes this one nothing.
     pub(crate) async fn retry_pending(
         &self,
         project: &str,
@@ -369,7 +462,8 @@ impl Filer {
             let present = master
                 .as_ref()
                 .is_some_and(|master| master.lookup(&row.check, &row.key).is_some());
-            if row.kind == ADD && present {
+            // Evidence folded into it is still owed to the item: such a row is worked as usual.
+            if row.kind == ADD && present && row.earlier.is_empty() {
                 if let Err(error) = state.transact(|tx| delete_pending(tx, &signature)) {
                     log::warn!("checks: deleting the pending flaky filing {signature}: {error:#}");
                 }
@@ -411,24 +505,42 @@ impl Filer {
         queue: &dyn FlakyQueue,
         cx: &mut AsyncApp,
     ) -> Result<(), String> {
-        let result = self
-            .work(project, state, signature, &mut row, queue, cx)
-            .await;
-        let written = match &result {
-            Ok(Step::Done) => state.transact(|tx| delete_pending(tx, signature)),
-            Ok(Step::Waiting) => {
-                row.error = None;
-                state.transact(|tx| put_pending(tx, signature, &row))
+        // The evidence this work filed, so a row read back never gives it to file again.
+        let mut filed = Vec::new();
+        loop {
+            let result = self
+                .work(project, state, signature, &mut row, &mut filed, queue, cx)
+                .await;
+            // Evidence folded into the row while the work ran keeps it: the work goes on.
+            let mut more = false;
+            let written = match &result {
+                Ok(step) => {
+                    row.error = None;
+                    state.transact(|tx| {
+                        absorb(tx, signature, &mut row, &filed)?;
+                        more = !row.earlier.is_empty();
+                        if more || matches!(step, Step::Waiting) {
+                            put_pending(tx, signature, &row)
+                        } else {
+                            delete_pending(tx, signature)
+                        }
+                    })
+                }
+                Err(error) => {
+                    row.error = Some(error.clone());
+                    state.transact(|tx| {
+                        absorb(tx, signature, &mut row, &filed)?;
+                        put_pending(tx, signature, &row)
+                    })
+                }
+            };
+            if let Err(error) = written {
+                log::error!("checks: writing the pending flaky filing {signature}: {error:#}");
             }
-            Err(error) => {
-                row.error = Some(error.clone());
-                state.transact(|tx| put_pending(tx, signature, &row))
+            if !more {
+                return result.map(|_| ());
             }
-        };
-        if let Err(error) = written {
-            log::error!("checks: writing the pending flaky filing {signature}: {error:#}");
         }
-        result.map(|_| ())
     }
 
     async fn work(
@@ -437,6 +549,7 @@ impl Filer {
         state: &Arc<StateWriter>,
         signature: &str,
         row: &mut PendingRow,
+        filed: &mut Vec<String>,
         queue: &dyn FlakyQueue,
         cx: &mut AsyncApp,
     ) -> Result<Step, String> {
@@ -445,16 +558,40 @@ impl Filer {
             .clone()
             .filter(|name| !name.is_empty())
             .ok_or_else(|| "the filing names no fix queue".to_string())?;
+        // The evidence folded in from earlier sightings goes first, one sighting each, and
+        // leaves the row as it is filed, so a retry after a failure files none of it twice.
+        // Each write reads the row back first, so evidence folded in meanwhile is filed too.
+        while let Some(evidence) = row.earlier.first().cloned() {
+            queue
+                .file(&queue_name, &sighting(signature, row, &evidence))
+                .await?;
+            row.earlier.remove(0);
+            filed.push(evidence);
+            let written = state.transact(|tx| {
+                absorb(tx, signature, row, filed)?;
+                put_pending(tx, signature, row)
+            });
+            if let Err(error) = written {
+                log::warn!("checks: writing the pending flaky filing {signature}: {error:#}");
+            }
+        }
         let item = match row.item.clone() {
             Some(item) => item,
             None => {
-                let filed = queue.file(&queue_name, &sighting(signature, row)).await?;
-                row.item = Some(filed.id.clone());
+                let item = queue
+                    .file(&queue_name, &sighting(signature, row, &row.evidence))
+                    .await?;
+                row.item = Some(item.id.clone());
+                filed.push(row.evidence.clone());
                 // The sighting is filed: a retry after a failure below files it no more.
-                if let Err(error) = state.transact(|tx| put_pending(tx, signature, row)) {
+                let written = state.transact(|tx| {
+                    absorb(tx, signature, row, filed)?;
+                    put_pending(tx, signature, row)
+                });
+                if let Err(error) = written {
                     log::warn!("checks: writing the pending flaky filing {signature}: {error:#}");
                 }
-                filed.id
+                item.id
             }
         };
         if let Some(sent) = row.sent.clone() {
@@ -637,9 +774,22 @@ impl ChecksEngine {
             record,
             outcome,
         });
+        self.work_flaky(project, state, rows, cx);
+    }
+
+    /// Does the work of `rows`, which the filer's [`Filer::owe`] gave (or [`Filer::owe_in`] wrote
+    /// and [`Filer::enter_rows`] marked), on its own.
+    pub(crate) fn work_flaky(
+        &mut self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        rows: Vec<(String, PendingRow)>,
+        cx: &mut Context<Self>,
+    ) {
         if rows.is_empty() {
             return;
         }
+        let filer = self.flaky_filer(cx);
         let queue = FlakyQueueRegistry::get(cx);
         let project = project.to_string();
         let state = state.clone();
