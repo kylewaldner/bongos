@@ -13,6 +13,7 @@ pub mod documents;
 pub mod hosted_approvals;
 pub mod layout;
 pub mod moves;
+pub mod records;
 pub mod release;
 mod split;
 mod summary;
@@ -55,6 +56,8 @@ mod hosted_approvals_tests;
 mod layout_tests;
 #[cfg(test)]
 mod moves_tests;
+#[cfg(test)]
+mod records_tests;
 #[cfg(test)]
 mod release_tests;
 #[cfg(test)]

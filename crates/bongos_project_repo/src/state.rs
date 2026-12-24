@@ -1313,6 +1313,7 @@ const ENGINE_NAMESPACES: &[&str] = &[
     crate::grants::APPROVAL_GRANTS_NAMESPACE,
     crate::authority::AUTHORITY_NAMESPACE,
     crate::document_checks::DOCUMENT_WRITES_NAMESPACE,
+    crate::record_checks::RECORD_APPENDS_NAMESPACE,
 ];
 
 impl KvTx<'_, '_> {

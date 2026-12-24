@@ -15,7 +15,7 @@ fn templates_resolve_the_folder_token() {
 
 #[test]
 fn known_folders_are_the_ones_of_the_layout() {
-    for name in ["documents", "tasks", "workflows", "profiles"] {
+    for name in ["documents", "tasks", "workflows", "profiles", "records"] {
         assert!(is_known_folder(name), "{name}");
     }
     assert!(!is_known_folder("scratch"));

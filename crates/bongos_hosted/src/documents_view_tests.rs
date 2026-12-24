@@ -274,3 +274,40 @@ fn hosted_documents_fetches_give_up_a_stalled_transfer() {
         );
     }
 }
+
+#[test]
+fn hosted_read_tree_reads_the_blobs_under_a_prefix_and_nothing_else() {
+    let fixture = Fixture::new();
+    let (url, head) = fixture.project(&[
+        ("definitions/project.toml", "title = \"p\"\n"),
+        ("definitions/records/deploys/2026-01-01.jsonl", "a\n"),
+        ("definitions/records/deploys/2026-01-02.jsonl", "b\n"),
+        ("definitions/records/deploys/old/2025.jsonl", "c\n"),
+        ("definitions/records/builds/2026-01-01.jsonl", "d\n"),
+    ]);
+    let documents = fixture.documents(&url, &[]);
+    assert_eq!(smol::block_on(documents.fetch_main()).unwrap(), head);
+
+    let files = smol::block_on(documents.read_tree(&head, "definitions/records/deploys")).unwrap();
+    let files: Vec<(String, String)> = files
+        .into_iter()
+        .map(|(rel, bytes)| (rel, String::from_utf8(bytes).unwrap()))
+        .collect();
+    assert_eq!(
+        files,
+        vec![
+            ("2026-01-01.jsonl".to_string(), "a\n".to_string()),
+            ("2026-01-02.jsonl".to_string(), "b\n".to_string()),
+            ("old/2025.jsonl".to_string(), "c\n".to_string()),
+        ]
+    );
+    let none = smol::block_on(documents.read_tree(&head, "definitions/records/none/")).unwrap();
+    assert!(none.is_empty());
+
+    let project = smol::block_on(documents.read_file(&head, "definitions/project.toml")).unwrap();
+    assert_eq!(project.as_deref(), Some(&b"title = \"p\"\n"[..]));
+    let absent = smol::block_on(documents.read_file(&head, "definitions/absent.toml")).unwrap();
+    assert!(absent.is_none());
+    let directory = smol::block_on(documents.read_file(&head, "definitions/records")).unwrap();
+    assert!(directory.is_none());
+}

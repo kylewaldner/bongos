@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 59] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 61] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -83,6 +83,8 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 59] = [
     (DocumentRefused, "document refused", Task),
     (DocumentConflict, "document conflict", Task),
     (QueuePushRefused, "queue push refused", Task),
+    (RecordRefused, "record refused", Task),
+    (RecordContended, "record contended", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -147,7 +149,9 @@ fn every_variant_is_named(reason: FailureReason) {
         | LandingContended
         | DocumentRefused
         | DocumentConflict
-        | QueuePushRefused => {}
+        | QueuePushRefused
+        | RecordRefused
+        | RecordContended => {}
     }
 }
 
@@ -202,7 +206,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 59);
+    assert_eq!(FailureReason::ALL.len(), 61);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -244,6 +248,8 @@ fn serde_names_are_stable_and_distinct() {
         (DocumentRefused, "document_refused"),
         (DocumentConflict, "document_conflict"),
         (QueuePushRefused, "queue_push_refused"),
+        (RecordRefused, "record_refused"),
+        (RecordContended, "record_contended"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
         let back: FailureReason = serde_json::from_value(serde_json::json!(name)).unwrap();
@@ -282,6 +288,14 @@ fn sandbox_failures_are_task_failures_and_never_retried() {
 fn a_partly_merged_merge_is_a_task_failure_and_never_retried() {
     assert_eq!(PartlyMerged.class(), Task);
     assert!(!crate::scheduler::is_retried(PartlyMerged));
+}
+
+#[test]
+fn record_failures_are_task_failures_and_only_contention_is_retried() {
+    assert_eq!(RecordRefused.class(), Task);
+    assert_eq!(RecordContended.class(), Task);
+    assert!(!crate::scheduler::is_retried(RecordRefused));
+    assert!(crate::scheduler::is_retried(RecordContended));
 }
 
 #[test]

@@ -26,6 +26,8 @@ pub struct DispatchFlags {
     pub writes_disabled: bool,
     /// `workflows.project_writes` is on: the project write tools are offered to steps.
     pub project_writes: bool,
+    /// `workflows.records` is on: the record tools are offered to steps.
+    pub records: bool,
     /// The connection already answered `initialize`, or it was resumed.
     pub initialized: bool,
 }
@@ -139,6 +141,7 @@ fn tools_list_result(identity: &SessionIdentity, flags: &DispatchFlags) -> Value
         .filter(|tool| match tool.callers {
             Callers::GroupStep => tool.callers.allows(identity),
             Callers::ProjectStep => flags.project_writes && tool.callers.allows(identity),
+            Callers::RecordsStep => flags.records && tool.callers.allows(identity),
             Callers::Any | Callers::Step => true,
         })
         .map(|tool| {
@@ -197,6 +200,9 @@ fn tools_call(
             &id,
             "project writes are off (workflows.project_writes)",
         ));
+    }
+    if tool.callers == Callers::RecordsStep && !flags.records {
+        return Dispatch::Reply(tool_error_reply(&id, "records are off (workflows.records)"));
     }
     if !tool.callers.allows(identity) {
         return Dispatch::Reply(tool_error_reply(
