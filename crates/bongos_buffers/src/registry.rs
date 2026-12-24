@@ -76,6 +76,8 @@ pub struct ScratchBuffers {
     workspaces: Vec<TrackedWorkspace>,
     hook_installed: bool,
     next_created: u64,
+    /// Buffers a restored editor already took the place of: a second restored editor never does.
+    adopted_restored: Vec<gpui::EntityId>,
 }
 
 struct GlobalScratchBuffers(Entity<ScratchBuffers>);
@@ -91,6 +93,7 @@ pub fn project_closed_message(name: &str) -> String {
 /// `scratch_buffers.enabled`.
 pub fn init(cx: &mut App) {
     let registry = cx.new(|_| ScratchBuffers {
+        adopted_restored: Vec::new(),
         entries: BTreeMap::new(),
         workspaces: Vec::new(),
         hook_installed: false,
@@ -161,7 +164,10 @@ pub(crate) fn adopt_untitled(
         // is the same buffer as the restored editor: the editor takes its place, so the buffer
         // comes back once, under its own name.
         let default_is_restored_empty = this.entries.get(names::DEFAULT).is_some_and(|entry| {
-            !entry.shown && entry.project == project.downgrade() && entry.buffer.read(cx).len() == 0
+            !entry.shown
+                && entry.project == project.downgrade()
+                && entry.buffer.read(cx).len() == 0
+                && !this.adopted_restored.contains(&entry.buffer.entity_id())
         });
         match origin {
             UntitledOrigin::Restored
@@ -173,6 +179,7 @@ pub(crate) fn adopt_untitled(
         }
     };
     if origin == UntitledOrigin::Restored {
+        registry.update(cx, |this, _| this.adopted_restored.push(buffer.entity_id()));
         buffer.update(cx, |buffer, cx| {
             if buffer.len() > 0 {
                 buffer.set_text("", cx);
