@@ -296,6 +296,7 @@ impl NodeKind for ProgramNodes {
                 &|| task_remote_url(&Git::new("git"), binding),
                 &|| task_origin_url_configured(&Git::new("git"), binding),
             ),
+            branch_label: node.frozen.map(|frozen| frozen.label.clone()),
         };
         self.runner_for(interpreter, inputs)
             .start(node.run, key, node.try_number, program_node)

@@ -190,6 +190,13 @@ impl Fixture {
             },
             resume_session: None,
             deadline: None,
+            host: None,
+            task: None,
+            repo: None,
+            base_branch: None,
+            frozen: None,
+            builtin_frozen: None,
+            clock: None,
         }
     }
 
@@ -424,4 +431,214 @@ fn detached_agent_prompt_from_a_read_only_layer_is_rendered() {
     }
     let copied = crate::lifecycle::definition_copy_dir(&work_dir.join("attempt"), 0).join("ask.md");
     assert_eq!(fs::read_to_string(copied).unwrap(), "Look at apple.");
+}
+
+/// A clock that moves only when the node is waited on: each pause advances it by the pause.
+struct PausingClock(Mutex<Instant>);
+
+impl crate::detached::DetachedClock for PausingClock {
+    fn now(&self) -> Instant {
+        *self.0.lock().unwrap()
+    }
+
+    fn pause(&self, pause: std::time::Duration) {
+        *self.0.lock().unwrap() += pause;
+        std::thread::yield_now();
+    }
+}
+
+fn pausing_clock() -> Arc<dyn crate::detached::DetachedClock> {
+    Arc::new(PausingClock(Mutex::new(Instant::now())))
+}
+
+const USE_FLOW: &str = r#"
+schema = 1
+name = "flow"
+start = "shard"
+
+[nodes.shard]
+kind = "program"
+use = "shard_check"
+with = { target = "{{item}}" }
+max_minutes = 150
+output = { status = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// A host that serves the programs it was given and records the jobs it ran.
+struct FakeHost {
+    serves: Vec<String>,
+    jobs: Mutex<Vec<(String, crate::builtin_nodes::DetachedBuiltinJob)>>,
+}
+
+impl FakeHost {
+    fn serving(programs: &[&str]) -> Arc<Self> {
+        Arc::new(Self {
+            serves: programs.iter().map(|program| program.to_string()).collect(),
+            jobs: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+impl crate::detached::DetachedHost for FakeHost {
+    fn serves(&self, program: &str) -> bool {
+        self.serves.iter().any(|served| served == program)
+    }
+
+    fn run(
+        &self,
+        program: &str,
+        job: crate::builtin_nodes::DetachedBuiltinJob,
+    ) -> crate::builtin_nodes::DetachedBuiltinOutcome {
+        self.jobs.lock().unwrap().push((program.to_string(), job));
+        crate::builtin_nodes::DetachedBuiltinOutcome {
+            result: Some(json!({ "status": "green" })),
+            failure: None,
+            bundle: Some("bundle-of-shard".to_string()),
+        }
+    }
+}
+
+fn frozen_branch() -> bongos_workflow_model::state_doc::FrozenBranch {
+    bongos_workflow_model::state_doc::FrozenBranch {
+        run: "run-7".to_string(),
+        workflow: "flow".to_string(),
+        task_id: "task-9".to_string(),
+        branch: "task/feature".to_string(),
+        run_branch: "run/feature".to_string(),
+        label: "branch 3 of 'shard'".to_string(),
+        results: BTreeMap::from([("up".to_string(), json!({ "val": "frozen" }))]),
+    }
+}
+
+fn use_request(fixture: &Fixture, name: &str) -> DetachedNode {
+    let mut request = fixture.request(name);
+    request.definition = parse(USE_FLOW).unwrap();
+    request.node = "shard".to_string();
+    request.upstream.clear();
+    request.clock = Some(pausing_clock());
+    request
+}
+
+#[test]
+fn detached_builtin_runs_through_the_host_in_the_linked_worktree() {
+    let Some(fixture) = Fixture::new(FAILING) else {
+        return;
+    };
+    let host = FakeHost::serving(&["shard_check"]);
+    let mut request = use_request(&fixture, "host");
+    request.host = Some(host.clone());
+    request.task = Some("task-9".to_string());
+    request.repo = Some("owner/name".to_string());
+    request.base_branch = Some("main".to_string());
+    request.frozen = Some(frozen_branch());
+    request.builtin_frozen = Some("frozen-by-builtin".to_string());
+    let work_dir = request.work_dir.clone();
+    let finish = finished(fixture.run(request));
+
+    assert_eq!(finish.failure, None);
+    assert_eq!(finish.result, Some(json!({ "status": "green" })));
+    assert_eq!(finish.bundle.as_deref(), Some("bundle-of-shard"));
+    let jobs = host.jobs.lock().unwrap();
+    assert_eq!(jobs.len(), 1);
+    let (program, job) = &jobs[0];
+    assert_eq!(program, "shard_check");
+    assert_eq!(job.tree, work_dir.join("tree"));
+    assert_ne!(job.tree, work_dir);
+    assert_eq!(
+        fs::read_to_string(job.tree.join("tracked.txt")).unwrap(),
+        "tracked",
+        "the tree is the worktree cut at the commit"
+    );
+    assert_eq!(job.label, "branch 3 of 'shard'");
+    assert_eq!(job.item.as_deref(), Some("apple"));
+    assert_eq!(
+        job.with.get("target").and_then(|value| value.as_str()),
+        Some("apple")
+    );
+    assert_eq!(job.task.as_deref(), Some("task-9"));
+    assert_eq!(job.repo.as_deref(), Some("owner/name"));
+    assert_eq!(job.base_branch.as_deref(), Some("main"));
+    assert_eq!(job.frozen.as_deref(), Some("frozen-by-builtin"));
+    assert_eq!(job.code_repository, fixture.repo);
+    assert_eq!(job.deadline, std::time::Duration::from_secs(152 * 60));
+}
+
+#[test]
+fn detached_builtin_without_a_registration_or_a_host_is_unavailable() {
+    let Some(fixture) = Fixture::new(FAILING) else {
+        return;
+    };
+    let mut request = use_request(&fixture, "unregistered");
+    request.host = Some(FakeHost::serving(&["other"]));
+    match fixture.run(request) {
+        DetachedOutcome::Unavailable { reason } => {
+            assert!(reason.contains("shard_check"), "{reason}");
+        }
+        other => panic!("expected unavailable, got {other:?}"),
+    }
+    assert_nothing_left(&fixture, "unregistered");
+
+    let request = use_request(&fixture, "hostless");
+    assert!(matches!(
+        fixture.run(request),
+        DetachedOutcome::Unavailable { .. }
+    ));
+    assert_nothing_left(&fixture, "hostless");
+}
+
+#[test]
+fn detached_deadline_is_the_nodes_own_cap_and_a_grace() {
+    let definition = parse(USE_FLOW).unwrap();
+    let node = definition.node("shard").unwrap();
+    assert_eq!(
+        crate::detached::deadline_for(node, None),
+        std::time::Duration::from_secs(152 * 60)
+    );
+    assert_eq!(
+        crate::detached::deadline_for(node, Some(std::time::Duration::from_secs(5))),
+        std::time::Duration::from_secs(152 * 60),
+        "the node's own cap fires first"
+    );
+    let plain = parse(FLOW).unwrap();
+    let check = plain.node("check").unwrap();
+    assert_eq!(
+        crate::detached::deadline_for(check, None),
+        crate::detached::DEFAULT_DEADLINE
+    );
+    assert_eq!(
+        crate::detached::deadline_for(check, Some(std::time::Duration::from_secs(5))),
+        std::time::Duration::from_secs(5)
+    );
+}
+
+/// Writes the run and results of its state document to `doc.json` in its tree.
+const DUMPING: &str = "import json, os\n\
+state = json.load(open(os.environ['BONGOS_STATE']))\n\
+open('doc.json', 'w').write(json.dumps({'run': state['run'], 'results': state['results']}))\n\
+json.dump({'status': 'ready'}, open(os.environ['BONGOS_RESULT'], 'w'))\n";
+
+#[test]
+fn detached_program_branch_reads_its_frozen_document() {
+    let Some(fixture) = Fixture::new(DUMPING) else {
+        return;
+    };
+    let mut request = fixture.request("frozen_doc");
+    request.frozen = Some(frozen_branch());
+    request.clock = Some(pausing_clock());
+    let finish = finished(fixture.run(request));
+    assert_eq!(finish.failure, None, "{finish:?}");
+    let doc: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(finish.worktree.join("doc.json")).unwrap())
+            .unwrap();
+    assert_eq!(doc["run"]["id"], json!("run-7"));
+    assert_eq!(doc["run"]["task_id"], json!("task-9"));
+    assert_eq!(doc["run"]["branch"], json!("task/feature"));
+    assert_eq!(doc["run"]["run_branch"], json!("run/feature"));
+    assert_eq!(doc["results"]["up"], json!({ "val": "frozen" }));
+    assert_ne!(doc["run"]["id"], json!("detached"));
+    assert_ne!(doc["run"]["task_id"], json!("detached"));
 }

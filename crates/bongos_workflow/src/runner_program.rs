@@ -356,6 +356,9 @@ pub struct ProgramNode {
     /// and the credential helper naming that variable, put in git's environment configuration.
     /// `None` leaves git's environment as it is.
     pub git_credential: Option<crate::repo_access::GitCredential>,
+    /// The branch of a spread fan-out the try runs for, in words (`branch 3 of 'shard'`); its time
+    /// cap names it. `None` for every other try.
+    pub branch_label: Option<String>,
 }
 
 impl ProgramNode {
@@ -628,12 +631,13 @@ pub fn classify(
         Err(Failure::new(reason, Some(key.clone()), detail))
     };
     if exit == Exit::TimedOut {
+        let cap = minutes(node.caps.max_time);
         return fail(
             FailureReason::TimeCapHit,
-            format!(
-                "stopped at the time cap of {} (max_minutes)",
-                minutes(node.caps.max_time)
-            ),
+            match &node.branch_label {
+                Some(label) => format!("{label} stopped at its time limit of {cap} (max_minutes)"),
+                None => format!("stopped at the time cap of {cap} (max_minutes)"),
+            },
         );
     }
     if output_capped {
