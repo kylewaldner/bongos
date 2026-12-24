@@ -2184,7 +2184,7 @@ fn a_start_word_for_a_checkout_starts_a_host() {
     );
 }
 
-const GITHUB_VERBS: [&str; 9] = [
+const GITHUB_VERBS: [&str; 10] = [
     "requirements",
     "status",
     "dispatch",
@@ -2194,6 +2194,7 @@ const GITHUB_VERBS: [&str; 9] = [
     "verify-job",
     "branch",
     "cache-key",
+    "warm",
 ];
 
 #[test]
@@ -2319,7 +2320,7 @@ fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
         .filter(|verb| {
             !matches!(
                 *verb,
-                "job" | "dispatch" | "verify-job" | "finish" | "branch" | "cache-key"
+                "job" | "dispatch" | "verify-job" | "finish" | "branch" | "cache-key" | "warm"
             )
         })
         .collect();
@@ -2568,6 +2569,109 @@ fn github_cache_key_with_no_writer_starts_a_host() {
 }
 
 #[test]
+fn github_warm_needs_a_profile_and_a_phase_and_starts_nothing_without_them() {
+    for words in [
+        "github warm",
+        "github warm --profile ci",
+        "github warm --phase build",
+        "github warm --profile ci --phase nap",
+    ] {
+        let fake = Fake::new();
+        let outcome = fake.run(words);
+        assert_eq!(outcome.code, EXIT_USAGE, "{words}");
+        assert!(
+            outcome.stderr.contains("--p"),
+            "{words}: {}",
+            outcome.stderr
+        );
+        assert!(fake.log().is_empty(), "{words}: {:?}", fake.log());
+    }
+}
+
+/// A machine whose writer answers `warm` with `answer`, whose environment holds a token and an
+/// output file in `dir`.
+fn warm_fake(dir: &Path, answer: Result<Value, RequestError>) -> Fake {
+    let mut fake = Fake::new().with_writer(host_writer()).replying(move |_| {
+        answer
+            .clone()
+            .map(|answer| json!({ "message": answer.to_string() }))
+    });
+    fake.vars = Some(std::collections::BTreeMap::from([
+        ("APP_TOKEN".to_string(), CACHE_TOKEN.to_string()),
+        (
+            "GITHUB_OUTPUT".to_string(),
+            dir.join("output").display().to_string(),
+        ),
+    ]));
+    fake
+}
+
+#[test]
+fn github_warm_asks_the_host_for_the_profile_alone_and_fails_on_a_plan_that_does_not_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let fake = warm_fake(dir.path(), Ok(json!({ "plan_error": "profile.toml: bad" })));
+    let outcome = fake.run("github warm --profile ci --phase checkout");
+    assert_ne!(outcome.code, EXIT_DONE, "{outcome:?}");
+    assert!(
+        outcome.stderr.contains("plan could not be loaded"),
+        "{outcome:?}"
+    );
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(namespace, "github");
+    assert_eq!(payload["verb"], "warm");
+    assert_eq!(payload["profile"], "ci");
+    let sent_text = format!("{sent:?}");
+    assert!(!sent_text.contains(CACHE_TOKEN), "{sent_text}");
+    assert!(!sent_text.contains("output"), "{sent_text}");
+    assert!(!dir.path().join("output").exists());
+}
+
+#[test]
+fn github_warm_a_refusal_or_an_unreadable_answer_exits_non_zero_with_nothing_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let refused = warm_fake(
+        dir.path(),
+        Err(RequestError::Refused("refused: in a transaction".into())),
+    );
+    let outcome = refused.run("github warm --profile ci --phase build");
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert!(!dir.path().join("output").exists());
+
+    let other = Fake::new().with_writer(host_writer());
+    let outcome = other.run("github warm --profile ci --phase checkout");
+    assert_eq!(outcome.code, EXIT_PROTOCOL, "{outcome:?}");
+    assert!(outcome.stderr.contains("not JSON"), "{outcome:?}");
+}
+
+#[test]
+fn github_warm_with_no_writer_starts_a_host() {
+    let fake = Fake::new();
+    fake.run("github warm --profile ci --phase checkout");
+    assert!(
+        fake.log()[0].starts_with("start_host p1 bongos github warm hand_over=false"),
+        "{:?}",
+        fake.log()
+    );
+}
+
+#[test]
+fn github_warm_parses_with_the_project_profile_and_phase() {
+    let args = std::iter::once("bongos")
+        .chain("github warm --project /p --profile ci --phase build".split_whitespace());
+    let parsed = LanesCli::try_parse_from(args).unwrap();
+    assert_eq!(parsed.project.as_deref(), Some("/p"));
+    let Word::Github {
+        verb: GithubWord::Warm { args },
+    } = parsed.word
+    else {
+        panic!("not a warm word");
+    };
+    assert_eq!(args, ["--profile", "ci", "--phase", "build"]);
+}
+
+#[test]
 fn github_cache_key_parses_with_the_project_and_profile() {
     let args = std::iter::once("bongos")
         .chain("github cache-key --project /p --profile ci".split_whitespace());
@@ -2785,6 +2889,7 @@ fn a_hosted_process_on_a_checkout_under_local_authority_is_refused_before_any_ho
         "github dispatch",
         "github verify-job --nonce n",
         "github cache-key --profile ci",
+        "github warm --profile ci --phase checkout",
         "github finish",
         "github branch --request f0123456789abcdef0123 --round 1 --index 0",
     ] {
