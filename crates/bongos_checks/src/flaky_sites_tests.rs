@@ -47,7 +47,20 @@ async fn local_record(
     let report = world.run(cx, world.only(&["suite"])).await;
     cx.run_until_parked();
     assert_eq!(report.results()[0].verdict, Verdict::Fail);
-    world.records("suite").remove(0)
+    let records = world.records("suite");
+    let failed: Vec<&EvidenceRecord> = records
+        .iter()
+        .filter(|record| {
+            record.verdict == Verdict::Fail
+                && record
+                    .variant
+                    .params
+                    .as_ref()
+                    .is_none_or(|params| !params.flaky_rerun)
+        })
+        .collect();
+    assert_eq!(failed.len(), 1, "{records:?}");
+    failed[0].clone()
 }
 
 #[gpui::test]
@@ -76,7 +89,8 @@ async fn a_registered_flake_gets_an_outcome_at_every_check_site(cx: &mut TestApp
     assert_eq!(outcome.failure, None, "{outcome:?}");
     sites.push(("detached node, with item", failed_record(&outcome, "shard")));
 
-    // A fan of checks adopted from a bundle.
+    // A fan of checks adopted from a bundle. Adoption classifies nothing: the branch classified
+    // the failure when it ran, so this row checks that adoption carries the outcome through.
     let adopted = adopt(&node, cx, 1, &bundle(vec![branch_record("rec-a")])).await;
     assert!(adopted.is_ok(), "{adopted:?}");
     cx.run_until_parked();
@@ -85,11 +99,15 @@ async fn a_registered_flake_gets_an_outcome_at_every_check_site(cx: &mut TestApp
         .into_iter()
         .find(|record| record.id == "rec-a")
         .expect("the adopted record");
-    sites.push(("adopted fan bundle", adopted_record));
+    sites.push((
+        "adopted fan bundle (outcome carried through)",
+        adopted_record,
+    ));
 
     assert_eq!(sites.len(), 4);
     for (site, record) in &sites {
         assert_eq!(record.verdict, Verdict::Fail, "{site}: {record:?}");
+        assert!(!record.failing.is_empty(), "{site}: {record:?}");
         let outcome = record
             .flaky
             .as_ref()
