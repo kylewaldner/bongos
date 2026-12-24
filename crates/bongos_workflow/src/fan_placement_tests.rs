@@ -1651,6 +1651,7 @@ impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
     fn adopt(
         &self,
         _key: &NodeKey,
+        _task: Option<&str>,
         _bundle: &str,
         _cx: &mut gpui::App,
     ) -> gpui::Task<Result<Value, String>> {

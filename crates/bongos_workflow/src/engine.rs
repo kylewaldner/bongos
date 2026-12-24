@@ -1065,8 +1065,11 @@ impl WorkflowEngine {
                 .program
                 .as_deref()
                 .and_then(|program| builtins.get(program));
+            let run_task = self.lifecycle().task_of(&adoption.run).map(str::to_string);
             let task = match builtin {
-                Some(builtin) => builtin.adopt(&adoption.key, &adoption.bundle, cx),
+                Some(builtin) => {
+                    builtin.adopt(&adoption.key, run_task.as_deref(), &adoption.bundle, cx)
+                }
                 None => gpui::Task::ready(Err(format!(
                     "no built-in '{}' is registered to adopt it",
                     adoption.program.as_deref().unwrap_or_default()

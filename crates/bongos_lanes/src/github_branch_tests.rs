@@ -564,6 +564,7 @@ impl bongos_workflow::builtin_nodes::DetachedBuiltin for FakeBuiltin {
     fn adopt(
         &self,
         _key: &NodeKey,
+        _task: Option<&str>,
         _bundle: &str,
         _cx: &mut App,
     ) -> Task<std::result::Result<Value, String>> {

@@ -228,9 +228,13 @@ pub trait DetachedBuiltin: Send + Sync + 'static {
     /// crash before the key's finish is appended, the placement's news is replayed and the same
     /// bundle is adopted again. A second adoption must give the same result and leave the same
     /// state as the first (it finds the work it already took in, and does not take it twice).
+    ///
+    /// `task` is the task of the run the key belongs to (`None` when the engine does not know
+    /// it); a bundle that names another task is refused.
     fn adopt(
         &self,
         key: &NodeKey,
+        task: Option<&str>,
         bundle: &str,
         cx: &mut App,
     ) -> gpui::Task<Result<serde_json::Value, String>>;

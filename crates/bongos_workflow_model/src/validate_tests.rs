@@ -1831,7 +1831,7 @@ fn spread_branch_builtin_other_than_checks_is_refused() {
         &kinds_context(None),
         Some("plan"),
         "to = [\"sync\"]",
-        "spread: branch 'sync' is a builtin that writes to the project or reads the engine; spreading it needs workflow project writes",
+        "spread: branch 'sync' is the builtin 'merge', which cannot write to the project in a spread branch",
     );
 }
 

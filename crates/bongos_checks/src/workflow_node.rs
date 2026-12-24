@@ -745,7 +745,13 @@ impl DetachedBuiltin for ChecksNode {
     /// is kept as it is, and a bundle with one present appends no history: adopting a bundle
     /// again changes nothing. Each record is marked with the branch it came from, so it
     /// satisfies no task row. Resolves with the result the branch reported.
-    fn adopt(&self, key: &NodeKey, bundle: &str, cx: &mut App) -> Task<Result<Value, String>> {
+    fn adopt(
+        &self,
+        key: &NodeKey,
+        run_task: Option<&str>,
+        bundle: &str,
+        cx: &mut App,
+    ) -> Task<Result<Value, String>> {
         let bundle = match EvidenceBundle::parse(bundle) {
             Ok(bundle) => bundle,
             Err(error) => {
@@ -773,6 +779,13 @@ impl DetachedBuiltin for ChecksNode {
             return Task::ready(Err(
                 "the evidence bundle holds records of more than one task".to_string(),
             ));
+        }
+        if let Some(run_task) = run_task
+            && run_task != task_id
+        {
+            return Task::ready(Err(format!(
+                "the evidence bundle is of task {task_id}, not of the run's task {run_task}"
+            )));
         }
         let Some(engine) = self.engine.upgrade() else {
             return Task::ready(Err("the checks engine is not running".to_string()));
@@ -949,6 +962,15 @@ async fn adopted_registry(task: &TaskChecks, records: &[EvidenceRecord]) -> Opti
     registry_at(&pin)
 }
 
+/// Whether `id` is one plain path component: not empty, no separator, not `.` or `..`.
+fn is_plain_component(id: &str) -> bool {
+    let mut components = std::path::Path::new(id).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(std::path::Component::Normal(_)), None)
+    ) && !id.contains(['/', '\\'])
+}
+
 /// The records of `bundle` as this engine keeps them: marked with `origin` (unless they carry
 /// one), their output tails written into the task's output folder. A record in `present` is
 /// left as it is, its output untouched.
@@ -959,6 +981,16 @@ fn local_records(
     origin: Origin,
 ) -> Result<Vec<EvidenceRecord>, String> {
     let mut records = Vec::with_capacity(bundle.records.len());
+    if let Some(bad) = bundle
+        .records
+        .iter()
+        .find(|record| !is_plain_component(&record.id))
+    {
+        return Err(format!(
+            "the evidence bundle holds a record id that is not a plain name: {:?}",
+            bad.id
+        ));
+    }
     for record in &bundle.records {
         let mut record = record.clone();
         record.origin.get_or_insert_with(|| origin.clone());

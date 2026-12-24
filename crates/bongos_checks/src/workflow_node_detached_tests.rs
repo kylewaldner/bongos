@@ -631,7 +631,7 @@ pub(crate) async fn adopt(
     index: u32,
     bundle: &str,
 ) -> Result<Value, String> {
-    cx.update(|cx| node.adopt(&branch_key(index), bundle, cx))
+    cx.update(|cx| node.adopt(&branch_key(index), Some(TASK), bundle, cx))
         .await
 }
 
@@ -762,6 +762,48 @@ async fn adoption_needs_no_tree_and_files_nothing_without_a_registry(cx: &mut Te
     assert!(records[1].flaky.is_some());
     assert_eq!(evidence_of(&queue, "fixes#1"), ["rec-a"]);
     assert!(pending_in(&world.writer()).is_empty());
+}
+
+#[gpui::test]
+async fn a_bundle_with_a_record_id_that_escapes_the_output_folder_is_refused(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, _clock, _queue) = world(cx);
+    let node = node(&world, cx);
+    let outside = world.root().join("outside");
+    for (index, id) in [
+        (1, "../x".to_string()),
+        (2, outside.to_string_lossy().into_owned()),
+        (3, "a/b".to_string()),
+        (4, "..".to_string()),
+    ] {
+        let adopted = adopt(&node, cx, index, &bundle(vec![branch_record(&id)])).await;
+        assert!(adopted.is_err(), "{id}: {adopted:?}");
+    }
+    assert!(world.records("suite").is_empty());
+    assert!(!outside.exists());
+    assert!(!world.root().join("x").exists());
+}
+
+#[gpui::test]
+async fn a_bundle_of_another_task_than_the_runs_is_refused(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (world, _clock, _queue) = world(cx);
+    let node = node(&world, cx);
+    let adopted = cx
+        .update(|cx| {
+            node.adopt(
+                &branch_key(1),
+                Some("another-task"),
+                &bundle(vec![branch_record("rec-a")]),
+                cx,
+            )
+        })
+        .await;
+    let refusal = adopted.unwrap_err();
+    assert!(refusal.contains("another-task"), "{refusal}");
+    assert!(world.records("suite").is_empty());
 }
 
 /// The `shard` row of the task's Checks section.
