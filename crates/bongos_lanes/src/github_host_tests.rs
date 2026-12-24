@@ -1106,6 +1106,80 @@ fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
     assert_eq!(spread_limit(), None);
 }
 
+#[test]
+fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
+    use crate::github_host::settings_of_file_placed;
+    use bongos_workflow::WorkflowsSettings;
+    use bongos_workflow_model::definition::AgentKind;
+    use bongos_workflow_model::definition::parse;
+    use bongos_workflow_model::validate;
+    use std::collections::BTreeSet;
+
+    const FIXTURE: &str = include_str!("../../bongos_workflow_model/test-fixtures/valid.toml");
+    const ROUTE: &str =
+        "routes = [{ fan_out = { over = \"items\", to = \"implement_item\", width = 8 } }]";
+    const FILES: [&str; 6] = [
+        "triage.md",
+        "plan.md",
+        "implement_item.md",
+        "run_tests.py",
+        "fix.md",
+        "review.md",
+    ];
+    let program = |minutes: u32| {
+        format!(
+            "\n[nodes.lint]\nkind = \"program\"\nscript = \"run_tests.py\"\nlanguage = \"python\"\nmax_minutes = {minutes}\npermissions = {{ commands = [\"cargo\"], network = [], mcp = [] }}\noutput = {{ status = {{ type = \"choice\", values = [\"pass\", \"fail\"] }} }}\nroutes = [{{ to = \"test\" }}]\n"
+        )
+    };
+    assert_eq!(FIXTURE.matches(ROUTE).count(), 1);
+    // The messages about the branch's max_minutes under the context read from the settings.
+    let refusals = |minutes: u32| -> Vec<String> {
+        let text = FIXTURE.replacen(ROUTE, "routes = [{ to = [\"lint\"], spread = true }]", 1)
+            + &program(minutes);
+        let settings = WorkflowsSettings {
+            fan_out_checks: true,
+            ..WorkflowsSettings::default()
+        };
+        let mut context = settings.validation_context();
+        assert!(context.spread_kinds);
+        context.files = FILES.iter().map(|file| file.to_string()).collect();
+        context.mcp_servers = BTreeMap::from([
+            (AgentKind::Claude, BTreeSet::from(["github".to_string()])),
+            (AgentKind::Codex, BTreeSet::from(["linear".to_string()])),
+        ]);
+        validate(&parse(&text).unwrap(), &context)
+            .iter()
+            .filter(|diagnostic| diagnostic.message.contains("max_minutes"))
+            .map(ToString::to_string)
+            .collect()
+    };
+
+    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let hosted = "schema = 1\n[fan]\njob_minutes = 180\n";
+    assert!(matches!(
+        settings_of_file_placed(Some(hosted)),
+        Some(Some(_))
+    ));
+    assert_eq!(refusals(150), Vec::<String>::new());
+    let over = refusals(200);
+    assert_eq!(over.len(), 1, "{over:?}");
+    assert!(
+        over[0].contains("above the ceiling 180 (fan.job_minutes)"),
+        "{over:?}"
+    );
+
+    // With no file only the user ceiling applies.
+    assert_eq!(settings_of_file_placed(None), Some(None));
+    assert_eq!(refusals(200), Vec::<String>::new());
+    let over = refusals(400);
+    assert_eq!(over.len(), 1, "{over:?}");
+    assert!(
+        over[0].contains("above the ceiling 360 (workflows.ceilings.spread_max_minutes)"),
+        "{over:?}"
+    );
+    assert!(!over[0].contains("fan.job_minutes"));
+}
+
 #[gpui::test]
 fn an_unreadable_hosted_file_keeps_the_last_good_settings(cx: &mut TestAppContext) {
     use crate::github_host::{hosted_settings_read_kept, on_hosted_settings};

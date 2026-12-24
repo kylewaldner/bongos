@@ -130,6 +130,25 @@ fn the_validation_context_carries_the_ceilings_and_allow_network(cx: &mut TestAp
     assert!(default.allow_network);
 }
 
+#[gpui::test]
+fn the_validation_context_carries_spread_kinds_and_the_spread_ceiling(cx: &mut TestAppContext) {
+    let user = r#"{
+        "github_lanes": { "fan_out_checks": true },
+        "workflows": { "ceilings": { "spread_max_minutes": 77 } }
+    }"#;
+    let settings = cx.update(|cx| read(user, cx));
+    assert!(settings.fan_out_checks);
+    let context = settings.validation_context_with(None);
+    assert!(context.spread_kinds);
+    assert_eq!(context.ceilings.spread_max_minutes, 77);
+
+    let default = cx.update(|cx| read("{}", cx));
+    assert!(!default.fan_out_checks);
+    let context = default.validation_context_with(None);
+    assert!(!context.spread_kinds);
+    assert_eq!(context.ceilings.spread_max_minutes, 360);
+}
+
 #[test]
 fn the_validation_context_with_carries_the_spread_limit_and_nothing_else() {
     use bongos_workflow_model::{SpreadLimit, ValidationContext};

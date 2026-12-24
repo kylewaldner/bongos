@@ -57,6 +57,9 @@ pub struct WorkflowsSettings {
     /// The secret patterns the tool-call policy hook stops on: `project_repository.secret_patterns`
     /// and `unattended_runs.unattended.secret_patterns`, each named by its list.
     pub policy_secret_patterns: Vec<PatternList>,
+    /// `github_lanes.fan_out_checks`: while on, validation lets a program node spread (the
+    /// spread kinds and their limits are checked).
+    pub fan_out_checks: bool,
 }
 
 impl WorkflowsSettings {
@@ -71,6 +74,7 @@ impl WorkflowsSettings {
     pub fn validation_context_with(&self, limit: Option<SpreadLimit>) -> ValidationContext {
         ValidationContext {
             spread_limit: limit,
+            spread_kinds: self.fan_out_checks,
             ceilings: self.ceilings.clone(),
             fan_out_width: self.limits.fan_out_width,
             loop_bound: Some(self.limits.loop_bound),
@@ -105,6 +109,7 @@ impl Default for WorkflowsSettings {
                 .map(|pattern| pattern.to_string())
                 .collect(),
             unattended_rules: UnattendedRules::default(),
+            fan_out_checks: false,
             policy_secret_patterns: vec![
                 PatternList::new(
                     secrets::PROJECT_LIST,
@@ -144,6 +149,11 @@ impl Settings for WorkflowsSettings {
             .unwrap_or_default();
         let unattended_patterns = limits.secret_patterns.clone().unwrap_or_default();
         Self {
+            fan_out_checks: content
+                .github_lanes
+                .as_ref()
+                .and_then(|lanes| lanes.fan_out_checks)
+                .unwrap_or(false),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),
                 PatternList::new(secrets::UNATTENDED_LIST, &unattended_patterns),
