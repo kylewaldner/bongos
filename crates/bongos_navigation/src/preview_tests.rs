@@ -1232,11 +1232,18 @@ async fn a_recently_closed_row_in_the_switcher_previews_with_a_header_but_no_bad
         .update(|window, cx| switcher::start(&workspace, window, cx))
         .expect("the switcher opens");
     cx.run_until_parked();
-    type_input(&handle, "Alpha", cx);
+    // With no registry rows, the closed file is the first row, so it previews as the switcher
+    // opens. The frames drawn while typing reuse the pane's cached paint, which records no debug
+    // bounds, so the header is checked on the frame that painted it.
+    assert_eq!(selected_path(&handle, cx).as_deref(), Some("Alpha.kt"));
     assert_eq!(header_path(&pane, cx).as_deref(), Some("Alpha.kt"));
     assert!(!has_badge(&pane, cx));
     assert!(header_drawn(cx), "the header is drawn");
     assert!(!badge_drawn(cx), "no preview badge");
+
+    type_input(&handle, "Alpha", cx);
+    assert_eq!(header_path(&pane, cx).as_deref(), Some("Alpha.kt"));
+    assert!(!has_badge(&pane, cx));
 
     cx.dispatch_action(minibuffer::Cancel);
     cx.run_until_parked();
