@@ -526,8 +526,12 @@ fn the_build_runs_with_no_credential_helper_in_the_clone() {
     let (code, log) = fixture.run(Phase::Build, &request, &vars);
     assert_eq!(code, 0, "{log}");
     let seen = fs::read_to_string(fixture.clone_dir().join("helper-seen")).unwrap();
-    assert_eq!(seen, "");
-    assert!(!fs::read_to_string(&config).unwrap().contains("helper"));
+    assert_eq!(seen, "\n");
+    assert!(
+        !fs::read_to_string(&config)
+            .unwrap()
+            .contains("--git-credential")
+    );
 }
 
 #[test]

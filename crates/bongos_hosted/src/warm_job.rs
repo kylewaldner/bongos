@@ -24,7 +24,7 @@
 //! its output. The phase sets no timeout of its own, and the word does not enforce
 //! [`WarmRun::minutes`]: the workflow generator emits it as the step's `timeout-minutes`, and that
 //! timeout bounds the phase. Before the command runs, the clone's `credential.helper` (written by
-//! the checkout phase) is removed, so the build has no git credential.
+//! the checkout phase) is replaced with an empty entry, so the build has no git credential.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -426,12 +426,20 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
-/// Removes every `credential.helper` from the clone's own configuration, so the build command
-/// has none. Git exits 5 when no such key is set, which is fine.
-async fn remove_credential_helper(clone: &Path) -> Result<(), String> {
+/// Replaces every `credential.helper` of the clone's own configuration with one empty entry, so
+/// the build command has no git credential: the empty entry makes git ignore the user's and
+/// system helpers too, and the headless helper the checkout wrote is gone. Git exits 0 whether
+/// or not the key was set.
+async fn blank_credential_helper(clone: &Path) -> Result<(), String> {
     let git = SafeGit::new(&clone.join(".git"), clone);
     let mut command = git
-        .command(&["config", "--local", "--unset-all", "credential.helper"])
+        .command(&[
+            "config",
+            "--local",
+            "--replace-all",
+            "credential.helper",
+            "",
+        ])
         .await
         .map_err(|error| error.to_string())?;
     let output = command
@@ -442,9 +450,9 @@ async fn remove_credential_helper(clone: &Path) -> Result<(), String> {
         .await
         .map_err(|error| format!("cannot run git: {error}"))?;
     match output.status.code() {
-        Some(0) | Some(5) => Ok(()),
+        Some(0) => Ok(()),
         _ => Err(format!(
-            "removing the credential helper of {}: {}",
+            "blanking the credential helper of {}: {}",
             clone.display(),
             String::from_utf8_lossy(&output.stderr).trim()
         )),
@@ -480,7 +488,7 @@ pub(crate) async fn build_with(
     let log_err = log
         .try_clone()
         .map_err(|error| format!("opening {}: {error}", log_path.display()))?;
-    remove_credential_helper(&clone).await?;
+    blank_credential_helper(&clone).await?;
     let env = build_env(base, &run.env, &request.secrets);
     let mut command = util::command::new_command("/bin/sh");
     command
