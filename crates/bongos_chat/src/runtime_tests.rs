@@ -1570,6 +1570,46 @@ async fn test_launch_seam_error_launches_without_the_extras(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+async fn test_a_table_derived_claude_cap_set_gets_the_mcp_config(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let probe = install_seam(Ok(()), cx);
+    let caps = ClaudeAdapter::new("claude").capabilities(Some("2.1.319 (Claude Code)"));
+    let id = launch_with_caps(&h, Agent::Claude, caps, cx).await;
+
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 1);
+    assert!(h.runtime_root.join(&id).join("mcp-test.json").exists());
+    assert_eq!(
+        flag_value(&h.logged("claude", "arg"), "--mcp-config").as_deref(),
+        Some("mcp-test.json")
+    );
+}
+
+async fn launch_table_version_without_the_seam(version: Option<&str>, cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let probe = install_seam(Ok(()), cx);
+    let caps = ClaudeAdapter::new("claude").capabilities(version);
+    let id = launch_with_caps(&h, Agent::Claude, caps, cx).await;
+
+    assert_eq!(probe.calls.load(Ordering::SeqCst), 0, "{version:?}");
+    assert!(!h.runtime_root.join(&id).join("mcp-test.json").exists());
+    assert!(
+        !h.logged("claude", "arg")
+            .contains(&"--mcp-config".to_string()),
+        "{version:?}"
+    );
+}
+
+#[gpui::test]
+async fn test_an_older_claude_version_launches_without_the_seam(cx: &mut TestAppContext) {
+    launch_table_version_without_the_seam(Some("2.1.318"), cx).await;
+}
+
+#[gpui::test]
+async fn test_an_unknown_claude_version_launches_without_the_seam(cx: &mut TestAppContext) {
+    launch_table_version_without_the_seam(None, cx).await;
+}
+
+#[gpui::test]
 async fn test_a_cli_without_mcp_config_gets_nothing_from_the_seam(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;
     let probe = install_seam(Ok(()), cx);
