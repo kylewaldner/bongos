@@ -57,6 +57,11 @@ pub fn classify(exit: Option<i32>, stderr: &str) -> ForgeError {
     if has(&["http 403", "resource not accessible by integration"]) {
         return ForgeError::Forbidden;
     }
+    // `gh issue create` refusing an assignee says "could not assign user: 'x' not found"; that
+    // is no missing resource, so it stays `Other` with its text.
+    if has(&["could not assign user"]) {
+        return ForgeError::Other(stderr.trim().to_string());
+    }
     if has(&["http 404", "not found", "could not resolve to a"]) {
         return ForgeError::NotFound;
     }

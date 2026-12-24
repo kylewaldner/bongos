@@ -767,19 +767,26 @@ impl Forge for FakeForge {
             v([repo.to_string(), request.title.clone()]),
         )?;
         let host = inner.hosts.entry(repo.to_string()).or_default();
-        if request
+        // The failures carry `gh issue create`'s own text through the real classification.
+        if let Some(label) = request
             .labels
             .iter()
-            .any(|label| !host.labels.contains(label))
+            .find(|label| !host.labels.contains(*label))
         {
-            return Err(ForgeError::NotFound);
+            return Err(crate::classify(
+                Some(1),
+                &format!("could not add label: '{label}' not found"),
+            ));
         }
         if let Some(user) = request
             .assignees
             .iter()
             .find(|user| host.refused_assignees.contains(*user))
         {
-            return Err(ForgeError::Other(format!("assignee refused: {user}")));
+            return Err(crate::classify(
+                Some(1),
+                &format!("could not assign user: '{user}' not found"),
+            ));
         }
         let number = host.issues.len() as u64 + 1;
         let info = IssueInfo {
