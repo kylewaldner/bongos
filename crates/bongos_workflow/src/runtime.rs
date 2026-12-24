@@ -1621,13 +1621,13 @@ impl<R: Runner> Runtime<R> {
     }
 
     /// The limits for run `index`: the current ones with the loop bound of the run's attempt, and
-    /// every spread offered to [`Self::spread`], which keeps it here (logging `FanKept`) when no
-    /// placement is set or a drain is in force, so a kept branch reads the same frozen document
-    /// as a placed one.
+    /// every spread offered to [`Self::spread`] unless a drain is in force (a drain only postpones
+    /// placement); a spread with no placement set is kept here (logging `FanKept`), so a kept
+    /// branch reads the same frozen document as a placed one.
     fn limits_for(&self, index: usize) -> Limits {
         Limits {
             loop_bound: self.runs[index].loop_bound,
-            place_spread: true,
+            place_spread: !self.draining,
             ..self.limits
         }
     }

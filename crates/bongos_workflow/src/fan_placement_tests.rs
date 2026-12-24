@@ -799,7 +799,7 @@ fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
 
     let events = events(&runtime);
     assert_eq!(placed_count(&events), 0);
-    assert_eq!(kept_reason(&events), None);
+    assert_eq!(kept_reason(&events), Some("no placement seam".to_string()));
     assert_eq!(started_each(&runtime), keys());
     assert_eq!(
         runtime.state(RUN).unwrap().lifecycle(),
