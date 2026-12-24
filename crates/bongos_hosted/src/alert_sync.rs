@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_forge::{CallOptions, Forge, ForgeError, IssueInfo, IssueRequest, RepoRef};
 use bongos_hosted_model::Alerts;
+
+pub use crate::alert_needs::Collected;
 use bongos_hosted_model::alerts::{
     ALERT_LABEL, AlertsRecord, Marker, Need, NeedKind, OpenIssue, Scrub, SyncFacts,
     SyncOutcome as Outcome, comment_due, evidence_hash, marker, parse_marker, render_body,
@@ -25,14 +27,6 @@ pub const ALERT_CALLS_PER_PASS: u32 = 40;
 
 /// Why an issue of a gone need is closed.
 const GONE_REASON: &str = "the last pass no longer found this need";
-
-/// The needs of one pass and the kinds whose every source was read.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct Collected {
-    pub needs: Vec<Need>,
-    /// Only an issue of a complete kind is ever closed.
-    pub complete: BTreeSet<NeedKind>,
-}
 
 /// A count of the calls a sync may still make.
 #[derive(Debug, Clone, PartialEq, Eq)]
