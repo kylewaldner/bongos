@@ -164,6 +164,21 @@ pub fn queue_push_output(line: usize) -> Vec<OutputField> {
     ]
 }
 
+/// The fixed output of a `record-append` node, on `line`: `record`, the appended line's `seq` and
+/// `at`, as data.
+pub fn record_append_output(line: usize) -> Vec<OutputField> {
+    vec![fixed_field(line, "record", FieldType::Data)]
+}
+
+/// The fixed output of a `record-read` node, every field on `line`: `records`, the lines read as
+/// data, and their `count`.
+pub fn record_read_output(line: usize) -> Vec<OutputField> {
+    vec![
+        fixed_field(line, "records", FieldType::Data),
+        fixed_field(line, "count", FieldType::Number),
+    ]
+}
+
 /// The fixed output of the shipped program `program`, when it has one.
 pub fn fixed_output(program: &str, line: usize) -> Option<Vec<OutputField>> {
     match program {
@@ -172,6 +187,8 @@ pub fn fixed_output(program: &str, line: usize) -> Option<Vec<OutputField>> {
         SLACK_POST_PROGRAM => Some(slack_post_output(line)),
         crate::validate::DOCUMENT_WRITE => Some(document_write_output(line)),
         crate::validate::QUEUE_PUSH => Some(queue_push_output(line)),
+        crate::validate::RECORD_APPEND => Some(record_append_output(line)),
+        crate::validate::RECORD_READ => Some(record_read_output(line)),
         _ => None,
     }
 }

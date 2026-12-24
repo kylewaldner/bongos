@@ -43,3 +43,82 @@ async fn with_no_sink_set_writes_say_project_writes_are_off(cx: &mut TestAppCont
     assert_eq!(refusal, StepPushRefusal::Off);
     assert_eq!(refusal.to_string(), "project writes are off");
 }
+
+#[test]
+fn record_contracts_round_trip_through_json() {
+    let append = RecordAppend {
+        log: "deploys".into(),
+        fields: serde_json::json!({"ok": true, "n": 3}),
+        id: "req-1".into(),
+    };
+    let json = serde_json::to_string(&append).unwrap();
+    assert_eq!(serde_json::from_str::<RecordAppend>(&json).unwrap(), append);
+
+    let receipt = RecordReceipt {
+        seq: 7,
+        at: "2026-01-02T03:04:05Z".parse().unwrap(),
+    };
+    let json = serde_json::to_string(&receipt).unwrap();
+    assert_eq!(
+        serde_json::from_str::<RecordReceipt>(&json).unwrap(),
+        receipt
+    );
+
+    for refusal in [
+        RecordRefusal::Off,
+        RecordRefusal::Name,
+        RecordRefusal::TooLarge,
+        RecordRefusal::NotObject,
+        RecordRefusal::TooManyLogs,
+        RecordRefusal::Contended,
+        RecordRefusal::Unreachable("no route".into()),
+        RecordRefusal::Other("odd".into()),
+    ] {
+        let json = serde_json::to_string(&refusal).unwrap();
+        assert_eq!(
+            serde_json::from_str::<RecordRefusal>(&json).unwrap(),
+            refusal
+        );
+    }
+}
+
+#[gpui::test]
+async fn with_no_record_sink_set_an_append_says_records_are_off(cx: &mut TestAppContext) {
+    let append = RecordAppend {
+        log: "deploys".into(),
+        fields: serde_json::json!({}),
+        id: "req-1".into(),
+    };
+    let refusal = cx
+        .update(|cx| append_record(append, cx))
+        .await
+        .expect_err("refused");
+    assert_eq!(refusal, RecordRefusal::Off);
+    assert_eq!(refusal.to_string(), "records are off (workflows.records)");
+}
+
+#[test]
+fn record_fields_scrubs_nested_keys_and_values() {
+    struct Mask;
+    impl HostedWriteFilter for Mask {
+        fn document_content(&self, content: String) -> String {
+            content
+        }
+        fn text(&self, text: &str) -> String {
+            text.replace("secret", "***")
+        }
+    }
+    let scrubbed = Mask.record_fields(serde_json::json!({
+        "secret-key": "a secret value",
+        "n": 1,
+        "nested": {"inner": ["secret", {"secret": "x", "keep": null}], "flag": true},
+    }));
+    assert_eq!(
+        scrubbed,
+        serde_json::json!({
+            "***-key": "a *** value",
+            "n": 1,
+            "nested": {"inner": ["***", {"***": "x", "keep": null}], "flag": true},
+        })
+    );
+}
