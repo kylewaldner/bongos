@@ -913,7 +913,10 @@ async fn an_unreachable_landing_on_a_hosted_job_reads_without_the_log_name(
         .await
         .unwrap_err();
 
-    assert!(matches!(refused, RecordRefusal::Unreachable(_)), "{refused:?}");
+    assert!(
+        matches!(refused, RecordRefusal::Unreachable(_)),
+        "{refused:?}"
+    );
     let shown = cx.update(|cx| bongos_workflow::builtin_records::refusal_text(LOG, &refused, cx));
     assert!(
         shown.starts_with("<record log>: project repository unreachable: "),

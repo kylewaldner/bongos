@@ -234,10 +234,7 @@ async fn a_job_with_no_project_token_refuses_records(cx: &mut TestAppContext) {
         .await
         .unwrap_err();
 
-    assert_eq!(
-        direct,
-        RecordRefusal::Other(RECORDS_NEED_TOKEN.to_string())
-    );
+    assert_eq!(direct, RecordRefusal::Other(RECORDS_NEED_TOKEN.to_string()));
     assert_eq!(
         appended.detail,
         format!("{HOSTED_LOG}: {RECORDS_NEED_TOKEN}")
@@ -377,13 +374,19 @@ async fn an_unreachable_authority_fails_with_a_scrubbed_cause_and_no_log_name(
         failure.detail
     );
     assert!(
-        failure.detail.contains("the remote main could not be written"),
+        failure
+            .detail
+            .contains("the remote main could not be written"),
         "{}",
         failure.detail
     );
     assert!(!failure.detail.contains(TOKEN), "{}", failure.detail);
     assert!(!failure.detail.contains(LOG), "{}", failure.detail);
-    assert!(!failure.detail.contains("field value"), "{}", failure.detail);
+    assert!(
+        !failure.detail.contains("field value"),
+        "{}",
+        failure.detail
+    );
     assert!(authority.lines().is_empty());
 }
 

@@ -88,12 +88,7 @@ impl RecordsSource for NoTokenRecords {
         Task::ready(Err(RECORDS_NEED_TOKEN.to_string()))
     }
 
-    fn read_log(
-        &self,
-        _: &str,
-        _: &LogName,
-        _: &mut App,
-    ) -> Task<Result<Vec<String>, String>> {
+    fn read_log(&self, _: &str, _: &LogName, _: &mut App) -> Task<Result<Vec<String>, String>> {
         Task::ready(Err(RECORDS_NEED_TOKEN.to_string()))
     }
 
