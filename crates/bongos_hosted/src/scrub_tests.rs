@@ -7,7 +7,7 @@ use bongos_forge::RepoRef;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_hosted_model::plan::fixtures::{host_is_project, private_with_host};
 
-use crate::scrub::{SECRET, Scrub, for_plan};
+use crate::scrub::{SECRET, Scrub, for_alerts, for_plan};
 
 fn env(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
     pairs
@@ -139,4 +139,81 @@ fn no_plan_passes_lines_unchanged() {
     assert_eq!(scrub.text(line), line);
     assert_eq!(scrub, Scrub::default());
     assert_eq!(Scrub::default().text(line), line);
+}
+
+fn alerts_scrub_of(
+    plan: &HostedPlan,
+    project: Option<&str>,
+    alert_repository: &str,
+    values: &BTreeMap<String, String>,
+) -> Scrub {
+    let project = project.map(|slug| RepoRef::parse(slug).expect("a slug"));
+    for_alerts(
+        plan,
+        project.as_ref(),
+        alert_repository,
+        Some("ALERTS_TOKEN"),
+        |name| values.get(name).cloned(),
+    )
+}
+
+#[test]
+fn for_alerts_every_repository_but_the_alert_repository_reads_its_number() {
+    // The workflow host is no exception: only the alert repository keeps its name.
+    let plan = private_with_host().build().unwrap();
+    let scrub = alerts_scrub_of(&plan, Some("owner/project"), "owner/alerts", &env(&[]));
+    assert_eq!(
+        scrub.text("owner/project, owner/app, owner/actions-host; issues on owner/alerts"),
+        "<repository 1>, <repository 2>, <repository 3>; issues on owner/alerts"
+    );
+}
+
+#[test]
+fn for_alerts_keeps_the_alert_repository_without_a_workflow_host() {
+    let plan = host_is_project().build().unwrap();
+    let scrub = alerts_scrub_of(&plan, None, "owner/alerts", &env(&[]));
+    assert_eq!(
+        scrub.text("cloned owner/app; issues on owner/alerts"),
+        "cloned <repository 1>; issues on owner/alerts"
+    );
+    // The project repository known only by the URL its variable holds.
+    let values = env(&[("PROJECT_REPOSITORY", "git@example.com:owner/project.git")]);
+    let scrub = alerts_scrub_of(&plan, None, "owner/alerts", &values);
+    assert_eq!(
+        scrub.text("owner/project, owner/app, owner/alerts"),
+        "<repository 1>, <repository 2>, owner/alerts"
+    );
+}
+
+#[test]
+fn for_alerts_an_alert_repository_that_is_a_project_repository_keeps_its_name() {
+    let plan = private_with_host().build().unwrap();
+    let scrub = alerts_scrub_of(&plan, Some("owner/project"), "owner/app", &env(&[]));
+    assert_eq!(
+        scrub.text("owner/project and owner/app"),
+        "<repository 1> and owner/app"
+    );
+}
+
+#[test]
+fn for_alerts_the_plans_secrets_and_the_alert_token_read_secret() {
+    let plan = private_with_host().build().unwrap();
+    let values = env(&[
+        ("APP_TOKEN", "ghp_app123"),
+        ("ALERTS_TOKEN", "github_pat_alerts789"),
+        ("OTHER", "ghp_other"),
+    ]);
+    let scrub = alerts_scrub_of(&plan, Some("owner/project"), "owner/alerts", &values);
+    assert_eq!(
+        scrub.text("ghp_app123 github_pat_alerts789 ghp_other ALERTS_TOKEN"),
+        format!("{SECRET} {SECRET} ghp_other ALERTS_TOKEN")
+    );
+    // An unset or empty alert token scrubs nothing of its own.
+    let scrub = alerts_scrub_of(
+        &plan,
+        Some("owner/project"),
+        "owner/alerts",
+        &env(&[("ALERTS_TOKEN", "")]),
+    );
+    assert_eq!(scrub.text("a b"), "a b");
 }
