@@ -571,6 +571,7 @@ impl ChatRuntime {
                     // its id until its first prompt: the chat keeps its id until then.
                     chat.pending_session = Some(session.as_str().to_string());
                 } else {
+                    chat.pending_session = None;
                     reported_session = Some(session.as_str().to_string());
                 }
             }

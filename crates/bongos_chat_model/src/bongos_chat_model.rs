@@ -31,7 +31,7 @@ pub use adapter::{
 };
 pub use claude::{
     BELL_KEY, BELL_VALUE, ClaudeAdapter, HOOK_REPORT_MODE, HOOKS, REPORT_HOOK_EVENTS,
-    REPORT_HOOK_TIMEOUT_SECS, VERSION_TABLE, project_slug, project_slug_known,
+    REPORT_HOOK_TIMEOUT_SECS, VERSION_TABLE, project_dirs, project_slug, project_slug_known,
 };
 pub use codex::{CODEX_TABLE, CodexAdapter, CodexTable};
 pub use digest::{DIGEST_PREFIX, context_digest};

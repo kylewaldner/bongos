@@ -22,7 +22,7 @@
 //! - The bell setting key is `preferredNotifChannel` = `terminal_bell`, confirmed only by the CLI's
 //!   settings schema; whether a bell reaches a terminal from a `--settings` file is unverified.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::adapter::{
     AgentAdapter, Capabilities, CaptureQuery, Fallback, HiddenFlag, LaunchKind, LaunchPlan,
@@ -329,8 +329,38 @@ const MAX_PROJECT_SLUG_LEN: usize = 200;
 pub fn project_slug(cwd: &Path) -> String {
     cwd.to_string_lossy()
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .flat_map(|c| {
+            // Claude's sanitizer is a JS `replace` without `/u`: one `-` per UTF-16 code unit.
+            let (kept, dashes) = if c.is_ascii_alphanumeric() {
+                (Some(c), 0)
+            } else {
+                (None, c.len_utf16())
+            };
+            kept.into_iter().chain(std::iter::repeat_n('-', dashes))
+        })
         .collect()
+}
+
+/// The directories under `projects` that can hold the transcripts of a Claude session run in
+/// `cwd`: the slug's own directory, or for a slug over 200 characters (which Claude cuts and
+/// suffixes with `-<hash>`) every directory named with the first 200 characters and a `-`.
+/// `None` when the path is not UTF-8 or the projects directory cannot be read.
+pub fn project_dirs(projects: &Path, cwd: &Path) -> Option<Vec<PathBuf>> {
+    cwd.to_str()?;
+    let slug = project_slug(cwd);
+    // The slug is ASCII, so its length counts UTF-16 code units.
+    if slug.len() <= MAX_PROJECT_SLUG_LEN {
+        return Some(vec![projects.join(slug)]);
+    }
+    let prefix = format!("{}-", &slug[..MAX_PROJECT_SLUG_LEN]);
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(projects).ok()? {
+        let entry = entry.ok()?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            dirs.push(entry.path());
+        }
+    }
+    Some(dirs)
 }
 
 /// The directory name Claude gives a cwd, or `None` when it cannot be known: Claude cuts a name

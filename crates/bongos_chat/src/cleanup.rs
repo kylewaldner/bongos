@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bongos_chat_model::{Agent, ChatRecord, project_slug_known};
+use bongos_chat_model::{Agent, ChatRecord, project_dirs};
 
 /// The variable that moves Claude Code's storage away from `~/.claude`.
 const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
@@ -200,13 +200,13 @@ pub(crate) fn claude_transcript(home: &Path, cwd: &Path, session: &str) -> Optio
         cwds.push(resolved);
     }
     for cwd in cwds {
-        // A name Claude would cut and hash is not one we can look up.
-        let slug = project_slug_known(&cwd)?;
-        let transcript = projects.join(slug).join(format!("{session}.jsonl"));
-        match std::fs::symlink_metadata(&transcript) {
-            Ok(_) => return Some(Some(transcript)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return None,
+        for dir in project_dirs(&projects, &cwd)? {
+            let transcript = dir.join(format!("{session}.jsonl"));
+            match std::fs::symlink_metadata(&transcript) {
+                Ok(_) => return Some(Some(transcript)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
         }
     }
     Some(None)

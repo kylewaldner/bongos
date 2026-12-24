@@ -310,6 +310,31 @@ fn the_project_slug_replaces_slashes_and_dots() {
         project_slug(Path::new("/home/m\u{e9}/\u{65e5}\u{672c}")),
         "-home-m----"
     );
+    // A character outside the BMP is two UTF-16 code units, so two dashes.
+    assert_eq!(
+        project_slug(Path::new("/home/me/\u{1f600}x")),
+        "-home-me---x"
+    );
+}
+
+#[test]
+fn a_long_cwd_is_looked_up_by_the_slug_prefix() {
+    let projects = TempDir::new().unwrap();
+    let cwd = format!("/{}", "a".repeat(250));
+    let prefix = format!("-{}-", "a".repeat(199));
+    let hashed = projects.path().join(format!("{prefix}abc123"));
+    fs::create_dir_all(&hashed).unwrap();
+    fs::create_dir_all(projects.path().join("-other-project")).unwrap();
+    let dirs = project_dirs(projects.path(), Path::new(&cwd)).unwrap();
+    assert_eq!(dirs, vec![hashed.clone()]);
+    assert!(!hashed.join("s.jsonl").exists());
+    fs::write(hashed.join("s.jsonl"), "{}").unwrap();
+    assert!(dirs[0].join("s.jsonl").exists());
+    // A missing projects directory cannot be told from "not stored".
+    assert_eq!(
+        project_dirs(&projects.path().join("missing"), Path::new(&cwd)),
+        None
+    );
 }
 
 #[test]
