@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use bongos_chat_model::{Agent, ChatRecord, project_slug};
+use bongos_chat_model::{Agent, ChatRecord, project_dirs};
 
 /// The variable that moves Claude Code's storage away from `~/.claude`.
 const CLAUDE_CONFIG_DIR: &str = "CLAUDE_CONFIG_DIR";
@@ -108,10 +108,7 @@ pub fn cleanup_verdict_with_reports(
             let Some(session) = session else {
                 return Cleanup::Keep(KeepReason::SessionUnknown);
             };
-            if env.contains_key(CLAUDE_CONFIG_DIR) {
-                return Cleanup::Keep(KeepReason::CannotCheck);
-            }
-            match claude_transcript_exists(home, &record.cwd, session) {
+            match claude_conversation_stored(home, env, &record.cwd, session) {
                 Some(false) => Cleanup::Delete,
                 Some(true) => Cleanup::Keep(KeepReason::ConversationStored),
                 None => Cleanup::Keep(KeepReason::CannotCheck),
@@ -162,6 +159,21 @@ pub(crate) fn storage_reads(home: &Path) -> usize {
         .count()
 }
 
+/// Whether Claude Code stores the conversation of `session` run in `cwd`: `None` when that cannot
+/// be told (`CLAUDE_CONFIG_DIR` moves its storage, its projects directory is not there, or a lookup
+/// failed).
+pub(crate) fn claude_conversation_stored(
+    home: &Path,
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    session: &str,
+) -> Option<bool> {
+    if env.contains_key(CLAUDE_CONFIG_DIR) {
+        return None;
+    }
+    claude_transcript_exists(home, cwd, session)
+}
+
 /// Whether Claude Code keeps a transcript of `session` run in `cwd`: `None` when its projects
 /// directory is not there or a lookup failed.
 fn claude_transcript_exists(home: &Path, cwd: &Path, session: &str) -> Option<bool> {
@@ -188,13 +200,13 @@ pub(crate) fn claude_transcript(home: &Path, cwd: &Path, session: &str) -> Optio
         cwds.push(resolved);
     }
     for cwd in cwds {
-        let transcript = projects
-            .join(project_slug(&cwd))
-            .join(format!("{session}.jsonl"));
-        match std::fs::symlink_metadata(&transcript) {
-            Ok(_) => return Some(Some(transcript)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(_) => return None,
+        for dir in project_dirs(&projects, &cwd)? {
+            let transcript = dir.join(format!("{session}.jsonl"));
+            match std::fs::symlink_metadata(&transcript) {
+                Ok(_) => return Some(Some(transcript)),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(_) => return None,
+            }
         }
     }
     Some(None)

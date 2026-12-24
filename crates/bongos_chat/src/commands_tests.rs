@@ -900,6 +900,127 @@ async fn test_resume_is_refused_when_the_directory_is_gone(cx: &mut TestAppConte
     assert_eq!(h.state(&id, cx), ChatState::Closed);
 }
 
+/// Resumes a never-prompted Claude chat whose recorded session id is `session` (the record kept,
+/// as a close with Claude's storage unreadable keeps it), after `prepare` set up Claude's storage.
+/// Returns the arguments of the fake's one start.
+async fn resume_never_prompted(
+    h: &Harness,
+    session: &str,
+    prepare: impl FnOnce(&Harness),
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let request = h.request(Agent::Claude, "plan");
+    let id = request.record.id.clone();
+    let mut record = request.record.clone();
+    record.prompted = false;
+    record.session_id = Some(session.to_string());
+    write_record(&request.record_path, &record).unwrap();
+    prepare(h);
+    cx.update(|cx| ChatRuntime::set_global(h.runtime.clone(), cx));
+    // A resume needs the capabilities the first health probe finds.
+    wait_for_probe(cx).await;
+    wait_for(cx, "the chat in the index", STARTUP, |cx| {
+        h.store.read_with(cx, |store, _| store.find(&id).is_some())
+    })
+    .await;
+    let projects = vec![h.project.clone()];
+    cx.update(|cx| resume_chat(&id, projects, cx))
+        .await
+        .unwrap();
+    wait_for(cx, "the fake to start", STARTUP, |_| {
+        h.log_lines("claude").iter().any(|line| line == "start")
+    })
+    .await;
+    let lines = h.log_lines("claude");
+    let start = lines.iter().rposition(|line| line == "start").unwrap();
+    lines[start..]
+        .iter()
+        .filter_map(|line| line.strip_prefix("arg "))
+        .map(str::to_string)
+        .collect()
+}
+
+const NEVER_PROMPTED_SESSION: &str = "8c1e4f8a-0000-4000-8000-000000000003";
+
+fn transcript_of(h: &Harness, session: &str) {
+    write(
+        &h.home
+            .join(".claude/projects")
+            .join(project_slug(&h.cwd))
+            .join(format!("{session}.jsonl")),
+        "{}\n",
+    );
+}
+
+#[gpui::test]
+async fn test_resume_of_a_never_prompted_chat_without_a_transcript_starts_it_under_its_id(
+    cx: &mut TestAppContext,
+) {
+    let h = harness(cx, true, 60, &[]).await;
+    // Claude's projects directory is there and holds nothing for the id: the id was only reserved
+    // by the launch, no conversation was stored, so `--resume` would fail.
+    let args = resume_never_prompted(
+        &h,
+        NEVER_PROMPTED_SESSION,
+        |h| std::fs::create_dir_all(h.home.join(".claude/projects")).unwrap(),
+        cx,
+    )
+    .await;
+    assert!(!args.iter().any(|arg| arg == "--resume"), "{args:?}");
+    let at = args
+        .iter()
+        .position(|arg| arg == "--session-id")
+        .unwrap_or_else(|| panic!("no --session-id in {args:?}"));
+    assert_eq!(args[at + 1], NEVER_PROMPTED_SESSION);
+}
+
+#[gpui::test]
+async fn test_resume_of_a_never_prompted_chat_with_a_transcript_resumes_it(
+    cx: &mut TestAppContext,
+) {
+    let h = harness(cx, true, 60, &[]).await;
+    let args = resume_never_prompted(
+        &h,
+        NEVER_PROMPTED_SESSION,
+        |h| transcript_of(h, NEVER_PROMPTED_SESSION),
+        cx,
+    )
+    .await;
+    let at = args.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(args[at + 1], NEVER_PROMPTED_SESSION);
+    assert!(!args.iter().any(|arg| arg == "--session-id"), "{args:?}");
+}
+
+#[gpui::test]
+async fn test_resume_of_a_never_prompted_chat_resumes_when_claudes_storage_is_unreadable(
+    cx: &mut TestAppContext,
+) {
+    // No `~/.claude/projects`: unsure, so the recorded id is resumed as before.
+    let h = harness(cx, true, 60, &[]).await;
+    let args = resume_never_prompted(&h, NEVER_PROMPTED_SESSION, |_| {}, cx).await;
+    let at = args.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(args[at + 1], NEVER_PROMPTED_SESSION);
+    assert!(!args.iter().any(|arg| arg == "--session-id"), "{args:?}");
+}
+
+#[gpui::test]
+async fn test_resume_of_a_never_prompted_chat_resumes_when_claudes_storage_was_moved(
+    cx: &mut TestAppContext,
+) {
+    // `CLAUDE_CONFIG_DIR` moves the storage, so `~/.claude/projects` says nothing about the id.
+    let h = harness(cx, true, 60, &[("CLAUDE_CONFIG_DIR", "/elsewhere")]).await;
+    let args = resume_never_prompted(
+        &h,
+        NEVER_PROMPTED_SESSION,
+        |h| std::fs::create_dir_all(h.home.join(".claude/projects")).unwrap(),
+        cx,
+    )
+    .await;
+    let at = args.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(args[at + 1], NEVER_PROMPTED_SESSION);
+    assert!(!args.iter().any(|arg| arg == "--session-id"), "{args:?}");
+}
+
 #[gpui::test]
 async fn test_close_keeps_the_record_and_asks_mid_turn(cx: &mut TestAppContext) {
     let h = harness(cx, true, 60, &[]).await;

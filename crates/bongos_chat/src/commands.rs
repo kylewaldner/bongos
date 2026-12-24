@@ -49,7 +49,7 @@ use settings::Settings as _;
 use workspace::{MultiWorkspace, Workspace};
 
 use crate::actions::chat;
-use crate::cleanup::{Cleanup, cleanup_verdict};
+use crate::cleanup::{Cleanup, claude_conversation_stored, cleanup_verdict};
 use crate::health::agent_title;
 use crate::launch::extension_section;
 use crate::live_modes::is_open;
@@ -792,6 +792,10 @@ pub(crate) fn resume_chat(
     };
     let types_root = store.read(cx).types_root(cx);
     let claude_home = runtime.read(cx).home().join(".claude");
+    let home = runtime.read(cx).home().clone();
+    let env = ChatHealth::global(cx)
+        .map(|health| health.read(cx).env().clone())
+        .unwrap_or_default();
     let facts = indexed
         .task_id
         .as_deref()
@@ -804,7 +808,7 @@ pub(crate) fn resume_chat(
     cx.spawn(async move |cx| {
         let scope_dir = indexed.scope_dir.clone();
         let read_path = record_path.clone();
-        let (record, resolved, context) = cx
+        let (record, resolved, context, kind) = cx
             .background_spawn(async move {
                 let record = read_record(&read_path).map_err(|error| error.to_string())?;
                 if record.archived {
@@ -827,7 +831,18 @@ pub(crate) fn resume_chat(
                 let resolved = resolve(&record.chat_type, agent, &types_root, &claude_home)
                     .map_err(|error| format!("The session type `{}`: {error}", record.chat_type))?;
                 let context = context_of(tree.as_deref(), &task_id, &scope_dir)?;
-                Ok((record, resolved, context))
+                // A Claude chat whose id was only reserved by its launch (nothing was ever said)
+                // has no conversation to resume: it starts again under the same id.
+                let kind = match (agent, record.session_id.as_deref()) {
+                    (Agent::Claude, Some(session))
+                        if claude_conversation_stored(&home, &env, &record.cwd, session)
+                            == Some(false) =>
+                    {
+                        LaunchKind::New
+                    }
+                    _ => LaunchKind::Resume,
+                };
+                Ok((record, resolved, context, kind))
             })
             .await?;
 
@@ -843,7 +858,7 @@ pub(crate) fn resume_chat(
                 record_path,
                 scope_dir: indexed.scope_dir,
                 task_id: indexed.task_id,
-                kind: LaunchKind::Resume,
+                kind,
                 context,
                 facts,
                 resolved,
