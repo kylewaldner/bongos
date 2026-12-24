@@ -1145,3 +1145,124 @@ async fn a_write_is_confined_to_the_folder_of_the_runs_task(cx: &mut TestAppCont
         Some("notes")
     );
 }
+
+const HOSTED_TOKEN: &str = "tok-2b8d-hosted-secret";
+
+/// A hosted job's write filter: `<secret>` in place of [`HOSTED_TOKEN`].
+struct HostedFilter;
+
+impl bongos_workflow::project_writes::HostedWriteFilter for HostedFilter {
+    fn document_content(&self, content: String) -> String {
+        content.replace(HOSTED_TOKEN, "<secret>")
+    }
+
+    fn text(&self, text: &str) -> String {
+        text.replace(HOSTED_TOKEN, "<secret>")
+    }
+}
+
+/// The main commit the run read, with no documents yet.
+struct MainSource(String);
+
+impl bongos_workflow::project_writes::DocumentsSource for MainSource {
+    fn main_commit(&self) -> Result<String, String> {
+        Ok(self.0.clone())
+    }
+
+    fn read_folder(
+        &self,
+        _: &str,
+        _: &TaskFolder,
+    ) -> Result<Vec<bongos_workflow::project_writes::FolderFile>, String> {
+        Ok(Vec::new())
+    }
+}
+
+// A hosted job's document lands on the remote main through the document-write path with its
+// secret scrubbed, and its receipt names it `<document 1>`, never its path.
+#[gpui::test]
+async fn a_hosted_document_lands_scrubbed_on_the_remote_main(cx: &mut TestAppContext) {
+    use bongos_workflow::builtin_document_write::{ViewWrite, write_in_view};
+    use bongos_workflow::documents_view::{materialize, remove_view};
+    use bongos_workflow::project_writes::{
+        clear_write_filter, set_document_sink, set_write_filter,
+    };
+
+    let mut world = World::new(cx, true);
+    let run = world.add_run();
+    let bare = world.root.path().join("remote.git");
+    std::fs::create_dir(&bare).unwrap();
+    let remote = Arc::new(BareRemote {
+        git: world.repo.git().clone(),
+        repository: world.repo.location().repository.clone(),
+        bare,
+    });
+    remote
+        .run(&remote.bare, &["init", "--bare", "-q", "."])
+        .unwrap();
+    let url = remote.bare.to_string_lossy().to_string();
+    remote
+        .run(
+            &remote.repository,
+            &["push", "-q", &url, "main:refs/heads/main"],
+        )
+        .unwrap();
+    world.repo.use_authority(Arc::new(RemoteMainAuthority {
+        local: LocalAuthority::new(EngineId::new("runner").unwrap(), AuthorityRecord::default()),
+        remote: remote.clone(),
+    }));
+    let run_dir = world.root.path().join("run-state");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    materialize(
+        &run_dir,
+        &[],
+        &MainSource(world.main()),
+        &run_folder(),
+        false,
+    )
+    .unwrap();
+    let projects = vec![OpenProject {
+        repo: world.repo.clone(),
+        title: PROJECT_TITLE.to_string(),
+    }];
+    #[allow(clippy::arc_with_non_send_sync)]
+    let sink = Arc::new(
+        Documents::new(
+            Rc::new(move |_| projects.clone()),
+            Arc::new(world.runs.clone()),
+        )
+        .with_clock(Rc::new(now)),
+    );
+    cx.update(|cx| {
+        set_document_sink(sink, cx);
+        set_write_filter(Arc::new(HostedFilter), cx);
+    });
+
+    let landing = cx.update(|cx| {
+        write_in_view(
+            ViewWrite {
+                run_dir: run_dir.clone(),
+                run: run.clone(),
+                key: NodeKey::new("write", 1),
+                attempt: 1,
+                path: NOTES.to_string(),
+                folder: DocumentFolder::Task,
+                content: format!("deploy with {HOSTED_TOKEN}"),
+            },
+            cx,
+        )
+    });
+    let receipt = landing.await.expect("lands");
+
+    assert_eq!(receipt.path, "<document 1>");
+    assert_eq!(remote.main().as_deref(), Some(receipt.commit.as_str()));
+    assert_eq!(
+        file_at_main(&world.repo, NOTES_PATH).as_deref(),
+        Some("deploy with <secret>")
+    );
+    cx.update(|cx| {
+        clear_write_filter(cx);
+        clear_document_sink(cx);
+    });
+    remove_view(&run_dir);
+}

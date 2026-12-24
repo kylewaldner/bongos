@@ -8,7 +8,11 @@
 //! - A commit with no documents folder reads as an empty folder, not an error.
 //! - The token is given to git as in [`crate::checkouts`]: through the credential helper and the
 //!   environment of each git command alone, never a file, URL or argument. A failure's message
-//!   has the token's value redacted, and names the token's secret only.
+//!   has the token's value redacted, and names the token's secret only. With the job's scrub
+//!   ([`ProjectDocuments::scrubbed`]) the message is also scrubbed of its secrets and private
+//!   repository names, so the project URL in git's error never reaches the workflow host.
+//! - A transfer slower than [`LOW_SPEED_LIMIT`] bytes a second for [`LOW_SPEED_TIME`] seconds is
+//!   given up, so a stalled fetch fails the run start instead of hanging it.
 //! - The view the engine builds from these reads lives in the run's state directory; nothing here
 //!   is ever placed inside a code worktree ([`refuse_inside`]).
 
@@ -25,6 +29,7 @@ use bongos_project_repo_model::layout::{DEFINITIONS_DIR, DOCUMENTS_DIR};
 use bongos_workflow_model::FailureReason;
 
 use crate::checkouts::{REPOSITORIES_DIR, classify_git_failure, credential_helper};
+use crate::scrub::Scrub;
 
 /// The folder of the state directory that holds the fetched project repository.
 pub const DOCUMENTS_SOURCE_DIR: &str = "documents-source";
@@ -32,6 +37,12 @@ pub const DOCUMENTS_SOURCE_DIR: &str = "documents-source";
 /// The branch the documents are read at.
 const MAIN: &str = "main";
 const MAIN_REF: &str = "refs/heads/main";
+
+/// The transfer speed, in bytes a second, below which a fetch counts as stalled
+/// (`http.lowSpeedLimit`).
+pub const LOW_SPEED_LIMIT: &str = "1000";
+/// How long, in seconds, a fetch may stay stalled before git gives it up (`http.lowSpeedTime`).
+pub const LOW_SPEED_TIME: &str = "60";
 
 /// A fetch or read of the project documents that failed. Its text never holds the token.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,6 +101,7 @@ pub struct ProjectDocuments {
     token: Option<OsString>,
     helper: String,
     envs: Vec<(OsString, OsString)>,
+    scrub: Option<Scrub>,
 }
 
 impl fmt::Debug for ProjectDocuments {
@@ -146,6 +158,7 @@ impl ProjectDocuments {
             token,
             helper,
             envs: Vec::new(),
+            scrub: None,
         })
     }
 
@@ -155,15 +168,26 @@ impl ProjectDocuments {
         self
     }
 
+    /// Scrubs every failure's message with `scrub` (the job's secrets and private repository
+    /// names) after the token is redacted.
+    pub fn scrubbed(mut self, scrub: Scrub) -> Self {
+        self.scrub = Some(scrub);
+        self
+    }
+
     /// The bare git directory the project repository is fetched into.
     pub fn git_dir(&self) -> &Path {
         &self.git_dir
     }
 
     fn redact(&self, text: &str) -> String {
-        match self.token.as_ref().and_then(|token| token.to_str()) {
+        let text = match self.token.as_ref().and_then(|token| token.to_str()) {
             Some(token) => text.replace(token, "<redacted>"),
             None => text.to_string(),
+        };
+        match &self.scrub {
+            Some(scrub) => scrub.text(&text),
+            None => text,
         }
     }
 
@@ -184,14 +208,16 @@ impl ProjectDocuments {
             .env("GIT_ASKPASS", "")
             .config("core.askPass", "")
             .config("credential.helper", "")
-            .config("credential.helper", &self.helper);
+            .config("credential.helper", &self.helper)
+            .config("http.lowSpeedLimit", LOW_SPEED_LIMIT)
+            .config("http.lowSpeedTime", LOW_SPEED_TIME);
         match &self.token {
             Some(token) => git.token_variable(&self.token_variable, token),
             None => git,
         }
     }
 
-    async fn run(&self, args: &[&str]) -> Result<Output, DocumentsFetchError> {
+    pub(crate) async fn run(&self, args: &[&str]) -> Result<Output, DocumentsFetchError> {
         let failed = |detail: String| {
             let detail = self.redact(&detail);
             self.error(classify_git_failure(&detail), &detail)
@@ -222,7 +248,7 @@ impl ProjectDocuments {
     }
 
     /// Makes the bare git directory when it is not there, as a partial clone of `url`.
-    async fn ensure_git_dir(&self) -> Result<(), DocumentsFetchError> {
+    pub(crate) async fn ensure_git_dir(&self) -> Result<(), DocumentsFetchError> {
         if fs::symlink_metadata(self.git_dir.join("HEAD")).is_err() {
             if let Some(parent) = self.git_dir.parent() {
                 fs::create_dir_all(parent).map_err(|error| {

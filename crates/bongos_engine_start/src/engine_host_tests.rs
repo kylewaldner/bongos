@@ -312,3 +312,37 @@ fn a_runner_engine_reads_the_profile_table_and_never_the_user_settings_file(
         assert!(lanes_on(cx));
     });
 }
+
+// The engine host initializes the workflows, the lanes, the graph edits and the pools in the
+// order `init_engine` does; with `workflows.project_writes` and `pools.enabled` on, both sinks a
+// hosted job's writes land through are set: the documents sink (graph edits, whatever
+// `graph_edits.enabled` says) and the queue push sink (the pools).
+#[gpui::test]
+fn the_engine_host_sets_the_document_and_queue_push_sinks(cx: &mut TestAppContext) {
+    use bongos_workflow::project_writes::{document_sink, queue_push_sink};
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        bongos_work::WorkSettings::register(cx);
+        bongos_project_repo::ProjectRepositorySettings::register(cx);
+        let text = r#"{
+            "work": { "enabled": true },
+            "project_repository": { "enabled": true },
+            "workflows": { "enabled": true, "project_writes": true },
+            "lanes": { "enabled": true },
+            "pools": { "enabled": true }
+        }"#;
+        if let Err(exit) = apply_user_settings(text, Path::new("settings.json"), cx) {
+            panic!("the settings load: {exit:?}");
+        }
+        bongos_workflow::init(cx);
+        bongos_lanes::init(cx);
+        bongos_graph::init(cx);
+        bongos_pools::init(cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(document_sink(cx).is_some(), "the documents sink is set");
+        assert!(queue_push_sink(cx).is_some(), "the queue push sink is set");
+    });
+}

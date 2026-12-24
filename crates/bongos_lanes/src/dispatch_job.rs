@@ -1243,7 +1243,7 @@ impl Dispatcher {
                 branch,
                 work,
                 succeeded: status == RunStatus::Succeeded,
-                guard: snapshot_guard_of(self.parts().engine.run_dir(run).as_deref()),
+                guard: give_back_guard(run, self.parts().engine.run_dir(run).as_deref()),
             },
         })
     }
@@ -1400,6 +1400,21 @@ pub(crate) fn snapshot_guard_of(run_dir: Option<&std::path::Path>) -> branch_syn
     run_dir
         .map(bongos_workflow::documents_view::snapshot_guard)
         .unwrap_or_default()
+}
+
+/// [`snapshot_guard_of`] for the last snapshot of the run `run`'s give-back. A run the engine
+/// knows no directory of guards no documents: that is logged, so a give-back that may carry a
+/// document the run wrote is never silent.
+pub(crate) fn give_back_guard(
+    run: &str,
+    run_dir: Option<&std::path::Path>,
+) -> branch_sync::SnapshotGuard {
+    if run_dir.is_none() {
+        log::warn!(
+            "lanes: the run {run} has no directory; its give-back snapshot guards no documents"
+        );
+    }
+    snapshot_guard_of(run_dir)
 }
 
 /// The primary tree of a job's `trees` and the run branch it was reset onto, to snapshot.

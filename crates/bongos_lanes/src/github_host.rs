@@ -755,6 +755,11 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             &loaded.plan,
             loaded.options.project_repository.as_ref(),
         ));
+        // A workflow's writes to the project are scrubbed with the same scrub: secrets never
+        // land in a document, and no log, result or refusal of a write names a private
+        // repository. Set on the hosted job only (this verb), never on the desktop.
+        let scrub = process_scrub().map_err(|error| anyhow!("{error}"))?;
+        cx.update(|cx| crate::hosted_write_filter::install(scrub.clone(), cx));
         let headless = std::env::current_exe().context("finding this executable")?;
         let repositories: Vec<Repository> = loaded
             .plan
@@ -798,7 +803,8 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
                 &headless,
                 &clones,
             )
-            .map_err(|error| anyhow!("{error}"))?;
+            .map_err(|error| anyhow!("{}", scrub.text(&error.to_string())))?
+            .scrubbed(scrub);
             cx.update(|cx| {
                 bongos_workflow::project_writes::set_documents_source(
                     Arc::new(
@@ -1530,7 +1536,19 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                     let dir = engine.lifecycle().run_dir(run)?.to_path_buf();
                     Some(dir)
                 });
-                let guard = crate::dispatch_job::snapshot_guard_of(run_dir.as_deref());
+                let guard = match (&work, local_run.as_deref()) {
+                    (Some(_), Some(run)) => {
+                        crate::dispatch_job::give_back_guard(run, run_dir.as_deref())
+                    }
+                    (Some(_), None) => {
+                        log::warn!(
+                            "github: a give-back of the lane's job has no run; its snapshot \
+                             guards no documents"
+                        );
+                        crate::dispatch_job::snapshot_guard_of(None)
+                    }
+                    (None, _) => crate::dispatch_job::snapshot_guard_of(run_dir.as_deref()),
+                };
                 targets.insert(
                     task.clone(),
                     PushTarget {

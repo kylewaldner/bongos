@@ -8,7 +8,11 @@
 //! - The scope variables `documents.task`, `documents.group` (absolute read paths; empty with no
 //!   group) and `documents.task_path`, `documents.group_path` (repository paths) are set from it.
 //! - It is a read root of agent and program steps: declared on the job, never writable.
-//! - After each of the run's own writes the view file and the recorded commit are updated.
+//! - After each of the run's own writes the view file and the recorded commit are updated; the
+//!   record is replaced whole (a temporary file renamed over it), never left half written.
+//! - The documents the run wrote are also kept in `<run dir>/documents.written.json`, which no
+//!   rebuild or removal of the view touches: a restarted attempt's view starts with them, and the
+//!   snapshot guard holds every document any attempt of the run wrote.
 //!
 //! Inert while no [`DocumentsSource`] is set (`workflows.project_writes` off).
 
@@ -31,6 +35,39 @@ pub const VIEW_DIR: &str = "documents";
 pub const VIEW_RECORD: &str = "documents.json";
 const PARTIAL_DIR: &str = "documents.partial";
 const RECORD_TEMP: &str = "documents.json.tmp";
+/// The documents every attempt of the run wrote, kept across rebuilds of the view.
+pub const WRITTEN_RECORD: &str = "documents.written.json";
+const WRITTEN_TEMP: &str = "documents.written.json.tmp";
+
+/// The documents every attempt of the run in `run_dir` wrote, as [`WRITTEN_RECORD`] holds them;
+/// empty when there is none or it cannot be read.
+fn written_of_run(run_dir: &Path) -> Vec<String> {
+    fs::read_to_string(run_dir.join(WRITTEN_RECORD))
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+/// Writes `text` to `run_dir/name` whole: into `temp` first, then renamed over it.
+fn replace_file(run_dir: &Path, temp: &str, name: &str, text: &str) -> Result<(), String> {
+    let temp = run_dir.join(temp);
+    fs::write(&temp, text).map_err(|error| format!("{}: {error}", temp.display()))?;
+    let file = run_dir.join(name);
+    fs::rename(&temp, &file).map_err(|error| {
+        let _ = fs::remove_file(&temp);
+        format!("{}: {error}", file.display())
+    })
+}
+
+/// `written` with every path of `more` not in it yet added, in order.
+fn merged(mut written: Vec<String>, more: impl IntoIterator<Item = String>) -> Vec<String> {
+    for path in more {
+        if !written.contains(&path) {
+            written.push(path);
+        }
+    }
+    written
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ViewRecord {
@@ -211,6 +248,13 @@ pub fn materialize(
         )));
     }
     let group_folder = group_folder_of(task_folder, has_children);
+    // What earlier attempts wrote stays guarded after the view is built again.
+    let earlier = merged(
+        written_of_run(run_dir),
+        MaterializedView::load(run_dir)
+            .map(|view| view.record.written)
+            .unwrap_or_default(),
+    );
     let partial = run_dir.join(PARTIAL_DIR);
     remove_tree(&partial);
     let built = (|| -> Result<ViewRecord, String> {
@@ -230,7 +274,7 @@ pub fn materialize(
             view: DocumentsView { commit },
             task_path: repo_path(task_folder),
             group_path: group_folder.as_ref().map(repo_path),
-            written: Vec::new(),
+            written: earlier.clone(),
         })
     })();
     let record = match built {
@@ -394,21 +438,29 @@ impl MaterializedView {
         self.record.view.commit = receipt.commit.clone();
         let repo_path = path.repo_path();
         if !self.record.written.contains(&repo_path) {
-            self.record.written.push(repo_path);
+            self.record.written.push(repo_path.clone());
         }
+        // The run-wide list first: a crash between the two leaves the guard holding more, never
+        // less.
+        let all = merged(written_of_run(&self.run_dir), [repo_path]);
+        let all = serde_json::to_string_pretty(&all).map_err(|error| error.to_string())?;
+        replace_file(&self.run_dir, WRITTEN_TEMP, WRITTEN_RECORD, &all)?;
         let text = serde_json::to_string_pretty(&self.record).map_err(|error| error.to_string())?;
-        let file = self.run_dir.join(VIEW_RECORD);
-        fs::write(&file, text).map_err(|error| format!("{}: {error}", file.display()))
+        replace_file(&self.run_dir, RECORD_TEMP, VIEW_RECORD, &text)
     }
 }
 
 /// What a snapshot of the work of the run in `run_dir` must not hold: its documents view
-/// directory and the documents it wrote ([`MaterializedView::apply_write`] records them). A run
-/// with no view record still guards its view directory.
+/// directory and the documents any attempt of it wrote ([`MaterializedView::apply_write`]
+/// records them, in the view record and in [`WRITTEN_RECORD`]). A run with no view record still
+/// guards its view directory and what its earlier attempts wrote.
 pub fn snapshot_guard(run_dir: &Path) -> bongos_work::branch_sync::SnapshotGuard {
-    let written = MaterializedView::load(run_dir)
-        .map(|view| view.record.written)
-        .unwrap_or_default();
+    let written = merged(
+        written_of_run(run_dir),
+        MaterializedView::load(run_dir)
+            .map(|view| view.record.written)
+            .unwrap_or_default(),
+    );
     bongos_work::branch_sync::SnapshotGuard::new(Some(run_dir.join(VIEW_DIR)), written)
 }
 

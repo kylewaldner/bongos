@@ -18,6 +18,13 @@
 //! which the sink uses to land a document once. After a crash [`BuiltinNode::recover`] asks the
 //! sink where that change stands; the next try then finishes a landed or open change through the
 //! same write, or fails when the change was abandoned.
+//!
+//! On a hosted job (a write filter is set, [`crate::project_writes::write_filter`]) the content is
+//! scrubbed of its secrets before it lands, and every failure detail and the result's
+//! `document.path` name the document as `<document N>` (N counts the run's documents in the order
+//! first written, the next one for a new document) and its folders as `<task>` and `<group>`; the
+//! detail is then scrubbed through the filter's `text`. A landing that failed for a passing
+//! reason is a refusal like any other, scrubbed the same.
 
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,8 +41,8 @@ use crate::builtin_run::{Tries, binding, failure, invalid, node_with};
 use crate::dispatch_program::expand_with;
 use crate::documents_view::MaterializedView;
 use crate::project_writes::{
-    DocumentReceipt, DocumentRefusal, DocumentWrite, DocumentWriteState, change_id, document_sink,
-    write_document, write_filter,
+    DocumentReceipt, DocumentRefusal, DocumentWrite, DocumentWriteState, HostedWriteFilter,
+    change_id, document_sink, replace_names, write_document, write_filter,
 };
 use crate::runtime::Finish;
 
@@ -191,16 +198,19 @@ pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
                 other => other,
             };
             let abandoned = recovered.is_abandoned(&change_id(&run, &key, attempt));
+            let shown = Shown::of(write_filter(cx), &run_dir, &path, folder);
             match verdict {
                 Some(Err(reason)) => {
                     reply
-                        .send(Err(refused(&key, format!("{path}: {reason}"))))
+                        .send(Err(
+                            shown.failure(refused(&key, format!("{path}: {reason}")))
+                        ))
                         .ok();
                     return Task::ready(());
                 }
                 _ if abandoned => {
                     reply
-                        .send(Err(failure(
+                        .send(Err(shown.failure(failure(
                             FailureReason::DocumentConflict,
                             &key,
                             format!(
@@ -208,7 +218,7 @@ pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
                              the change {} is not retried",
                                 change_id(&run, &key, attempt)
                             ),
-                        )))
+                        ))))
                         .ok();
                     return Task::ready(());
                 }
@@ -248,6 +258,110 @@ fn refused(key: &NodeKey, detail: impl Into<String>) -> Failure {
     failure(FailureReason::DocumentRefused, key, detail)
 }
 
+/// What a person reads of one write: with a write filter set (a hosted job), the document's
+/// label in place of its path and the folders' labels in place of their names, scrubbed; with
+/// none, the text as it is.
+pub(crate) struct Shown {
+    filter: Option<Arc<dyn HostedWriteFilter>>,
+    label: String,
+    names: Vec<(String, String)>,
+}
+
+impl Shown {
+    /// The labels of the write of `path` into `folder` of the run whose view is in `run_dir`:
+    /// the document is the N-th the run wrote, or the next one when it wrote it not yet.
+    pub(crate) fn of(
+        filter: Option<Arc<dyn HostedWriteFilter>>,
+        run_dir: &Path,
+        path: &str,
+        folder: DocumentFolder,
+    ) -> Self {
+        let Some(filter) = filter else {
+            return Self {
+                filter: None,
+                label: String::new(),
+                names: Vec::new(),
+            };
+        };
+        let view = MaterializedView::load(run_dir);
+        let written = view
+            .as_ref()
+            .map(|view| view.written().to_vec())
+            .unwrap_or_default();
+        let task_folder = view.as_ref().and_then(MaterializedView::task_folder);
+        let group_folder = view.as_ref().and_then(MaterializedView::group_folder);
+        let target = match folder {
+            DocumentFolder::Task => task_folder.clone(),
+            DocumentFolder::Group => group_folder.clone(),
+        };
+        let document = target
+            .as_ref()
+            .and_then(|target| DocumentPath::parse(target, path).ok());
+        let index = document
+            .as_ref()
+            .and_then(|document| {
+                let repo_path = document.repo_path();
+                written.iter().position(|written| *written == repo_path)
+            })
+            .unwrap_or(written.len())
+            + 1;
+        let label = filter.document_label(index);
+        let mut names = vec![(path.trim().to_string(), label.clone())];
+        if let Some(document) = &document {
+            names.push((document.repo_path(), label.clone()));
+            names.push((document.rel().to_string(), label.clone()));
+            names.push((document.as_str().to_string(), label.clone()));
+        }
+        for (folder, folder_label) in [(task_folder, "<task>"), (group_folder, "<group>")] {
+            if let Some(folder) = folder {
+                let name = folder.to_string();
+                names.push((
+                    format!(
+                        "{}/{name}/{}",
+                        bongos_project_repo_model::layout::DEFINITIONS_DIR,
+                        bongos_project_repo_model::layout::DOCUMENTS_DIR
+                    ),
+                    format!("{folder_label} documents"),
+                ));
+                // The task's own name, the last part of its folder, when it is long enough not
+                // to read as a plain word of the text.
+                if let Some(last) = name.rsplit('/').next().filter(|last| last.len() >= 3) {
+                    names.push((last.to_string(), folder_label.to_string()));
+                }
+                names.push((name, folder_label.to_string()));
+            }
+        }
+        Self {
+            filter: Some(filter),
+            label,
+            names,
+        }
+    }
+
+    /// `detail` as a person may read it.
+    pub(crate) fn text(&self, detail: &str) -> String {
+        match &self.filter {
+            Some(filter) => filter.text(&replace_names(detail, &self.names)),
+            None => detail.to_string(),
+        }
+    }
+
+    pub(crate) fn failure(&self, mut failure: Failure) -> Failure {
+        if self.filter.is_some() {
+            failure.detail = self.text(&failure.detail);
+        }
+        failure
+    }
+
+    /// The receipt the run records: its path is the document's label on a hosted job.
+    pub(crate) fn receipt(&self, mut receipt: DocumentReceipt) -> DocumentReceipt {
+        if self.filter.is_some() {
+            receipt.path = self.label.clone();
+        }
+        receipt
+    }
+}
+
 /// Validates the write against the run's documents view, lands it through the sink with the
 /// view's commit as its base and brings the view up to the receipt.
 pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentReceipt, Failure>> {
@@ -260,6 +374,7 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
         folder,
         content,
     } = write;
+    let shown = Shown::of(write_filter(cx), &run_dir, &path, folder);
     let prepared = (|| {
         let view = MaterializedView::load(&run_dir).ok_or_else(|| refused(&key, NO_VIEW))?;
         let task_folder = view.task_folder().ok_or_else(|| refused(&key, NO_VIEW))?;
@@ -279,7 +394,7 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
     })();
     let (view, task_folder, document, content) = match prepared {
         Ok(prepared) => prepared,
-        Err(failure) => return Task::ready(Err(failure)),
+        Err(failure) => return Task::ready(Err(shown.failure(failure))),
     };
     let request = DocumentWrite {
         run,
@@ -293,6 +408,7 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
     };
     let landing = write_document(request, cx);
     cx.spawn(async move |_| {
+        let landed = async {
         let receipt = landing.await.map_err(|refusal| match refusal {
             DocumentRefusal::Off => refused(&key, refusal.to_string()),
             DocumentRefusal::Conflict { .. } => {
@@ -318,6 +434,11 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
             ));
         }
         Ok(receipt)
+        };
+        landed
+            .await
+            .map(|receipt| shown.receipt(receipt))
+            .map_err(|failure| shown.failure(failure))
     })
 }
 
