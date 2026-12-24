@@ -85,6 +85,10 @@ pub struct PendingRow {
     pub group: Option<String>,
     pub task: String,
     pub run: Option<String>,
+    /// How the sighting names a project run's subject in place of a task name ("run r1 of
+    /// workflow verify"); `None` for a task's record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_name: Option<String>,
     pub evidence: String,
     /// The evidence of earlier sightings of the signature folded into this row before their
     /// own were filed, oldest first; each is filed before `evidence`.

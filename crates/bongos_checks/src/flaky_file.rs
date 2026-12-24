@@ -74,6 +74,17 @@ pub(crate) struct Filing<'a> {
     /// The failed record the outcome is written on.
     pub record: &'a EvidenceRecord,
     pub outcome: &'a FlakyOutcome,
+    /// The name of the workflow of the record's project run, where the engine knows it.
+    pub workflow: Option<String>,
+}
+
+/// How a sighting names project run `run` in place of a task name: "run <id> of workflow
+/// <name>", or the run id alone when the workflow is not known.
+pub fn run_name(run: &str, workflow: Option<&str>) -> String {
+    match workflow {
+        Some(workflow) => format!("run {run} of workflow {workflow}"),
+        None => format!("run {run}"),
+    }
 }
 
 /// The run a record was started by, when a workflow run started it.
@@ -86,12 +97,18 @@ fn run_of(started_by: &StartedBy) -> Option<String> {
 
 /// What `outcome` owes the fix queue and the registry, by signature: a sighting for each known
 /// test and each registered test past the rate threshold (not accepted while registered), an add
-/// for each first-time flake. Nothing for any other verdict.
+/// for each first-time flake. Nothing for any other verdict. A project run's record owes the same
+/// as a task's: its rows keep the subject as their task and name the run (see [`run_name`]).
 pub(crate) fn owed(
     registry: &Registry,
     record: &EvidenceRecord,
     outcome: &FlakyOutcome,
+    workflow: Option<&str>,
 ) -> Vec<(String, PendingRow)> {
+    let named = record
+        .project_run
+        .as_deref()
+        .map(|run| run_name(run, workflow));
     outcome
         .tests
         .iter()
@@ -113,6 +130,7 @@ pub(crate) fn owed(
                 group: entry.and_then(|entry| entry.group.clone()),
                 task: record.task_id.clone(),
                 run: run_of(&record.started_by),
+                run_name: named.clone(),
                 evidence: record.id.clone(),
                 earlier: Vec::new(),
                 first_time: kind == ADD,
@@ -172,7 +190,7 @@ fn sighting(signature: &str, row: &PendingRow, evidence: &str) -> Sighting {
         key: row.key.clone(),
         group: row.group.clone(),
         signature: signature.to_string(),
-        task: row.task.clone(),
+        task: row.run_name.clone().unwrap_or_else(|| row.task.clone()),
         run: row.run.clone(),
         evidence: evidence.to_string(),
         first_time: row.first_time,
@@ -315,7 +333,12 @@ impl Filer {
     /// signature's earlier one.
     pub(crate) fn owe(&self, filing: &Filing<'_>) -> Vec<(String, PendingRow)> {
         // When the rows cannot be written, their work still runs and writes them as it ends.
-        let mut rows = owed(filing.registry, filing.record, filing.outcome);
+        let mut rows = owed(
+            filing.registry,
+            filing.record,
+            filing.outcome,
+            filing.workflow.as_deref(),
+        );
         if rows.is_empty() {
             return rows;
         }
@@ -354,7 +377,12 @@ impl Filer {
         claimed: &[(String, PendingRow)],
     ) -> anyhow::Result<Vec<(String, PendingRow)>> {
         let mut rows = Vec::new();
-        for (signature, mut row) in owed(filing.registry, filing.record, filing.outcome) {
+        for (signature, mut row) in owed(
+            filing.registry,
+            filing.record,
+            filing.outcome,
+            filing.workflow.as_deref(),
+        ) {
             let working = self.is_in_flight(filing.project, &signature)
                 || claimed
                     .iter()
@@ -767,14 +795,23 @@ impl ChecksEngine {
         cx: &mut Context<Self>,
     ) {
         let filer = self.flaky_filer(cx);
+        let workflow = self.workflow_of_record(record, cx);
         let rows = filer.owe(&Filing {
             project,
             state,
             registry,
             record,
             outcome,
+            workflow,
         });
         self.work_flaky(project, state, rows, cx);
+    }
+
+    /// The name of the workflow of `record`'s project run, where the engine knows it; `None` for
+    /// a task's record.
+    pub(crate) fn workflow_of_record(&self, record: &EvidenceRecord, cx: &App) -> Option<String> {
+        let run = record.project_run.as_deref()?;
+        self.runs.workflow_of(run, cx)
     }
 
     /// Does the work of `rows`, which the filer's [`Filer::owe`] gave (or [`Filer::owe_in`] wrote

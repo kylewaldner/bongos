@@ -52,6 +52,10 @@ pub trait RunWorktrees: 'static {
     fn project_run(&self, _run: &str, _cx: &App) -> Option<ProjectRunTree> {
         None
     }
+    /// The name of the workflow run `run` runs; `None` for an unknown run.
+    fn workflow_of(&self, _run: &str, _cx: &App) -> Option<String> {
+        None
+    }
 }
 
 /// [`RunWorktrees`] over the app's workflow engine; nothing while there is none.
@@ -103,6 +107,12 @@ impl RunWorktrees for WorkflowRunWorktrees {
             repo: facts.repo,
             base: facts.base,
         })
+    }
+
+    fn workflow_of(&self, run: &str, cx: &App) -> Option<String> {
+        let engine = cx.try_global::<WorkflowEngine>()?;
+        let workflow = engine.lifecycle().record(run)?.workflow.clone();
+        Some(workflow).filter(|name| !name.is_empty())
     }
 }
 

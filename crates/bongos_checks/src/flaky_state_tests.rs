@@ -18,6 +18,7 @@ fn pending(kind: &str) -> PendingRow {
         group: Some("g1".to_string()),
         task: "t1".to_string(),
         run: None,
+        run_name: None,
         evidence: "r1".to_string(),
         earlier: Vec::new(),
         first_time: true,
