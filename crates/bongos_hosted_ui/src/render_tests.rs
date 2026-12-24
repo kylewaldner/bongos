@@ -298,6 +298,7 @@ fn one_read() -> bongos_hosted::dispatch::Records {
         repository: "app".into(),
         label: "ubuntu-24.04".into(),
         created_at: NOW,
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         branch_list: branch_list(&items),
         items,
         inputs: BTreeMap::new(),

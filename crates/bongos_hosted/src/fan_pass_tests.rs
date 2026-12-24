@@ -33,6 +33,7 @@ fn request(indexes: Vec<IndexState>, rounds: Vec<Round>, age_minutes: u64) -> Fa
         repository: "app".into(),
         label: "ubuntu-24.04".into(),
         created_at: NOW - age_minutes * 60,
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         branch_list: branch_list(&items),
         items,
         inputs: BTreeMap::new(),
@@ -634,4 +635,22 @@ fn fan_pass_budget_live_and_fan_live_match_the_listing() {
     // Two branch jobs without a result and one lane job.
     assert_eq!(record.fan_live, Some(2));
     assert_eq!(record.live, Some(3));
+}
+
+#[test]
+fn a_demand_carries_the_class_and_creation_time_of_its_request() {
+    use bongos_hosted_model::dispatch::WorkClass;
+    let mut fix = request(vec![IndexState::Requested], Vec::new(), 7);
+    fix.class = WorkClass::Fix;
+    let created_at = fix.created_at;
+    let fans = [ListedFan {
+        id: fix.id(),
+        version: "1".into(),
+        request: fix,
+        results: Vec::new(),
+    }];
+    let demands = demands(&fans);
+    assert_eq!(demands.len(), 1);
+    assert_eq!(demands[0].class, WorkClass::Fix);
+    assert_eq!(demands[0].since, Some(created_at));
 }
