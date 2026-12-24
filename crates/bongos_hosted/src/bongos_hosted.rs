@@ -1,6 +1,8 @@
 //! What a hosted run does on the machine it runs on before its workflow starts. UI-free, so the
 //! headless binary can carry it.
 //!
+//! - [`alert_needs`]: the needs of a pass that only a person can answer, for the person alerts.
+//! - [`alert_sync`]: the sync of person alerts with the issues of the alert repository.
 //! - [`checkouts`]: clones (or fetches) the code repositories a project declares, with a git
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
@@ -25,6 +27,8 @@
 //! - [`verify_job`]: the verify job of `github verify-job` and the window's wait for its record.
 //! - [`verify_wait`]: the wait after set up for the files to land and for the verify record.
 
+pub mod alert_needs;
+pub mod alert_sync;
 pub mod checkouts;
 pub mod dispatch;
 pub mod documents_view;
@@ -49,6 +53,10 @@ pub mod verify_job;
 pub mod verify_wait;
 pub mod watch;
 
+#[cfg(test)]
+mod alert_needs_tests;
+#[cfg(test)]
+mod alert_sync_tests;
 #[cfg(test)]
 mod checkouts_tests;
 #[cfg(test)]

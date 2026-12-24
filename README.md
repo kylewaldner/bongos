@@ -2046,6 +2046,82 @@ itself. Their stops are filed as items marked "a person must act".
 - Owed watcher rows are not surfaced after self-healing is turned off.
 - Overlapping passes can file one row twice.
 
+### Person alerts
+
+When a hosted task stops and only a person can answer, the dispatcher can open a GitHub issue for it
+instead of leaving the stop to be found in `github status`. `[alerts]` in `github.toml` turns it on;
+without the table nothing is written anywhere and `github status` ends with `alerts: off`:
+
+```toml
+[alerts]
+issue_repository = "my-org/watch-desk"
+assignees = ["night-owl"]
+token = "ALERT_TOKEN"
+update_every_hours = 24
+```
+
+- `issue_repository` is the `owner/name` of the repository whose issues carry the alerts. With it
+  unset, alerts are off.
+- `token` is the secret name of the alert token, required once `issue_repository` is set. It must be a
+  name of its own: the file does not validate when it is also a name in `[tokens]` or the token of a
+  code repository. The dispatcher reads the token from the environment under that name; add it as a
+  secret of that name, then regenerate the workflows (`bongos github regenerate`) so the dispatcher
+  workflow carries it.
+- `assignees` are GitHub logins the issues are assigned to. Empty leaves them unassigned; a login the
+  host refuses opens the issue unassigned and says so.
+- `update_every_hours` (default 24) is the longest a need that is still open goes without a follow-up
+  comment. A comment is also added at once when the need's evidence changes.
+
+The table is a hosted declaration like `[self_healing]`: it is read from the project's main branch and
+only a person's commit changes it. It needs no other hosted setting, but it only sees what the
+dispatcher's pass sees: a halted task no fix holds, a fix a person must answer or that ran out of
+repair attempts, a failed verify, a held dispatch or a pause past its limit, and a watcher alert the
+pass may not cancel. A task that self-healing or a retry will answer is never an alert.
+
+An issue has the label `bongos-alert`, a title that names the need (`Needs you: task <id>`), the reason,
+how many passes saw it, up to eight lines of evidence, and the one command that clears it. The same need
+never opens a second issue, however many passes see it; when the need is gone the next pass adds a note
+and closes the issue. Nothing in an issue holds a secret, a token, or the name of the project repository
+or a code repository: they read `<secret>` and `<repository N>`.
+
+#### The token
+
+Make a fine-grained personal access token for a person or a bot account that can reach the alert
+repository, with the alert repository as its only repository and one permission, Issues: read and
+write. Nothing on any other repository: no contents, no secrets, no administration, no workflows, and
+no classic token (a classic scope other than a read of who the token is counts as broader). Once a day
+the pass probes what the token can do on the alert repository, the project repository and every code
+repository. A token that can do more than manage issues anywhere, or cannot list the alert
+repository's issues, is refused: nothing is written, and `github status` says `alerts: refused
+(<repository>): <permission> on <repository N>` until a day passed and the token is fixed.
+
+#### Clearing an alert
+
+The command in the issue is the one that clears it; `github status` lists the open alerts with theirs.
+
+- `bongos github release <task>` releases a task kept halted so a lane takes it again.
+- `bongos queue close <item> --reason "<what you did>"` closes a fix item a person had to answer.
+- `bongos github set-up` repairs the hosted files after a failed or stale verify.
+- `bongos github clear-pause` deletes a recorded pause that ran past its limit.
+- `gh run cancel <run>` cancels a run a watcher found stuck.
+
+You never close an issue by hand: when the need is gone the next dispatcher pass closes it with a note.
+An issue closed by a person while its need stands is opened again by the next pass.
+
+#### Before you turn it on
+
+- On a public repository the alert issues are public, and `github status` warns when the alert
+  repository is public and the project repository private. They name tasks and quote evidence, so use a
+  separate private repository for alerts, one only the people who answer them can read, not the
+  project repository or a code repository.
+- With the sync unreachable (the host down, the token revoked) the pass still dispatches, and `github
+  status` says `alerts: unreachable (<repository>, since <time>)`; the issues are not changed.
+- Turning alerts off leaves the open issues open. Close them by hand, or leave them until you turn
+  alerts on again, when the next pass closes the ones whose needs are gone.
+- Every engine (the dispatcher's runner and every lane's) must be on this release before you turn
+  alerts on: an older engine does not read the table, so the pass it runs opens no issue and closes
+  none, and two engines on different releases would disagree about the alerts.
+
 ## Headless binary
 
 `bongos-headless` runs a project's lanes with no display and no display libraries: the same engine as

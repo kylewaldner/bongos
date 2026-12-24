@@ -1,0 +1,453 @@
+//! The needs of one pass: what only a person can answer, gathered from what the pass read.
+//!
+//! [`collect`] is pure: every input, the clock included, is passed in through [`NeedInputs`].
+//! It finds five kinds of need ([`NeedKind`]):
+//!
+//! - needs you: a task record kept halted whose note no fix item holds, or held by a fix item
+//!   only a person can answer;
+//! - repair out of attempts: a fix item exhausted at the full repair depth;
+//! - verify failed: the verify record says the verify failed (one need, the failing checks as
+//!   its evidence);
+//! - dispatch held: the plan holds dispatch because the verify has not passed while the verify
+//!   record did not fail (no record, or a verified file changed), and a pause still running
+//!   past its limit;
+//! - watcher: a hard watcher line the pass may not cancel (`cancel` off), or a deadline overrun.
+//!
+//! Automatic stops (a run the pass cancels), problems self-healing answers, killed jobs and
+//! stall retries are never needs.
+//!
+//! [`Collected::complete`] names the kinds the read saw whole: a kind left out of it may have
+//! needs the pass could not see, so an open alert of that kind is never closed on this pass.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::alerts::{Need, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT, format_utc};
+use bongos_hosted_model::dispatch::{Hold, PauseInput};
+use bongos_hosted_model::note::{HostedNote, HostedRun};
+use bongos_project_repo_model::authority::RecordKey;
+use bongos_supervision_model::overrun;
+
+use crate::dispatch::{Records, VERIFY_RECORD, VerifyRecord};
+use crate::evidence::{EVIDENCE_PREFIX, evidence_name};
+use crate::finish::class_word;
+
+/// How many of the newest events of an evidence record a need quotes.
+pub const EVIDENCE_EVENTS: usize = 3;
+
+/// The command that clears a need a fix item answers: the item is closed once the person acted.
+fn queue_close(item: &str) -> String {
+    format!("bongos queue close {item} --reason \"<what you did>\"")
+}
+
+/// The state of a fix-queue item, as the fix queue's record has it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FixState {
+    Open,
+    Claimed,
+    /// A successful job.
+    Done,
+    /// The attempts ran out.
+    Exhausted,
+    /// A person closed it.
+    Closed,
+}
+
+/// One item of the fix queue, as the pass read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixItem {
+    /// `<queue>#<seq>`, as a held record's `held_by` names it.
+    pub name: String,
+    pub state: FixState,
+    /// How many repairs deep the item is (1 for a first repair).
+    pub depth: u32,
+    /// Whether only a person can answer the item's stop.
+    pub person: bool,
+    /// The tasks the item holds (held before it ended).
+    pub before_tasks: Vec<String>,
+    /// The failure reason of the item's stop.
+    pub reason: String,
+    /// How many stops the item gathered.
+    pub stops: u32,
+}
+
+/// One line a watcher said this pass.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatcherLine {
+    /// The watcher's name (`overrun`, `stall`).
+    pub watcher: String,
+    /// The run id the line is about.
+    pub run: String,
+    /// The task of the run, when known.
+    pub task: Option<String>,
+    /// The line's key.
+    pub key: String,
+    pub text: String,
+    /// Whether the line is one of the hard tests (a wait or a silence), the only ones the pass
+    /// may cancel a run for.
+    pub hard: bool,
+}
+
+impl WatcherLine {
+    /// Whether the line is the overrun watcher's deadline line (`overrun:<run>:job`).
+    fn is_deadline(&self) -> bool {
+        self.watcher == overrun::WATCHER
+            && self.key == format!("{}{}:job", overrun::KEY_PREFIX, self.run)
+    }
+}
+
+/// What the pass read, for [`collect`].
+#[derive(Debug, Clone)]
+pub struct NeedInputs<'a> {
+    /// The records of the pass's one fresh read.
+    pub records: &'a Records,
+    pub settings: &'a HostedSettings,
+    /// Why the plan starts nothing, if it holds.
+    pub hold: Option<Hold>,
+    /// The verify record of the read when it failed (`passed = false`); a passed record reads as
+    /// no failure. The caller passes it for every record with `passed = false`.
+    pub verify_failed: Option<&'a VerifyRecord>,
+    /// The recorded pause, as the plan sees it.
+    pub pause_seen: Option<PauseInput>,
+    /// The pass's `now`, in unix seconds.
+    pub now: u64,
+    /// The lines the watchers said this pass.
+    pub watch: &'a [WatcherLine],
+    /// The fix queue's items: `None` with self-healing off (or no queue record), `Err` when the
+    /// queue's record cannot be read.
+    pub fix_items: Option<Result<Vec<FixItem>, String>>,
+    /// Whether the provider's runs were all listed (the plan and the watchers saw them all).
+    pub runs_complete: bool,
+    /// Whether the watchers judged every run.
+    pub watch_complete: bool,
+}
+
+/// The needs of one pass, and the kinds the pass saw whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Collected {
+    /// Sorted by kind, then subject; one need per key.
+    pub needs: Vec<Need>,
+    pub complete: BTreeSet<NeedKind>,
+}
+
+fn str_field<'a>(table: &'a toml::Table, key: &str) -> Option<&'a str> {
+    table.get(key).and_then(|value| value.as_str())
+}
+
+/// A task record released and kept halted: no lane owns it and its state is `halted`.
+struct Halted {
+    task: String,
+    note: Option<HostedNote>,
+    run: Option<HostedRun>,
+}
+
+/// The halted task records, and whether a task record's body did not parse (it could be a halted
+/// one the read cannot see).
+fn halted_records(records: &Records) -> (Vec<Halted>, bool) {
+    let mut unparsable = false;
+    let mut halted: Vec<Halted> = records
+        .iter()
+        .filter_map(|(key, stored)| {
+            let RecordKey::Task(task) = key else {
+                return None;
+            };
+            let Ok(table) = stored.body.parse::<toml::Table>() else {
+                unparsable = true;
+                return None;
+            };
+            if table.contains_key("lane") || str_field(&table, "state") != Some("halted") {
+                return None;
+            }
+            Some(Halted {
+                task: task.clone(),
+                note: table
+                    .get("note")
+                    .cloned()
+                    .and_then(|note| note.try_into().ok()),
+                run: table
+                    .get("run")
+                    .cloned()
+                    .and_then(|run| run.try_into().ok()),
+            })
+        })
+        .collect();
+    halted.sort_by(|a, b| a.task.cmp(&b.task));
+    (halted, unparsable)
+}
+
+/// The evidence record of `task` in the read: the one of its recorded run when there is one,
+/// else the last (by name) whose `task` is `task`.
+fn evidence_of(records: &Records, task: &str, run: Option<&HostedRun>) -> Option<toml::Table> {
+    let parse = |body: &str| body.parse::<toml::Table>().ok();
+    if let Some(run) = run
+        && let Some(stored) = records.get(&RecordKey::Hosted(evidence_name(&run.run_id)))
+        && let Some(table) = parse(&stored.body)
+    {
+        return Some(table);
+    }
+    let mut found: Vec<(&String, toml::Table)> = records
+        .iter()
+        .filter_map(|(key, stored)| {
+            let RecordKey::Hosted(name) = key else {
+                return None;
+            };
+            if !name.starts_with(EVIDENCE_PREFIX) {
+                return None;
+            }
+            let table = parse(&stored.body)?;
+            (str_field(&table, "task") == Some(task)).then_some((name, table))
+        })
+        .collect();
+    found.sort_by(|a, b| a.0.cmp(b.0));
+    found.pop().map(|(_, table)| table)
+}
+
+/// The evidence of a halted task: the stop's reason, the note's class and attempts, and the
+/// newest events of its evidence record when that record is in the read.
+fn halted_evidence(records: &Records, halted: &Halted) -> Vec<String> {
+    let mut lines = Vec::new();
+    let evidence = evidence_of(records, &halted.task, halted.run.as_ref());
+    if let Some(reason) = evidence
+        .as_ref()
+        .and_then(|table| str_field(table, "reason"))
+        .filter(|reason| !reason.is_empty())
+    {
+        lines.push(format!("reason: {reason}"));
+    }
+    if let Some(note) = &halted.note {
+        lines.push(format!("class: {}", class_word(note.class)));
+        lines.push(format!("attempts: {}", note.attempts));
+    }
+    if let Some(events) = evidence
+        .as_ref()
+        .and_then(|table| table.get("events"))
+        .and_then(|events| events.as_array())
+    {
+        let events: Vec<&str> = events.iter().filter_map(|event| event.as_str()).collect();
+        let from = events.len().saturating_sub(EVIDENCE_EVENTS);
+        lines.extend(events[from..].iter().map(|event| event.to_string()));
+    }
+    lines
+}
+
+/// Pushes the needs of the halted tasks; returns false when a halted task's need could not be
+/// judged (its holding item is not in the read, or a task record did not parse), so the kind is
+/// not whole.
+fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need>) -> bool {
+    let (halted_tasks, unparsable) = halted_records(input.records);
+    let mut whole = !unparsable;
+    for halted in halted_tasks {
+        let held_by = halted
+            .note
+            .as_ref()
+            .and_then(|note| note.held_by.as_deref());
+        let (reason, clear) = match held_by {
+            None => (
+                format!(
+                    "Task {} is halted on GitHub-hosted lanes and no fix holds it",
+                    halted.task
+                ),
+                format!("bongos github release {}", halted.task),
+            ),
+            Some(item) => {
+                // Held by an item a person must answer; an item that heals by itself is no need,
+                // and one the read could not see leaves the kind not whole.
+                let Some(fix) = items.and_then(|items| items.iter().find(|fix| fix.name == item))
+                else {
+                    whole = false;
+                    continue;
+                };
+                if !fix.person {
+                    continue;
+                }
+                (
+                    format!(
+                        "Task {} is held by fix {item}, which only a person can answer",
+                        halted.task
+                    ),
+                    queue_close(item),
+                )
+            }
+        };
+        let evidence = halted_evidence(input.records, &halted);
+        needs.push(Need::new(
+            NeedKind::NeedsYou,
+            halted.task.clone(),
+            reason,
+            evidence,
+            clear,
+        ));
+    }
+    whole
+}
+
+fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>) {
+    let depth = input.settings.self_healing.repair_depth;
+    for item in items
+        .iter()
+        .filter(|item| item.state == FixState::Exhausted && item.depth == depth)
+    {
+        let mut evidence = vec![
+            format!("reason: {}", item.reason),
+            format!("stops: {}", item.stops),
+        ];
+        if !item.before_tasks.is_empty() {
+            evidence.push(format!("holds tasks: {}", item.before_tasks.join(", ")));
+        }
+        needs.push(Need::new(
+            NeedKind::RepairExhausted,
+            item.name.clone(),
+            format!(
+                "Fix {} ran out of repair attempts at depth {}",
+                item.name, item.depth
+            ),
+            evidence,
+            queue_close(&item.name),
+        ));
+    }
+}
+
+fn verify(input: &NeedInputs, needs: &mut Vec<Need>) {
+    let failed = input.verify_failed.filter(|record| !record.passed);
+    if let Some(record) = failed {
+        let evidence = record
+            .checks
+            .iter()
+            .filter(|check| !check.passed)
+            .map(|check| format!("{}: {}", check.name, check.reason))
+            .collect();
+        needs.push(Need::new(
+            NeedKind::VerifyFailed,
+            VERIFY_SUBJECT,
+            "The verify run of the hosted files failed",
+            evidence,
+            "bongos github set-up",
+        ));
+        return;
+    }
+    // A failed verify is told once, as a failed verify; only a hold with no failure behind it is
+    // a held dispatch.
+    if input.settings.switches.dispatch && input.hold == Some(Hold::VerifyNotPassed) {
+        let why = match input
+            .records
+            .get(&RecordKey::Hosted(VERIFY_RECORD.to_string()))
+        {
+            None => "no verify record",
+            Some(_) => "a hosted file changed since it was verified",
+        };
+        needs.push(Need::new(
+            NeedKind::DispatchHeld,
+            VERIFY_SUBJECT,
+            "Dispatch is held: the hosted files have not passed a verify",
+            vec![why.to_string()],
+            "bongos github set-up",
+        ));
+    }
+}
+
+fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
+    let Some(pause) = input.pause_seen else {
+        return;
+    };
+    let limit = input.settings.timing.max_pause_minutes;
+    if pause.ends_in_minutes <= 0 || pause.first_seen_age_minutes <= limit {
+        return;
+    }
+    let ends_at = input
+        .now
+        .saturating_add((pause.ends_in_minutes as u64).saturating_mul(60));
+    needs.push(Need::new(
+        NeedKind::DispatchHeld,
+        PAUSE_OVER_LIMIT,
+        format!(
+            "A pause has run {} minutes, past its limit of {limit} minutes",
+            pause.first_seen_age_minutes
+        ),
+        vec![format!(
+            "the pause ends in {} minutes, at {}",
+            pause.ends_in_minutes,
+            format_utc(ends_at)
+        )],
+        "bongos github clear-pause",
+    ));
+}
+
+fn watchers(input: &NeedInputs, needs: &mut Vec<Need>) {
+    let cancel = input.settings.switches.cancel;
+    // Lines of one watcher about one run are one need.
+    let mut by_subject: BTreeMap<String, Vec<&WatcherLine>> = BTreeMap::new();
+    for line in input.watch {
+        // A hard line with `cancel` on is canceled by the pass itself; a stall line is retried.
+        let need = (line.hard && !cancel) || line.is_deadline();
+        if need {
+            by_subject
+                .entry(format!("{}:{}", line.watcher, line.run))
+                .or_default()
+                .push(line);
+        }
+    }
+    for (subject, mut lines) in by_subject {
+        lines.sort_by(|a, b| a.key.cmp(&b.key));
+        let first = lines[0];
+        let deadline_only = lines.iter().all(|line| line.is_deadline());
+        let reason = if deadline_only {
+            format!("Run {} is past its deadline", first.run)
+        } else {
+            format!(
+                "The {} watcher found run {} stuck and the pass may not cancel it",
+                first.watcher, first.run
+            )
+        };
+        let mut evidence: Vec<String> = Vec::new();
+        if let Some(task) = lines.iter().find_map(|line| line.task.as_deref()) {
+            evidence.push(format!("task: {task}"));
+        }
+        evidence.extend(lines.iter().map(|line| line.text.clone()));
+        needs.push(Need::new(
+            NeedKind::WatcherAlert,
+            subject,
+            reason,
+            evidence,
+            format!("gh run cancel {}", first.run),
+        ));
+    }
+}
+
+/// The needs of the pass that read `input`, and the kinds it saw whole (see the module
+/// documentation).
+pub fn collect(input: &NeedInputs) -> Collected {
+    let mut complete: BTreeSet<NeedKind> = NeedKind::ALL.into_iter().collect();
+    let healing = input.settings.self_healing.enabled;
+    let items: Option<&[FixItem]> = match input.fix_items.as_ref().filter(|_| healing) {
+        Some(Ok(items)) => Some(items.as_slice()),
+        Some(Err(_)) => {
+            complete.remove(&NeedKind::NeedsYou);
+            complete.remove(&NeedKind::RepairExhausted);
+            None
+        }
+        None => None,
+    };
+    if !input.runs_complete {
+        // A plan made without every run listed may hide a hold.
+        complete.remove(&NeedKind::DispatchHeld);
+        complete.remove(&NeedKind::WatcherAlert);
+    }
+    if !input.watch_complete {
+        complete.remove(&NeedKind::WatcherAlert);
+    }
+
+    let mut needs = Vec::new();
+    if !needs_you(input, items, &mut needs) {
+        complete.remove(&NeedKind::NeedsYou);
+    }
+    if let Some(items) = items {
+        repair_exhausted(input, items, &mut needs);
+    }
+    verify(input, &mut needs);
+    pause(input, &mut needs);
+    watchers(input, &mut needs);
+
+    needs.sort_by(|a, b| (a.kind, &a.subject).cmp(&(b.kind, &b.subject)));
+    needs.dedup_by(|a, b| a.kind == b.kind && a.subject == b.subject);
+    Collected { needs, complete }
+}
