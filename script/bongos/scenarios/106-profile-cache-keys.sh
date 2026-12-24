@@ -34,7 +34,8 @@
 #   5. at a short quota (the usage near `quota_gb`), the `budget = "last"` cache is not saved while
 #      the first cache is.
 #   6. `bongos profile verify` prints the key of both caches.
-#   7. a cache of a relative path (`target`) saves what the warm build wrote there.
+#   7. a cache of a relative path (`target`) saves what the warm build wrote there; a lane, whose
+#      checkout prepares the clone itself, restores only the caches outside the clone.
 # A check that finds the product wrong is kept and reported at the end, so every stage runs. The
 # scenario leaves the app quit and restores settings.json.
 
@@ -882,7 +883,9 @@ run_started() {
 
 LANE_N=0
 # The keyed cache steps of the lane file, run as a lane job: the cache-key word (allowed to fail),
-# each keyed cache's restore and miss line. CACHE_KEY_CODE is the word's exit code.
+# each keyed cache's restore and miss line. CACHE_KEY_CODE is the word's exit code. The lane file
+# restores no cache under the warm repository's clone (the lane's own checkout would remove it), so
+# such a cache keeps its index n but gets no step here.
 lane_restore() {
   LANE_N=$((LANE_N + 1))
   new_job
@@ -893,7 +896,10 @@ lane_restore() {
     >>"$JOB_DIR/log" 2>&1 || CACHE_KEY_CODE=$?
   local n=0 name
   for name in "${CACHES[@]}"; do
-    restore_cache "$n" "$name" "$JOB_DIR/outputs/keys" lane
+    case "${CACHE_PATHS[$name]}" in
+      *'/.local/state/bongos/repositories/'*) ;;
+      *) restore_cache "$n" "$name" "$JOB_DIR/outputs/keys" lane ;;
+    esac
     n=$((n + 1))
   done
 }
@@ -902,7 +908,7 @@ lane_restore() {
 step "1: the first warm saves; a README commit starts no warm run; a key-file commit starts one, which saves"
 pass_starts 1 "the first pass"
 grep -q "warm \`$PROFILE\`: started (first warm)" "$PASS_OUT" ||
-  say "smoke: the first pass did not say why it started the warm run: $(grep -i warm "$PASS_OUT" | tail -n 3)"
+  fail "the first pass did not say it started the warm run for the first warm: $(grep -i warm "$PASS_OUT" | tail -n 3)"
 run_started
 for name in "${CACHES[@]}"; do
   [ "$(keyed_entries "$name" | wc -l)" = 1 ] ||
@@ -917,7 +923,8 @@ pass_starts 0 "a README commit"
 say "smoke: the README commit started no warm run"
 code_commit locks/deps.lock "lock v2" "a key-file commit"
 pass_starts 1 "a key-file commit"
-grep -q "key changed" "$PASS_OUT" || say "smoke: the pass did not say the key changed: $(grep -i warm "$PASS_OUT" | tail -n 3)"
+grep -q "warm \`$PROFILE\`: started (key changed)" "$PASS_OUT" ||
+  fail "the key-file pass did not say it started the warm run because the key changed: $(grep -i warm "$PASS_OUT" | tail -n 3)"
 run_started
 [ "$(keyed_entries deps | wc -l)" = 2 ] || fail "the key-file warm run did not save deps: $(entries_of '')"
 [ "$(output_of "$WARM_KEYS" key-0)" != "$FIRST_KEY" ] || fail "the key-file commit did not change the deps key"
@@ -1000,8 +1007,9 @@ refused_case() {
     fail "the lane's runner engine did not refuse $what (exit $CACHE_KEY_CODE): $(tail -n 10 "$JOB_DIR/log") $(tail -n 5 "$host_log" 2>/dev/null)"
   fi
   grep -qF 'cache `deps`: cache miss, building cold' "$JOB_DIR/log" || fail "the refused lane did not build cold"
-  # The dispatcher's pass: it must not start a warm run for the refused profile (main does not
-  # validate, so the pass may refuse to run at all).
+  # The dispatcher's pass: it must not start a warm run for the refused profile. A failing pass is
+  # the product's behavior here: with the refused profile on main the pass exits 1 (it says
+  # "hosted lanes need GitHub authority") and starts nothing; only the no-start is checked.
   before=$(warm_dispatches)
   PASS_CODE=0
   dispatch_pass_raw || PASS_CODE=$?
@@ -1073,6 +1081,17 @@ if [ "$(entry_file "$OUT_KEY" p0/build.txt 2>/dev/null)" != "lock v8" ]; then
 else
   say "smoke: the cache out saved target/build.txt of the warm build"
 fi
+# A lane restores the caches outside the clone and nothing into the clone, which its own checkout
+# prepares; the cache out is warmed by the warm job only.
+lane_restore
+[ "$CACHE_KEY_CODE" = 0 ] || fail "the lane's github cache-key exited $CACHE_KEY_CODE with the cache out: $(tail -n 20 "$JOB_DIR/log")"
+[ "$(output_of "$JOB_DIR/outputs/keys" key-2)" = "$OUT_KEY" ] ||
+  fail "the lane's key of the cache out is not the warm job's $OUT_KEY: $(cat "$JOB_DIR/outputs/keys")"
+[ "$(cat "$JOB_DIR/home/.demo-deps/deps.txt" 2>/dev/null)" = "lock v8" ] ||
+  fail "the lane with the cache out did not restore deps: $(cat "$JOB_DIR/outputs/restore-0" 2>/dev/null)"
+[ ! -e "$JOB_DIR/outputs/restore-2" ] && [ ! -e "$JOB_DIR/home/.local/state/bongos/repositories/demo/target" ] ||
+  fail "the lane restored the cache out into the clone"
+say "smoke: a lane restored deps and left the cache out (in the warm clone) to the warm job"
 
 if [ "${#FINDINGS[@]}" != 0 ]; then
   fail "$(printf '%s\n' "${#FINDINGS[@]} check(s) found the product wrong:" "${FINDINGS[@]}")"

@@ -1897,7 +1897,9 @@ as if they had run in the run.
 
 A cache whose entry carries `key_files_in` is keyed: its key comes from the blob shas of those
 folders' files at a commit, so a lane restores the newest cache for the code it checks out. Only
-the warm job writes it. Keyed caches are on by default.
+the warm job writes it. A relative path is under the warm repository's clone, and a cache with
+one is warmed by the warm job only: lanes and fan branches restore only the caches whose paths
+are all outside the repository clone. Keyed caches are on by default.
 
 - **The `[cache]` table** of `github.toml`. `keyed` (default `true`; `false` turns keyed caches
   off, and a profile that declares one is then refused), `quota_gb` (default 10, the most cache

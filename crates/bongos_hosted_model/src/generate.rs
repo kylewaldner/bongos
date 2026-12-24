@@ -1317,8 +1317,9 @@ pub const CLONES_DIR: &str = "{home}/.local/state/bongos/repositories";
 
 /// The paths of a keyed cache as its restore and save steps give them: a relative path is under
 /// the warm repository's clone ([`CLONES_DIR`]), where the warm build that writes it runs, not
-/// under the job's workspace. The warm and lane files give the same paths, so an entry the warm
-/// job saves is one a lane restores. With no warm repository the paths are as written.
+/// under the job's workspace. The warm, lane and fan files give the same paths, so an entry the
+/// warm job saves is one a lane restores; a lane restores only a cache whose paths are all
+/// outside the clone ([`lane_restores`]). With no warm repository the paths are as written.
 fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
     let Some(repository) = warm_repository(plan, &cache.profile) else {
         return cache.paths.clone();
@@ -1329,6 +1330,17 @@ fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
         .iter()
         .map(|path| in_clone(&root, path))
         .collect()
+}
+
+/// Whether a lane or fan file restores keyed `cache`: only when none of its paths is under the
+/// warm repository's clone. A limit of the lane and fan files: `github job` and `github branch`
+/// prepare that clone themselves, and preparing removes a folder that is not a git clone, so a
+/// relative path restored there before them would be downloaded and thrown away. A cache with a
+/// relative path is restored and saved by the warm job only (its `restore` rows, keys and pruning
+/// are the same), and a lane restores the caches outside the repository clone. A cache with one
+/// such path is left out of the lane and fan files whole: an entry's version is all its paths.
+fn lane_restores(plan: &HostedPlan, cache: &PlanCache) -> bool {
+    keyed_paths(plan, cache) == cache.paths
 }
 
 /// `path` under `root` when it is relative (an exclusion `!path` too); an absolute path, or one
@@ -1361,7 +1373,8 @@ fn in_clone(root: &str, path: &str) -> String {
 // - Each keyed cache then gets its restore, clean and log steps ([`keyed_restore_steps`]); the
 //   restore ids are `bongos-cache-restore-<k>`, `k` counting the file's keyed caches from 1.
 // - Every step may fail without failing the job: a missing key or a failed restore builds cold.
-//   A keyed cache is never saved from a lane or fan file.
+//   A keyed cache is never saved from a lane or fan file, and one with a path under the warm
+//   repository's clone is not restored there either ([`lane_restores`]).
 
 /// The id of the cache-key step of the `group`-th profile (from 0) of a file.
 fn cache_keys_id(group: usize) -> String {
@@ -1664,7 +1677,7 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
     steps.push(clone_step(plan));
     let keyed: Vec<(&PlanCache, Vec<&str>)> = caches
         .iter()
-        .filter(|(_, cache)| cache.keyed.is_some())
+        .filter(|(_, cache)| cache.keyed.is_some() && lane_restores(plan, cache))
         .map(|(_, cache)| (*cache, Vec::new()))
         .collect();
     steps.extend(keyed_cache_steps(plan, &keyed));
@@ -1880,7 +1893,7 @@ fn fan_body(plan: &HostedPlan) -> String {
     steps.push(clone_step(plan));
     let keyed: Vec<(&PlanCache, Vec<&str>)> = restored
         .into_iter()
-        .filter(|(cache, _)| cache.keyed.is_some())
+        .filter(|(cache, _)| cache.keyed.is_some() && lane_restores(plan, cache))
         .collect();
     steps.extend(keyed_cache_steps(plan, &keyed));
     steps.push(
