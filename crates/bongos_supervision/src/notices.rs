@@ -248,7 +248,8 @@ pub fn alert_stop(run: Option<&str>, key: &str, watcher: &str) -> StopFacts {
         class: watcher.to_string(),
         source: StopSource::Watcher(watcher.to_string()),
         evidence: None,
-    }
+    extra: bongos_hosted_model::healing::StopExtra::default(),
+}
 }
 
 /// Fires the project's halt and alert triggers for the alert `row`, whether or not self-healing is

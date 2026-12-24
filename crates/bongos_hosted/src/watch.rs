@@ -97,7 +97,8 @@ pub fn watch_stop(alert: &WatchAlert) -> StopFacts {
         class: alert.watcher.clone(),
         source: StopSource::Watcher(alert.watcher.clone()),
         evidence: None,
-    }
+    extra: bongos_hosted_model::healing::StopExtra::default(),
+}
 }
 
 /// Fires the triggers of each of `alerts` whose key is not in `previous` (the keys an earlier

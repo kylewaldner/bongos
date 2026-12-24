@@ -1045,7 +1045,8 @@ pub(crate) fn stop_facts_of(
             "hosted/{}",
             bongos_hosted::evidence::evidence_name(&last.run)
         )),
-    })
+    extra: bongos_hosted_model::healing::StopExtra::default(),
+})
 }
 
 /// The facts of the stop run `run` of a task ended on, as the give-back of its lane reads them
