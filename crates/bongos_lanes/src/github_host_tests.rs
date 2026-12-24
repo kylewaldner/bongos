@@ -30,7 +30,7 @@ use tempfile::TempDir;
 
 use crate::github_host::{
     HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, graph_with_verdicts,
-    health_step, hosted_explain, hosted_view, preflight, prepare, profiles_at,
+    health_step, hosted_explain, hosted_view, pick_under_budget, preflight, prepare, profiles_at,
     project_workflow_hashes, publish_hosted_view, set_runner_preflight, task_facts,
     watcher_files_at, watchers_step, with_fix_lines, with_record_results,
 };
@@ -3291,4 +3291,127 @@ fn the_job_budget_sets_the_spread_limit_and_the_fan_cap() {
     assert_eq!(spread_limit().unwrap().max_branches, 16);
     settings_of_file_placed(Some(text), false);
     assert_eq!(spread_limit().unwrap().max_branches, written);
+}
+
+/// A store that holds a pass record (when it has one) and counts its reads.
+struct PassHeld {
+    record: Option<String>,
+    fails: bool,
+    reads: std::cell::Cell<u32>,
+}
+
+impl PassStore for PassHeld {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        self.reads.set(self.reads.get() + 1);
+        if self.fails {
+            return Err("the remote cannot be reached".into());
+        }
+        Ok(keys
+            .iter()
+            .filter_map(|key| match (key, &self.record) {
+                (RecordKey::Hosted(name), Some(body)) if name == PASS_RECORD => Some((
+                    key.clone(),
+                    Stored {
+                        version: "v1".into(),
+                        body: body.clone(),
+                    },
+                )),
+                _ => None,
+            })
+            .collect())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<PassWrite>) -> Result<(), String> {
+        Err("no writes here".into())
+    }
+}
+
+fn pass_with_pick(kind: &str, slot: u32, pick: &str) -> String {
+    PassRecord {
+        pending: vec![bongos_hosted::dispatch::StartEntry {
+            kind: kind.into(),
+            slot,
+            at: 1_800_000_000,
+            firing: None,
+            pick: Some(pick.into()),
+        }],
+        ..PassRecord::default()
+    }
+    .to_toml_string()
+}
+
+#[test]
+fn with_the_job_budget_on_the_job_takes_the_planned_pick_of_its_slot() {
+    let store = PassHeld {
+        record: Some(pass_with_pick("build", 2, "fixes-12")),
+        fails: false,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(
+        pick_under_budget(true, &store, "hosted-build-2").as_deref(),
+        Some("fixes-12")
+    );
+    // A slot the pass planned nothing for takes none.
+    assert_eq!(pick_under_budget(true, &store, "hosted-build-1"), None);
+}
+
+#[test]
+fn with_the_job_budget_off_the_planned_pick_is_ignored_and_the_record_is_not_read() {
+    let store = PassHeld {
+        record: Some(pass_with_pick("build", 2, "fixes-12")),
+        fails: false,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(pick_under_budget(false, &store, "hosted-build-2"), None);
+    assert_eq!(store.reads.get(), 0);
+}
+
+#[test]
+fn an_unreadable_pass_record_leaves_the_job_no_planned_pick() {
+    let failing = PassHeld {
+        record: Some(pass_with_pick("build", 1, "fixes-12")),
+        fails: true,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(pick_under_budget(true, &failing, "hosted-build-1"), None);
+    let garbled = PassHeld {
+        record: Some("pending = [[[".into()),
+        fails: false,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(pick_under_budget(true, &garbled, "hosted-build-1"), None);
+    let missing = PassHeld {
+        record: None,
+        fails: false,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(pick_under_budget(true, &missing, "hosted-build-1"), None);
+}
+
+/// An extension that keeps the pick it was last told.
+#[derive(Default)]
+struct KeepsPick(std::sync::Mutex<Option<String>>);
+
+impl crate::PickExtension for KeepsPick {
+    fn set_planned_pick(&self, pick: Option<&str>) {
+        *self.0.lock().unwrap() = pick.map(str::to_string);
+    }
+}
+
+#[gpui::test]
+fn setting_the_planned_pick_tells_every_extension_and_the_picks(cx: &mut TestAppContext) {
+    let extension = Arc::new(KeepsPick::default());
+    cx.update(|cx| {
+        crate::PickExtensions::register(extension.clone(), cx);
+        assert_eq!(crate::PlannedPick::current(cx), None);
+        crate::PlannedPick::set(Some("fixes-12".into()), cx);
+        assert_eq!(crate::PlannedPick::current(cx).as_deref(), Some("fixes-12"));
+    });
+    assert_eq!(extension.0.lock().unwrap().as_deref(), Some("fixes-12"));
+    cx.update(|cx| crate::PlannedPick::set(None, cx));
+    assert_eq!(*extension.0.lock().unwrap(), None);
 }

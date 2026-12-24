@@ -158,6 +158,35 @@ pub trait PickExtension {
     fn kept_claims(&self, _read: &StateRead, _project: &str) -> Result<BTreeSet<TaskId>> {
         Ok(BTreeSet::new())
     }
+
+    /// The unit a hosted job was planned for (a fix item or task id), or `None` once there is
+    /// none: the extension takes that unit first while it is still free, and behaves as it does
+    /// without a plan when it is not. Set by [`PlannedPick::set`].
+    fn set_planned_pick(&self, _pick: Option<&str>) {}
+}
+
+/// The unit the hosted pass planned for this process's one hosted job, held until the next job
+/// sets it again. Every pick extension is told ([`PickExtension::set_planned_pick`]) and the
+/// dispatcher's picks read it ([`bongos_lanes_model::pick_planned`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlannedPick(Option<String>);
+
+impl Global for PlannedPick {}
+
+impl PlannedPick {
+    /// Sets the planned unit (`None` clears it) for the picks and every registered extension.
+    pub fn set(pick: Option<String>, cx: &mut App) {
+        for extension in PickExtensions::extensions(cx) {
+            extension.set_planned_pick(pick.as_deref());
+        }
+        cx.set_global(PlannedPick(pick));
+    }
+
+    /// The planned unit, if one was set.
+    pub fn current(cx: &App) -> Option<String> {
+        cx.try_global::<Self>()
+            .and_then(|planned| planned.0.clone())
+    }
 }
 
 /// Every extension's [`PickExtension::kept_claims`] of project `project` in `read`.

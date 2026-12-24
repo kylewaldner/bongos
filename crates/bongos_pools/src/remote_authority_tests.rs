@@ -1216,6 +1216,93 @@ async fn remote_links_the_oldest_pickable_item_across_queues_is_taken_first(
     assert!(fixes.items[1].holder.is_none() && fixes.items[2].holder.is_none());
 }
 
+/// The holder of each item of `queue`'s record, by engine name.
+fn holders_of(remote: &FakeRemote, queue: &str) -> Vec<Option<String>> {
+    record_of(remote, queue)
+        .items
+        .iter()
+        .map(|item| item.holder.as_ref().map(ToString::to_string))
+        .collect()
+}
+
+// The fix a hosted job was planned for is taken from the remote queue ahead of an older fix.
+#[gpui::test]
+async fn remote_links_the_planned_fix_is_taken_ahead_of_an_older_fix(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let (remote, _desk, remotes) = desk_remote();
+    let pulls = register_linked(cx, &book, &remotes);
+    put_record(
+        &remote,
+        "fixes",
+        vec![
+            open(fix("fixes", 1, EARLIER, |_| {})),
+            open(fix("fixes", 2, NOW, |_| {})),
+        ],
+    );
+    pulls.set_pick(Some("fixes-2"));
+
+    let _started = bench.start(cx).await;
+
+    assert_eq!(
+        holders_of(&remote, "fixes"),
+        [None, Some("desk".to_string())]
+    );
+}
+
+// The queue holding the planned fix is tried before a queue with an older pickable fix.
+#[gpui::test]
+async fn remote_links_the_planned_fix_of_a_newer_queue_is_taken_before_an_older_queues_fix(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &queues_table(1, &["fixes", "docs"]), &[]);
+    let book = book("p", &two_queues());
+    let (remote, _desk, remotes) = desk_remote();
+    let pulls = register_linked(cx, &book, &remotes);
+    let started = bench.start(cx).await;
+    let dispatcher = started.dispatcher.unwrap();
+
+    put_record(&remote, "fixes", vec![open(fix("fixes", 1, NOW, |_| {}))]);
+    put_record(
+        &remote,
+        "docs",
+        vec![open(fix("docs", 1, "2026-03-01T09:30:00Z", |_| {}))],
+    );
+    pulls.set_pick(Some("fixes-1"));
+    assert!(refresh(&pulls, cx).await);
+    pick_now(&dispatcher, cx);
+
+    assert_eq!(holders_of(&remote, "fixes"), [Some("desk".to_string())]);
+    assert_eq!(holders_of(&remote, "docs"), [None]);
+}
+
+// A planned fix another engine took leaves the job to the pick it would have made.
+#[gpui::test]
+async fn remote_links_a_planned_fix_another_engine_took_leaves_the_next_fix(
+    cx: &mut TestAppContext,
+) {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let (remote, _desk, remotes) = desk_remote();
+    let pulls = register_linked(cx, &book, &remotes);
+    put_record(
+        &remote,
+        "fixes",
+        vec![
+            held_by("laptop", fix("fixes", 1, EARLIER, |_| {})),
+            open(fix("fixes", 2, NOW, |_| {})),
+        ],
+    );
+    pulls.set_pick(Some("fixes-1"));
+
+    let _started = bench.start(cx).await;
+
+    assert_eq!(
+        holders_of(&remote, "fixes"),
+        [Some("laptop".to_string()), Some("desk".to_string())]
+    );
+}
+
 // Turning the links off forgets the cached views, so turning them on again waits for a refresh.
 #[gpui::test]
 async fn remote_links_turned_off_and_on_again_wait_for_a_new_refresh(cx: &mut TestAppContext) {

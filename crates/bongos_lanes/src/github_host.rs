@@ -2625,6 +2625,51 @@ fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
     })
 }
 
+/// The unit the pass planned for this job's slot, as a job under the job budget takes it. With the
+/// budget off nothing is read and the plan is ignored. A record that cannot be read gives no pick.
+pub(crate) fn pick_under_budget(
+    budget: bool,
+    store: &dyn PassStore,
+    engine: &str,
+) -> Option<String> {
+    budget
+        .then(|| bongos_hosted::dispatch::planned_pick_of(store, engine))
+        .flatten()
+}
+
+/// `github planned-pick`: reads the pick of this job's start in the pass record (`hosted/pass`,
+/// read fresh from the remote) and hands it to the lane before its start, to the pick and every
+/// pick extension ([`crate::PlannedPick`]). The answer's message is `{"pick": <id or null>}`;
+/// every failure, a missing record and the job budget being off answer no pick, which leaves the
+/// lane taking work as it did before.
+fn planned_pick(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    let budget = job_budget(cx);
+    let remote = if budget {
+        crate::host::remote_authority(&repo, cx).ok().flatten()
+    } else {
+        None
+    };
+    cx.spawn(async move |cx| {
+        let pick = match remote {
+            Some(remote) => {
+                let engine = remote.engine.as_str().to_string();
+                let (tx, rx) = futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let store = PassState {
+                        state: remote.state,
+                        code: None,
+                    };
+                    tx.send(pick_under_budget(true, &store, &engine)).ok();
+                });
+                rx.await.ok().flatten()
+            }
+            None => None,
+        };
+        cx.update(|cx| crate::PlannedPick::set(pick.clone(), cx));
+        Ok(json!({ "message": json!({ "pick": pick }).to_string() }))
+    })
+}
+
 /// Dispatches the dispatcher workflow on the default branch of the repository the workflows run
 /// in, so its next pass does not wait for the timer.
 async fn dispatch_dispatcher(repository: Option<RepoRef>) -> Result<(), String> {
@@ -4466,6 +4511,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "healing" => return healing(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
+        "planned-pick" => return planned_pick(repo, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),
         _ => {}
     }

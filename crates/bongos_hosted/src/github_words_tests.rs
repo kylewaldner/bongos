@@ -143,6 +143,7 @@ fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
         "evidence-write",
         "cancel-check",
         "firing",
+        "planned-pick",
     ] {
         let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
         assert_eq!(refusal.code, 1, "{verb}");
