@@ -657,3 +657,27 @@ fn fan_evidence_key_is_not_a_fan_record_name() {
     assert_eq!(parse_record_name(name), None);
     assert!(RecordKey::Hosted(name.to_string()).validated().is_ok());
 }
+
+#[test]
+fn fan_branch_dropped_withholds_the_alert_token_only_with_alerts_on() {
+    let variables = [
+        variable("ALERTS", Some("ALERTS_TOKEN")),
+        variable("NPM_TOKEN", Some("NPM_TOKEN")),
+    ];
+    let names = |list: &[Variable]| list.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+
+    let on = HostedSettings {
+        alerts: crate::Alerts::on_for_tests("owner/alerts"),
+        ..HostedSettings::default()
+    };
+    let split = branch_dropped(&on, &[], &variables, BranchKind::Program);
+    assert_eq!(names(&split.dropped), ["ALERTS"]);
+    assert_eq!(names(&split.kept), ["NPM_TOKEN"]);
+
+    // Off, even with a token name left in the table, nothing is withheld for it.
+    let mut off = on;
+    off.alerts.issue_repository = None;
+    let split = branch_dropped(&off, &[], &variables, BranchKind::Program);
+    assert!(split.dropped.is_empty());
+    assert_eq!(names(&split.kept), ["ALERTS", "NPM_TOKEN"]);
+}

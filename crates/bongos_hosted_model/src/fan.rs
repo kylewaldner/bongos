@@ -664,15 +664,16 @@ pub enum BranchKind {
 
 /// The rule for what a branch node does not receive: every variable bound to a declared code
 /// repository's token (or read token) or to an engine-only secret of `settings` (the project
-/// token, the wake token and the Actions credential) is dropped, and so is the agent credential
-/// for any `kind` but [`BranchKind::Agent`]; the rest are kept, in order.
+/// token, the wake token, the Actions credential and, with alerts on, the alert token) is dropped,
+/// and so is the agent credential for any `kind` but [`BranchKind::Agent`]; the rest are kept, in
+/// order.
 pub fn branch_dropped(
     settings: &HostedSettings,
     repositories: &[DeclaredRepository],
     variables: &[Variable],
     kind: BranchKind,
 ) -> BranchVariables {
-    let mut withheld = engine_only_names(&settings.tokens);
+    let mut withheld = engine_only_names(settings);
     if kind != BranchKind::Agent {
         withheld.extend(settings.tokens.agent.as_deref());
     }

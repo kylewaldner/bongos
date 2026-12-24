@@ -1975,6 +1975,104 @@ pub async fn hold_halted(
     Ok(written)
 }
 
+/// What a person's release of a task kept halted did: it was written, or it was refused and why.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HaltedRelease {
+    Released,
+    Refused(String),
+}
+
+/// Releases `task`, kept halted for a person, from a PC under GitHub authority: one swap of the
+/// task's ref at the version read writes it released with no kept state and its note cleared,
+/// as a person's take-over leaves it, everything else it holds (its published result, finished
+/// leaves) kept, so a lane takes it by the ordinary claim path. It takes no lock and writes no
+/// marker: a crash leaves the record written or not.
+///
+/// A record a fix item holds, one a lane holds, one not kept halted and an absent one are
+/// refused, saying why. A swap lost to a write that came first (a take or a release) reads
+/// again once and refuses with what it found then; it is never retried.
+pub async fn release_halted(
+    state: &dyn SharedState,
+    task: &TaskId,
+) -> Result<HaltedRelease, StateError> {
+    let key = task_key(task).map_err(StateError::Denied)?;
+    let read = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(state_error)?;
+    let write = match halted_release_write(task, &key, &read) {
+        Ok(write) => write,
+        Err(refusal) => return Ok(HaltedRelease::Refused(refusal)),
+    };
+    match state.swap(vec![write]).await {
+        Ok(_) => {
+            log::info!("lanes: {task} kept halted was released by a person");
+            Ok(HaltedRelease::Released)
+        }
+        Err(StateError::Contention { .. }) => {
+            let again = state
+                .read_fresh(std::slice::from_ref(&key))
+                .await
+                .map_err(state_error)?;
+            let found = match halted_release_write(task, &key, &again) {
+                Err(refusal) => refusal,
+                Ok(_) => format!("task {task} is still halted"),
+            };
+            Ok(HaltedRelease::Refused(format!(
+                "task {task} changed on the remote before the release was written, so nothing \
+                 was written: {found}"
+            )))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// The one write that releases `task` kept halted in `fresh`, or why it is refused.
+fn halted_release_write(
+    task: &TaskId,
+    key: &RecordKey,
+    fresh: &Fresh,
+) -> Result<RecordWrite, String> {
+    let not_halted = || format!("task {task} is not halted");
+    let record = fresh.get(key).ok_or_else(not_halted)?;
+    let current = toml::from_str::<TaskClaim>(&record.body)
+        .map_err(|error| format!("the record of task {task} cannot be read: {error}"))?;
+    if let Some(owner) = current.owner() {
+        let engine = owner.engine.as_ref().map_or_else(
+            || "an unknown engine".to_string(),
+            |engine| format!("engine {engine}"),
+        );
+        return Err(format!(
+            "task {task} is claimed by lane {} of {engine}",
+            owner.lane
+        ));
+    }
+    if let Some(item) = current.note.as_ref().and_then(|note| note.held_by.as_ref()) {
+        return Err(format!(
+            "task {task} is held by {item}; close it with bongos queue close {item} --reason <reason>"
+        ));
+    }
+    let halted = current
+        .kept()
+        .is_some_and(|kept| kept.state == OwnerState::Halted);
+    if !halted {
+        return Err(not_halted());
+    }
+    let next = TaskClaim {
+        state: None,
+        note: None,
+        run: None,
+        ..current
+    };
+    let body = toml::to_string(&next)
+        .map_err(|error| format!("the record of task {task} cannot be written: {error}"))?;
+    Ok(RecordWrite {
+        key: key.clone(),
+        expected: Some(record.version.clone()),
+        body: Some(body),
+    })
+}
+
 /// The results of `tree`'s tasks as their remote records carry them, by task id.
 pub fn tree_results(tree: &bongos_work_model::store::WorkTree) -> BTreeMap<String, ClaimResult> {
     tree.tasks()

@@ -334,6 +334,8 @@ impl Machine<'_> {
                 current_hash: Box::new(|_, _| Some("9f2c".to_string())),
                 live: None,
                 limits: ApiLimits::default(),
+                now: 0,
+                alerts: None,
             })
         };
         Ok(
