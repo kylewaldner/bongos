@@ -238,7 +238,7 @@ pub fn answer(
             }
         }
         "prepare" | "give-back" | "preflight" | "progress" | "evidence-write" | "cancel-check"
-        | "firing" => Err(Refusal::refused(format!("github {verb} {HOST_ONLY}"))),
+        | "firing" | "planned-pick" => Err(Refusal::refused(format!("github {verb} {HOST_ONLY}"))),
         "job" => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
         "dispatch" => Err(Refusal::refused(format!(
             "github dispatch {DISPATCH_PROCESS}"

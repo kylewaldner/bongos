@@ -1038,3 +1038,116 @@ fn budget_off_writes_the_record_as_before() {
         }
     }
 }
+
+fn start_of(kind: &str, slot: u32, at: u64, pick: Option<&str>) -> StartEntry {
+    StartEntry {
+        kind: kind.to_string(),
+        slot,
+        at,
+        firing: None,
+        pick: pick.map(str::to_string),
+    }
+}
+
+/// A store whose pass record holds `pending`.
+fn store_pending(pending: Vec<StartEntry>) -> FakeStore {
+    let store = FakeStore::new(&FakeForge::new());
+    let record = PassRecord {
+        at: NOW,
+        pending,
+        ..PassRecord::default()
+    };
+    store.put(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        &record.to_toml_string(),
+    );
+    store
+}
+
+#[test]
+fn a_hosted_engine_id_names_the_kind_and_slot_of_a_planned_pick() {
+    assert_eq!(
+        engine_kind_slot("hosted-build-2"),
+        Some(("build".to_string(), 2))
+    );
+    assert_eq!(
+        engine_kind_slot("hosted-code-review-10"),
+        Some(("code-review".to_string(), 10))
+    );
+    assert_eq!(engine_kind_slot("hosted-build"), None);
+    assert_eq!(engine_kind_slot("hosted-build-x"), None);
+    assert_eq!(engine_kind_slot("hosted--1"), None);
+    assert_eq!(engine_kind_slot(DISPATCHER_ENGINE), None);
+    assert_eq!(
+        engine_kind_slot(&slot_engine("fix", 3)),
+        Some(("fix".to_string(), 3))
+    );
+}
+
+#[test]
+fn the_planned_pick_of_a_slot_is_that_of_its_pending_start() {
+    let record = PassRecord {
+        pending: vec![
+            start_of("build", 1, NOW, Some("bugs-1")),
+            start_of("build", 2, NOW, Some("task-7")),
+            start_of("review", 1, NOW, Some("other")),
+            start_of("build", 3, NOW, None),
+        ],
+        // A start of an earlier pass this one only reports does not count.
+        started: vec![start_of("build", 4, NOW, Some("started-only"))],
+        ..PassRecord::default()
+    };
+    assert_eq!(pick_for(&record, "build", 1).as_deref(), Some("bugs-1"));
+    assert_eq!(pick_for(&record, "build", 2).as_deref(), Some("task-7"));
+    assert_eq!(pick_for(&record, "review", 1).as_deref(), Some("other"));
+    assert_eq!(pick_for(&record, "build", 3), None);
+    assert_eq!(pick_for(&record, "build", 4), None);
+    assert_eq!(pick_for(&record, "build", 5), None);
+}
+
+#[test]
+fn the_latest_pending_start_of_a_slot_gives_its_planned_pick() {
+    let record = PassRecord {
+        pending: vec![
+            start_of("build", 1, NOW - 600, Some("old")),
+            start_of("build", 1, NOW, Some("new")),
+            start_of("build", 1, NOW - 60, Some("middle")),
+        ],
+        ..PassRecord::default()
+    };
+    assert_eq!(pick_for(&record, "build", 1).as_deref(), Some("new"));
+}
+
+#[test]
+fn the_planned_pick_is_read_from_the_pass_record_of_the_engines_slot() {
+    let store = store_pending(vec![
+        start_of("build", 1, NOW, Some("bugs-12")),
+        start_of("build", 2, NOW, Some("task-7")),
+    ]);
+    assert_eq!(
+        planned_pick_of(&store, "hosted-build-2").as_deref(),
+        Some("task-7")
+    );
+    assert_eq!(*store.reads.borrow(), 1);
+    // No hosted slot: nothing is read.
+    assert_eq!(planned_pick_of(&store, DISPATCHER_ENGINE), None);
+    assert_eq!(*store.reads.borrow(), 1);
+}
+
+#[test]
+fn an_unreadable_pass_record_gives_no_planned_pick() {
+    // The remote cannot be read.
+    let mut store = store_pending(vec![start_of("build", 1, NOW, Some("bugs-12"))]);
+    store.fail_read = true;
+    assert_eq!(planned_pick_of(&store, "hosted-build-1"), None);
+    // A record that is not a pass record.
+    let garbage = store_pending(Vec::new());
+    garbage.put(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        "pending = [[[ not toml",
+    );
+    assert_eq!(planned_pick_of(&garbage, "hosted-build-1"), None);
+    // No record.
+    let empty = FakeStore::new(&FakeForge::new());
+    assert_eq!(planned_pick_of(&empty, "hosted-build-1"), None);
+}
