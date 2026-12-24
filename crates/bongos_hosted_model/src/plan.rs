@@ -1566,7 +1566,9 @@ FLAVOR = "fast"
     #[test]
     fn plan_of_a_warm_table_without_repository_uses_the_only_code_repository() {
         let mut fixture = keyed_fixture();
-        fixture.profiles = vec![profile(&KEYED_PROFILE.replace("repository = \"app\"\n", ""))];
+        fixture.profiles = vec![profile(
+            &KEYED_PROFILE.replace("repository = \"app\"\n", ""),
+        )];
         assert_eq!(fixture.profiles[0].warm.as_ref().unwrap().repository, "");
         assert_eq!(fixture.build().unwrap().warm[0].repository, "app");
         // Several declared repositories need it named.

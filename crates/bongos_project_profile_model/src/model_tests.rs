@@ -783,10 +783,7 @@ fn a_warm_table_without_every_hours_or_repository_is_valid() {
 
 #[test]
 fn the_prd_example_keyed_by_root_files_is_valid() {
-    let cache = KEYED.replace(
-        "[\"crates\"]",
-        "[\"Cargo.lock\", \"rust-toolchain.toml\"]",
-    );
+    let cache = KEYED.replace("[\"crates\"]", "[\"Cargo.lock\", \"rust-toolchain.toml\"]");
     let (_, found) = keyed_errors("my-profile", &format!("{cache}{WARM}"));
     assert!(found.is_empty(), "{found:?}");
 }
