@@ -21,6 +21,8 @@
 //! conflicted in the segment) abandons its change and, after the injected [`Backoff`], tries again
 //! from the new main. The last loss is [`RecordRefusal::Contended`]; every refusal abandons the
 //! change, so nothing is ever half-written.
+//!
+//! [`LocalRecordsSource`] reads the logs back from the same project's `main`.
 
 use std::path::Path;
 use std::rc::Rc;
@@ -40,7 +42,10 @@ use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_work_model::ProjectFile;
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::builtin_records::HOSTED_LOG;
-use bongos_workflow::project_writes::{RecordAppend, RecordReceipt, RecordRefusal, RecordSink};
+use bongos_workflow::documents_source::RepoDocumentsSource;
+use bongos_workflow::project_writes::{
+    RecordAppend, RecordReceipt, RecordRefusal, RecordSink, RecordsSource,
+};
 use chrono::{DateTime, NaiveDate, SubsecRound as _, Utc};
 use gpui::{App, AsyncApp, Task};
 use serde_json::Value;
@@ -133,15 +138,63 @@ impl Records {
 
     /// The project an append lands in: the one open project repository.
     fn project(&self, cx: &App) -> Result<OpenProject, RecordRefusal> {
-        let mut projects = (self.projects)(cx);
-        match projects.len() {
-            1 => Ok(projects.remove(0)),
-            0 => Err(other(
-                "records need an open project repository, and none is open",
-            )),
-            count => Err(other(format!(
-                "records land in the one open project repository, and {count} are open"
-            ))),
+        the_one_project(&self.projects, cx).map_err(RecordRefusal::Other)
+    }
+}
+
+/// The one open project repository of `projects`, read now; else why there is not exactly one.
+fn the_one_project(projects: &ProjectList, cx: &App) -> Result<OpenProject, String> {
+    let mut projects = projects(cx);
+    match projects.len() {
+        1 => Ok(projects.remove(0)),
+        0 => Err("records need an open project repository, and none is open".to_string()),
+        count => Err(format!(
+            "records land in the one open project repository, and {count} are open"
+        )),
+    }
+}
+
+/// The records source of a local app: each read goes to the `main` of the one open project
+/// repository, found when the read asks, the same project [`Records`] appends to.
+pub struct LocalRecordsSource {
+    projects: ProjectList,
+}
+
+impl LocalRecordsSource {
+    pub fn new(projects: ProjectList) -> Self {
+        Self { projects }
+    }
+
+    /// The source over the one open project now, or why there is none.
+    fn source(&self, cx: &App) -> Result<RepoDocumentsSource, String> {
+        the_one_project(&self.projects, cx).map(|project| RepoDocumentsSource::new(project.repo))
+    }
+}
+
+impl RecordsSource for LocalRecordsSource {
+    fn main_commit(&self, cx: &mut App) -> Task<Result<String, String>> {
+        match self.source(cx) {
+            Ok(source) => source.main_commit(cx),
+            Err(error) => Task::ready(Err(error)),
+        }
+    }
+
+    fn read_log(
+        &self,
+        commit: &str,
+        name: &LogName,
+        cx: &mut App,
+    ) -> Task<Result<Vec<String>, String>> {
+        match self.source(cx) {
+            Ok(source) => source.read_log(commit, name, cx),
+            Err(error) => Task::ready(Err(error)),
+        }
+    }
+
+    fn project_file(&self, commit: &str, cx: &mut App) -> Task<Result<Option<String>, String>> {
+        match self.source(cx) {
+            Ok(source) => source.project_file(commit, cx),
+            Err(error) => Task::ready(Err(error)),
         }
     }
 }
