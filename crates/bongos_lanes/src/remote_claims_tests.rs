@@ -4596,3 +4596,143 @@ async fn two_free_lanes_never_both_take_a_released_task(_cx: &mut TestAppContext
     assert!(claim.owned_by(&runner_engine(), &build(1)));
     assert_eq!(lane_claim(&remote, &runner_engine(), &build(2)), None);
 }
+
+mod person_releases {
+    use super::*;
+    use crate::remote_claims::{HaltedRelease, release_halted};
+
+    async fn release_on(remote: &FakeRemote, id: &str) -> Result<HaltedRelease, StateError> {
+        release_halted(remote, &task(id)).await
+    }
+
+    #[gpui::test]
+    async fn a_halted_task_no_item_holds_is_released_with_its_note_cleared(
+        _cx: &mut TestAppContext,
+    ) {
+        let remote = Arc::new(FakeRemote::default());
+        let before = held_halted(&remote, "t1", None);
+        let read = remote.snapshot(&[tkey("t1")]);
+
+        assert_eq!(release_on(&remote, "t1").await, Ok(HaltedRelease::Released));
+
+        let swaps = remote.swaps.lock().clone();
+        assert_eq!(swaps.len(), 1, "exactly one write");
+        assert_eq!(swaps[0].len(), 1, "only the task's ref is written");
+        assert_eq!(swaps[0][0].key, tkey("t1"));
+        assert_eq!(swaps[0][0].expected, read.version(&tkey("t1")));
+        let released = task_claim(&remote, "t1").unwrap();
+        assert_eq!(released.state, None, "no kept state");
+        assert_eq!(released.lane, None);
+        assert_eq!(released.note, None, "the note is cleared");
+        assert_eq!(released.result, before.result, "the result is kept");
+        assert_eq!(*remote.reads.lock(), 1);
+    }
+
+    #[gpui::test]
+    async fn a_halted_task_an_item_holds_is_refused_naming_the_item_and_its_command(
+        _cx: &mut TestAppContext,
+    ) {
+        let remote = Arc::new(FakeRemote::default());
+        let before = held_halted(&remote, "t1", Some("fixes#3"));
+
+        assert_eq!(
+            release_on(&remote, "t1").await,
+            Ok(HaltedRelease::Refused(
+                "task t1 is held by fixes#3; close it with bongos queue close fixes#3 --reason <reason>"
+                    .to_string()
+            ))
+        );
+        assert_eq!(remote.swap_count(), 0, "nothing is written");
+        assert_eq!(task_claim(&remote, "t1"), Some(before));
+    }
+
+    #[gpui::test]
+    async fn a_task_not_halted_or_with_no_record_is_refused_as_not_halted(
+        _cx: &mut TestAppContext,
+    ) {
+        let remote = Arc::new(FakeRemote::default());
+        let mut stopped = held_halted(&remote, "t1", None);
+        stopped.state = Some(OwnerState::Stopped);
+        remote.put(tkey("t1"), toml::to_string(&stopped).unwrap());
+
+        for id in ["t1", "absent"] {
+            assert_eq!(
+                release_on(&remote, id).await,
+                Ok(HaltedRelease::Refused(format!("task {id} is not halted"))),
+                "{id}"
+            );
+        }
+        assert_eq!(remote.swap_count(), 0, "nothing is written");
+        assert_eq!(task_claim(&remote, "t1"), Some(stopped));
+        assert_eq!(task_claim(&remote, "absent"), None);
+    }
+
+    #[gpui::test]
+    async fn a_task_a_lane_holds_is_refused(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        let owned = TaskClaim {
+            state: Some(OwnerState::Halted),
+            ..TaskClaim::owned(&engine(), &build(1))
+        };
+        remote.put(tkey("t1"), toml::to_string(&owned).unwrap());
+
+        let HaltedRelease::Refused(why) = release_on(&remote, "t1").await.unwrap() else {
+            panic!("released a claimed task");
+        };
+        assert!(why.starts_with("task t1 is claimed by lane"), "{why}");
+        assert_eq!(remote.swap_count(), 0, "nothing is written");
+        assert_eq!(task_claim(&remote, "t1"), Some(owned));
+    }
+
+    #[gpui::test]
+    async fn a_swap_lost_to_a_take_reads_again_once_and_refuses_with_what_it_found(
+        _cx: &mut TestAppContext,
+    ) {
+        let remote = Arc::new(FakeRemote::default());
+        held_halted(&remote, "t1", None);
+        let taken = TaskClaim::owned(&engine(), &build(1));
+        let body = toml::to_string(&taken).unwrap();
+        // A person's take on another PC lands between this read and this swap.
+        *remote.before_swap.lock() = Some(Box::new(move |remote: &FakeRemote| {
+            remote.put(tkey("t1"), body);
+        }));
+
+        let HaltedRelease::Refused(why) = release_on(&remote, "t1").await.unwrap() else {
+            panic!("the lost swap released it");
+        };
+        assert!(why.contains("nothing was written"), "{why}");
+        assert!(why.contains("task t1 is claimed by lane"), "{why}");
+        assert_eq!(remote.swap_count(), 1, "the lost swap is never tried again");
+        assert_eq!(*remote.reads.lock(), 2, "one read, then one read again");
+        assert_eq!(task_claim(&remote, "t1"), Some(taken));
+    }
+
+    #[gpui::test]
+    async fn a_swap_lost_to_a_hold_refuses_naming_the_item(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        held_halted(&remote, "t1", None);
+        *remote.before_swap.lock() = Some(Box::new(|remote: &FakeRemote| {
+            held_halted(remote, "t1", Some("fixes#4"));
+        }));
+
+        let HaltedRelease::Refused(why) = release_on(&remote, "t1").await.unwrap() else {
+            panic!("the lost swap released it");
+        };
+        assert!(why.contains("task t1 is held by fixes#4"), "{why}");
+        assert_eq!(remote.swap_count(), 1);
+        assert_eq!(*remote.reads.lock(), 2);
+    }
+
+    #[gpui::test]
+    async fn a_release_the_remote_does_not_answer_writes_nothing(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        let before = held_halted(&remote, "t1", None);
+        *remote.unreachable.lock() = true;
+
+        assert!(matches!(
+            release_on(&remote, "t1").await,
+            Err(StateError::RemoteUnreachable(_))
+        ));
+        assert_eq!(task_claim(&remote, "t1"), Some(before));
+    }
+}
