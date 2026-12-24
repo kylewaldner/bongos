@@ -36,7 +36,7 @@ use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::actions::chat;
-use crate::cleanup::claude_transcript;
+use crate::cleanup::{claude_conversation_stored, claude_transcript};
 use crate::commands::{
     chat_name, chats_on, discard_unstarted, list_types, local_projects, show_when_indexed,
     shown_chat, snapshot,
@@ -207,15 +207,24 @@ pub(crate) fn fork_chat(
 
     cx.spawn(async move |cx| {
         let read_home = home.clone();
+        let read_env = env.clone();
         let bg = placement.clone();
         let (record, source, native, handoff, resolved, context, source_session) = cx
             .background_spawn(async move {
                 let source = read_record(&source_path)
                     .map_err(|error| format!("Could not read the chat to fork: {error}"))?;
                 let adapter = adapter_for(agent, agent.as_str());
+                // A Claude session whose conversation is not stored cannot be resumed to fork.
+                let stored = match (agent, source.session_id.as_deref()) {
+                    (bongos_chat_model::Agent::Claude, Some(session)) => {
+                        claude_conversation_stored(&read_home, &read_env, &source.cwd, session)
+                    }
+                    _ => None,
+                };
                 let native = !force_handoff
                     && adapter.shape(&caps).native_fork
-                    && source.session_id.is_some();
+                    && source.session_id.is_some()
+                    && stored != Some(false);
                 let resolved = resolve(
                     &bg.chat_type,
                     agent,

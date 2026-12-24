@@ -1064,6 +1064,81 @@ async fn test_a_live_chat_with_a_prompt_report_is_kept(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+async fn test_an_enter_at_the_trust_dialog_does_not_mark_a_hooked_chat_prompted(
+    cx: &mut TestAppContext,
+) {
+    let c = channels(cx).await;
+    let (id, _) = c.start_live(cx).await;
+    let (other, _) = c.start_live(cx).await;
+    // Enter answers the trust dialog before any prompt: the hooks have reported none.
+    c.h.runtime.update(cx, |runtime, cx| {
+        let terminal = runtime.live(&id).unwrap().terminal().clone();
+        terminal.update(cx, |terminal, _| terminal.input(b"\r".to_vec()));
+    });
+    c.close_and_settle(&id, &other, cx).await;
+    // The record is gone (nothing was said) or says so; it never says prompted.
+    let path = record_path(&c.h.scope, &id);
+    if path.exists() {
+        assert!(
+            !read_record(&path).unwrap().prompted,
+            "an Enter before any prompt report marked the chat prompted"
+        );
+    }
+}
+
+/// Waits until the store ran everything queued before, by queueing a write of `chat`'s record.
+async fn settle_record_writes(c: &Channels, chat: &str, cx: &mut TestAppContext) {
+    let path = record_path(&c.h.scope, chat);
+    let write =
+        c.h.store
+            .update(cx, |store, cx| store.update(path, |_| Ok(()), cx));
+    write.await.unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn test_a_session_start_after_a_clear_waits_for_the_next_prompt_to_switch_the_id(
+    cx: &mut TestAppContext,
+) {
+    let c = channels(cx).await;
+    let (id, token) = c.start_live(cx).await;
+    let old = c.record_session(&id).unwrap();
+    let new = "12345678-9abc-4def-8123-456789abcdef";
+    assert_ne!(old, new);
+
+    // `/clear` starts a session that holds no conversation yet: the chat keeps its id.
+    let clear = Report {
+        session: Some(SessionId::new(new).unwrap()),
+        ..event_report(
+            &id,
+            &token,
+            2,
+            Event::SessionStart {
+                source: SessionSource::Clear,
+            },
+        )
+    };
+    c.deliver(clear, cx);
+    cx.run_until_parked();
+    settle_record_writes(&c, &id, cx).await;
+    assert_eq!(c.live_session(&id, cx).as_deref(), Some(old.as_str()));
+    assert_eq!(c.record_session(&id).as_deref(), Some(old.as_str()));
+
+    // The first prompt of the new session stores its conversation: now the id switches.
+    let prompt = Report {
+        session: Some(SessionId::new(new).unwrap()),
+        ..event_report(&id, &token, 3, Event::PromptSubmitted)
+    };
+    c.deliver(prompt, cx);
+    cx.run_until_parked();
+    assert_eq!(c.live_session(&id, cx).as_deref(), Some(new));
+    wait_for(cx, "the new id in the record", STARTUP, |_| {
+        c.record_session(&id).as_deref() == Some(new)
+    })
+    .await;
+}
+
+#[gpui::test]
 async fn test_a_resumed_live_chat_without_a_prompt_report_keeps_the_file_check(
     cx: &mut TestAppContext,
 ) {

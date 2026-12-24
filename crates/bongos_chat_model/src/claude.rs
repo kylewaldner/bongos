@@ -321,12 +321,25 @@ impl AgentAdapter for ClaudeAdapter {
     }
 }
 
-/// The directory name Claude gives a cwd: every `/` and `.` becomes `-`.
+/// The longest directory name Claude uses as is; a longer one is cut and given a hash.
+const MAX_PROJECT_SLUG_LEN: usize = 200;
+
+/// The directory name Claude gives a cwd: every character that is not an ASCII letter or digit
+/// (`/`, `.`, `_`, a space, any non-ASCII character) becomes `-`.
 pub fn project_slug(cwd: &Path) -> String {
     cwd.to_string_lossy()
         .chars()
-        .map(|c| if c == '/' || c == '.' { '-' } else { c })
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+/// The directory name Claude gives a cwd, or `None` when it cannot be known: Claude cuts a name
+/// longer than 200 characters and adds a hash we do not reproduce, and a path that is not UTF-8
+/// is not named by its lossy form.
+pub fn project_slug_known(cwd: &Path) -> Option<String> {
+    cwd.to_str()?;
+    let slug = project_slug(cwd);
+    (slug.len() <= MAX_PROJECT_SLUG_LEN).then_some(slug)
 }
 
 fn transcripts(query: &CaptureQuery) -> Vec<Candidate> {

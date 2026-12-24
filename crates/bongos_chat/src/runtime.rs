@@ -47,7 +47,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
-use bongos_chat_model::channel::report::{Event, Report, Token};
+use bongos_chat_model::channel::report::{Event, Report, SessionSource, Token};
 use bongos_chat_model::channel::state::{
     self as reducer, BELL_GRACE, ChannelCoverage, ChatLive, Input,
 };
@@ -162,6 +162,9 @@ pub struct LiveChat {
     cwd: PathBuf,
     command: String,
     session_id: Option<String>,
+    /// The id of a session a `session_start` report named after a `/clear`, which the chat takes
+    /// as its own once a prompt of that session is reported.
+    pending_session: Option<String>,
     prompted: bool,
     /// A new chat, never prompted and with no session id before this launch: its conversation, if
     /// any, starts in this run (design D11, for the cleanup).
@@ -552,23 +555,48 @@ impl ChatRuntime {
         if report.event == Event::PromptSubmitted && !stale && !chat.live.state.is_final() {
             chat.prompt_submits += 1;
         }
-        let reported_session = match (&report.event, &report.session) {
-            (Event::SessionStart { .. }, Some(session))
+        // A prompt reached the CLI after keys were typed: the chat is prompted. Keys alone mark a
+        // chat prompted only without hooks, since one at the trust dialog is no prompt.
+        let typed = chat.terminal.read(cx).keyboard_input_sent();
+        let newly_prompted = typed
+            && matches!(report.event, Event::PromptSubmitted | Event::TurnDone)
+            && !std::mem::replace(&mut chat.prompted, true);
+        let mut reported_session = None;
+        match (&report.event, &report.session) {
+            (Event::SessionStart { source }, Some(session))
                 if chat.session_id.as_deref() != Some(session.as_str()) =>
             {
-                Some(session.as_str().to_string())
+                if *source == SessionSource::Clear {
+                    // A cleared session holds no conversation yet, and the CLI stores none under
+                    // its id until its first prompt: the chat keeps its id until then.
+                    chat.pending_session = Some(session.as_str().to_string());
+                } else {
+                    reported_session = Some(session.as_str().to_string());
+                }
             }
-            _ => None,
-        };
+            (Event::SessionStart { .. }, Some(_)) => chat.pending_session = None,
+            (Event::PromptSubmitted | Event::TurnDone, Some(session))
+                if chat.pending_session.as_deref() == Some(session.as_str()) =>
+            {
+                reported_session = chat.pending_session.take();
+            }
+            _ => {}
+        }
         if let Some(session) = reported_session {
             self.write_reported_session(&chat_id, session, cx);
         }
+        let writes = self.stats.active_writes;
         self.step(&chat_id, Input::Report(report), went_live, cx);
+        // A state change wrote `prompted` already; any other report needs its own write.
+        if newly_prompted && self.stats.active_writes == writes {
+            self.touch_active(&chat_id, cx);
+        }
     }
 
     /// The `session_start` report of `chat_id` names `session`, which is not the id the chat has
-    /// (only a fork launched without `--session-id` can do that): the reported id is the one the
-    /// CLI stores the conversation under, so it replaces the chat's id, in the record too (D11).
+    /// (a fork launched without `--session-id`, or a `/clear` once its first prompt was reported):
+    /// the reported id is the one the CLI stores the conversation under, so it replaces the chat's
+    /// id, in the record too (D11).
     fn write_reported_session(&mut self, chat_id: &str, session: String, cx: &mut Context<Self>) {
         let Some(chat) = self.live.get_mut(chat_id) else {
             return;
@@ -759,6 +787,7 @@ impl ChatRuntime {
             cwd: record.cwd.clone(),
             command: agent.as_str().to_string(),
             session_id: record.session_id.clone(),
+            pending_session: None,
             prompted: record.prompted,
             fresh: false,
             prompt_reported: false,
@@ -1267,6 +1296,7 @@ impl ChatRuntime {
             cwd: prepared.spec.cwd,
             command,
             session_id: prepared.record.session_id,
+            pending_session: None,
             prompted: prepared.record.prompted,
             fresh,
             prompt_reported: false,
@@ -1435,7 +1465,10 @@ impl ChatRuntime {
             return;
         }
         chat.seen_inputs = count;
-        let first = !std::mem::replace(&mut chat.prompted, true);
+        // Keystrokes mark a chat prompted only without hooks: with them, a key can answer the trust
+        // dialog, and the prompt report says when a prompt was really submitted.
+        let first =
+            chat.live.channel == ChannelStatus::Off && !std::mem::replace(&mut chat.prompted, true);
         let just_rang = chat.just_rang();
         if just_rang {
             chat.last_active = bongos_work_model::now();
