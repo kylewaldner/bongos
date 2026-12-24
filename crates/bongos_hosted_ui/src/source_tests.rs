@@ -53,6 +53,7 @@ impl HostedSource for Fake {
             verify: None,
             endings: Vec::new(),
             provenance: Provenance::Live,
+            job_budget: false,
         })
     }
 

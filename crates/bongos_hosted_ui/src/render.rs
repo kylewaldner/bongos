@@ -3,6 +3,7 @@
 
 use bongos_hosted::dispatch::{PassRecord, StartEntry, VerifyRecord};
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::budget::derive;
 use bongos_hosted_model::requirements::{Requirement, render_grouped_labeled};
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
 
@@ -35,6 +36,8 @@ pub struct StatusData {
     pub verify: Option<VerifyRecord>,
     /// Where the records come from.
     pub provenance: Provenance,
+    /// `github_lanes.job_budget`: the caps shown are the derived ones.
+    pub job_budget: bool,
 }
 
 /// One workflow's runs as the forge listed them.
@@ -109,22 +112,35 @@ pub fn holds_back(switch: &str) -> &'static str {
 pub fn status_text(data: &StatusData, now: UnixSeconds) -> String {
     let label = labeled(&data.provenance, now);
     let caps = &data.settings.caps;
+    let derived = data.job_budget.then(|| {
+        let names: Vec<String> = data.kinds.iter().map(|kind| kind.name.clone()).collect();
+        derive(&data.settings, &names)
+    });
+    let (reserve, total) = derived
+        .as_ref()
+        .map_or((caps.reserve_jobs, caps.total), |d| {
+            (d.reserve.number, d.total.number)
+        });
     // Lane runs plus the live fan jobs.
     let live_total: u32 =
         data.kinds.iter().map(|kind| kind.live).sum::<u32>() + data.fan.map_or(0, |fan| fan.live);
     let mut out = String::from("caps\n");
     out.push_str(&format!(
-        "    account_jobs {}, reserve_jobs {}\n    total: {live_total} of {} live\n",
-        caps.account_jobs, caps.reserve_jobs, caps.total
+        "    account_jobs {}, reserve_jobs {reserve}\n    total: {live_total} of {total} live\n",
+        derived
+            .as_ref()
+            .map_or(caps.account_jobs, |d| d.account.number)
     ));
     for kind in &data.kinds {
-        out.push_str(&format!(
-            "    {}: {} of {} live\n",
-            kind.name, kind.live, kind.cap
-        ));
+        let cap = derived
+            .as_ref()
+            .and_then(|d| d.shares.iter().find(|share| share.0 == kind.name))
+            .map_or(kind.cap, |share| share.2);
+        out.push_str(&format!("    {}: {} of {cap} live\n", kind.name, kind.live));
     }
     if let Some(fan) = data.fan {
-        out.push_str(&format!("    fan_out: {} of {} live\n", fan.live, fan.cap));
+        let cap = derived.as_ref().map_or(fan.cap, |d| d.fan_out.number);
+        out.push_str(&format!("    fan_out: {} of {cap} live\n", fan.live));
     }
     if data.settings.self_healing.enabled {
         for (task, ending) in &data.endings {

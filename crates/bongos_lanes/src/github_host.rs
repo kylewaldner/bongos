@@ -643,7 +643,7 @@ async fn hosted_settings_readable(
 }
 
 /// Whether `github_lanes.job_budget` is on.
-fn job_budget(cx: &App) -> bool {
+pub fn job_budget(cx: &App) -> bool {
     GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.job_budget)
 }
 
@@ -4042,9 +4042,10 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
         .walk()
         .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
         .collect();
-    let records = read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded))
-        .await
-        .context("reading the tasks' shared state")?;
+    let records =
+        read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded), false)
+            .await
+            .context("reading the tasks' shared state")?;
     let kinds: Vec<String> = loaded
         .plan
         .kinds
@@ -4538,8 +4539,9 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         _ => {}
     }
     let limits = api_limits(cx);
+    let budget = job_budget(cx);
     cx.background_spawn(async move {
-        let message = match run(&repo, &verb, &args, true, limits).await {
+        let message = match run(&repo, &verb, &args, true, limits, budget, unix_now()).await {
             Ok(message) => message,
             // A report that found something failing: the text is the answer, the code its exit.
             Err(refusal) if refusal.report => {
@@ -4570,8 +4572,9 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         Err(error) => return Task::ready(Err(error)),
     };
     let limits = api_limits(cx);
+    let budget = job_budget(cx);
     cx.background_spawn(async move {
-        run(&repo, &verb, &rest, true, limits)
+        run(&repo, &verb, &rest, true, limits, budget, unix_now())
             .await
             .map_err(|refusal| {
                 anyhow::Error::new(if refusal.report {
@@ -4594,6 +4597,8 @@ async fn run(
     args: &[String],
     enabled: bool,
     limits: bongos_hosted::requirements_api::ApiLimits,
+    budget: bool,
+    now: u64,
 ) -> Result<String, Refusal> {
     let local = in_transaction(repo).await;
     let mut loaded = if !local && matches!(verb, "requirements" | "status") {
@@ -4616,6 +4621,7 @@ async fn run(
             &planned_kinds(loaded),
             fan_cap(loaded),
             loaded.hosted.self_healing.enabled,
+            budget,
         ))
         .map_err(|error| Refusal {
             code: 1,
@@ -4623,6 +4629,12 @@ async fn run(
             report: false,
         })?;
         loaded.live = Some(live_counts(loaded, &records));
+        loaded.budget = bongos_hosted::github_words::BudgetStatus::read(
+            budget,
+            now,
+            &records,
+            loaded.budget.fan_file_pending,
+        );
     }
     answer(
         verb,
@@ -4795,6 +4807,16 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
         .await
         .ok();
     let hashes = project_workflow_hashes(repo, &commit).await;
+    let fan_file_pending = if plan.has_fan_file() {
+        let path = bongos_hosted_model::generate::fan_file();
+        file_at(repo, &commit, &path)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|text| bongos_hosted::github_words::fan_file_pending(&plan, &text))
+    } else {
+        false
+    };
     let options = PresenceOptions {
         call: CallOptions::default(),
         project_repository: remote.as_deref().and_then(repo_ref_of_url),
@@ -4812,6 +4834,10 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
         }),
         live: None,
         limits: Default::default(),
+        budget: bongos_hosted::github_words::BudgetStatus {
+            fan_file_pending,
+            ..Default::default()
+        },
     })
 }
 
@@ -4826,16 +4852,19 @@ pub async fn read_status_records(
     planned: &[(String, u32)],
     fan_cap: u32,
     with_endings: bool,
+    budget: bool,
 ) -> Result<Records> {
-    let keys = if with_endings {
+    // Under the job budget the task records are read too: a claim's lane names a job above a
+    // lowered cap, which the counts must still see.
+    let keys = if with_endings || budget {
         let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
             .await
             .context("reading the plan's tasks")?;
-        status_task_keys(with_endings, lanes.graph.walk().map(|task| task.id.clone()))
+        status_task_keys(true, lanes.graph.walk().map(|task| task.id.clone()))
     } else {
         Vec::new()
     };
-    read_records_with_status(repo, keys, planned, fan_cap).await
+    read_records_with_status(repo, keys, planned, fan_cap, budget).await
 }
 
 /// The task record keys `status` reads for the endings: those of `ids` with self-healing on, none
@@ -4858,6 +4887,7 @@ async fn read_records_with_status(
     keys: Vec<RecordKey>,
     planned: &[(String, u32)],
     fan_cap: u32,
+    budget: bool,
 ) -> Result<Records> {
     let remote = repo
         .opened_authority()
@@ -4866,15 +4896,29 @@ async fn read_records_with_status(
             SharedWrites::InTransaction => None,
         });
     match remote {
-        Some(state) => remote_records_with_status(state.as_ref(), keys, planned, fan_cap).await,
+        Some(state) => {
+            remote_records_with_status(state.as_ref(), keys, planned, fan_cap, budget).await
+        }
         None => {
             let mut keys = keys;
-            keys.extend(bongos_hosted::github_words::status_keys(planned));
-            Ok(records_of(
+            keys.extend(bongos_hosted::github_words::status_keys(
+                planned,
+                &Default::default(),
+            ));
+            let mut records = records_of(
                 repo.read_fresh(&keys)
                     .await
                     .context("reading the shared state")?,
-            ))
+            );
+            let above = keys_above_the_caps(planned, &records);
+            if !above.is_empty() {
+                records.extend(records_of(
+                    repo.read_fresh(&above)
+                        .await
+                        .context("reading the shared state")?,
+                ));
+            }
+            Ok(records)
         }
     }
 }
@@ -4886,15 +4930,28 @@ pub(crate) async fn remote_records_with_status(
     mut keys: Vec<RecordKey>,
     planned: &[(String, u32)],
     fan_cap: u32,
+    budget: bool,
 ) -> Result<Records> {
-    keys.extend(bongos_hosted::github_words::status_keys(planned));
+    keys.extend(bongos_hosted::github_words::status_keys(
+        planned,
+        &Default::default(),
+    ));
     let mut records = records_of(
         state
             .read_fresh(&keys)
             .await
             .context("reading the shared state")?,
     );
-    if fan_cap == 0 {
+    let above = keys_above_the_caps(planned, &records);
+    if !above.is_empty() {
+        records.extend(records_of(
+            state
+                .read_fresh(&above)
+                .await
+                .context("reading the shared state")?,
+        ));
+    }
+    if fan_cap == 0 && !budget {
         return Ok(records);
     }
     // The list sees the records the fresh read above mirrored.
@@ -4905,7 +4962,9 @@ pub(crate) async fn remote_records_with_status(
         .into_iter()
         .filter(|key| {
             matches!(key, RecordKey::Hosted(name)
-                if bongos_hosted_model::fan::parse_record_name(name).is_some())
+                if (fan_cap > 0 && bongos_hosted_model::fan::parse_record_name(name).is_some())
+                    || (budget
+                        && name.starts_with(bongos_hosted::github_words::RELEASED_PREFIX)))
         })
         .collect();
     if !fan_keys.is_empty() {
@@ -4916,6 +4975,18 @@ pub(crate) async fn remote_records_with_status(
         records.extend(records_of(fan));
     }
     Ok(records)
+}
+
+/// The lane keys above the caps of `planned` that a task claim in `records` names: a job above a
+/// lowered cap is still read.
+fn keys_above_the_caps(planned: &[(String, u32)], records: &Records) -> Vec<RecordKey> {
+    let names: Vec<String> = planned.iter().map(|(name, _)| name.clone()).collect();
+    let high = bongos_hosted::dispatch::high_water(records, &[], &names);
+    let all = bongos_hosted::github_words::status_keys(planned, &high);
+    let within = bongos_hosted::github_words::status_keys(planned, &Default::default());
+    all.into_iter()
+        .filter(|key| !within.contains(key))
+        .collect()
 }
 
 /// The live counts of `loaded`'s plan from `records` ([`read_status_records`]).

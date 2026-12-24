@@ -10,11 +10,11 @@ use bongos_hosted_model::fan::{
 use bongos_hosted_model::note::HostedRun;
 use serde_json::json;
 
-use crate::dispatch::{Records, Stored, lane_key};
+use crate::dispatch::{PassRecord, Records, Stored, Waiting, lane_key};
 use crate::github_words::{
-    AUTHORITY_REFUSAL, BRANCH_PROCESS, ENVIRONMENT_NOTE, FINISH_PROCESS, FanLive, HOST_ONLY,
-    JOB_PROCESS, LiveCounts, Loaded, VERBS, VERIFY_JOB_PROCESS, answer, requirements_list,
-    status_text,
+    AUTHORITY_REFUSAL, BRANCH_PROCESS, BudgetStatus, ENVIRONMENT_NOTE, FINISH_PROCESS, FanLive,
+    HOST_ONLY, JOB_PROCESS, LiveCounts, Loaded, ReleasedRecord, VERBS, VERIFY_JOB_PROCESS, answer,
+    requirements_list, status_keys, status_text,
 };
 use crate::requirements::PresenceOptions;
 
@@ -31,6 +31,7 @@ fn loaded() -> Loaded {
         current_hash: Box::new(|_, _| None),
         live: None,
         limits: Default::default(),
+        budget: Default::default(),
     }
 }
 
@@ -480,6 +481,7 @@ fn private_host_loaded() -> Loaded {
         current_hash: Box::new(|_, _| None),
         live: None,
         limits: Default::default(),
+        budget: Default::default(),
     }
 }
 
@@ -580,4 +582,255 @@ fn requirements_of_a_plan_without_a_hosted_kind_exit_zero() {
     let forge = FakeForge::new();
     let text = requirements_of(loaded, &forge, &[]).unwrap();
     assert!(text.contains("no hosted declaration"), "{text}");
+}
+
+/// A loaded project whose hosted file is `caps_text` under `[caps]`, with one plan kind per name
+/// in `kinds`, the job budget on and `live` hosted jobs counted by the last pass.
+fn budget_loaded(caps_text: &str, kinds: &[&str], live: u32) -> Loaded {
+    let mut loaded = loaded();
+    loaded.hosted =
+        bongos_hosted_model::HostedSettings::parse(&format!("schema = 1\n[caps]\n{caps_text}"))
+            .unwrap();
+    let template = loaded.plan.kinds[0].clone();
+    loaded.plan.kinds = kinds
+        .iter()
+        .map(|name| {
+            let mut kind = template.clone();
+            kind.name = name.to_string();
+            kind
+        })
+        .collect();
+    loaded.budget = BudgetStatus {
+        on: true,
+        now: NOW,
+        pass: Some(PassRecord {
+            live: Some(live),
+            waiting: vec![
+                Waiting {
+                    id: "bugs#12".into(),
+                    class: "fix".into(),
+                    kind: Some("implement".into()),
+                    since: Some(NOW - 14 * 60 - 20),
+                    reason: "cap of implement is full".into(),
+                },
+                Waiting {
+                    id: "9f3a".into(),
+                    class: "step".into(),
+                    kind: None,
+                    since: Some(NOW - 41 * 60),
+                    reason: "6 of 8 branches started; total is full".into(),
+                },
+            ],
+            ..PassRecord::default()
+        }),
+        released: vec![ReleasedRecord {
+            pool: "db".into(),
+            engine: "hosted-implement-2".into(),
+            ticket: "7".into(),
+            since: "03:10".into(),
+            reason: "no live run since 03:10".into(),
+            run: "no run".into(),
+            at: "1".into(),
+        }],
+        fan_file_pending: false,
+    };
+    loaded
+}
+
+fn budget_doc(loaded: &Loaded) -> serde_json::Value {
+    let doc: serde_json::Value = serde_json::from_str(&status_text(loaded, true)).unwrap();
+    doc["budget"].clone()
+}
+
+#[test]
+fn status_says_six_over_and_no_new_starts_at_forty_with_46_live() {
+    let loaded = budget_loaded("hosted_jobs = 40\n", &["implement"], 46);
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains(
+            "budget: 40 hosted jobs (caps.hosted_jobs), 46 running: 6 over, no new starts\n"
+        ),
+        "{text}"
+    );
+    assert!(text.contains("caps: reserve 8 (derived), total 32 (derived), fan room 10 (derived), fan_out 16 (derived), max_branches 32 (derived), spread limit 16 (caps.fan_out)\n"), "{text}");
+    let under = budget_loaded("hosted_jobs = 40\n", &["implement"], 30);
+    let text = status_text(&under, false);
+    assert!(text.contains("30 running: 10 left\n"), "{text}");
+    assert!(!text.contains("no new starts"), "{text}");
+}
+
+#[test]
+fn status_prints_each_share_with_its_form_and_number() {
+    let loaded = budget_loaded(
+        "hosted_jobs = 40\n[caps.kind]\nreview = { min = 2 }\ndeploy = 1\n",
+        &["implement", "review", "deploy"],
+        0,
+    );
+    let text = status_text(&loaded, false);
+    assert!(text.contains("share implement: rest, 19 now\n"), "{text}");
+    assert!(
+        text.contains("share review: min 2 (written), 21 now\n"),
+        "{text}"
+    );
+    assert!(text.contains("share deploy: 1 (written)\n"), "{text}");
+}
+
+#[test]
+fn status_prints_each_wait_with_class_age_and_reason() {
+    let loaded = budget_loaded("hosted_jobs = 40\n", &["implement"], 10);
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains("waits: fix bugs#12 (fix, 14 min): cap of implement is full\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("waits: fan 9f3a (step, 41 min): 6 of 8 branches started; total is full\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "released: hold of pool db ticket 7 (hosted-implement-2): no live run since 03:10\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn status_names_fan_wait_policy_and_the_order() {
+    let loaded = budget_loaded("hosted_jobs = 40\n", &["implement"], 10);
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains("fan wait: keep waiting after 30 minutes (fan.wait_policy)\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "order: {}\n",
+            bongos_hosted_model::dispatch::fair_rule(60)
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn status_warns_when_written_shares_and_fan_room_pass_the_total() {
+    let loaded = budget_loaded(
+        "hosted_jobs = 20\n[caps.kind]\nimplement = { min = 12 }\n",
+        &["implement"],
+        0,
+    );
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains(
+            "warning: kind shares 12 and fan room 5 are above total 16; fans may wait on lanes\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn status_json_carries_the_facts_of_the_text_under_budget() {
+    let mut loaded = budget_loaded(
+        "hosted_jobs = 40\n[caps.kind]\nreview = { min = 2 }\n",
+        &["implement", "review"],
+        46,
+    );
+    loaded.budget.fan_file_pending = true;
+    let text = status_text(&loaded, false);
+    let budget = budget_doc(&loaded);
+    assert_eq!(budget["in_effect"], true);
+    assert_eq!(budget["hosted_jobs"]["number"], 40);
+    assert_eq!(budget["live"], 46);
+    assert_eq!(budget["over"], 6);
+    assert_eq!(budget["no_new_starts"], true);
+    assert_eq!(budget["caps"]["total"]["number"], 32);
+    assert_eq!(budget["caps"]["total"]["source"], "derived");
+    assert_eq!(budget["caps"]["spread_limit"]["setting"], "caps.fan_out");
+    assert_eq!(budget["shares"][1]["kind"], "review");
+    assert_eq!(budget["shares"][1]["form"], "min 2");
+    assert_eq!(budget["waits"][0]["class"], "fix");
+    assert_eq!(budget["waits"][0]["minutes"], 14);
+    assert_eq!(budget["waits"][1]["unit"], "fan 9f3a");
+    assert_eq!(budget["fan_wait"]["setting"], "fan.wait_policy");
+    assert_eq!(budget["released"][0]["ticket"], "7");
+    assert_eq!(budget["fan_file"], "regeneration pending");
+    assert!(text.contains("fan file: regeneration pending (github: regenerate workflows)\n"));
+    let order = budget["order"].as_str().unwrap();
+    assert!(text.contains(order), "{text}");
+}
+
+#[test]
+fn caps_lines_show_derived_totals_under_the_budget_and_todays_numbers_without() {
+    let mut loaded = budget_loaded("hosted_jobs = 40\n", &["implement"], 3);
+    loaded.live = Some(LiveCounts::from_records(
+        &planned(&loaded),
+        loaded.plan.caps.fan_out,
+        &live_records(2),
+    ));
+    let text = status_text(&loaded, false);
+    assert!(text.contains("cap of implement: 22\n"), "{text}");
+    assert!(text.contains("cap of fan_out: 16\n"), "{text}");
+    assert!(text.contains("live: total 4 of 32 live\n"), "{text}");
+    assert!(text.contains("live: implement: 2 of 22 live\n"), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["caps"]["total"], 32);
+    assert_eq!(doc["caps"]["kind"]["implement"], 22);
+
+    loaded.budget.on = false;
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains(&format!(
+            "caps: account_jobs {}, reserve_jobs {}, total {}\n",
+            loaded.hosted.caps.account_jobs,
+            loaded.hosted.caps.reserve_jobs,
+            loaded.hosted.caps.total
+        )),
+        "{text}"
+    );
+    assert!(
+        text.contains(&format!(
+            "live: total 4 of {} live\n",
+            loaded.hosted.caps.total
+        )),
+        "{text}"
+    );
+}
+
+#[test]
+fn status_says_the_budget_is_not_in_effect_with_the_flag_off() {
+    let mut loaded = budget_loaded("hosted_jobs = 40\n", &["implement"], 46);
+    loaded.budget.on = false;
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains("budget: not in effect: github_lanes.job_budget is off\n"),
+        "{text}"
+    );
+    assert!(!text.contains("no new starts"), "{text}");
+    assert!(!text.contains("share implement"), "{text}");
+    let budget = budget_doc(&loaded);
+    assert_eq!(budget["in_effect"], false);
+    assert_eq!(budget["reason"], "github_lanes.job_budget is off");
+}
+
+#[test]
+fn a_job_above_a_lowered_cap_is_counted_in_the_live_counts() {
+    let mut records = Records::new();
+    records.insert(lane_key("implement", 1).unwrap(), stored("task = \"a\"\n"));
+    records.insert(lane_key("implement", 6).unwrap(), stored("task = \"b\"\n"));
+    records.insert(
+        bongos_project_repo_model::authority::RecordKey::Task("b".to_string()),
+        stored("lane = \"implement-1\"\nengine = \"hosted-implement-6\"\n"),
+    );
+    let counts = LiveCounts::from_records(&[("implement".to_string(), 2)], 0, &records);
+    assert_eq!(counts.kinds[0].cap, 2);
+    assert_eq!(counts.kinds[0].live, 2);
+    let keys = status_keys(
+        &[("implement".to_string(), 2)],
+        &BTreeMap::from([("implement".to_string(), 6)]),
+    );
+    assert!(keys.contains(&lane_key("implement", 6).unwrap()));
+    assert!(
+        !status_keys(&[("implement".to_string(), 2)], &BTreeMap::new())
+            .contains(&lane_key("implement", 6).unwrap())
+    );
 }

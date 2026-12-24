@@ -1651,6 +1651,7 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
         vec![t1],
         &[("build".to_string(), 1)],
         2,
+        false,
     ))
     .unwrap();
     let view = desktop_hosted_view(
@@ -3067,9 +3068,10 @@ mod endings_in_waits {
         );
         let keys = status_task_keys(self_healing, [TaskId("t1".to_string())]);
         let planned = [("build".to_string(), 1)];
-        let records =
-            futures::executor::block_on(remote_records_with_status(&remote, keys, &planned, 0))
-                .unwrap();
+        let records = futures::executor::block_on(remote_records_with_status(
+            &remote, keys, &planned, 0, false,
+        ))
+        .unwrap();
         bongos_hosted::github_words::LiveCounts::from_records(&planned, 0, &records).endings
     }
 
