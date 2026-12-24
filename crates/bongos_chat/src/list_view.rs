@@ -411,7 +411,10 @@ impl ChatListView {
                             .map(|found| found.name.clone())
                     });
                     let facts = RowFacts {
-                        state: runtime.state(id).to_string(),
+                        state: match live.and_then(|live| live.launch_error()) {
+                            Some(error) => format!("{} - {error}", runtime.state(id)),
+                            None => runtime.state(id).to_string(),
+                        },
                         home: runtime.home(),
                         task_goal,
                         parent,
