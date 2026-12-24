@@ -813,18 +813,6 @@ impl HostedSettings {
         // against each other would only add noise.
         if diagnostics.is_empty() {
             diagnostics = settings.validate();
-            // Person alerts are not on in this release: a set repository is refused.
-            if settings.alerts.issue_repository.is_some() {
-                diagnostics.push(Diagnostic {
-                    line: settings
-                        .lines
-                        .0
-                        .get("alerts.issue_repository")
-                        .copied()
-                        .unwrap_or(1),
-                    message: "person alerts are not yet available in this release".to_string(),
-                });
-            }
         }
         if diagnostics.is_empty() {
             Ok(settings)
@@ -1577,12 +1565,16 @@ max_attempts = 3
     }
 
     #[test]
-    fn hosted_a_set_issue_repository_is_refused_with_its_line() {
-        assert_error_at(
-            &alerts_text("\nissue_repository = \"owner/issues\"\ntoken = \"ALERTS\"\n"),
-            4,
-            "person alerts are not yet available in this release",
+    fn hosted_a_set_issue_repository_is_accepted_and_carried_through() {
+        let parsed = HostedSettings::parse(&alerts_text(
+            "\nissue_repository = \"owner/issues\"\ntoken = \"ALERTS\"\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            parsed.alerts.issue_repository.as_deref(),
+            Some("owner/issues")
         );
+        assert!(parsed.alerts.is_on());
     }
 
     #[test]

@@ -223,6 +223,8 @@ pub enum PlanError {
     UndeclaredHost { host: String },
     /// The `[alerts] token` is also the name of a declared code repository's token.
     AlertTokenIsRepositoryToken { repository: String, secret: String },
+    /// The `[alerts] token` is also the project, wake or Actions token's name.
+    AlertTokenIsEngineToken { secret: String, which: &'static str },
 }
 
 impl fmt::Display for PlanError {
@@ -267,6 +269,11 @@ impl fmt::Display for PlanError {
                 f,
                 "[alerts] token \"{secret}\" is also the token of code repository \
                  \"{repository}\"; give the alerts an issues-only token of their own"
+            ),
+            PlanError::AlertTokenIsEngineToken { secret, which } => write!(
+                f,
+                "[alerts] token \"{secret}\" is also the name of the {which} token; \
+                 give the alerts an issues-only token of their own"
             ),
         }
     }
@@ -397,6 +404,21 @@ impl HostedPlan {
                     repository: repository.name.clone(),
                     secret: secret.to_string(),
                 });
+            }
+        }
+        if let Some(secret) = alert_token(hosted) {
+            let tokens = &hosted.tokens;
+            for (which, name) in [
+                ("project", tokens.project.as_deref()),
+                ("wake", tokens.wake.as_deref()),
+                ("Actions", tokens.actions.as_deref()),
+            ] {
+                if name == Some(secret) {
+                    errors.push(PlanError::AlertTokenIsEngineToken {
+                        secret: secret.to_string(),
+                        which,
+                    });
+                }
             }
         }
         let engine_only = engine_only_names(hosted);
@@ -1393,6 +1415,34 @@ mod tests {
         let mut fixture = private_with_host();
         fixture.hosted.alerts.token = Some("APP_TOKEN".into());
         assert!(fixture.build().is_ok());
+    }
+
+    #[test]
+    fn plan_error_an_alert_token_named_like_an_engine_token() {
+        for which in ["project", "wake", "Actions"] {
+            let mut fixture = private_with_host();
+            fixture.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+            fixture.hosted.alerts.token = Some("SHARED_NAME".into());
+            match which {
+                "project" => fixture.hosted.tokens.project = Some("SHARED_NAME".into()),
+                "wake" => fixture.hosted.tokens.wake = Some("SHARED_NAME".into()),
+                _ => fixture.hosted.tokens.actions = Some("SHARED_NAME".into()),
+            }
+            fixture.profiles[0].variable.clear();
+            let errors = fixture.build().unwrap_err();
+            let expected = PlanError::AlertTokenIsEngineToken {
+                secret: "SHARED_NAME".into(),
+                which,
+            };
+            assert!(errors.contains(&expected), "{which}: {errors:?}");
+            assert_eq!(
+                expected.to_string(),
+                format!(
+                    "[alerts] token \"SHARED_NAME\" is also the name of the {which} token; \
+                     give the alerts an issues-only token of their own"
+                )
+            );
+        }
     }
 
     #[test]
