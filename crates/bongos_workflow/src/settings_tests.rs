@@ -26,7 +26,7 @@ fn workflows(body: &str) -> String {
 fn defaults_are_the_documented_values(cx: &mut TestAppContext) {
     let settings = cx.update(|cx| read("{}", cx));
     assert!(settings.enabled);
-    assert!(!settings.project_writes);
+    assert!(settings.project_writes);
     assert_eq!(settings.limits.run_max_cost_usd, None);
     assert_eq!(settings.limits.loop_bound, 5);
     assert_eq!(settings.definitions_dir, None);
@@ -41,6 +41,14 @@ fn defaults_are_the_documented_values(cx: &mut TestAppContext) {
     assert!(!settings.agent_confinement.agent_steps);
     assert_eq!(settings.agent_confinement.claude_state_paths, ["~/.claude"]);
     assert_eq!(settings, WorkflowsSettings::default());
+}
+
+#[gpui::test]
+fn project_writes_is_on_unless_the_user_turns_it_off(cx: &mut TestAppContext) {
+    let off = cx.update(|cx| read(&workflows(r#""project_writes": false"#), cx));
+    assert!(!off.project_writes);
+    let on = cx.update(|cx| read(&workflows(r#""project_writes": true"#), cx));
+    assert!(on.project_writes);
 }
 
 #[gpui::test]
