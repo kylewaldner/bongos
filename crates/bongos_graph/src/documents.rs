@@ -269,7 +269,7 @@ fn earlier_changes(
 /// Refuses a document that is over its limit, or not a kind that lands, before anything is made.
 fn check_size(request: &DocumentWrite, limits: SizeLimits) -> Result<(), DocumentRefusal> {
     let path = request.path.repo_path();
-    let bytes = request.content.as_bytes();
+    let bytes = request.content.as_slice();
     let len = bytes.len() as u64;
     let facts = FileFacts {
         path: &path,
@@ -337,7 +337,7 @@ fn write_file(root: &Path, request: &DocumentWrite) -> Result<(), DocumentRefusa
     }
     // The folders just made may have been made through a link that appeared meanwhile.
     refuse_symlinks(root, &repo_path)?;
-    std::fs::write(&path, request.content.as_bytes())
+    std::fs::write(&path, &request.content)
         .map_err(|error| other(format!("writing {}: {error}", path.display())))
 }
 
