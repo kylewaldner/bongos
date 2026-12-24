@@ -59,8 +59,9 @@ fn tickets(remote: &FakeRemote, pool: &str) -> Vec<(String, u64)> {
         .collect()
 }
 
-fn released(remote: &FakeRemote, pool: &str, ticket: u64) -> Option<ReleasedRecord> {
-    let body = remote.body(&released_key(pool, ticket).unwrap())?;
+/// The decision record of `engine`'s hold `ticket` of `pool`, granted at [`SINCE`].
+fn released(remote: &FakeRemote, pool: &str, engine: &str, ticket: u64) -> Option<ReleasedRecord> {
+    let body = remote.body(&released_key(pool, engine, ticket, SINCE).unwrap())?;
     Some(toml::from_str(&body).unwrap())
 }
 
@@ -101,7 +102,8 @@ fn acting() -> HostedSettings {
     settings
 }
 
-/// One pass of the step over `remote` with the listing `runs` and the records `records`.
+/// One pass of the step over `remote` with the listing `runs` of kind `dev` and the records
+/// `records`.
 fn pass(
     remote: &Arc<FakeRemote>,
     step: &mut PassDeadHolds,
@@ -109,6 +111,27 @@ fn pass(
     report_only: bool,
     records: &Records,
     runs: Option<&[RunInfo]>,
+) -> SeamReport {
+    pass_kinds(
+        remote,
+        step,
+        settings,
+        report_only,
+        records,
+        runs,
+        &["dev".to_string()],
+    )
+}
+
+/// One pass of the step, as [`pass`], whose listing is of the hosted kinds `kinds`.
+fn pass_kinds(
+    remote: &Arc<FakeRemote>,
+    step: &mut PassDeadHolds,
+    settings: &HostedSettings,
+    report_only: bool,
+    records: &Records,
+    runs: Option<&[RunInfo]>,
+    kinds: &[String],
 ) -> SeamReport {
     let forge = FakeForge::new();
     let repo = RepoRef::parse("owner/project").unwrap();
@@ -123,6 +146,7 @@ fn pass(
         repo: &repo,
         call: &call,
         runs,
+        kinds,
     };
     step.release(&RemoteStore(remote.clone()), &input)
 }
@@ -163,7 +187,7 @@ fn a_dead_jobs_hold_is_released_with_its_record_in_one_swap() {
         ["pool gpu: ticket 1 of hosted-dev-1 (no live run)"]
     );
     assert_eq!(
-        released(&remote, POOL, 1),
+        released(&remote, POOL, DEAD, 1),
         Some(ReleasedRecord {
             pool: POOL.to_string(),
             engine: DEAD.to_string(),
@@ -200,7 +224,7 @@ fn a_lost_swap_releases_nothing_and_the_next_pass_does() {
         tickets(&remote, POOL),
         [(DEAD.to_string(), 1), ("desk".to_string(), 2)]
     );
-    assert_eq!(released(&remote, POOL, 1), None);
+    assert_eq!(released(&remote, POOL, DEAD, 1), None);
     assert!(
         lost.notes.iter().any(|note| note.contains("next pass")),
         "{:?}",
@@ -218,7 +242,7 @@ fn a_lost_swap_releases_nothing_and_the_next_pass_does() {
 
     assert_eq!(next.holds_released.len(), 1, "{:?}", next.notes);
     assert_eq!(tickets(&remote, POOL), [("desk".to_string(), 2)]);
-    assert_eq!(released(&remote, POOL, 1).unwrap().run, "no run");
+    assert_eq!(released(&remote, POOL, DEAD, 1).unwrap().run, "no run");
 }
 
 #[test]
@@ -266,7 +290,7 @@ fn the_51st_record_deletes_the_oldest() {
             at: NOW - 1000 + index,
         };
         remote.put(
-            released_key("old", index).unwrap(),
+            released_key("old", DEAD, index, SINCE).unwrap(),
             &toml::to_string(&record).unwrap(),
         );
     }
@@ -285,11 +309,11 @@ fn the_51st_record_deletes_the_oldest() {
     let names = released_names(&remote);
     assert_eq!(names.len(), RELEASED_KEPT);
     assert!(
-        !names.contains(&"released-old-0".to_string()),
+        !names.contains(&format!("released-old-{DEAD}-0-{SINCE}")),
         "the oldest goes"
     );
-    assert!(names.contains(&"released-old-1".to_string()));
-    assert!(names.contains(&"released-gpu-1".to_string()));
+    assert!(names.contains(&format!("released-old-{DEAD}-1-{SINCE}")));
+    assert!(names.contains(&format!("released-gpu-{DEAD}-1-{SINCE}")));
 }
 
 #[test]
@@ -348,7 +372,7 @@ fn a_live_jobs_hold_stays() {
             ("hosted-dev-2".to_string(), 2)
         ]
     );
-    assert_eq!(released(&remote, POOL, 3).unwrap().run, "run 13 (queued)");
+    assert_eq!(released(&remote, POOL, "hosted-dev-3", 3).unwrap().run, "run 13 (queued)");
 }
 
 #[test]
@@ -405,4 +429,164 @@ fn nothing_is_judged_without_pools_records_or_a_full_listing() {
     assert_eq!(remote.swaps(), 0);
     remote.set_unreachable(false);
     assert_eq!(tickets(&remote, POOL), [(DEAD.to_string(), 1)]);
+}
+
+#[test]
+fn two_engines_holding_the_same_ticket_are_both_released() {
+    let remote = Arc::new(FakeRemote::default());
+    // Each engine counts its own tickets, so two slots can hold ticket 1 of one pool.
+    put_pool(&remote, POOL, &[("hosted-dev-1", 1), ("hosted-dev-2", 1)]);
+
+    let report = pass(
+        &remote,
+        &mut gpu_step(),
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&[]),
+    );
+
+    assert_eq!(report.holds_released.len(), 2, "{:?}", report.notes);
+    assert!(tickets(&remote, POOL).is_empty());
+    assert_eq!(released(&remote, POOL, "hosted-dev-1", 1).unwrap().ticket, 1);
+    assert_eq!(released(&remote, POOL, "hosted-dev-2", 1).unwrap().ticket, 1);
+}
+
+#[test]
+fn two_dead_holds_of_one_pool_are_released_in_one_pass() {
+    let remote = Arc::new(FakeRemote::default());
+    put_pool(&remote, POOL, &[(DEAD, 1), (DEAD, 2), ("desk", 3)]);
+
+    let report = pass(
+        &remote,
+        &mut gpu_step(),
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&[]),
+    );
+
+    // The second swap is made from the record as the first left it, at its new version.
+    assert_eq!(
+        (remote.swaps(), remote.lost_swaps()),
+        (2, 0),
+        "{:?}",
+        report.notes
+    );
+    assert_eq!(
+        report.holds_released,
+        [
+            "pool gpu: ticket 1 of hosted-dev-1 (no live run)",
+            "pool gpu: ticket 2 of hosted-dev-1 (no live run)"
+        ]
+    );
+    assert_eq!(tickets(&remote, POOL), [("desk".to_string(), 3)]);
+    assert!(released(&remote, POOL, DEAD, 1).is_some());
+    assert!(released(&remote, POOL, DEAD, 2).is_some());
+}
+
+#[test]
+fn a_later_job_of_the_slot_with_the_same_ticket_is_released_again() {
+    let remote = Arc::new(FakeRemote::default());
+    // An earlier job of the slot held ticket 1 and was released; the next job counts from 1 again.
+    let earlier = ReleasedRecord {
+        pool: POOL.to_string(),
+        engine: DEAD.to_string(),
+        ticket: 1,
+        since: SINCE - 86_400_000,
+        reason: "no live run".to_string(),
+        run: "no run".to_string(),
+        at: NOW - 86_000,
+    };
+    remote.put(
+        released_key(POOL, DEAD, 1, earlier.since).unwrap(),
+        &toml::to_string(&earlier).unwrap(),
+    );
+    put_pool(&remote, POOL, &[(DEAD, 1)]);
+
+    let report = pass(
+        &remote,
+        &mut gpu_step(),
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&[]),
+    );
+
+    assert_eq!(report.holds_released.len(), 1, "{:?}", report.notes);
+    assert!(tickets(&remote, POOL).is_empty());
+    assert_eq!(released(&remote, POOL, DEAD, 1).unwrap().since, SINCE);
+    assert_eq!(released_names(&remote).len(), 2);
+}
+
+#[test]
+fn a_failed_swap_leaves_the_hold_and_writes_no_record() {
+    let remote = Arc::new(FakeRemote::default());
+    put_pool(&remote, POOL, &[(DEAD, 1)]);
+    // The remote stops answering as the swap is sent.
+    let other = remote.clone();
+    remote.before_next_swap(move || other.set_unreachable(true));
+
+    let report = pass(
+        &remote,
+        &mut gpu_step(),
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&[]),
+    );
+    remote.set_unreachable(false);
+
+    assert_eq!((remote.swaps(), remote.lost_swaps()), (1, 0));
+    assert!(report.holds_released.is_empty());
+    assert!(
+        report
+            .notes
+            .iter()
+            .any(|note| note.contains("was not released") && note.contains("next pass")),
+        "{:?}",
+        report.notes
+    );
+    assert_eq!(tickets(&remote, POOL), [(DEAD.to_string(), 1)]);
+    assert!(released_names(&remote).is_empty());
+}
+
+#[test]
+fn a_hold_of_a_kind_the_pass_does_not_list_is_not_judged() {
+    for (settings, report_only) in [(acting(), false), (acting(), true)] {
+        let remote = Arc::new(FakeRemote::default());
+        // No `docs` run is listed, so the `docs` slot's hold cannot be judged dead.
+        put_pool(&remote, POOL, &[("hosted-docs-1", 1), (DEAD, 2)]);
+
+        let report = pass(
+            &remote,
+            &mut gpu_step(),
+            &settings,
+            report_only,
+            &Records::new(),
+            Some(&[]),
+        );
+
+        let docs = |line: &String| line.contains("hosted-docs-1");
+        assert!(!report.holds_released.iter().any(docs), "{report:?}");
+        assert!(!report.notes.iter().any(docs), "{report:?}");
+        assert!(tickets(&remote, POOL).contains(&("hosted-docs-1".to_string(), 1)));
+    }
+
+    // Listed, the same hold is judged dead and released.
+    let remote = Arc::new(FakeRemote::default());
+    put_pool(&remote, POOL, &[("hosted-docs-1", 1)]);
+    let report = pass_kinds(
+        &remote,
+        &mut gpu_step(),
+        &acting(),
+        false,
+        &Records::new(),
+        Some(&[]),
+        &["dev".to_string(), "docs".to_string()],
+    );
+    assert_eq!(
+        report.holds_released,
+        ["pool gpu: ticket 1 of hosted-docs-1 (no live run)"]
+    );
 }

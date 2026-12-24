@@ -461,6 +461,7 @@ impl Pass {
             repo: &self.repo,
             call: &self.call,
             runs: self.listed.then_some(self.runs.as_slice()),
+            kinds: &[],
         };
         give_back(fake, &input)
     }
@@ -1214,6 +1215,44 @@ fn the_pass_record_names_what_health_gave_back_and_keeps_first_sightings() {
         }
         assert!(record.canceled.is_empty());
     }
+}
+
+/// A health step that releases one hold and keeps the kinds it was shown.
+struct Releasing {
+    kinds: Vec<String>,
+}
+
+impl PassSeams for Releasing {
+    fn health(&mut self, input: &SeamInput) -> SeamReport {
+        self.kinds = input.kinds.to_vec();
+        SeamReport {
+            holds_released: vec!["pool gpu: ticket 1 of hosted-build-1 (no live run)".into()],
+            ..SeamReport::default()
+        }
+    }
+}
+
+#[test]
+fn the_pass_report_names_the_released_holds_and_the_seams_see_the_kinds() {
+    let store = Store {
+        records: RefCell::new(Records::new()),
+        reads: RefCell::new(0),
+    };
+    let forge = FakeForge::new();
+    forge.default_runs_list(Ok(Vec::new()));
+    let mut seams = Releasing { kinds: Vec::new() };
+    let explain = |_: &Records| BTreeMap::new();
+
+    let report = run_pass(&store, &*forge, &mut seams, &explain, &pass_options(true)).unwrap();
+
+    assert_eq!(seams.kinds, ["build"]);
+    assert!(
+        report
+            .text()
+            .contains("released hold: pool gpu: ticket 1 of hosted-build-1 (no live run)"),
+        "{}",
+        report.text()
+    );
 }
 
 #[test]
