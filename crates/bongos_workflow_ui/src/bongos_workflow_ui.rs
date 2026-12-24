@@ -1,5 +1,5 @@
 //! The views of workflows: the `workflow` actions and their palette filter, the command handlers,
-//! the gate toasts, the run picker, the run view, the Runs panel and the status bar item. The
+//! the gate toasts, the run picker, the run view, the Runs view and the status bar item. The
 //! engine, `bongos_workflow`, reaches them only through the [`ViewHooks`] that [`init`] installs.
 
 use std::rc::Rc;
@@ -14,13 +14,14 @@ pub mod picker;
 pub mod run_view;
 pub mod runs_panel;
 pub mod status_item;
+mod surface;
 
 pub use actions::{
     WorkflowToast, action_types, init_palette, register, unattended_action_types, workflow,
 };
 pub use gates::{Announced, GateToast, Notice, run_notices};
 pub use run_view::{RunView, active_run, focus_run, show};
-pub use runs_panel::{RunsPanel, init_panel};
+pub use runs_panel::{RunsPanel, init_surface};
 pub use status_item::WorkflowStatus;
 
 /// The views' init: installs the hooks through which the engine refreshes the run views, watches

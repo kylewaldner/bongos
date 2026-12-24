@@ -7,8 +7,6 @@ use std::{borrow::Cow, path::PathBuf};
 
 use crate::ExtendingVec;
 
-use crate::DockPosition;
-
 /// Where to position the threads sidebar.
 #[derive(
     Clone,
@@ -25,7 +23,7 @@ use crate::DockPosition;
     strum::VariantNames,
 )]
 #[serde(rename_all = "snake_case")]
-pub enum SidebarDockPosition {
+pub enum SidebarPlacement {
     /// Always show the sidebar on the left side.
     #[default]
     Left,
@@ -199,32 +197,10 @@ pub struct AgentSettingsContent {
     ///
     /// Default: true
     pub button: Option<bool>,
-    /// Where to dock the agent panel.
-    ///
-    /// The agentic layout docks it on the left and the classic layout on the right.
-    ///
-    /// Default: left
-    pub dock: Option<DockPosition>,
-    /// Whether the agent panel should use flexible (proportional) sizing.
-    ///
-    /// Default: true
-    pub flexible: Option<bool>,
     /// Where to position the threads sidebar.
     ///
     /// Default: left
-    pub sidebar_side: Option<SidebarDockPosition>,
-    /// Default width in pixels when the agent panel is docked to the left or right.
-    ///
-    /// Default: 640
-    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
-    #[schemars(range(min = 0.0, max = 5000.0))]
-    pub default_width: Option<f32>,
-    /// Default height in pixels when the agent panel is docked to the bottom.
-    ///
-    /// Default: 320
-    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
-    #[schemars(range(min = 0.0, max = 5000.0))]
-    pub default_height: Option<f32>,
+    pub sidebar_side: Option<SidebarPlacement>,
     /// Whether to limit the content width in the agent panel. When enabled,
     /// content will be constrained to `max_content_width` and centered when
     /// the panel is wider than that value, for optimal readability.
@@ -358,16 +334,8 @@ pub struct AgentSettingsContent {
 }
 
 impl AgentSettingsContent {
-    pub fn set_dock(&mut self, dock: DockPosition) {
-        self.dock = Some(dock);
-    }
-
-    pub fn set_sidebar_side(&mut self, position: SidebarDockPosition) {
+    pub fn set_sidebar_side(&mut self, position: SidebarPlacement) {
         self.sidebar_side = Some(position);
-    }
-
-    pub fn set_flexible_size(&mut self, flexible: bool) {
-        self.flexible = Some(flexible);
     }
 
     pub fn set_model(&mut self, language_model: LanguageModelSelection) {

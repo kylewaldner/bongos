@@ -1,4 +1,4 @@
-use settings::{ChatAgentContent, DockPosition, RegisterSetting, Settings, SettingsContent};
+use settings::{ChatAgentContent, RegisterSetting, Settings, SettingsContent};
 
 /// The `chats` settings (user level only: chats belong to the work tree, which is per machine).
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
@@ -6,9 +6,7 @@ pub struct ChatsSettings {
     /// While false, no record is indexed, no session type is seeded and every `chat` action is
     /// hidden.
     pub enabled: bool,
-    /// Where the chat panel docks.
-    pub dock: DockPosition,
-    /// Default width of the chat panel, in pixels.
+    /// Default width of the Chats list window, in pixels.
     pub default_width: f32,
     /// Whether a dual-layout chat shows the prompts pane.
     pub prompt_pane: bool,
@@ -52,7 +50,6 @@ impl Settings for ChatsSettings {
         let agents = chats.agents.unwrap_or_default();
         Self {
             enabled: chats.enabled.expect("default.json defines `chats.enabled`"),
-            dock: chats.dock.expect("default.json defines `chats.dock`"),
             default_width: chats
                 .default_width
                 .expect("default.json defines `chats.default_width`"),
@@ -88,6 +85,23 @@ mod tests {
             cx.set_global(store);
             ChatsSettings::register(cx);
             assert!(ChatsSettings::get_global(cx).channels);
+        });
+    }
+
+    #[gpui::test]
+    fn test_a_settings_file_with_the_removed_dock_key_loads_without_error(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut store = SettingsStore::new(cx, &settings::default_settings());
+            let parsed = store.set_user_settings(
+                r#"{ "chats": { "dock": "left", "default_width": 500, "channels": false } }"#,
+                cx,
+            );
+            parsed.expect("a user file with `chats.dock` loads");
+            cx.set_global(store);
+            ChatsSettings::register(cx);
+            let settings = ChatsSettings::get_global(cx);
+            assert_eq!(settings.default_width, 500.0);
+            assert!(!settings.channels);
         });
     }
 }

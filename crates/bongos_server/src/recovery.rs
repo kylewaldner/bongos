@@ -9,6 +9,11 @@
 //!
 //! The session tells the store which buffers to watch, and only while it is active, so with the
 //! server off nothing is ever written.
+//!
+//! The hidden buffers a session restores ([`bongos_buffers::restore`]) keep their own copy of a
+//! dirty file's text, with the key of the recovery file that holds the same text. The store lends
+//! those keys through a [`RecoveryLink`], and when a restore brings a file's text back it is told
+//! so: the recovery file of an earlier run holding that same text is then not offered again.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -19,6 +24,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use anyhow::{Context as _, Result};
+use bongos_buffers::restore::RecoveryLink;
 use editor::Editor;
 use futures::channel::{mpsc, oneshot};
 use futures::future::LocalBoxFuture;
@@ -106,6 +112,9 @@ pub struct RecoveryStore {
     owns_leftovers: bool,
     #[cfg_attr(not(test), allow(dead_code))]
     before_rename: Arc<Mutex<Option<BeforeRename>>>,
+    /// The texts a restore of hidden buffers brought back, by recovery key: the files an earlier
+    /// run left under the key with the same text are not offered.
+    restored: Vec<(String, String)>,
     _writer: Task<()>,
     _quit: Subscription,
 }
@@ -138,11 +147,80 @@ pub(crate) fn init(data_dir: DataDir, cx: &mut App) {
             ops,
             owns_leftovers: false,
             before_rename,
+            restored: Vec::new(),
             _writer: writer,
             _quit: cx.on_app_quit(RecoveryStore::flush),
         }
     });
+    bongos_buffers::restore::set_recovery_link(
+        Some(Rc::new(Link(store.downgrade())) as Rc<dyn RecoveryLink>),
+        cx,
+    );
     cx.set_global(GlobalRecoveryStore(store));
+}
+
+/// What the store lends the restore of hidden buffers.
+pub(crate) struct Link(pub(crate) WeakEntity<RecoveryStore>);
+
+impl RecoveryLink for Link {
+    fn key_for(&self, path: &Path, cx: &App) -> Option<String> {
+        let store = self.0.upgrade()?;
+        let key = path_key(path);
+        store
+            .read(cx)
+            .tracked
+            .values()
+            .any(|tracked| tracked.on_disk && tracked.key == key)
+            .then_some(key)
+    }
+
+    fn restored(&self, key: &str, text: &str, cx: &mut App) {
+        let Some(store) = self.0.upgrade() else {
+            return;
+        };
+        let offered = store.update(cx, |store, _| {
+            store.restored.push((key.to_string(), text.to_string()));
+            store.data_dir.offered_dir()
+        });
+        let (key, text) = (key.to_string(), text.to_string());
+        cx.background_spawn(async move { drop_restored(&offered, &key, &text) })
+            .detach();
+    }
+}
+
+/// Whether `file`, a leftover recovery file, is named after `key` (`<key>.json`, or a numbered
+/// `<key>-N.json` that setting aside gave it).
+fn named_after(file: &Path, key: &str) -> bool {
+    file.file_stem()
+        .map(|stem| stem.to_string_lossy())
+        .is_some_and(|stem| {
+            stem == key
+                || stem
+                    .strip_prefix(key)
+                    .and_then(|rest| rest.strip_prefix('-'))
+                    .is_some_and(|n| n.parse::<u32>().is_ok())
+        })
+}
+
+/// Deletes the leftover files in `dir` named after `key` that hold `text`: a restore brought the
+/// text back into a live buffer, which keeps it, so the offer must not open it a second time.
+pub(crate) fn drop_restored(dir: &Path, key: &str, text: &str) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let file = entry.path();
+        if is_record_file(&file) && named_after(&file, key) && holds_text(&file, text) {
+            delete(&file);
+        }
+    }
+}
+
+/// Whether a restore of hidden buffers already brought back `record`, which `file` holds.
+fn already_restored(file: &Path, record: &RecoveryRecord, restored: &[(String, String)]) -> bool {
+    restored
+        .iter()
+        .any(|(key, text)| named_after(file, key) && *text == record.text)
 }
 
 impl RecoveryStore {
@@ -267,6 +345,13 @@ impl RecoveryStore {
         }
     }
 
+    /// Records that a restore of hidden buffers brought `text` back under `key`, without deleting
+    /// the leftover files the way [`RecoveryLink::restored`] does, so the offer's own filter runs.
+    #[cfg(test)]
+    pub(crate) fn note_restored(&mut self, key: &str, text: &str) {
+        self.restored.push((key.to_string(), text.to_string()));
+    }
+
     #[cfg(test)]
     pub(crate) fn set_before_rename(&self, hook: Option<BeforeRename>) {
         *self.before_rename.lock().unwrap_or_else(|e| e.into_inner()) = hook;
@@ -329,8 +414,8 @@ fn write_after_debounce(
 /// The file name (without `.json`) of a buffer's recovery file: a hash of its path, or of its id
 /// when it has no file.
 fn recovery_key(buffer: &Buffer, cx: &App) -> String {
-    let source = match buffer_path(buffer, cx) {
-        Some(path) => format!("path:{}", path.to_string_lossy()),
+    match buffer_path(buffer, cx) {
+        Some(path) => path_key(&path),
         // Buffer ids start over in every run, so this key can name a file a crashed run left
         // behind for a different buffer, and tracking an untitled buffer could overwrite or
         // remove that file. In the process that took the instance lock free the files are moved
@@ -338,8 +423,16 @@ fn recovery_key(buffer: &Buffer, cx: &App) -> String {
         // ([`set_aside_leftovers`]) and whenever the session turns on later. A process without
         // the lock (a platform without one, or a dev build without its own data directory)
         // never moves them, so there the collision remains possible.
-        None => format!("buffer:{}", buffer.remote_id().to_proto()),
-    };
+        None => hashed_key(&format!("buffer:{}", buffer.remote_id().to_proto())),
+    }
+}
+
+/// The recovery key of the file at `path`, the same in every run.
+pub fn path_key(path: &Path) -> String {
+    hashed_key(&format!("path:{}", path.to_string_lossy()))
+}
+
+fn hashed_key(source: &str) -> String {
     let digest = Sha256::digest(source.as_bytes());
     digest[..16]
         .iter()
@@ -669,6 +762,18 @@ pub(crate) async fn offer_recovery_with(
     let records = cx
         .background_spawn(async move { read_leftovers(&dir) })
         .await;
+    // A text a restore of hidden buffers already brought back is not offered a second time.
+    let restored = restored_texts(cx);
+    let records = records
+        .into_iter()
+        .filter(|(file, record)| {
+            let again = already_restored(file, record, &restored);
+            if again {
+                delete(file);
+            }
+            !again
+        })
+        .collect::<Vec<_>>();
     if records.is_empty() {
         return;
     }
@@ -695,6 +800,10 @@ pub(crate) async fn offer_recovery_with(
         }
         Some(true) => {
             for offered in &offered {
+                if already_restored(&offered.file, &offered.record, &restored_texts(cx)) {
+                    delete(&offered.file);
+                    continue;
+                }
                 match restore(&offered.record, offered.older, window, cx).await {
                     Ok(Protection::Clean) => delete(&offered.file),
                     Ok(Protection::Written {
@@ -732,6 +841,15 @@ pub(crate) async fn offer_recovery_with(
             }
         }
     }
+}
+
+/// The texts a restore of hidden buffers brought back, by recovery key.
+fn restored_texts(cx: &mut AsyncApp) -> Vec<(String, String)> {
+    cx.update(|cx| {
+        RecoveryStore::global(cx)
+            .map(|store| store.read(cx).restored.clone())
+            .unwrap_or_default()
+    })
 }
 
 /// The records of the leftover files in `dir`, oldest name first. A file that cannot be read or

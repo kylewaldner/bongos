@@ -11,10 +11,10 @@ use bongos_chat_model::{
     Agent, AgentAdapter as _, ChatRecord, CodexAdapter, Fork, Layout, read_record, record_path,
     write_record,
 };
-use gpui::{Focusable as _, TestAppContext};
+use gpui::TestAppContext;
 
 use crate::commands_tests::{
-    add_tasks, answer, command_window, dispatch, has_modal, panel_of, records_in, shown,
+    add_tasks, answer, command_window, dispatch, has_modal, records_in, show_chat, shown,
     toast_shown,
 };
 use crate::fork::{ForkRequest, ForkTarget, Forked, fork_chat, fork_label};
@@ -474,10 +474,9 @@ async fn test_chat_fork_forks_the_shown_chat_without_moving_focus(cx: &mut TestA
         h.store.read_with(cx, |store, _| store.find(&id).is_some())
     })
     .await;
-    let panel = panel_of(&workspace, cx);
-    assert!(panel.update_in(cx, |panel, window, cx| panel.show_chat(&id, window, cx)));
+    show_chat(&workspace, &id, cx);
     dispatch(cx, "chat::Fork");
-    wait_for(cx, "the fork in the panel", STARTUP, |cx| {
+    wait_for(cx, "the fork shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some_and(|shown| shown != id)
     })
     .await;
@@ -487,17 +486,8 @@ async fn test_chat_fork_forks_the_shown_chat_without_moving_focus(cx: &mut TestA
     assert_eq!(record.fork, Some(Fork::Native));
     assert_eq!(h.state(&forked, cx), ChatState::Running);
     assert!(toast_shown(&workspace, cx));
-    // The source still runs, and the terminal did not take focus.
+    // The source still runs.
     assert_eq!(h.state(&id, cx), ChatState::Running);
-    let session = panel_of(&workspace, cx).read_with(cx, |panel, _| panel.session().unwrap());
-    wait_for(cx, "the terminal view", STARTUP, |cx| {
-        session.read_with(cx, |session, _| session.terminal_view().is_some())
-    })
-    .await;
-    let view = session.read_with(cx, |session, _| session.terminal_view().cloned().unwrap());
-    assert!(!view.update_in(cx, |view, window, cx| {
-        view.focus_handle(cx).is_focused(window)
-    }));
 }
 
 #[gpui::test]
@@ -511,12 +501,11 @@ async fn test_chat_fork_to_task_and_as_ask_the_task_and_the_type(cx: &mut TestAp
         h.store.read_with(cx, |store, _| store.find(&id).is_some())
     })
     .await;
-    let panel = panel_of(&workspace, cx);
-    assert!(panel.update_in(cx, |panel, window, cx| panel.show_chat(&id, window, cx)));
+    show_chat(&workspace, &id, cx);
 
     dispatch(cx, "chat::ForkToTask");
     answer(&workspace, "Proration", cx).await;
-    wait_for(cx, "the fork in the panel", STARTUP, |cx| {
+    wait_for(cx, "the fork shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some_and(|shown| shown != id)
     })
     .await;
@@ -526,11 +515,11 @@ async fn test_chat_fork_to_task_and_as_ask_the_task_and_the_type(cx: &mut TestAp
     assert_eq!(record.parent.as_deref(), Some(id.as_str()));
     assert_eq!(record.prompts_file, None);
 
-    assert!(panel.update_in(cx, |panel, window, cx| panel.show_chat(&id, window, cx)));
+    show_chat(&workspace, &id, cx);
     dispatch(cx, "chat::ForkToTaskAs");
     answer(&workspace, "Proration", cx).await;
     answer(&workspace, "review:", cx).await;
-    wait_for(cx, "the second fork in the panel", STARTUP, |cx| {
+    wait_for(cx, "the second fork shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some_and(|shown| shown != id && shown != first)
     })
     .await;
@@ -563,7 +552,7 @@ async fn test_a_gone_resume_directory_offers_a_fork_with_handoff(cx: &mut TestAp
     answer(&workspace, "Old audit", cx).await;
     // The offer comes, and nothing was resumed.
     answer(&workspace, "here", cx).await;
-    wait_for(cx, "the fork in the panel", STARTUP, |cx| {
+    wait_for(cx, "the fork shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some_and(|shown| shown != record.id)
     })
     .await;

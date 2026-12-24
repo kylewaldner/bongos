@@ -261,8 +261,13 @@ const CONFLICTS: &[(&str, &str, Option<&str>)] = &[
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
 const MARK_MODE_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full selection_mode"];
 const PANE: [&str; 2] = ["Workspace", "Pane"];
-const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Dock", "ChatPanel", "ChatSession", "Terminal"];
+const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
 
 /// The keymaps in load order, with the sources the app loads them with (`load_default_keymap`).
 fn load_all(platform: &Platform, emacs: bool, cx: &gpui::TestAppContext) -> Vec<KeyBinding> {
@@ -477,7 +482,7 @@ async fn emacs_wins_conflicting_keys_only_inside_editors(cx: &mut gpui::TestAppC
             assert_eq!(names.first(), Some(action), "{}: {input}", platform.emacs);
             assert!(!pending, "{}: {input}", platform.emacs);
             // Outside editors the key does what it did without the Emacs base.
-            for contexts in [&PANE[..], &["Workspace", "Dock", "ProjectPanel"][..]] {
+            for contexts in [&PANE[..], &["Workspace", "Pane", "ProjectPanel"][..]] {
                 assert_eq!(
                     resolve(&emacs, input, contexts),
                     resolve(&zed, input, contexts),
@@ -550,7 +555,7 @@ async fn ctrl_g_quits_in_the_workspace(cx: &mut gpui::TestAppContext) {
     super::tests::init_keymap_test(cx);
     for platform in [LINUX, MACOS] {
         let keymap = Keymap::new(load_all(&platform, true, cx));
-        for contexts in [&PANE[..], &["Workspace", "Dock", "ProjectPanel"][..]] {
+        for contexts in [&PANE[..], &["Workspace", "Pane", "ProjectPanel"][..]] {
             let (names, pending) = resolve(&keymap, "ctrl-g", contexts);
             assert!(!pending, "{}: {contexts:?}", platform.emacs);
             assert!(
@@ -566,7 +571,7 @@ async fn ctrl_g_quits_in_the_workspace(cx: &mut gpui::TestAppContext) {
 async fn macos_git_panel_keeps_its_ctrl_g_chords(cx: &mut gpui::TestAppContext) {
     super::tests::init_keymap_test(cx);
     let keymap = Keymap::new(load_all(&MACOS, true, cx));
-    let git_panel = ["Workspace", "Dock", "GitPanel"];
+    let git_panel = ["Workspace", "Pane", "GitPanel"];
     let (names, pending) = resolve(&keymap, "ctrl-g", &git_panel);
     assert!(pending, "ctrl-g waits for the chord in the git panel");
     assert!(!names.contains(&"emacs::KeyboardQuit"), "{names:?}");
@@ -608,21 +613,6 @@ async fn alt_g_is_a_prefix_for_goto_line_and_the_git_chords(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
-async fn zap_back_shadows_agent_reject_only_in_editors(cx: &mut gpui::TestAppContext) {
-    super::tests::init_keymap_test(cx);
-    let keymap = Keymap::new(load_all(&LINUX, true, cx));
-    let agent_diff_editor = ["Workspace", "Pane", "Editor mode=full editor_agent_diff"];
-    assert_eq!(
-        first(&keymap, "ctrl-alt-z", &agent_diff_editor),
-        Some("emacs::ZapBackToChar")
-    );
-    assert_eq!(
-        first(&keymap, "ctrl-alt-z", &["Workspace", "Pane", "AgentDiff"]),
-        Some("agent::Reject")
-    );
-}
-
-#[gpui::test]
 async fn macos_command_keys_stay_zeds(cx: &mut gpui::TestAppContext) {
     super::tests::init_keymap_test(cx);
     let keymap = Keymap::new(load_all(&MACOS, true, cx));
@@ -660,7 +650,6 @@ async fn emacs_and_zed_actions_are_listed_for_the_keymap_editor_and_palette(
             "workspace::CloseAllItemsAndPanes",
             "go_to_line::Toggle",
             "git::Blame",
-            "agent::Reject",
         ]) {
             assert!(names.contains(&action), "{action}");
         }
@@ -675,7 +664,7 @@ async fn ctrl_c_y_leaves_the_chat_and_work_keys_alone(cx: &mut gpui::TestAppCont
         for (input, action) in [
             ("ctrl-c y", "emacs::DuplicateLine"),
             ("ctrl-c c n", "chat::New"),
-            ("ctrl-c w w", "work::TogglePanel"),
+            ("ctrl-c w w", "work::Show"),
         ] {
             let (names, pending) = resolve(&keymap, input, &EDITOR);
             assert_eq!(names.first(), Some(&action), "{}: {input}", platform.emacs);
@@ -861,6 +850,7 @@ fn only_vscode_base_bindings(keymap: &[KeyBinding]) -> bool {
                         | "workspace::ActivatePane"
                         | "recent_projects::ToggleActionsMenu"
                         | "keymap_editor::OpenCreateKeybindingModal"
+                        | "help::DescribeMode"
                 )
         })
 }

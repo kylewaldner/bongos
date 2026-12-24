@@ -39,7 +39,7 @@ const UNBOUND: &[&str] = &[
     "workflow::DumpEngine",
 ];
 
-/// Keys of the `RunView` and `RunsPanel` contexts.
+/// Keys of the `RunView` context and the runs-mode buffer.
 const VIEW_KEYS: &[(&str, &str)] = &[
     ("enter", "workflow::OpenLogs"),
     ("a", "workflow::Approve"),
@@ -143,7 +143,7 @@ async fn run_view_and_runs_panel_keys_resolve(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for (default, emacs) in [LINUX, MACOS] {
         let (keymap, _) = load(&[default, emacs], cx);
-        for context in ["RunView", "RunsPanel"] {
+        for context in ["RunView", "major_mode=runs-mode"] {
             for (input, action) in VIEW_KEYS {
                 let (names, _) = resolve(&keymap, input, &["Workspace", context]);
                 assert_eq!(names.first(), Some(action), "{emacs}: {context} {input}");

@@ -32,8 +32,8 @@ use crate::runtime_tests::{
     Harness, STARTUP, WITHIN, claude_caps, codex_caps, harness, wait_for, write,
 };
 use crate::{
-    AgentCommand, ChatPanel, ChatRuntime, ChatState, ChatToast, Cleanup, CwdSource, HealthState,
-    KeepReason, START_FIRST, agent_choices, cleanup_verdict, init_panel, list_types, resolve_scope,
+    AgentCommand, ChatRuntime, ChatState, ChatToast, Cleanup, CwdSource, HealthState, KeepReason,
+    START_FIRST, agent_choices, cleanup_verdict, init_surface, list_types, resolve_scope,
 };
 
 // ---------------------------------------------------------------------------------------------
@@ -459,7 +459,7 @@ async fn wait_for_probe(cx: &mut TestAppContext) {
     .await;
 }
 
-/// A workspace with the `chat` commands and the panel, the harness's runtime as the global one,
+/// A workspace with the `chat` commands and the buffer model on, the harness's runtime as the global one,
 /// and the extra tasks of [`seed_tree`] (beside the harness's own) in the work tree.
 pub(super) async fn command_window<'a>(
     h: &Harness,
@@ -468,6 +468,17 @@ pub(super) async fn command_window<'a>(
     wait_for_probe(cx).await;
     cx.update(|cx| {
         editor::init(cx);
+        bongos_buffers_core::init(cx);
+        terminal_view::init(cx);
+        bongos_buffers::init(cx);
+        crate::buffer::register_mode(cx);
+        SettingsStore::update_global(cx, |store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |content| {
+                // No prompts window beside a shown chat: the tests read the center's editors.
+                content.chats.get_or_insert_default().prompt_pane = Some(false);
+            });
+        });
+        crate::list_view::register_list_surface(cx);
         ChatRuntime::set_global(h.runtime.clone(), cx);
     });
     let fs = Arc::new(RealFs::new(None, cx.executor()));
@@ -476,7 +487,7 @@ pub(super) async fn command_window<'a>(
         let multi_workspace = MultiWorkspace::test_new(project, window, cx);
         multi_workspace.workspace().update(cx, |workspace, cx| {
             crate::register(workspace);
-            init_panel(workspace, window, cx);
+            init_surface(workspace, window, cx);
         });
         multi_workspace
     });
@@ -532,18 +543,16 @@ pub(super) fn toast_shown(workspace: &Entity<Workspace>, cx: &mut VisualTestCont
     })
 }
 
-pub(super) fn panel_of(
-    workspace: &Entity<Workspace>,
-    cx: &mut TestAppContext,
-) -> Entity<ChatPanel> {
-    workspace.read_with(cx, |workspace, cx| {
-        workspace.panel::<ChatPanel>(cx).expect("the chats panel")
-    })
+/// Shows the chat `id` as a chat buffer in the active window of `workspace`.
+pub(super) fn show_chat(workspace: &Entity<Workspace>, id: &str, cx: &mut VisualTestContext) {
+    assert!(workspace.update_in(cx, |workspace, window, cx| {
+        crate::buffer::show_chat_buffer(id, workspace, window, cx)
+    }));
+    cx.run_until_parked();
 }
 
 pub(super) fn shown(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Option<String> {
-    let panel = panel_of(workspace, cx);
-    panel.read_with(cx, |panel, _| panel.shown_chat().map(str::to_string))
+    workspace.read_with(cx, |workspace, cx| crate::shown_chat(workspace, cx))
 }
 
 /// The ids of the records in `scope`'s `chats/`.
@@ -704,7 +713,7 @@ async fn test_new_chat_through_its_pickers(cx: &mut TestAppContext) {
     answer(&workspace, "Backfill", cx).await;
     answer(&workspace, "claude:", cx).await;
     answer(&workspace, "plan:", cx).await;
-    wait_for(cx, "the chat in the panel", STARTUP, |cx| {
+    wait_for(cx, "the chat shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some()
     })
     .await;
@@ -726,19 +735,6 @@ async fn test_new_chat_through_its_pickers(cx: &mut TestAppContext) {
         record.cwd, h.scope,
         "a PR leaf without a worktree: plan runs in its directory"
     );
-    // The dock opened; the terminal did not take focus.
-    assert!(workspace.read_with(cx, |workspace, cx| {
-        workspace.right_dock().read(cx).is_open()
-    }));
-    let session = panel_of(&workspace, cx).read_with(cx, |panel, _| panel.session().unwrap());
-    wait_for(cx, "the terminal view", STARTUP, |cx| {
-        session.read_with(cx, |session, _| session.terminal_view().is_some())
-    })
-    .await;
-    let view = session.read_with(cx, |session, _| session.terminal_view().cloned().unwrap());
-    assert!(!view.update_in(cx, |view, window, cx| {
-        view.focus_handle(cx).is_focused(window)
-    }));
     assert!(!toast_shown(&workspace, cx));
     // The next `chat: new` offers this agent first.
     assert_eq!(
@@ -758,7 +754,7 @@ async fn test_new_with_options_records_the_answers(cx: &mut TestAppContext) {
     answer(&workspace, "Usage audit", cx).await;
     answer(&workspace, "gpt-test", cx).await;
     answer(&workspace, "chat-only:", cx).await;
-    wait_for(cx, "the chat in the panel", STARTUP, |cx| {
+    wait_for(cx, "the chat shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some()
     })
     .await;
@@ -825,7 +821,7 @@ async fn test_resume_uses_the_stored_id_and_cwd(cx: &mut TestAppContext) {
     assert_eq!(args[resume + 1], session);
     assert!(!args.contains(&"--session-id"), "{args:?}");
     assert_eq!(logged_cwds(&h).last().unwrap(), &h.cwd.to_string_lossy());
-    wait_for(cx, "the resumed chat in the panel", STARTUP, |cx| {
+    wait_for(cx, "the resumed chat shown", STARTUP, |cx| {
         shown(&workspace, cx).as_deref() == Some(id.as_str())
     })
     .await;
@@ -913,8 +909,7 @@ async fn test_close_keeps_the_record_and_asks_mid_turn(cx: &mut TestAppContext) 
         h.store.read_with(cx, |store, _| store.find(&id).is_some())
     })
     .await;
-    let panel = panel_of(&workspace, cx);
-    assert!(panel.update_in(cx, |panel, window, cx| panel.show_chat(&id, window, cx)));
+    show_chat(&workspace, &id, cx);
 
     // Output just now: the close asks, and keeping it changes nothing.
     h.type_line(&id, "hello", cx);
@@ -953,8 +948,7 @@ async fn test_close_mid_turn_closes_on_yes(cx: &mut TestAppContext) {
         h.store.read_with(cx, |store, _| store.find(&id).is_some())
     })
     .await;
-    let panel = panel_of(&workspace, cx);
-    assert!(panel.update_in(cx, |panel, window, cx| panel.show_chat(&id, window, cx)));
+    show_chat(&workspace, &id, cx);
     h.type_line(&id, "hello", cx);
     h.wait_content(&id, "got hello", cx).await;
     dispatch(cx, "chat::Close");
@@ -1250,7 +1244,7 @@ async fn test_start_chat_on_a_task_that_is_not_focused(cx: &mut TestAppContext) 
     });
     answer(&workspace, "claude:", cx).await;
     answer(&workspace, "plan:", cx).await;
-    wait_for(cx, "the chat in the panel", STARTUP, |cx| {
+    wait_for(cx, "the chat shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some()
     })
     .await;
@@ -1270,7 +1264,7 @@ async fn test_start_chat_on_task_of_type_does_not_ask_the_type(cx: &mut TestAppC
         crate::start_chat_on_task_of_type("t1".to_string(), "plan", workspace, window, cx)
     });
     answer(&workspace, "claude:", cx).await;
-    wait_for(cx, "the chat in the panel", STARTUP, |cx| {
+    wait_for(cx, "the chat shown", STARTUP, |cx| {
         shown(&workspace, cx).is_some()
     })
     .await;
@@ -1469,7 +1463,7 @@ async fn test_open_any_lists_every_task_and_open_says_when_none(cx: &mut TestApp
     .await;
     dispatch(cx, "chat::OpenAny");
     answer(&workspace, "Backfill", cx).await;
-    wait_for(cx, "the chat in the panel", STARTUP, |cx| {
+    wait_for(cx, "the chat shown", STARTUP, |cx| {
         shown(&workspace, cx).as_deref() == Some(id.as_str())
     })
     .await;

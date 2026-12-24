@@ -1073,6 +1073,10 @@ impl Focusable for ProposalView {
 impl Item for ProposalView {
     type Event = ();
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("builder-proposal-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         match self.analysis.as_ref().map(|analysis| &analysis.parsed.root) {
             Some(root) if !root.label.is_empty() => {

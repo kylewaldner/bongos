@@ -50,7 +50,6 @@ use language_model::{
 use menu;
 use multi_buffer::ExcerptBoundaryInfo;
 use notifications::status_toast::StatusToast;
-use panel::PanelHeader;
 use project::git_store::GitAccess;
 use project::{
     Fs, Project, ProjectPath,
@@ -86,7 +85,7 @@ use util::{ResultExt, TryFutureExt, markdown::MarkdownInlineCode, maybe, rel_pat
 use workspace::SERIALIZATION_THROTTLE_TIME;
 use workspace::{
     Item, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
+    buffers::SurfaceEvent,
     notifications::{DetachAndPromptErr, NotificationId, NotifyTaskExt},
 };
 use zed_actions::{DecreaseBufferFontSize, IncreaseBufferFontSize, ResetBufferFontSize};
@@ -96,10 +95,8 @@ actions!(
     [
         /// Closes the git panel.
         Close,
-        /// Toggles the git panel.
+        /// Toggles the git panel: shows the git surface, focused, in its side window.
         Toggle,
-        /// Toggles focus on the git panel.
-        ToggleFocus,
         /// Opens the git panel menu.
         OpenMenu,
         /// Focuses on the commit message editor.
@@ -326,31 +323,26 @@ const UPDATE_DEBOUNCE: Duration = Duration::from_millis(50);
 const TREE_INDENT: f32 = 16.0;
 
 pub fn register(workspace: &mut Workspace) {
-    workspace.register_action(|workspace, _: &ToggleFocus, window, cx| {
-        workspace.toggle_panel_focus::<GitPanel>(window, cx);
-    });
     workspace.register_action(|workspace, _: &Toggle, window, cx| {
-        if !workspace.toggle_panel_focus::<GitPanel>(window, cx) {
-            workspace.close_panel::<GitPanel>(window, cx);
-        }
+        workspace::buffers::show_surface::<GitPanel>(workspace, true, window, cx);
     });
     workspace.register_action(|workspace, _: &ExpandCommitEditor, window, cx| {
         CommitModal::toggle(workspace, None, window, cx)
     });
     workspace.register_action(|workspace, _: &ToggleFillCommitEditor, window, cx| {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+        if let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) {
             panel.update(cx, |panel, cx| {
                 panel.toggle_fill_commit_editor(&Default::default(), window, cx)
             });
         }
     });
     workspace.register_action(|workspace, _: &git::Init, window, cx| {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+        if let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) {
             panel.update(cx, |panel, cx| panel.git_init(window, cx));
         }
     });
     workspace.register_action(|workspace, _: &ShowGitJobQueue, window, cx| {
-        if let Some(panel) = workspace.panel::<GitPanel>(cx) {
+        if let Some(panel) = workspace::buffers::surface::<GitPanel>(workspace, cx) {
             panel.update(cx, |panel, cx| {
                 panel.show_git_job_queue(window, cx);
             });
@@ -824,9 +816,24 @@ impl GitPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
-        let project = workspace.project().clone();
-        let app_state = workspace.app_state().clone();
-        let fs = app_state.fs.clone();
+        Self::new_detached(
+            workspace.weak_handle(),
+            workspace.project().clone(),
+            workspace.app_state().fs.clone(),
+            window,
+            cx,
+        )
+    }
+
+    /// Makes a panel for `workspace` without reading it, so a panel can be made while the
+    /// workspace is being updated. Unlike [`Self::load`], it starts from no saved state.
+    pub fn new_detached(
+        workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        fs: Arc<dyn Fs>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
         let git_store = project.read(cx).git_store().clone();
         let active_repository = project.read(cx).active_repository(cx);
 
@@ -990,7 +997,7 @@ impl GitPanel {
                 show_placeholders: false,
                 commit_template: None,
                 context_menu: None,
-                workspace: workspace.weak_handle(),
+                workspace,
                 modal_open: false,
                 entry_count: 0,
                 bulk_staging: None,
@@ -1144,7 +1151,7 @@ impl GitPanel {
     }
 
     fn close_panel(&mut self, _: &Close, _window: &mut Window, cx: &mut Context<Self>) {
-        cx.emit(PanelEvent::Close);
+        cx.emit(SurfaceEvent::Close);
     }
 
     fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -7009,7 +7016,13 @@ impl Render for GitPanel {
 
 impl Focusable for GitPanel {
     fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
-        if self.entries.is_empty() {
+        // The commit editor is rendered only on the changes tab of a repository: otherwise
+        // focusing it would leave focus on nothing shown, and a pane holding the panel would
+        // focus it again forever.
+        if self.entries.is_empty()
+            && self.active_repository.is_some()
+            && self.active_tab == GitPanelTab::Changes
+        {
             self.commit_editor.focus_handle(cx)
         } else {
             self.focus_handle.clone()
@@ -7019,7 +7032,7 @@ impl Focusable for GitPanel {
 
 impl EventEmitter<Event> for GitPanel {}
 
-impl EventEmitter<PanelEvent> for GitPanel {}
+impl EventEmitter<SurfaceEvent> for GitPanel {}
 
 pub(crate) struct GitPanelAddon {
     pub(crate) workspace: WeakEntity<Workspace>,
@@ -7038,77 +7051,14 @@ impl editor::Addon for GitPanelAddon {
         cx: &App,
     ) -> Option<AnyElement> {
         let file = buffer.file()?;
-        let git_panel = self.workspace.upgrade()?.read(cx).panel::<GitPanel>(cx)?;
+        let workspace = self.workspace.upgrade()?;
+        let git_panel = workspace::buffers::surface::<GitPanel>(workspace.read(cx), cx)?;
 
         git_panel
             .read(cx)
             .render_buffer_header_controls(&git_panel, file, window, cx)
     }
 }
-
-impl Panel for GitPanel {
-    fn persistent_name() -> &'static str {
-        "GitPanel"
-    }
-
-    fn panel_key() -> &'static str {
-        GIT_PANEL_KEY
-    }
-
-    fn position(&self, _: &Window, cx: &App) -> DockPosition {
-        GitPanelSettings::get_global(cx).dock
-    }
-
-    fn position_is_valid(&self, position: DockPosition) -> bool {
-        matches!(position, DockPosition::Left | DockPosition::Right)
-    }
-
-    fn set_position(&mut self, position: DockPosition, _: &mut Window, cx: &mut Context<Self>) {
-        settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
-            settings.git_panel.get_or_insert_default().dock = Some(position.into())
-        });
-    }
-
-    fn default_size(&self, _: &Window, cx: &App) -> Pixels {
-        GitPanelSettings::get_global(cx).default_width
-    }
-
-    fn icon(&self, _: &Window, cx: &App) -> Option<ui::IconName> {
-        Some(ui::IconName::GitBranch).filter(|_| GitPanelSettings::get_global(cx).button)
-    }
-
-    fn icon_tooltip(&self, _window: &Window, _cx: &App) -> Option<&'static str> {
-        Some("Git Panel")
-    }
-
-    fn icon_label(&self, _: &Window, cx: &App) -> Option<String> {
-        if !GitPanelSettings::get_global(cx).show_count_badge {
-            return None;
-        }
-        let total = self.changes_count;
-        (total > 0).then(|| total.to_string())
-    }
-
-    fn toggle_action(&self) -> Box<dyn Action> {
-        Box::new(ToggleFocus)
-    }
-
-    fn starts_open(&self, _: &Window, cx: &App) -> bool {
-        GitPanelSettings::get_global(cx).starts_open
-    }
-
-    fn activation_priority(&self) -> u32 {
-        3
-    }
-
-    fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
-        Some(workspace::HideStatusItem::new(|settings| {
-            settings.git_panel.get_or_insert_default().button = Some(false);
-        }))
-    }
-}
-
-impl PanelHeader for GitPanel {}
 
 pub fn panel_editor_container(_window: &mut Window, cx: &mut App) -> Div {
     v_flex()
@@ -8826,6 +8776,62 @@ mod tests {
             );
             assert!(panel.original_commit_message.is_none());
         });
+    }
+
+    #[gpui::test]
+    async fn test_commit_modal_does_not_show_the_git_surface(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/root",
+            json!({ "project": { ".git": {}, "src": { "main.rs": "fn main() {}" } } }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        cx.executor().run_until_parked();
+
+        let panel = workspace.update_in(cx, GitPanel::new);
+        let shows = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let found = panel.clone();
+            let shown = panel.clone();
+            let counter = shows.clone();
+            workspace::buffers::set_surface_hook::<GitPanel>(
+                workspace::buffers::SurfaceHook {
+                    find: Rc::new(move |_, _| Some(found.clone().into())),
+                    show: Rc::new(move |_, _, _, _| {
+                        counter.set(counter.get() + 1);
+                        Some(shown.clone().into())
+                    }),
+                    close: Rc::new(|_, _, _| {}),
+                },
+                cx,
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            CommitModal::toggle(
+                workspace,
+                Some(crate::commit_modal::ForceMode::Commit),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            shows.get(),
+            0,
+            "opening the commit modal must not show the git surface"
+        );
     }
 
     #[gpui::test]

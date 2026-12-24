@@ -1,16 +1,24 @@
 //! Helpers for tests of window commands: a snapshot of the whole layout to compare before and
-//! after a command, and builders for pane trees with docks and test panels.
+//! after a command, and builders for pane trees with editors, terminals and side windows.
 
-use std::sync::{Arc, atomic::AtomicUsize};
+use std::rc::Rc;
 
+use bongos_buffers_core::{
+    live::{self, BufferKind},
+    surface::SURFACE_KIND,
+};
+use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use editor::Editor;
-use gpui::{Action as _, App, AppContext as _, Axis, Entity, EntityId, NoAction, Point, Window};
+use gpui::{
+    App, AppContext as _, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, Point, Render, SharedString, Styled as _, Task, Window,
+    div,
+};
 use terminal::TerminalBuilder;
 use terminal_view::TerminalView;
 use workspace::{
     Pane, SplitDirection, Workspace,
-    dock::{DockPosition, PanelEvent, test::TestPanel},
-    pane,
+    item::{Item, ItemHandle},
     pane_group::Member,
 };
 
@@ -172,88 +180,101 @@ pub fn add_terminal(
     view
 }
 
-/// A pane that belongs to no tree, for a dock panel to show.
-pub fn new_dock_pane(
-    workspace: &Entity<Workspace>,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<Pane> {
-    let project = workspace.read(cx).project().clone();
-    let weak_workspace = workspace.downgrade();
-    cx.new(|cx| {
-        Pane::new(
-            weak_workspace,
-            project,
-            Arc::new(AtomicUsize::new(0)),
-            None,
-            NoAction.boxed_clone(),
-            false,
-            window,
-            cx,
-        )
-    })
+/// A view a side window shows in tests, standing in for a surface such as the project tree.
+pub struct SideView {
+    focus_handle: FocusHandle,
 }
 
-/// Adds a test panel at `position` whose pane is `pane`, and opens its dock when `open`.
-pub fn add_panel(
-    workspace: &Entity<Workspace>,
-    position: DockPosition,
-    priority: u32,
-    pane: Option<Entity<Pane>>,
-    open: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> Entity<TestPanel> {
-    workspace.update(cx, |workspace, cx| {
-        let panel = cx.new(|cx| {
-            let mut panel = TestPanel::new(position, priority, cx);
-            panel.pane = pane;
-            panel
+impl EventEmitter<()> for SideView {}
+
+impl Focusable for SideView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for SideView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus_handle).size_full()
+    }
+}
+
+impl Item for SideView {
+    type Event = ();
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        "side".into()
+    }
+}
+
+/// A surface buffer kind whose one view is a [`SideView`].
+struct SideKind;
+
+impl BufferKind for SideKind {
+    fn kind_name(&self) -> &'static str {
+        SURFACE_KIND
+    }
+
+    fn name(&self, _: &App) -> SharedString {
+        "side".into()
+    }
+
+    fn major_mode(&self, _: &App) -> ModeName {
+        ModeName::new("side-mode")
+    }
+
+    fn show_rule(&self) -> ShowRule {
+        ShowRule::Moves
+    }
+
+    fn new_view(
+        &self,
+        _: &Entity<Workspace>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<Box<dyn ItemHandle>> {
+        let view = cx.new(|cx| SideView {
+            focus_handle: cx.focus_handle(),
         });
-        workspace.add_panel(panel.clone(), window, cx);
-        if open {
-            workspace.toggle_dock(position, window, cx);
-        }
-        panel
-    })
+        Some(Box::new(view))
+    }
+
+    fn kill_check(&self, _: &App) -> KillCheck {
+        KillCheck::Clean
+    }
+
+    fn kill(&self, _: &mut Window, _: &mut App) -> Task<gpui::Result<()>> {
+        Task::ready(Ok(()))
+    }
+
+    fn has_live_process(&self, _: &App) -> bool {
+        false
+    }
+
+    fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
+        None
+    }
 }
 
-/// Like `add_panel` with a pane, and the panel zooms with its pane as the terminal panel does:
-/// the pane's zoom events become the panel's, and the panel keeps the pane's zoom flag. A panel
-/// from `add_panel` leaves its pane's zoom events unheard, a panel that cannot zoom.
-pub fn add_zooming_panel(
+/// Adds a side window along the `direction` edge of the center, as showing a surface does: a
+/// dedicated pane showing a new surface buffer. Needs the live buffer registry
+/// (`bongos_buffers_core::init`). Returns the pane, the buffer and its view.
+pub fn add_side_window(
     workspace: &Entity<Workspace>,
-    position: DockPosition,
-    priority: u32,
-    pane: Entity<Pane>,
-    open: bool,
+    direction: SplitDirection,
     window: &mut Window,
     cx: &mut App,
-) -> Entity<TestPanel> {
-    let panel = add_panel(
-        workspace,
-        position,
-        priority,
-        Some(pane.clone()),
-        open,
-        window,
-        cx,
-    );
-    panel.update(cx, |_, cx| {
-        cx.subscribe(&pane, |panel, pane, event: &pane::Event, cx| match event {
-            pane::Event::ZoomIn => {
-                panel.zoomed = true;
-                pane.update(cx, |pane, cx| pane.set_zoomed(true, cx));
-                cx.emit(PanelEvent::ZoomIn);
-            }
-            pane::Event::ZoomOut => {
-                panel.zoomed = false;
-                pane.update(cx, |pane, cx| pane.set_zoomed(false, cx));
-                cx.emit(PanelEvent::ZoomOut);
-            }
-            _ => {}
-        })
-        .detach();
+) -> (Entity<Pane>, BufferId, Box<dyn ItemHandle>) {
+    let id =
+        live::register(Rc::new(SideKind), None, cx).expect("the live buffer registry is installed");
+    let pane = workspace.update(cx, |workspace, cx| {
+        workspace.split_pane_at_edge(direction, 0.25, window, cx)
     });
-    panel
+    pane.update(cx, |pane, cx| pane.set_dedicated(true, cx));
+    live::show(id, workspace, &pane, window, cx);
+    let item = pane
+        .read(cx)
+        .active_item()
+        .expect("the side window shows its buffer");
+    (pane, id, item)
 }

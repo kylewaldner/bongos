@@ -45,7 +45,6 @@ crates/context_server/src/oauth.rs bongos.rocks
 
 # ACP registry and docs link (Question 2). The registry host is deliberately absent from the bongos_net block list, so
 # the guard passes requests to it; blocking it is one more entry in BLOCKED_HOSTS
-crates/agent_ui/src/agent_configuration.rs agentclientprotocol.com
 crates/project/src/agent_registry_store.rs cdn.agentclientprotocol.com
 crates/settings_ui/src/pages/external_agents_page.rs agentclientprotocol.com
 

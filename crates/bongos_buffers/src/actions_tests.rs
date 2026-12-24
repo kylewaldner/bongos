@@ -53,11 +53,10 @@ fn hidden(cx: &mut TestAppContext, name: &str) -> bool {
     })
 }
 
-const NAMES: [&str; 5] = [
+const NAMES: [&str; 4] = [
     "buffer::Scratch",
     "buffer::NewScratch",
     "buffer::FundamentalMode",
-    "buffer::KillScratch",
     "buffer::ToggleReadOnly",
 ];
 
@@ -95,6 +94,16 @@ async fn default_settings_and_the_append_limit_clamp(cx: &mut TestAppContext) {
             );
         });
     }
+}
+
+#[gpui::test]
+async fn no_kill_scratch_action_exists(cx: &mut TestAppContext) {
+    init(cx);
+    cx.update(|cx| {
+        assert!(cx.build_action("buffer::KillScratch", None).is_err());
+        assert!(!cx.all_action_names().contains(&"buffer::KillScratch"));
+        assert!(cx.build_action("buffer::KillBuffer", None).is_ok());
+    });
 }
 
 #[gpui::test]

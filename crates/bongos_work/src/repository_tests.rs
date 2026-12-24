@@ -135,11 +135,10 @@ fn entries_have_the_documented_defaults() {
 }
 
 #[gpui::test]
-async fn the_defaults_list_no_repository_and_dock_the_panel_left(cx: &mut TestAppContext) {
+async fn the_defaults_list_no_repository_and_size_the_window(cx: &mut TestAppContext) {
     let (_harness, cx) = harness(cx, true, false).await;
     cx.update(|_, cx| {
         let settings = WorkSettings::get_global(cx);
-        assert_eq!(settings.dock, settings::DockPosition::Left);
         assert_eq!(settings.default_width, 320.0);
         assert_eq!(settings.fade_after_days, 1.5);
         assert_eq!(settings.stale_after_days, 3.0);

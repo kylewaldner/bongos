@@ -12,24 +12,22 @@ use crate::{
 use anyhow::{Context as _, Result, anyhow};
 use collections::IndexMap;
 use dap::adapters::DebugAdapterName;
+use dap::client::SessionId;
 use dap::{DapRegistry, StartDebuggingRequestArguments};
-use dap::{client::SessionId, debugger_settings::DebuggerSettings};
 use editor::{Editor, MultiBufferOffset, ToPoint};
 use feature_flags::{FeatureFlag, FeatureFlagAppExt as _, PresenceFlag, register_feature_flag};
 use gpui::{
     Action, Anchor, App, AsyncWindowContext, ClipboardItem, Context, DismissEvent, Entity,
-    EntityId, EventEmitter, FocusHandle, Focusable, MouseButton, MouseDownEvent, Point,
+    EntityId, EventEmitter, FocusHandle, Focusable, Global, MouseButton, MouseDownEvent, Point,
     Subscription, Task, TaskExt, WeakEntity, anchored, deferred,
 };
 
 use itertools::Itertools as _;
 use language::Buffer;
 use project::debugger::session::{Session, SessionQuirks, SessionState, SessionStateEvent};
-use project::{DebugScenarioContext, Fs, ProjectPath, TaskSourceKind, WorktreeId};
+use project::{DebugScenarioContext, ProjectPath, TaskSourceKind, WorktreeId};
 use project::{Project, debugger::session::ThreadStatus};
-use rpc::proto::{self};
-use settings::Settings;
-use std::sync::{Arc, LazyLock};
+use std::sync::LazyLock;
 use task::{DebugScenario, SharedTaskContext};
 use tree_sitter::{Query, StreamingIterator as _};
 use ui::{
@@ -40,11 +38,7 @@ use util::rel_path::RelPath;
 use util::{ResultExt, debug_panic, maybe};
 use workspace::SplitDirection;
 use workspace::item::SaveOptions;
-use workspace::{
-    Item, Pane, Workspace,
-    dock::{DockPosition, Panel, PanelEvent},
-};
-use zed_actions::debug_panel::ToggleFocus;
+use workspace::{Item, Workspace, buffers::SurfaceEvent};
 
 pub struct DebuggerHistoryFeatureFlag;
 
@@ -53,8 +47,6 @@ impl FeatureFlag for DebuggerHistoryFeatureFlag {
     type Value = PresenceFlag;
 }
 register_feature_flag!(DebuggerHistoryFeatureFlag);
-
-const DEBUG_PANEL_KEY: &str = "DebugPanel";
 
 pub struct DebugPanel {
     active_session: Option<Entity<DebugSession>>,
@@ -67,8 +59,6 @@ pub struct DebugPanel {
         IndexMap<Entity<DebugSession>, Vec<WeakEntity<DebugSession>>>,
     pub(crate) thread_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
     pub(crate) session_picker_menu_handle: PopoverMenuHandle<ContextMenu>,
-    fs: Arc<dyn Fs>,
-    is_zoomed: bool,
     _subscriptions: [Subscription; 1],
     breakpoint_list: Entity<BreakpointList>,
 }
@@ -79,8 +69,24 @@ impl DebugPanel {
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) -> Entity<Self> {
-        cx.new(|cx| {
-            let project = workspace.project().clone();
+        Self::new_detached(
+            workspace.weak_handle(),
+            workspace.project().clone(),
+            window,
+            cx,
+        )
+    }
+
+    /// Makes a panel for `workspace` without reading it, so a panel can be made while the
+    /// workspace is being updated.
+    pub fn new_detached(
+        workspace: WeakEntity<Workspace>,
+        project: Entity<Project>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Entity<Self> {
+        let workspace_id = workspace.entity_id();
+        let panel = cx.new(|cx| {
             let focus_handle = cx.focus_handle();
             let thread_picker_menu_handle = PopoverMenuHandle::default();
             let session_picker_menu_handle = PopoverMenuHandle::default();
@@ -97,24 +103,20 @@ impl DebugPanel {
                 sessions_with_children: Default::default(),
                 active_session: None,
                 focus_handle,
-                breakpoint_list: BreakpointList::new(
-                    None,
-                    workspace.weak_handle(),
-                    &project,
-                    window,
-                    cx,
-                ),
+                breakpoint_list: BreakpointList::new(None, workspace.clone(), &project, window, cx),
                 project,
-                workspace: workspace.weak_handle(),
+                workspace,
                 context_menu: None,
-                fs: workspace.app_state().fs.clone(),
                 thread_picker_menu_handle,
                 session_picker_menu_handle,
-                is_zoomed: false,
                 _subscriptions: [focus_subscription],
                 debug_scenario_scheduled_last: true,
             }
-        })
+        });
+        cx.default_global::<DebugPanels>()
+            .0
+            .insert(workspace_id, panel.downgrade());
+        panel
     }
 
     pub(crate) fn focus_active_item(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -137,6 +139,11 @@ impl DebugPanel {
         self.sessions_with_children.keys().cloned()
     }
 
+    /// The axis the debugger lays its panes out along: it is shown wide, as below the editors.
+    pub(crate) fn layout_axis(&self) -> gpui::Axis {
+        gpui::Axis::Vertical
+    }
+
     pub fn active_session(&self) -> Option<Entity<DebugSession>> {
         self.active_session.clone()
     }
@@ -157,21 +164,26 @@ impl DebugPanel {
         cx.spawn(async move |cx| {
             workspace.update_in(cx, |workspace, window, cx| {
                 let debug_panel = DebugPanel::new(workspace, window, cx);
-
-                workspace.register_action(|workspace, _: &ClearAllBreakpoints, _, cx| {
-                    workspace.project().read(cx).breakpoint_store().update(
-                        cx,
-                        |breakpoint_store, cx| {
-                            breakpoint_store.clear_breakpoints(cx);
-                        },
-                    )
-                });
-
-                workspace.set_debugger_provider(DebuggerProvider(debug_panel.clone()));
-
+                Self::install(workspace);
                 debug_panel
             })
         })
+    }
+
+    /// Adds what a workspace's debugger needs besides the panel: the clear-breakpoints action and
+    /// the provider that starts sessions in the workspace's panel, wherever that is shown.
+    pub fn install(workspace: &mut Workspace) {
+        workspace.register_action(|workspace, _: &ClearAllBreakpoints, _, cx| {
+            workspace
+                .project()
+                .read(cx)
+                .breakpoint_store()
+                .update(cx, |breakpoint_store, cx| {
+                    breakpoint_store.clear_breakpoints(cx);
+                })
+        });
+
+        workspace.set_debugger_provider(DebuggerProvider(workspace.weak_handle().entity_id()));
     }
 
     pub fn start_session(
@@ -359,7 +371,7 @@ impl DebugPanel {
             this.workspace.clone()
         })?;
         workspace.update_in(cx, |workspace, window, cx| {
-            workspace.focus_panel::<Self>(window, cx);
+            workspace::buffers::show_surface::<Self>(workspace, true, window, cx);
         })?;
         Ok(debug_session)
     }
@@ -613,7 +625,7 @@ impl DebugPanel {
     ) -> Option<Div> {
         let active_session = self.active_session.clone();
         let focus_handle = self.focus_handle.clone();
-        let is_side = self.position(window, cx).axis() == gpui::Axis::Horizontal;
+        let is_side = self.layout_axis() == gpui::Axis::Horizontal;
         let div = if is_side { v_flex() } else { h_flex() };
 
         let new_session_button = || {
@@ -651,17 +663,6 @@ impl DebugPanel {
                     window.dispatch_action(debugger_tools::OpenDebugAdapterLogs.boxed_clone(), cx)
                 })
                 .tooltip(Tooltip::text("Open Debug Adapter Logs"))
-        };
-
-        let close_bottom_panel_button = {
-            h_flex().pl_0p5().gap_1().child(Divider::vertical()).child(
-                IconButton::new("debug-close-panel", IconName::Close)
-                    .icon_size(IconSize::Small)
-                    .on_click(move |_, window, cx| {
-                        window.dispatch_action(workspace::ToggleBottomDock.boxed_clone(), cx)
-                    })
-                    .tooltip(Tooltip::text("Close Panel")),
-            )
         };
 
         let thread_status = active_session
@@ -984,7 +985,6 @@ impl DebugPanel {
                                     this.child(new_session_button())
                                         .child(edit_debug_json_button())
                                         .child(logs_button())
-                                        .child(close_bottom_panel_button)
                                 }),
                         ),
                 ),
@@ -1293,22 +1293,6 @@ impl DebugPanel {
         self.session_picker_menu_handle.toggle(window, cx);
     }
 
-    fn toggle_zoom(
-        &mut self,
-        _: &workspace::ToggleZoom,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.is_zoomed {
-            cx.emit(PanelEvent::ZoomOut);
-        } else {
-            if !self.focus_handle(cx).contains_focused(window, cx) {
-                cx.focus_self(window);
-            }
-            cx.emit(PanelEvent::ZoomIn);
-        }
-    }
-
     fn label_for_child_session(
         &self,
         parent_session: &Entity<Session>,
@@ -1482,7 +1466,7 @@ async fn register_session_inner(
                 .map(|p| p.read(cx).running_state().read(cx).debug_terminal.clone()),
             session,
             serialized_layout,
-            this.position(window, cx).axis(),
+            this.layout_axis(),
             window,
             cx,
         );
@@ -1518,100 +1502,11 @@ async fn register_session_inner(
     Ok(debug_session)
 }
 
-impl EventEmitter<PanelEvent> for DebugPanel {}
+impl EventEmitter<SurfaceEvent> for DebugPanel {}
 
 impl Focusable for DebugPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
-    }
-}
-
-impl Panel for DebugPanel {
-    fn persistent_name() -> &'static str {
-        "DebugPanel"
-    }
-
-    fn panel_key() -> &'static str {
-        DEBUG_PANEL_KEY
-    }
-
-    fn position(&self, _window: &Window, cx: &App) -> DockPosition {
-        DebuggerSettings::get_global(cx).dock.into()
-    }
-
-    fn position_is_valid(&self, _: DockPosition) -> bool {
-        true
-    }
-
-    fn set_position(
-        &mut self,
-        position: DockPosition,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if position.axis() != self.position(window, cx).axis() {
-            self.sessions_with_children.keys().for_each(|session_item| {
-                session_item.update(cx, |item, cx| {
-                    item.running_state()
-                        .update(cx, |state, cx| state.invert_axies(cx))
-                })
-            });
-        }
-
-        settings::update_settings_file(self.fs.clone(), cx, move |settings, _| {
-            settings.debugger.get_or_insert_default().dock = Some(position.into());
-        });
-    }
-
-    fn default_size(&self, _window: &Window, _: &App) -> Pixels {
-        px(300.)
-    }
-
-    fn remote_id() -> Option<proto::PanelId> {
-        Some(proto::PanelId::DebugPanel)
-    }
-
-    fn icon(&self, _window: &Window, cx: &App) -> Option<IconName> {
-        DebuggerSettings::get_global(cx)
-            .button
-            .then_some(IconName::Debug)
-    }
-
-    fn icon_tooltip(&self, _window: &Window, cx: &App) -> Option<&'static str> {
-        if DebuggerSettings::get_global(cx).button {
-            Some("Debug Panel")
-        } else {
-            None
-        }
-    }
-
-    fn toggle_action(&self) -> Box<dyn Action> {
-        Box::new(ToggleFocus)
-    }
-
-    fn pane(&self) -> Option<Entity<Pane>> {
-        None
-    }
-
-    fn activation_priority(&self) -> u32 {
-        7
-    }
-
-    fn hide_button_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
-        Some(workspace::HideStatusItem::new(|settings| {
-            settings.debugger.get_or_insert_default().button = Some(false);
-        }))
-    }
-
-    fn set_active(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) {}
-
-    fn is_zoomed(&self, _window: &Window, _cx: &App) -> bool {
-        self.is_zoomed
-    }
-
-    fn set_zoomed(&mut self, zoomed: bool, _window: &mut Window, cx: &mut Context<Self>) {
-        self.is_zoomed = zoomed;
-        cx.notify();
     }
 }
 
@@ -1750,7 +1645,6 @@ impl Render for DebugPanel {
                     .ok();
                 }
             })
-            .on_action(cx.listener(Self::toggle_zoom))
             .on_action(cx.listener(|panel, _: &ToggleExpandItem, _, cx| {
                 let Some(session) = panel.active_session() else {
                     return;
@@ -1799,7 +1693,7 @@ impl Render for DebugPanel {
                 if let Some(active_session) = self.active_session.clone() {
                     this.child(active_session)
                 } else {
-                    let docked_to_bottom = self.position(window, cx) == DockPosition::Bottom;
+                    let docked_to_bottom = self.layout_axis() == gpui::Axis::Vertical;
 
                     let welcome_experience = v_flex()
                         .when_else(
@@ -1915,7 +1809,20 @@ impl Render for DebugPanel {
     }
 }
 
-struct DebuggerProvider(Entity<DebugPanel>);
+/// The panel of each workspace, kept so the debugger provider finds it wherever it is shown.
+#[derive(Default)]
+struct DebugPanels(collections::HashMap<EntityId, WeakEntity<DebugPanel>>);
+
+impl Global for DebugPanels {}
+
+/// Starts sessions in the panel of the workspace with this id.
+struct DebuggerProvider(EntityId);
+
+impl DebuggerProvider {
+    fn panel(&self, cx: &App) -> Option<Entity<DebugPanel>> {
+        cx.try_global::<DebugPanels>()?.0.get(&self.0)?.upgrade()
+    }
+}
 
 impl workspace::DebuggerProvider for DebuggerProvider {
     fn start_session(
@@ -1927,7 +1834,10 @@ impl workspace::DebuggerProvider for DebuggerProvider {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.0.update(cx, |_, cx| {
+        let Some(panel) = self.panel(cx) else {
+            return;
+        };
+        panel.update(cx, |_, cx| {
             cx.defer_in(window, move |this, window, cx| {
                 this.start_session(definition, context, buffer, worktree_id, window, cx);
             })
@@ -1945,23 +1855,28 @@ impl workspace::DebuggerProvider for DebuggerProvider {
     }
 
     fn debug_scenario_scheduled(&self, cx: &mut App) {
-        self.0.update(cx, |this, _| {
-            this.debug_scenario_scheduled_last = true;
-        });
+        if let Some(panel) = self.panel(cx) {
+            panel.update(cx, |this, _| {
+                this.debug_scenario_scheduled_last = true;
+            });
+        }
     }
 
     fn task_scheduled(&self, cx: &mut App) {
-        self.0.update(cx, |this, _| {
-            this.debug_scenario_scheduled_last = false;
-        })
+        if let Some(panel) = self.panel(cx) {
+            panel.update(cx, |this, _| {
+                this.debug_scenario_scheduled_last = false;
+            })
+        }
     }
 
     fn debug_scenario_scheduled_last(&self, cx: &App) -> bool {
-        self.0.read(cx).debug_scenario_scheduled_last
+        self.panel(cx)
+            .is_none_or(|panel| panel.read(cx).debug_scenario_scheduled_last)
     }
 
     fn active_thread_state(&self, cx: &App) -> Option<ThreadStatus> {
-        let session = self.0.read(cx).active_session()?;
+        let session = self.panel(cx)?.read(cx).active_session()?;
         let thread = session.read(cx).running_state().read(cx).thread_id()?;
         session.read(cx).session(cx).read(cx).thread_state(thread)
     }

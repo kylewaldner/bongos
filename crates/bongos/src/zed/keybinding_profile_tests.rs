@@ -15,8 +15,13 @@ pub(super) const WORKSPACE: [&str; 1] = ["Workspace"];
 const PICKER: [&str; 3] = ["Workspace", "Picker", "Editor mode=single_line"];
 const MINIBUFFER: [&str; 4] = ["Workspace", "Minibuffer", "Picker", "Editor mode=full"];
 pub(super) const PANE_TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
-pub(super) const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
-const CHAT_TERMINAL: [&str; 4] = ["Workspace", "Dock", "ChatPanel", "Terminal"];
+pub(super) const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
 pub(super) const PROMPTS_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full prompts"];
 pub(super) const WAIT_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full wait_buffer"];
 /// The editor a review note is typed in, inside the editor of the review diff.
@@ -536,7 +541,7 @@ async fn the_leader_reaches_work_chat_workflow_and_prompts_under_vscode(cx: &mut
         let keymap = Keymap::new(load_profile(BaseKeymap::VSCode, false, macos, cx));
         let leader = leader_keys(macos).join(" ");
         for (rest, contexts, action) in [
-            ("w w", &WORKSPACE[..], "work::TogglePanel"),
+            ("w w", &WORKSPACE[..], "work::Show"),
             ("c n", &WORKSPACE[..], "chat::New"),
             ("f r", &WORKSPACE[..], "workflow::Run"),
             ("ctrl-c", &PROMPTS_EDITOR[..], "prompts::Send"),
@@ -715,10 +720,22 @@ async fn emacs_json_keeps_no_single_key_panel_blocks(cx: &mut TestAppContext) {
 const PANEL_KEYS: &[(&str, &[&str], &str)] = &[
     ("r", &["Workspace", "ChatList"], "chat::Rename"),
     ("/", &["Workspace", "ChatList"], "chat::Filter"),
-    ("tab", &["Workspace", "WorkPanel"], "work::ToggleRow"),
-    ("^", &["Workspace", "WorkPanel"], "work::Up"),
-    ("a", &["Workspace", "RunsPanel"], "workflow::Approve"),
-    ("enter", &["Workspace", "RunsPanel"], "workflow::OpenLogs"),
+    (
+        "tab",
+        &["Workspace", "major_mode=work-mode"],
+        "work::ToggleRow",
+    ),
+    ("^", &["Workspace", "major_mode=work-mode"], "work::Up"),
+    (
+        "a",
+        &["Workspace", "major_mode=runs-mode"],
+        "workflow::Approve",
+    ),
+    (
+        "enter",
+        &["Workspace", "major_mode=runs-mode"],
+        "workflow::OpenLogs",
+    ),
     ("g", &["Workspace", "RunView"], "workflow::ToggleGraph"),
     ("v", &["Workspace", "RunView"], "workflow::Revise"),
     ("r", &["Workspace", "LandingView"], "project::ResolveSplit"),
@@ -859,7 +876,7 @@ async fn the_vim_profile_resolves_colon_and_the_space_leader(cx: &mut TestAppCon
             "macos={macos}"
         );
         let (names, pending) = resolve(&keymap, "space w w", &VIM_NORMAL);
-        assert_eq!(names.first(), Some(&"work::TogglePanel"), "macos={macos}");
+        assert_eq!(names.first(), Some(&"work::Show"), "macos={macos}");
         assert!(!pending, "macos={macos}");
         // `space` alone is a prefix now, and the timeout falls back to vim's own `space`.
         let (names, pending) = resolve(&keymap, "space", &VIM_NORMAL);
@@ -869,14 +886,14 @@ async fn the_vim_profile_resolves_colon_and_the_space_leader(cx: &mut TestAppCon
         let modifier = if macos { "cmd" } else { "ctrl" };
         assert_eq!(
             first(&keymap, &format!("{modifier}-k b w w"), &WORKSPACE),
-            Some("work::TogglePanel"),
+            Some("work::Show"),
             "macos={macos}"
         );
         // The space leader does not leak into insert mode.
         let insert = ["Workspace", "Pane", "Editor mode=full vim_mode=insert"];
         assert_ne!(
             first(&keymap, "space w w", &insert),
-            Some("work::TogglePanel"),
+            Some("work::Show"),
             "macos={macos}"
         );
     }
@@ -919,7 +936,7 @@ async fn switching_through_vim_binds_and_unbinds_vim_and_the_space_rows(cx: &mut
     init_keymap_test(cx);
     let space_ww = |bindings: &[KeyBinding]| {
         let keymap = Keymap::new(bindings.to_vec());
-        first(&keymap, "space w w", &VIM_NORMAL) == Some("work::TogglePanel")
+        first(&keymap, "space w w", &VIM_NORMAL) == Some("work::Show")
     };
     let colon = |bindings: &[KeyBinding]| {
         let keymap = Keymap::new(bindings.to_vec());

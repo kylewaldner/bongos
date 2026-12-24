@@ -12,19 +12,21 @@ use settings::Settings as _;
 
 use crate::artifact_tests::with_artifacts;
 use crate::command_tests::{Harness, Input, dispatch, harness, wait_until};
-use crate::panel::{WorkPanel, init_panel};
+use crate::panel::{WorkPanel, init_surface};
 use crate::registry::{NeedsYouRegistry, RowChipsRegistry, RowChipsSource, observe_view_opened};
 use crate::registry_tests::{FakeGates, gate, with_deep_leaf};
-use crate::store_tests::{set_enabled, write};
+use crate::store_tests::write;
 use crate::{Focus, focus};
 
+/// The Work view of the harness window, hidden or shown.
 pub(crate) fn panel_of(harness: &Harness, cx: &mut VisualTestContext) -> Option<Entity<WorkPanel>> {
-    harness
-        .workspace
-        .read_with(cx, |workspace, cx| workspace.panel::<WorkPanel>(cx))
+    harness.workspace.read_with(cx, |workspace, cx| {
+        workspace::buffers::surface::<WorkPanel>(workspace, cx)
+    })
 }
 
-/// Adds the panel to the harness window the way the app does, and waits for it to show the tree.
+/// Makes the Work view in the harness window the way the app does, shows and focuses it, and waits
+/// for it to show the tree.
 pub(crate) async fn open_panel(harness: &Harness, cx: &mut VisualTestContext) -> Entity<WorkPanel> {
     // A database of its own, so what one test saves never reaches another.
     cx.update(|_, cx| {
@@ -33,18 +35,29 @@ pub(crate) async fn open_panel(harness: &Harness, cx: &mut VisualTestContext) ->
         }
     });
     harness.workspace.update_in(cx, |workspace, window, cx| {
-        init_panel(workspace, window, cx)
+        init_surface(workspace, window, cx)
     });
     cx.run_until_parked();
-    let panel = panel_of(&harness, cx).expect("the panel is added while enabled");
-    wait_until(cx, "the panel to show the tree", |cx| {
+    dispatch(cx, "work::Show");
+    let panel = panel_of(&harness, cx).expect("the view is made while enabled");
+    wait_until(cx, "the view to show the tree", |cx| {
         panel.read_with(cx, |panel, _| !panel.lines().is_empty())
     })
     .await;
-    harness.workspace.update_in(cx, |workspace, window, cx| {
-        workspace.focus_panel::<WorkPanel>(window, cx)
-    });
     panel
+}
+
+/// Moves focus to the main window, off the Work view.
+fn focus_main_pane(harness: &Harness, cx: &mut VisualTestContext) {
+    let main = harness.workspace.read_with(cx, |workspace, cx| {
+        workspace
+            .center_panes()
+            .into_iter()
+            .find(|pane| !pane.read(cx).is_dedicated())
+            .expect("the main window")
+    });
+    cx.update(|window, cx| window.focus(&main.focus_handle(cx), cx));
+    cx.run_until_parked();
 }
 
 pub(crate) fn lines(panel: &Entity<WorkPanel>, cx: &mut VisualTestContext) -> Vec<String> {
@@ -341,9 +354,7 @@ async fn task_at_point_prefers_the_focused_panels_selection_then_the_focused_tas
     assert_eq!(at_point(cx), Some("l1".to_string()));
 
     // Focus leaves the panel: the focused task is the answer.
-    harness.workspace.update_in(cx, |workspace, window, cx| {
-        window.focus(&workspace.focus_handle(cx), cx)
-    });
+    focus_main_pane(&harness, cx);
     cx.run_until_parked();
     assert_eq!(at_point(cx), Some("l2".to_string()));
 
@@ -352,24 +363,6 @@ async fn task_at_point_prefers_the_focused_panels_selection_then_the_focused_tas
     assert_eq!(at_point(cx), None);
     set_focus(cx, Some("gone"));
     assert_eq!(at_point(cx), None);
-}
-
-#[gpui::test]
-async fn the_panel_is_absent_while_disabled_and_follows_the_setting(cx: &mut TestAppContext) {
-    let (harness, cx) = harness(cx, false, true).await;
-    harness.workspace.update_in(cx, |workspace, window, cx| {
-        init_panel(workspace, window, cx)
-    });
-    cx.run_until_parked();
-    assert!(panel_of(&harness, cx).is_none());
-
-    set_enabled(cx, true);
-    cx.run_until_parked();
-    assert!(panel_of(&harness, cx).is_some(), "added when enabled");
-
-    set_enabled(cx, false);
-    cx.run_until_parked();
-    assert!(panel_of(&harness, cx).is_none());
 }
 
 #[gpui::test]
@@ -383,44 +376,15 @@ fn work_is_enabled_by_default(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn a_default_workspace_has_the_work_panel(cx: &mut TestAppContext) {
-    cx.executor().allow_parking();
-    let app_state = cx.update(|cx| {
-        let app_state = workspace::AppState::test(cx);
-        crate::WorkSettings::register(cx);
-        if !cx.has_global::<AppDatabase>() {
-            cx.set_global(AppDatabase::test_new());
-        }
-        app_state
-    });
-    let project = project::Project::test(app_state.fs.clone(), [], cx).await;
-    let (multi_workspace, cx) = cx.add_window_view(|window, cx| {
-        workspace::MultiWorkspace::test_new(project.clone(), window, cx)
-    });
-    let workspace = multi_workspace.read_with(cx, |multi, _| multi.workspace().clone());
-    workspace.update_in(cx, |workspace, window, cx| {
-        init_panel(workspace, window, cx)
-    });
-    cx.run_until_parked();
-    let panel = workspace.read_with(cx, |workspace, cx| workspace.panel::<WorkPanel>(cx));
-    assert!(
-        panel.is_some(),
-        "no setting was written, yet the panel exists"
-    );
-}
-
-#[gpui::test]
-async fn the_panel_actions_dispatch_by_name(cx: &mut TestAppContext) {
+async fn the_view_actions_dispatch_by_name(cx: &mut TestAppContext) {
     let (harness, cx) = harness(cx, true, true).await;
     let panel = open_panel(&harness, cx).await;
-    harness.workspace.update_in(cx, |workspace, window, cx| {
-        window.focus(&workspace.focus_handle(cx), cx)
-    });
+    focus_main_pane(&harness, cx);
     let focused = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| panel.focus_handle(cx).contains_focused(window, cx))
     };
     assert!(!focused(cx));
-    dispatch(cx, "work::TogglePanel");
+    dispatch(cx, "work::Show");
     assert!(focused(cx));
     assert!(!harness.has_toast(cx));
     dispatch(cx, "work::ToggleRow");

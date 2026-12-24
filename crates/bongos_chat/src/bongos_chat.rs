@@ -3,23 +3,26 @@
 //! with the scope rules of [`scope`] and the never-prompted cleanup of [`cleanup`]), the commands
 //! archive, restore, rename and delete, the offer to archive a finished task's chats
 //! ([`lifecycle`]), fork and fork to task ([`fork`]), the artifacts view with its stale marker
-//! ([`artifacts_view`]) and the session type files command ([`types_cmd`]). Everything is off
-//! while `chats.enabled` is false. The `chats` settings, [`ChatStore`] (the global index of chat
-//! records and their serial writer), the health of the agent CLIs, the launch files and the report
-//! server live in `bongos_chat_engine`, re-exported here at their old paths. The file formats and
-//! pure rules live in `bongos_chat_model`.
+//! ([`artifacts_view`]), the session type files command ([`types_cmd`]) and chat buffers, which
+//! show chats in windows ([`buffer`]). Everything is off while `chats.enabled` is false. The
+//! `chats` settings, [`ChatStore`] (the global index of chat records and their serial writer), the
+//! health of the agent CLIs, the launch files and the report server live in `bongos_chat_engine`,
+//! re-exported here at their old paths. The file formats and pure rules live in
+//! `bongos_chat_model`.
 
 mod actions;
 mod artifacts_view;
+mod buffer;
 mod cleanup;
 mod commands;
 mod facts;
 mod fork;
+mod inbox_bridge;
 mod layout;
 mod lifecycle;
 mod list_view;
 mod live_modes;
-mod panel;
+mod register;
 mod runtime;
 mod scope;
 mod send;
@@ -50,6 +53,10 @@ pub use bongos_chat_engine::{
 pub use bongos_chat_engine::{
     ChannelServer, MAX_SOCKET_PATH_BYTES, ReportHandler, SocketDirInputs,
 };
+pub use buffer::{
+    CHAT_BUFFER_CONTEXT, CHAT_MODE, ChatBuffer, ChatBufferView, ChatBufferViewEvent,
+    RUNNING_TURN_REASON, focused_prompts, prompts_chat, shown_chat,
+};
 pub use cleanup::{Cleanup, KeepReason, cleanup_verdict};
 pub use commands::{
     agent_choices, list_types, offer_resume_and_send, open_chat, start_chat_for_handoff,
@@ -58,7 +65,7 @@ pub use commands::{
 pub use facts::task_facts;
 pub use layout::PROMPT_PANE_OFF;
 pub use live_modes::{SOURCE_NAME, start_current_todo};
-pub use panel::{ChatPanel, focus_prompts, init_panel, open_prompts_in_center};
+pub use register::{focus_prompts, init_surface, open_prompts_in_center};
 pub use runtime::{
     ACTIVE_DEBOUNCE, CAPTURE_INTERVAL, CAPTURE_WINDOW, ChannelStatus, ChatRuntime,
     ChatRuntimeEvent, ChatState, EARLY_EXIT, LiveChat, MID_TURN, REPORTS_OFF, RuntimeStats, Source,
@@ -70,10 +77,7 @@ pub use send::{
     BRACKETED_WAIT, CONFIRM_WAIT, ChatRef, ChatToast, SendError, SendOptions, Sent,
     chat_for_prompts_file, chats_for_prompts_file, send, set_auto_submit, set_prompts_file,
 };
-pub use session_view::{
-    ChatViews, PromptPaneProvider, SHOWN_ELSEWHERE, SessionView, SessionViewEvent,
-    set_prompt_pane_provider,
-};
+pub use session_view::{PromptPaneProvider, set_prompt_pane_provider};
 pub use types_cmd::type_files;
 
 /// How a chat's agent hooks run the report client: the program and its leading arguments, which
@@ -103,7 +107,7 @@ impl ChannelConfig {
 /// Registers the actions of the `chat` namespace that have handlers on `workspace`.
 pub fn register(workspace: &mut workspace::Workspace) {
     send::register(workspace);
-    panel::register(workspace);
+    register::register(workspace);
     commands::register(workspace);
     artifacts_view::register(workspace);
     types_cmd::register(workspace);
@@ -135,7 +139,11 @@ pub fn init_in(
     dirs: ChatDirs,
     cx: &mut App,
 ) {
-    let Some(store) = bongos_chat_engine::init(env, dirs, cx) else {
+    let store = bongos_chat_engine::init(env, dirs, cx);
+    buffer::register_mode(cx);
+    buffer::register_restorer(cx);
+    list_view::register_list_surface(cx);
+    let Some(store) = store else {
         return;
     };
     let runtime = cx.new(|cx| ChatRuntime::new(store.clone(), home, cx));
@@ -180,10 +188,10 @@ pub fn quit_prompt_text(names: &[String]) -> Option<String> {
     match names.len() {
         0 => None,
         1 => Some(format!(
-            "1 chat is running ({list}). Quitting ends it; it resumes from the Chats panel."
+            "1 chat is running ({list}). Quitting ends it; it resumes from the Chats list."
         )),
         count => Some(format!(
-            "{count} chats are running ({list}). Quitting ends them; they resume from the Chats panel."
+            "{count} chats are running ({list}). Quitting ends them; they resume from the Chats list."
         )),
     }
 }
@@ -196,6 +204,9 @@ pub fn quit_prompt(cx: &App) -> Option<String> {
 
 #[cfg(test)]
 mod artifacts_tests;
+
+#[cfg(all(test, unix))]
+mod buffer_tests;
 
 #[cfg(all(test, unix))]
 mod channel_runtime_tests;
@@ -211,9 +222,6 @@ mod lifecycle_tests;
 
 #[cfg(test)]
 mod list_tests;
-
-#[cfg(test)]
-mod panel_tests;
 
 #[cfg(test)]
 mod quit_tests;

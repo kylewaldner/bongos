@@ -6,36 +6,23 @@
 use std::collections::HashMap;
 
 use gpui::{
-    AnyWeakView, App, Context, Entity, Focusable as _, Global, SharedString, Subscription,
-    WeakEntity, Window, WindowId,
+    App, Context, Entity, Focusable as _, Global, SharedString, Subscription, WeakEntity, Window,
+    WindowId,
 };
-use workspace::{Pane, Workspace, ZoomIn, dock::Dock};
+use workspace::{Pane, Workspace, ZoomIn};
 
 use crate::targets::{letters, targets};
 
 type OnPick = Box<dyn FnOnce(Entity<Pane>, &mut Window, &mut App)>;
 
-/// What was zoomed before the picker un-zoomed the frame, to zoom again on a cancel.
-enum Rezoom {
-    Pane(WeakEntity<Pane>),
-    Panel(WeakEntity<Dock>, AnyWeakView),
-}
+/// The center pane that was zoomed before the picker un-zoomed the frame, to zoom again on a
+/// cancel.
+struct Rezoom(WeakEntity<Pane>);
 
 impl Rezoom {
     fn apply(self, window: &mut Window, cx: &mut App) {
-        match self {
-            Rezoom::Pane(pane) => {
-                if let Some(pane) = pane.upgrade() {
-                    pane.update(cx, |pane, cx| pane.zoom_in(&ZoomIn, window, cx));
-                }
-            }
-            Rezoom::Panel(dock, panel) => {
-                if let (Some(dock), Some(panel)) = (dock.upgrade(), panel.upgrade()) {
-                    dock.update(cx, |dock, cx| {
-                        dock.set_panel_zoomed(&panel, true, window, cx)
-                    });
-                }
-            }
+        if let Some(pane) = self.0.upgrade() {
+            pane.update(cx, |pane, cx| pane.zoom_in(&ZoomIn, window, cx));
         }
     }
 }
@@ -62,10 +49,11 @@ impl Global for Pickers {}
 const MODIFIER_KEYS: [&str; 5] = ["shift", "control", "alt", "platform", "function"];
 
 /// Picks a target window and calls `on_pick` with it. With fewer than two targets nothing
-/// happens; with exactly two the other one is picked at once. Otherwise every target shows its
-/// letter until the next key: a shown letter (with no modifier) picks its window, any other key
-/// cancels and is consumed. A cancel, a focus change or the frame losing activation zooms again
-/// what the picker un-zoomed. A second pick in the same frame replaces a running one.
+/// happens, except that from a side window the one target is picked at once; with exactly two
+/// targets and focus in one of them the other one is picked at once. Otherwise every target shows its letter until the next key:
+/// a shown letter (with no modifier) picks its window, any other key cancels and is consumed. A
+/// cancel, a focus change or the frame losing activation zooms again what the picker un-zoomed.
+/// A second pick in the same frame replaces a running one.
 pub fn pick_pane(
     workspace: &mut Workspace,
     window: &mut Window,
@@ -75,12 +63,17 @@ pub fn pick_pane(
     let id = window.window_handle().window_id();
     let previous = take_running(id, cx);
     let panes = targets(workspace, window, cx);
-    if panes.len() < 3 {
+    let current = workspace.focused_pane(window, cx);
+    // From a side window `current` is no target, so two targets are a real choice.
+    let from_target = panes.contains(&current);
+    if panes.len() < 3 && (from_target || panes.len() < 2) {
         if let Some(previous) = previous {
             end(previous, None, window, cx);
         }
-        if panes.len() == 2 {
-            let current = workspace.focused_pane(window, cx);
+        if panes.len() == 1 && panes[0] != current {
+            // From a side window, the one target is the other window.
+            on_pick(panes[0].clone(), window, cx);
+        } else if panes.len() == 2 {
             let other = panes
                 .iter()
                 .find(|pane| **pane != current)
@@ -96,7 +89,7 @@ pub fn pick_pane(
         clear_badges(&previous.shown, cx);
         previous.rezoom
     });
-    if let Some(found) = zoomed(workspace, window, cx) {
+    if let Some(found) = zoomed(workspace, cx) {
         rezoom = Some(found);
     }
     if workspace.zoomed_item().is_some() || rezoom.is_some() {
@@ -181,20 +174,13 @@ pub fn is_picking(window: &Window, cx: &App) -> bool {
     })
 }
 
-/// The center pane or dock panel that is zoomed, if any.
-fn zoomed(workspace: &Workspace, window: &Window, cx: &App) -> Option<Rezoom> {
-    if let Some(pane) = workspace
+/// The center pane that is zoomed, if any.
+fn zoomed(workspace: &Workspace, cx: &App) -> Option<Rezoom> {
+    workspace
         .center_panes()
         .into_iter()
         .find(|pane| pane.read(cx).is_zoomed())
-    {
-        return Some(Rezoom::Pane(pane.downgrade()));
-    }
-    workspace.all_docks().into_iter().find_map(|dock| {
-        dock.read(cx)
-            .zoomed_panel(window, cx)
-            .map(|panel| Rezoom::Panel(dock.downgrade(), panel.to_any().downgrade()))
-    })
+        .map(|pane| Rezoom(pane.downgrade()))
 }
 
 fn take_running(id: WindowId, cx: &mut App) -> Option<Running> {

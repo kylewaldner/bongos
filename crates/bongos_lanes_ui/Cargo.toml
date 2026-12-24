@@ -14,6 +14,8 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_buffers_core.workspace = true
+bongos_buffers_model.workspace = true
 bongos_emacs.workspace = true
 bongos_engine_host.workspace = true
 bongos_lanes.workspace = true
@@ -38,6 +40,7 @@ menu.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 ui.workspace = true
+util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]

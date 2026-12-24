@@ -1073,3 +1073,17 @@ async fn supervision_dump_view_writes_the_views_rows_and_the_settings_page(
     assert!(text.contains("writer: not registered\n"), "{text}");
     assert!(text.contains("  heal.max_per_job: 3 (default)\n"), "{text}");
 }
+
+#[gpui::test]
+async fn a_supervision_tab_reports_supervision_mode(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let (workspace, cx) = workspace_window(cx).await;
+    let (source, _) = FakeSource::new(input(rows()), temp.path().to_path_buf());
+    let view = open(source, &workspace, cx);
+    let mode = cx.read(|cx| {
+        workspace::item::ItemHandle::major_mode(&view, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "supervision-mode");
+}

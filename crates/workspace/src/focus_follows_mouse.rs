@@ -30,8 +30,8 @@ pub trait FocusFollowsMouse<E: Focusable>: StatefulInteractiveElement {
                     let state = cx.try_global::<FfmState>();
 
                     // Only replace the target if the new handle doesn't contain the existing one.
-                    // This ensures that hovering over a parent (e.g., Dock) doesn't override
-                    // a more specific child target (e.g., a Pane inside the Dock).
+                    // This ensures that hovering over a parent (e.g., a split) doesn't override
+                    // a more specific child target (e.g., a Pane inside the split).
                     let should_replace = state
                         .and_then(|s| s.handles.as_ref())
                         .map(|(_, existing)| !focus_handle.contains(existing, window))

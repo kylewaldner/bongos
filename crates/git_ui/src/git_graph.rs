@@ -1189,7 +1189,7 @@ fn resolve_file_history_target(
     window: &Window,
     cx: &App,
 ) -> Option<(RepositoryId, LogSource)> {
-    if let Some(panel) = workspace.panel::<crate::git_panel::GitPanel>(cx)
+    if let Some(panel) = workspace::buffers::surface::<crate::git_panel::GitPanel>(workspace, cx)
         && panel.read(cx).focus_handle(cx).contains_focused(window, cx)
         && let Some((repository, repo_path)) = panel.read(cx).selected_file_history_target()
     {
@@ -5608,7 +5608,12 @@ mod tests {
             .update(cx, |multi, window, cx| {
                 let workspace = multi.workspace();
                 workspace.update(cx, |workspace, cx| {
-                    workspace.add_panel(git_panel.clone(), window, cx);
+                    workspace::buffers::test::show_in_center(
+                        workspace,
+                        git_panel.clone(),
+                        window,
+                        cx,
+                    );
                 });
             })
             .expect("workspace window should be available");

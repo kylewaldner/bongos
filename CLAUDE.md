@@ -59,6 +59,18 @@ Bongos is an Emacs-shaped Kotlin IDE and a hard fork of Zed, licensed GPL-3.0-or
 * Keep real budgets only in `perf_` tests, measured as the best of several runs.
 * Never delete, `#[ignore]` or loosen a budget without measured numbers.
 
+## Every surface is a buffer
+
+A new box is anything the user can see, switch to or kill: a view, a list, a log, a settings page. Each one is a buffer:
+
+* It has a major mode registered through `bongos_buffers_core::modes`.
+* It is shown through `LiveBuffers` (`bongos_buffers_core::live`), as a `BufferKind` or as a `SurfaceItem` wrapping its view (`bongos_buffers_core::surface`).
+* Code finds its view by type through `workspace::buffers::surface` (with `show_surface` and `close_surface`), not through a dock lookup.
+* It is listed in `crates/bongos/src/zed/surface_inventory_tests.rs`, which fails on an unlisted item type.
+* There is no docked `Panel`, no `WorkspaceSidebar`, and no list of your own of what is open: `LiveBuffers` is the one answer to what is open.
+
+The test `claude_md_states_the_every_surface_is_a_buffer_rule` keeps this section in place.
+
 # GPUI
 
 GPUI is a UI framework which also provides primitives for state and concurrency management.

@@ -99,9 +99,6 @@
     // Values are clamped to the [0.0, 1.0] range.
     "inactive_opacity": 1.0,
   },
-  // Layout mode of the bottom dock. Defaults to "contained"
-  //   choices: contained, full, left_aligned, right_aligned
-  "bottom_dock_layout": "contained",
   // The direction that you want to split panes horizontally. Defaults to "down"
   "pane_split_direction_horizontal": "down",
   // The direction that you want to split panes vertically. Defaults to "right"
@@ -777,18 +774,11 @@
       "function": false,
     },
   },
-  // Whether to resize all the panels in a dock when resizing the dock.
-  // Can be a combination of "left", "right" and "bottom".
-  "resize_all_panels_in_dock": ["left"],
   "project_panel": {
-    // Whether to show the project panel button in the status bar
-    "button": true,
     // Whether to hide the gitignore entries in the project panel.
     "hide_gitignore": false,
     // Default width of the project panel.
     "default_width": 240,
-    // Where to dock the project panel. Can be 'left' or 'right'.
-    "dock": "right",
     // Spacing between worktree entries in the project panel. Can be 'comfortable' or 'standard'.
     "entry_spacing": "comfortable",
     // Whether to show file icons in the project panel.
@@ -900,12 +890,8 @@
     },
   },
   "outline_panel": {
-    // Whether to show the outline panel button in the status bar
-    "button": true,
     // Default width of the outline panel.
     "default_width": 300,
-    // Where to dock the outline panel. Can be 'left' or 'right'.
-    "dock": "right",
     // Whether to show file icons in the outline panel.
     "file_icons": true,
     // Whether to show folder icons or chevrons for directories in the outline panel.
@@ -954,10 +940,6 @@
     "expand_outlines_with_depth": 100,
   },
   "git_panel": {
-    // Whether to show the git panel button in the status bar.
-    "button": true,
-    // Where to dock the git panel. Can be 'left' or 'right'.
-    "dock": "right",
     // Default width of the git panel.
     "default_width": 360,
     // Style of the git status indicator in the panel.
@@ -1035,18 +1017,8 @@
     "enabled": true,
     // Whether to show the agent panel button in the status bar.
     "button": true,
-    // Where to dock the agent panel. Can be 'left', 'right' or 'bottom'.
-    "dock": "left",
-    // Whether the agent panel should use flexible (proportional) sizing.
-    //
-    // Default: true
-    "flexible": true,
     // Where to position the threads sidebar. Can be 'left' or 'right'.
     "sidebar_side": "left",
-    // Default width when the agent panel is docked to the left or right.
-    "default_width": 640,
-    // Default height when the agent panel is docked to the bottom.
-    "default_height": 320,
     // Whether to limit the content width in the agent panel. When enabled,
     // content will be constrained to `max_content_width` and centered when
     // the panel is wider, for optimal readability.
@@ -1842,16 +1814,6 @@
     //         }
     //     }
     "shell": "system",
-    // Where to dock terminals panel. Can be `left`, `right`, `bottom`.
-    "dock": "bottom",
-    // Whether the terminal panel should use flexible (proportional) sizing.
-    //
-    // Default: true
-    "flexible": true,
-    // Default width when the terminal is docked to the left or right.
-    "default_width": 640,
-    // Default height when the terminal is docked to the bottom.
-    "default_height": 320,
     // What working directory to use when launching the terminal.
     // May take 5 values:
     // 1. Use the current file's directory, falling back to the project
@@ -1918,8 +1880,6 @@
     "copy_on_select": false,
     // Whether to keep the text selection after copying it to the clipboard.
     "keep_selection_on_copy": true,
-    // Whether to show the terminal button in the status bar
-    "button": true,
     // Any key-value pairs added to this list will be added to the terminal's
     // environment. Use `:` to separate multiple values.
     "env": {
@@ -2060,8 +2020,6 @@
     // Timeout for hover and Cmd-click path hyperlink discovery in milliseconds. Specifying a
     // timeout of `0` will disable path hyperlinking in terminal.
     "path_hyperlink_timeout_ms": 1,
-    // Whether to show a badge on the terminal panel icon with the count of open terminals.
-    "show_count_badge": false,
     // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
     "bell": "off",
   },
@@ -2794,14 +2752,19 @@
     // Whether saving a scratch buffer asks for a name and keeps it as a note.
     "save_flow": true,
   },
+  // Settings for the buffer list: every buffer kept alive whether or not a pane shows it.
+  "buffers": {
+    // How many hidden buffers may keep a live process. Kept between 1 and 64.
+    "max_hidden_live_processes": 8,
+    // How many hidden clean file buffers keep their parsed state.
+    "keep_parsed_hidden_files": 32,
+  },
   // Settings for the Work view: projects and tasks kept as files under ~/.bongos.
   "work": {
     // Whether the Work view is on. While it is off, bongos neither reads nor
-    // watches ~/.bongos, and the Work panel and commands are hidden.
+    // watches ~/.bongos, and the Work view and commands are hidden.
     "enabled": true,
-    // Where the Work panel docks: "left", "bottom" or "right".
-    "dock": "left",
-    // Default width of the Work panel, in pixels.
+    // Default width of the Work window, in pixels.
     "default_width": 320,
     // Days without activity after which an open project or one-off fades.
     "fade_after_days": 1.5,
@@ -2921,9 +2884,7 @@
     // chat records nor seeds the session types, and the chat commands are hidden.
     // Chats also need the Work view ("work.enabled").
     "enabled": true,
-    // Where the chat panel docks: "left", "bottom" or "right".
-    "dock": "right",
-    // Default width of the chat panel, in pixels.
+    // Default width of the Chats list window, in pixels.
     "default_width": 720,
     // Whether a dual-layout chat shows the prompts pane beside its terminal.
     "prompt_pane": true,
@@ -3689,10 +3650,8 @@
     "stepping_granularity": "line",
     "save_breakpoints": true,
     "timeout": 2000,
-    "dock": "bottom",
     "log_dap_communications": true,
     "format_dap_log_messages": true,
-    "button": true,
   },
   // Configures any number of settings profiles that are temporarily applied
   // when selected from `settings: switch profile`.

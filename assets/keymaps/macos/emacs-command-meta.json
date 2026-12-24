@@ -63,13 +63,6 @@
     },
   },
   {
-    "context": "AcpThread",
-    "bindings": {
-      "ctrl-c g": "agent::SelectPreviousThreadMatch",
-      "ctrl-c v": "agent::PasteRaw",
-    },
-  },
-  {
     "context": "ProjectSearchBar",
     "bindings": {
       "ctrl-c l": "project_search::ToggleFilters",
@@ -103,14 +96,6 @@
     "context": "KeymapEditor",
     "bindings": {
       "ctrl-c k": "keymap_editor::OpenCreateKeybindingModal",
-    },
-  },
-  {
-    // The `ctrl-c <key>` rows above make a lone `ctrl-c` wait for a second key; a menu or picker
-    // opened inside these surfaces still cancels at once.
-    "context": "AcpThread > menu",
-    "bindings": {
-      "ctrl-c": "menu::Cancel",
     },
   },
   {

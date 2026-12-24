@@ -1,9 +1,6 @@
 use gpui::{Action, ClickEvent, FocusHandle, prelude::*};
 use language_model::DisabledReason;
 use ui::{Chip, ElevationIndex, KeyBinding, ListItem, ListItemSpacing, Tooltip, prelude::*};
-use zed_actions::agent::ToggleModelSelector;
-
-use crate::CycleFavoriteModels;
 
 enum ModelIcon {
     Name(IconName),
@@ -86,11 +83,6 @@ impl ModelSelectorListItem {
 
     pub fn is_selected(mut self, is_selected: bool) -> Self {
         self.is_selected = is_selected;
-        self
-    }
-
-    pub fn disabled(mut self, disabled: Option<DisabledReason>) -> Self {
-        self.disabled = disabled;
         self
     }
 
@@ -249,49 +241,5 @@ impl RenderOnce for ModelSelectorFooter {
                         window.dispatch_action(action.boxed_clone(), cx);
                     }),
             )
-    }
-}
-
-#[derive(IntoElement)]
-pub struct ModelSelectorTooltip {
-    show_cycle_row: bool,
-}
-
-impl ModelSelectorTooltip {
-    pub fn new() -> Self {
-        Self {
-            show_cycle_row: true,
-        }
-    }
-
-    pub fn show_cycle_row(mut self, show: bool) -> Self {
-        self.show_cycle_row = show;
-        self
-    }
-}
-
-impl RenderOnce for ModelSelectorTooltip {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
-        v_flex()
-            .gap_1()
-            .child(
-                h_flex()
-                    .gap_2()
-                    .justify_between()
-                    .child(Label::new("Change Model"))
-                    .child(KeyBinding::for_action(&ToggleModelSelector, cx)),
-            )
-            .when(self.show_cycle_row, |this| {
-                this.child(
-                    h_flex()
-                        .pt_1()
-                        .gap_2()
-                        .border_t_1()
-                        .border_color(cx.theme().colors().border_variant)
-                        .justify_between()
-                        .child(Label::new("Cycle Favorite Models"))
-                        .child(KeyBinding::for_action(&CycleFavoriteModels, cx)),
-                )
-            })
     }
 }

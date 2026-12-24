@@ -458,6 +458,10 @@ impl Focusable for ProjectProfileView {
 impl Item for ProjectProfileView {
     type Event = ();
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("project-profile-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         TITLE.into()
     }

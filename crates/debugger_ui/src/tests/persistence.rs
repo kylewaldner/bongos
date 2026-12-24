@@ -2,7 +2,6 @@
 use std::iter::zip;
 
 use crate::{
-    debugger_panel::DebugPanel,
     persistence::SerializedPaneLayout,
     tests::{init_test, init_test_workspace, start_debug_session},
 };
@@ -11,10 +10,9 @@ use gpui::{BackgroundExecutor, TestAppContext, VisualTestContext};
 use project::{FakeFs, Project};
 use serde_json::json;
 use util::path;
-use workspace::{Panel, dock::DockPosition};
 
 #[gpui::test]
-async fn test_invert_axis_on_panel_position_change(
+async fn test_invert_axes_keeps_serialized_layout(
     executor: BackgroundExecutor,
     cx: &mut TestAppContext,
 ) {
@@ -58,19 +56,11 @@ async fn test_invert_axis_on_panel_position_change(
 
     cx.run_until_parked();
 
-    let (debug_panel, dock_position) = workspace
-        .update(cx, |workspace, window, cx| {
-            let debug_panel = workspace.panel::<DebugPanel>(cx).unwrap();
-            let dock_position = debug_panel.read(cx).position(window, cx);
-            (debug_panel, dock_position)
+    let debug_panel = workspace
+        .update(cx, |workspace, _window, cx| {
+            crate::tests::debug_panel(workspace, cx).unwrap()
         })
         .unwrap();
-
-    assert_eq!(
-        dock_position,
-        DockPosition::Bottom,
-        "Default dock position should be bottom for debug panel"
-    );
 
     let pre_serialized_layout = debug_panel
         .read_with(cx, |panel, cx| {
@@ -85,16 +75,15 @@ async fn test_invert_axis_on_panel_position_change(
         .panes;
 
     let post_serialized_layout = debug_panel
-        .update_in(cx, |panel, window, cx| {
-            panel.set_position(DockPosition::Right, window, cx);
-
-            panel
+        .update_in(cx, |panel, _window, cx| {
+            let running_state = panel
                 .active_session()
                 .unwrap()
                 .read(cx)
                 .running_state()
-                .read(cx)
-                .serialized_layout(cx)
+                .clone();
+            running_state.update(cx, |state, cx| state.invert_axies(cx));
+            running_state.read(cx).serialized_layout(cx)
         })
         .panes;
 

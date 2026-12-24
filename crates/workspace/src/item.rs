@@ -8,6 +8,7 @@ use crate::{
     workspace_settings::{AutosaveSetting, WorkspaceSettings},
 };
 use anyhow::Result;
+use bongos_buffers_model::ModeName;
 use client::{Client, proto};
 use gpui::{
     Action, AnyElement, AnyEntity, AnyView, App, AppContext, Context, Entity, EntityId,
@@ -234,6 +235,17 @@ pub trait Item: Focusable + EventEmitter<Self::Event> + Render + Sized {
     }
     fn buffer_kind(&self, _cx: &App) -> ItemBufferKind {
         ItemBufferKind::None
+    }
+
+    /// The item's own major mode name. `None` lets the handle derive one
+    /// from the item's type name.
+    fn major_mode(&self, _cx: &App) -> Option<ModeName> {
+        None
+    }
+
+    /// The minor modes active in this item.
+    fn minor_modes(&self, _cx: &App) -> Vec<ModeName> {
+        Vec::new()
     }
 
     /// Returns the project path that should be treated as active for this item.
@@ -500,6 +512,9 @@ pub trait ItemHandle: 'static + Send {
         _: &mut dyn FnMut(EntityId, &dyn project::ProjectItem),
     );
     fn buffer_kind(&self, cx: &App) -> ItemBufferKind;
+    /// The item's major mode: its own, or one derived from its type name.
+    fn major_mode(&self, cx: &App) -> ModeName;
+    fn minor_modes(&self, cx: &App) -> Vec<ModeName>;
     fn boxed_clone(&self) -> Box<dyn ItemHandle>;
     fn can_split(&self, cx: &App) -> bool;
     fn clone_on_split(
@@ -717,6 +732,16 @@ impl<T: Item> ItemHandle for Entity<T> {
 
     fn buffer_kind(&self, cx: &App) -> ItemBufferKind {
         self.read(cx).buffer_kind(cx)
+    }
+
+    fn major_mode(&self, cx: &App) -> ModeName {
+        self.read(cx)
+            .major_mode(cx)
+            .unwrap_or_else(|| ModeName::from_type_name(std::any::type_name::<T>()))
+    }
+
+    fn minor_modes(&self, cx: &App) -> Vec<ModeName> {
+        self.read(cx).minor_modes(cx)
     }
 
     fn boxed_clone(&self) -> Box<dyn ItemHandle> {

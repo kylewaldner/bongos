@@ -1,6 +1,7 @@
 //! The window keys of the Emacs base keymap: the `C-x` keys and `C-c down` resolve to their
 //! `window::` actions on both platforms, in the workspace and in editors and terminals (the chat
-//! terminal included), and every window action has a doc comment and is listed for the palette.
+//! terminal and chat buffers included), and every window action has a doc comment and is listed
+//! for the palette.
 
 use gpui::{KeyBinding, KeyContext, Keymap, Keystroke, TestAppContext};
 use settings::{KeybindSource, KeymapFile};
@@ -45,7 +46,13 @@ const DEDICATION_KEY: (&str, &str) = ("ctrl-c down", "window::ToggleWindowDedica
 const WORKSPACE: [&str; 1] = ["Workspace"];
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
 const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
-const CHAT_TERMINAL: [&str; 3] = ["Workspace", "ChatPanel", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
+const CHAT_BUFFER: [&str; 4] = ["Workspace", "Pane", "ChatBuffer", "Terminal"];
 
 /// The source text of the window action declarations.
 const ACTIONS_SOURCE: &str = include_str!("../../../bongos_window/src/actions.rs");
@@ -100,6 +107,7 @@ async fn the_ctrl_x_window_keys_resolve_in_the_workspace_editors_and_terminals(
             &EDITOR[..],
             &TERMINAL[..],
             &CHAT_TERMINAL[..],
+            &CHAT_BUFFER[..],
         ] {
             for (input, action) in CTRL_X_KEYS {
                 let (names, pending) = resolve(&keymap, input, contexts);

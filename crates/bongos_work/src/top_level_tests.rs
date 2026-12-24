@@ -208,10 +208,9 @@ async fn the_filters_narrow_every_level(cx: &mut TestAppContext) {
 
 /// A new panel in the window, as another workspace would make one.
 fn another_panel(harness: &Harness, cx: &mut VisualTestContext) -> Entity<WorkPanel> {
-    harness.workspace.update_in(cx, |workspace, window, cx| {
+    harness.workspace.update_in(cx, |_, window, cx| {
         let weak = cx.entity().downgrade();
-        let fs = workspace.app_state().fs.clone();
-        cx.new(|cx| WorkPanel::new(weak, fs, window, cx))
+        cx.new(|cx| WorkPanel::new(weak, window, cx))
     })
 }
 

@@ -405,10 +405,8 @@ pub mod project_panel {
     actions!(
         project_panel,
         [
-            /// Toggles the project panel.
-            Toggle,
-            /// Toggles focus on the project panel.
-            ToggleFocus
+            /// Toggles the project panel: shows the project tree, focused, in its side window.
+            Toggle
         ]
     );
 }
@@ -640,7 +638,8 @@ pub struct OpenRecent {
 pub enum RevealTarget {
     /// In the central pane group, "main" editor area.
     Center,
-    /// In the terminal dock, "regular" terminal items' place.
+    /// Where regular terminal buffers go. There is no terminal dock any more: the serialized name
+    /// "dock" is kept so existing tasks.json files keep working.
     #[default]
     Dock,
 }
@@ -726,19 +725,6 @@ actions!(
         OpenGitIntegrationOnboarding
     ]
 );
-
-pub mod debug_panel {
-    use gpui::actions;
-    actions!(
-        debug_panel,
-        [
-            /// Toggles the debug panel.
-            Toggle,
-            /// Toggles focus on the debug panel.
-            ToggleFocus
-        ]
-    );
-}
 
 actions!(
     debugger,

@@ -109,30 +109,6 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: true
     pub keep_selection_on_copy: Option<bool>,
-    /// Whether to show the terminal button in the status bar.
-    ///
-    /// Default: true
-    pub button: Option<bool>,
-    /// Where to dock the terminal panel.
-    ///
-    /// Default: bottom
-    pub dock: Option<TerminalDockPosition>,
-    /// Whether the terminal panel should use flexible (proportional) sizing.
-    ///
-    /// Default: true
-    pub flexible: Option<bool>,
-    /// Default width when the terminal is docked to the left or right.
-    ///
-    /// Default: 640
-    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
-    #[schemars(range(min = 0.0, max = 5000.0))]
-    pub default_width: Option<f32>,
-    /// Default height when the terminal is docked to the bottom.
-    ///
-    /// Default: 320
-    #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
-    #[schemars(range(min = 0.0, max = 5000.0))]
-    pub default_height: Option<f32>,
     /// The maximum number of lines to keep in the scrollback history.
     /// Maximum allowed value is 100_000, all values above that will be treated as 100_000.
     /// 0 disables the scrolling.
@@ -168,10 +144,6 @@ pub struct TerminalSettingsContent {
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     #[schemars(range(min = 0.0, max = 106.0))]
     pub minimum_contrast: Option<f32>,
-    /// Whether to show a badge on the terminal panel icon with the count of open terminals.
-    ///
-    /// Default: false
-    pub show_count_badge: Option<bool>,
     /// What to do when the `BEL` character (`\a`) is printed to terminal.
     ///
     /// Default: off
@@ -486,26 +458,6 @@ pub enum PathHyperlinkRegex {
     MultiLine(Vec<String>),
 }
 
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    PartialEq,
-    Eq,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum TerminalDockPosition {
-    Left,
-    Bottom,
-    Right,
-}
-
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema, MergeFrom)]
 #[serde(rename_all = "snake_case")]
 pub enum ActivateScript {
@@ -522,7 +474,30 @@ pub enum ActivateScript {
 mod test {
     use serde_json::json;
 
-    use crate::{ProjectSettingsContent, Shell};
+    use crate::{ParseStatus, ProjectSettingsContent, SettingsContent, Shell, fallible_options};
+
+    /// A settings file written before the terminal panel went away still loads: its dock, button,
+    /// size and badge keys are ignored and the keys that remain keep their values.
+    #[test]
+    fn removed_terminal_panel_keys_still_load() {
+        let text = r#"{
+            // the old panel settings
+            "terminal": {
+                "dock": "bottom",
+                "button": false,
+                "flexible": false,
+                "default_width": 500,
+                "default_height": 250,
+                "show_count_badge": true,
+                "copy_on_select": true
+            }
+        }"#;
+        let (content, status) = fallible_options::parse_json::<SettingsContent>(text);
+        assert!(matches!(status, ParseStatus::Success), "{status:?}");
+        let terminal = content.unwrap().terminal.unwrap();
+        assert_eq!(terminal.project.shell, None);
+        assert_eq!(terminal.copy_on_select, Some(true));
+    }
 
     #[test]
     #[ignore]

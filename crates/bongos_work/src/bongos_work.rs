@@ -37,6 +37,7 @@ mod repositories;
 mod restore_commands;
 mod status;
 mod structure;
+mod surface;
 mod text_views;
 mod verify_commands;
 mod view;
@@ -88,7 +89,7 @@ pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
     old_root_tasks,
 };
-pub use panel::{WorkPanel, init_panel, task_at_point};
+pub use panel::{WorkPanel, init_surface, task_at_point};
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, abandon_proposal, approve_and_watch,
     approve_proposal, project_repo_of, watch_landings,
@@ -227,6 +228,8 @@ mod seam_tests;
 mod store_tests;
 #[cfg(test)]
 mod structure_tests;
+#[cfg(test)]
+mod surface_tests;
 #[cfg(test)]
 mod top_level_tests;
 #[cfg(test)]
