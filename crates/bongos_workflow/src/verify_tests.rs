@@ -1283,3 +1283,77 @@ fn verify_a_gated_start_records_what_it_starts_from_once_its_trees_are_made(
     linked.approve(&run, MERGE_GATE, cx);
     assert_eq!(linked.status(&run), RunStatus::Succeeded);
 }
+
+// A run's writes to its project are what its `document-write` and `queue-push` steps answered:
+// the landed commit, the pushed item (a fold too); a failed try and any other step are none.
+#[test]
+fn verify_the_claims_hold_the_project_writes_of_the_run() {
+    use bongos_workflow_model::record::FinishedNode;
+    let definition = bongos_workflow_model::parse(
+        r#"
+schema = 1
+name = "writes"
+start = "doc"
+
+[nodes.doc]
+kind = "program"
+use = "document-write"
+with = { path = "a.md", text = "a" }
+routes = [{ to = "push" }]
+
+[nodes.push]
+kind = "program"
+use = "queue-push"
+with = { queue = "requests", fields = { key = "k" } }
+routes = [{ to = "note" }]
+
+[nodes.note]
+kind = "program"
+script = "note.py"
+language = "python"
+permissions = { commands = [], network = [], mcp = [] }
+output = { item = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let finished = |node: &str, try_number: u32, result: serde_json::Value, failed: bool| {
+        FinishedNode {
+            key: NodeKey::new(node, 1),
+            try_number,
+            result: (!failed).then_some(result),
+            failure: failed.then(|| Failure::new(FailureReason::DocumentRefused, None, "refused")),
+            cost_usd: 0.0,
+            turns: None,
+            elapsed_ms: 0,
+            session_id: None,
+            tokens: None,
+            stop: Default::default(),
+            had_start: true,
+        }
+    };
+    let mut state = RunState::default();
+    state.finished = vec![
+        finished("doc", 1, serde_json::Value::Null, true),
+        finished(
+            "doc",
+            2,
+            serde_json::json!({ "document": { "path": "a.md", "commit": "c1", "replaced": false } }),
+            false,
+        ),
+        finished(
+            "push",
+            1,
+            serde_json::json!({ "item": "requests#1", "duplicate": true }),
+            false,
+        ),
+        finished("note", 1, serde_json::json!({ "item": "not a push" }), false),
+    ];
+    assert_eq!(
+        crate::run_end_checks::project_writes(&definition, &state),
+        ["c1", "requests#1"]
+    );
+}

@@ -181,6 +181,26 @@ fn view_files_are_read_only_and_never_inside_a_worktree() {
     assert!(!inside.join("documents").exists());
 }
 
+// A run whose start waits for its preflight has no tree yet (an empty path): its view is built,
+// not refused as inside that tree.
+#[test]
+fn a_tree_not_made_yet_does_not_refuse_the_view() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("runs").join("r1");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let _unlock = Unlock(run_dir.clone());
+    let mut source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    source
+        .folders
+        .insert("tasks/a".into(), vec![("notes.md".into(), "x".into())]);
+    let view = materialize(&run_dir, &[std::path::PathBuf::new()], &source, &folder("tasks/a"), false)
+        .expect("a pending tree is no tree");
+    assert!(view.task_dir().join("notes.md").is_file());
+}
+
 fn is_root() -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
     unsafe { libc::geteuid() == 0 }
