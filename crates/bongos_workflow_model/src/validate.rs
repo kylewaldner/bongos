@@ -35,6 +35,8 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     GROUP_FINISH_GUARD,
     DOCUMENT_WRITE,
     QUEUE_PUSH,
+    RECORD_APPEND,
+    RECORD_READ,
 ];
 
 /// The built-in that writes a document into the project repository.
@@ -42,6 +44,12 @@ pub const DOCUMENT_WRITE: &str = "document-write";
 
 /// The built-in that pushes an item onto a queue of the project.
 pub const QUEUE_PUSH: &str = "queue-push";
+
+/// The built-in that appends a record line to a log of the project.
+pub const RECORD_APPEND: &str = "record-append";
+
+/// The built-in that reads the latest lines of a log of the project.
+pub const RECORD_READ: &str = "record-read";
 
 /// The built-in a branch-owning group's finish runs before its pull request opens: every step of
 /// the group is cancelled or landed in the group branch.

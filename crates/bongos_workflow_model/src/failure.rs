@@ -155,10 +155,16 @@ pub enum FailureReason {
     /// A queue push was refused. The detail holds the queue and the reason. Never retried
     /// automatically.
     QueuePushRefused,
+    /// A record append was refused (records are off, a bad log name, too large, not an object,
+    /// too many logs). The detail holds the log and the reason. Never retried automatically.
+    RecordRefused,
+    /// A record append lost more races to other writes than it tolerates; nothing landed. Retried
+    /// like any task failure: the log settles once the other writes are done.
+    RecordContended,
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 59] = [
+    pub const ALL: [FailureReason; 61] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
@@ -218,6 +224,8 @@ impl FailureReason {
         Self::DocumentRefused,
         Self::DocumentConflict,
         Self::QueuePushRefused,
+        Self::RecordRefused,
+        Self::RecordContended,
     ];
 
     /// The text the run view and the run record show.
@@ -282,6 +290,8 @@ impl FailureReason {
             Self::DocumentRefused => "document refused",
             Self::DocumentConflict => "document conflict",
             Self::QueuePushRefused => "queue push refused",
+            Self::RecordRefused => "record refused",
+            Self::RecordContended => "record contended",
         }
     }
 
@@ -338,7 +348,9 @@ impl FailureReason {
             | Self::LandingContended
             | Self::DocumentRefused
             | Self::DocumentConflict
-            | Self::QueuePushRefused => FailureClass::Task,
+            | Self::QueuePushRefused
+            | Self::RecordRefused
+            | Self::RecordContended => FailureClass::Task,
             Self::AgentNotInstalledOrLoggedOut
             | Self::ProgramInterpreterMissing
             | Self::McpServerUnavailable
