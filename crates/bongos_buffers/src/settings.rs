@@ -14,6 +14,8 @@ pub struct ScratchBuffersSettings {
     pub append_limit_mb: u64,
     /// A scratch buffer with more characters than this is named in the quit notice.
     pub quit_notice_chars: usize,
+    /// Whether saving a scratch buffer asks for a name and keeps it as a note.
+    pub save_flow: bool,
 }
 
 impl Settings for ScratchBuffersSettings {
@@ -33,6 +35,9 @@ impl Settings for ScratchBuffersSettings {
             quit_notice_chars: scratch
                 .quit_notice_chars
                 .expect("default.json defines `scratch_buffers.quit_notice_chars`"),
+            save_flow: scratch
+                .save_flow
+                .expect("default.json defines `scratch_buffers.save_flow`"),
         }
     }
 }

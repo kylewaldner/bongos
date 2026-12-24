@@ -15,7 +15,7 @@ use workspace::{
 use crate::MinibufferSettings;
 
 /// The default of `minibuffer.enabled_for`: every surface the minibuffer hosts.
-const DEFAULT_ROUTES: [&str; 43] = [
+const DEFAULT_ROUTES: [&str; 47] = [
     "command_palette",
     "file_finder",
     "tab_switcher",
@@ -42,8 +42,12 @@ const DEFAULT_ROUTES: [&str; 43] = [
     "set_style",
     "scratch_sort",
     "scratch_delete",
+    "scratch_rename",
     "scratch_buffer_name",
     "scratch_write_file",
+    "scratch_save_where",
+    "scratch_save_name",
+    "scratch_save_project",
     "scratch_overwrite",
     "notes_list",
     "notes_title",
