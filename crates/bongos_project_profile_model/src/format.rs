@@ -177,7 +177,8 @@ pub struct Cache {
     pub key_env: Vec<String>,
     #[serde(default)]
     pub save: CacheSave,
-    /// Folders (relative to the project) whose files enter the key.
+    /// Paths relative to the root of the warm repository that enter the key: an entry naming a
+    /// file (such as `Cargo.lock`) is that file, and an entry naming a folder is every file under it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_files_in: Vec<String>,
     /// Key prefixes tried, in order, when the exact key is missing.
@@ -221,6 +222,10 @@ impl CacheBudget {
 #[serde(deny_unknown_fields)]
 pub struct Warm {
     pub run: String,
+    /// The code repository the warm run builds and whose files key the caches. Empty (absent)
+    /// means the project's only code repository; it must be named when the project declares
+    /// several.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
     pub repository: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub every_hours: Option<u32>,

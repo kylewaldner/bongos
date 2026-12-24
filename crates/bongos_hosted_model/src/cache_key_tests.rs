@@ -119,6 +119,64 @@ fn cache_key_folders_enter_the_key_and_missing_files_are_errors() {
 }
 
 #[test]
+fn cache_key_a_root_lock_file_entry_is_hashed_as_that_file() {
+    let blobs = BTreeMap::from([
+        ("Cargo.lock".to_string(), BLOB_A.to_string()),
+        ("Cargo.lockfile".to_string(), BLOB_B.to_string()),
+        ("rust-toolchain.toml".to_string(), BLOB_B.to_string()),
+        ("src/main.rs".to_string(), BLOB_A.to_string()),
+    ]);
+    let mut declared = cache("cargo");
+    declared.key_files_in = vec!["Cargo.lock".into(), "rust-toolchain.toml".into()];
+    assert_eq!(
+        cache_key("ci", &declared, &blobs).unwrap(),
+        key(
+            "ci",
+            "cargo",
+            [("Cargo.lock", BLOB_A), ("rust-toolchain.toml", BLOB_B)]
+        )
+    );
+}
+
+#[test]
+fn cache_key_a_folder_entry_hashes_every_file_under_it() {
+    let blobs = BTreeMap::from([
+        ("Cargo.lock".to_string(), BLOB_A.to_string()),
+        ("locks/a.lock".to_string(), BLOB_A.to_string()),
+        ("locks/deep/b.lock".to_string(), BLOB_B.to_string()),
+        ("locksmith".to_string(), BLOB_B.to_string()),
+    ]);
+    let mut declared = cache("cargo");
+    declared.key_files_in = vec!["Cargo.lock".into(), "locks/".into()];
+    assert_eq!(
+        cache_key("ci", &declared, &blobs).unwrap(),
+        key(
+            "ci",
+            "cargo",
+            [
+                ("Cargo.lock", BLOB_A),
+                ("locks/a.lock", BLOB_A),
+                ("locks/deep/b.lock", BLOB_B)
+            ]
+        )
+    );
+}
+
+#[test]
+fn cache_key_a_missing_entry_is_an_error_naming_it() {
+    let blobs = BTreeMap::from([("Cargo.lock".to_string(), BLOB_A.to_string())]);
+    let mut declared = cache("cargo");
+    declared.key_files_in = vec!["Cargo.lock".into(), "Cargo.loc".into()];
+    assert_eq!(
+        cache_key("ci", &declared, &blobs).unwrap_err(),
+        KeyError::MissingFile {
+            cache: "cargo".into(),
+            file: "Cargo.loc".into()
+        }
+    );
+}
+
+#[test]
 fn cache_key_restore_list_defaults_to_the_namespace_and_expands_the_token() {
     let mut declared = cache("cargo");
     assert_eq!(restore_list("ci", &declared), ["bongos.ci.cargo."]);

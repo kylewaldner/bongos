@@ -31,7 +31,8 @@ const NAME_MAX: usize = 64;
 /// Why a key cannot be computed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum KeyError {
-    /// A declared key file (or every file of a declared key folder) is absent from the tree.
+    /// A declared key file, or a `key_files_in` entry that is neither a file nor a folder
+    /// holding a file, is absent from the tree.
     MissingFile { cache: String, file: String },
 }
 
@@ -83,7 +84,8 @@ pub fn key<'a>(
 }
 
 /// The key of `cache` from a tree's blob shas by path: every `key_files` entry must be in
-/// `blobs`, and every `key_files_in` folder must hold at least one file of it.
+/// `blobs`, and every `key_files_in` entry must name a file of it (that file enters the key) or a
+/// folder holding at least one file of it (every file under it enters the key).
 pub fn cache_key(
     profile: &str,
     cache: &Cache,
@@ -99,8 +101,14 @@ pub fn cache_key(
         files.insert(file, blob);
     }
     for folder in &cache.key_files_in {
-        let inside = format!("{}/", folder.trim_end_matches('/'));
+        let path = folder.trim_end_matches('/');
         let mut found = false;
+        // An entry that names one file of the tree is that file.
+        if let Some((path, blob)) = blobs.get_key_value(path) {
+            found = true;
+            files.insert(path, blob);
+        }
+        let inside = format!("{path}/");
         for (path, blob) in blobs.range(inside.clone()..) {
             if !path.starts_with(&inside) {
                 break;
