@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use bongos_forge::{CallOptions, FakeForge, RepoRef};
 use bongos_hosted::dispatch::{
-    DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, Stored,
+    DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, PassStore, PassWrite, Records, SeamInput,
+    SeamReport, Stored,
 };
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted_model::HostedSettings;
@@ -28,10 +29,10 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, HostedQueues, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain,
-    hosted_view, preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
-    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_fix_lines,
-    with_record_results,
+    HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, graph_with_verdicts,
+    health_step, hosted_explain, hosted_view, preflight, prepare, profiles_at,
+    project_workflow_hashes, publish_hosted_view, set_runner_preflight, task_facts,
+    watcher_files_at, watchers_step, with_fix_lines, with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -292,6 +293,7 @@ fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
         repo: &repo,
         call: &call,
         runs: None,
+        kinds: &[],
     };
 
     let report = watchers_step(Some(&mut watch), &input);
@@ -326,6 +328,74 @@ fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
             .any(|note| note.contains("could not be read (git failed)")),
         "{failed:?}"
     );
+}
+
+/// A store with no records that refuses every write.
+struct NoStore;
+
+impl PassStore for NoStore {
+    fn read_fresh(&self, _keys: &[RecordKey]) -> Result<Records, String> {
+        Ok(Records::new())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<PassWrite>) -> Result<(), String> {
+        Err("no writes here".into())
+    }
+}
+
+/// A dead-hold step that releases one hold and says one note.
+struct OneRelease;
+
+impl PassHolds for OneRelease {
+    fn release(&mut self, _store: &dyn PassStore, _input: &SeamInput) -> SeamReport {
+        SeamReport {
+            holds_released: vec!["pool gpu: ticket 1 of hosted-build-1 (no live run)".into()],
+            notes: vec!["health: one note".into()],
+            ..SeamReport::default()
+        }
+    }
+}
+
+// The health step's report carries the dead-hold step's releases and notes after the give-backs'.
+#[test]
+fn the_health_step_adds_the_released_holds() {
+    let records = Records::new();
+    let settings = HostedSettings::default();
+    let forge = FakeForge::new();
+    let repo = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let input = SeamInput {
+        records: &records,
+        settings: &settings,
+        report_only: false,
+        now: 1_800_000_000,
+        engine: DISPATCHER_ENGINE,
+        forge: &*forge,
+        repo: &repo,
+        call: &call,
+        runs: None,
+        kinds: &[],
+    };
+    let given = SeamReport {
+        gave_back: vec!["task t1".into()],
+        notes: vec!["health: given".into()],
+        ..SeamReport::default()
+    };
+    let holds: &mut (dyn PassHolds + 'static) = &mut OneRelease;
+
+    let report = health_step(given.clone(), Some(holds), &NoStore, &input);
+
+    assert_eq!(report.gave_back, ["task t1"]);
+    assert_eq!(
+        report.holds_released,
+        ["pool gpu: ticket 1 of hosted-build-1 (no live run)"]
+    );
+    assert_eq!(report.notes, ["health: given", "health: one note"]);
+    assert_eq!(health_step(given.clone(), None, &NoStore, &input), given);
 }
 
 const PR_A: &str = "https://github.com/acme/widgets/pull/1";

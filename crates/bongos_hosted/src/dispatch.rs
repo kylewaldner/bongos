@@ -115,6 +115,8 @@ pub struct SeamInput<'a> {
     /// The runs of every lane workflow file the pass listed; `None` when a listing was cut short
     /// (a rate limit), so no seam judges a slot dead from it.
     pub runs: Option<&'a [RunInfo]>,
+    /// The hosted kinds whose lane runs the pass listed.
+    pub kinds: &'a [String],
 }
 
 /// What a seam did (or, with `health_actions` off or `--report`, would do).
@@ -928,6 +930,7 @@ pub fn run_pass(
         repo: &options.repo,
         call: &options.call,
         runs: (!rate_limited).then_some(lane_runs.as_slice()),
+        kinds: &options.kinds,
     };
     let mut seam = SeamReport::default();
     for report in [

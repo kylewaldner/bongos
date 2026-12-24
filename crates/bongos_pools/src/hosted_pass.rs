@@ -894,13 +894,14 @@ pub fn fix_pass_queue(healing: &bongos_hosted_model::SelfHealing) -> Option<Stri
 }
 
 /// The start of the name of a released dead hold's decision record
-/// (`hosted/released-<pool>-<ticket>`).
+/// (`hosted/released-<pool>-<engine>-<ticket>-<since>`).
 pub const RELEASED_PREFIX: &str = "released-";
 
 /// How many decision records of released holds are kept; the oldest beyond them are deleted.
 pub const RELEASED_KEPT: usize = 50;
 
-/// The body of `hosted/released-<pool>-<ticket>`: a dead hold the pass released, and why.
+/// The body of `hosted/released-<pool>-<engine>-<ticket>-<since>`: a dead hold the pass released,
+/// and why.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReleasedRecord {
     pub pool: String,
@@ -915,16 +916,31 @@ pub struct ReleasedRecord {
     pub at: u64,
 }
 
-/// The decision record of the release of hold `ticket` of `pool`, when the name can be a record.
-pub fn released_key(pool: &str, ticket: u64) -> Option<RecordKey> {
-    RecordKey::Hosted(format!("{RELEASED_PREFIX}{pool}-{ticket}"))
+/// The decision record of the release of `engine`'s hold `ticket` of `pool`, granted at `since`
+/// (unix milliseconds), when the name can be a record. Each engine counts its own tickets, and a
+/// later job of the same slot starts its count again, so the key names the engine and the grant
+/// time as well: no two holds share a key, and the create-only write never meets an older record.
+pub fn released_key(pool: &str, engine: &str, ticket: u64, since: u64) -> Option<RecordKey> {
+    RecordKey::Hosted(format!("{RELEASED_PREFIX}{pool}-{engine}-{ticket}-{since}"))
         .validated()
         .ok()
+}
+
+/// Whether `engine` is the slot engine (`hosted-<kind>-<slot>`) of a kind in `kinds`: only those
+/// slots' runs are listed, so only their holds are judged.
+fn listed_slot(engine: &str, kinds: &[String]) -> bool {
+    engine
+        .strip_prefix(bongos_pools_model::SLOT_ENGINE_PREFIX)
+        .and_then(|rest| rest.rsplit_once('-'))
+        .is_some_and(|(kind, slot)| {
+            slot.parse::<u32>().is_ok() && kinds.iter().any(|listed| listed == kind)
+        })
 }
 
 /// The dead-hold step of the dispatcher pass over the declared project pools: a hold of a hosted
 /// job's engine (`hosted-<kind>-<slot>`) whose run is gone stays on the remote, so the pass judges
 /// the holds of those engines ([`bongos_pools_model::judge_dead_holds`]) and releases the dead.
+/// Only the slots of the pass's hosted kinds are judged, since only their runs are listed.
 ///
 /// - Each dead hold is released with one swap of two writes: the pool record without the hold, at
 ///   the version read, and a create-only decision record ([`ReleasedRecord`]). A lost or failed
@@ -1148,6 +1164,7 @@ impl bongos_lanes::github_host::PassHolds for PassDeadHolds {
                 read.record
                     .holds
                     .iter()
+                    .filter(|hold| listed_slot(hold.engine.as_str(), input.kinds))
                     .map(|hold| bongos_pools_model::PoolHold {
                         pool: pool.clone(),
                         engine: hold.engine.to_string(),
@@ -1194,7 +1211,9 @@ impl bongos_lanes::github_host::PassHolds for PassDeadHolds {
             if record.holds.len() == before {
                 continue;
             }
-            let Some(decision_key) = released_key(&dead.pool, dead.ticket) else {
+            let Some(decision_key) =
+                released_key(&dead.pool, &dead.engine, dead.ticket, dead.since.0)
+            else {
                 report.notes.push(format!(
                     "health: hold {line} is dead, but its release cannot be recorded"
                 ));
