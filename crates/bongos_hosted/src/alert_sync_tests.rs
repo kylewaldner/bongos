@@ -266,14 +266,7 @@ fn an_issue_without_a_marker_or_of_another_project_is_untouched() {
     let other = seed(&forge, "Needs you: task t-1", &other_body);
     let before = forge.issues(&repo());
 
-    let record = pass(
-        &forge,
-        &collected(vec![present]),
-        None,
-        &settings,
-        T0,
-    )
-    .record;
+    let record = pass(&forge, &collected(vec![present]), None, &settings, T0).record;
     assert_eq!(open_issues(&forge).len(), 3, "its own issue is opened");
     let record = pass(
         &forge,
