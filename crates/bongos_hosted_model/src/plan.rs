@@ -12,8 +12,9 @@
 //! project with one that cannot be planned gives every [`PlanError`] found.
 //!
 //! The registry of engine-only secrets lives with the project profile, a crate this model does not
-//! depend on, so the names are derived here from the same three settings it holds: the project
-//! token, the wake token and the Actions credential (unless it is the job's own token).
+//! depend on, so the names are derived here from the same settings it holds: the project token,
+//! the wake token, the Actions credential (unless it is the job's own token) and, with alerts on,
+//! the alert token.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -105,6 +106,8 @@ pub enum SecretRole {
     RepositoryToken,
     RepositoryReadToken,
     Profile,
+    /// The `[alerts] token`: the dispatcher's issues-only token for the alert repository.
+    AlertToken,
 }
 
 /// The repository whose Actions secrets hold a secret.
@@ -218,6 +221,8 @@ pub enum PlanError {
     },
     /// `workflow_host` names a repository the project does not declare.
     UndeclaredHost { host: String },
+    /// The `[alerts] token` is also the name of a declared code repository's token.
+    AlertTokenIsRepositoryToken { repository: String, secret: String },
 }
 
 impl fmt::Display for PlanError {
@@ -257,6 +262,11 @@ impl fmt::Display for PlanError {
             PlanError::UndeclaredHost { host } => write!(
                 f,
                 "workflow_host names \"{host}\", which is not a declared code repository"
+            ),
+            PlanError::AlertTokenIsRepositoryToken { repository, secret } => write!(
+                f,
+                "[alerts] token \"{secret}\" is also the token of code repository \
+                 \"{repository}\"; give the alerts an issues-only token of their own"
             ),
         }
     }
@@ -374,8 +384,22 @@ impl HostedPlan {
                 }
                 Some(_) => {}
             }
+            let repository_tokens = [
+                repository.token.as_deref(),
+                repository.read_token.as_deref(),
+            ];
+            if let Some(secret) = alert_token(hosted)
+                && hosted
+                    .alerts
+                    .token_is_any_of(repository_tokens.into_iter().flatten())
+            {
+                errors.push(PlanError::AlertTokenIsRepositoryToken {
+                    repository: repository.name.clone(),
+                    secret: secret.to_string(),
+                });
+            }
         }
-        let engine_only = engine_only_names(&hosted.tokens);
+        let engine_only = engine_only_names(hosted);
         for profile in profiles {
             for variable in &profile.variable {
                 if let Some(secret) = variable.secret.as_deref()
@@ -424,7 +448,7 @@ impl HostedPlan {
 
         let receivers = receivers_by_secret(profiles, &kinds);
         let secrets = plan_secrets(
-            &hosted.tokens,
+            hosted,
             &repositories,
             profiles,
             &kinds,
@@ -481,15 +505,32 @@ impl HostedPlan {
     }
 }
 
-pub(crate) fn engine_only_names(tokens: &Tokens) -> BTreeSet<&str> {
+/// The secrets no node may hold: the project token, the wake token, the Actions credential
+/// (unless it is the job's own token) and, with alerts on, the alert token.
+pub(crate) fn engine_only_names(hosted: &HostedSettings) -> BTreeSet<&str> {
+    let tokens = &hosted.tokens;
     let actions = tokens
         .actions
         .as_deref()
         .filter(|name| *name != crate::JOB_TOKEN);
-    [tokens.project.as_deref(), tokens.wake.as_deref(), actions]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        tokens.project.as_deref(),
+        tokens.wake.as_deref(),
+        actions,
+        alert_token(hosted),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The secret name of the alert token when alerts are on; `None` with alerts off.
+fn alert_token(hosted: &HostedSettings) -> Option<&str> {
+    let alerts = &hosted.alerts;
+    if !alerts.is_on() {
+        return None;
+    }
+    alerts.token.as_deref().filter(|name| !name.is_empty())
 }
 
 fn plan_repository(repository: &DeclaredRepository, host: Option<&str>) -> PlanRepository {
@@ -573,13 +614,14 @@ fn receivers_by_secret(
 }
 
 fn plan_secrets(
-    tokens: &Tokens,
+    hosted: &HostedSettings,
     repositories: &[PlanRepository],
     profiles: &[Profile],
     kinds: &[PlanKind],
     engine_only: &BTreeSet<&str>,
     receivers: &BTreeMap<String, Vec<SecretReceiver>>,
 ) -> Vec<PlanSecret> {
+    let tokens = &hosted.tokens;
     let mut out: Vec<PlanSecret> = Vec::new();
     let mut add = |name: &str,
                    role: SecretRole,
@@ -692,6 +734,24 @@ fn plan_secrets(
                 true,
             );
         }
+    }
+    if let (Some(name), Some(repository)) = (
+        alert_token(hosted),
+        hosted.alerts.issue_repository.as_deref(),
+    ) {
+        let scope = format!(
+            "Issues: read and write on {repository}; nothing else; checked by the dispatcher, \
+             see github status"
+        );
+        add(
+            name,
+            SecretRole::AlertToken,
+            format!("the dispatcher opens and updates the alert issues in {repository}"),
+            &scope,
+            None,
+            SecretHome::Host,
+            false,
+        );
     }
 
     // Secrets a profile of a hosted kind declares or binds, by name.
@@ -1240,6 +1300,99 @@ mod tests {
             error.to_string(),
             "workflow_host names \"elsewhere\", which is not a declared code repository"
         );
+    }
+
+    #[test]
+    fn plan_carries_the_alert_token_only_with_alerts_on() {
+        for fixture in [host_is_project(), private_with_host()] {
+            let off = fixture.build().unwrap();
+            assert!(
+                off.secrets
+                    .iter()
+                    .all(|secret| secret.role != SecretRole::AlertToken)
+            );
+            // A token name without an alert repository is not on.
+            let mut named = fixture.clone();
+            named.hosted.alerts.token = Some("ALERTS_TOKEN".into());
+            assert_eq!(named.build().unwrap(), off);
+
+            let mut on = fixture;
+            on.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+            let plan = on.build().unwrap();
+            let alert = secret(&plan, "ALERTS_TOKEN");
+            assert_eq!(alert.role, SecretRole::AlertToken);
+            assert_eq!(
+                alert.scope,
+                "Issues: read and write on owner/alerts; nothing else; checked by the \
+                 dispatcher, see github status"
+            );
+            assert_eq!(alert.home, SecretHome::Host);
+            assert!(alert.engine_only && !alert.in_lane_env && alert.receivers.is_empty());
+            assert_eq!(alert.repository, None);
+            // Nothing else of the plan moves.
+            let rest: Vec<PlanSecret> = plan
+                .secrets
+                .iter()
+                .filter(|secret| secret.role != SecretRole::AlertToken)
+                .cloned()
+                .collect();
+            assert_eq!(rest, off.secrets);
+            assert_eq!(plan.lane_env_names(), off.lane_env_names());
+        }
+    }
+
+    #[test]
+    fn plan_error_a_variable_bound_to_the_alert_token() {
+        let mut fixture = host_is_project();
+        fixture.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+        fixture.profiles[0].variable[0].secret = Some("ALERTS_TOKEN".into());
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::EngineOnlySecretBound {
+                profile: "ci".into(),
+                scope: "kind:implement".into(),
+                variable: "GH_TOKEN".into(),
+                secret: "ALERTS_TOKEN".into(),
+            }
+        );
+        // With alerts off the same name is an ordinary profile secret.
+        fixture.hosted.alerts = crate::Alerts::default();
+        assert!(fixture.build().is_ok());
+    }
+
+    #[test]
+    fn plan_error_an_alert_token_named_like_a_code_repository_token() {
+        for (token, repository) in [
+            ("APP_TOKEN", "app"),
+            ("APP_READ_TOKEN", "app"),
+            ("HOST_TOKEN", "actions-host"),
+        ] {
+            let mut fixture = private_with_host();
+            fixture.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+            fixture.hosted.alerts.token = Some(token.into());
+            // A profile binding that name is its own error.
+            fixture.profiles[0].variable.clear();
+            let error = only_error(&fixture);
+            assert_eq!(
+                error,
+                PlanError::AlertTokenIsRepositoryToken {
+                    repository: repository.into(),
+                    secret: token.into(),
+                }
+            );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "[alerts] token \"{token}\" is also the token of code repository \
+                     \"{repository}\"; give the alerts an issues-only token of their own"
+                )
+            );
+        }
+        // With alerts off a leftover token name is not judged.
+        let mut fixture = private_with_host();
+        fixture.hosted.alerts.token = Some("APP_TOKEN".into());
+        assert!(fixture.build().is_ok());
     }
 
     #[test]

@@ -1073,7 +1073,8 @@ fn dispatch_body(plan: &HostedPlan) -> String {
     out.push_str(DEFAULTS);
 
     // One key per name: the project and Actions tokens may share a secret. With the fan file, the
-    // code repositories' tokens too: the pass deletes the refs of finished fans.
+    // code repositories' tokens too: the pass deletes the refs of finished fans. With alerts on,
+    // the alert token: the pass opens and updates the alert issues.
     let fans = plan.caps.fan_out > 0;
     let names: BTreeSet<&str> = plan
         .secrets
@@ -1081,7 +1082,10 @@ fn dispatch_body(plan: &HostedPlan) -> String {
         .filter(|secret| {
             matches!(
                 secret.role,
-                SecretRole::ProjectToken | SecretRole::ProjectRepository | SecretRole::Actions
+                SecretRole::ProjectToken
+                    | SecretRole::ProjectRepository
+                    | SecretRole::Actions
+                    | SecretRole::AlertToken
             ) || (fans && secret.role == SecretRole::RepositoryToken)
         })
         .map(|secret| secret.name.as_str())

@@ -1408,6 +1408,61 @@ fn generate_dispatcher_env_gains_the_code_repository_tokens_only_with_a_fan_cap(
     }
 }
 
+/// The lines of a file without its header's hash, which follows the body.
+fn body_lines(content: &str) -> Vec<&str> {
+    content
+        .lines()
+        .filter(|line| !line.starts_with("# bongos-generated: sha256="))
+        .collect()
+}
+
+#[test]
+fn generate_alerts_on_adds_only_the_alert_token_to_the_dispatcher_env() {
+    for (fixture, fan_out) in [
+        (host_is_project(), 0),
+        (private_with_host(), 0),
+        (host_is_project(), 3),
+        (private_with_host(), 5),
+    ] {
+        let (_, off) = with_fan_out(fixture.clone(), fan_out);
+        let mut on = fixture;
+        on.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+        let (plan, on) = with_fan_out(on, fan_out);
+        assert!(validate(&plan, &options()).is_ok());
+
+        let paths = |files: &[GeneratedFile]| {
+            files
+                .iter()
+                .map(|file| file.path.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(paths(&on), paths(&off));
+        for (on, off) in on.iter().zip(&off) {
+            if on.path != DISPATCH_FILE {
+                assert_eq!(on, off, "{} changed with alerts on", on.path);
+                assert!(!on.content.contains("ALERTS_TOKEN"), "{}", on.path);
+                continue;
+            }
+            // The dispatcher gains exactly the env line, and nothing else of its body moves.
+            let (on_lines, off_lines) = (body_lines(&on.content), body_lines(&off.content));
+            assert_eq!(on_lines.len(), off_lines.len() + 1);
+            let at = on_lines
+                .iter()
+                .position(|line| line.contains("ALERTS_TOKEN"))
+                .expect("the alert token is in the dispatcher env");
+            assert_eq!(
+                on_lines[at],
+                "      ALERTS_TOKEN: ${{ secrets.ALERTS_TOKEN }}"
+            );
+            let mut without = on_lines.clone();
+            without.remove(at);
+            assert_eq!(without, off_lines);
+            assert!(job_env(&on.content).contains(&"ALERTS_TOKEN".to_string()));
+            assert_eq!(on.content.matches("ALERTS_TOKEN").count(), 2);
+        }
+    }
+}
+
 /// A group branch, the workflows of its design and finish jobs and a child goal: values that
 /// live in the project's private settings and never reach a generated file.
 const GROUP_BRANCH: &str = "group/zebra-harbor-migration";
