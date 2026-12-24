@@ -2690,6 +2690,7 @@ pub(crate) struct PassState {
 
 /// The declared code repositories as the fans step reaches their refs: by `git ls-remote` and
 /// `git push` through `SafeGit`, each with its token from this process's environment.
+#[derive(Clone)]
 pub(crate) struct CodeRefs {
     pub(crate) repositories: Vec<Repository>,
     pub(crate) state_dir: std::path::PathBuf,
@@ -3152,6 +3153,146 @@ struct HostSeams {
     merged: HostMerged,
     /// The trigger step, when the pools crate gave one.
     triggers: Option<PassTriggers>,
+    /// The warm step's view of the code repositories; `None` when the plan has no warm profile.
+    warm: Option<HostWarm>,
+}
+
+/// The warm step's view of the code repositories in a dispatcher pass: the tip of a repository's
+/// default branch by `git ls-remote` ([`checkouts::remote_head`]), and its key files' blob shas
+/// through the provider's contents (a key folder through its tree), each with the repository's
+/// own token, never the Actions credential.
+pub(crate) struct HostWarm {
+    pub(crate) profiles: Vec<bongos_hosted_model::plan::PlanWarm>,
+    pub(crate) caches: Vec<bongos_hosted_model::plan::PlanCache>,
+    pub(crate) code: CodeRefs,
+    /// The GitHub repository of each code repository whose URL names one, by name.
+    pub(crate) slugs: BTreeMap<String, RepoRef>,
+    pub(crate) forge: Arc<dyn bongos_forge::Forge>,
+    /// The value of a token variable, `None` when it is not set.
+    pub(crate) token: Box<dyn Fn(&str) -> Option<String> + Send>,
+}
+
+impl HostWarm {
+    /// The warm view of `plan`, with each token read from this process's environment; `None`
+    /// when the plan has no warm profile.
+    pub(crate) fn of(
+        plan: &HostedPlan,
+        code: CodeRefs,
+        forge: Arc<dyn bongos_forge::Forge>,
+    ) -> Option<Self> {
+        (!plan.warm.is_empty()).then(|| Self {
+            profiles: plan.warm.clone(),
+            caches: plan.caches.clone(),
+            slugs: plan
+                .repositories
+                .iter()
+                .filter_map(|repository| {
+                    let slug = bongos_hosted_model::cache_key::github_repo(&repository.url)?;
+                    Some((repository.name.clone(), slug))
+                })
+                .collect(),
+            code,
+            forge,
+            token: Box::new(|name: &str| std::env::var(name).ok()),
+        })
+    }
+
+    fn repository(&self, name: &str) -> Result<&Repository, String> {
+        self.code
+            .repositories
+            .iter()
+            .find(|repository| repository.name == name)
+            .ok_or_else(|| format!("the code repository {name} is not declared"))
+    }
+
+    /// Whether `path` is a key folder of a keyed cache of the plan.
+    fn is_key_folder(&self, path: &str) -> bool {
+        self.caches
+            .iter()
+            .filter_map(|cache| cache.keyed.as_ref())
+            .any(|keyed| keyed.key_files_in.iter().any(|folder| folder == path))
+    }
+}
+
+impl bongos_hosted::warm_pass::WarmSeam for HostWarm {
+    fn profiles(&self) -> &[bongos_hosted_model::plan::PlanWarm] {
+        &self.profiles
+    }
+
+    fn caches(&self) -> &[bongos_hosted_model::plan::PlanCache] {
+        &self.caches
+    }
+
+    fn tip(&mut self, repository: &str) -> Result<String, String> {
+        let found = self.repository(repository)?;
+        smol::block_on(checkouts::remote_head(
+            &self.code.state_dir,
+            &self.code.headless,
+            found,
+        ))
+        .map(|(_, commit)| commit)
+        .map_err(|error| error.to_string())
+    }
+
+    fn blob_shas(
+        &mut self,
+        repository: &str,
+        commit: &str,
+        paths: &[String],
+    ) -> Result<BTreeMap<String, String>, String> {
+        let found = self.repository(repository)?;
+        let token = (self.token)(&found.token_variable)
+            .filter(|token| !token.is_empty())
+            .ok_or_else(|| {
+                format!(
+                    "repository token `{}` of `{}` is not set",
+                    found.token_variable, found.name
+                )
+            })?;
+        let slug = self
+            .slugs
+            .get(&found.name)
+            .cloned()
+            .ok_or_else(|| format!("`{}` is not a GitHub repository", found.name))?;
+        let call = CallOptions::with_token(bongos_forge::Token::new(token));
+        let mut blobs = BTreeMap::new();
+        // The tree of `commit`, read at most once a pass, the first time a path needs it.
+        let mut tree: Option<Vec<bongos_forge::TreeBlob>> = None;
+        let forge = self.forge.clone();
+        let mut from_tree = |path: &str, blobs: &mut BTreeMap<String, String>| {
+            if tree.is_none() {
+                tree = Some(
+                    forge
+                        .tree(&call, &slug, commit)
+                        .map_err(|error| format!("reading the tree of {slug}: {error}"))?,
+                );
+            }
+            // The path's own blob, or every blob under it when it is a folder; none when absent.
+            let inside = format!("{}/", path.trim_end_matches('/'));
+            for blob in tree.iter().flatten() {
+                if blob.path == path || blob.path.starts_with(&inside) {
+                    blobs.insert(blob.path.clone(), blob.sha.clone());
+                }
+            }
+            Ok::<(), String>(())
+        };
+        for path in paths {
+            if self.is_key_folder(path) {
+                from_tree(path, &mut blobs)?;
+                continue;
+            }
+            // The contents read wants UTF-8 text: a binary file, or a folder named as a key
+            // file, fails it and is looked up in the tree instead.
+            match self.forge.file_view(&call, &slug, path, commit) {
+                Ok(file) => {
+                    blobs.insert(path.clone(), file.sha);
+                }
+                Err(bongos_forge::ForgeError::NotFound) => {}
+                Err(_) => from_tree(path, &mut blobs)?,
+            }
+        }
+        Ok(blobs)
+    }
 }
 
 impl PassSeams for HostSeams {
@@ -3180,6 +3321,12 @@ impl PassSeams for HostSeams {
             effects: &*triggers.effects,
         }
         .triggers(input)
+    }
+
+    fn warm(&mut self) -> Option<&mut dyn bongos_hosted::warm_pass::WarmSeam> {
+        self.warm
+            .as_mut()
+            .map(|warm| warm as &mut dyn bongos_hosted::warm_pass::WarmSeam)
     }
 }
 
@@ -3680,6 +3827,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             state_dir: paths::state_dir().clone(),
             headless: std::env::current_exe().context("finding this executable")?,
         };
+        let warm = HostWarm::of(&loaded.plan, code.clone(), Arc::new(GhForge::new()));
+        let warm_on = warm.is_some();
         let triggers = cx.update(|cx| {
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
@@ -3705,6 +3854,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             },
             triggers,
             watch,
+            warm,
             health: HostHealth {
                 state: remote.state.clone(),
                 locks: repo.opened_authority().and_then(|system| system.locks()),
@@ -3790,6 +3940,13 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 run_pass(&state, &forge, &mut seams, &explain, &options)
                     .map_err(|error| error.to_string())
             });
+            // The live warm runs hold jobs of the total cap: the view counts them as the plan did.
+            let warm_runs = match &result {
+                Ok(report) if warm_on && report.failure.is_none() => {
+                    warm_runs_listed(&forge, &options.call, &options.repo)
+                }
+                _ => Vec::new(),
+            };
             let result = result.map(|report| {
                 let lines = if report_only {
                     Vec::new()
@@ -3810,11 +3967,11 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                         read: &fix_items_of,
                     })
                 };
-                (report, lines)
+                (report, warm_runs, lines)
             });
             tx.send(result).ok();
         });
-        let (report, alert_lines) = rx
+        let (report, warm_runs, alert_lines) = rx
             .await
             .map_err(|_| anyhow!("the dispatcher pass ended without an answer"))?
             .map_err(|error| anyhow!(error))?;
@@ -3849,7 +4006,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let written = cx.update(|cx| pr_watch::apply(merged, cx)).await;
             log::info!("github dispatch: {written} pull request result(s) written");
         }
-        let view = hosted_view(&report, &view_settings, &view_kinds);
+        let view = hosted_view(&report, &warm_runs, &view_settings, &view_kinds);
         cx.update(|cx| publish_hosted_view(view, cx));
         let fix_lines = std::mem::take(
             &mut *fix_lines
@@ -4135,18 +4292,22 @@ pub struct HostedView {
     pub(crate) provenance: Option<Provenance>,
 }
 
-/// The view of one pass, from what the pass saw: its records and the lane runs it listed.
+/// The view of one pass, from what the pass saw: its records and the lane runs it listed, with
+/// the warm runs `warm_runs` (empty for a plan with no warm profile).
 pub(crate) fn hosted_view(
     report: &bongos_hosted::dispatch::PassReport,
+    warm_runs: &[bongos_forge::RunInfo],
     settings: &HostedSettings,
     kinds: &[String],
 ) -> HostedView {
+    let runs: Vec<bongos_forge::RunInfo> =
+        report.lane_runs.iter().chain(warm_runs).cloned().collect();
     hosted_view_of(
         report
             .records
             .iter()
             .map(|(key, stored)| (key, stored.body.as_str())),
-        &report.lane_runs,
+        &runs,
         settings,
         kinds,
     )
@@ -4155,12 +4316,35 @@ pub(crate) fn hosted_view(
 /// How many runs of one lane workflow a desktop read lists.
 const DESKTOP_RUNS_LIMIT: u32 = 50;
 
-/// The runs of every hosted kind's lane workflow on `slug`, or the first listing's error.
+/// The runs of the warm workflow on `slug`, each with its `workflow` set to
+/// [`bongos_hosted::warm_pass::WARM_WORKFLOW`] so the view tells them from the lane runs; a
+/// failed listing is logged and counts none.
+fn warm_runs_listed(
+    forge: &dyn bongos_forge::Forge,
+    call: &CallOptions,
+    slug: &RepoRef,
+) -> Vec<bongos_forge::RunInfo> {
+    let workflow = bongos_hosted::warm_pass::WARM_WORKFLOW;
+    let mut runs = forge
+        .runs_list(call, slug, workflow, DESKTOP_RUNS_LIMIT)
+        .unwrap_or_else(|error| {
+            log::warn!("github: listing the runs of {workflow}: {error}");
+            Vec::new()
+        });
+    for run in &mut runs {
+        run.workflow = workflow.to_string();
+    }
+    runs
+}
+
+/// The runs of every hosted kind's lane workflow on `slug`, and of the warm workflow when `warm`
+/// (the plan has a warm profile), or the first lane listing's error.
 pub(crate) fn lane_runs_listed(
     forge: &dyn bongos_forge::Forge,
     call: &CallOptions,
     slug: &RepoRef,
     kinds: &[String],
+    warm: bool,
 ) -> Result<Vec<bongos_forge::RunInfo>, String> {
     let mut runs = Vec::new();
     for kind in kinds {
@@ -4169,6 +4353,9 @@ pub(crate) fn lane_runs_listed(
             .runs_list(call, slug, &workflow, DESKTOP_RUNS_LIMIT)
             .map_err(|error| format!("listing the runs of {workflow}: {error}"))?;
         runs.extend(listed);
+    }
+    if warm {
+        runs.extend(warm_runs_listed(forge, call, slug));
     }
     Ok(runs)
 }
@@ -4223,7 +4410,13 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
         .map(|kind| kind.name.clone())
         .collect();
     let runs = match workflow_repository(&loaded) {
-        Some(slug) => lane_runs_listed(&GhForge::new(), &actions_call(), &slug, &kinds),
+        Some(slug) => lane_runs_listed(
+            &GhForge::new(),
+            &actions_call(),
+            &slug,
+            &kinds,
+            !loaded.plan.warm.is_empty(),
+        ),
         None => Err("the repository the workflows run in is not known".to_string()),
     };
     let provenance = repo
@@ -4240,16 +4433,21 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
     ))
 }
 
-/// The view of `records` (each key with its body) and the lane runs `lane_runs`.
+/// The view of `records` (each key with its body) and the runs `runs`: the lane runs, and the
+/// warm runs as [`warm_runs_listed`] gives them (their `workflow` the warm workflow's file).
 pub(crate) fn hosted_view_of<'a>(
     records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
-    lane_runs: &[bongos_forge::RunInfo],
+    runs: &[bongos_forge::RunInfo],
     settings: &HostedSettings,
     kinds: &[String],
 ) -> HostedView {
     use crate::dry_run::HostedWait;
     use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
 
+    let (warm_runs, lane_runs): (Vec<bongos_forge::RunInfo>, Vec<bongos_forge::RunInfo>) = runs
+        .iter()
+        .cloned()
+        .partition(|run| run.workflow == bongos_hosted::warm_pass::WARM_WORKFLOW);
     let live: Vec<&bongos_forge::RunInfo> = lane_runs
         .iter()
         .filter(|run| run.status != "completed")
@@ -4279,11 +4477,13 @@ pub(crate) fn hosted_view_of<'a>(
         .collect();
     let fans = bongos_hosted::fan_pass::listed_fans(&stored).0;
     let fan_jobs = bongos_hosted::fan_pass::live(&fans);
+    // Every live warm run, named yet or not, holds a job of the total cap, as the plan counts it.
+    let warm_jobs = bongos_hosted::warm_pass::live_runs(&warm_runs);
     let mut caps = Vec::new();
     let mut waits = Vec::new();
     let total = CapUsage {
         name: "total".into(),
-        live: kinds.iter().map(|kind| live_of(kind)).sum::<u32>() + fan_jobs,
+        live: kinds.iter().map(|kind| live_of(kind)).sum::<u32>() + fan_jobs + warm_jobs,
         cap: settings.caps.total,
     };
     if total.live >= total.cap {
@@ -4637,6 +4837,51 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
+/// `github cache-key`, `cache-budget` and `cache-prune`: what the keys of a profile's keyed caches are read from
+/// ([`bongos_hosted::cache_words::KeyRequest`]), taken from the plan. The calling process reads
+/// the tree with the warm repository's token and writes the step's output file from its own
+/// environment: this host may serve several steps and holds neither. A plan that does not load
+/// is an answer too ([`bongos_hosted::cache_words::answer_of`]), so the step goes on without the
+/// cache; only a project repository in a transaction is refused.
+fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>> {
+    cx.spawn(async move |_cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let plan = load(&repo, true)
+            .await
+            .map(|loaded| (loaded.plan, loaded.hosted.cache.quota_gb))
+            .map_err(|error| format!("{error:#}"));
+        let quota_gb = plan.as_ref().map_or(0, |(_, quota_gb)| *quota_gb);
+        let answer = bongos_hosted::cache_words::answer_of(
+            plan.as_ref().map(|(plan, _)| plan),
+            &profile,
+            quota_gb,
+        );
+        Ok(json!({ "message": answer.to_string() }))
+    })
+}
+
+/// `github warm`: what the warm job of a profile works from
+/// ([`bongos_hosted::warm_job::WarmRequest`]), taken from the plan. The calling process clones the
+/// warm repository with its token, writes the step's output file and runs the `[warm]` command
+/// from its own environment: this host may serve several steps and holds neither. A plan that
+/// does not load is an answer too ([`bongos_hosted::warm_job::answer_of`]), which fails the job;
+/// only a project repository in a transaction is refused.
+fn warm(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>> {
+    cx.spawn(async move |_cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let plan = load(&repo, true)
+            .await
+            .map(|loaded| loaded.plan)
+            .map_err(|error| format!("{error:#}"));
+        let answer = bongos_hosted::warm_job::answer_of(plan.as_ref(), &profile);
+        Ok(json!({ "message": answer.to_string() }))
+    })
+}
+
 fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
     let started = (|| {
         if !is_enabled(cx) {
@@ -4676,6 +4921,18 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             };
             return verify_job(repo, nonce, cx);
         }
+        "cache-key" | "cache-budget" | "cache-prune" => {
+            let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
+                return Task::ready(Err(anyhow!("github {verb} names no profile")));
+            };
+            return cache_key(repo, profile, cx);
+        }
+        "warm" => {
+            let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
+                return Task::ready(Err(anyhow!("github warm names no profile")));
+            };
+            return warm(repo, profile, cx);
+        }
         "give-back" => return give_back(repo, payload, cx),
         "progress" => return progress(repo, payload, cx),
         "evidence-write" => return evidence_write(repo, payload, cx),
@@ -4710,7 +4967,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, release or clear-pause",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, release or clear-pause",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;

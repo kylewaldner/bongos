@@ -157,6 +157,21 @@ pub struct FileContent {
     pub sha: String,
 }
 
+/// One file of a repository tree: its path from the root and its git blob sha.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeBlob {
+    pub path: String,
+    pub sha: String,
+}
+
+/// The error of a tree the provider answered only in part: a key computed from it would miss
+/// files, so it is a failure, never a shorter tree.
+pub fn truncated_tree_error(repo: &RepoRef, git_ref: &str) -> crate::ForgeError {
+    crate::ForgeError::Other(format!(
+        "the tree of {repo} at {git_ref} is truncated: the provider listed only part of it"
+    ))
+}
+
 /// Where a secret lives.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SecretScope {
@@ -195,6 +210,27 @@ pub struct SelectedActions {
     pub github_owned_allowed: bool,
     pub verified_allowed: bool,
     pub patterns_allowed: Vec<String>,
+}
+
+/// One GitHub Actions cache entry.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheEntry {
+    pub id: u64,
+    pub key: String,
+    /// The git ref the cache was saved for, such as `refs/heads/main`.
+    pub git_ref: String,
+    pub size_in_bytes: u64,
+    /// The provider's timestamp text, for example `2026-12-17T10:00:00Z`.
+    pub created_at: String,
+    /// The provider's timestamp text of the last use.
+    pub last_accessed_at: String,
+}
+
+/// How much of the repository's Actions cache quota is in use.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CacheUsage {
+    pub active_caches_count: u64,
+    pub active_caches_size_in_bytes: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

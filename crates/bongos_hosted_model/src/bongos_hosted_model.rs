@@ -16,25 +16,37 @@ use toml_edit::{ImDocument, Item, TableLike};
 
 pub mod actions;
 pub mod alerts;
+pub mod budget;
+pub mod cache_key;
 pub mod dispatch;
 pub mod fan;
 pub mod generate;
 pub mod healing;
 pub mod note;
 pub mod plan;
+pub mod prune;
 pub mod requirements;
 pub mod setup;
+pub mod warm;
 
 #[cfg(test)]
 mod alerts_tests;
+#[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
+mod cache_key_tests;
 #[cfg(test)]
 mod fan_tests;
 #[cfg(test)]
 mod healing_tests;
 #[cfg(test)]
+mod prune_tests;
+#[cfg(test)]
 mod requirements_tests;
 #[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod warm_tests;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -53,6 +65,7 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "fan",
     "self_healing",
     "approvals",
+    "cache",
     "alerts",
 ];
 const ALERTS_KEYS: &[&str] = &[
@@ -61,6 +74,7 @@ const ALERTS_KEYS: &[&str] = &[
     "token",
     "update_every_hours",
 ];
+const CACHE_KEYS: &[&str] = &["keyed", "quota_gb", "restore_minutes"];
 const APPROVALS_KEYS: &[&str] = &["unattended"];
 const SWITCH_KEYS: &[&str] = &[
     "dispatch",
@@ -325,6 +339,27 @@ impl SelfHealing {
     }
 }
 
+/// The `[cache]` table: the keyed project caches of a hosted run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheSettings {
+    /// Whether keyed caches are used; on unless the file sets `keyed = false`.
+    pub keyed: bool,
+    /// The most cache storage one project may hold, in GB.
+    pub quota_gb: u32,
+    /// The longest a cache restore may take.
+    pub restore_minutes: u32,
+}
+
+impl Default for CacheSettings {
+    fn default() -> Self {
+        Self {
+            keyed: true,
+            quota_gb: 10,
+            restore_minutes: 5,
+        }
+    }
+}
+
 /// The `[approvals]` table: whether a hosted run answers its own questions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Approvals {
@@ -425,6 +460,7 @@ pub struct HostedSettings {
     pub fan: FanSettings,
     pub self_healing: SelfHealing,
     pub approvals: Approvals,
+    pub cache: CacheSettings,
     pub alerts: Alerts,
     lines: KeyLines,
 }
@@ -443,6 +479,7 @@ impl Default for HostedSettings {
             fan: FanSettings::default(),
             self_healing: SelfHealing::default(),
             approvals: Approvals::default(),
+            cache: CacheSettings::default(),
             alerts: Alerts::default(),
             lines: KeyLines::default(),
         }
@@ -725,6 +762,27 @@ impl HostedSettings {
                                 format!("cache must be \"restore\" or \"none\", not \"{other}\""),
                             );
                         }
+                    }
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "cache") {
+            reader.check_keys(table, CACHE_KEYS, "[cache]");
+            let cache = &mut settings.cache;
+            if let Some(item) = table.get("keyed") {
+                if let Some(value) = reader.boolean("cache.keyed", "keyed", item) {
+                    cache.keyed = value;
+                }
+            }
+            for (key, slot) in [
+                ("quota_gb", &mut cache.quota_gb),
+                ("restore_minutes", &mut cache.restore_minutes),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("cache.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
                     }
                 }
             }
@@ -1138,6 +1196,7 @@ max_attempts = 3
             fan: FanSettings::default(),
             self_healing: SelfHealing::default(),
             approvals: Approvals::default(),
+            cache: CacheSettings::default(),
             alerts: Alerts::default(),
             lines: KeyLines::default(),
         };
@@ -1322,6 +1381,58 @@ max_attempts = 3
             HostedSettings::parse(&restore).unwrap().fan.cache,
             FanCache::Restore
         );
+    }
+
+    #[test]
+    fn hosted_cache_defaults_apply_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(
+            parsed.cache,
+            CacheSettings {
+                keyed: true,
+                quota_gb: 10,
+                restore_minutes: 5,
+            }
+        );
+        let parsed = HostedSettings::parse(
+            "schema = 1\n[cache]\nkeyed = true\nquota_gb = 20\nrestore_minutes = 7\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.cache,
+            CacheSettings {
+                keyed: true,
+                quota_gb: 20,
+                restore_minutes: 7,
+            }
+        );
+    }
+
+    #[test]
+    fn cache_keyed_defaults_to_true() {
+        assert!(HostedSettings::parse("schema = 1\n").unwrap().cache.keyed);
+        assert!(
+            HostedSettings::parse("schema = 1\n[cache]\n")
+                .unwrap()
+                .cache
+                .keyed
+        );
+        assert!(
+            !HostedSettings::parse("schema = 1\n[cache]\nkeyed = false\n")
+                .unwrap()
+                .cache
+                .keyed
+        );
+    }
+
+    #[test]
+    fn hosted_cache_unknown_keys_are_errors() {
+        assert_error_at(
+            "schema = 1\n[cache]\nbogus = 1\n",
+            3,
+            "unknown key \"bogus\"",
+        );
+        assert_error_at("schema = 1\n[cache]\nkeyed = 3\n", 3, "wrong type");
     }
 
     #[test]

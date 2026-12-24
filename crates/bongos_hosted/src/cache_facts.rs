@@ -1,0 +1,94 @@
+//! What `bongos profile verify` shows of each keyed cache: the key it has now and how many entries
+//! the workflow host holds under its name.
+//!
+//! The keys come from [`cache_words::keys_from_forge`], the computation `github cache-key` and the
+//! warm job use, over the same [`KeyRequest`], repository token and `RepoRef`: there is no second
+//! key computation. The entries come from one `caches_list` of the workflow repository with the
+//! Actions credential ([`cache_words::actions_options`]); cache calls stay on the workflow
+//! repository, the code repository is read with its own token and never falls back to another. A
+//! forge with no tree call gives every cache `Unavailable`. No token value reaches a message.
+
+use bongos_forge::{Forge, RepoRef};
+
+use crate::cache_words::{self, KeyFailure, KeyRequest};
+
+/// What one keyed cache came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FactResult {
+    /// The key the cache has now and how many entries the host holds under its namespace.
+    Found { key: String, entries: usize },
+    /// A key file is missing: the message names the file and the cache.
+    MissingFile(String),
+    /// Nothing could be read for this cache; the message says why.
+    Unavailable(String),
+}
+
+/// One keyed cache of the request and its result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheFactRow {
+    pub cache: String,
+    pub result: FactResult,
+}
+
+/// The facts of every keyed cache of `request`, in plan order. `workflow` is the repository the
+/// workflows run in (where the cache entries live); `env` looks up the tokens by variable name.
+pub fn cache_facts(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    workflow: Option<&RepoRef>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Vec<CacheFactRow> {
+    let secrets: Vec<String> = request
+        .warm
+        .as_ref()
+        .ok()
+        .and_then(|repository| env(&repository.token))
+        .into_iter()
+        .chain(env(bongos_hosted_model::generate::ACTIONS_API_ENV))
+        .chain(env(bongos_hosted_model::generate::GITHUB_TOKEN_ENV))
+        .filter(|value| !value.is_empty())
+        .collect();
+    let scrub = |text: String| {
+        secrets.iter().fold(text, |text, secret| {
+            text.replace(secret.as_str(), "<redacted>")
+        })
+    };
+    let call = cache_words::actions_options(env);
+    cache_words::keys_from_forge(forge, request, env)
+        .into_iter()
+        .map(|outcome| {
+            let result = match outcome.keys {
+                Err(KeyFailure::Missing(error)) => {
+                    FactResult::MissingFile(scrub(error.to_string()))
+                }
+                Err(other) => FactResult::Unavailable(scrub(other.to_string())),
+                Ok(keys) => {
+                    let namespace = request
+                        .caches
+                        .get(outcome.index)
+                        .map(|cache| cache.namespace.as_str())
+                        .unwrap_or_default();
+                    match workflow {
+                        None => FactResult::Unavailable(
+                            "the repository the workflows run in is not known".to_string(),
+                        ),
+                        Some(slug) => match forge.caches_list(&call, slug, namespace) {
+                            Ok(entries) => FactResult::Found {
+                                key: keys.key,
+                                entries: entries.len(),
+                            },
+                            Err(error) => FactResult::Unavailable(scrub(format!(
+                                "the entries of cache `{}` could not be listed: {error}",
+                                outcome.cache
+                            ))),
+                        },
+                    }
+                }
+            };
+            CacheFactRow {
+                cache: outcome.cache,
+                result,
+            }
+        })
+        .collect()
+}
