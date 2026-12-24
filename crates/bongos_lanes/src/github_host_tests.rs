@@ -275,6 +275,7 @@ fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
             declarations: Ok(vec![overrun]),
             thresholds: Default::default(),
         },
+        triggers: Box::new(bongos_hosted_model::healing::NoStopTriggers),
     };
     let records = silent_lane(now);
     let mut settings = HostedSettings::default();
@@ -326,6 +327,91 @@ fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
             .any(|note| note.contains("could not be read (git failed)")),
         "{failed:?}"
     );
+}
+
+/// The stops a step fired through its triggers, kept for the test to read.
+#[derive(Clone, Default)]
+struct RecordingTriggers(Arc<std::sync::Mutex<Vec<bongos_hosted_model::healing::StopFacts>>>);
+
+impl bongos_hosted_model::healing::StopTriggers for RecordingTriggers {
+    fn fire(
+        &mut self,
+        stop: &bongos_hosted_model::healing::StopFacts,
+    ) -> Result<Vec<bongos_hosted_model::healing::StopFired>, String> {
+        self.0.lock().unwrap().push(stop.clone());
+        Ok(vec![bongos_hosted_model::healing::StopFired {
+            trigger: "page".into(),
+            item: "alerts#1".into(),
+            folded: false,
+        }])
+    }
+}
+
+// The watchers step fires the project's triggers through the host's own triggers: a `Watcher`
+// stop for the line, with its run and task, once; a pass whose record keeps the key fires nothing.
+#[test]
+fn the_watchers_step_fires_the_project_triggers_once_per_line() {
+    let now = 1_800_000_000;
+    let remote = Arc::new(FakeRemote::default());
+    let overrun =
+        bongos_supervision_model::watchers::parse("watchers/overrun.toml", "use = \"overrun\"\n")
+            .unwrap();
+    let fired = RecordingTriggers::default();
+    let mut watch = HostWatch {
+        state: remote,
+        project: "project-1".into(),
+        rules: PassWatchRules {
+            declarations: Ok(vec![overrun]),
+            thresholds: Default::default(),
+        },
+        triggers: Box::new(fired.clone()),
+    };
+    let mut records = silent_lane(now);
+    let settings = HostedSettings::default();
+    let forge = FakeForge::new();
+    let repo = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let mut run = |records: &Records| -> SeamReport {
+        let input = SeamInput {
+            records,
+            settings: &settings,
+            report_only: false,
+            now,
+            engine: DISPATCHER_ENGINE,
+            forge: &*forge,
+            repo: &repo,
+            call: &call,
+            runs: None,
+        };
+        watchers_step(Some(&mut watch), &input)
+    };
+
+    let report = run(&records);
+    let stops = fired.0.lock().unwrap().clone();
+    assert_eq!(stops.len(), 1, "{report:?}");
+    assert_eq!(
+        stops[0].source,
+        bongos_hosted_model::healing::StopSource::Watcher("overrun".into())
+    );
+    assert_eq!(stops[0].run.as_deref(), Some("6501"));
+    assert_eq!(stops[0].task.as_deref(), Some("t1"));
+    assert_eq!(report.stops_fired, vec![report.watch_alerts[0].key.clone()]);
+
+    // The next pass reads the key in its record and fires nothing more.
+    let pass = PassRecord {
+        stops_fired: report.stops_fired.clone(),
+        ..PassRecord::parse(&records[&RecordKey::Hosted(PASS_RECORD.into())].body).unwrap()
+    };
+    records.insert(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        Stored {
+            version: "pass-v2".into(),
+            body: pass.to_toml_string(),
+        },
+    );
+    let again = run(&records);
+    assert_eq!(fired.0.lock().unwrap().len(), 1, "{again:?}");
+    assert_eq!(again.stops_fired, report.stops_fired);
 }
 
 const PR_A: &str = "https://github.com/acme/widgets/pull/1";
@@ -2081,6 +2167,7 @@ mod host_release {
                 max_delay: std::time::Duration::from_millis(40),
             },
             executor: cx.executor(),
+            triggers: Box::new(bongos_hosted_model::healing::NoStopTriggers),
         }
     }
 
@@ -2107,6 +2194,37 @@ mod host_release {
 
         // Released already: nothing is held by the item any more.
         assert_eq!(health.release_held("t1", "fixes#1"), Ok(false));
+    }
+
+    // The health step's halt fires through the host's own triggers.
+    #[gpui::test]
+    fn the_health_seams_fire_the_host_triggers(cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        let fired = super::RecordingTriggers::default();
+        let mut firing = HostHealth {
+            triggers: Box::new(fired.clone()),
+            ..health(&remote, cx)
+        };
+        let facts = bongos_hosted::health::health_facts(
+            "t1",
+            Some("6501"),
+            bongos_hosted_model::healing::HealthStop::AttemptsReached,
+            "runner lost",
+        );
+        let pushed = firing.fire_stop_triggers(&facts).unwrap();
+        assert_eq!(pushed.len(), 1);
+        assert_eq!(*fired.0.lock().unwrap(), vec![facts]);
+        // With none set, nothing fires.
+        let mut none = health(&remote, cx);
+        assert_eq!(
+            none.fire_stop_triggers(&bongos_hosted::health::health_facts(
+                "t1",
+                None,
+                bongos_hosted_model::healing::HealthStop::AttemptsReached,
+                "runner lost",
+            )),
+            Ok(Vec::new())
+        );
     }
 }
 

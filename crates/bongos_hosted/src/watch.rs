@@ -14,6 +14,15 @@
 //!   `hosted/cancel-<run id>` is written first, then the provider is asked to cancel the run. An
 //!   overrun of the deadline alone never cancels.
 //!
+//! - every line is in the report's `watch_alerts`, and the project's halt and alert triggers are
+//!   fired for its `Watcher` stop ([`WatchSeams::fire_stop_triggers`]) once while it lasts,
+//!   `health_actions` on or off: a line whose key is in the previous pass record's `stops_fired`
+//!   is not fired again. The report's `stops_fired` holds the keys fired now and the earlier ones
+//!   whose line is still raised, so a line that clears and comes back fires again; a firing that
+//!   fails is noted and left out, to be fired by the next pass. When the declarations cannot be
+//!   read nothing is judged: the report is marked incomplete (`watch_incomplete`), nothing fires
+//!   and the previous keys are kept as they were.
+//!
 //! A run is not judged at all when it waits on a gate (a person), is a heal run or is a test-mode
 //! run.
 //!
@@ -23,11 +32,11 @@
 //! that has not moved keeps the time its first sighting gave. A record first seen less than
 //! `overrun_stale_minutes` ago is never judged silent.
 //!
-//! With `--report` nothing is written and nothing is canceled; the step only says what it would
-//! do.
+//! With `--report` nothing is written, fired or canceled; the step only says what it would do.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use bongos_hosted_model::healing::{StopFacts, StopFired, StopSource};
 use bongos_hosted_model::note::HostedRun;
 use bongos_inbox_model::format::{Item, SUPPORTED_VERSION, render};
 use bongos_lanes_model::{
@@ -41,8 +50,10 @@ use bongos_supervision_model::snapshot::{
 };
 use bongos_supervision_model::watchers::{Builtin, Declaration};
 
-use crate::dispatch::{LaneSeen, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport};
-use crate::health::{INBOX_SOURCE, NEEDS_YOU_KIND};
+use crate::dispatch::{
+    LaneSeen, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, WatchAlert,
+};
+use crate::health::{INBOX_SOURCE, NEEDS_YOU_KIND, fire_noted};
 use crate::progress::cancel_name;
 
 /// What the watchers step asks of the shared state and the project's code at the fetched commit.
@@ -66,6 +77,67 @@ pub trait WatchSeams {
     fn thresholds(&self) -> Thresholds {
         Thresholds::default()
     }
+    /// Fires the project's halt and alert triggers for the stop `facts`, whether or not
+    /// self-healing is on; what they pushed. Never called for an automatic end. By default no
+    /// trigger is known.
+    fn fire_stop_triggers(&mut self, _facts: &StopFacts) -> Result<Vec<StopFired>, String> {
+        Ok(Vec::new())
+    }
+}
+
+/// The stop of a watcher line, as the triggers are fired for it: about its run and task, its
+/// reason the line's key and its class the watcher, so the same line always has the same
+/// signature (the stop the local alert router files for an alert, too).
+pub fn watch_stop(alert: &WatchAlert) -> StopFacts {
+    StopFacts {
+        run: Some(alert.run.clone()),
+        workflow: None,
+        task: alert.task.clone(),
+        reason: alert.key.clone(),
+        class: alert.watcher.clone(),
+        source: StopSource::Watcher(alert.watcher.clone()),
+        evidence: None,
+    }
+}
+
+/// Fires the triggers of each of `alerts` whose key is not in `previous` (the keys an earlier
+/// pass fired), only while `firing`; the keys now fired: those of `previous` still raised and
+/// those fired now. A firing that fails is noted and its key left out, so the next pass fires it
+/// again. A line whose stop heals by itself fires nothing.
+pub fn fire_alerts(
+    seams: &mut dyn WatchSeams,
+    alerts: &[WatchAlert],
+    previous: &[String],
+    firing: bool,
+    notes: &mut Vec<String>,
+) -> Vec<String> {
+    let mut fired = Vec::new();
+    for alert in alerts {
+        if fired.contains(&alert.key) {
+            continue;
+        }
+        if previous.contains(&alert.key) {
+            fired.push(alert.key.clone());
+            continue;
+        }
+        if !firing {
+            continue;
+        }
+        let facts = watch_stop(alert);
+        if StopFacts::is_automatic(&facts.reason) {
+            continue;
+        }
+        if fire_noted(
+            &mut |facts| seams.fire_stop_triggers(facts),
+            &facts,
+            "watch",
+            &format!("{} of run {}", alert.watcher, alert.run),
+            notes,
+        ) {
+            fired.push(alert.key.clone());
+        }
+    }
+    fired
 }
 
 /// One hosted lane that publishes progress.
@@ -73,6 +145,8 @@ pub trait WatchSeams {
 pub struct HostedLane {
     /// The id of the hosted run the lane's task claim names; the engine id when it names none.
     pub run: String,
+    /// The task the lane ref names, if any.
+    pub task: Option<String>,
     /// The lane's kind, as its engine id names it (`hosted-<kind>-<slot>`).
     pub kind: String,
     /// `<engine>/<lane>`.
@@ -113,6 +187,7 @@ pub fn lanes_of(records: &Records) -> Vec<HostedLane> {
                 .map_or_else(String::new, |(kind, _)| kind.to_string());
             Some(HostedLane {
                 run,
+                task: task.map(str::to_string),
                 kind,
                 lane: format!("{engine}/{lane}"),
                 version: stored.version.clone(),
@@ -388,12 +463,13 @@ pub fn watch(seams: &mut dyn WatchSeams, input: &SeamInput) -> SeamReport {
     } else {
         "health_actions is off"
     };
-    let previous: Vec<LaneSeen> = input
+    let previous_record = input
         .records
         .get(&RecordKey::Hosted(PASS_RECORD.into()))
         .and_then(|stored| PassRecord::parse(&stored.body))
-        .map(|record| record.lanes_seen)
         .unwrap_or_default();
+    let previous: Vec<LaneSeen> = previous_record.lanes_seen;
+    let previous_fired: Vec<String> = previous_record.stops_fired;
     let lanes = lanes_of(input.records);
     let base = seams.thresholds();
     let runs: Vec<String> = lanes.iter().map(|lane| lane.run.clone()).collect();
@@ -419,6 +495,9 @@ pub fn watch(seams: &mut dyn WatchSeams, input: &SeamInput) -> SeamReport {
             report.notes.push(format!(
                 "watch: the watcher declarations could not be read ({error}); nothing was judged"
             ));
+            // Nothing was judged, so nothing is known to have cleared: the fired keys stay.
+            report.watch_incomplete = true;
+            report.stops_fired = previous_fired;
             return report;
         }
     };
@@ -468,6 +547,36 @@ pub fn watch(seams: &mut dyn WatchSeams, input: &SeamInput) -> SeamReport {
         ));
         items.insert(alert_id(&line.key), (run_of(line), line));
     }
+
+    // Every line, and the project's triggers fired once for each while it lasts.
+    let tasks: BTreeMap<&str, Option<&str>> = lanes
+        .iter()
+        .map(|lane| (lane.run.as_str(), lane.task.as_deref()))
+        .collect();
+    report.watch_alerts = lines
+        .iter()
+        .map(|line| WatchAlert {
+            watcher: line.watcher.clone(),
+            run: run_of(line).to_string(),
+            task: tasks
+                .get(run_of(line))
+                .copied()
+                .flatten()
+                .map(str::to_string),
+            key: line.key.clone(),
+            text: line.text.clone(),
+            hard: line.watcher == overrun::WATCHER
+                && overrun::read_line(run_of(line), &line.key, &line.text)
+                    .is_some_and(|read| read.test.is_hard()),
+        })
+        .collect();
+    report.stops_fired = fire_alerts(
+        seams,
+        &report.watch_alerts,
+        &previous_fired,
+        !input.report_only,
+        &mut report.notes,
+    );
     if delivering && !items.is_empty() {
         let keys: Vec<RecordKey> = items.keys().cloned().map(RecordKey::Inbox).collect();
         match seams.read_fresh(&keys) {
