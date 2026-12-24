@@ -384,7 +384,10 @@ impl HostedPlan {
                 }
                 Some(_) => {}
             }
-            let repository_tokens = [repository.token.as_deref(), repository.read_token.as_deref()];
+            let repository_tokens = [
+                repository.token.as_deref(),
+                repository.read_token.as_deref(),
+            ];
             if let Some(secret) = alert_token(hosted)
                 && hosted
                     .alerts
@@ -732,9 +735,10 @@ fn plan_secrets(
             );
         }
     }
-    if let (Some(name), Some(repository)) =
-        (alert_token(hosted), hosted.alerts.issue_repository.as_deref())
-    {
+    if let (Some(name), Some(repository)) = (
+        alert_token(hosted),
+        hosted.alerts.issue_repository.as_deref(),
+    ) {
         let scope = format!(
             "Issues: read and write on {repository}; nothing else; checked by the dispatcher, \
              see github status"
