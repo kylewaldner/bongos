@@ -17,7 +17,7 @@ use bongos_checks_model::section::Tone;
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::StateWriter;
 use bongos_workflow::builtin_nodes::{
-    DetachedBuiltin as _, DetachedBuiltinJob, DetachedBuiltinOutcome,
+    DetachedBuiltin as _, DetachedBuiltinJob, DetachedBuiltinOutcome, NodeSubject,
 };
 use bongos_workflow::detached::DEADLINE_GRACE;
 use bongos_workflow_model::NodeKey;
@@ -162,6 +162,7 @@ pub(crate) fn job(world: &World, tree: &Path, checks: &[&str]) -> DetachedBuilti
         with,
         tree: tree.to_path_buf(),
         scratch: world.root().join("job-scratch"),
+        run: None,
         task: Some(TASK.to_string()),
         repo: Some("app".to_string()),
         base_branch: Some("main".to_string()),
@@ -328,7 +329,7 @@ async fn a_frozen_history_over_the_threshold_is_not_accepted_as_the_same_run_is_
 
     // The starting engine freezes the last `rate_window` entries of the registered tests.
     let frozen = cx
-        .update(|cx| node.freeze(Some(TASK), "verify", &with, cx))
+        .update(|cx| node.freeze(&subject(Some(TASK)), "verify", &with, cx))
         .unwrap()
         .expect("a frozen history");
     assert_eq!(
@@ -337,11 +338,11 @@ async fn a_frozen_history_over_the_threshold_is_not_accepted_as_the_same_run_is_
     );
     // No task, nothing frozen; an unknown task cannot be placed.
     assert_eq!(
-        cx.update(|cx| node.freeze(None, "verify", &with, cx)),
+        cx.update(|cx| node.freeze(&subject(None), "verify", &with, cx)),
         Ok(None)
     );
     assert!(
-        cx.update(|cx| node.freeze(Some("nope"), "verify", &with, cx))
+        cx.update(|cx| node.freeze(&subject(Some("nope")), "verify", &with, cx))
             .is_err()
     );
 
@@ -625,13 +626,21 @@ fn branch_key(index: u32) -> NodeKey {
     NodeKey::new("verify", 1).in_branch("shard", index)
 }
 
+/// The run these tests adopt and freeze for, of `task`.
+fn subject(task: Option<&str>) -> NodeSubject {
+    NodeSubject {
+        run: "run-1".to_string(),
+        task: task.map(str::to_string),
+    }
+}
+
 pub(crate) async fn adopt(
     node: &ChecksNode,
     cx: &mut TestAppContext,
     index: u32,
     bundle: &str,
 ) -> Result<Value, String> {
-    cx.update(|cx| node.adopt(&branch_key(index), Some(TASK), bundle, cx))
+    cx.update(|cx| node.adopt(&branch_key(index), &subject(Some(TASK)), bundle, cx))
         .await
 }
 
@@ -795,7 +804,7 @@ async fn a_bundle_of_another_task_than_the_runs_is_refused(cx: &mut TestAppConte
         .update(|cx| {
             node.adopt(
                 &branch_key(1),
-                Some("another-task"),
+                &subject(Some("another-task")),
                 &bundle(vec![branch_record("rec-a")]),
                 cx,
             )
@@ -890,6 +899,7 @@ fn a_checks_branch_command_never_gets_the_job_processs_withheld_secrets() {
         with: toml::Table::new(),
         tree: root.join("tree"),
         scratch: root.join("scratch"),
+        run: None,
         task: Some(TASK.to_string()),
         repo: Some("app".to_string()),
         base_branch: Some("main".to_string()),

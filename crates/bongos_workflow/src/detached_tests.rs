@@ -569,6 +569,26 @@ fn detached_builtin_runs_through_the_host_in_the_linked_worktree() {
 }
 
 #[test]
+fn a_detached_builtin_job_carries_the_run_of_its_request() {
+    let Some(fixture) = Fixture::new(FAILING) else {
+        return;
+    };
+    let host = FakeHost::serving(&["shard_check"]);
+    let mut named = use_request(&fixture, "run_named");
+    named.host = Some(host.clone());
+    named.frozen = Some(frozen_branch());
+    finished(fixture.run(named));
+    let mut unnamed = use_request(&fixture, "run_unnamed");
+    unnamed.host = Some(host.clone());
+    finished(fixture.run(unnamed));
+
+    let jobs = host.jobs.lock().unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert_eq!(jobs[0].1.run.as_deref(), Some("run-7"));
+    assert_eq!(jobs[1].1.run, None);
+}
+
+#[test]
 fn detached_builtin_without_a_registration_or_a_host_is_unavailable() {
     let Some(fixture) = Fixture::new(FAILING) else {
         return;
