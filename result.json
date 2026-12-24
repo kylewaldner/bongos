@@ -1,0 +1,170 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: code_lens::tests::test_code_lens_resolve_only_visible"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798095184,
+    "base": "",
+    "base_runs": [],
+    "binary": "editor",
+    "failure_excerpt": "FAIL [   0.834s] (1319/2571) editor code_lens::tests::test_code_lens_resolve_only_visible\nFAIL [   0.834s] (1319/2571) editor code_lens::tests::test_code_lens_resolve_only_visible",
+    "fb": "topic/82-everything-is-a-buffer",
+    "gate": "test-all",
+    "head": "7a47c7c283d1e2b6c1c1ca3b23359ff92d575c8d",
+    "key": "7a47c7c283d1e2b6c1c1ca3b23359ff92d575c8d+9e6c44af7e6d91cd",
+    "lane": "shard1",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 4.44,
+     "load1": 4.42,
+     "load15": 2.16,
+     "load5": 4.1,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798095002.521,
+     "t": 1798095177.469
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.7,
+      "load1": 4.23,
+      "load15": 2.16,
+      "load5": 4.06,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798095181.844
+     },
+     {
+      "cpu_psi_some_avg10": 3.03,
+      "load1": 4.23,
+      "load15": 2.16,
+      "load5": 4.06,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798095184.824
+     }
+    ],
+    "t": 1798095184.8260138,
+    "test": "code_lens::tests::test_code_lens_resolve_only_visible",
+    "tip": [
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "acp_thread",
+  "bongos_buffers_core",
+  "bongos_chat_engine",
+  "bongos_engine_cli",
+  "bongos_hosted_setup",
+  "bongos_language_status",
+  "bongos_mcp_model",
+  "bongos_notion_model",
+  "bongos_project_profile",
+  "bongos_project_repo_model",
+  "bongos_prompts",
+  "bongos_scratch",
+  "bongos_settings_editor",
+  "bongos_shell_env",
+  "cloud_llm_client",
+  "component",
+  "dap_adapters",
+  "diagnostics",
+  "edit_prediction_types",
+  "editor",
+  "extension",
+  "fs",
+  "fuzzy",
+  "git",
+  "gpui_tokio",
+  "install_cli",
+  "json_schema_store",
+  "language_models",
+  "languages",
+  "lmstudio",
+  "notifications",
+  "prettier",
+  "rope",
+  "search",
+  "settings_profile_selector",
+  "snippet_provider",
+  "sqlez",
+  "telemetry_events",
+  "which_key",
+  "zlog_settings"
+ ],
+ "excerpts": {
+  "code_lens::tests::test_code_lens_resolve_only_visible": "        FAIL [   0.834s] (1319/2571) editor code_lens::tests::test_code_lens_resolve_only_visible\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    2026-12-24T06:50:44+00:00 WARN  [http_client] Using fake HTTP client with 404 response\n    2026-12-24T06:50:44+00:00 WARN  [http_client] Using fake HTTP client with 404 response\n    2026-12-24T06:50:44+00:00 INFO  [workspace] Rendered first frame\n    2026-12-24T06:50:45+00:00 INFO  [sqlez::migrations] Found 10 foreign key relationships to check\n    2026-12-24T06:50:45+00:00 INFO  [sqlez::migrations] Found 11 foreign key relationships to check\n    2026-12-24T06:50:45+00:00 INFO  [sqlez::migrations] Found 17 foreign key relationships to check\n    test code_lens::tests::test_code_lens_resolve_only_visible ... FAILED\n\n    failures:\n\n    failures:\n        code_lens::tests::test_code_lens_resolve_only_visible\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 857 filtered out; finished in 0.80s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'code_lens::tests::test_code_lens_resolve_only_visible' (19240) panicked at crates/editor/src/code_lens.rs:1623:9:\n    assertion `left == right` failed: Only newly visible lenses at the bottom should be resolved, not middle ones\n      left: {70, 90, 60, 80}\n     right: {70, 80, 90}\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 169.643s] 2571 tests run: 2570 passed, 1 failed, 6 skipped\n        FAIL [   0.834s] (1319/2571) editor code_lens::tests::test_code_lens_resolve_only_visible\nerror: test run failed\ntest-all: FAIL 175s exit=100 passed=2570 failed=1 skipped=6 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261224-065002.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "editor",
+   "code_lens::tests::test_code_lens_resolve_only_visible"
+  ]
+ ],
+ "flaky_blob": "b5cebb982bf3c04eba026f1bf57caf25ce6fc82c",
+ "flaky_tests": [],
+ "head": "7a47c7c283d1e2b6c1c1ca3b23359ff92d575c8d",
+ "line": "test-all: FAIL failed=1 passed=2570 414s",
+ "passed": 2570,
+ "per_crate_secs": {
+  "acp_thread": 3.011,
+  "bongos_buffers_core": 2.249,
+  "bongos_chat_engine": 12.615,
+  "bongos_engine_cli": 0.873,
+  "bongos_hosted_setup": 13.433,
+  "bongos_language_status": 1.923,
+  "bongos_mcp_model": 0.327,
+  "bongos_notion_model": 1.626,
+  "bongos_project_profile": 8.899,
+  "bongos_project_repo_model": 1.299,
+  "bongos_prompts": 27.528,
+  "bongos_scratch": 28.881,
+  "bongos_settings_editor": 11.859,
+  "bongos_shell_env": 0.556,
+  "cloud_llm_client": 0.007,
+  "dap_adapters": 0.039,
+  "diagnostics": 30.352,
+  "editor": 459.672,
+  "extension": 3.107,
+  "fs": 4.238,
+  "fuzzy": 0.045,
+  "git": 2.268,
+  "install_cli": 0.079,
+  "language_models": 1.084,
+  "languages": 14.429,
+  "lmstudio": 0.014,
+  "prettier": 0.092,
+  "rope": 0.645,
+  "search": 11.872,
+  "settings_profile_selector": 2.841,
+  "snippet_provider": 0.009,
+  "sqlez": 0.259
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51529157812",
+ "secs": {
+  "classify": 7,
+  "compile": 239,
+  "setup": 0,
+  "test": 174
+ },
+ "shard": "1/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "9e6c44af7e6d91cdfe8ea005e346bc6d49fd4455",
+ "v": 1,
+ "whole_run": false
+}
