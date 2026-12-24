@@ -12,10 +12,13 @@ use std::{
 use bongos_minibuffer::{Outcome, Session, strict_yes_or_no};
 use editor::Editor;
 use futures::channel::oneshot;
-use gpui::{App, Context, Window};
+use gpui::{App, Context, Entity, Global, Window};
+use language::Buffer;
+use settings::Settings as _;
 use workspace::{ItemHandle, MinibufferMessageKind, MinibufferRouting, Workspace};
 
 use crate::registry::ScratchBuffers;
+use crate::settings::ScratchBuffersSettings;
 
 /// The name the file prompt is routed under (`minibuffer.enabled_for`).
 pub const WRITE_FILE_HOST: &str = "scratch_write_file";
@@ -39,18 +42,47 @@ pub fn overwrite_question(path: &Path) -> String {
     format!("File {} exists; overwrite? (yes or no) ", path.display())
 }
 
-type Answer = Option<Vec<PathBuf>>;
+/// What the pane is answered: the paths to save to, or `None` for nothing to write.
+pub type Answer = Option<Vec<PathBuf>>;
 
 /// The sender of the answer, shared by every way the prompt can end; the first answer wins.
 #[derive(Clone)]
-struct Reply(Rc<RefCell<Option<oneshot::Sender<Answer>>>>);
+pub struct Reply(Rc<RefCell<Option<oneshot::Sender<Answer>>>>);
 
 impl Reply {
-    fn send(&self, answer: Answer) {
+    /// Answers the pane, unless it was answered already.
+    pub fn send(&self, answer: Answer) {
         if let Some(sender) = self.0.borrow_mut().take() {
             sender.send(answer).ok();
         }
     }
+}
+
+/// What a save of a scratch buffer asks of the save handler.
+pub struct ScratchSaveRequest {
+    /// The editor that was saved.
+    pub editor: Entity<Editor>,
+    /// Its buffer, a discardable one of this window's project.
+    pub buffer: Entity<Buffer>,
+    /// The name the registry knows the buffer by.
+    pub name: String,
+    /// The answer the pane waits for. A note destination answers `None` (the pane does nothing)
+    /// and writes the note itself; a file destination goes through [`ask_file_path`].
+    pub reply: Reply,
+}
+
+/// What the save of a scratch buffer is handed to while `scratch_buffers.save_flow` is on.
+pub type ScratchSaveHandler = Rc<dyn Fn(ScratchSaveRequest, &mut Window, &mut Context<Workspace>)>;
+
+#[derive(Default)]
+struct ScratchSaveHandlerSlot(Option<ScratchSaveHandler>);
+
+impl Global for ScratchSaveHandlerSlot {}
+
+/// Sets the handler that saves scratch buffers while `scratch_buffers.save_flow` is on; the file
+/// prompt asks otherwise. Replaces an earlier handler.
+pub fn set_scratch_save_handler(handler: ScratchSaveHandler, cx: &mut App) {
+    cx.set_global(ScratchSaveHandlerSlot(Some(handler)));
 }
 
 /// Installs the file prompt of scratch buffers on every workspace.
@@ -91,12 +123,39 @@ pub fn prompt_for_path(
         reply.send(None);
         return Some(receiver);
     }
-    let name = ScratchBuffers::global(cx)
-        .and_then(|registry| registry.read(cx).name_of(&buffer).map(str::to_string))
-        .or(suggested_name)
-        .unwrap_or_default();
+    let registered = ScratchBuffers::global(cx)
+        .and_then(|registry| registry.read(cx).name_of(&buffer).map(str::to_string));
+    let handler = cx
+        .try_global::<ScratchSaveHandlerSlot>()
+        .and_then(|slot| slot.0.clone())
+        .filter(|_| ScratchBuffersSettings::get_global(cx).save_flow);
+    if let (Some(handler), Some(name)) = (handler, registered.clone()) {
+        let request = ScratchSaveRequest {
+            editor,
+            buffer,
+            name,
+            reply,
+        };
+        handler(request, window, cx);
+        return Some(receiver);
+    }
+    let name = registered.or(suggested_name).unwrap_or_default();
+    ask_file_path(reply, &name, workspace, window, cx);
+    Some(receiver)
+}
+
+/// Asks in the minibuffer for the file to save a scratch buffer named `name` to, and answers
+/// `reply` with the path (after the checks of a missing directory and an existing file), or
+/// `None` when it is canceled or refused.
+pub fn ask_file_path(
+    reply: Reply,
+    name: &str,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let directory = default_directory(workspace, cx);
-    let default = directory.join(file_name(&name));
+    let default = directory.join(file_name(name));
     let fs = workspace.project().read(cx).fs().clone();
     let weak_workspace = cx.weak_entity();
     let cancelled = reply.clone();
@@ -163,7 +222,6 @@ pub fn prompt_for_path(
         })
         .on_cancel(move |_, _| cancelled.send(None));
     bongos_minibuffer::open(workspace, session, window, cx);
-    Some(receiver)
 }
 
 fn echo(window: &mut Window, cx: &mut App, text: &str, kind: MinibufferMessageKind) {

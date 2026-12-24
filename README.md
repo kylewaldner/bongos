@@ -2624,7 +2624,7 @@ it was when the prompt ends. The list rises above the status bar, and the strip 
 match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name", "scratch_write_file", "scratch_overwrite"]`. Remove a name
+`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -2690,6 +2690,30 @@ Three settings, under `scratch_buffers`:
 The prompts of this feature are `scratch_buffer_name`, `scratch_write_file` and `scratch_overwrite` in
 `minibuffer.enabled_for`.
 
+## Saving a scratch buffer
+
+With `scratch_buffers.save_flow` on (the default), C-x C-s (and C-x C-w) in a scratch buffer opens a
+save modal instead of asking for a path. It lists your projects, then `Make a new project`,
+`Save as a scratch note` and `Save as a file`; type to filter and RET to pick.
+
+- **A project or `Save as a scratch note`** asks for the note's name, then writes the note in that
+  project's notes folder (or in the scratch notes) and opens it in the tab of the scratch buffer.
+- **`Make a new project`** asks for the project's name first (the hint is `project-<n>`), then the
+  note's name. The project is made only on the last RET, so canceling makes nothing.
+- **`Save as a file`** asks for a path like before (`Write file: `).
+
+Canceling any step writes nothing. A failed write leaves the scratch buffer as it was, with its text.
+
+Two commands move a note that already exists: `notes: copy to other project` and `notes: move to
+other project` work on the project note or scratch note in the active editor or on a row of
+`scratch: list`. They pick the target project in the same modal and ask for a name, the note's own
+name being the hint. A move takes the tabs of the note with it; a taken name is refused. `project:
+set up` is listed with these commands, and `scratch: rename` is a scratch command.
+
+Set `scratch_buffers.save_flow` to `false` to get the plain path prompt back; the `notes:` copy and
+move commands and `project: set up` are then hidden from M-x. There are no key bindings for the
+new commands.
+
 ## Scratch notes
 
 Scratch notes are quick Markdown notes that live outside any project, for a thought you want to keep
@@ -2704,6 +2728,7 @@ is off the scratch commands are hidden from the command palette and only say `Sc
 | `scratch: sort` | ask by which field to sort the list |
 | `scratch: sort by created`, `scratch: sort by modified`, `scratch: sort by last opened` | sort by that field at once, without asking |
 | `scratch: delete` | delete the note on the list's row, or the note of the active tab |
+| `scratch: rename` | rename the note on the list's row, or the note of the active tab: the prompt starts with its current name, selected, and you type the new name; an invalid or taken name is refused and the prompt stays open |
 
 Keys under each profile (the leader is the one of [Keybinding profiles](#keybinding-profiles)):
 
@@ -2729,12 +2754,13 @@ C-p move the cursor, and home and end (alt-< and alt->) go to the first and last
   (1000 by default, held between 200 and 10000), and again when bongos quits.
 - **Sorting.** The list shows the newest first, by modified date until you choose otherwise. The
   choice is kept in `index.json`. A prefix argument (C-u) before a sort command reverses the order.
+- **Names.** A note has a name, and the list shows it. A note without one is asked for a name once, when you first save it through the save modal; `scratch: rename` changes it later.
 - **Delete.** `scratch: delete` asks `Delete note "<title>"? (yes or no)` and deletes only on `yes`.
   The file is removed, not moved to a trash.
 - **Index rebuild.** `index.json` is a cache of the files. If it is missing, or does not parse, it is
   rebuilt from the note files; a damaged one is first kept as `index.json.damaged`.
 - **Minibuffer.** The sort prompt and the delete question are in `minibuffer.enabled_for` as
-  `scratch_sort` and `scratch_delete`.
+  `scratch_sort`, `scratch_delete` and `scratch_rename`; the save modal's steps are `scratch_save_where`, `scratch_save_project` and `scratch_save_name`.
 
 ## Notes
 

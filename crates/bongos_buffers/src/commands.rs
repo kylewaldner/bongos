@@ -131,6 +131,7 @@ fn new_scratch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     let weak_workspace = cx.weak_entity();
     let session = Session::string(NAME_PROMPT_HOST, "Scratch buffer name: ")
         .default(names::next_free(&taken))
+        .default_as_placeholder()
         .accept(|input| names::validate(input).is_ok(), "Empty name")
         .on_confirm(move |outcome, window, cx| {
             let Outcome::Input(input) = outcome else {

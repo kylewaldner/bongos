@@ -97,6 +97,7 @@ pub use projects::{
     OldFormatCreateError, create_old_format_project, create_request, locations_path,
     named_repositories, open_created_project,
 };
+pub use projects::{ProjectRef, create_quick, new_project_then};
 pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};
 pub use registry::{
@@ -208,6 +209,8 @@ mod panel_tests;
 mod person_marker_tests;
 #[cfg(test)]
 mod privacy_tests;
+#[cfg(test)]
+mod projects_tests;
 #[cfg(test)]
 mod rebase_tests;
 #[cfg(test)]

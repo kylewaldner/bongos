@@ -5,16 +5,26 @@
 //!
 //! Trashing, renaming and moving a note carry its sidecars (`.<name>.<suffix>`) along. The note
 //! moves first, its sidecars next and the default pointer last; every target name is reserved by
-//! creating it new, so no move ever replaces an existing file. No locks are taken.
+//! creating it new, so no move ever replaces an existing file. No locks are taken. A move across
+//! devices copies the file, reads the copy back and checks its SHA-256 digest against the
+//! source's, gives it the source's modified time, and only then removes the source.
+//!
+//! [`create_named_note`] and [`copy_note_as`] publish a note under a name the user chose, new
+//! only: a name already taken (ignoring case, see [`taken_note_names`]) is refused, never
+//! overwritten. A copy is verified by digest and keeps the source's modified time; the source is
+//! never written.
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
+use bongos_scratch_model::{same_name, validate_note_name};
 use bongos_work_model::files::write_atomic;
 use bongos_work_model::layout::{LINK_SUFFIX, NOTES_DIR, NOTES_MANIFEST, TRASH_DIR};
 use bongos_work_model::notes::{NotesManifest, default_note};
 use bongos_work_model::slug::MAX_SLUG_LEN;
+use sha2::{Digest, Sha256};
 
 use crate::link::NoteLink;
 use crate::scan::scan;
@@ -69,6 +79,157 @@ pub fn add_link(dir: &Path, link: &NoteLink, taken_keys: &[String]) -> io::Resul
     let path = notes.join(name);
     publish_new(&path, text.as_bytes())?;
     Ok(path)
+}
+
+/// Creates the note `<dir>/notes/<name>.md` holding `text` and returns its path. `<dir>/notes/`
+/// is created when missing; this call never picks a default name and never sets the default (a
+/// note the caller names `project` is theirs to name). Fails with `InvalidInput` for an invalid name and `AlreadyExists` when the name is
+/// taken, ignoring case, by a note or a link record. A failed write leaves no file behind. When
+/// `mtime` is given the note gets it as its modified time.
+pub fn create_named_note(
+    dir: &Path,
+    name: &str,
+    text: &str,
+    mtime: Option<SystemTime>,
+) -> io::Result<PathBuf> {
+    check_note_name(name)?;
+    let notes = dir.join(NOTES_DIR);
+    fs::create_dir_all(&notes)?;
+    check_name_free(&notes, name)?;
+    let path = notes.join(format!("{name}.md"));
+    publish_new(&path, text.as_bytes())?;
+    if let Some(mtime) = mtime {
+        if let Err(error) = set_modified(&path, mtime) {
+            fs::remove_file(&path).ok();
+            return Err(error);
+        }
+    }
+    Ok(path)
+}
+
+/// The names (without `.md` or `.link.toml`) of the notes and link records directly in
+/// `<dir>/notes/`; hidden files, folders and the trash are skipped. A missing notes folder takes
+/// nothing. Meant for advisory checks with [`same_name`].
+pub fn taken_note_names(dir: &Path) -> io::Result<Vec<String>> {
+    let entries = match fs::read_dir(dir.join(NOTES_DIR)) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(file_name) = file_name.to_str() else {
+            continue;
+        };
+        if file_name.starts_with('.') {
+            continue;
+        }
+        let stem = file_name
+            .strip_suffix(LINK_SUFFIX)
+            .or_else(|| file_name.strip_suffix(".md"));
+        if let Some(stem) = stem.filter(|stem| !stem.is_empty()) {
+            names.push(stem.to_string());
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+/// Copies the note `<src_dir>/notes/<rel>` to `<dst_dir>/notes/<name>.md` (`<name>.link.toml`
+/// for a link record) and returns the copy's path. The source is only read. The copy is
+/// published new only, as [`create_named_note`], read back and checked against the source's
+/// SHA-256 digest (a mismatch removes it), and given the source's modified time. Sidecars are
+/// not copied.
+pub fn copy_note_as(src_dir: &Path, rel: &str, dst_dir: &Path, name: &str) -> io::Result<PathBuf> {
+    copy_note_as_with(src_dir, rel, dst_dir, name, &|path| fs::read(path))
+}
+
+/// [`copy_note_as`] with the read-back of the copy, which its digest is checked on, given by the
+/// caller.
+pub fn copy_note_as_with(
+    src_dir: &Path,
+    rel: &str,
+    dst_dir: &Path,
+    name: &str,
+    readback: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<PathBuf> {
+    let source = note_path(&src_dir.join(NOTES_DIR), rel)?;
+    check_note_name(name)?;
+    let suffix = if file_name_of(&source)?.ends_with(LINK_SUFFIX) {
+        LINK_SUFFIX
+    } else {
+        ".md"
+    };
+    let bytes = fs::read(&source)?;
+    let mtime = fs::metadata(&source)?.modified()?;
+    let notes = dst_dir.join(NOTES_DIR);
+    fs::create_dir_all(&notes)?;
+    check_name_free(&notes, name)?;
+    let target = notes.join(format!("{name}{suffix}"));
+    publish_new(&target, &bytes)?;
+    let finished =
+        verify_copy(&target, &digest(&bytes), readback).and_then(|()| set_modified(&target, mtime));
+    if let Err(error) = finished {
+        fs::remove_file(&target).ok();
+        return Err(error);
+    }
+    Ok(target)
+}
+
+fn check_note_name(name: &str) -> io::Result<()> {
+    validate_note_name(name).map_err(|error| io::Error::new(io::ErrorKind::InvalidInput, error))
+}
+
+/// Fails with `AlreadyExists` when `name` is taken in `notes`, ignoring case, by a note or a link
+/// record.
+fn check_name_free(notes: &Path, name: &str) -> io::Result<()> {
+    let dir = parent_of(notes)?;
+    let taken = taken_note_names(dir)?
+        .iter()
+        .any(|taken| same_name(taken, name))
+        || notes
+            .join(format!("{name}{LINK_SUFFIX}"))
+            .symlink_metadata()
+            .is_ok();
+    if taken {
+        return Err(io::Error::new(
+            io::ErrorKind::AlreadyExists,
+            format!("a note named {name} already exists"),
+        ));
+    }
+    Ok(())
+}
+
+fn digest(bytes: &[u8]) -> [u8; 32] {
+    Sha256::digest(bytes).into()
+}
+
+/// Reads `target` back with `readback` and fails with `InvalidData` when its digest is not
+/// `expected`.
+fn verify_copy(
+    target: &Path,
+    expected: &[u8; 32],
+    readback: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<()> {
+    if digest(&readback(target)?) != *expected {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("the copy at {} differs from its source", target.display()),
+        ));
+    }
+    Ok(())
+}
+
+/// Sets the modified time of the file at `path` and syncs it.
+fn set_modified(path: &Path, mtime: SystemTime) -> io::Result<()> {
+    let file = fs::File::open(path)?;
+    file.set_times(fs::FileTimes::new().set_modified(mtime))?;
+    file.sync_all()
 }
 
 /// Replaces the title of the link record at `path` with `title`, only while it still equals the
@@ -234,6 +395,7 @@ pub fn move_note_with(
         &target,
         &target_name,
         rename,
+        &|path| fs::read(path),
     )
 }
 
@@ -280,6 +442,21 @@ pub fn move_note_as_with(
     target_name: &str,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<PathBuf> {
+    move_note_as_checked_with(src_dir, rel, dst_dir, target_name, rename, &|path| {
+        fs::read(path)
+    })
+}
+
+/// [`move_note_as_with`] with the read-back of a cross-device copy of the note, which its digest
+/// is checked on before the source is removed, given by the caller too.
+pub fn move_note_as_checked_with(
+    src_dir: &Path,
+    rel: &str,
+    dst_dir: &Path,
+    target_name: &str,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    readback: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
+) -> io::Result<PathBuf> {
     let source = note_path(&src_dir.join(NOTES_DIR), rel)?;
     let name = file_name_of(&source)?;
     check_new_name(&name, target_name)?;
@@ -303,11 +480,12 @@ pub fn move_note_as_with(
         &target,
         target_name,
         rename,
+        readback,
     )
 }
 
-/// Moves `source` onto the reserved `target`, carries its sidecars, then clears the source's
-/// default when it was the moved note.
+/// Moves `source` onto the reserved `target` (a cross-device copy read back with `readback`),
+/// carries its sidecars, then clears the source's default when it was the moved note.
 fn finish_move(
     src_dir: &Path,
     source: &Path,
@@ -316,8 +494,9 @@ fn finish_move(
     target: &Path,
     target_name: &str,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    readback: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
 ) -> io::Result<PathBuf> {
-    move_reserved(source, target, rename)?;
+    move_reserved_with(source, target, rename, readback)?;
     let folder = parent_of(target)?;
     let sidecar_error = carry_sidecars(sidecars, folder, target_name, rename);
     if was_default {
@@ -476,14 +655,26 @@ fn reserve_unique(
 }
 
 /// Moves `source` onto `target`, a file this call reserved. On a failure the source is left in
-/// place and the reservation removed; across devices the source is copied, the copy synced, and
-/// only then the source removed. A failed removal leaves both copies and is reported. A source
-/// that changed (modified time or size) between the start of the move and the end of the copy
-/// is someone else's write in progress: both copies are kept and the move is reported failed.
+/// place and the reservation removed; across devices the source is copied, the copy synced, read
+/// back and checked against the source's SHA-256 digest, given the source's modified time, and
+/// only then the source removed. A copy that differs is removed and the source kept. A failed
+/// removal leaves both copies and is reported. A source that changed (modified time or size)
+/// between the start of the move and the end of the copy is someone else's write in progress:
+/// both copies are kept and the move is reported failed.
 fn move_reserved(
     source: &Path,
     target: &Path,
     rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    move_reserved_with(source, target, rename, &|path| fs::read(path))
+}
+
+/// [`move_reserved`] with the read-back of a cross-device copy given by the caller.
+pub(crate) fn move_reserved_with(
+    source: &Path,
+    target: &Path,
+    rename: &dyn Fn(&Path, &Path) -> io::Result<()>,
+    readback: &dyn Fn(&Path) -> io::Result<Vec<u8>>,
 ) -> io::Result<()> {
     // Read before the rename, so any write after the move began is seen; an unreadable stamp
     // never matches, which keeps both copies.
@@ -495,16 +686,29 @@ fn move_reserved(
             Ok(())
         }
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {
-            if let Err(error) = copy_synced(source, target) {
-                fs::remove_file(target).ok();
-                return Err(error);
-            }
-            if stamp.is_none() || file_stamp(source).ok() != stamp {
+            let copied = fs::read(source).and_then(|bytes| {
+                copy_synced(source, target)?;
+                Ok(digest(&bytes))
+            });
+            let expected = match copied {
+                Ok(expected) => expected,
+                Err(error) => {
+                    fs::remove_file(target).ok();
+                    return Err(error);
+                }
+            };
+            let Some((mtime, _)) = stamp.filter(|_| file_stamp(source).ok() == stamp) else {
                 return Err(io::Error::other(format!(
                     "{} changed while it was copied to {}; both copies are kept",
                     source.display(),
                     target.display()
                 )));
+            };
+            let verified =
+                verify_copy(target, &expected, readback).and_then(|()| set_modified(target, mtime));
+            if let Err(error) = verified {
+                fs::remove_file(target).ok();
+                return Err(error);
             }
             fs::remove_file(source)?;
             sync_parent(source).ok();

@@ -671,7 +671,7 @@ async fn todo_mark_not_a_dependency_writes_the_mark_for_a_mentioned_task(cx: &mu
 
 /// Every action these commands register, but the debug-only `work::DumpSessionContext` and
 /// `work::DumpView` and `work::DumpRepositories`.
-const NAMES: [&str; 79] = [
+const NAMES: [&str; 80] = [
     "task::New",
     "task::NewChild",
     "task::Advance",
@@ -711,6 +711,7 @@ const NAMES: [&str; 79] = [
     "task::OpenPr",
     "task::CopyPath",
     "project::New",
+    "project::SetUp",
     "project::Archive",
     "project::Unarchive",
     "project::OpenFolder",

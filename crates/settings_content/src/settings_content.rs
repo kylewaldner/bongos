@@ -1515,6 +1515,10 @@ pub struct ScratchBuffersSettingsContent {
     ///
     /// Default: 200
     pub quit_notice_chars: Option<usize>,
+    /// Whether saving a scratch buffer asks for a name and keeps it as a note.
+    ///
+    /// Default: true
+    pub save_flow: Option<bool>,
 }
 
 /// Settings for the inbox.
