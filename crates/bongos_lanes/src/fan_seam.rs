@@ -31,7 +31,9 @@
 //! ([`FanSeam::with_clock`]): between tries it answers [`Placed::Wait`] without asking the worker,
 //! and once the fan has waited `fan.wait_minutes` the run gives its task back (`fan-waited`). A
 //! worker that stopped or did not answer is a failure for now as well and follows the same policy
-//! ([`SeamConfig::worker_failed`]). With the budget off everything is as without it.
+//! ([`SeamConfig::worker_failed`]); under `wait` the seam keeps waiting for that answer and sends
+//! the run's worker no other placement until it comes. With the budget off everything is as
+//! without it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -63,9 +65,23 @@ use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use gpui::{App, Global};
 use serde_json::Value;
 
-/// The longest `place` waits for the worker's answer before it keeps the fan inside the run; it
-/// waits on the runtime's thread. A request the worker places after that is ended again.
+/// The longest `place` waits for the worker's answer before the placement fails for now
+/// ([`SeamConfig::worker_failed`]); it waits on the runtime's thread. Under `wait` the answer is
+/// still taken at a later try; otherwise a request the worker places after that is ended again.
 const PLACE_LIMIT: Duration = Duration::from_secs(60);
+
+/// How `place` waits for the worker's answer: the answer, or `None` when it did not come.
+type AnswerWait = Arc<dyn Fn(&Receiver<Placed>) -> Option<Placed> + Send + Sync>;
+
+/// Waits up to [`PLACE_LIMIT`]; an answer sent just as the wait ran out is taken.
+fn wait_for_answer(answer: &Receiver<Placed>) -> Option<Placed> {
+    answer
+        .recv_timeout(PLACE_LIMIT)
+        .or_else(|_| answer.try_recv())
+        .ok()
+}
+
+const NO_ANSWER: &str = "the placement worker did not answer";
 
 /// The longest a cancel the caller waits for ([`FanSeam::cancel_now`]) is waited for.
 const CANCEL_LIMIT: Duration = Duration::from_secs(600);
@@ -242,9 +258,11 @@ impl SeamConfig {
 
     /// What a placement whose worker stopped or did not answer in time answers, for `reason`: a
     /// transient failure like any other, so it follows the policy as [`Self::not_placed`] does.
-    /// Under `wait` the seam tries it again only once per `fan.poll_seconds`
-    /// ([`FanPlacement::place`]), so a hung worker holds the runtime's thread once per interval,
-    /// not at every tick.
+    /// Under `wait` the seam tries it again once per `fan.poll_seconds` counted from when the
+    /// wait for the answer ended ([`FanPlacement::place`]). A worker that did not answer holds the
+    /// runtime's thread only that once: a later try takes its answer if it came by then and
+    /// otherwise waits again without asking the worker, and no other placement of the run is sent
+    /// to it meanwhile.
     pub fn worker_failed(&self, reason: String) -> Placed {
         self.not_placed(reason)
     }
@@ -258,6 +276,9 @@ struct FanWait {
     next: u64,
     /// Why it last failed.
     reason: String,
+    /// The answer of a worker that did not answer in time, still awaited: its placement was
+    /// sent once and is not sent again while this waits.
+    answer: Option<Receiver<Placed>>,
 }
 
 /// The class of a job's subject in the fair order: a fix job is `Fix`, every other job `Step`.
@@ -283,6 +304,8 @@ struct Inner {
     clock: Arc<dyn FanClock + Send + Sync>,
     /// The spreads waiting to be tried again, by run and fan.
     waits: Mutex<BTreeMap<(String, NodeKey), FanWait>>,
+    /// How `place` waits for a worker's answer ([`wait_for_answer`]).
+    answer_wait: AnswerWait,
 }
 
 /// A run's worker as the seam holds it.
@@ -401,8 +424,19 @@ impl FanSeam {
                 outbox: Arc::default(),
                 clock,
                 waits: Mutex::new(BTreeMap::new()),
+                answer_wait: Arc::new(wait_for_answer),
             }),
         }
+    }
+
+    /// The seam, waiting for a worker's answer by `wait` instead of up to [`PLACE_LIMIT`]; only
+    /// right after it is made.
+    #[cfg(test)]
+    pub(crate) fn with_answer_wait(mut self, wait: AnswerWait) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("the seam is not shared yet")
+            .answer_wait = wait;
+        self
     }
 
     /// The progress of the fans `run` placed and has not ended, in placement order.
@@ -520,34 +554,40 @@ impl FanSeam {
 
     /// Places `spec` through its run's worker now. A worker whose parts cannot be built (a code
     /// repository not declared) keeps the fan inside the run; one that stops or does not answer
-    /// answers [`SeamConfig::worker_failed`].
-    fn place_now(&self, spec: FanSpec) -> Placed {
+    /// answers [`SeamConfig::worker_failed`]. With the answer of a worker that did not answer in
+    /// time, still to come.
+    fn place_now(&self, spec: FanSpec) -> (Placed, Option<Receiver<Placed>>) {
         let run = spec.run.clone();
         let repository = spec.repository.clone();
         let (reply, answer) = mpsc::channel();
         match self.deliver(&run, &repository, Command::Place(Box::new(spec), reply)) {
             Ok(()) => {}
-            Err(Undelivered::NoWorker(why)) => return Placed::Kept(why),
+            Err(Undelivered::NoWorker(why)) => return (Placed::Kept(why), None),
             Err(stopped @ Undelivered::Stopped) => {
-                return self.inner.config.worker_failed(stopped.to_string());
+                return (self.inner.config.worker_failed(stopped.to_string()), None);
             }
         }
-        // An answer sent just as the wait ran out is taken: once `answer` drops, a later one
-        // fails to send and the worker ends that request.
-        answer
-            .recv_timeout(PLACE_LIMIT)
-            .or_else(|_| answer.try_recv())
-            .unwrap_or_else(|_| {
-                self.inner
-                    .config
-                    .worker_failed("the placement worker did not answer".to_string())
-            })
+        match (self.inner.answer_wait)(&answer) {
+            Some(placed) => (placed, None),
+            None => (
+                self.inner.config.worker_failed(NO_ANSWER.to_string()),
+                Some(answer),
+            ),
+        }
     }
 
     /// Follows the wait of the spread `key` with the answer `placed` got at `now`: a wait is
     /// tried again after `fan.poll_seconds`, and gives the run's task back once it has lasted
-    /// `fan.wait_minutes`; any other answer ends the wait.
-    fn follow_wait(&self, key: (String, NodeKey), now: u64, placed: Placed) -> Placed {
+    /// `fan.wait_minutes`; any other answer ends the wait. A wait keeps `answer`, the answer
+    /// still to come of a worker that did not answer in time; once `answer` drops, an answer
+    /// sent later fails to send and the worker ends that request.
+    fn follow_wait(
+        &self,
+        key: (String, NodeKey),
+        now: u64,
+        placed: Placed,
+        answer: Option<Receiver<Placed>>,
+    ) -> Placed {
         let mut waits = lock(&self.inner.waits);
         let Placed::Wait(reason) = placed else {
             waits.remove(&key);
@@ -572,6 +612,7 @@ impl FanSeam {
                 since,
                 next,
                 reason: reason.clone(),
+                answer,
             },
         );
         Placed::Wait(reason)
@@ -580,17 +621,36 @@ impl FanSeam {
 
 impl FanPlacement for FanSeam {
     /// [`Self::place_now`], except that a spread waiting under the `wait` policy is answered
-    /// [`Placed::Wait`] without asking its worker until its next try is due.
+    /// [`Placed::Wait`] without asking its worker until its next try is due. A due try of a
+    /// spread whose worker did not answer in time takes that answer if it came, and otherwise
+    /// waits again without asking the worker; while one does, no other spread of the run is sent
+    /// to it. The next try is due `fan.poll_seconds` after the clock read once the try ended.
     fn place(&mut self, spec: FanSpec) -> Placed {
         let key = (spec.run.clone(), spec.fan.clone());
         let now = self.inner.clock.now();
-        if let Some(wait) = lock(&self.inner.waits).get(&key)
-            && now < wait.next
-        {
-            return Placed::Wait(wait.reason.clone());
-        }
-        let placed = self.place_now(spec);
-        self.follow_wait(key, now, placed)
+        let (held, run_unanswered) = {
+            let mut waits = lock(&self.inner.waits);
+            let run_unanswered = waits
+                .iter()
+                .any(|((run, fan), wait)| *run == key.0 && *fan != key.1 && wait.answer.is_some());
+            match waits.get_mut(&key) {
+                Some(wait) if now < wait.next => return Placed::Wait(wait.reason.clone()),
+                Some(wait) => (wait.answer.take(), run_unanswered),
+                None => (None, run_unanswered),
+            }
+        };
+        let no_answer = || self.inner.config.worker_failed(NO_ANSWER.to_string());
+        let (placed, answer) = match held.map(|answer| (answer.try_recv(), answer)) {
+            Some((Ok(placed), _)) => (placed, None),
+            Some((Err(mpsc::TryRecvError::Empty), answer)) => (no_answer(), Some(answer)),
+            // The worker ended without answering: the next worker is asked.
+            Some((Err(mpsc::TryRecvError::Disconnected), _)) | None if !run_unanswered => {
+                self.place_now(spec)
+            }
+            Some((Err(mpsc::TryRecvError::Disconnected), _)) | None => (no_answer(), None),
+        };
+        let now = self.inner.clock.now();
+        self.follow_wait(key, now, placed, answer)
     }
 
     fn news(&mut self) -> Vec<FanNews> {

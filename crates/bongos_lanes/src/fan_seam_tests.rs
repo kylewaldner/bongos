@@ -89,6 +89,27 @@ struct World {
     /// The seam's `github_lanes.job_budget` and its hosted settings; off and the defaults when
     /// `None`.
     budget: Arc<Mutex<Option<(bool, HostedSettings)>>>,
+    /// Reading the run branch's tip hangs while set.
+    tip_hang: Arc<TipHang>,
+}
+
+/// A worker hung in reading the run branch's tip: the read moves the clock on by `seconds` (the
+/// time the hang lasts), says it was entered and blocks until released.
+#[derive(Default)]
+struct TipHang {
+    on: AtomicBool,
+    seconds: AtomicU64,
+    reads: AtomicU64,
+    entered: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    released: Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+
+impl TipHang {
+    fn release(&self) {
+        *self.released.lock().unwrap() = true;
+        self.changed.notify_all();
+    }
 }
 
 impl World {
@@ -325,6 +346,20 @@ impl FanGit for World {
 
 impl SeamGit for World {
     fn tip(&self, _branch: &str) -> Result<String, String> {
+        let hang = &self.tip_hang;
+        hang.reads.fetch_add(1, Ordering::SeqCst);
+        if hang.on.load(Ordering::SeqCst) {
+            self.advance(hang.seconds.load(Ordering::SeqCst));
+            if let Some(entered) = hang.entered.lock().unwrap().as_ref() {
+                entered.send(()).ok();
+            }
+            let released = hang.released.lock().unwrap();
+            drop(
+                hang.changed
+                    .wait_while(released, |released| !*released)
+                    .unwrap(),
+            );
+        }
         Ok(HEAD.to_string())
     }
 }
@@ -1215,6 +1250,75 @@ fn a_worker_that_stopped_or_did_not_answer_follows_the_wait_policy() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn under_wait_a_worker_that_does_not_answer_is_not_asked_again_until_it_answers() {
+    let world = budget_world(true, WaitPolicy::Wait);
+    let hang = world.tip_hang.clone();
+    hang.on.store(true, Ordering::SeqCst);
+    // The hang lasts a whole poll interval of the seam's clock.
+    hang.seconds.store(poll_seconds(), Ordering::SeqCst);
+    let (entered, entered_now) = std::sync::mpsc::channel();
+    *hang.entered.lock().unwrap() = Some(entered);
+    let entered_now = Mutex::new(entered_now);
+    // The seam waits for the answer until the worker is hung (the clock moved on), then gives up.
+    let waits = Arc::new(AtomicU64::new(0));
+    let waited = waits.clone();
+    let mut seam = world.seam().with_answer_wait(Arc::new(
+        move |answer: &std::sync::mpsc::Receiver<Placed>| {
+            waited.fetch_add(1, Ordering::SeqCst);
+            entered_now
+                .lock()
+                .unwrap()
+                .recv_timeout(HANG_GUARD)
+                .unwrap();
+            answer.try_recv().ok()
+        },
+    ));
+    let no_answer = Placed::Wait("the placement worker did not answer".to_string());
+    let asked = || {
+        (
+            hang.reads.load(Ordering::SeqCst),
+            waits.load(Ordering::SeqCst),
+        )
+    };
+
+    assert_eq!(seam.place(spread_spec(vec![json!("a")])), no_answer);
+    assert_eq!(asked(), (1, 1));
+
+    // The next try is a full interval after the wait ended, not after it began.
+    world.advance(poll_seconds() - 1);
+    assert_eq!(seam.place(spread_spec(vec![json!("a")])), no_answer);
+    assert_eq!(asked(), (1, 1));
+
+    // Once due, the worker has not answered yet: the try waits again without asking it, so
+    // the runtime's thread is not held and no second placement queues behind the first.
+    world.advance(1);
+    assert_eq!(seam.place(spread_spec(vec![json!("a")])), no_answer);
+    assert_eq!(asked(), (1, 1));
+    // Nor is another spread of the run sent to it.
+    let mut other = spread_spec(vec![json!("b")]);
+    other.fan = NodeKey::new("split", 2);
+    assert_eq!(seam.place(other), no_answer);
+    assert_eq!(asked(), (1, 1));
+    // And the try after is again a full interval away.
+    world.advance(poll_seconds() - 1);
+    assert_eq!(seam.place(spread_spec(vec![json!("a")])), no_answer);
+    assert_eq!(asked(), (1, 1));
+
+    // The worker answers at last (a poll is taken only after the placement it was hung in); the
+    // next due try takes that answer.
+    hang.release();
+    seam.poll_now(RUN);
+    world.advance(1);
+    let Placed::Request(id) = seam.place(spread_spec(vec![json!("a")])) else {
+        panic!("the late answer was not taken");
+    };
+    assert_eq!(world.requests(), vec![id]);
+    assert_eq!(asked(), (1, 1));
+    seam.cancel(RUN);
+    assert!(seam.wait_stopped(RUN, HANG_GUARD));
 }
 
 /// The spec of [`SPREAD`]'s spread as the runtime offers it, with `items`.
