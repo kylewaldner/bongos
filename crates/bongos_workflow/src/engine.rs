@@ -1073,10 +1073,7 @@ impl WorkflowEngine {
             cx.spawn(async move |cx| {
                 let result = task.await;
                 cx.update(|cx| {
-                    engine
-                        .lifecycle()
-                        .runtime_mut()
-                        .adopted(&adoption.run, &adoption.key, result);
+                    engine.lifecycle().runtime_mut().adopted(&adoption, result);
                     engine.wake(cx);
                 });
             })

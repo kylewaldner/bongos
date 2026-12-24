@@ -998,14 +998,20 @@ pub struct Runtime<R: Runner> {
     /// The placed keys whose finish waits for its bundle to be adopted, by run and key, in this
     /// process only: a crash before the finish is appended leaves the key placed, and the
     /// placement's news after the restart adopts it again.
+    /// A key returned unfinished loses its entry, so a later placement of it adopts afresh.
     adopting: BTreeMap<(String, NodeKey), PendingAdoption>,
-    /// The adoptions that ended, not yet appended as finishes, in order.
-    adopted: Vec<(String, NodeKey, Result<Value, String>)>,
+    /// The adoptions that ended, not yet appended as finishes, in order, by run, key and id.
+    adopted: Vec<(String, NodeKey, u64, Result<Value, String>)>,
+    /// The id the next pending adoption gets.
+    next_adoption: u64,
 }
 
 /// A placed key's finish waiting for its bundle to be adopted.
 #[derive(Debug, Clone)]
 struct PendingAdoption {
+    /// Which adoption it is: an adoption's end counts only for the entry it was handed from, not
+    /// for a later one of the same key (after the key was returned and placed again).
+    id: u64,
     program: Option<String>,
     bundle: String,
     cost_usd: f64,
@@ -1023,6 +1029,8 @@ pub struct Adoption {
     /// The `use` of the key's node; `None` when it has none (adopting it fails).
     pub program: Option<String>,
     pub bundle: String,
+    /// Which adoption of the key it is; [`Runtime::adopted`] is told it back.
+    pub id: u64,
 }
 
 /// Why a spread is kept when no placement is set.
@@ -1065,6 +1073,7 @@ impl<R: Runner> Runtime<R> {
             fan_out_checks: false,
             adopting: BTreeMap::new(),
             adopted: Vec::new(),
+            next_adoption: 0,
         }
     }
 
@@ -1080,26 +1089,36 @@ impl<R: Runner> Runtime<R> {
                     key: key.clone(),
                     program: pending.program.clone(),
                     bundle: pending.bundle.clone(),
+                    id: pending.id,
                 }
             })
             .collect()
     }
 
-    /// The adoption of the bundle of `key` of `run` ended with `result`: the next tick appends
-    /// the key's finish, with that result, or failed with the reason. Whether it was adopting.
-    pub fn adopted(&mut self, run: &str, key: &NodeKey, result: Result<Value, String>) -> bool {
-        if !self.adopting.contains_key(&(run.to_string(), key.clone())) {
+    /// The `adoption` ended with `result`: the next tick appends the key's finish, with that
+    /// result, or failed with the reason. Whether it was still adopting; an adoption whose key
+    /// was returned since (and perhaps placed and finished again) changes nothing.
+    pub fn adopted(&mut self, adoption: &Adoption, result: Result<Value, String>) -> bool {
+        let slot = (adoption.run.clone(), adoption.key.clone());
+        if self.adopting.get(&slot).map(|pending| pending.id) != Some(adoption.id) {
             return false;
         }
-        self.adopted.push((run.to_string(), key.clone(), result));
+        self.adopted.push((slot.0, slot.1, adoption.id, result));
         true
     }
 
     /// Appends the finishes of the keys whose adoption ended. Whether anything changed.
     fn take_adopted(&mut self) -> bool {
         let mut changed = false;
-        for (run, key, result) in std::mem::take(&mut self.adopted) {
-            let Some(pending) = self.adopting.remove(&(run.clone(), key.clone())) else {
+        for (run, key, id, result) in std::mem::take(&mut self.adopted) {
+            let slot = (run.clone(), key.clone());
+            if self.adopting.get(&slot).map(|pending| pending.id) != Some(id) {
+                log::warn!(
+                    "workflows: a stale adoption of {key} of run {run}, returned since, was dropped"
+                );
+                continue;
+            }
+            let Some(pending) = self.adopting.remove(&slot) else {
                 continue;
             };
             let placed = self.find(&run).filter(|index| {
@@ -3152,9 +3171,12 @@ impl<R: Runner> Runtime<R> {
                     .node(&slot.1.node)
                     .and_then(|node| node.program())
                     .map(str::to_string);
+                let id = self.next_adoption;
+                self.next_adoption += 1;
                 self.adopting.insert(
                     slot,
                     PendingAdoption {
+                        id,
                         program,
                         bundle,
                         cost_usd,
@@ -3173,8 +3195,21 @@ impl<R: Runner> Runtime<R> {
                 ..
             } => self.finish_placed(index, run, key, outcome, cost_usd, elapsed_ms),
             FanNews::Returned {
-                key, reason, lost, ..
-            } => self.runs[index].append(Event::FanReturned { key, reason, lost }),
+                run,
+                key,
+                reason,
+                lost,
+            } => {
+                // An adoption of the returned try no longer counts: the key runs again, and its
+                // next finish is adopted afresh.
+                let slot = (run, key);
+                self.adopting.remove(&slot);
+                self.runs[index].append(Event::FanReturned {
+                    key: slot.1,
+                    reason,
+                    lost,
+                });
+            }
             FanNews::Waited { .. } => return false,
         }
         true

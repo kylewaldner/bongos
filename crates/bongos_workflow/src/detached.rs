@@ -80,6 +80,9 @@ pub fn poll_until<T>(
 /// Runs a detached built-in for a branch thread. Blocking: it returns once the built-in's try
 /// ended. Never call it on the main thread: the host side blocks the calling thread on a oneshot
 /// while the main thread runs the built-in's task, so a call there deadlocks.
+///
+/// The host enforces the job's `deadline`: the detached node does not poll a host's run, so a
+/// host that ignores it blocks the branch thread for as long as the built-in runs.
 pub trait DetachedHost: Send + Sync {
     /// Whether a detached built-in is registered for program nodes with `use = program`.
     fn serves(&self, program: &str) -> bool;
@@ -415,7 +418,16 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
     }
 
     if let (Some(program), Some(host)) = (&program, &request.host) {
-        return run_through_host(&request, host.as_ref(), program, &key, with, path, deadline);
+        return run_through_host(
+            &request,
+            host.as_ref(),
+            program,
+            &key,
+            with,
+            path,
+            deadline,
+            clock.as_ref(),
+        );
     }
 
     // A branch of a spread fan-out runs under its run's identity, so its document and its records
@@ -546,6 +558,7 @@ fn run_through_host(
     with: toml::Table,
     tree: PathBuf,
     deadline: Duration,
+    clock: &dyn DetachedClock,
 ) -> DetachedOutcome {
     let scratch = request.work_dir.join("scratch");
     if let Err(error) = fs::create_dir_all(&scratch) {
@@ -556,7 +569,6 @@ fn run_through_host(
             format!("{}: {error}", scratch.display()),
         );
     }
-    let clock: Arc<dyn DetachedClock> = request.clock.clone().unwrap_or(Arc::new(SystemClock));
     let started_at = clock.now();
     let job = DetachedBuiltinJob {
         node: request.node.clone(),

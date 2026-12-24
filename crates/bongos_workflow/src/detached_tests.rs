@@ -433,7 +433,8 @@ fn detached_agent_prompt_from_a_read_only_layer_is_rendered() {
     assert_eq!(fs::read_to_string(copied).unwrap(), "Look at apple.");
 }
 
-/// A clock that moves only when the node is waited on: each pause advances it by the pause.
+/// A clock that moves only when the node is waited on: each pause advances it by the pause. Only
+/// for tests that never wait on a real child, which would race it.
 struct PausingClock(Mutex<Instant>);
 
 impl crate::detached::DetachedClock for PausingClock {
@@ -628,7 +629,8 @@ fn detached_program_branch_reads_its_frozen_document() {
     };
     let mut request = fixture.request("frozen_doc");
     request.frozen = Some(frozen_branch());
-    request.clock = Some(pausing_clock());
+    // A real child is waited on, so the system clock: a virtual one would race it to the deadline.
+    request.clock = None;
     let finish = finished(fixture.run(request));
     assert_eq!(finish.failure, None, "{finish:?}");
     let doc: serde_json::Value =

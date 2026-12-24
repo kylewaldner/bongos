@@ -201,6 +201,11 @@ pub trait DetachedBuiltin: Send + Sync + 'static {
 
     /// Takes in the work a finished branch of `key` left in `bundle`, before its finish is
     /// recorded; the result is recorded as the key's result, an error fails the key.
+    ///
+    /// Must be idempotent for a given `bundle`: the adoption is held only in memory, so after a
+    /// crash before the key's finish is appended, the placement's news is replayed and the same
+    /// bundle is adopted again. A second adoption must give the same result and leave the same
+    /// state as the first (it finds the work it already took in, and does not take it twice).
     fn adopt(
         &self,
         key: &NodeKey,

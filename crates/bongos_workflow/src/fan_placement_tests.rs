@@ -1297,7 +1297,7 @@ fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
     settle(&mut runtime);
     assert!(runtime.take_adoptions().is_empty());
 
-    assert!(runtime.adopted(RUN, &each(0), Ok(json!({ "summary": "adopted" }))));
+    assert!(runtime.adopted(&adoptions[0], Ok(json!({ "summary": "adopted" }))));
     settle(&mut runtime);
     assert_eq!(
         finishes_of(&events(&runtime), &each(0)),
@@ -1314,9 +1314,10 @@ fn a_failed_adoption_fails_the_key() {
     settle(&mut runtime);
     placement.tell(bundled(each(1), "bundle-1"));
     settle(&mut runtime);
-    assert_eq!(runtime.take_adoptions().len(), 1);
+    let adoptions = runtime.take_adoptions();
+    assert_eq!(adoptions.len(), 1);
 
-    runtime.adopted(RUN, &each(1), Err("the patch does not apply".to_string()));
+    runtime.adopted(&adoptions[0], Err("the patch does not apply".to_string()));
     settle(&mut runtime);
     // The failed try is the key's first finish; a retry of it, if any, runs here.
     let finishes = finishes_of(&events(&runtime), &each(1));
@@ -1355,11 +1356,60 @@ fn a_crash_between_adopt_and_its_finish_adopts_again_once() {
     assert_eq!(adoptions.len(), 1, "adopted again exactly once");
     assert_eq!(adoptions[0].bundle, "bundle-2");
 
-    reloaded.adopted(RUN, &each(2), Ok(json!({ "summary": "adopted" })));
+    reloaded.adopted(&adoptions[0], Ok(json!({ "summary": "adopted" })));
     settle(&mut reloaded);
     assert!(reloaded.take_adoptions().is_empty());
     assert_eq!(
         finishes_of(&events(&reloaded), &each(2)),
         vec![(Some(json!({ "summary": "adopted" })), None)]
     );
+}
+
+fn returned(key: NodeKey) -> FanNews {
+    FanNews::Returned {
+        run: RUN.to_string(),
+        key,
+        reason: "the job was cancelled".to_string(),
+        lost: true,
+    }
+}
+
+#[test]
+fn an_adoption_of_a_returned_key_never_finishes_its_next_try() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(bundled(each(0), "bundle-0"));
+    placement.tell(bundled(each(1), "bundle-1"));
+    settle(&mut runtime);
+    let adoptions = runtime.take_adoptions();
+    assert_eq!(adoptions.len(), 2);
+    let (first, second) = (&adoptions[0], &adoptions[1]);
+    assert_eq!((&first.key, &second.key), (&each(0), &each(1)));
+    assert_ne!(first.id, second.id);
+
+    // each(1)'s adoption ends before its return is heard; each(0)'s only after.
+    assert!(runtime.adopted(second, Ok(json!({ "summary": "stale" }))));
+    placement.tell(returned(each(0)));
+    placement.tell(returned(each(1)));
+    settle(&mut runtime);
+    assert!(
+        !runtime.adopted(first, Ok(json!({ "summary": "stale" }))),
+        "a returned key is no longer adopting"
+    );
+    settle(&mut runtime);
+
+    for key in [each(0), each(1)] {
+        let finishes = finishes_of(&events(&runtime), &key);
+        assert!(!finishes.is_empty(), "{key} ran again here");
+        assert!(
+            finishes
+                .iter()
+                .all(|(result, _)| *result != Some(json!({ "summary": "stale" }))),
+            "a stale adoption finished the next try of {key}: {finishes:?}"
+        );
+    }
+    assert!(runtime.take_adoptions().is_empty());
 }
