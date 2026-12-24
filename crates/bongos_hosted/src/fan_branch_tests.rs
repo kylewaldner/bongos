@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
-    Failure, FanRequest, FanResult, IndexState, branch_list, branch_ref, head_ref, mark_dispatched,
+    BranchKind, Failure, FanRequest, FanResult, IndexState, branch_list, branch_ref, head_ref, mark_dispatched,
     request_record, result_record, retry, take_local,
 };
 use bongos_hosted_model::note::HostedRun;
@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::dispatch::{PassWrite, Records, Stored};
 use crate::fan::FanStore;
 use crate::fan_branch::*;
+use crate::scrub::Scrub;
 
 const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const DEFINITION: &str = "dddddddddddddddddddddddddddddddddddddddd";
@@ -34,9 +35,15 @@ struct Fake {
     profile: RefCell<Vec<EnvEdit>>,
     /// The environment each node run was given.
     runs: RefCell<Vec<Vec<EnvEdit>>>,
+    /// Each node run as it was given.
+    branch_runs: RefCell<Vec<BranchRun>>,
+    /// What each node of the definition is; a node not here is unknown.
+    kinds: RefCell<BTreeMap<String, BranchKind>>,
     fail_fetch: Cell<bool>,
     fail_push: Cell<bool>,
     swap_lands_then_fails: Cell<bool>,
+    /// A write of an evidence record fails and writes nothing.
+    fail_evidence: Cell<bool>,
 }
 
 fn name(key: &RecordKey) -> String {
@@ -53,6 +60,7 @@ fn finished() -> NodeOutcome {
         cost_usd: 0.25,
         elapsed_ms: 1200,
         branch_tip: Some(TIP.to_string()),
+        bundle: None,
     }
 }
 
@@ -67,9 +75,15 @@ impl Fake {
             outcome: RefCell::new(finished()),
             profile: RefCell::default(),
             runs: RefCell::default(),
+            branch_runs: RefCell::default(),
+            kinds: RefCell::new(BTreeMap::from([(
+                "run-suite".to_string(),
+                BranchKind::Agent,
+            )])),
             fail_fetch: Cell::new(false),
             fail_push: Cell::new(false),
             swap_lands_then_fails: Cell::new(false),
+            fail_evidence: Cell::new(false),
         };
         fake.refs
             .borrow_mut()
@@ -138,6 +152,13 @@ impl FanStore for Fake {
     }
 
     fn swap(&self, writes: Vec<PassWrite>) -> Result<(), String> {
+        if self.fail_evidence.get()
+            && writes
+                .iter()
+                .any(|write| name(&write.key).ends_with("-evidence"))
+        {
+            return Err("the shared state cannot be reached".into());
+        }
         for write in &writes {
             let current = self
                 .records
@@ -181,9 +202,14 @@ impl BranchHost for Fake {
         self.profile.borrow().clone()
     }
 
+    fn node_kind(&self, node: &str) -> Option<BranchKind> {
+        self.kinds.borrow().get(node).copied()
+    }
+
     fn run_node(&self, run: &BranchRun) -> NodeOutcome {
         self.note(format!("run {} {}", run.index, run.branch));
         self.runs.borrow_mut().push(run.env.clone());
+        self.branch_runs.borrow_mut().push(run.clone());
         self.outcome.borrow().clone()
     }
 
@@ -274,6 +300,7 @@ fn run_with(
         &BranchContext {
             settings,
             repositories,
+            scrub: Some(&Scrub::default()),
         },
     )
 }
@@ -385,6 +412,7 @@ fn of_two_jobs_racing_for_one_index_the_first_push_stands() {
         &BranchContext {
             settings: &host_is_project().hosted,
             repositories: &[],
+            scrub: Some(&Scrub::default()),
         },
     );
     assert!(matches!(end, BranchEnd::Skipped(_)), "{end:?}");
@@ -418,6 +446,9 @@ impl BranchHost for Racing<'_> {
     }
     fn profile_env(&self, request: &FanRequest) -> Vec<EnvEdit> {
         self.inner.profile_env(request)
+    }
+    fn node_kind(&self, node: &str) -> Option<BranchKind> {
+        self.inner.node_kind(node)
     }
     fn run_node(&self, run: &BranchRun) -> NodeOutcome {
         self.inner.put(
@@ -598,6 +629,7 @@ fn a_failed_fetch_or_push_writes_no_result() {
         cost_usd: 0.0,
         elapsed_ms: 0,
         branch_tip: None,
+        bundle: None,
     };
     assert_eq!(run(&fake, &job(&id, 1, 0)).code(), EXIT_FAILED);
     assert_eq!(fake.result(&id, 0), None);
@@ -631,6 +663,7 @@ fn a_failed_node_writes_its_failure_with_no_ref() {
         cost_usd: 0.1,
         elapsed_ms: 50,
         branch_tip: Some(TIP.to_string()),
+        bundle: None,
     };
     assert_eq!(run(&fake, &job(&id, 1, 0)).code(), EXIT_DONE);
     let result = fake.result(&id, 0).unwrap();
@@ -775,7 +808,12 @@ fn the_branch_env_drops_by_name_and_keeps_the_rest_in_order() {
             value: "2".into(),
         },
     ];
-    let (kept, dropped) = branch_env(&fixture.hosted, &repositories, edits.clone());
+    let (kept, dropped) = branch_env(
+        &fixture.hosted,
+        &repositories,
+        edits.clone(),
+        BranchKind::Agent,
+    );
     assert_eq!(
         kept,
         vec![edits[0].clone(), edits[2].clone(), edits[4].clone()]
@@ -794,4 +832,278 @@ fn the_end_texts_name_ids_and_reasons_only() {
         end.text(),
         format!("request {id} index 1 round 1: finished; the result is written")
     );
+}
+
+/// A checks bundle as the checks node renders one, naming `text` in a record's output tail.
+fn bundle_naming(text: &str) -> String {
+    format!(
+        "schema = 1\n\n[[outputs]]\nrecord = \"r-1\"\ntail = \"{text}\"\ntruncated_bytes = 0\n"
+    )
+}
+
+fn set_kind(fake: &Fake, kind: BranchKind) {
+    fake.kinds
+        .borrow_mut()
+        .insert("run-suite".to_string(), kind);
+}
+
+fn names(fake: &Fake) -> Vec<String> {
+    fake.records.borrow().keys().map(name).collect()
+}
+
+#[test]
+fn a_program_branch_pushes_its_ref_and_writes_its_result_at_no_cost() {
+    let (fake, id) = Fake::dispatched();
+    set_kind(&fake, BranchKind::Program);
+    *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+        result: Some(json!({ "verdict": "pass" })),
+        failure: None,
+        cost_usd: 0.0,
+        elapsed_ms: 40,
+        branch_tip: Some(TIP.to_string()),
+        bundle: None,
+    };
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let result = fake.result(&id, 1).unwrap();
+    assert_eq!(result.cost_usd, 0.0);
+    assert_eq!(result.branch_ref, Some(branch_ref(&id, 1, 1)));
+    assert_eq!(result.result, Some(json!({ "verdict": "pass" })));
+    // A program leaves no evidence.
+    assert_eq!(result.evidence, None);
+    assert!(!names(&fake).iter().any(|name| name.ends_with("-evidence")));
+    let runs = fake.branch_runs.borrow();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].kind, BranchKind::Program);
+    assert_eq!(runs[0].node, "run-suite");
+    assert_eq!(runs[0].item, Some(json!({ "name": "beta" })));
+}
+
+#[test]
+fn a_checks_branch_writes_its_evidence_and_then_its_result() {
+    let (fake, id) = Fake::dispatched();
+    set_kind(&fake, BranchKind::Checks);
+    let bundle = bundle_naming("all green");
+    *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+        result: Some(json!({ "verdict": "pass" })),
+        failure: None,
+        cost_usd: 0.0,
+        elapsed_ms: 40,
+        branch_tip: Some(TIP.to_string()),
+        bundle: Some(bundle.clone()),
+    };
+    let end = run(&fake, &job(&id, 1, 2));
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let evidence = format!("fan-{id}-2-r1-evidence");
+    let log = fake.log();
+    assert!(
+        position(&log, &format!("write {evidence}")) < position(&log, &format!("write fan-{id}-2")),
+        "{log:?}"
+    );
+    let result = fake.result(&id, 2).unwrap();
+    // The result names the evidence, which is there.
+    assert_eq!(
+        result.evidence,
+        Some(bongos_hosted_model::fan::evidence_key(&id, 2, 1))
+    );
+    let stored = fake.records.borrow()[&bongos_hosted_model::fan::evidence_record(&id, 2, 1)]
+        .body
+        .clone();
+    assert_eq!(
+        toml::from_str::<toml::Table>(&stored).unwrap(),
+        toml::from_str::<toml::Table>(&bundle).unwrap()
+    );
+}
+
+#[test]
+fn a_failed_evidence_write_writes_no_result() {
+    let (fake, id) = Fake::dispatched();
+    set_kind(&fake, BranchKind::Checks);
+    *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+        result: Some(json!({ "verdict": "fail" })),
+        failure: None,
+        cost_usd: 0.0,
+        elapsed_ms: 40,
+        branch_tip: Some(TIP.to_string()),
+        bundle: Some(bundle_naming("one failed")),
+    };
+    fake.fail_evidence.set(true);
+    let end = run(&fake, &job(&id, 1, 0));
+    assert_eq!(end.code(), EXIT_FAILED, "{end:?}");
+    assert_eq!(fake.result(&id, 0), None);
+    assert!(!names(&fake).iter().any(|name| name.ends_with("-evidence")));
+}
+
+#[test]
+fn a_private_name_reaches_no_record_of_a_program_or_checks_branch() {
+    let secret = "s3cr3t-value-123";
+    let scrub = Scrub::new(
+        [secret],
+        ["acme/private-app", "acme/actions-host"],
+        Some("acme/actions-host"),
+    );
+    let fixture = host_is_project();
+    for kind in [BranchKind::Program, BranchKind::Checks] {
+        for failed in [false, true] {
+            let (fake, id) = Fake::dispatched();
+            set_kind(&fake, kind);
+            let words = format!("acme/private-app broke with {secret} in private-app");
+            *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+                result: (!failed).then(|| json!({ "verdict": "fail", "summary": words })),
+                failure: failed.then(|| Failure {
+                    reason: "ProgramExitedNonzero".into(),
+                    detail: words.clone(),
+                }),
+                cost_usd: 0.0,
+                elapsed_ms: 1,
+                branch_tip: Some(TIP.to_string()),
+                bundle: (kind == BranchKind::Checks).then(|| bundle_naming(&words)),
+            };
+            let end = run_branch(
+                &fake,
+                &job(&id, 1, 0),
+                &BranchContext {
+                    settings: &fixture.hosted,
+                    repositories: &[],
+                    scrub: Some(&scrub),
+                },
+            );
+            assert_eq!(end.code(), EXIT_DONE, "{kind:?} {end:?}");
+            assert!(fake.result(&id, 0).is_some());
+            for (record, body) in fake.snapshot().0 {
+                assert!(
+                    !body.contains("private-app") && !body.contains(secret),
+                    "{kind:?}: {record} holds a private name: {body}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn with_no_scrub_a_checks_branch_is_unavailable_and_an_agent_branch_runs_as_before() {
+    let fixture = host_is_project();
+    let unscrubbed = BranchContext {
+        settings: &fixture.hosted,
+        repositories: &[],
+        scrub: None,
+    };
+    for kind in [BranchKind::Checks, BranchKind::Program] {
+        let (fake, id) = Fake::dispatched();
+        set_kind(&fake, kind);
+        let end = run_branch(&fake, &job(&id, 1, 0), &unscrubbed);
+        assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+        let result = fake.result(&id, 0).unwrap();
+        assert_eq!(result.unavailable.as_deref(), Some(UNSCRUBBED));
+        assert_eq!(result.result, None);
+        assert_eq!(result.evidence, None);
+        let log = fake.log();
+        assert!(!log.iter().any(|line| line.starts_with("run ")), "{log:?}");
+        assert!(!log.iter().any(|line| line.starts_with("push")), "{log:?}");
+    }
+    // An agent branch: its result as the node gave it, unscrubbed, its ref pushed.
+    let (fake, id) = Fake::dispatched();
+    let words = json!({ "verdict": "pass", "summary": "acme/private-app is fine" });
+    *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+        result: Some(words.clone()),
+        failure: None,
+        cost_usd: 0.25,
+        elapsed_ms: 1200,
+        branch_tip: Some(TIP.to_string()),
+        bundle: None,
+    };
+    let end = run_branch(&fake, &job(&id, 1, 0), &unscrubbed);
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let result = fake.result(&id, 0).unwrap();
+    assert_eq!(result.result, Some(words));
+    assert_eq!(result.cost_usd, 0.25);
+    assert_eq!(result.unavailable, None);
+    assert_eq!(result.branch_ref, Some(branch_ref(&id, 0, 1)));
+}
+
+#[test]
+fn a_program_branch_env_is_the_profiles_less_the_dropped_names_and_the_agent_credential() {
+    let mut fixture = private_with_host();
+    fixture.hosted.tokens.agent = Some("AGENT_TOKEN".to_string());
+    let repositories = declared_repositories(&fixture.project);
+    let tokens = token_names(&fixture);
+    let write_token = tokens
+        .iter()
+        .find(|name| {
+            repositories
+                .iter()
+                .any(|repository| repository.token.as_deref() == Some(name.as_str()))
+        })
+        .cloned()
+        .expect("the fixture declares a repository token");
+    let profile = vec![
+        EnvEdit::Set {
+            name: "RUST_LOG".into(),
+            value: "info".into(),
+        },
+        EnvEdit::secret("AGENT_KEY".into(), "AGENT_TOKEN".into(), "value".into()),
+        EnvEdit::PrependPath {
+            dirs: vec!["/opt/bin".into()],
+        },
+        EnvEdit::secret("PUSH".into(), write_token, "value".into()),
+        EnvEdit::secret("DEPLOY_KEY".into(), "DEPLOY_TOKEN".into(), "value".into()),
+    ];
+    for (kind, dropped) in [
+        (BranchKind::Program, vec!["AGENT_KEY", "PUSH"]),
+        (BranchKind::Checks, vec!["AGENT_KEY", "PUSH"]),
+        (BranchKind::Agent, vec!["PUSH"]),
+    ] {
+        let (fake, id) = Fake::dispatched();
+        set_kind(&fake, kind);
+        *fake.profile.borrow_mut() = profile.clone();
+        let end = run_branch(
+            &fake,
+            &job(&id, 1, 0),
+            &BranchContext {
+                settings: &fixture.hosted,
+                repositories: &repositories,
+                scrub: Some(&Scrub::default()),
+            },
+        );
+        assert_eq!(end.code(), EXIT_DONE, "{kind:?} {end:?}");
+        // What a local node of the lane gets, less the dropped names, in order.
+        let expected: Vec<EnvEdit> = profile
+            .iter()
+            .filter(|edit| match edit {
+                EnvEdit::Set { name, .. } | EnvEdit::SetSecret { name, .. } => {
+                    !dropped.contains(&name.as_str())
+                }
+                _ => true,
+            })
+            .cloned()
+            .collect();
+        assert_eq!(fake.runs.borrow()[0], expected, "{kind:?}");
+    }
+}
+
+#[test]
+fn a_list_branch_runs_its_own_node_with_no_item() {
+    let fake = Fake::new();
+    let listed = FanRequest {
+        nodes: vec!["lint".into(), "unit".into(), "lint".into()],
+        ..request()
+    };
+    let id = listed.id();
+    fake.refs.borrow_mut().insert(head_ref(&id), HEAD.to_string());
+    fake.put(
+        request_record(&id),
+        mark_dispatched(&listed, &[0, 1, 2], 1, 10)
+            .unwrap()
+            .to_toml_string(),
+    );
+    fake.kinds
+        .borrow_mut()
+        .insert("unit".to_string(), BranchKind::Checks);
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let runs = fake.branch_runs.borrow();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].node, "unit");
+    assert_eq!(runs[0].kind, BranchKind::Checks);
+    assert_eq!(runs[0].item, None);
 }

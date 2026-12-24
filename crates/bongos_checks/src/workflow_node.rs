@@ -439,9 +439,21 @@ impl ChecksNode {
         BuiltinNodes::register(CHECKS_PROGRAM, node.clone(), cx);
         BuiltinNodes::register_detached(CHECKS_PROGRAM, node.clone(), cx);
         NodeStatusSources::register(CHECKS_PROGRAM, status, cx);
+        cx.set_global(RegisteredChecksNode(node.clone()));
         node
     }
+
+    /// The built-in [`Self::register`] registered last, when it ran.
+    pub fn registered(cx: &App) -> Option<Arc<Self>> {
+        cx.try_global::<RegisteredChecksNode>()
+            .map(|registered| registered.0.clone())
+    }
 }
+
+/// The built-in of `use = "checks"` as registered, for a host that sets its evidence limit.
+struct RegisteredChecksNode(Arc<ChecksNode>);
+
+impl gpui::Global for RegisteredChecksNode {}
 
 impl BuiltinNode for ChecksNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
