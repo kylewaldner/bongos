@@ -333,6 +333,8 @@ fn references_resolve_by_item_task_id_and_unique_slug() {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let items = vec![one.clone(), {
         one.id = "item-3".to_string();

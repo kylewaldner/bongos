@@ -667,6 +667,8 @@ fn fix(queue: &str, seq: u64, at: &str, change: impl FnOnce(&mut Item)) -> Item 
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     change(&mut item);
     item

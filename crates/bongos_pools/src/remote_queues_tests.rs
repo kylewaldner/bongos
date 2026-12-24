@@ -308,6 +308,8 @@ fn a_record_round_trips_an_item_with_links() {
         after: vec![link(LinkKind::Task, "0190next", false)],
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let mut item = item;
     item.push_note("linked", "2026-03-02T09:00:00Z");
@@ -505,6 +507,8 @@ fn a_record_round_trips_an_item_with_healing() {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let plain = QueueRecord {
         sequence: 1,

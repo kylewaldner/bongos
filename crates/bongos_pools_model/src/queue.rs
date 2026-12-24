@@ -132,6 +132,12 @@ pub struct Item {
     /// Self-healing state: the stops the item's work met and who must look at it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub healing: Option<Healing>,
+    /// Area tags the item's change touches; an in-flight group with one in common holds it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub areas: Vec<String>,
+    /// Path globs or files the item's change touches.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
 }
 
 /// The self-healing record of an item.

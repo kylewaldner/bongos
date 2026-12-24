@@ -426,6 +426,8 @@ impl RemoteQueueStore {
                 after: Vec::new(),
                 link_notes: Vec::new(),
                 healing: None,
+                areas: Vec::new(),
+                paths: Vec::new(),
             };
             let items: Vec<Item> = record
                 .items
@@ -695,6 +697,8 @@ impl RemoteQueueStore {
                                 after: Vec::new(),
                                 link_notes: Vec::new(),
                                 healing: None,
+                                areas: Vec::new(),
+                                paths: Vec::new(),
                             };
                             mark_repair(&mut repair, item);
                             record.items.push(RemoteItem {
