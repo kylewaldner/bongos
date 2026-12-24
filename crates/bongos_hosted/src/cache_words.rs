@@ -536,6 +536,15 @@ fn run_answer_with(
     }
 }
 
+/// The call options with the Actions credential alone (see [`actions_call`]).
+pub fn actions_options(env: &dyn Fn(&str) -> Option<String>) -> CallOptions {
+    [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
+        .iter()
+        .find_map(|name| env(name).filter(|value| !value.is_empty()))
+        .map(|token| CallOptions::with_token(Token::new(token)))
+        .unwrap_or_default()
+}
+
 /// The repository the workflows run in and the call options with the Actions credential: the
 /// actions token the workflow passes, else the job's own token, else the provider's own sign-in
 /// (the same order as the dispatcher's calls).
@@ -547,11 +556,7 @@ pub fn actions_call(
         .ok_or_else(|| {
             format!("the repository the workflows run in is not known ({REPOSITORY_ENV})")
         })?;
-    let call = [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
-        .iter()
-        .find_map(|name| env(name).filter(|value| !value.is_empty()))
-        .map(|token| CallOptions::with_token(Token::new(token)))
-        .unwrap_or_default();
+    let call = actions_options(env);
     Ok((slug, call))
 }
 

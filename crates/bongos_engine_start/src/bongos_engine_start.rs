@@ -3,6 +3,7 @@
 //! `--slack`, `--mcp-bridge`). [`reentry`] decides from the command line which one a process is.
 //! [`person_proof`] is the proof of a person a person's own command asks for (`--person-proof`).
 
+pub mod cache_facts;
 pub mod engine_host;
 pub mod person_proof;
 pub mod reentry;

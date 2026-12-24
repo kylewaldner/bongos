@@ -22,11 +22,13 @@
 //! - [`setup_listing`]: the listing of what a setup writes, read from the repositories.
 //! - [`triggers`]: the trigger sweep of the dispatcher pass and the trigger job.
 //! - [`watch`]: the dispatcher pass's watchers over the hosted lanes' progress.
+//! - [`cache_facts`]: the key and entry count of each keyed cache, for `profile verify`.
 //! - [`verify_job`]: the verify job of `github verify-job` and the window's wait for its record.
 //! - [`verify_wait`]: the wait after set up for the files to land and for the verify record.
 //! - [`warm_job`]: the warm job of `github warm`, which clones the warm repository, writes the
 //!   keys of its keyed caches and runs the profile's `[warm]` command.
 
+pub mod cache_facts;
 pub mod cache_words;
 pub mod checkouts;
 pub mod dispatch;
@@ -52,6 +54,8 @@ pub mod verify_wait;
 pub mod warm_job;
 pub mod watch;
 
+#[cfg(test)]
+mod cache_facts_tests;
 #[cfg(test)]
 mod cache_words_tests;
 #[cfg(test)]
