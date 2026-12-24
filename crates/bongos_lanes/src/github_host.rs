@@ -2438,6 +2438,15 @@ fn remote_write(
             bail!(AUTHORITY_REFUSAL);
         }
         let remote = remote?.ok_or_else(|| anyhow!(AUTHORITY_REFUSAL))?;
+        // A host that just started writes nothing until its first refresh reached the remote and
+        // the adoption of the remote main that refresh started decided, so both are waited for.
+        if let Some(system) = repo.opened_authority() {
+            system
+                .refresh()
+                .await
+                .context("refreshing the project's shared state")?;
+            system.settled().await;
+        }
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             tx.send(write(remote.state)).ok();
