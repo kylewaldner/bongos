@@ -106,6 +106,11 @@ pub fn init(cx: &mut App) {
 /// Appends the records a workflow writes ([`Records`]) while `workflows.records` is true, and sets
 /// no sink while it is false: an append is then refused "records are off (workflows.records)".
 fn follow_records(cx: &mut App) {
+    // A hosted job (a write filter is set) installs its own sink, which may refuse every append;
+    // toggling the setting must not replace it with the local one.
+    if bongos_workflow::project_writes::write_filter(cx).is_some() {
+        return;
+    }
     let on = records::records_on(cx);
     let set = bongos_workflow::project_writes::record_sink(cx).is_some();
     if on && !set {

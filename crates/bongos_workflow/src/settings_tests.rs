@@ -27,7 +27,7 @@ fn defaults_are_the_documented_values(cx: &mut TestAppContext) {
     let settings = cx.update(|cx| read("{}", cx));
     assert!(settings.enabled);
     assert!(settings.project_writes);
-    assert!(!settings.records);
+    assert!(settings.records);
     assert_eq!(settings.limits.run_max_cost_usd, None);
     assert_eq!(settings.limits.loop_bound, 5);
     assert_eq!(settings.definitions_dir, None);
@@ -53,11 +53,11 @@ fn project_writes_is_on_unless_the_user_turns_it_off(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn records_is_off_unless_the_user_turns_it_on(cx: &mut TestAppContext) {
+fn records_is_on_unless_the_user_turns_it_off(cx: &mut TestAppContext) {
     let default = cx.update(|cx| read("{}", cx));
-    assert!(!default.records);
-    let on = cx.update(|cx| read(&workflows(r#""records": true"#), cx));
-    assert!(on.records);
+    assert!(default.records);
+    let off = cx.update(|cx| read(&workflows(r#""records": false"#), cx));
+    assert!(!off.records);
 }
 
 #[gpui::test]

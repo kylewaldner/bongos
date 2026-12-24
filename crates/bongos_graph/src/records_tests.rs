@@ -615,6 +615,50 @@ async fn the_sink_is_set_while_records_are_on_and_cleared_when_they_go_off(
     assert!(world.all_changes().is_empty());
 }
 
+/// A sink that refuses every append, as a hosted job without a project token has.
+struct RefusesAll;
+
+impl bongos_workflow::project_writes::RecordSink for RefusesAll {
+    fn append(
+        &self,
+        _request: RecordAppend,
+        _cx: &mut gpui::App,
+    ) -> Task<Result<RecordReceipt, RecordRefusal>> {
+        Task::ready(Err(RecordRefusal::Off))
+    }
+
+    fn state(&self, _id: &str, _cx: &mut gpui::App) -> Task<Option<RecordReceipt>> {
+        Task::ready(None)
+    }
+}
+
+impl bongos_workflow::project_writes::HostedWriteFilter for RefusesAll {
+    fn document_content(&self, content: String) -> String {
+        content
+    }
+
+    fn text(&self, text: &str) -> String {
+        text.to_string()
+    }
+}
+
+#[gpui::test]
+fn a_hosted_sink_survives_the_setting_going_off_and_on(cx: &mut TestAppContext) {
+    let _world = World::new(cx, true, &[]);
+    let hosted: Arc<dyn bongos_workflow::project_writes::RecordSink> = Arc::new(RefusesAll);
+    cx.update(|cx| {
+        bongos_workflow::project_writes::set_record_sink(hosted.clone(), cx);
+        bongos_workflow::project_writes::set_write_filter(Arc::new(RefusesAll), cx);
+    });
+
+    for on in [true, false, true] {
+        records(cx, on);
+        cx.update(crate::follow_records);
+        let kept = cx.update(|cx| record_sink(cx)).unwrap();
+        assert!(Arc::ptr_eq(&kept, &hosted), "the hosted sink was replaced");
+    }
+}
+
 #[gpui::test]
 async fn a_record_lands_on_the_remote_main_and_on_this_machines(cx: &mut TestAppContext) {
     let world = World::new(cx, true, &[]);

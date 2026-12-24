@@ -61,7 +61,7 @@ pub struct WorkflowsSettings {
     /// (default true).
     pub project_writes: bool,
     /// `workflows.records`: whether workflows may append to and read the project's record logs
-    /// (default false).
+    /// (default true).
     pub records: bool,
 }
 
@@ -107,7 +107,7 @@ impl Default for WorkflowsSettings {
             },
             env_waits: true,
             project_writes: true,
-            records: false,
+            records: true,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
@@ -153,7 +153,7 @@ impl Settings for WorkflowsSettings {
         let unattended_patterns = limits.secret_patterns.clone().unwrap_or_default();
         Self {
             project_writes: workflows.project_writes.unwrap_or(true),
-            records: workflows.records.unwrap_or(false),
+            records: workflows.records.unwrap_or(true),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),
                 PatternList::new(secrets::UNATTENDED_LIST, &unattended_patterns),
