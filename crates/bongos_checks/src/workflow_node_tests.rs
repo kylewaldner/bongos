@@ -398,6 +398,7 @@ async fn the_run_view_line_shows_the_pool_wait_and_the_part_progress(cx: &mut Te
                 session_limit: 4,
                 unsandboxed: false,
                 unattended: None,
+                sections: Vec::new(),
             };
             Snapshot::build(&data, None).text(Mode::List)
         })
