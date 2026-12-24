@@ -10,7 +10,8 @@ use bongos_work_model::parse_project;
 use chrono::{DateTime, Utc};
 use gpui::AsyncApp;
 
-use crate::project_writes::RecordsSource;
+use crate::builtin_records::HOSTED_LOG;
+use crate::project_writes::{RecordsSource, write_filter};
 
 /// The records of the log `name` that `query` selects at `now`, oldest first, with the log's
 /// retention applied (its entry under `[records.retention]`, else the project's, else the
@@ -44,23 +45,31 @@ pub async fn read(
                 format!("record log \"{name}\": {error}")
             }
         })?;
-    let retention = retention_of(name, project.as_deref());
+    // On a hosted job (a write filter is set) a warning names the log `<record log>` and carries
+    // no decode error, which may quote a field.
+    let hosted = cx.update(|cx| write_filter(cx).is_some());
+    let label = if hosted {
+        HOSTED_LOG.to_string()
+    } else {
+        name.to_string()
+    };
+    let retention = retention_of(&label, name, project.as_deref());
     Ok(select(
-        &decode_segments(name, &segments),
+        &decode_segments(&label, hosted, &segments),
         query,
         retention,
         now,
     ))
 }
 
-fn retention_of(name: &LogName, project: Option<&str>) -> u32 {
+fn retention_of(label: &str, name: &LogName, project: Option<&str>) -> u32 {
     let config = match project {
         None => RecordsConfig::default(),
         Some(text) => match parse_project(text) {
             Ok(project) => RecordsConfig::from_project(&project),
             Err(_) => {
                 log::warn!(
-                    "record log \"{name}\": the project file does not parse, using the default retention"
+                    "record log \"{label}\": the project file does not parse, using the default retention"
                 );
                 RecordsConfig::default()
             }
@@ -69,7 +78,7 @@ fn retention_of(name: &LogName, project: Option<&str>) -> u32 {
     config.retention_for(name)
 }
 
-fn decode_segments(name: &LogName, segments: &[String]) -> Vec<RecordLine> {
+fn decode_segments(label: &str, hosted: bool, segments: &[String]) -> Vec<RecordLine> {
     let mut lines = Vec::new();
     for text in segments {
         for (index, line) in text.lines().enumerate() {
@@ -78,9 +87,12 @@ fn decode_segments(name: &LogName, segments: &[String]) -> Vec<RecordLine> {
             }
             match RecordLine::decode(line) {
                 Ok(record) => lines.push(record),
+                Err(_) if hosted => {
+                    log::warn!("record log \"{label}\": skipping line {}", index + 1);
+                }
                 Err(error) => {
                     log::warn!(
-                        "record log \"{name}\": skipping line {}: {error}",
+                        "record log \"{label}\": skipping line {}: {error}",
                         index + 1
                     );
                 }

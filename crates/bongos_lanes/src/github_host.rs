@@ -809,14 +809,17 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             )
             .map_err(|error| anyhow!("{}", scrub.text(&error.to_string())))?
             .scrubbed(scrub);
+            // The same source reads the documents view and the record logs.
+            let source = Arc::new(bongos_workflow::documents_source::HostedDocumentsSource::new(
+                documents,
+            ));
             cx.update(|cx| {
-                bongos_workflow::project_writes::set_documents_source(
-                    Arc::new(
-                        bongos_workflow::documents_source::HostedDocumentsSource::new(documents),
-                    ),
-                    cx,
-                )
+                bongos_workflow::project_writes::set_documents_source(source.clone(), cx);
+                bongos_workflow::project_writes::set_records_source(source, cx);
             });
+        } else {
+            // With no project token records can neither land nor be read: both are refused.
+            cx.update(crate::hosted_write_filter::install_without_token);
         }
         Ok(json!({
             "message": format!("prepared: {} code repositories", clones.len())

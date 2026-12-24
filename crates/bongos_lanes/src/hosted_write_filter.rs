@@ -6,12 +6,29 @@
 //! filter is set and a write lands and reads as it is. A document's content keeps its text but
 //! never a secret (`<secret>` in its place); the text of logs, results and refusals is scrubbed
 //! of secrets and private repository names too, so none reaches the public workflow host.
+//!
+//! A record's fields land in the project repository like a document, so they are scrubbed of
+//! secrets only: a string key or value at any depth reads `<secret>` in place of a secret, and a
+//! repository name in it stays as written (the stored line is project data, and a read gives it
+//! back the same). What the job says about the record (a refusal, a failure, a log line) goes
+//! through [`HostedWriteFilter::text`] and loses private repository names too.
+//!
+//! A hosted job with no project token has nothing to land records in or read them from:
+//! [`install_without_token`] sets a sink and a source that refuse [`RECORDS_NEED_TOKEN`].
 
 use std::sync::Arc;
 
 use bongos_hosted::scrub::Scrub;
-use bongos_workflow::project_writes::{HostedWriteFilter, set_write_filter};
-use gpui::App;
+use bongos_project_repo_model::records::LogName;
+use bongos_workflow::project_writes::{
+    HostedWriteFilter, RecordAppend, RecordReceipt, RecordRefusal, RecordSink, RecordsSource,
+    set_record_sink, set_records_source, set_write_filter,
+};
+use gpui::{App, Task};
+use serde_json::Value;
+
+/// Why a record append or read is refused on a hosted job with no project token.
+pub const RECORDS_NEED_TOKEN: &str = "records need the project token";
 
 /// Scrubs a hosted job's writes with the job's scrub.
 pub struct ScrubWriteFilter {
@@ -32,6 +49,64 @@ impl HostedWriteFilter for ScrubWriteFilter {
     fn text(&self, text: &str) -> String {
         self.scrub.text(text)
     }
+
+    fn record_fields(&self, fields: Value) -> Value {
+        match fields {
+            Value::String(text) => Value::String(self.scrub.secrets(&text)),
+            Value::Array(items) => Value::Array(
+                items
+                    .into_iter()
+                    .map(|item| self.record_fields(item))
+                    .collect(),
+            ),
+            Value::Object(map) => Value::Object(
+                map.into_iter()
+                    .map(|(key, value)| (self.scrub.secrets(&key), self.record_fields(value)))
+                    .collect(),
+            ),
+            other => other,
+        }
+    }
+}
+
+/// The record sink and source of a hosted job with no project token: every append and read is
+/// refused [`RECORDS_NEED_TOKEN`], and nothing is written or fetched.
+struct NoTokenRecords;
+
+impl RecordSink for NoTokenRecords {
+    fn append(&self, _: RecordAppend, _: &mut App) -> Task<Result<RecordReceipt, RecordRefusal>> {
+        Task::ready(Err(RecordRefusal::Other(RECORDS_NEED_TOKEN.to_string())))
+    }
+
+    fn state(&self, _: &str, _: &mut App) -> Task<Option<RecordReceipt>> {
+        Task::ready(None)
+    }
+}
+
+impl RecordsSource for NoTokenRecords {
+    fn main_commit(&self, _: &mut App) -> Task<Result<String, String>> {
+        Task::ready(Err(RECORDS_NEED_TOKEN.to_string()))
+    }
+
+    fn read_log(
+        &self,
+        _: &str,
+        _: &LogName,
+        _: &mut App,
+    ) -> Task<Result<Vec<String>, String>> {
+        Task::ready(Err(RECORDS_NEED_TOKEN.to_string()))
+    }
+
+    fn project_file(&self, _: &str, _: &mut App) -> Task<Result<Option<String>, String>> {
+        Task::ready(Err(RECORDS_NEED_TOKEN.to_string()))
+    }
+}
+
+/// Refuses record appends and reads [`RECORDS_NEED_TOKEN`] from now on. With `workflows.records`
+/// off they are still refused as off.
+pub fn install_without_token(cx: &mut App) {
+    set_record_sink(Arc::new(NoTokenRecords), cx);
+    set_records_source(Arc::new(NoTokenRecords), cx);
 }
 
 /// Scrubs this process's writes with `scrub` from now on.
