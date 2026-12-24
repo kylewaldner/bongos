@@ -83,21 +83,132 @@ pub struct StopFacts {
     pub source: StopSource,
     /// `hosted/evidence-<run id>`, once evidence was gathered.
     pub evidence: Option<String>,
+    /// More that is known of the stop; hashed only through its `subject`.
+    #[serde(default, skip_serializing_if = "StopExtra::is_empty")]
+    pub extra: StopExtra,
+}
+
+/// What else is known of a stop. Old stored facts have none of it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StopExtra {
+    /// What the stop is about, in place of the workflow and task, for the signature (for
+    /// example `hosted-run:<id>`).
+    #[serde(default)]
+    pub subject: Option<String>,
+    /// The name of the run.
+    #[serde(default)]
+    pub run_name: Option<String>,
+    /// The failing test lines (see [`cap_tests`]).
+    #[serde(default)]
+    pub tests: Vec<String>,
+    /// How many failing test lines were left out of `tests`.
+    #[serde(default)]
+    pub tests_more: u32,
+}
+
+impl StopExtra {
+    /// Whether nothing is set.
+    pub fn is_empty(&self) -> bool {
+        *self == StopExtra::default()
+    }
+}
+
+/// The reason of a run that hit the job time limit.
+pub const TIME_LIMIT_REASON: &str = "job time limit reached";
+/// The failure class of a run that hit the job time limit.
+pub const TIME_LIMIT_CLASS: &str = "job_time_limit";
+/// The most failing test lines an item keeps.
+pub const ITEM_TESTS_CAP: usize = 50;
+/// The most characters of one failing test line an item keeps (before the `...`).
+pub const TEST_LINE_CHARS: usize = 200;
+
+/// Whether `reason` is the job time limit (`job time limit`, `job time limit reached`, in any
+/// case, with any spacing).
+pub fn is_time_limit(reason: &str) -> bool {
+    matches!(
+        reason.trim().to_lowercase().as_str(),
+        "job time limit" | "job time limit reached"
+    )
+}
+
+/// The first [`ITEM_TESTS_CAP`] lines, in order, each cut at [`TEST_LINE_CHARS`] characters with
+/// `...` after the cut, and how many lines were left out.
+pub fn cap_tests<S: AsRef<str>>(lines: impl IntoIterator<Item = S>) -> (Vec<String>, u32) {
+    let mut kept = Vec::new();
+    let mut more = 0u32;
+    for line in lines {
+        if kept.len() < ITEM_TESTS_CAP {
+            let line = line.as_ref();
+            let mut chars = line.chars();
+            let head: String = chars.by_ref().take(TEST_LINE_CHARS).collect();
+            kept.push(if chars.next().is_some() {
+                format!("{head}...")
+            } else {
+                head
+            });
+        } else {
+            more = more.saturating_add(1);
+        }
+    }
+    (kept, more)
 }
 
 impl StopFacts {
+    /// The stop of a run that hit the job time limit, the same whichever source saw it: the
+    /// signature is that of the run (`hosted-run:<id>` when `hosted`, else `run:<id>`) alone.
+    pub fn time_limit(
+        run_id: &str,
+        hosted: bool,
+        run_name: Option<&str>,
+        task: Option<&str>,
+        source: StopSource,
+    ) -> StopFacts {
+        let subject = if hosted {
+            format!("hosted-run:{run_id}")
+        } else {
+            format!("run:{run_id}")
+        };
+        StopFacts {
+            run: Some(run_id.to_string()),
+            workflow: None,
+            task: task.map(str::to_string),
+            reason: TIME_LIMIT_REASON.to_string(),
+            class: TIME_LIMIT_CLASS.to_string(),
+            source,
+            evidence: None,
+            extra: StopExtra {
+                subject: Some(subject),
+                run_name: run_name.map(str::to_string),
+                ..StopExtra::default()
+            },
+        }
+    }
+
     /// The first 16 hex digits of the SHA-256 of `workflow \0 task \0 reason \0 class` (a
     /// missing part is empty). The same four facts always give the same signature; the run,
     /// the evidence and the source do not count.
     pub fn signature(&self) -> String {
         let mut hasher = Sha256::new();
-        hasher.update(self.workflow.as_deref().unwrap_or("").as_bytes());
+        let subject = self.extra.subject.as_deref();
+        // With a subject the workflow and task are left out of the hash.
+        let (workflow, task) = match subject {
+            Some(_) => ("", ""),
+            None => (
+                self.workflow.as_deref().unwrap_or(""),
+                self.task.as_deref().unwrap_or(""),
+            ),
+        };
+        hasher.update(workflow.as_bytes());
         hasher.update([0u8]);
-        hasher.update(self.task.as_deref().unwrap_or("").as_bytes());
+        hasher.update(task.as_bytes());
         hasher.update([0u8]);
         hasher.update(self.reason.as_bytes());
         hasher.update([0u8]);
         hasher.update(self.class.as_bytes());
+        if let Some(subject) = subject {
+            hasher.update([0u8]);
+            hasher.update(subject.as_bytes());
+        }
         hasher
             .finalize()
             .iter()

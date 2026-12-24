@@ -23,6 +23,8 @@ const FILED_BY: &str = "self-healing";
 const DEDUPE_FIELD: &str = "signature";
 /// The refusal of a queue that does not de-duplicate on the stop's signature.
 pub const DEDUPE_REQUIRED: &str = "the fix queue must declare dedupe = \"signature\"";
+/// The most bytes of the `failing_tests` field, as JSON (a record's fields hold 4096 in all).
+const TESTS_FIELD_BYTES: usize = 2500;
 /// How deep a stop's own repair is (a repair of a repair is 2).
 const STOP_DEPTH: u32 = 1;
 
@@ -69,7 +71,7 @@ impl PoolsStopSink {
     }
 
     /// The fields of the item a stop is filed as (D3): those the stop knows.
-    fn fields(stop: &StopFacts) -> BTreeMap<String, String> {
+    pub(crate) fn fields(stop: &StopFacts) -> BTreeMap<String, String> {
         let mut fields = BTreeMap::new();
         for (name, value) in [
             ("run", stop.run.as_deref()),
@@ -78,13 +80,52 @@ impl PoolsStopSink {
             ("reason", Some(stop.reason.as_str())),
             ("class", Some(stop.class.as_str())),
             ("evidence", stop.evidence.as_deref()),
+            ("run_name", stop.extra.run_name.as_deref()),
         ] {
             if let Some(value) = value {
                 fields.insert(name.to_string(), value.to_string());
             }
         }
+        if let Some(tests) = Self::failing_tests(stop) {
+            fields.insert("failing_tests".to_string(), tests);
+        }
         fields.insert(DEDUPE_FIELD.to_string(), stop.signature());
         fields
+    }
+
+    /// The `failing_tests` field: the test lines one per line, then `and N more` for the lines
+    /// left out. Whole trailing lines move into that count so the field stays within
+    /// [`TESTS_FIELD_BYTES`] as JSON, well inside the size limit of a record.
+    fn failing_tests(stop: &StopFacts) -> Option<String> {
+        let extra = &stop.extra;
+        if extra.tests.is_empty() && extra.tests_more == 0 {
+            return None;
+        }
+        let mut text = String::new();
+        let mut used = 0usize;
+        let mut kept = 0usize;
+        for line in &extra.tests {
+            // The line as JSON (quotes dropped), plus its separator `\n`.
+            let size =
+                serde_json::to_string(line).map_or(line.len() * 6, |json| json.len() - 2) + 2;
+            if used + size > TESTS_FIELD_BYTES {
+                break;
+            }
+            used += size;
+            kept += 1;
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(line);
+        }
+        let more = extra.tests_more as usize + (extra.tests.len() - kept);
+        if more > 0 {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&format!("and {more} more"));
+        }
+        Some(text)
     }
 
     /// Files `stop`: one push, folded into the live item of its signature when there is one. On a

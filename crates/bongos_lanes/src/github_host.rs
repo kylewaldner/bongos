@@ -1045,6 +1045,7 @@ pub(crate) fn stop_facts_of(
             "hosted/{}",
             bongos_hosted::evidence::evidence_name(&last.run)
         )),
+        extra: bongos_hosted_model::healing::StopExtra::default(),
     })
 }
 
