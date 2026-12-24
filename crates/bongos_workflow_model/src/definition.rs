@@ -781,13 +781,63 @@ pub enum Target {
 pub struct FanOut {
     pub over: String,
     pub to: String,
-    pub width: Option<u32>,
+    pub width: Option<Width>,
+    /// The narrowest an `auto` width may be chosen (1 when not set).
+    #[serde(default)]
+    pub min_width: Option<u32>,
+    /// The widest an `auto` width may be chosen; required with `auto`.
+    #[serde(default)]
+    pub max_width: Option<u32>,
     /// Runs the branch's one node for every item as a spread, instead of a branch per item.
     #[serde(default)]
     pub spread: bool,
     /// What a spread does when its width is above the spread limit.
     #[serde(default)]
     pub over_limit: OverLimit,
+}
+
+/// The width of a fan-out: a number, or the string "auto" for a width chosen at run time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Width {
+    Fixed(u32),
+    Auto,
+}
+
+impl Width {
+    /// The number of a fixed width; `None` for `auto`.
+    pub fn fixed(self) -> Option<u32> {
+        match self {
+            Width::Fixed(width) => Some(width),
+            Width::Auto => None,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Width {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum Raw {
+            Number(u32),
+            Text(String),
+        }
+        match Raw::deserialize(deserializer)? {
+            Raw::Number(width) => Ok(Width::Fixed(width)),
+            Raw::Text(text) if text == "auto" => Ok(Width::Auto),
+            Raw::Text(text) => Err(serde::de::Error::custom(format!(
+                "fan_out.width must be a number or \"auto\", not \"{text}\""
+            ))),
+        }
+    }
+}
+
+impl Serialize for Width {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Width::Fixed(width) => serializer.serialize_u32(*width),
+            Width::Auto => serializer.serialize_str("auto"),
+        }
+    }
 }
 
 /// What a spread fan-out does when its declared width is above the spread limit.
