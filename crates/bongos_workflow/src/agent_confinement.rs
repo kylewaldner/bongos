@@ -62,6 +62,8 @@ pub struct AgentJob {
     pub host_git: HostGit,
     /// The CLI's state paths as configured; `~` is the job's `HOME`.
     pub state_paths: Vec<String>,
+    /// Read-only directories the step is pointed at (the run's documents view); never writable.
+    pub read_roots: Vec<PathBuf>,
 }
 
 /// The configured state paths with `~` expanded from `home`, and a warning for each one dropped:
@@ -241,8 +243,15 @@ pub(crate) fn prepare(
             ),
         ));
     }
+    if let Err(detail) =
+        crate::documents_view::check_read_roots(&job.read_roots, confinement.writable_roots())
+    {
+        finish(&confinement);
+        return Err(refuse(FailureReason::PermissionDenied, detail));
+    }
     let mut lines = warnings;
     lines.push(note);
+    lines.extend(crate::documents_view::readable_line(&job.read_roots));
     lines.push(format!(
         "writable: {}",
         confinement

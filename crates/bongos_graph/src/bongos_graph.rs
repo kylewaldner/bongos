@@ -6,7 +6,9 @@
 //! landing checks a project's `[graph]` table configures ([`review_checks`]), and the `rebalance`
 //! amending check that keeps the lane stamp of a landing change current ([`rebalance_check`]), with
 //! the rebalancer's built-in nodes ([`rebalance_nodes`]) and the validation of a project's own
-//! rebalancer ([`validate_hook::check_rebalancer`]).
+//! rebalancer ([`validate_hook::check_rebalancer`]), and the sink through which a workflow node's
+//! documents land in the project repository ([`documents`], set while `workflows.project_writes`
+//! is true).
 //! While `graph_edits.enabled` is false nothing is registered but the hook, the summary lines and
 //! the landing checks; the hook and the lines then judge and show nothing: no sink, no source, no
 //! validation check, and a step that returns graph edits fails "graph edits are off
@@ -21,6 +23,7 @@
 //! from [`rebalance_host`].
 
 pub mod confirm;
+pub mod documents;
 pub mod edge_scope;
 pub mod edits;
 pub mod facts;
@@ -53,6 +56,7 @@ use bongos_work_engine::start_hooks::TaskStartHooks;
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines, ValidationHooks};
 use gpui::App;
 
+pub use documents::Documents;
 pub use edits::{GraphEdits, OpenProject, PendingLanding, ProjectList, app_projects};
 pub use rebalance_run::{GraphRebalance, RebalanceBy, RebalanceOutcome};
 pub use repos_check::{MachineRepositories, RepositoriesValid};
@@ -88,6 +92,26 @@ pub fn init(cx: &mut App) {
     follow_enabled(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_enabled)
         .detach();
+    follow_project_writes(cx);
+    cx.observe_global::<::settings::SettingsStore>(follow_project_writes)
+        .detach();
+}
+
+/// Lands documents a workflow writes ([`Documents`]) while `workflows.project_writes` is true, and
+/// sets no sink while it is false: a write is then refused "project writes are off".
+fn follow_project_writes(cx: &mut App) {
+    let on = documents::project_writes_on(cx);
+    let set = bongos_workflow::project_writes::document_sink(cx).is_some();
+    if on && !set {
+        let sink = Documents::new(app_projects(), Arc::new(EngineRuns));
+        // The global holds sinks as `Arc`s; this one is built from the app's own (single
+        // threaded) project list and is only called from the app's thread.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let sink = Arc::new(sink);
+        bongos_workflow::project_writes::set_document_sink(sink, cx);
+    } else if !on && set {
+        bongos_workflow::project_writes::clear_document_sink(cx);
+    }
 }
 
 /// The `graph-edits-scope` hook over this process's engine, and the lines of the `workflow: run`
@@ -193,6 +217,8 @@ fn check_projects_when_on(
 
 #[cfg(test)]
 mod confirm_tests;
+#[cfg(test)]
+mod documents_tests;
 #[cfg(test)]
 mod edge_scope_tests;
 #[cfg(test)]

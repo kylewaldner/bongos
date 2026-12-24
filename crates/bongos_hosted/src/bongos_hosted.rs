@@ -7,6 +7,7 @@
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
 //! - [`dispatch`]: the dispatcher pass of `github dispatch`, which starts hosted lane jobs.
+//! - [`documents_view`]: the fetch of the project documents a hosted job's runs read.
 //! - [`evidence`]: the scrubbed evidence record of a hosted run's stop, and when it is written.
 //! - [`fan`]: the driver of a fan-out spread over hosted jobs.
 //! - [`fan_branch`]: the branch job of `github branch`, one branch of a spread fan-out.
@@ -30,6 +31,7 @@ pub mod alert_needs;
 pub mod alert_sync;
 pub mod checkouts;
 pub mod dispatch;
+pub mod documents_view;
 pub mod evidence;
 pub mod fan;
 pub mod fan_branch;
@@ -59,6 +61,8 @@ mod alert_sync_tests;
 mod checkouts_tests;
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(test)]
+mod documents_view_tests;
 #[cfg(test)]
 mod evidence_tests;
 #[cfg(test)]

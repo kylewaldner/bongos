@@ -458,6 +458,21 @@ impl Scrub {
         out
     }
 
+    /// `value` with every secret replaced and every repository form kept: the content of a
+    /// document a hosted job lands in the project repository, which may name its own
+    /// repositories but never holds a secret.
+    pub fn secrets(&self, value: &str) -> String {
+        let mut out = String::with_capacity(value.len());
+        let mut copied = 0;
+        for (start, end) in self.secret_spans(value) {
+            out.push_str(&value[copied..start]);
+            out.push_str(SECRET);
+            copied = end;
+        }
+        out.push_str(&value[copied..]);
+        out
+    }
+
     /// The largest place at or before `at` (a char boundary of `value`) that does not split a
     /// replaced value, so a cut there leaves no part of a secret behind.
     pub(crate) fn safe_cut(&self, value: &str, at: usize) -> usize {

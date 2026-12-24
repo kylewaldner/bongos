@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use crate::builtin_checks::{BuiltinInput, ChangeFacts, builtin_stamp, run_builtin, staged_moves};
 use crate::create::ProjectRepo;
 use crate::declared_checks::{CheckPlan, plan};
-use crate::git::{CommitId, TreeId};
+use crate::document_checks::{DocumentWrite, checks as document_checks, read_write};
+use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
 use crate::landing_checks::{CheckInput, CheckRegistry};
 use crate::pins::PinGuard;
@@ -117,6 +118,10 @@ pub(crate) struct CheckRun {
     pub(crate) meta: ChangeMeta,
     pub(crate) staged_moves: Vec<StagedTodoMove>,
     pub(crate) timer: crate::landing_queue::Timer,
+    /// The document write recorded for the change, when it is one.
+    pub(crate) document: Option<DocumentWrite>,
+    git: Git,
+    repository: PathBuf,
     /// The materialized change tree and master, while a registered check may read them.
     pins: Option<(PinGuard, PinGuard)>,
 }
@@ -142,6 +147,10 @@ impl CheckRun {
             meta: &self.meta,
             live: &self.live,
             timer: self.timer.clone(),
+            changed: &self.facts.changed,
+            document: self.document.as_ref(),
+            git: &self.git,
+            repository: &self.repository,
         }
     }
 
@@ -212,7 +221,13 @@ impl ProjectRepo {
             .as_ref()
             .ok()
             .and_then(|tree| tree.project.clone());
-        let plan = plan(master_project.as_ref(), &registry);
+        let mut plan = plan(master_project.as_ref(), &registry);
+        // A change with a document write runs the document checks, which no project's
+        // declarations can disable; any other change never sees them.
+        let document = self.read_state(|read| read_write(read, change_id))?;
+        if document.is_some() {
+            plan.checks.extend(document_checks());
+        }
         let mut live = self.live_facts(&registry, &facts.task_ids())?;
         if let Some(source) = extra {
             live.register(source);
@@ -245,6 +260,9 @@ impl ProjectRepo {
             meta: meta.clone(),
             staged_moves: staged_moves(&staged),
             timer: self.engine.timer(),
+            document,
+            git: self.git.clone(),
+            repository: self.location.repository.clone(),
             pins: None,
         })
     }

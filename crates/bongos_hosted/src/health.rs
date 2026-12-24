@@ -345,6 +345,15 @@ fn note_of(table: &toml::Table) -> Option<HostedNote> {
     table.get("note").cloned()?.try_into().ok()
 }
 
+/// The ids of the hosted runs the task claims of `records` name: a run whose stop the give-back
+/// files.
+pub fn claimed_run_ids(records: &Records) -> BTreeSet<String> {
+    hosted_claims(records)
+        .into_iter()
+        .filter_map(|claim| claim.run.map(|run| run.run_id))
+        .collect()
+}
+
 fn hosted_claims(records: &Records) -> Vec<HostedClaim<'_>> {
     let mut claims: Vec<HostedClaim> = records
         .iter()

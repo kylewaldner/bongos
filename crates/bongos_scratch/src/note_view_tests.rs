@@ -75,6 +75,12 @@ pub(crate) struct Env {
 /// Scratch notes on over a fresh temp folder, in a workspace window with the markdown, navigation
 /// and undo tree commands, `ctrl-x ctrl-s` bound to save.
 pub(crate) async fn setup(cx: &mut TestAppContext) -> Env {
+    setup_with(cx, true).await
+}
+
+/// [`setup`] with `scratch.enabled` set as given: while it is off the store is not opened until
+/// a note is asked for.
+pub(crate) async fn setup_with(cx: &mut TestAppContext, enabled: bool) -> Env {
     let dir = tempfile::tempdir().expect("a temp dir");
     let dirs = ScratchDirs::new(dir.path().join("scratch"));
     let clock = Arc::new(TestClock(Mutex::new(at(9))));
@@ -90,7 +96,10 @@ pub(crate) async fn setup(cx: &mut TestAppContext) -> Env {
         bongos_navigation::init(cx);
         bongos_undo_tree::init(cx);
         crate::init(cx);
-        set_scratch_settings(r#"{ "scratch": { "enabled": true } }"#, cx);
+        set_scratch_settings(
+            &format!(r#"{{ "scratch": {{ "enabled": {enabled} }} }}"#),
+            cx,
+        );
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 let minibuffer = content.minibuffer.get_or_insert_default();
@@ -311,22 +320,18 @@ async fn the_first_text_creates_the_file_and_entry_after_the_delay(cx: &mut Test
 }
 
 #[gpui::test]
-async fn the_tab_reads_untitled_note_then_the_first_line(cx: &mut TestAppContext) {
+async fn the_tab_reads_the_notes_name_whatever_is_typed(cx: &mut TestAppContext) {
     let mut env = setup(cx).await;
     let view = env.new_note();
-    assert_eq!(env.tab_text(&view), UNTITLED_NOTE);
+    assert_eq!(env.tab_text(&view), "scratch-1");
     assert_eq!(UNTITLED_NOTE, "Untitled note");
 
     env.type_text(&view, "  \n");
-    assert_eq!(
-        env.tab_text(&view),
-        UNTITLED_NOTE,
-        "whitespace has no title"
-    );
+    assert_eq!(env.tab_text(&view), "scratch-1");
     env.type_text(&view, "# Shopping list\nmilk");
-    assert_eq!(env.tab_text(&view), "Shopping list");
+    assert_eq!(env.tab_text(&view), "scratch-1");
     env.clear(&view);
-    assert_eq!(env.tab_text(&view), UNTITLED_NOTE);
+    assert_eq!(env.tab_text(&view), "scratch-1");
 }
 
 #[gpui::test]

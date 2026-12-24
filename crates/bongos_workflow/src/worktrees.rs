@@ -1711,6 +1711,7 @@ pub async fn apply_clear(git: &Git, repository: &Path, plan: &ClearPlan) -> Clea
 /// `remove_dir`, which fails when anything else is left. What the app leaves, beside the
 /// worktrees, is the scratch tree of its program nodes:
 /// `scratch/<node>/<branch>/<pass>-<try>/` with the file `result.json` and the directory `tmp/`.
+/// The documents view (read-only) and its record are removed too ([`crate::documents_view::remove_view`]).
 /// Only a regular file of that name is deleted and only directories that are not symlinks are
 /// entered; every directory is removed with `remove_dir`, so one with anything else in it stays.
 pub fn remove_run_dir(run_dir: &Path) -> std::io::Result<()> {
@@ -1751,5 +1752,7 @@ pub fn remove_run_dir(run_dir: &Path) -> std::io::Result<()> {
         }
         std::fs::remove_dir(&scratch).ok();
     }
+    // The documents view is read-only (directories 0o555) and has a record beside it.
+    crate::documents_view::remove_view(run_dir);
     std::fs::remove_dir(run_dir)
 }

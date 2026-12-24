@@ -2698,9 +2698,10 @@
     // "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline",
     // "project_symbols", "xref_history", "string_rectangle", "language_extensions",
     // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory",
-    // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_buffer_name",
-    // "scratch_write_file", "scratch_overwrite", "notes_list", "notes_title", "notes_url",
-    // "notes_scope", "notes_default", "notes_delete",
+    // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename",
+    // "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name",
+    // "scratch_save_project", "scratch_overwrite", "notes_list",
+    // "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete",
     // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
     // "notion_confirm", "notion_new_page", "setup_repository_path".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
@@ -2732,8 +2733,12 @@
       "set_style",
       "scratch_sort",
       "scratch_delete",
+      "scratch_rename",
       "scratch_buffer_name",
       "scratch_write_file",
+      "scratch_save_where",
+      "scratch_save_name",
+      "scratch_save_project",
       "scratch_overwrite",
       "notes_list",
       "notes_title",
@@ -2786,6 +2791,8 @@
     "append_limit_mb": 64,
     // A scratch buffer with more characters than this is named in the quit notice.
     "quit_notice_chars": 200,
+    // Whether saving a scratch buffer asks for a name and keeps it as a note.
+    "save_flow": true,
   },
   // Settings for the Work view: projects and tasks kept as files under ~/.bongos.
   "work": {
@@ -3033,6 +3040,9 @@
     // Days after which a polling node whose `polls` sets no `give_up_days` fails "wait
     // timed out".
     "wait_give_up_days": 7,
+    // Whether a workflow may write documents into the project repository and push queue
+    // items. While false, every such write is refused "project writes are off".
+    "project_writes": true,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
     "run_max_cost_usd": null,
