@@ -387,6 +387,20 @@ async fn with_restore_unsaved_buffers_off_the_file_returns_clean(cx: &mut TestAp
 }
 
 #[gpui::test]
+async fn a_record_written_with_restore_unsaved_buffers_off_holds_no_text(cx: &mut TestAppContext) {
+    let mut world = world(cx, vec![file_row("/root/a.txt", Some("edited a\n"))]).await;
+    world.restore().await;
+    let rows = world.cx.update(|_, cx| crate::restore::hidden_rows(cx));
+    assert_eq!(rows.len(), 1);
+    assert!(rows[0].record.contains("edited a"), "the text is kept while on");
+
+    set_restore_unsaved(&mut world.cx, false);
+    let rows = world.cx.update(|_, cx| crate::restore::hidden_rows(cx));
+    assert_eq!(rows.len(), 1);
+    assert!(!rows[0].record.contains("edited a"), "{}", rows[0].record);
+}
+
+#[gpui::test]
 async fn a_hidden_scratch_returns_empty(cx: &mut TestAppContext) {
     let mut world = world(
         cx,

@@ -350,6 +350,9 @@ pub fn hidden_rows(cx: &App) -> Vec<StoredRow> {
         return Vec::new();
     };
     let link = recovery_link(cx);
+    let keep_text = ProjectSettings::get_global(cx)
+        .session
+        .restore_unsaved_buffers;
     let orphans = cx.try_global::<RestoreState>().map(|state| &state.orphans);
     live::list(cx)
         .into_iter()
@@ -357,7 +360,8 @@ pub fn hidden_rows(cx: &App) -> Vec<StoredRow> {
         .filter_map(|row| {
             let kind = registry.read(cx).kind(row.id)?;
             let record = kind.restore_record(cx).or_else(|| {
-                let orphan = orphans?.get(&row.id)?;
+                // A file-less buffer is only its text, so it is not saved without it.
+                let orphan = orphans?.get(&row.id).filter(|_| keep_text)?;
                 let buffer = orphan.buffer.upgrade()?;
                 let buffer = buffer.read(cx);
                 (buffer.file().is_none() && buffer.is_dirty()).then(|| RestoreRecord::File {
@@ -366,6 +370,14 @@ pub fn hidden_rows(cx: &App) -> Vec<StoredRow> {
                     unsaved_text: Some(buffer.text()),
                 })
             })?;
+            let mut record = record;
+            if !keep_text {
+                match &mut record {
+                    RestoreRecord::File { unsaved_text, .. }
+                    | RestoreRecord::Prompt { unsaved_text, .. } => *unsaved_text = None,
+                    _ => {}
+                }
+            }
             let recovery_key = match &record {
                 RestoreRecord::File {
                     path,

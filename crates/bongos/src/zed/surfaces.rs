@@ -71,7 +71,7 @@ struct SettingsRequested;
 
 impl Global for SettingsRequested {}
 
-/// The width and height the debugger takes on its side: the panel's default size.
+/// The height the debugger takes along the bottom, where the panel docked before.
 const DEBUGGER_SIZE: f32 = 300.;
 
 /// What a surface needs of its workspace, kept so a surface can be made while the workspace is
@@ -192,7 +192,7 @@ fn register_surfaces(cx: &mut App) {
     let placements = [
         (SIDE, size(tree.default_width)),
         (SIDE, size(outline.default_width)),
-        (SIDE, SurfaceSize::Pixels(DEBUGGER_SIZE)),
+        (Side::Bottom, SurfaceSize::Pixels(DEBUGGER_SIZE)),
         (SIDE, size(git.default_width)),
     ];
     let surfaces = cx.default_global::<Surfaces>();
