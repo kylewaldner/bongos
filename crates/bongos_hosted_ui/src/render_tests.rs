@@ -357,6 +357,8 @@ fn the_window_and_the_word_agree_on_one_read() {
         current_hash: Box::new(|_, _| None),
         live: Some(live),
         limits: Default::default(),
+        now: 0,
+        alerts: None,
     };
     let word_text = word(&loaded, false);
     let total = fixture.hosted.caps.total;

@@ -333,6 +333,18 @@ fn classify_auth_not_found_other_offline() {
 }
 
 #[test]
+fn classify_a_refused_assignee_apart_from_a_missing_label() {
+    assert_eq!(
+        classify(Some(1), "could not assign user: 'ghost' not found\n"),
+        ForgeError::Other("could not assign user: 'ghost' not found".into())
+    );
+    assert_eq!(
+        classify(Some(1), "could not add label: 'alert' not found"),
+        ForgeError::NotFound
+    );
+}
+
+#[test]
 fn timeout_through_gh_forge_is_offline() {
     // A zero timeout expires at once; the child holds its pipes open until it is killed, so the
     // outcome never depends on how long anything takes.
@@ -879,4 +891,534 @@ fn an_implementor_without_the_read_methods_is_unsupported() {
         forge.selected_actions(&opts, &repo()).unwrap_err(),
         unsupported
     );
+    assert_eq!(
+        forge.issue_list(&opts, &repo(), None, 1).unwrap_err(),
+        unsupported
+    );
+    assert_eq!(forge.token_probe(&opts, &repo()).unwrap_err(), unsupported);
+    assert_eq!(
+        forge.label_ensure(&opts, &repo(), "l").unwrap_err(),
+        unsupported
+    );
+}
+
+fn issue_request(title: &str, labels: &[&str]) -> IssueRequest {
+    IssueRequest {
+        title: title.into(),
+        body: format!("body of {title}"),
+        labels: strs(labels),
+        assignees: Vec::new(),
+    }
+}
+
+fn open_issue(forge: &FakeForge, title: &str, labels: &[&str]) -> IssueInfo {
+    for label in labels {
+        forge
+            .label_ensure(&CallOptions::default(), &repo(), label)
+            .unwrap();
+    }
+    forge
+        .issue_open(
+            &CallOptions::default(),
+            &repo(),
+            &issue_request(title, labels),
+        )
+        .unwrap()
+}
+
+#[test]
+fn issue_args_exact() {
+    let fields = "number,url,title,body,state,labels,assignees,createdAt";
+    assert_eq!(
+        issue_list_args(&repo(), Some("alert"), 5),
+        strs(&[
+            "issue",
+            "list",
+            "--repo",
+            "acme/widgets",
+            "--state",
+            "open",
+            "--label",
+            "alert",
+            "--limit",
+            "5",
+            "--json",
+            fields
+        ])
+    );
+    assert_eq!(
+        issue_list_args(&repo(), None, 2),
+        strs(&[
+            "issue",
+            "list",
+            "--repo",
+            "acme/widgets",
+            "--state",
+            "open",
+            "--limit",
+            "2",
+            "--json",
+            fields
+        ])
+    );
+    assert_eq!(
+        issue_view_args(&repo(), 4),
+        strs(&[
+            "issue",
+            "view",
+            "4",
+            "--repo",
+            "acme/widgets",
+            "--json",
+            fields
+        ])
+    );
+    let request = IssueRequest {
+        title: "T".into(),
+        body: "secret body".into(),
+        labels: strs(&["a", "b"]),
+        assignees: strs(&["me"]),
+    };
+    let args = issue_open_args(&repo(), &request);
+    assert_eq!(
+        args,
+        strs(&[
+            "issue",
+            "create",
+            "--repo",
+            "acme/widgets",
+            "--title",
+            "T",
+            "--body-file",
+            "-",
+            "--label=a",
+            "--label=b",
+            "--assignee",
+            "me"
+        ])
+    );
+    let dashed = IssueRequest {
+        labels: strs(&["-x"]),
+        ..IssueRequest::default()
+    };
+    assert!(issue_open_args(&repo(), &dashed).contains(&"--label=-x".to_string()));
+    assert!(!args.iter().any(|arg| arg.contains("secret body")));
+    assert_eq!(
+        issue_edit_body_args(&repo(), 3),
+        strs(&[
+            "issue",
+            "edit",
+            "3",
+            "--repo",
+            "acme/widgets",
+            "--body-file",
+            "-"
+        ])
+    );
+    assert_eq!(
+        issue_comment_args(&repo(), 3),
+        strs(&[
+            "issue",
+            "comment",
+            "3",
+            "--repo",
+            "acme/widgets",
+            "--body-file",
+            "-"
+        ])
+    );
+    assert_eq!(
+        issue_close_args(&repo(), 3),
+        strs(&["issue", "close", "3", "--repo", "acme/widgets"])
+    );
+    assert_eq!(
+        label_ensure_args(&repo(), "alert"),
+        strs(&[
+            "label",
+            "create",
+            "--repo",
+            "acme/widgets",
+            "--force",
+            "--",
+            "alert"
+        ])
+    );
+    assert_eq!(
+        label_ensure_args(&repo(), "-x").last().map(String::as_str),
+        Some("-x")
+    );
+}
+
+#[test]
+fn probe_args_exact() {
+    assert_eq!(
+        probe_scopes_args(&repo()),
+        strs(&["api", "-i", "repos/acme/widgets"])
+    );
+    assert_eq!(
+        probe_ref_create_args(&repo()),
+        strs(&[
+            "api",
+            "-X",
+            "POST",
+            "repos/acme/widgets/git/refs",
+            "--input",
+            "-"
+        ])
+    );
+    let body = probe_ref_create_body();
+    assert!(body.contains(&"0".repeat(40)));
+    assert_eq!(
+        probe_secrets_key_args(&repo()),
+        strs(&["api", "repos/acme/widgets/actions/secrets/public-key"])
+    );
+    assert_eq!(
+        probe_hooks_args(&repo()),
+        strs(&["api", "repos/acme/widgets/hooks"])
+    );
+    assert_eq!(
+        probe_issues_args(&repo()),
+        strs(&["api", "repos/acme/widgets/issues?per_page=1"])
+    );
+}
+
+#[test]
+fn fake_issue_open_list_edit_comment_close() {
+    let forge = FakeForge::default();
+    let opts = CallOptions::default();
+    let first = open_issue(&forge, "first", &["alert"]);
+    let second = open_issue(&forge, "second", &["other"]);
+    let third = open_issue(&forge, "third", &["alert"]);
+    assert_eq!((first.number, second.number, third.number), (1, 2, 3));
+
+    let listed = forge.issue_list(&opts, &repo(), None, 10).unwrap();
+    assert_eq!(
+        listed.iter().map(|i| i.number).collect::<Vec<_>>(),
+        vec![3, 2, 1]
+    );
+    let alerts = forge.issue_list(&opts, &repo(), Some("alert"), 10).unwrap();
+    assert_eq!(alerts.len(), 2);
+    assert_eq!(forge.issue_list(&opts, &repo(), None, 1).unwrap().len(), 1);
+
+    forge
+        .issue_edit_body(&opts, &repo(), 1, "new body")
+        .unwrap();
+    assert_eq!(forge.issues(&repo())[0].body, "new body");
+    forge.issue_comment(&opts, &repo(), 1, "hello").unwrap();
+    forge.issue_close(&opts, &repo(), 1, Some("done")).unwrap();
+    assert_eq!(forge.issue_comments(&repo(), 1), strs(&["hello", "done"]));
+    let open = forge.issue_list(&opts, &repo(), None, 10).unwrap();
+    assert_eq!(open.len(), 2);
+    assert!(open.iter().all(|issue| issue.state == IssueState::Open));
+    assert_eq!(forge.issues(&repo())[0].state, IssueState::Closed);
+
+    assert_eq!(
+        forge.issue_comment(&opts, &repo(), 99, "x").unwrap_err(),
+        ForgeError::NotFound
+    );
+    let calls = forge.calls();
+    assert!(calls.iter().any(|call| call.method == "issue_close"));
+    assert!(
+        !calls
+            .iter()
+            .any(|call| call.args.iter().any(|a| a == "new body"))
+    );
+}
+
+#[test]
+fn fake_issue_injected_failures() {
+    let forge = FakeForge::default();
+    let opts = CallOptions::default();
+    forge.label_ensure(&opts, &repo(), "alert").unwrap();
+    for error in [
+        ForgeError::Offline,
+        ForgeError::NotFound,
+        ForgeError::Denied,
+        ForgeError::RateLimited { resets_at: Some(5) },
+    ] {
+        forge.inject_issue_failure(error.clone());
+        assert_eq!(
+            forge
+                .issue_open(&opts, &repo(), &issue_request("t", &["alert"]))
+                .unwrap_err(),
+            error
+        );
+    }
+    assert!(forge.issues(&repo()).is_empty());
+    forge.refuse_assignee(&repo(), "ghost");
+    let mut request = issue_request("t", &["alert"]);
+    request.assignees = strs(&["ghost"]);
+    assert_eq!(
+        forge.issue_open(&opts, &repo(), &request).unwrap_err(),
+        ForgeError::Other("could not assign user: 'ghost' not found".into())
+    );
+    assert_eq!(
+        forge
+            .issue_open(&opts, &repo(), &issue_request("t", &["missing"]))
+            .unwrap_err(),
+        ForgeError::NotFound
+    );
+    request.assignees = strs(&["me"]);
+    assert_eq!(
+        forge
+            .issue_open(&opts, &repo(), &request)
+            .unwrap()
+            .assignees,
+        strs(&["me"])
+    );
+}
+
+#[test]
+fn fake_missing_label_fails_open_until_ensured() {
+    let forge = FakeForge::default();
+    let opts = CallOptions::default();
+    let request = issue_request("t", &["alert"]);
+    assert_eq!(
+        forge.issue_open(&opts, &repo(), &request).unwrap_err(),
+        ForgeError::NotFound
+    );
+    forge.label_ensure(&opts, &repo(), "alert").unwrap();
+    assert!(forge.issue_open(&opts, &repo(), &request).is_ok());
+}
+
+#[test]
+fn fake_token_probe_classification() {
+    let forge = FakeForge::default();
+    let opts = CallOptions::default();
+    assert!(forge.token_probe(&opts, &repo()).is_err());
+    let issues_only = TokenScope {
+        issues: true,
+        ..TokenScope::default()
+    };
+    forge.set_token_scope(&repo(), issues_only);
+    let scope = forge.token_probe(&opts, &repo()).unwrap();
+    assert!(scope.usable() && !scope.broader());
+    forge.inject_issue_failure(ForgeError::Forbidden);
+    assert_eq!(
+        forge.token_probe(&opts, &repo()).unwrap_err(),
+        ForgeError::Forbidden
+    );
+}
+
+#[test]
+fn token_scope_broader() {
+    let base = TokenScope {
+        issues: true,
+        ..TokenScope::default()
+    };
+    assert!(!base.broader());
+    let cases = [
+        TokenScope {
+            contents_write: true,
+            ..base.clone()
+        },
+        TokenScope {
+            secrets_read: true,
+            ..base.clone()
+        },
+        TokenScope {
+            administration: true,
+            ..base.clone()
+        },
+        TokenScope {
+            unknown: true,
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["repo"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["gist", "public_repo"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["workflow"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["admin:org"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["delete_repo"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["gist"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["read:user", "write:packages"]),
+            ..base.clone()
+        },
+        TokenScope {
+            classic_scopes: strs(&["a-scope-github-adds-later"]),
+            ..base
+        },
+    ];
+    for case in cases {
+        assert!(case.broader(), "{case:?}");
+    }
+    let harmless = TokenScope {
+        classic_scopes: strs(&["read:user", "user:email"]),
+        ..base
+    };
+    assert!(!harmless.broader());
+    assert!(!TokenScope::default().usable());
+}
+
+fn answers(
+    ref_create: crate::gh::ProbeAnswer,
+    secrets_key: crate::gh::ProbeAnswer,
+    hooks: crate::gh::ProbeAnswer,
+    issues: crate::gh::ProbeAnswer,
+) -> crate::gh::ProbeAnswers {
+    crate::gh::ProbeAnswers {
+        scopes: crate::gh::ProbeAnswer::Allowed,
+        classic_scopes: Vec::new(),
+        ref_create,
+        secrets_key,
+        hooks,
+        issues,
+    }
+}
+
+#[test]
+fn probe_answer_sorting() {
+    use crate::gh::{ProbeAnswer, probe_answer};
+    assert_eq!(probe_answer(Ok(String::new())), Ok(ProbeAnswer::Allowed));
+    assert_eq!(
+        probe_answer(Err(ForgeError::Forbidden)),
+        Ok(ProbeAnswer::Missing)
+    );
+    assert_eq!(
+        probe_answer(Err(ForgeError::NotFound)),
+        Ok(ProbeAnswer::Missing)
+    );
+    assert_eq!(
+        probe_answer(Err(ForgeError::Other(
+            "gh: Validation Failed (HTTP 422)".into()
+        ))),
+        Ok(ProbeAnswer::Validation)
+    );
+    assert_eq!(
+        probe_answer(Err(ForgeError::Other("HTTP 500".into()))),
+        Ok(ProbeAnswer::Unknown)
+    );
+    assert_eq!(
+        probe_answer(Err(ForgeError::Other(
+            "request 4221 failed (HTTP 500)".into()
+        ))),
+        Ok(ProbeAnswer::Unknown)
+    );
+    assert_eq!(
+        probe_answer(Err(ForgeError::Offline)),
+        Err(ForgeError::Offline)
+    );
+    assert_eq!(
+        probe_answer(Err(ForgeError::Denied)),
+        Err(ForgeError::Denied)
+    );
+}
+
+#[test]
+fn issue_from_request_uses_printed_url() {
+    let request = IssueRequest {
+        title: "T".into(),
+        body: "B".into(),
+        labels: strs(&["a"]),
+        assignees: strs(&["me"]),
+    };
+    let info = crate::gh::issue_from_request(
+        12,
+        "Creating issue\nhttps://github.com/acme/widgets/issues/12\n",
+        &request,
+    );
+    assert_eq!(info.number, 12);
+    assert_eq!(info.url, "https://github.com/acme/widgets/issues/12");
+    assert_eq!(info.title, "T");
+    assert_eq!(info.labels, strs(&["a"]));
+    assert_eq!(info.state, IssueState::Open);
+    assert!(info.created_at.is_empty());
+}
+
+#[test]
+fn probe_scope_from_answers() {
+    use crate::gh::{ProbeAnswer::*, scope_from_answers};
+    let scope = scope_from_answers(answers(Missing, Missing, Missing, Allowed));
+    assert!(scope.usable() && !scope.broader());
+    let scope = scope_from_answers(answers(Validation, Missing, Missing, Allowed));
+    assert!(scope.contents_write && scope.broader());
+    let scope = scope_from_answers(answers(Missing, Allowed, Missing, Allowed));
+    assert!(scope.secrets_read && scope.broader());
+    let scope = scope_from_answers(answers(Missing, Missing, Allowed, Allowed));
+    assert!(scope.administration && scope.broader());
+    let scope = scope_from_answers(answers(Missing, Missing, Unknown, Allowed));
+    assert!(scope.unknown && scope.broader());
+    let scope = scope_from_answers(answers(Missing, Validation, Missing, Allowed));
+    assert!(scope.unknown && scope.broader());
+    let mut classic = answers(Missing, Missing, Missing, Allowed);
+    classic.classic_scopes = strs(&["repo"]);
+    let scope = scope_from_answers(classic);
+    assert!(scope.broader() && !scope.unknown);
+    let scope = scope_from_answers(answers(Missing, Missing, Missing, Missing));
+    assert!(!scope.usable());
+}
+
+#[test]
+fn scopes_header_parsing() {
+    use crate::gh::scopes_from_headers;
+    let out = "HTTP/2.0 200 OK\nX-Oauth-Scopes: repo, gist\nContent-Type: x\n\n{\"a\":\"X-OAuth-Scopes: nope\"}";
+    assert_eq!(scopes_from_headers(out), strs(&["repo", "gist"]));
+    assert!(scopes_from_headers("HTTP/2.0 200 OK\n\n{}").is_empty());
+    assert!(scopes_from_headers("HTTP/2.0 200 OK\nX-OAuth-Scopes: \n\n").is_empty());
+}
+
+#[test]
+fn gh_forge_token_probe_with_script() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"
+case "$*" in
+  "api -i repos/acme/widgets") printf 'HTTP/2.0 200 OK\nX-OAuth-Scopes: gist\n\n{}'; exit 0;;
+  *git/refs*) cat >/dev/null; echo "gh: Validation Failed (HTTP 422)" >&2; exit 1;;
+  *public-key*|*hooks*) echo "gh: Not Found (HTTP 404)" >&2; exit 1;;
+  *issues*) echo '[]'; exit 0;;
+esac
+echo "unexpected $*" >&2; exit 2
+"#;
+    let forge = script_forge(&dir, script, Duration::from_secs(10));
+    let scope = forge.token_probe(&CallOptions::default(), &repo()).unwrap();
+    assert!(scope.issues && scope.contents_write && !scope.secrets_read);
+    assert_eq!(scope.classic_scopes, strs(&["gist"]));
+    assert!(scope.broader());
+}
+
+#[test]
+fn gh_forge_issue_open_sends_body_on_stdin() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = r#"
+case "$1 $2" in
+  "issue create") body=$(cat); echo "https://github.com/acme/widgets/issues/7"; test "$body" = "the body" || exit 3;;
+  "issue view") echo '{"number":7,"url":"u","title":"T","body":"the body","state":"OPEN","labels":[{"name":"alert"}],"assignees":[{"login":"me"}],"createdAt":"2026-01-01T00:00:00Z"}';;
+  *) exit 2;;
+esac
+"#;
+    let forge = script_forge(&dir, script, Duration::from_secs(10));
+    let issue = forge
+        .issue_open(
+            &CallOptions::default(),
+            &repo(),
+            &IssueRequest {
+                title: "T".into(),
+                body: "the body".into(),
+                labels: strs(&["alert"]),
+                assignees: strs(&["me"]),
+            },
+        )
+        .unwrap();
+    assert_eq!(issue.number, 7);
+    assert_eq!(issue.state, IssueState::Open);
+    assert_eq!(issue.labels, strs(&["alert"]));
+    assert_eq!(issue.assignees, strs(&["me"]));
 }

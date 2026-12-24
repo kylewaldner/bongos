@@ -579,13 +579,14 @@ pub struct BranchVariables {
 
 /// The rule for what a branch node does not receive: every variable bound to a declared code
 /// repository's token (or read token) or to an engine-only secret of `settings` (the project
-/// token, the wake token and the Actions credential) is dropped; the rest are kept, in order.
+/// token, the wake token, the Actions credential and, with alerts on, the alert token) is dropped;
+/// the rest are kept, in order.
 pub fn branch_dropped(
     settings: &HostedSettings,
     repositories: &[DeclaredRepository],
     variables: &[Variable],
 ) -> BranchVariables {
-    let mut withheld = engine_only_names(&settings.tokens);
+    let mut withheld = engine_only_names(settings);
     for repository in repositories {
         withheld.extend(repository.token.as_deref());
         withheld.extend(repository.read_token.as_deref());
