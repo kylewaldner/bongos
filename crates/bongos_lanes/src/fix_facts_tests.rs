@@ -52,6 +52,8 @@ fn item(seq: u64, state: ItemState, before: &[&str]) -> Item {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     }
 }
 

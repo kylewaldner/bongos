@@ -24,6 +24,34 @@ pub trait TaskFacts {
     fn waits_on(&self, task: &str) -> Vec<String>;
     /// The leaves under `task`; the leaf itself for a leaf.
     fn leaves(&self, task: &str) -> Vec<String>;
+    /// The task groups in flight, in the order a fix should meet them. Facts that know no
+    /// groups keep this default.
+    fn groups_in_flight(&self) -> Vec<GroupInFlight> {
+        Vec::new()
+    }
+}
+
+/// A task group that is running, as far as the area wait is concerned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupInFlight {
+    /// The group's task id.
+    pub task: String,
+    pub name: String,
+    /// The area tags the group touches.
+    pub areas: BTreeSet<String>,
+    /// The files the group changed so far; `None` when not known.
+    pub changed: Option<Vec<String>>,
+    /// A parked group holds no fix.
+    pub parked: bool,
+}
+
+/// What met between a fix and a group in flight.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AreaMeet {
+    /// An area tag both name.
+    Area(String),
+    /// A path glob (or file) of the fix that matches a file the group changed.
+    Path(String),
 }
 
 /// What the links say about every item and task. The plan never orders items: a pull takes the
@@ -56,6 +84,12 @@ pub enum FixWait {
     AfterItem { name: String, exhausted: bool },
     /// A live fix names it in its `before` list.
     ItemBefore { name: String },
+    /// A group in flight, not parked, meets it by area or path.
+    AreaGroup {
+        task: String,
+        name: String,
+        by: AreaMeet,
+    },
 }
 
 impl fmt::Display for FixWait {
@@ -71,6 +105,16 @@ impl fmt::Display for FixWait {
                 exhausted: true,
             } => write!(f, "after exhausted fix {name}"),
             FixWait::ItemBefore { name } => write!(f, "fix {name} comes before it"),
+            FixWait::AreaGroup {
+                name,
+                by: AreaMeet::Area(tag),
+                ..
+            } => write!(f, "waits for task {name} (area {tag})"),
+            FixWait::AreaGroup {
+                name,
+                by: AreaMeet::Path(glob),
+                ..
+            } => write!(f, "waits for task {name} (path {glob})"),
         }
     }
 }
@@ -125,6 +169,11 @@ fn task_name(facts: &dyn TaskFacts, link: &Link) -> String {
 pub fn plan(items: &[Item], facts: &dyn TaskFacts) -> FixPlan {
     let by_id: BTreeMap<&str, &Item> = items.iter().map(|item| (item.id.as_str(), item)).collect();
     let mut fix_plan = FixPlan::default();
+    let groups = if items.iter().any(|item| !item.areas.is_empty() || !item.paths.is_empty()) {
+        facts.groups_in_flight()
+    } else {
+        Vec::new()
+    };
 
     for item in items {
         let standing = if item.state != ItemState::Open {
@@ -165,6 +214,9 @@ pub fn plan(items: &[Item], facts: &dyn TaskFacts) -> FixPlan {
                     });
                 }
             }
+            if let Some(wait) = area_wait(item, &groups) {
+                waits.push(wait);
+            }
             if waits.is_empty() {
                 ItemStanding::Pickable
             } else {
@@ -193,6 +245,59 @@ pub fn plan(items: &[Item], facts: &dyn TaskFacts) -> FixPlan {
         }
     }
     fix_plan
+}
+
+/// The first group, in the order given, that is not parked and meets the item.
+fn area_wait(item: &Item, groups: &[GroupInFlight]) -> Option<FixWait> {
+    if item.areas.is_empty() && item.paths.is_empty() {
+        return None;
+    }
+    groups.iter().filter(|group| !group.parked).find_map(|group| {
+        let by = item
+            .areas
+            .iter()
+            .find(|area| group.areas.contains(*area))
+            .map(|area| AreaMeet::Area(area.clone()))
+            .or_else(|| {
+                let changed = group.changed.as_ref()?;
+                item.paths
+                    .iter()
+                    .find(|glob| changed.iter().any(|file| glob_matches(glob, file)))
+                    .map(|glob| AreaMeet::Path(glob.clone()))
+            })?;
+        Some(FixWait::AreaGroup {
+            task: group.task.clone(),
+            name: group.name.clone(),
+            by,
+        })
+    })
+}
+
+/// Whether `glob` matches the whole of `path`: `*` matches within one path segment, `**` across
+/// segments, `?` one character that is not `/`.
+pub fn glob_matches(glob: &str, path: &str) -> bool {
+    fn go(glob: &[u8], path: &[u8]) -> bool {
+        match glob.split_first() {
+            None => path.is_empty(),
+            Some((b'*', rest)) => {
+                if let Some(rest) = rest.strip_prefix(b"*") {
+                    // `**/` also matches no directory at all.
+                    let rest = rest.strip_prefix(b"/").unwrap_or(rest);
+                    (0..=path.len()).any(|at| go(rest, &path[at..]))
+                } else {
+                    let end = path.iter().position(|b| *b == b'/').unwrap_or(path.len());
+                    (0..=end).any(|at| go(rest, &path[at..]))
+                }
+            }
+            Some((b'?', rest)) => path
+                .split_first()
+                .is_some_and(|(b, tail)| *b != b'/' && go(rest, tail)),
+            Some((c, rest)) => path
+                .split_first()
+                .is_some_and(|(b, tail)| b == c && go(rest, tail)),
+        }
+    }
+    go(glob.as_bytes(), path.as_bytes())
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]

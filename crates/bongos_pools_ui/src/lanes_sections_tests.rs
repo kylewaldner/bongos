@@ -308,6 +308,8 @@ pub(crate) fn item(queue: &str, seq: u64, state: ItemState, pushed: &str) -> Ite
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     }
 }
 
