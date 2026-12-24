@@ -5,13 +5,17 @@
 //! claim ends through the lane's give-back, which files it, so it is not filed here a second time.
 //! Repeat failures of one cause fold into the live item through the sink's signature.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use bongos_forge::RunInfo;
+use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::healing::{Filed, StopFacts, StopSink, StopSource};
 use bongos_pools_model::RunResult;
+use bongos_workflow::WorkflowsSettings;
 use gpui::App;
+use settings::Settings as _;
 
 /// The class a failed trigger run is filed under.
 pub const TRIGGER_RUN_CLASS: &str = "trigger_run";
@@ -144,4 +148,94 @@ pub fn file_failed_pass_runs(
             file_failed_run(gate(), &failed)
         })
         .collect()
+}
+
+/// The sink of a [`PassStops`], shared by the gates it makes.
+type SharedSink = Arc<Mutex<Box<dyn StopSink + Send>>>;
+
+/// A gate's sink over a shared one.
+struct SharedStopSink(SharedSink);
+
+impl StopSink for SharedStopSink {
+    fn file(&mut self, stop: &StopFacts) -> Result<Filed, String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .file(stop)
+    }
+}
+
+/// The hosted pass's filing of its own failed trigger runs: the gate in force for the pass, and
+/// the runs it filed already, so a run is filed once.
+pub struct PassStops {
+    sink: Option<SharedSink>,
+    project_writes: bool,
+    seen: BTreeSet<u64>,
+}
+
+impl PassStops {
+    pub fn new(gate: StopGate) -> PassStops {
+        PassStops {
+            sink: gate.sink.map(|sink| Arc::new(Mutex::new(sink))),
+            project_writes: gate.project_writes,
+            seen: BTreeSet::new(),
+        }
+    }
+
+    /// Files each new failed run of `own` (run id to the trigger it ran for) among `runs`; the
+    /// runs filed.
+    pub fn file(&mut self, runs: &[RunInfo], own: &BTreeMap<u64, String>) -> Vec<Filed> {
+        let mut by_trigger: BTreeMap<&str, BTreeSet<u64>> = BTreeMap::new();
+        for (run, trigger) in own {
+            by_trigger.entry(trigger).or_default().insert(*run);
+        }
+        let PassStops {
+            sink,
+            project_writes,
+            seen,
+        } = self;
+        let mut filed = Vec::new();
+        for (trigger, ids) in by_trigger {
+            filed.extend(file_failed_pass_runs(runs, &ids, seen, trigger, || {
+                StopGate {
+                    sink: sink
+                        .clone()
+                        .map(|sink| Box::new(SharedStopSink(sink)) as Box<dyn StopSink + Send>),
+                    project_writes: *project_writes,
+                }
+            }));
+        }
+        filed
+    }
+}
+
+/// The hosted settings of a project as this process last read them.
+pub type HostedSettingsOf = Rc<dyn Fn(&str, &App) -> Option<HostedSettings>>;
+
+/// The gate of the app's triggers of `project`: `workflows.project_writes`, and the sink the
+/// project's stops are filed through under its `[self_healing]` table as `hosted` last read it
+/// (none while either is off, so the queues are not even asked for).
+pub fn app_stop_gate(project: String, hosted: HostedSettingsOf) -> StopGateSource {
+    Rc::new(move |cx| {
+        let project_writes =
+            WorkflowsSettings::try_get(cx).is_some_and(|settings| settings.project_writes);
+        let sink = if project_writes {
+            let hosted = hosted(&project, cx);
+            let unattended = hosted
+                .as_ref()
+                .is_some_and(|hosted| hosted.approvals.unattended);
+            let healing = hosted.map(|hosted| hosted.self_healing).unwrap_or_default();
+            if healing.enabled {
+                bongos_lanes::github_host::stop_sink(&project, &healing, unattended, cx)
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        StopGate {
+            sink,
+            project_writes,
+        }
+    })
 }

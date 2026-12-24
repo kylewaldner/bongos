@@ -8,25 +8,68 @@ use std::sync::{Arc, Mutex};
 
 use bongos_forge::RunInfo;
 use bongos_hosted_model::healing::{Filed, StopFacts, StopSink, StopSource};
+use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_lanes::JobEngine;
-use bongos_workflow::RunStatus;
-use gpui::TestAppContext;
+use bongos_workflow::{RunStatus, WorkflowsSettings};
+use gpui::{BorrowAppContext as _, TestAppContext};
+use settings::{Settings as _, SettingsStore};
 
 use crate::queue_links_tests::bench as queue_bench;
 use crate::queues_tests::items;
 use crate::self_healing::PoolsStopSink;
 use crate::self_healing_tests::{FIXES, local_queues};
 use crate::trigger_stops::{
-    FailedRun, StopGate, StopGateSource, file_failed_pass_runs, file_failed_run, stop_facts,
+    FailedRun, StopGate, StopGateSource, app_stop_gate, file_failed_pass_runs, file_failed_run,
+    stop_facts,
 };
 use crate::triggers_tests::{Bench, file, hours, nightly};
 
-type Seen = Arc<Mutex<Vec<StopFacts>>>;
+pub(crate) type Seen = Arc<Mutex<Vec<StopFacts>>>;
 
 /// A sink that records what it is asked to file, and fails when `fail` says so.
-struct Recording {
-    seen: Seen,
-    fail: bool,
+pub(crate) struct Recording {
+    pub(crate) seen: Seen,
+    pub(crate) fail: bool,
+}
+
+/// Sets `workflows.project_writes` in the settings the gates read.
+pub(crate) fn set_project_writes(cx: &mut TestAppContext, on: bool) {
+    cx.update(|cx| {
+        if !cx.has_global::<SettingsStore>() {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            WorkflowsSettings::register(cx);
+        }
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.workflows.get_or_insert_default().project_writes = Some(on);
+            });
+        });
+    });
+}
+
+/// Makes the stop sink a recording one into `seen`, and counts the sinks asked for, with the
+/// project each was asked for.
+pub(crate) fn set_recording_sink(seen: &Seen, cx: &mut TestAppContext) -> Arc<Mutex<Vec<String>>> {
+    let asked = Arc::new(Mutex::new(Vec::new()));
+    let (seen, counted) = (seen.clone(), asked.clone());
+    cx.update(|cx| {
+        bongos_lanes::github_host::set_stop_sink(
+            Rc::new(move |project, settings, _, _| {
+                assert!(
+                    settings.enabled,
+                    "a sink is asked for only with self-healing on"
+                );
+                counted.lock().unwrap().push(project.to_string());
+                Some(Box::new(Recording {
+                    seen: seen.clone(),
+                    fail: false,
+                }) as Box<dyn StopSink + Send>)
+            }),
+            cx,
+        )
+    });
+    asked
 }
 
 impl StopSink for Recording {
@@ -263,4 +306,47 @@ fn the_hosted_pass_files_its_own_failed_trigger_run_once() {
         gate(&seen, true, false, false)
     });
     assert!(off.is_empty(), "project writes off");
+}
+
+// The app's gate, as the app sets it on its triggers: a failed trigger run is filed through the
+// stop sink under the project's hosted settings with `workflows.project_writes` on; with either
+// off nothing is filed and no sink is even asked for.
+#[gpui::test]
+fn the_app_gate_files_through_the_stop_sink_under_the_hosted_settings(cx: &mut TestAppContext) {
+    let seen = Seen::default();
+    let asked = set_recording_sink(&seen, cx);
+    for (project_writes, healing, filed) in [(true, true, 1), (false, true, 0), (true, false, 0)] {
+        seen.lock().unwrap().clear();
+        asked.lock().unwrap().clear();
+        set_project_writes(cx, project_writes);
+        let mut hosted = HostedSettings::default();
+        if healing {
+            hosted.self_healing = SelfHealing::on_for_tests("fixes");
+        }
+        let bench = Bench::new("p", &file(&[nightly("")]), cx);
+        bench.triggers.set_stop_gate(app_stop_gate(
+            "p".to_string(),
+            Rc::new(move |project, _| (project == "p").then(|| hosted.clone())),
+        ));
+        cx.update(|cx| bench.triggers.observe_runs(cx));
+        bench.at(hours(3));
+        bench.sweep(cx);
+        let run = bench.last_run("nightly");
+        fail_run(&bench, &run, cx);
+
+        let recorded = seen.lock().unwrap().clone();
+        let case = format!("project_writes {project_writes}, self-healing {healing}");
+        assert_eq!(recorded.len(), filed, "{case}");
+        assert_eq!(asked.lock().unwrap().len(), filed, "{case}");
+        if filed == 1 {
+            assert_eq!(recorded[0].run.as_deref(), Some(run.as_str()));
+            assert_eq!(
+                recorded[0].source,
+                StopSource::Trigger {
+                    trigger: "nightly".to_string()
+                }
+            );
+            assert_eq!(asked.lock().unwrap().as_slice(), ["p"]);
+        }
+    }
 }

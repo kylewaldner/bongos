@@ -124,6 +124,10 @@ impl Bench {
             tasks: Arc::new(self.tasks.clone()),
             tolerance_minutes: 30,
             zone: utc_zone(),
+            stops: crate::trigger_stops::PassStops::new(crate::trigger_stops::StopGate {
+                sink: None,
+                project_writes: false,
+            }),
         };
         (sweep, asked)
     }
@@ -591,6 +595,7 @@ fn a_run_ended_trigger_fires_once_per_ended_run() {
             .due_in(&SweepInput {
                 now: 1,
                 runs: Some(runs),
+                own_runs: &BTreeMap::new(),
             })
             .unwrap()
     };
@@ -598,7 +603,11 @@ fn a_run_ended_trigger_fires_once_per_ended_run() {
     // A listing cut short judges nothing and records nothing.
     assert!(
         sweep
-            .due_in(&SweepInput { now: 1, runs: None })
+            .due_in(&SweepInput {
+                now: 1,
+                runs: None,
+                own_runs: &BTreeMap::new(),
+            })
             .unwrap()
             .is_empty()
     );
@@ -1121,5 +1130,151 @@ mod fix_queue_pass {
             );
             assert!(remote.body(&queue_key(QUEUE).unwrap()).is_some());
         }
+    }
+
+    /// The pass with the trigger step alone, as the hosted pass seams run it.
+    struct TriggersOnly(bongos_lanes::github_host::PassTriggers);
+
+    impl PassSeams for TriggersOnly {
+        fn triggers(&mut self, input: &SeamInput) -> SeamReport {
+            bongos_hosted::triggers::HostedTriggers {
+                sweep: &mut *self.0.sweep,
+                effects: &*self.0.effects,
+            }
+            .triggers(input)
+        }
+    }
+
+    /// The claimed firing record of trigger `trigger`, claimed by run `run`.
+    fn claimed_firing(remote: &FakeRemote, trigger: &str, run: u64) {
+        let record = bongos_hosted::triggers::FiringRecord {
+            trigger: trigger.to_string(),
+            due: run,
+            inputs: Default::default(),
+            claimed: Some(bongos_hosted::triggers::FiringClaim {
+                engine: "hosted-trigger-1".to_string(),
+                run_id: run.to_string(),
+            }),
+        };
+        remote.put(
+            bongos_hosted::triggers::firing_key(&format!("{trigger}-{run}")),
+            &record.to_toml_string(),
+        );
+    }
+
+    /// One pass over `remote` whose lane runs list as `runs`, its trigger step made as the
+    /// pass's factory makes it, with its stop gate.
+    fn trigger_pass(
+        remote: &Arc<FakeRemote>,
+        runs: Vec<bongos_forge::RunInfo>,
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut hosted = HostedSettings::default();
+        hosted.self_healing = SelfHealing::on_for_tests(QUEUE);
+        let request = bongos_lanes::github_host::PassTriggersRequest {
+            project: "p".to_string(),
+            engine: engine(DISPATCHER_ENGINE),
+            state: remote.clone(),
+            retry: RetryPolicy::default(),
+            triggers_text: String::new(),
+            queues_text: String::new(),
+            tasks: Vec::new(),
+            repositories: Vec::new(),
+            self_healing: hosted.self_healing.clone(),
+            unattended_approvals: false,
+        };
+        let triggers = cx.update(|cx| {
+            let stops = crate::hosted_pass::pass_stop_gate(&request, cx);
+            crate::hosted_pass::pass_triggers(
+                request,
+                crate::TriggerLimits::default(),
+                Default::default(),
+                Vec::new(),
+                stops,
+                cx.background_executor(),
+            )
+        });
+        let options = PassOptions {
+            engine: DISPATCHER_ENGINE.to_string(),
+            report_only: false,
+            now: NOW,
+            settings: hosted,
+            kinds: vec!["trigger".to_string()],
+            task_ids: vec!["t1".to_string()],
+            repo: RepoRef::parse("owner/project").unwrap(),
+            git_ref: "main".to_string(),
+            call: CallOptions::default(),
+            queues: Vec::new(),
+        };
+        let forge = FakeForge::new();
+        forge.default_runs_list(Ok(runs));
+        run_pass(
+            &RemoteStore(remote.clone()),
+            &*forge,
+            &mut TriggersOnly(triggers),
+            &|_| Default::default(),
+            &options,
+        )
+        .unwrap();
+    }
+
+    // The pass files its own trigger run that ended failed as a stop, once, through the stop sink
+    // and with `workflows.project_writes` on: not a success, not a run a task claim names (the
+    // give-back files that one), and not again on the next pass, which no longer holds its claimed
+    // firing record.
+    #[gpui::test]
+    fn the_pass_files_its_own_failed_trigger_run_once(cx: &mut gpui::TestAppContext) {
+        let seen = crate::trigger_stops_tests::Seen::default();
+        let asked = crate::trigger_stops_tests::set_recording_sink(&seen, cx);
+        crate::trigger_stops_tests::set_project_writes(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        for run in [42, 43, 44] {
+            claimed_firing(&remote, "nightly", run);
+        }
+        remote.put(
+            RecordKey::Task("t1".to_string()),
+            "lane = \"trigger-1\"\nengine = \"hosted-trigger-1\"\n\
+             [run]\nrun_id = \"43\"\nattempt = 1\nurl = \"u\"\n",
+        );
+        let runs = vec![
+            super::run(42, "completed", Some("failure")),
+            super::run(43, "completed", Some("failure")),
+            super::run(44, "completed", Some("success")),
+        ];
+
+        trigger_pass(&remote, runs.clone(), cx);
+        let filed = seen.lock().unwrap().clone();
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0].run.as_deref(), Some("42"));
+        assert_eq!(filed[0].class, crate::trigger_stops::TRIGGER_RUN_CLASS);
+        assert_eq!(
+            filed[0].source,
+            bongos_hosted_model::healing::StopSource::Trigger {
+                trigger: "nightly".to_string()
+            }
+        );
+        assert_eq!(asked.lock().unwrap().as_slice(), ["p"]);
+        assert_eq!(
+            remote.body(&bongos_hosted::triggers::firing_key("nightly-42")),
+            None,
+            "the ended run's firing record is gone"
+        );
+
+        claimed_firing(&remote, "nightly", 45);
+        trigger_pass(&remote, runs.clone(), cx);
+        assert_eq!(seen.lock().unwrap().len(), 1, "filed once");
+
+        // With `workflows.project_writes` off nothing is filed and no sink is asked for.
+        crate::trigger_stops_tests::set_project_writes(cx, false);
+        claimed_firing(&remote, "nightly", 46);
+        let mut more = runs;
+        more.push(super::run(46, "completed", Some("failure")));
+        trigger_pass(&remote, more, cx);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(
+            asked.lock().unwrap().len(),
+            2,
+            "the off pass asked for no sink"
+        );
     }
 }
