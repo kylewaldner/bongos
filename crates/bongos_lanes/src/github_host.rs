@@ -3348,12 +3348,15 @@ fn paths_note(item: &bongos_pools_model::Item) -> &'static str {
 
 /// Plans the links of the queue records of `queues` in `records` over `graph`. A record that
 /// cannot be parsed is skipped and named; a fix is free when the links let it go, nothing holds
-/// it and no `after` item of it is outside what was read (as a remote take judges it).
+/// it and no `after` item of it is outside what was read (as a remote take judges it). `parked`
+/// leaves count as parked and `moving` tasks (claimed by a lane, a hosted job's say) as started,
+/// since this engine's graph sees neither.
 pub(crate) fn queue_fixes(
     queues: &HostedQueues,
     records: &Records,
     graph: &bongos_lanes_model::PickGraph,
     parked: BTreeSet<bongos_lanes_model::TaskId>,
+    moving: BTreeSet<bongos_lanes_model::TaskId>,
 ) -> QueueFixes {
     use bongos_pools_model::links::item_name;
     use bongos_pools_model::{ItemStanding, LinkKind};
@@ -3376,7 +3379,7 @@ pub(crate) fn queue_fixes(
     }
     let items: Vec<bongos_pools_model::Item> =
         read.iter().map(|(_, entry)| entry.item.clone()).collect();
-    let plan = crate::fix_facts::queue_plan_parked(graph, &items, parked);
+    let plan = crate::fix_facts::queue_plan_claimed(graph, &items, parked, moving);
     fixes.holds = crate::fix_facts::fix_holds(&plan);
     let known: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     for (queue, entry) in &read {
@@ -3546,7 +3549,8 @@ pub(crate) fn hosted_explain(
                 );
             }
         }
-        let fixes = queue_fixes(&queues, records, graph, parked);
+        let moving: BTreeSet<TaskId> = holders.keys().cloned().collect();
+        let fixes = queue_fixes(&queues, records, graph, parked, moving);
         *queues
             .lines
             .lock()
