@@ -378,7 +378,7 @@ fn the_installed_view_reports_profile_installed_mode(cx: &mut TestAppContext) {
         let _ = AppState::test(cx);
         editor::init(cx);
     });
-    let harness = crate::lane_source_tests::Harness::new(cx);
+    let harness = bongos_project_profile::test_support::Harness::new(cx);
     let (_root, cx) = cx.add_window_view(|_, _| Root);
     let source = harness.source;
     let view = cx.update(|window, cx| {
