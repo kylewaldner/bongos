@@ -1123,6 +1123,7 @@ max_attempts = 3
             fan: FanSettings::default(),
             self_healing: SelfHealing::default(),
             approvals: Approvals::default(),
+            alerts: Alerts::default(),
             lines: KeyLines::default(),
         };
         assert_eq!(parsed, expected);
