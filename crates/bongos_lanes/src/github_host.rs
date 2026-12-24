@@ -278,6 +278,10 @@ pub struct PassTriggersRequest {
     /// The tasks of the graph at that commit, for the `task_done` and `all_done` conditions.
     pub tasks: Vec<bongos_pools_model::TaskFacts>,
     pub repositories: Vec<Repository>,
+    /// The `[self_healing]` table and `approvals.unattended`, for the sink a failed trigger run of
+    /// the pass's own is filed through.
+    pub self_healing: bongos_hosted_model::SelfHealing,
+    pub unattended_approvals: bool,
 }
 
 /// What the conditions of the triggers read of each task of `graph`: its work kind, its
@@ -755,6 +759,11 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             &loaded.plan,
             loaded.options.project_repository.as_ref(),
         ));
+        // A workflow's writes to the project are scrubbed with the same scrub: secrets never
+        // land in a document, and no log, result or refusal of a write names a private
+        // repository. Set on the hosted job only (this verb), never on the desktop.
+        let scrub = process_scrub().map_err(|error| anyhow!("{error}"))?;
+        cx.update(|cx| crate::hosted_write_filter::install(scrub.clone(), cx));
         let headless = std::env::current_exe().context("finding this executable")?;
         let repositories: Vec<Repository> = loaded
             .plan
@@ -771,6 +780,43 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             .map_err(|error| anyhow!("{error}"))?;
         if let Some(token) = loaded.hosted.tokens.project.as_deref() {
             checkouts::configure_checkout(&repo.location().repository, token, &headless).await?;
+            // The documents view of this job's runs is fetched from the project repository with
+            // the project token; it is read only while `workflows.project_writes` is on.
+            let url = repo
+                .git()
+                .run(
+                    &repo.location().repository,
+                    &["remote", "get-url", "origin"],
+                )
+                .await
+                .ok()
+                .map(|url| url.trim().to_string())
+                .filter(|url| !url.is_empty());
+            // With a project token, documents are never read from the local main instead. The
+            // git error is left out: it may name the remote with its credentials.
+            let Some(url) = url else {
+                anyhow::bail!(
+                    "the project repository at {} has no origin URL to read its documents from",
+                    repo.location().repository.display()
+                );
+            };
+            let documents = bongos_hosted::documents_view::ProjectDocuments::new(
+                paths::state_dir(),
+                &url,
+                token,
+                &headless,
+                &clones,
+            )
+            .map_err(|error| anyhow!("{}", scrub.text(&error.to_string())))?
+            .scrubbed(scrub);
+            cx.update(|cx| {
+                bongos_workflow::project_writes::set_documents_source(
+                    Arc::new(
+                        bongos_workflow::documents_source::HostedDocumentsSource::new(documents),
+                    ),
+                    cx,
+                )
+            });
         }
         Ok(json!({
             "message": format!("prepared: {} code repositories", clones.len())
@@ -939,6 +985,8 @@ struct PushTarget {
     target: bongos_work_engine::branch_sync::SyncTarget,
     branch: String,
     work: Option<bongos_work_engine::branch_sync::RunWork>,
+    /// What the last snapshot of `work` must not hold: the job's documents view and writes.
+    guard: bongos_work_engine::branch_sync::SnapshotGuard,
 }
 
 /// The last run of a task as the give-back read it: what its stop facts are made of.
@@ -1174,6 +1222,7 @@ impl GiveBackSeams for HostGiveBack {
             branch: push.branch.clone(),
             work: push.work.clone(),
             succeeded: false,
+            guard: push.guard.clone(),
         };
         // A last snapshot that fails is a failed push: the claim is not released after it.
         smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
@@ -1442,6 +1491,12 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             })
             .into_iter()
             .collect();
+        // The run of the lane's own job: its record's directory holds its documents view.
+        let local_run: Option<String> = state
+            .lanes
+            .get(&lane)
+            .and_then(|record| record.job.as_ref())
+            .map(|job| job.run_id.clone());
         let mut tasks = local.clone();
         if let Ok(Some(held)) = &held {
             tasks.push(held.task.clone());
@@ -1476,16 +1531,35 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                 else {
                     continue;
                 };
-                let work = local
-                    .contains(task)
+                let is_local = local.contains(task);
+                let work = is_local
                     .then(|| crate::job_trees::job_work(&lane, cx))
                     .flatten();
+                let run_dir = local_run.as_deref().filter(|_| is_local).and_then(|run| {
+                    let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
+                    let dir = engine.lifecycle().run_dir(run)?.to_path_buf();
+                    Some(dir)
+                });
+                let guard = match (&work, local_run.as_deref()) {
+                    (Some(_), Some(run)) => {
+                        crate::dispatch_job::give_back_guard(run, run_dir.as_deref())
+                    }
+                    (Some(_), None) => {
+                        log::warn!(
+                            "github: a give-back of the lane's job has no run; its snapshot \
+                             guards no documents"
+                        );
+                        crate::dispatch_job::snapshot_guard_of(None)
+                    }
+                    (None, _) => crate::dispatch_job::snapshot_guard_of(run_dir.as_deref()),
+                };
                 targets.insert(
                     task.clone(),
                     PushTarget {
                         target,
                         branch,
                         work,
+                        guard,
                     },
                 );
             }
@@ -3430,6 +3504,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                     token_variable: repository.token.clone(),
                 })
                 .collect(),
+            self_healing: loaded.hosted.self_healing.clone(),
+            unattended_approvals: loaded.hosted.approvals.unattended,
         };
         let code = CodeRefs {
             repositories: request.repositories.clone(),

@@ -617,3 +617,43 @@ fn gh_reads_an_open_request_and_a_failure() {
         Err(StateError::RemoteUnreachable(_))
     ));
 }
+
+// A document write is judged against main when the request is sent, and the forge merges it
+// later with no second look, so two writes from one base could both land: it is refused here.
+#[gpui::test]
+async fn a_document_write_is_refused_on_an_authority_that_lands_by_pull_request(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let forge = Arc::new(FakePullRequests::default());
+    let engine = open(&remote, &forge, cx).await;
+
+    let copy = engine
+        .change("amber-otter-0001", &[new_task("alpha", "a1")])
+        .await;
+    let folder = bongos_project_repo_model::documents::TaskFolder::new("tasks/alpha").unwrap();
+    engine
+        .repo
+        .record_document_write(
+            &copy.change_id,
+            &folder,
+            &bongos_project_repo::CommitId(remote.initial.clone()),
+        )
+        .unwrap();
+    match engine.land(&copy).await {
+        LandingResult::Refused { reasons } => assert_eq!(
+            reasons,
+            vec![
+                "a document write lands only where the landing engine merges it itself, and \
+                 this project lands by pull request"
+                    .to_string()
+            ]
+        ),
+        other => panic!("expected a refusal, got {other:?}"),
+    }
+
+    assert_eq!(remote.value(&format!("refs/heads/{}", copy.branch)), None);
+    assert!(forge.opened.lock().is_empty());
+    assert_eq!(remote.main().as_deref(), Some(remote.initial.as_str()));
+}

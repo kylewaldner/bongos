@@ -33,7 +33,15 @@ pub const SHIPPED_PROGRAMS: &[&str] = &[
     GROUP_UPDATE,
     GROUP_GIVE_BACK,
     GROUP_FINISH_GUARD,
+    DOCUMENT_WRITE,
+    QUEUE_PUSH,
 ];
+
+/// The built-in that writes a document into the project repository.
+pub const DOCUMENT_WRITE: &str = "document-write";
+
+/// The built-in that pushes an item onto a queue of the project.
+pub const QUEUE_PUSH: &str = "queue-push";
 
 /// The built-in a branch-owning group's finish runs before its pull request opens: every step of
 /// the group is cancelled or landed in the group branch.

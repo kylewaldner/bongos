@@ -524,7 +524,7 @@ pub(crate) fn copy_base(run_id: &str, step: &str) -> String {
 
 /// Whether `name` is a working copy name [`working_copy`] gives for `base`: `base` itself, or
 /// `base` with a `-<n>` it was made free with.
-fn named_after(name: &str, base: &str) -> bool {
+pub(crate) fn named_after(name: &str, base: &str) -> bool {
     match name.strip_prefix(base) {
         Some("") => true,
         Some(rest) => rest
@@ -542,12 +542,22 @@ pub(crate) async fn working_copy(
     author: &Author,
     now: DateTime<Utc>,
 ) -> Result<WorkingCopy> {
-    let base = copy_base(run_id, step);
+    working_copy_named(repo, &copy_base(run_id, step), author, now).await
+}
+
+/// A working copy named `base`, made free with `-2`, `-3` and on when an earlier copy kept the
+/// name.
+pub(crate) async fn working_copy_named(
+    repo: &ProjectRepo,
+    base: &str,
+    author: &Author,
+    now: DateTime<Utc>,
+) -> Result<WorkingCopy> {
     let prefix = repo.land_options().branch_prefix;
     let mut last = None;
     for attempt in 1..=20 {
         let name = if attempt == 1 {
-            base.clone()
+            base.to_string()
         } else {
             format!("{base}-{attempt}")
         };
@@ -618,7 +628,7 @@ impl<'a> SubmittedRow<'a> {
 
 /// The `graph/submitted` row of `change_id` in `run_repo`, `None` when it has none. A state that
 /// cannot be read is an error, never "no row".
-fn submitted_row(
+pub(crate) fn submitted_row(
     run_repo: &ProjectRepo,
     change_id: &str,
 ) -> std::result::Result<Option<toml::Value>, String> {
@@ -701,7 +711,7 @@ pub(crate) fn landing_cause(result: &Result<LandingResult>) -> String {
 
 /// The next end of a landing of `change_id` heard on `events`, as a landing result: an end with
 /// no verdict (or a failed landing) is `NoVerdict`, an abandoned change `Abandoned`.
-async fn next_end(
+pub(crate) async fn next_end(
     events: &mut futures::channel::mpsc::UnboundedReceiver<(String, LandingEvent)>,
     change_id: &str,
 ) -> Result<LandingResult> {
@@ -770,10 +780,31 @@ async fn master(
 /// Lands the change `change_id` of `repo` with `meta` and awaits its end: a landing with no
 /// verdict (or one already running) is waited through until a later landing of it ends. While it
 /// lands, every landing event of the change refreshes the views that show it.
-async fn land_change(
+pub(crate) async fn land_change(
     repo: &ProjectRepo,
     change_id: &str,
     meta: ChangeMeta,
+    cx: &mut AsyncApp,
+) -> Result<LandingResult> {
+    land_change_with(repo, change_id, meta, NoVerdictPolicy::AwaitLater, cx).await
+}
+
+/// What [`land_change_with`] does with a landing that ends with no verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NoVerdictPolicy {
+    /// Waits until a later landing of the change (by `c` or a stamp change) ends.
+    AwaitLater,
+    /// Lands it again, up to this many landings in all, then gives the last no verdict back.
+    /// A landing already running elsewhere is awaited, and its end counts as one landing.
+    Retry(usize),
+}
+
+/// [`land_change`], with `policy` deciding what a landing with no verdict does.
+pub(crate) async fn land_change_with(
+    repo: &ProjectRepo,
+    change_id: &str,
+    meta: ChangeMeta,
+    policy: NoVerdictPolicy,
     cx: &mut AsyncApp,
 ) -> Result<LandingResult> {
     let mut events = repo.landing_events();
@@ -788,18 +819,46 @@ async fn land_change(
             }
         }
     });
-    let land = LandRequest {
+    let land = |meta: ChangeMeta| LandRequest {
         meta,
         mode: LandMode::Land,
     };
-    // Taken before the landing starts, so no end of a later landing of the change is missed.
-    let mut ends = repo.landing_events();
-    let mut result = cx.update(|cx| repo.land(change_id, land, cx)).await;
-    // No verdict (or another landing of it runs) is neither landed nor refused: the change stays
-    // open and the wait goes on, until a later landing of it (by `c` or a stamp change) ends.
-    while let Ok(LandingResult::NoVerdict { .. }) = &result {
-        result = next_end(&mut ends, change_id).await;
-    }
+    let result = match policy {
+        NoVerdictPolicy::AwaitLater => {
+            // Taken before the landing starts, so no end of a later landing of the change is
+            // missed.
+            let mut ends = repo.landing_events();
+            let mut result = cx.update(|cx| repo.land(change_id, land(meta), cx)).await;
+            // No verdict (or another landing of it runs) is neither landed nor refused: the
+            // change stays open and the wait goes on, until a later landing of it (by `c` or a
+            // stamp change) ends.
+            while let Ok(LandingResult::NoVerdict { .. }) = &result {
+                result = next_end(&mut ends, change_id).await;
+            }
+            result
+        }
+        NoVerdictPolicy::Retry(landings) => {
+            let mut result = Ok(LandingResult::NoVerdict {
+                reason: "the landing did not run".to_string(),
+            });
+            for _ in 0..landings.max(1) {
+                // Taken before each landing starts, so only an end after it is heard.
+                let mut ends = repo.landing_events();
+                result = cx
+                    .update(|cx| repo.land(change_id, land(meta.clone()), cx))
+                    .await;
+                if matches!(&result, Ok(LandingResult::NoVerdict { reason })
+                    if reason == bongos_project_repo::ALREADY_LANDING)
+                {
+                    result = next_end(&mut ends, change_id).await;
+                }
+                if !matches!(&result, Ok(LandingResult::NoVerdict { .. })) {
+                    break;
+                }
+            }
+            result
+        }
+    };
     drop(watch);
     result
 }
