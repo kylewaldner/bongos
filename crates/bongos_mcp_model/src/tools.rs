@@ -14,6 +14,9 @@ pub enum Callers {
     /// Only a workflow step, and only while `workflows.project_writes` is on (the dispatcher
     /// checks the setting; see `DispatchFlags::project_writes`).
     ProjectStep,
+    /// Only a workflow step, and only while `workflows.records` is on (see
+    /// `DispatchFlags::records`).
+    RecordsStep,
 }
 
 impl Callers {
@@ -21,7 +24,10 @@ impl Callers {
     pub fn allows(self, identity: &crate::SessionIdentity) -> bool {
         match (self, &identity.kind) {
             (Callers::Any, _) => true,
-            (Callers::Step | Callers::ProjectStep, crate::SessionKind::Step { .. }) => true,
+            (
+                Callers::Step | Callers::ProjectStep | Callers::RecordsStep,
+                crate::SessionKind::Step { .. },
+            ) => true,
             (
                 Callers::GroupStep,
                 crate::SessionKind::Step {
@@ -87,7 +93,7 @@ pub(crate) const fn tool<T: JsonSchema + DeserializeOwned>(
 }
 
 /// The tool catalog, in listing order.
-pub static TOOLS: [ToolSpec; 14] = [
+pub static TOOLS: [ToolSpec; 16] = [
     tool::<GetContextInput>(
         "get_context",
         "Describe the project, task, notes and pull requests this session belongs to.",
@@ -152,6 +158,8 @@ pub static TOOLS: [ToolSpec; 14] = [
     crate::children::CREATE_CHILDREN,
     crate::project_writes::DOCUMENT_WRITE,
     crate::project_writes::QUEUE_PUSH,
+    crate::records::RECORD_APPEND,
+    crate::records::RECORD_READ,
 ];
 
 /// A task stage.

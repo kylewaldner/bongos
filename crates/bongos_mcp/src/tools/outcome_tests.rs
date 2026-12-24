@@ -207,6 +207,7 @@ fn report_outcome_from_a_chat_is_refused_by_dispatch() {
     let flags = DispatchFlags {
         writes_disabled: false,
         project_writes: false,
+        records: false,
         initialized: true,
     };
     let Dispatch::Reply(reply) = dispatch(&line, &chat("a", Some("t-1")), &flags) else {

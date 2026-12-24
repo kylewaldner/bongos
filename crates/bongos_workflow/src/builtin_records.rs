@@ -155,16 +155,36 @@ fn shown(cx: &App, name: &str, detail: String) -> String {
     }
 }
 
+/// What a refusal of an append reads as, for the built-in's failure and the agent tool alike.
+pub fn refusal_text(name: &str, refusal: &RecordRefusal, cx: &App) -> String {
+    let detail = match refusal {
+        RecordRefusal::Off => refusal.to_string(),
+        other => format!("{name}: {other}"),
+    };
+    shown(cx, name, detail)
+}
+
+/// What a log name that does not parse reads as.
+pub fn name_error_text(name: &str, error: &str, cx: &App) -> String {
+    shown(cx, name, format!("{name}: {error}"))
+}
+
+/// What an error of [`read`] reads as: it names the log.
+pub fn read_error_text(name: &str, error: String, cx: &App) -> String {
+    let detail = if error == RECORDS_OFF || error.contains(name) {
+        error
+    } else {
+        format!("{name}: {error}")
+    };
+    shown(cx, name, detail)
+}
+
 fn refusal_failure(key: &NodeKey, name: &str, refusal: &RecordRefusal, cx: &App) -> Failure {
     let reason = match refusal {
         RecordRefusal::Contended => FailureReason::RecordContended,
         _ => FailureReason::RecordRefused,
     };
-    let detail = match refusal {
-        RecordRefusal::Off => refusal.to_string(),
-        other => format!("{name}: {other}"),
-    };
-    failure(reason, key, shown(cx, name, detail))
+    failure(reason, key, refusal_text(name, refusal, cx))
 }
 
 /// One line a try asks to append.
@@ -258,11 +278,8 @@ pub fn handle(job: RecordJob, cx: &mut App) -> Task<()> {
             cx.spawn(async move |cx| {
                 let outcome = match LogName::parse(&name) {
                     Err(error) => Err(cx.update(|cx| {
-                        failure(
-                            FailureReason::RecordRefused,
-                            &key,
-                            shown(cx, &name, format!("{name}: {error}")),
-                        )
+                        let text = name_error_text(&name, &error.to_string(), cx);
+                        failure(FailureReason::RecordRefused, &key, text)
                     })),
                     Ok(log) => match read(&log, query, now, cx).await {
                         Ok(lines) => Ok(json!({
@@ -270,14 +287,8 @@ pub fn handle(job: RecordJob, cx: &mut App) -> Task<()> {
                             "count": lines.len(),
                         })),
                         Err(error) => Err(cx.update(|cx| {
-                            let detail = if error == RECORDS_OFF {
-                                error
-                            } else if error.contains(&name) {
-                                error
-                            } else {
-                                format!("{name}: {error}")
-                            };
-                            failure(FailureReason::RecordRefused, &key, shown(cx, &name, detail))
+                            let text = read_error_text(&name, error, cx);
+                            failure(FailureReason::RecordRefused, &key, text)
                         })),
                     },
                 };

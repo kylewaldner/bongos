@@ -342,6 +342,7 @@ struct Lines {
     initialized: Mutex<HashSet<ConnectionId>>,
     writes_disabled: Arc<AtomicBool>,
     project_writes: Arc<AtomicBool>,
+    records: Arc<AtomicBool>,
     log: McpLog,
 }
 
@@ -356,6 +357,7 @@ impl LineHandler for Lines {
         let flags = DispatchFlags {
             writes_disabled: self.writes_disabled.load(Ordering::SeqCst),
             project_writes: self.project_writes.load(Ordering::SeqCst),
+            records: self.records.load(Ordering::SeqCst),
             initialized: context.resume || self.initialized.lock().contains(&context.connection),
         };
         let replies = match dispatch(&line, &context.identity, &flags) {
@@ -482,6 +484,8 @@ pub struct McpService {
     writes_disabled: Arc<AtomicBool>,
     /// `workflows.project_writes`, kept current for the dispatcher on the background.
     project_writes: Arc<AtomicBool>,
+    /// `workflows.records`, kept current for the dispatcher on the background.
+    records: Arc<AtomicBool>,
     seams_installed: bool,
     liveness: Option<Subscription>,
     _subscriptions: Vec<Subscription>,
@@ -545,6 +549,7 @@ impl McpService {
             manual: None,
             writes_disabled: Arc::new(AtomicBool::new(false)),
             project_writes: Arc::new(AtomicBool::new(false)),
+            records: Arc::new(AtomicBool::new(false)),
             seams_installed: false,
             liveness: None,
             _subscriptions: subscriptions,
@@ -617,6 +622,8 @@ impl McpService {
         let project_writes =
             WorkflowsSettings::try_get(cx).is_some_and(|settings| settings.project_writes);
         self.project_writes.store(project_writes, Ordering::SeqCst);
+        let records = WorkflowsSettings::try_get(cx).is_some_and(|settings| settings.records);
+        self.records.store(records, Ordering::SeqCst);
         let enabled = McpSettings::get_global(cx).enabled;
         if enabled == self.enabled {
             return;
@@ -751,6 +758,7 @@ impl McpService {
             initialized: Mutex::new(HashSet::new()),
             writes_disabled: self.writes_disabled.clone(),
             project_writes: self.project_writes.clone(),
+            records: self.records.clone(),
             log: log.clone(),
         });
         let spawner = Arc::new(StoppableSpawner {
