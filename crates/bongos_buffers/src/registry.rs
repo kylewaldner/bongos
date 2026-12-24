@@ -131,8 +131,9 @@ fn sync_hook(cx: &mut App) {
 }
 
 /// Turns an untitled editor into a scratch buffer. A new one takes the next free numbered name;
-/// a restored one takes `*scratch*` when free and starts empty.
-fn adopt_untitled(
+/// a restored one takes `*scratch*` when free, or in place of an empty `*scratch*` no pane has
+/// shown yet (the one the restore of hidden buffers made), and starts empty.
+pub(crate) fn adopt_untitled(
     editor: &Entity<Editor>,
     origin: UntitledOrigin,
     window: &mut Window,
@@ -156,8 +157,16 @@ fn adopt_untitled(
     }
     let name = {
         let this = registry.read(cx);
+        // A `*scratch*` the restore of hidden buffers made (empty, never shown, in this project)
+        // is the same buffer as the restored editor: the editor takes its place, so the buffer
+        // comes back once, under its own name.
+        let default_is_restored_empty = this.entries.get(names::DEFAULT).is_some_and(|entry| {
+            !entry.shown && entry.project == project.downgrade() && entry.buffer.read(cx).len() == 0
+        });
         match origin {
-            UntitledOrigin::Restored if !this.entries.contains_key(names::DEFAULT) => {
+            UntitledOrigin::Restored
+                if default_is_restored_empty || !this.entries.contains_key(names::DEFAULT) =>
+            {
                 names::DEFAULT.to_string()
             }
             _ => names::next_free(&this.taken()),

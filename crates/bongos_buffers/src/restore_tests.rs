@@ -416,6 +416,64 @@ async fn a_hidden_scratch_returns_empty(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_restored_untitled_editor_takes_the_place_of_the_restored_scratch(
+    cx: &mut TestAppContext,
+) {
+    let mut world = world(
+        cx,
+        vec![row(
+            "scratch",
+            &RestoreRecord::Scratch {
+                name: "*scratch*".into(),
+            },
+        )],
+    )
+    .await;
+    world.restore().await;
+    assert_eq!(world.rows().len(), 1);
+
+    // The window's own restore brings back the untitled editor of the same buffer, with its old
+    // text, and adds it to a pane after the hook.
+    let workspace = world.workspace.clone();
+    let editor = world.cx.update(|window, cx| {
+        let project = workspace.read(cx).project().clone();
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer("old text", None, false, cx)
+        });
+        let editor = cx.new(|cx| editor::Editor::for_buffer(buffer, Some(project), window, cx));
+        crate::registry::adopt_untitled(&editor, editor::UntitledOrigin::Restored, window, cx);
+        let pane = workspace.read(cx).active_pane().clone();
+        pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(editor.clone()), true, true, None, window, cx)
+        });
+        editor
+    });
+    world.cx.run_until_parked();
+
+    let rows = world.rows();
+    let names: Vec<&str> = rows
+        .iter()
+        .filter(|row| row.kind == "scratch")
+        .map(|row| row.name.as_ref())
+        .collect();
+    assert_eq!(
+        names,
+        vec!["*scratch*"],
+        "one scratch buffer, under its own name"
+    );
+    let (held, text) = world.cx.update(|_, cx| {
+        let registry = ScratchBuffers::global(cx).expect("the scratch registry");
+        let entry = registry
+            .read(cx)
+            .get("*scratch*")
+            .expect("the scratch buffer");
+        (entry.editor.clone(), entry.buffer.read(cx).text())
+    });
+    assert_eq!(held, editor, "the restored editor holds *scratch*");
+    assert_eq!(text, "", "scratch text is never kept");
+}
+
+#[gpui::test]
 async fn a_hidden_note_returns_with_its_text(cx: &mut TestAppContext) {
     let mut world = world(cx, vec![note_row(7)]).await;
     world.cx.update(|_, cx| {
