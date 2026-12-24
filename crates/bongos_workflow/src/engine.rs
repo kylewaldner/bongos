@@ -1470,6 +1470,34 @@ impl WorkflowEngine {
         )
     }
 
+    /// Appends one line to the record log `name` through the record sink, as the request `id`
+    /// (the sink lands a line once per id). On a hosted job the strings of `fields` are scrubbed
+    /// first; a local run stores them as given. Needs no node: what the `record-append` built-in
+    /// and the record agent tools share.
+    pub fn append_record(
+        &self,
+        id: String,
+        name: String,
+        fields: serde_json::Value,
+        cx: &mut App,
+    ) -> gpui::Task<
+        Result<crate::project_writes::RecordReceipt, crate::project_writes::RecordRefusal>,
+    > {
+        crate::builtin_records::append(id, name, fields, false, cx)
+    }
+
+    /// The lines of the record log `name` that `query` selects at `now`, oldest first, read from
+    /// the project's records source. An error is why they could not be read, naming the log.
+    pub async fn read_records(
+        &self,
+        name: &bongos_project_repo_model::records::LogName,
+        query: bongos_project_repo_model::records::Query,
+        now: chrono::DateTime<chrono::Utc>,
+        cx: &gpui::AsyncApp,
+    ) -> Result<Vec<bongos_project_repo_model::records::RecordLine>, String> {
+        crate::builtin_records::read(name, query, now, cx).await
+    }
+
     /// Builds the documents view of `run`'s new attempt when `workflows.project_writes` is on and
     /// the run's task is in an open project, and removes any view an earlier attempt left in every
     /// other case, so a restart never keeps the previous attempt's view or base. Never on a

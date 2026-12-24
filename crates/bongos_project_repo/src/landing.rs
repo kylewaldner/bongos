@@ -1208,6 +1208,7 @@ impl ProjectRepo {
                 .await?;
             if let Some(refused) = crate::document_checks::route_refusal(
                 run.document.as_ref(),
+                run.record.as_ref(),
                 self.land_options().squash,
                 false,
             ) {
@@ -1548,6 +1549,7 @@ impl ProjectRepo {
                 .await?;
             if let Some(refused) = crate::document_checks::route_refusal(
                 run.document.as_ref(),
+                run.record.as_ref(),
                 self.land_options().squash,
                 remote.sends_requests(),
             ) {

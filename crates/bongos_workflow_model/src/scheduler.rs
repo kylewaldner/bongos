@@ -695,6 +695,7 @@ pub fn is_retried(reason: FailureReason) -> bool {
             | FailureReason::DocumentRefused
             | FailureReason::DocumentConflict
             | FailureReason::QueuePushRefused
+            | FailureReason::RecordRefused
     )
 }
 

@@ -8,7 +8,8 @@
 //! the rebalancer's built-in nodes ([`rebalance_nodes`]) and the validation of a project's own
 //! rebalancer ([`validate_hook::check_rebalancer`]), and the sink through which a workflow node's
 //! documents land in the project repository ([`documents`], set while `workflows.project_writes`
-//! is true).
+//! is true), and the sink through which it appends record lines ([`records`], set while
+//! `workflows.records` is true).
 //! While `graph_edits.enabled` is false nothing is registered but the hook, the summary lines and
 //! the landing checks; the hook and the lines then judge and show nothing: no sink, no source, no
 //! validation check, and a step that returns graph edits fails "graph edits are off
@@ -34,6 +35,7 @@ pub mod rebalance_host;
 pub mod rebalance_land;
 pub mod rebalance_nodes;
 pub mod rebalance_run;
+pub mod records;
 pub mod repos_check;
 pub mod repos_export;
 pub mod repos_jobs;
@@ -59,6 +61,7 @@ use gpui::App;
 pub use documents::Documents;
 pub use edits::{GraphEdits, OpenProject, PendingLanding, ProjectList, app_projects};
 pub use rebalance_run::{GraphRebalance, RebalanceBy, RebalanceOutcome};
+pub use records::Records;
 pub use repos_check::{MachineRepositories, RepositoriesValid};
 pub use scope_hook::{EngineRuns, GraphEditsScope, GraphRun, RunLookup};
 pub use settings::GraphEditsSettings;
@@ -95,6 +98,42 @@ pub fn init(cx: &mut App) {
     follow_project_writes(cx);
     cx.observe_global::<::settings::SettingsStore>(follow_project_writes)
         .detach();
+    follow_records(cx);
+    cx.observe_global::<::settings::SettingsStore>(follow_records)
+        .detach();
+}
+
+/// Appends the records a workflow writes ([`Records`]) and reads them back
+/// ([`records::LocalRecordsSource`]) while `workflows.records` is true, and sets no sink and no
+/// source while it is false: an append or a read is then refused "records are off
+/// (workflows.records)".
+fn follow_records(cx: &mut App) {
+    use bongos_workflow::project_writes as writes;
+    // A hosted job (a write filter is set) installs its own sink and source, which may refuse
+    // every append and read; toggling the setting must not replace them with the local ones.
+    if writes::write_filter(cx).is_some() {
+        return;
+    }
+    let on = records::records_on(cx);
+    let sink_set = writes::record_sink(cx).is_some();
+    if on && !sink_set {
+        // The global holds sinks as `Arc`s; this one is built from the app's own (single
+        // threaded) project list and is only called from the app's thread.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let sink = Arc::new(Records::new(app_projects()));
+        writes::set_record_sink(sink, cx);
+    } else if !on && sink_set {
+        writes::clear_record_sink(cx);
+    }
+    let source_set = writes::records_source(cx).is_some();
+    if on && !source_set {
+        // As the sink: built from the app's project list, only called from the app's thread.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let source = Arc::new(records::LocalRecordsSource::new(app_projects()));
+        writes::set_records_source(source, cx);
+    } else if !on && source_set {
+        writes::clear_records_source(cx);
+    }
 }
 
 /// Lands documents a workflow writes ([`Documents`]) while `workflows.project_writes` is true, and
@@ -234,6 +273,8 @@ mod rebalance_host_tests;
 mod rebalance_land_tests;
 #[cfg(test)]
 mod rebalance_run_tests;
+#[cfg(test)]
+mod records_tests;
 #[cfg(test)]
 mod repos_jobs_tests;
 #[cfg(test)]

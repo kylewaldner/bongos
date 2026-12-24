@@ -612,6 +612,30 @@ every such write off, and a write then fails "project writes are off".
   failures of the same cause fold into it. It needs `workflows.project_writes` on and the
   project's self-healing on.
 
+## Workflow records
+
+A workflow may keep record logs in the project repository: append-only logs of small JSON records,
+such as the timings of a test suite. They are on by default: `workflows.records` (default `true`)
+set to `false` turns every append and read off, and a record append then fails "records are off".
+
+- **`record-append`** is a built-in step that appends one record to a log. Its `with` keys are
+  `name` (the log: 1 to 64 characters of `a-z`, `0-9` and `-`, starting with a letter) and exactly
+  one of `fields` (a table) or `json` (a template that renders to a JSON object). The fields may
+  hold at most 4096 bytes; a larger record is refused, and the failure names the log. It answers
+  `record`, the `seq` and `at` of the line that landed.
+- **`record-read`** is a built-in step that reads a log back. Its `with` keys are `name` and at
+  most one of `last` (the newest n records) or `since` (an RFC 3339 time). It answers `records`,
+  oldest first, and their `count`.
+- **`bongos records list <name>`** (also `bongos-headless records list`) prints the records of a log from the command line, oldest
+  first, one line each: `seq`, time and fields. `--last N` keeps the newest N (20 by default, at
+  most 200), `--since` takes an RFC 3339 time or an age such as `7d`, and `--json` prints an
+  array. It needs no running window.
+- **Retention.** A record is kept 90 days. `[records]` in `project.toml` sets `retention_days` for
+  the project and `[records.retention]` sets the days of one log (1 to 365); a record past its
+  retention is no longer listed or read.
+- **Agent tools.** A workflow agent step is offered the record tools only while
+  `workflows.records` is on.
+
 ## Slack
 
 Read Slack conversations in a buffer, post from the editor, and let workflows and chat agents read
