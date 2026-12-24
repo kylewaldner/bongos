@@ -185,6 +185,13 @@ pub trait JobHost {
     /// claim another job won is an answer, not an error. Called once, only for a job started with
     /// a firing, before its lane starts.
     fn fire_firing(&mut self, firing: &str) -> Result<String, String>;
+    /// The unit the dispatch pass planned for this job's slot (the pick of its start in the pass
+    /// record), which the host also hands to the lane so it takes that unit first. Called once,
+    /// before the lane starts. `None` when the pass planned none, the record cannot be read, or the
+    /// host takes no plan; the job then takes work as it would without one.
+    fn planned_pick(&mut self, _kind: &str) -> Option<String> {
+        None
+    }
     /// `lanes start --only-kind <kind>`.
     fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError>;
     /// `lanes status --json`.
@@ -392,6 +399,11 @@ fn run_started(
                 );
             }
         }
+    }
+    if let Some(pick) = host.planned_pick(&options.kind) {
+        // The unit's id stays out of the log, as every task id does.
+        host.record("planned unit", &pick);
+        log("github job: planned unit: set (the lane takes it first)");
     }
     if !start_lanes(host, clock, options, log) {
         return EXIT_NOT_READY;

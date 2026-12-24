@@ -81,6 +81,8 @@ struct FakeHost {
     heal_wait_minutes: Option<u64>,
     /// The status doc says `self_healing.enabled` is false.
     self_healing_off: bool,
+    /// The unit the host says the pass planned for the job; asked about only when set.
+    planned: Option<String>,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -271,6 +273,13 @@ impl JobHost for FakeHost {
         self.answer(&format!("fire {firing}"))
     }
 
+    fn planned_pick(&mut self, kind: &str) -> Option<String> {
+        assert_eq!(kind, "build");
+        let pick = self.planned.clone()?;
+        self.calls.push("planned pick".to_string());
+        Some(pick)
+    }
+
     fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
         assert_eq!(kind, "build");
         if self.not_ready_starts > 0 {
@@ -406,6 +415,58 @@ fn job_runs_the_steps_in_order_and_stops_an_idle_lane() {
         log.iter().any(|line| line.contains("the lane is idle")),
         "{log:#?}"
     );
+}
+
+#[test]
+fn job_reads_the_planned_unit_before_its_lane_starts_and_keeps_its_id_out_of_the_log() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("idle", None))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        planned: Some("bugs-12-id".to_string()),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    let steps: Vec<&str> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| ["preflight", "planned pick", "lanes start"].contains(call))
+        .collect();
+    assert_eq!(steps, ["preflight", "planned pick", "lanes start"]);
+    assert!(
+        log.iter().any(|line| line.contains("planned unit")),
+        "{log:#?}"
+    );
+    assert!(
+        log.iter().all(|line| !line.contains("bugs-12-id")),
+        "{log:#?}"
+    );
+    assert!(
+        host.recorded
+            .contains(&"planned unit: bugs-12-id".to_string()),
+        "{:#?}",
+        host.recorded
+    );
+}
+
+#[test]
+fn job_without_a_planned_unit_logs_none_and_starts_its_lane_as_before() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("idle", None))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(!host.calls.contains(&"planned pick".to_string()));
+    assert!(
+        log.iter().all(|line| !line.contains("planned unit")),
+        "{log:#?}"
+    );
+    assert!(host.calls.contains(&"lanes start".to_string()));
 }
 
 #[test]

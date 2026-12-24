@@ -463,6 +463,37 @@ pub fn slot_engine(kind: &str, slot: u32) -> String {
     format!("hosted-{kind}-{slot}")
 }
 
+/// The kind and slot of a hosted engine id (`hosted-<kind>-<slot>`, [`slot_engine`]).
+pub fn engine_kind_slot(engine: &str) -> Option<(String, u32)> {
+    let rest = engine.strip_prefix("hosted-")?;
+    let (kind, slot) = rest.rsplit_once('-')?;
+    let slot: u32 = slot.parse().ok()?;
+    (!kind.is_empty()).then(|| (kind.to_string(), slot))
+}
+
+/// The unit the plan picked for `kind`'s job in `slot`, from the starts of `record` still pending:
+/// that of the latest start of the slot that carries one. `None` when the slot has no such start.
+pub fn pick_for(record: &PassRecord, kind: &str, slot: u32) -> Option<String> {
+    record
+        .pending
+        .iter()
+        .filter(|start| start.kind == kind && start.slot == slot)
+        .filter(|start| start.pick.is_some())
+        .max_by_key(|start| start.at)
+        .and_then(|start| start.pick.clone())
+}
+
+/// The unit the plan picked for the job of hosted engine `engine`, read fresh from the pass
+/// record. A record that is missing or cannot be read or parsed, an engine that is no hosted slot
+/// and a start with no pick all give `None`: the job then takes work as it does without a plan.
+pub fn planned_pick_of(store: &dyn PassStore, engine: &str) -> Option<String> {
+    let (kind, slot) = engine_kind_slot(engine)?;
+    let key = hosted(PASS_RECORD);
+    let records = store.read_fresh(std::slice::from_ref(&key)).ok()?;
+    let record = PassRecord::parse(&records.get(&key)?.body)?;
+    pick_for(&record, &kind, slot)
+}
+
 /// The run name a generated lane workflow gives a run of `kind` in `slot`.
 pub fn run_name(kind: &str, slot: u32) -> String {
     format!("bongos {kind}-{slot}")

@@ -33,7 +33,7 @@ use bongos_lanes_model::{
     AssignedWork, Assignment, Author, JobRecord, LaneId, LaneRecord, LaneState, LaneTable,
     LanesState, OwnerChange, OwnerRecord, OwnerState, PickBound, PickGraph, PickOptions,
     PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, WaitReason,
-    claim_candidates, owner_after_stop, pick, reconcile_counts, stop_at_job_boundary,
+    claim_candidates, owner_after_stop, pick, pick_planned, reconcile_counts, stop_at_job_boundary,
 };
 use bongos_project_repo::{
     CommitId, RepoEvent, RetryWaiter, SharedState, SharedWrites, StateRead, StateTx, StateWriter,
@@ -1316,6 +1316,9 @@ pub(crate) struct Inner {
     /// The pick extensions whose [`PickExtension::refresh`] is in flight, by address: set when a
     /// pass starts one, cleared when it resolves, so one runs at a time per extension.
     refreshing: RefCell<BTreeSet<usize>>,
+    /// The unit a hosted job was planned for ([`crate::pick_extension::PlannedPick`]): a lane's
+    /// remote claim asks for its task first. Read at each pass.
+    planned: RefCell<Option<String>>,
 }
 
 /// The key of `extension` in [`Inner::refreshing`].
@@ -1456,6 +1459,7 @@ impl Dispatcher {
             held: RefCell::new(BTreeSet::new()),
             taken_finished: RefCell::new(BTreeMap::new()),
             refreshing: RefCell::new(BTreeSet::new()),
+            planned: RefCell::new(None),
         }))
     }
 
@@ -1901,6 +1905,8 @@ impl Dispatcher {
         self.start_refreshes(cx);
         // The reasons are rebuilt from the lanes this pass evaluates.
         self.0.pick_reasons.borrow_mut().clear();
+        // The unit a hosted job was planned for, as the host last set it.
+        *self.0.planned.borrow_mut() = crate::pick_extension::PlannedPick::current(cx);
         // A full pass asks the remote again who holds a task.
         if full {
             self.0.claimed_elsewhere.borrow_mut().clear();
@@ -2168,7 +2174,8 @@ impl Dispatcher {
                     .or_insert_with(|| reason.clone());
             }
         }
-        let outcome = pick(graph, state, &table, lane, &options);
+        let planned = self.0.planned.borrow().clone();
+        let outcome = pick_planned(graph, state, &table, lane, &options, planned.as_deref());
         match &outcome {
             PickOutcome::Nothing { reasons, .. } => {
                 self.0
@@ -2209,11 +2216,20 @@ impl Dispatcher {
                         }
                         // The other tasks the lane could take follow, so a task another engine
                         // holds gives way to the next.
+                        // The unit the job was planned for is the pick when the lane can take it,
+                        // and leads the others when its claim is lost.
                         let mut candidates = vec![task.clone()];
                         candidates.extend(
-                            claim_candidates(graph, state, &table, lane, &options)
-                                .into_iter()
-                                .filter(|candidate| candidate != &task),
+                            claim_candidates(
+                                graph,
+                                state,
+                                &table,
+                                lane,
+                                &options,
+                                planned.as_deref(),
+                            )
+                            .into_iter()
+                            .filter(|candidate| candidate != &task),
                         );
                         candidates.truncate(CLAIM_CANDIDATES);
                         return Ok(LaneStep::Claim(candidates));
