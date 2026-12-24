@@ -172,6 +172,8 @@ mod flaky_run_tests;
 #[cfg(test)]
 mod flaky_seams_tests;
 #[cfg(test)]
+mod flaky_sites_tests;
+#[cfg(test)]
 mod flaky_state_tests;
 #[cfg(test)]
 mod flaky_writer_tests;
@@ -205,7 +207,5 @@ mod test_support;
 mod tree_key_tests;
 #[cfg(test)]
 mod workflow_node_detached_tests;
-#[cfg(test)]
-mod flaky_sites_tests;
 #[cfg(test)]
 mod workflow_node_tests;
