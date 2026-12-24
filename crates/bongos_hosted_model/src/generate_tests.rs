@@ -659,11 +659,6 @@ fn generate_private_names_are_absent_and_found_when_inserted() {
                 PrivateName {
                     path: path.clone(),
                     line: lines - 1,
-                    part: RepositoryPart::Owner,
-                },
-                PrivateName {
-                    path: path.clone(),
-                    line: lines - 1,
                     part: RepositoryPart::Name,
                 },
                 PrivateName {
@@ -684,11 +679,8 @@ fn generate_private_names_match_whole_words_only() {
     assert_eq!(project.owner, "lane");
     assert_eq!(project.name, "app");
     let found = private_names(&files, &plan, &project);
-    // `lane` is a word of the lane file (the job's name): reported, as documented.
-    assert!(
-        found.iter().all(|f| f.part == RepositoryPart::Owner),
-        "{found:?}"
-    );
+    // `lane` is a word of the lane file (the job's name), but an owner alone is not reported.
+    assert_eq!(found, []);
     let project = ProjectIdentity::from_url("https://example.com/someone/app").unwrap();
     assert_eq!(private_names(&files, &plan, &project), []);
     assert!(contains_word("x app y", "app"));
@@ -700,9 +692,50 @@ fn generate_private_names_match_whole_words_only() {
     assert!(contains_word("xaa aa", "aa"));
     assert!(!contains_word("aaa", "aa"));
     assert!(contains_word("é aa", "aa"));
-    // The release source's owner is the fixtures' `owner`: a project under it would be named.
+    // The release source's owner is the fixtures' `owner`: a sibling repository under it is not
+    // named (the slug and the bare name are covered by the shared-owner test).
     let project = ProjectIdentity::from_url("https://example.com/owner/defs.git").unwrap();
-    assert!(!private_names(&files, &plan, &project).is_empty());
+    assert_eq!(private_names(&files, &plan, &project), []);
+}
+
+#[test]
+fn generate_private_names_do_not_report_a_shared_owner_alone() {
+    // The release source lives under the fixtures' `owner`, which a sibling repository shares.
+    let project = ProjectIdentity::from_url("https://example.com/owner/defs.git").unwrap();
+    for (plan, mut files) in both() {
+        assert_eq!(private_names(&files, &plan, &project), []);
+        let lane = files
+            .iter_mut()
+            .find(|f| f.path.contains("bongos-lane-"))
+            .unwrap();
+        let path = lane.path.clone();
+        lane.content.push_str("# see Owner/Defs here\n");
+        let line = lane.content.lines().count();
+        let slug = PrivateName {
+            path: path.clone(),
+            line,
+            part: RepositoryPart::Url,
+        };
+        // The slug line also holds the name as a whole word.
+        let name_on_slug_line = PrivateName {
+            path: path.clone(),
+            line,
+            part: RepositoryPart::Name,
+        };
+        assert_eq!(
+            private_names(&files, &plan, &project),
+            [slug, name_on_slug_line]
+        );
+
+        let lane = files.iter_mut().find(|f| f.path == path).unwrap();
+        lane.content.push_str("# the DEFS repository\n");
+        let name = PrivateName {
+            path,
+            line: line + 1,
+            part: RepositoryPart::Name,
+        };
+        assert_eq!(private_names(&files, &plan, &project).last(), Some(&name));
+    }
 }
 
 #[test]
