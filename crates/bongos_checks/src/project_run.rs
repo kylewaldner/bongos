@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use bongos_checks_model::effective::run_set;
+use bongos_checks_model::effective::{Applicability, NamedSets, run_set};
 use bongos_project_repo::{ProjectRepo, StateWriter};
 use bongos_workflow_model::NodeKey;
 use gpui::App;
@@ -137,17 +137,81 @@ impl ChecksEngine {
     /// Refused when `run` is no project run, or its project is not open or has no state store.
     pub fn run_writer(&self, run: &str, cx: &App) -> Result<Arc<StateWriter>, Refusal> {
         let subject = run_subject(run);
+        let project = self.run_project(run, &subject, cx)?;
+        writer_of_project(&project, subject)
+    }
+
+    /// The subject of project run `run` as a task with no tree, and the writer of its project's
+    /// checks state: what freezing a branch's rate history or adopting its records needs. Its
+    /// rows are the set `set` at the project's master, or with `None` every named set's checks
+    /// (the first set naming a check gives its row). Refused as [`Self::run_writer`] refuses,
+    /// and when the named set does not exist.
+    pub fn run_task_and_writer(
+        &self,
+        run: &str,
+        set: Option<&str>,
+        cx: &App,
+    ) -> Result<(TaskChecks, Arc<StateWriter>), Refusal> {
+        let subject = run_subject(run);
+        let project = self.run_project(run, &subject, cx)?;
+        let writer = writer_of_project(&project, subject.clone())?;
+        let sets = named_sets(&master_definitions(&project));
+        let rows = match set {
+            Some(set) => run_set(&sets, set).ok_or_else(|| Refusal::UnknownSet {
+                set: set.to_string(),
+            })?,
+            None => {
+                let empty = NamedSets::parse([(format!("{subject}.toml"), String::new())]);
+                let mut all = run_set(&empty, &subject).ok_or(Refusal::NoChecks {
+                    task: subject.clone(),
+                })?;
+                for name in sets.names() {
+                    for row in run_set(&sets, name).map(|set| set.rows).unwrap_or_default() {
+                        if !all.rows.iter().any(|kept| kept.decl.name == row.decl.name) {
+                            all.rows.push(row);
+                        }
+                    }
+                }
+                if !all.rows.is_empty() {
+                    all.applicability = Applicability::Checks;
+                }
+                all
+            }
+        };
+        let settings = TaskChecksSettings::get_global(cx);
+        let task = TaskChecks {
+            task_id: subject.clone(),
+            name: subject.clone(),
+            repo: None,
+            worktree: None,
+            set: rows,
+            base_branch: None,
+            output_dir: settings.output_folder(&project.location().files, &subject),
+            index_dir: settings.scratch_folder().join(TREE_KEYS_FOLDER),
+            code_repositories: Vec::new(),
+            project,
+            state: None,
+        };
+        Ok((task, writer))
+    }
+
+    /// The open project repository of project run `run`, whose subject is `subject`.
+    fn run_project(&self, run: &str, subject: &str, cx: &App) -> Result<ProjectRepo, Refusal> {
         let facts = self
             .runs
             .project_run(run, cx)
             .ok_or_else(|| Refusal::NotPrepared {
-                task: subject.clone(),
+                task: subject.to_string(),
                 why: "it is not a project run".to_string(),
             })?;
-        let project = project_of(self, &facts, &subject, cx)?;
-        project
-            .state()
-            .and_then(|state| state.writer().cloned())
-            .ok_or(Refusal::NoState { task: subject })
+        project_of(self, &facts, subject, cx)
     }
+}
+
+/// The writer of `project`'s checks state, or the refusal naming `subject`.
+fn writer_of_project(project: &ProjectRepo, subject: String) -> Result<Arc<StateWriter>, Refusal> {
+    project
+        .state()
+        .and_then(|state| state.writer().cloned())
+        .ok_or(Refusal::NoState { task: subject })
 }
