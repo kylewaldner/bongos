@@ -243,7 +243,8 @@ pub struct Plan {
     pub held: Option<Hold>,
     /// The firings consumed by a start.
     pub fired: Vec<Firing>,
-    /// Ids of the fan demands started whole.
+    /// Ids of the fan demands started this pass. Under the fair plan a demand may start in
+    /// part; `fan_counts` has how many indexes each takes.
     pub fan_starts: Vec<String>,
     /// (demand id, name of the cap that blocked it: "fan-out" or "total"). Under the fair plan,
     /// only the demands that start nothing.
@@ -579,13 +580,15 @@ fn plan_fair(
                     wait(WaitReason::LanesRoomFull);
                     continue;
                 }
+                // A unit drawing on its own kind's minimum starts in any room; others leave
+                // the slots kept for the minimums of the other kinds.
                 let kept: u32 = reserve
                     .iter()
                     .enumerate()
                     .filter(|(other, _)| other != index)
                     .map(|(_, slots)| *slots)
                     .sum();
-                if room <= kept {
+                if reserve[*index] == 0 && room <= kept {
                     wait(WaitReason::KeptForMinimums);
                     continue;
                 }
@@ -1231,6 +1234,22 @@ mod tests {
         assert_eq!(
             starts(&plan(&i)),
             vec![pair("a", 1), pair("a", 2), pair("a", 3), pair("b", 1)]
+        );
+    }
+
+    #[test]
+    fn fair_two_idle_kinds_room_one_first_in_walk_order_starts() {
+        let mut i = input(vec![
+            fair_kind("a", 2, vec![item("a-0", WorkClass::Step, 5)]),
+            fair_kind("b", 2, vec![item("b-0", WorkClass::Step, 30)]),
+        ]);
+        i.fair = Some(fair(1, 0));
+        let p = plan(&i);
+        assert_eq!(starts(&p), vec![pair("b", 1)]);
+        assert_eq!(pick_ids(&p), vec!["b-0"]);
+        assert_eq!(
+            p.waits,
+            vec![fair_wait("a-0", Some("a"), WaitReason::LanesRoomFull)]
         );
     }
 
