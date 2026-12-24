@@ -832,3 +832,23 @@ fn the_dock_setup_scan_tells_a_panel_dock_from_the_os_dock_menu() {
     assert!(dock_setup_uses("cx.perform_dock_menu_action(index); // ToggleLeftDock").is_empty());
     assert!(dock_setup_uses("OpenRequestKind::DockMenuAction { dock_action: Some(1) }").is_empty());
 }
+
+/// CLAUDE.md states the rule that every new surface is a buffer, and names this guard.
+#[test]
+fn claude_md_states_the_every_surface_is_a_buffer_rule() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../CLAUDE.md");
+    let text = fs::read_to_string(&path).unwrap_or_else(|error| panic!("read {path:?}: {error}"));
+    for needle in [
+        "## Every surface is a buffer",
+        "bongos_buffers_core::modes",
+        "LiveBuffers",
+        "workspace::buffers::surface",
+        "surface_inventory_tests.rs",
+        "claude_md_states_the_every_surface_is_a_buffer_rule",
+    ] {
+        assert!(
+            text.contains(needle),
+            "CLAUDE.md no longer names `{needle}`"
+        );
+    }
+}
