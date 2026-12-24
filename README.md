@@ -626,7 +626,7 @@ set to `false` turns every append and read off, and a record append then fails "
 - **`record-read`** is a built-in step that reads a log back. Its `with` keys are `name` and at
   most one of `last` (the newest n records) or `since` (an RFC 3339 time). It answers `records`,
   oldest first, and their `count`.
-- **`bongos records list <name>`** prints the records of a log from the command line, oldest
+- **`bongos records list <name>`** (also `bongos-headless records list`) prints the records of a log from the command line, oldest
   first, one line each: `seq`, time and fields. `--last N` keeps the newest N (20 by default, at
   most 200), `--since` takes an RFC 3339 time or an age such as `7d`, and `--json` prints an
   array. It needs no running window.

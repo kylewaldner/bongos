@@ -3005,7 +3005,7 @@
     // items. While false, every such write is refused "project writes are off".
     "project_writes": true,
     // Whether a workflow may append to and read the project's record logs. While false, every
-    // record append is refused "records are off (workflows.records)". On by default.
+    // record append and read is refused "records are off (workflows.records)". On by default.
     "records": true,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
