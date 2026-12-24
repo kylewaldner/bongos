@@ -18,14 +18,17 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use bongos_checks_model::bundle::HistoryEntry;
+use bongos_checks_model::effective::run_set;
 use bongos_checks_model::flaky::FlakeHistory;
 use bongos_project_repo::{Location, ProjectRepo, StateApplyHooks, StateStore, StateWriter};
 use gpui::App;
 use serde::{Deserialize, Serialize};
 
+use crate::definitions::named_sets;
 use crate::engine::{PreparedRun, Refusal};
 use crate::flaky_history::append_outcomes_in;
 use crate::flaky_state::{AppendedRow, get_appended, put_appended};
+use crate::pin::master_definitions;
 use crate::task_source::{TREE_KEYS_FOLDER, TaskChecks, effective_set_of};
 use crate::task_tree::TaskTree;
 
@@ -41,6 +44,11 @@ const OUTPUT_FOLDER: &str = "checks-output";
 pub struct EphemeralTask {
     /// The id of the run's real task, so the records carry it.
     pub task: Option<String>,
+    /// A project run's subject id ([`crate::subject::run_subject`]), whose records the run makes
+    /// in place of a task's; it takes `set`'s checks at the project's master.
+    pub subject: Option<String>,
+    /// The named check set a subject runs.
+    pub set: Option<String>,
     /// The task's own repository, as `work.repositories` names it: the one `tree` is of.
     pub repo: Option<String>,
     /// The task's base branch, for checks that run on the base tree.
@@ -86,12 +94,16 @@ pub fn parse_history(text: &str) -> anyhow::Result<FlakeHistory> {
     Ok(frozen.tests)
 }
 
-/// The prepared run of `spec`'s task on its tree, with its throwaway store open and seeded.
-/// Refused, with nothing run, when the spec names no task or no project, or when the store
-/// cannot be opened or seeded.
+/// The prepared run of `spec`'s task (or subject) on its tree, with its throwaway store open and
+/// seeded. Refused, with nothing run, when the spec names neither a task nor a subject, no
+/// project, a subject without a known set, or when the store cannot be opened or seeded.
 pub fn open(spec: EphemeralTask, cx: &App) -> Result<PreparedRun, Refusal> {
     let _ = cx;
-    let Some(task_id) = spec.task.clone().filter(|task| !task.is_empty()) else {
+    let subject = spec.subject.clone().filter(|subject| !subject.is_empty());
+    let Some(task_id) = subject
+        .clone()
+        .or_else(|| spec.task.clone().filter(|task| !task.is_empty()))
+    else {
         return Err(Refusal::NotPrepared {
             task: "the branch".to_string(),
             why: "the request names no task".to_string(),
@@ -106,8 +118,20 @@ pub fn open(spec: EphemeralTask, cx: &App) -> Result<PreparedRun, Refusal> {
             "the request names no project repository".to_string(),
         ));
     };
-    let set = effective_set_of(&project, &task_id, &|_| false)
-        .ok_or_else(|| refused("the project's definitions do not parse".to_string()))?;
+    let set = match subject {
+        Some(_) => {
+            let Some(name) = spec.set.as_deref().filter(|set| !set.is_empty()) else {
+                return Err(refused("the request names no check set".to_string()));
+            };
+            run_set(&named_sets(&master_definitions(&project)), name).ok_or_else(|| {
+                Refusal::UnknownSet {
+                    set: name.to_string(),
+                }
+            })?
+        }
+        None => effective_set_of(&project, &task_id, &|_| false)
+            .ok_or_else(|| refused("the project's definitions do not parse".to_string()))?,
+    };
     let history = parse_history(spec.history.as_deref().unwrap_or_default())
         .map_err(|error| refused(format!("{error:#}")))?;
     let state = open_store(&project, &spec)
