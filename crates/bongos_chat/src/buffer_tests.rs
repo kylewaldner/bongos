@@ -434,6 +434,154 @@ async fn a_hidden_chat_still_updates_the_chats_list_on_bell_and_report(cx: &mut 
 }
 
 #[gpui::test]
+async fn a_chat_deleted_elsewhere_drops_its_buffer_and_an_archived_one_says_so(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(cx).await;
+    let doomed = world.record("Doomed chat").await;
+    let kept = world.record("Kept chat").await;
+    let _doomed_run = world.run(&doomed, false);
+    let _kept_run = world.run(&kept, false);
+    for record in [&doomed, &kept] {
+        assert!(world.reveal(&record.id));
+    }
+    assert_eq!(world.chat_rows(), 2);
+
+    // Archived elsewhere: the record is rewritten, the buffer stays and its name says so.
+    let mut archived = kept.clone();
+    archived.archived = true;
+    write_record(&record_file(&world.scope, &kept.id), &archived).unwrap();
+    let store = world.store.clone();
+    let kept_id = kept.id.clone();
+    wait_for(
+        &mut world.cx,
+        "the archived record in the index",
+        HANG_GUARD,
+        |cx| {
+            store.read_with(cx, |store, _| {
+                store
+                    .find(&kept_id)
+                    .and_then(|chat| chat.entry.record())
+                    .is_some_and(|record| record.archived)
+            })
+        },
+    )
+    .await;
+    world.cx.run_until_parked();
+    let name = world.cx.update(|_, cx| {
+        live::list(cx)
+            .into_iter()
+            .find(|row| row.kind == "chat" && row.name.contains("Kept chat"))
+            .map(|row| row.name.to_string())
+    });
+    assert_eq!(name.as_deref(), Some("Kept chat (archived)"));
+
+    // Deleted elsewhere: the record file goes, and the buffer goes with it, view and all.
+    std::fs::remove_file(record_file(&world.scope, &doomed.id)).unwrap();
+    let doomed_id = doomed.id.clone();
+    wait_for(
+        &mut world.cx,
+        "the deleted record out of the index",
+        HANG_GUARD,
+        |cx| store.read_with(cx, |store, _| store.find(&doomed_id).is_none()),
+    )
+    .await;
+    world.cx.run_until_parked();
+    assert_eq!(
+        world.chat_rows(),
+        1,
+        "only the archived chat's buffer is left"
+    );
+    let pane = world.active_pane();
+    let left: Vec<String> = pane.read_with(&world.cx, |pane, cx| {
+        pane.items()
+            .filter_map(|item| item.downcast::<ChatBufferView>())
+            .map(|view| view.read(cx).chat_id().to_string())
+            .collect()
+    });
+    assert_eq!(
+        left,
+        vec![kept.id.clone()],
+        "the deleted chat's view is closed"
+    );
+}
+
+#[gpui::test]
+async fn a_hidden_chats_bell_posts_one_inbox_item_per_wait(cx: &mut TestAppContext) {
+    use crate::inbox_bridge::{CHAT_FIELD, InboxSink, KIND_WAITING};
+    use bongos_inbox_model::format::Item;
+
+    let mut world = setup(cx).await;
+    let posted: Rc<RefCell<Vec<Item>>> = Rc::default();
+    let sink = posted.clone();
+    world.cx.update(|_, cx| {
+        cx.set_global(InboxSink(Rc::new(move |item: &Item, _: &mut gpui::App| {
+            sink.borrow_mut().push(item.clone())
+        })))
+    });
+    let shown = world.record("Shown chat").await;
+    let hidden = world.record("Hidden chat").await;
+    let shown = world.run(&shown, false);
+    let hidden = world.run(&hidden, false);
+    for chat in [&shown, &hidden] {
+        assert!(world.reveal(&chat.record.id));
+    }
+    let pane = world.active_pane();
+    let hidden_view = pane
+        .read_with(&world.cx, |pane, cx| {
+            pane.items()
+                .filter_map(|item| item.downcast::<ChatBufferView>())
+                .find(|view| view.read(cx).chat_id() == hidden.record.id)
+        })
+        .expect("the hidden chat was shown first");
+    world
+        .cx
+        .update(|window, cx| live::hide(&hidden_view, window, cx));
+    world.cx.run_until_parked();
+
+    let ring = |world: &mut World, chat: &FakeChat| {
+        world.cx.update(|_, cx| {
+            chat.terminal
+                .update(cx, |terminal, cx| terminal.write_output(b"Allow?\x07", cx))
+        });
+        world.cx.run_until_parked();
+    };
+
+    // The shown chat's bell makes it waiting and posts nothing: its window says so.
+    ring(&mut world, &shown);
+    assert_eq!(world.state(&shown.record.id), ChatState::Waiting);
+    assert!(posted.borrow().is_empty(), "a shown chat posts no item");
+
+    // The hidden chat's bell posts one item naming the chat.
+    ring(&mut world, &hidden);
+    assert_eq!(world.state(&hidden.record.id), ChatState::Waiting);
+    {
+        let posted = posted.borrow();
+        assert_eq!(posted.len(), 1, "one item for the hidden chat's bell");
+        assert_eq!(posted[0].kind, KIND_WAITING);
+        assert!(
+            posted[0].summary.contains("Hidden chat"),
+            "{}",
+            posted[0].summary
+        );
+        assert!(
+            posted[0]
+                .extra
+                .contains(&(CHAT_FIELD.to_string(), hidden.record.id.clone()))
+        );
+    }
+
+    // Another bell while it still waits is the same wait.
+    ring(&mut world, &hidden);
+    assert_eq!(world.state(&hidden.record.id), ChatState::Waiting);
+    assert_eq!(
+        posted.borrow().len(),
+        1,
+        "a second bell posts no second item"
+    );
+}
+
+#[gpui::test]
 async fn ctrl_x_3_moves_the_chat_and_ctrl_x_0_keeps_its_session(cx: &mut TestAppContext) {
     let mut world = setup(cx).await;
     let record = world.record("Moving chat").await;

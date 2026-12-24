@@ -17,6 +17,7 @@ mod cleanup;
 mod commands;
 mod facts;
 mod fork;
+mod inbox_bridge;
 mod layout;
 mod lifecycle;
 mod list_view;

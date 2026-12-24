@@ -72,7 +72,8 @@ use crate::channel_server::{ChannelServer, Registration};
 use crate::cleanup::{Cleanup, cleanup_verdict_with_reports};
 use crate::launch::{self, LaunchError, LaunchRequest, Prepared};
 use crate::{
-    ChatHealth, ChatSessions, ChatStore, ChatsSettings, find_program, fix_not_found, fix_not_probed,
+    ChatHealth, ChatSessions, ChatStore, ChatStoreEvent, ChatsSettings, find_program,
+    fix_not_found, fix_not_probed,
 };
 
 /// Without a report server there is nothing to register with.
@@ -447,6 +448,12 @@ impl ChatSessions for RuntimeSessions {
 impl ChatRuntime {
     /// `home` is where `~/.bongos` and the agents' own session files are.
     pub fn new(store: Entity<ChatStore>, home: PathBuf, cx: &mut Context<Self>) -> Self {
+        // A chat deleted elsewhere takes its buffer with it.
+        let buffers = cx.subscribe(&store, |_, store, event, cx| {
+            let ChatStoreEvent::Changed = event;
+            // Deferred: closing a view reads the runtime, which is being updated here.
+            cx.defer(move |cx| crate::buffer::drop_buffers_of_deleted_chats(&store, cx));
+        });
         Self {
             store,
             home,
@@ -463,10 +470,13 @@ impl ChatRuntime {
             stats: RuntimeStats::default(),
             clock: Clock::new(),
             early_exit: EARLY_EXIT,
-            _subscriptions: vec![cx.observe_global::<SettingsStore>(|this, cx| {
-                this.end_when_disabled(cx);
-                this.channels_off_when_disabled(cx);
-            })],
+            _subscriptions: vec![
+                cx.observe_global::<SettingsStore>(|this, cx| {
+                    this.end_when_disabled(cx);
+                    this.channels_off_when_disabled(cx);
+                }),
+                buffers,
+            ],
         }
     }
 
@@ -1286,7 +1296,15 @@ impl ChatRuntime {
         match event {
             TerminalEvent::Bell => {
                 let now = self.clock.now_ms();
+                let before = self.live.get(chat_id).map(|chat| chat.live.state);
                 self.step(chat_id, Input::Bell { now }, false, cx);
+                let after = self.live.get(chat_id).map(|chat| chat.live.state);
+                // Only the bell that makes the chat waiting is told; another bell while it waits
+                // is the same wait.
+                if after == Some(ChatState::Waiting) && before != after {
+                    let chat_id = chat_id.to_string();
+                    cx.defer(move |cx| crate::inbox_bridge::bell_waiting(&chat_id, cx));
+                }
             }
             TerminalEvent::BreadcrumbsChanged => {
                 let title = terminal.read(cx).breadcrumb_text.trim().to_string();

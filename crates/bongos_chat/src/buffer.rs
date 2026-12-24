@@ -41,13 +41,16 @@ use workspace::{Pane, SplitDirection, Workspace};
 use crate::layout::{self, PROMPT_PANE_OFF};
 use crate::send::prompts_file;
 use crate::session_view::prompt_pane_provider;
-use crate::{ChatRuntime, ChatRuntimeEvent, ChatsSettings};
+use crate::{ChatRuntime, ChatRuntimeEvent, ChatStore, ChatsSettings};
 
 /// The major mode of every chat buffer.
 pub const CHAT_MODE: &str = "chat-mode";
 
 /// The key context of a chat buffer's view.
 pub const CHAT_BUFFER_CONTEXT: &str = "ChatBuffer";
+
+/// What the buffer name of an archived chat ends with.
+pub const ARCHIVED_SUFFIX: &str = "(archived)";
 
 /// Why a kill asks first while the CLI is in the middle of a turn.
 pub const RUNNING_TURN_REASON: &str = "Chat has a running turn";
@@ -112,8 +115,14 @@ impl BufferKind for ChatBuffer {
         "chat"
     }
 
+    /// The chat's name; an archived chat (archived elsewhere while its buffer stays) says so.
     fn name(&self, cx: &App) -> SharedString {
-        chat_name(&self.chat_id, cx).into()
+        let name = chat_name(&self.chat_id, cx);
+        if chat_record(&self.chat_id, cx).is_some_and(|record| record.archived) {
+            format!("{name} {ARCHIVED_SUFFIX}").into()
+        } else {
+            name.into()
+        }
     }
 
     fn major_mode(&self, _cx: &App) -> ModeName {
@@ -221,6 +230,43 @@ pub(crate) struct FailClose(pub String);
 
 #[cfg(test)]
 impl Global for FailClose {}
+
+/// The buffer of `chat_id` while the registry holds one, without registering it.
+pub(crate) fn existing_chat_buffer(chat_id: &str, cx: &App) -> Option<BufferId> {
+    let registry = LiveBuffers::global(cx)?;
+    let id = cx.try_global::<ChatBuffers>()?.ids.get(chat_id).copied()?;
+    registry.read(cx).kind(id).is_some().then_some(id)
+}
+
+/// Drops the buffer of every chat whose record left the store (the chat was deleted elsewhere):
+/// its views are hidden, then the registry forgets it. Nothing is dropped before the store has
+/// indexed, while a missing record may only not be indexed yet.
+pub(crate) fn drop_buffers_of_deleted_chats(store: &Entity<ChatStore>, cx: &mut App) {
+    let gone: Vec<(String, BufferId)> = {
+        let store = store.read(cx);
+        if !store.is_indexed() {
+            return;
+        }
+        let Some(buffers) = cx.try_global::<ChatBuffers>() else {
+            return;
+        };
+        buffers
+            .ids
+            .iter()
+            .filter(|(chat_id, _)| store.find(chat_id).is_none())
+            .map(|(chat_id, id)| (chat_id.clone(), *id))
+            .collect()
+    };
+    for (chat_id, id) in gone {
+        for (window, _, item) in live::views_of(id, cx) {
+            window
+                .update(cx, |_, window, cx| live::hide(item.as_ref(), window, cx))
+                .log_err();
+        }
+        live::remove(id, cx);
+        cx.default_global::<ChatBuffers>().ids.remove(&chat_id);
+    }
+}
 
 /// The buffer of `chat_id`, registered when it has none yet (or its buffer was killed). `None`
 /// while the registry is missing.
