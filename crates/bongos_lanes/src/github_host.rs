@@ -619,7 +619,7 @@ pub(crate) fn settings_of_file_placed(text: Option<&str>) -> Option<Option<Hoste
         bongos_workflow::fan_placement::SpreadLimit {
             max_branches,
             setting: setting.to_string(),
-            work_minutes: None,
+            work_minutes: Some((settings.fan.job_minutes, "fan.job_minutes".to_string())),
         }
     });
     bongos_workflow::fan_placement::set_spread_limit(limit);

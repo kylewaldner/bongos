@@ -20,6 +20,7 @@ pub mod command_logic;
 mod completion;
 pub mod decider;
 mod definitions;
+pub mod detached_task;
 pub mod edit;
 pub mod engine;
 mod evidence_store;
@@ -62,8 +63,8 @@ pub use completion::ChecksCompletionHook;
 pub use decider::{CHECKING_TREE, CLOSING_CHECKS, NO_TREE, OPEN_CHILDREN, missing_reason};
 pub use definitions::{CHECKS_FOLDER, CHECKS_VALID, ChecksValid, validate_folder};
 pub use engine::{
-    CheckResult, ChecksEngine, ChecksEvent, ChecksStatus, Refusal, RunChecksRequest, RunOutcome,
-    RunReport,
+    CheckResult, ChecksEngine, ChecksEvent, ChecksStatus, PreparedRun, Refusal, RunChecksRequest,
+    RunOutcome, RunReport,
 };
 pub use evidence_store::{
     DONE_NAMESPACE, DoneRecord, EVIDENCE_NAMESPACE, LANDING_PREFIX, LAST_NAMESPACE, LIVE_NAMESPACE,
@@ -146,6 +147,8 @@ mod changed_files_tests;
 mod decider_tests;
 #[cfg(test)]
 mod definitions_tests;
+#[cfg(test)]
+mod detached_task_tests;
 #[cfg(test)]
 mod edit_checks_tests;
 #[cfg(test)]
