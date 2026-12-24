@@ -1470,7 +1470,8 @@ fn generate_private_names_find_a_group_branch_project_name_only_when_inserted() 
 
 // ---- keyed caches ----
 
-/// A keyed cache (saved by `implement`, which a lane file ignores) and a plain one.
+/// A keyed cache (saved by `implement`, which a lane file ignores), a plain one, and a keyed one
+/// in the warm repository's clone, which only the warm file restores.
 const KEYED_PROFILE: &str = r#"
 schema = 1
 name = "ci"
@@ -1478,7 +1479,7 @@ name = "ci"
 labels = ["ubuntu-24.04"]
 [[cache]]
 name = "cargo"
-paths = ["{home}/.cargo/registry", "target"]
+paths = ["{home}/.cargo/registry", "/opt/cargo-bin"]
 key_files = ["Cargo.lock"]
 key_files_in = ["crates"]
 restore_prefixes = ["{cache}", "bongos.ci.old."]
@@ -1489,6 +1490,12 @@ name = "npm"
 paths = ["{home}/.npm"]
 key_files = ["package-lock.json"]
 save = ["implement"]
+[[cache]]
+name = "target"
+paths = ["{home}/.cargo/git", "target"]
+key_files = ["Cargo.lock"]
+key_files_in = ["crates"]
+writer = "warm"
 [warm]
 run = "cargo build"
 repository = "app"
@@ -1762,7 +1769,11 @@ fn generate_keyed_cache_clean_step_quotes_its_paths_and_refuses_the_home_directo
         "        if: steps.bongos-cache-restore-1.outcome == 'failure'\n        run: |\n"
     ));
     assert!(lane.contains(
-        "          rm -rf -- \"$HOME\"'/.cargo/registry'\n          rm -rf -- \"$HOME\"'/.local/state/bongos/repositories/app/target'\n"
+        "          rm -rf -- \"$HOME\"'/.cargo/registry'\n          rm -rf -- '/opt/cargo-bin'\n"
+    ));
+    let warm = &get(&files, WARM_FILE).content;
+    assert!(warm.contains(
+        "          rm -rf -- \"$HOME\"'/.cargo/git'\n          rm -rf -- \"$HOME\"'/.local/state/bongos/repositories/app/target'\n"
     ));
     assert!(lane.contains("          echo 'cache `cargo`: cache miss, building cold'\n"));
 }
@@ -1776,14 +1787,29 @@ fn generate_keyed_cache_relative_paths_are_under_the_warm_clone_in_every_file() 
     for kept in ["/opt/cache", "~/.npm", "{home}/.cargo", "!~/.npm/x", ""] {
         assert_eq!(in_clone(root, kept), kept, "{kept:?}");
     }
-    // The warm job saves and every lane restores the same paths: an entry's version is its paths.
-    let paths = "          path: |\n            ~/.cargo/registry\n            ~/.local/state/bongos/repositories/app/target\n";
-    let (_, files) = keyed();
+    // The warm job restores and saves a cache in its clone under the clone's paths.
+    let paths = "          path: |\n            ~/.cargo/git\n            ~/.local/state/bongos/repositories/app/target\n";
+    let (plan, files) = keyed();
     let warm = &get(&files, WARM_FILE).content;
     assert_eq!(warm.matches(paths).count(), 2, "{warm}");
-    let lane = &get(&files, &lane_file("implement")).content;
-    assert_eq!(lane.matches(paths).count(), 1, "{lane}");
-    assert!(!lane.contains("            target\n"));
+    assert!(warm.contains("Restore cache ci/target"));
+    assert!(warm.contains("Save cache ci/target"));
+    assert!(!lane_restores(&plan, &plan.caches[2]));
+    assert!(lane_restores(&plan, &plan.caches[0]));
+    // A lane or fan file prepares the clone itself, which removes what a restore put there, so
+    // it restores only the caches outside the clone, under the same paths as the warm job.
+    for (_, files) in [keyed(), keyed_fan()] {
+        let warm = &get(&files, WARM_FILE).content;
+        let cargo = "          path: |\n            ~/.cargo/registry\n            /opt/cargo-bin\n";
+        assert_eq!(warm.matches(cargo).count(), 2, "{warm}");
+        for file in lane_and_fan(&files) {
+            let content = &file.content;
+            assert_eq!(content.matches(cargo).count(), 1, "{}", file.path);
+            assert!(!content.contains("ci/target"), "{}", file.path);
+            assert!(!content.contains(".local/state"), "{}", file.path);
+            assert!(!content.contains("key-1"), "{}", file.path);
+        }
+    }
 }
 
 #[test]
@@ -1824,7 +1850,7 @@ fn generate_unkeyed_caches_are_unchanged_with_keyed_caches_on() {
 
 // ---- the warm file ----
 
-/// Two keyed caches, both saved by the warm run only.
+/// Two keyed caches outside the warm clone, both saved by the warm run only.
 const KEYED_TWO_PROFILE: &str = r#"
 schema = 1
 name = "ci"
@@ -1832,7 +1858,7 @@ name = "ci"
 labels = ["ubuntu-24.04"]
 [[cache]]
 name = "cargo"
-paths = ["{home}/.cargo/registry", "target"]
+paths = ["{home}/.cargo/registry"]
 key_files = ["Cargo.lock"]
 key_files_in = ["crates"]
 writer = "warm"
@@ -2115,4 +2141,18 @@ fn generate_keyed_cold_line_also_logs_a_failed_restore() {
     assert!(lane.contains(
         "if: steps.bongos-cache-keys.outputs.key-0 == '' || steps.bongos-cache-restore-1.outcome == 'failure' || (steps.bongos-cache-restore-1.outcome == 'success'"
     ));
+}
+
+#[test]
+fn zz_dump_keyed_goldens() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/golden");
+    for (sub, files) in [("host_is_project_keyed", keyed().1), ("host_is_project_keyed_fan", keyed_fan().1)] {
+        for file in files {
+            let name = std::path::Path::new(&file.path).file_name().unwrap();
+            let target = dir.join(sub).join(name);
+            if target.exists() {
+                std::fs::write(target, &file.content).unwrap();
+            }
+        }
+    }
 }
