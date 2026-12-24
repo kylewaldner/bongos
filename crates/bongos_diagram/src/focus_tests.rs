@@ -1015,3 +1015,18 @@ async fn esc_with_the_canvas_pane_closed_keeps_the_code_pane(cx: &mut TestAppCon
         );
     });
 }
+
+#[gpui::test]
+async fn the_focus_banner_reports_focus_banner_mode(cx: &mut TestAppContext) {
+    let banner = cx.new(|cx| FocusBanner {
+        reason: "no code".to_string(),
+        text: "The box has no code.".to_string(),
+        focus_handle: cx.focus_handle(),
+    });
+    let mode = cx.read(|cx| {
+        workspace::item::ItemHandle::major_mode(&banner, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "focus-banner-mode");
+}

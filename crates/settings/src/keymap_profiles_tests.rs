@@ -26,7 +26,7 @@ const FIXTURE: &str = r#"[
     "bindings": {
       "alt-x": "command_palette::Toggle",
       "ctrl-c": "menu::Cancel",
-      "ctrl-c w w": "work::TogglePanel",
+      "ctrl-c w w": "work::Show",
       "ctrl-c w g e": "project::Edit",
       "ctrl-c c n": "chat::New",
       "ctrl-c x": null,
@@ -43,7 +43,7 @@ const FIXTURE: &str = r#"[
     },
   },
   {
-    "context": "ChatPanel > Terminal",
+    "context": "ChatBuffer > Terminal",
     "bindings": {
       "ctrl-c c n": "chat::New",
     },
@@ -70,7 +70,7 @@ fn vscode_rows_on_linux() {
             {
                 "context": "Workspace",
                 "bindings": {
-                    "ctrl-k b w w": "work::TogglePanel",
+                    "ctrl-k b w w": "work::Show",
                     "ctrl-k b w g e": "project::Edit",
                     "ctrl-k b c n": "chat::New",
                     "ctrl-k b f r": ["workflow::Run", { "id": 3 }],
@@ -125,7 +125,7 @@ fn vim_space_rows_scope_to_vim_control() {
                 {
                     "context": "VimControl && !menu",
                     "bindings": {
-                        "space w w": "work::TogglePanel",
+                        "space w w": "work::Show",
                         "space w g e": "project::Edit",
                         "space c n": "chat::New",
                         "space f r": ["workflow::Run", { "id": 3 }],

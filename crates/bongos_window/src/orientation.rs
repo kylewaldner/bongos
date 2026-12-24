@@ -7,9 +7,7 @@ use util::ResultExt as _;
 use workspace::{Pane, SplitDirection, Workspace};
 
 use crate::actions::{SplitWindowHorizontallyInstead, SplitWindowVerticallyInstead};
-use crate::split::split_pane;
-
-const CENTER_ONLY: &str = "Pane commands act on the center panes";
+use crate::split::split_pane_by_show_rule;
 
 /// Puts two center windows side by side.
 pub(crate) fn split_window_horizontally_instead(
@@ -34,18 +32,13 @@ pub(crate) fn split_window_vertically_instead(
 /// Un-zooms, then lays the center out as two windows along `axis`. One window is split as
 /// `split-window-right` or `split-window-below` would. Of more than two, the focused window and
 /// the next one in tree order (wrapping) stay, the others hand their tabs to that next window one
-/// by one, and focus stays in the focused window. A window in a dock changes nothing; the echo
-/// area says so.
+/// by one, and focus stays in the focused window.
 fn arrange(
     workspace: &mut Workspace,
     axis: Axis,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if workspace.focused_dock_position(window, cx).is_some() {
-        bongos_minibuffer::message(window, cx, CENTER_ONLY);
-        return;
-    }
     if workspace.zoomed_item().is_some() {
         workspace.unzoom(window, cx);
     }
@@ -59,7 +52,7 @@ fn arrange(
             Axis::Horizontal => SplitDirection::Right,
             Axis::Vertical => SplitDirection::Down,
         };
-        split_pane(workspace, current, direction, false, window, cx).detach();
+        split_pane_by_show_rule(workspace, current, direction, false, window, cx).detach();
         return;
     }
     let next = panes[(position + 1) % panes.len()].clone();

@@ -113,8 +113,8 @@ fn tab_paths(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<ProjectPath
     })
 }
 
-/// How many tabs are open in every pane of the window, docks included, and how many buffers the
-/// project has open.
+/// How many tabs are open in every pane of the window, side windows included, and how many
+/// buffers the project has open.
 fn counts(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> (usize, usize) {
     cx.update(|_, cx| {
         let workspace = workspace.read(cx);

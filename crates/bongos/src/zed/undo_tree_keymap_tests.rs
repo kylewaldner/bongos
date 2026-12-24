@@ -90,18 +90,17 @@ async fn undo_keys_resolve_to_undo_redo_and_the_undo_tree_in_editors(cx: &mut Te
 }
 
 #[gpui::test]
-async fn ctrl_question_mark_is_redo_in_editors_and_keeps_the_agent_toggle_elsewhere(
-    cx: &mut TestAppContext,
-) {
+async fn ctrl_question_mark_is_redo_in_editors_and_unbound_elsewhere(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for platform in [LINUX, MACOS] {
         let keymap = Keymap::new(load_all(&platform, true, cx));
         let (names, _) = resolve(&keymap, "ctrl-?", &EDITOR);
         assert_eq!(names.first(), Some(&"editor::Redo"), "{}", platform.emacs);
     }
+    // Outside editors nothing is bound to ctrl-? any more.
     let keymap = Keymap::new(load_all(&LINUX, true, cx));
     let (names, _) = resolve(&keymap, "ctrl-?", &PANE);
-    assert_eq!(names.first(), Some(&"agent::ToggleFocus"));
+    assert_eq!(names.first(), None);
 }
 
 #[gpui::test]

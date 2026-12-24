@@ -380,9 +380,9 @@ impl LanguageModels {
 }
 
 /// Implemented by the UI layer to provide the ability for agent tools to create
-/// sibling threads that appear in the agent panel.
+/// sibling threads.
 ///
-/// `agent_ui::AgentPanel` installs an implementation of this trait on the
+/// The UI layer installs an implementation of this trait on the
 /// `NativeAgent` when it sets up a connection. Tools in a native-agent thread
 /// then discover and use the host via `NativeThreadEnvironment`. The UI side
 /// is responsible for keeping the installed host current; a host whose

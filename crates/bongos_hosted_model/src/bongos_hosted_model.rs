@@ -15,23 +15,38 @@ use std::ops::Range;
 use toml_edit::{ImDocument, Item, TableLike};
 
 pub mod actions;
+pub mod alerts;
+pub mod budget;
+pub mod cache_key;
 pub mod dispatch;
 pub mod fan;
 pub mod generate;
 pub mod healing;
 pub mod note;
 pub mod plan;
+pub mod prune;
 pub mod requirements;
 pub mod setup;
+pub mod warm;
 
+#[cfg(test)]
+mod alerts_tests;
+#[cfg(test)]
+mod budget_tests;
+#[cfg(test)]
+mod cache_key_tests;
 #[cfg(test)]
 mod fan_tests;
 #[cfg(test)]
 mod healing_tests;
 #[cfg(test)]
+mod prune_tests;
+#[cfg(test)]
 mod requirements_tests;
 #[cfg(test)]
 mod setup_tests;
+#[cfg(test)]
+mod warm_tests;
 
 pub const SCHEMA_VERSION: u32 = 1;
 
@@ -50,7 +65,16 @@ const TOP_LEVEL_KEYS: &[&str] = &[
     "fan",
     "self_healing",
     "approvals",
+    "cache",
+    "alerts",
 ];
+const ALERTS_KEYS: &[&str] = &[
+    "issue_repository",
+    "assignees",
+    "token",
+    "update_every_hours",
+];
+const CACHE_KEYS: &[&str] = &["keyed", "quota_gb", "restore_minutes"];
 const APPROVALS_KEYS: &[&str] = &["unattended"];
 const SWITCH_KEYS: &[&str] = &[
     "dispatch",
@@ -307,11 +331,101 @@ impl SelfHealing {
     }
 }
 
+/// The `[cache]` table: the keyed project caches of a hosted run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CacheSettings {
+    /// Whether keyed caches are used; on unless the file sets `keyed = false`.
+    pub keyed: bool,
+    /// The most cache storage one project may hold, in GB.
+    pub quota_gb: u32,
+    /// The longest a cache restore may take.
+    pub restore_minutes: u32,
+}
+
+impl Default for CacheSettings {
+    fn default() -> Self {
+        Self {
+            keyed: true,
+            quota_gb: 10,
+            restore_minutes: 5,
+        }
+    }
+}
+
 /// The `[approvals]` table: whether a hosted run answers its own questions.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Approvals {
     /// Whether questions are approved without a person; needs self-healing on.
     pub unattended: bool,
+}
+
+/// The `[alerts]` table: where a person is asked for help when a hosted run needs one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Alerts {
+    /// The `owner/name` repository whose issues carry the alerts; none means alerts are off.
+    pub issue_repository: Option<String>,
+    /// GitHub logins the issues are assigned to; empty leaves them unassigned.
+    pub assignees: Vec<String>,
+    /// The secret NAME of the issues-only token; required when `issue_repository` is set.
+    pub token: Option<String>,
+    /// The longest a still-open need goes without a comment, in hours.
+    pub update_every_hours: u32,
+}
+
+impl Default for Alerts {
+    fn default() -> Self {
+        Self {
+            issue_repository: None,
+            assignees: Vec::new(),
+            token: None,
+            update_every_hours: 24,
+        }
+    }
+}
+
+impl Alerts {
+    pub fn is_on(&self) -> bool {
+        self.issue_repository.is_some()
+    }
+
+    /// Alerts on for `repo` with a token name and the defaults, for tests of code that reads them.
+    pub fn on_for_tests(repo: &str) -> Self {
+        Self {
+            issue_repository: Some(repo.to_string()),
+            token: Some("ALERTS_TOKEN".to_string()),
+            ..Self::default()
+        }
+    }
+
+    /// Whether the alert token is also the name of a token a code repository declares.
+    pub fn token_is_any_of<'a>(&self, names: impl IntoIterator<Item = &'a str>) -> bool {
+        self.token
+            .as_deref()
+            .is_some_and(|token| names.into_iter().any(|name| name == token))
+    }
+}
+
+/// `owner/name`: two non-empty parts without whitespace, a slash or a leading dash.
+fn is_repository_slug(slug: &str) -> bool {
+    let Some((owner, name)) = slug.split_once('/') else {
+        return false;
+    };
+    let part_ok = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('-')
+            && !part.contains('/')
+            && !part.chars().any(char::is_whitespace)
+    };
+    part_ok(owner) && part_ok(name)
+}
+
+/// A GitHub login: 1 to 39 characters of letters, digits and dashes, none leading.
+fn is_github_login(login: &str) -> bool {
+    (1..=39).contains(&login.len())
+        && !login.starts_with('-')
+        && login
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
 /// Lines of the keys the file wrote, by path (`timing.job_minutes`). Never part of equality.
@@ -338,6 +452,8 @@ pub struct HostedSettings {
     pub fan: FanSettings,
     pub self_healing: SelfHealing,
     pub approvals: Approvals,
+    pub cache: CacheSettings,
+    pub alerts: Alerts,
     lines: KeyLines,
 }
 
@@ -355,6 +471,8 @@ impl Default for HostedSettings {
             fan: FanSettings::default(),
             self_healing: SelfHealing::default(),
             approvals: Approvals::default(),
+            cache: CacheSettings::default(),
+            alerts: Alerts::default(),
             lines: KeyLines::default(),
         }
     }
@@ -640,6 +758,27 @@ impl HostedSettings {
             }
         }
 
+        if let Some(table) = reader.section(root, "cache") {
+            reader.check_keys(table, CACHE_KEYS, "[cache]");
+            let cache = &mut settings.cache;
+            if let Some(item) = table.get("keyed") {
+                if let Some(value) = reader.boolean("cache.keyed", "keyed", item) {
+                    cache.keyed = value;
+                }
+            }
+            for (key, slot) in [
+                ("quota_gb", &mut cache.quota_gb),
+                ("restore_minutes", &mut cache.restore_minutes),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("cache.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = value;
+                    }
+                }
+            }
+        }
+
         if let Some(table) = reader.section(root, "self_healing") {
             reader.check_keys(table, SELF_HEALING_KEYS, "[self_healing]");
             let healing = &mut settings.self_healing;
@@ -676,6 +815,52 @@ impl HostedSettings {
             if let Some(item) = table.get("unattended") {
                 if let Some(value) = reader.boolean("approvals.unattended", "unattended", item) {
                     settings.approvals.unattended = value;
+                }
+            }
+        }
+
+        if let Some(table) = reader.section(root, "alerts") {
+            reader.check_keys(table, ALERTS_KEYS, "[alerts]");
+            let alerts = &mut settings.alerts;
+            for (key, slot) in [
+                ("issue_repository", &mut alerts.issue_repository),
+                ("token", &mut alerts.token),
+            ] {
+                if let Some(item) = table.get(key) {
+                    *slot = reader.string(&format!("alerts.{key}"), key, item);
+                }
+            }
+            if let Some(item) = table.get("update_every_hours") {
+                if let Some(value) =
+                    reader.number("alerts.update_every_hours", "update_every_hours", item)
+                {
+                    alerts.update_every_hours = value;
+                }
+            }
+            if let Some(item) = table.get("assignees") {
+                let line = index.of(item.span());
+                reader
+                    .positions
+                    .insert("alerts.assignees".to_string(), line);
+                match item.as_array() {
+                    Some(array) => {
+                        for value in array.iter() {
+                            match value.as_str() {
+                                Some(login) => alerts.assignees.push(login.to_string()),
+                                None => {
+                                    let line = index.of(value.span());
+                                    reader.report(
+                                        line,
+                                        "wrong type: assignees must hold strings".to_string(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    None => reader.report(
+                        line,
+                        "wrong type: assignees must be an array of strings".to_string(),
+                    ),
                 }
             }
         }
@@ -827,6 +1012,55 @@ impl HostedSettings {
                     .to_string(),
             );
         }
+        let alerts = &self.alerts;
+        if let Some(slug) = &alerts.issue_repository {
+            if !is_repository_slug(slug) {
+                problem(
+                    &["alerts.issue_repository"],
+                    format!("issue_repository must be owner/name, not \"{slug}\""),
+                );
+            }
+            match &alerts.token {
+                None => problem(
+                    &["alerts.issue_repository"],
+                    "token is required when issue_repository is set".to_string(),
+                ),
+                Some(token) => {
+                    let tokens = &self.tokens;
+                    let others = [
+                        &tokens.project,
+                        &tokens.project_repository,
+                        &tokens.actions,
+                        &tokens.wake,
+                        &tokens.agent,
+                    ];
+                    if others.iter().any(|other| other.as_deref() == Some(token)) {
+                        problem(
+                            &["alerts.token"],
+                            format!(
+                                "token \"{token}\" is already a name in [tokens]; the alert token must be its own"
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+        for login in &alerts.assignees {
+            if !is_github_login(login) {
+                problem(
+                    &["alerts.assignees"],
+                    format!(
+                        "assignee \"{login}\" is not a GitHub login (1 to 39 letters, digits or dashes, none leading)"
+                    ),
+                );
+            }
+        }
+        if alerts.update_every_hours == 0 {
+            problem(
+                &["alerts.update_every_hours"],
+                "update_every_hours is out of range: it must be at least 1".to_string(),
+            );
+        }
         out
     }
 
@@ -938,6 +1172,8 @@ max_attempts = 3
             fan: FanSettings::default(),
             self_healing: SelfHealing::default(),
             approvals: Approvals::default(),
+            cache: CacheSettings::default(),
+            alerts: Alerts::default(),
             lines: KeyLines::default(),
         };
         assert_eq!(parsed, expected);
@@ -1120,6 +1356,58 @@ max_attempts = 3
             HostedSettings::parse(&restore).unwrap().fan.cache,
             FanCache::Restore
         );
+    }
+
+    #[test]
+    fn hosted_cache_defaults_apply_when_absent() {
+        let parsed = HostedSettings::parse(EXAMPLE).unwrap();
+        assert_eq!(
+            parsed.cache,
+            CacheSettings {
+                keyed: true,
+                quota_gb: 10,
+                restore_minutes: 5,
+            }
+        );
+        let parsed = HostedSettings::parse(
+            "schema = 1\n[cache]\nkeyed = true\nquota_gb = 20\nrestore_minutes = 7\n",
+        )
+        .unwrap();
+        assert_eq!(
+            parsed.cache,
+            CacheSettings {
+                keyed: true,
+                quota_gb: 20,
+                restore_minutes: 7,
+            }
+        );
+    }
+
+    #[test]
+    fn cache_keyed_defaults_to_true() {
+        assert!(HostedSettings::parse("schema = 1\n").unwrap().cache.keyed);
+        assert!(
+            HostedSettings::parse("schema = 1\n[cache]\n")
+                .unwrap()
+                .cache
+                .keyed
+        );
+        assert!(
+            !HostedSettings::parse("schema = 1\n[cache]\nkeyed = false\n")
+                .unwrap()
+                .cache
+                .keyed
+        );
+    }
+
+    #[test]
+    fn hosted_cache_unknown_keys_are_errors() {
+        assert_error_at(
+            "schema = 1\n[cache]\nbogus = 1\n",
+            3,
+            "unknown key \"bogus\"",
+        );
+        assert_error_at("schema = 1\n[cache]\nkeyed = 3\n", 3, "wrong type");
     }
 
     #[test]
@@ -1347,5 +1635,104 @@ max_attempts = 3
         assert!(settings.validate().is_empty());
         settings.timing.job_minutes = 400;
         assert_eq!(settings.validate().len(), 1);
+    }
+
+    fn alerts_text(body: &str) -> String {
+        format!("schema = 1\n[alerts]\n{body}")
+    }
+
+    #[test]
+    fn hosted_absent_alerts_table_is_off_with_defaults() {
+        let parsed = HostedSettings::parse("schema = 1\n").unwrap();
+        assert_eq!(parsed.alerts, Alerts::default());
+        assert!(!parsed.alerts.is_on());
+        assert_eq!(parsed.alerts.update_every_hours, 24);
+        assert!(parsed.alerts.assignees.is_empty());
+    }
+
+    #[test]
+    fn hosted_alerts_keys_without_a_repository_parse() {
+        let parsed = HostedSettings::parse(&alerts_text(
+            "assignees = [\"octocat\", \"a-b\"]\ntoken = \"ALERTS\"\nupdate_every_hours = 6\n",
+        ))
+        .unwrap();
+        assert_eq!(parsed.alerts.assignees, ["octocat", "a-b"]);
+        assert_eq!(parsed.alerts.token.as_deref(), Some("ALERTS"));
+        assert_eq!(parsed.alerts.update_every_hours, 6);
+        assert!(!parsed.alerts.is_on());
+    }
+
+    #[test]
+    fn hosted_alerts_on_for_tests_is_on_and_valid() {
+        let alerts = Alerts::on_for_tests("owner/issues");
+        assert!(alerts.is_on());
+        let settings = HostedSettings {
+            alerts,
+            ..HostedSettings::default()
+        };
+        assert_eq!(settings.validate(), Vec::new());
+        assert!(settings.alerts.token_is_any_of(["X", "ALERTS_TOKEN"]));
+        assert!(!settings.alerts.token_is_any_of(["X"]));
+    }
+
+    #[test]
+    fn hosted_a_set_issue_repository_is_accepted_and_carried_through() {
+        let parsed = HostedSettings::parse(&alerts_text(
+            "\nissue_repository = \"owner/issues\"\ntoken = \"ALERTS\"\n",
+        ))
+        .unwrap();
+        assert_eq!(
+            parsed.alerts.issue_repository.as_deref(),
+            Some("owner/issues")
+        );
+        assert!(parsed.alerts.is_on());
+    }
+
+    #[test]
+    fn hosted_a_bad_alert_slug_is_refused_with_its_line() {
+        assert_error_at(
+            &alerts_text("issue_repository = \"no-slash\"\ntoken = \"ALERTS\"\n"),
+            3,
+            "owner/name",
+        );
+    }
+
+    #[test]
+    fn hosted_a_bad_assignee_login_is_refused_with_its_line() {
+        for login in ["-lead", "has space", "", "under_score", &"a".repeat(40)] {
+            assert_error_at(
+                &alerts_text(&format!("\nassignees = [\"{login}\"]\n")),
+                4,
+                "not a GitHub login",
+            );
+        }
+    }
+
+    #[test]
+    fn hosted_a_missing_alert_token_is_refused_with_a_line() {
+        assert_error_at(
+            &alerts_text("issue_repository = \"owner/issues\"\n"),
+            3,
+            "token is required",
+        );
+    }
+
+    #[test]
+    fn hosted_an_alert_token_equal_to_another_token_name_is_refused() {
+        assert_error_at(
+            "schema = 1\n[tokens]\nwake = \"WAKE\"\n[alerts]\nissue_repository = \"owner/issues\"\ntoken = \"WAKE\"\n",
+            6,
+            "already a name in [tokens]",
+        );
+    }
+
+    #[test]
+    fn hosted_zero_update_every_hours_is_refused_with_its_line() {
+        assert_error_at(&alerts_text("\nupdate_every_hours = 0\n"), 4, "at least 1");
+    }
+
+    #[test]
+    fn hosted_an_unknown_alerts_key_is_refused_with_its_line() {
+        assert_error_at(&alerts_text("\nbogus = 1\n"), 4, "[alerts]");
     }
 }

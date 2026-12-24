@@ -297,3 +297,12 @@ fn the_prefix_argument_lists_every_open_project() {
     assert_eq!(ids(projects_shown(false, projects.clone())), ["p1"]);
     assert_eq!(ids(projects_shown(true, projects)), ["p1", "p2"]);
 }
+
+#[gpui::test]
+async fn the_edits_view_reports_graph_edits_mode(cx: &mut TestAppContext) {
+    let view = cx.new(|cx| EditsView::with_rows(Vec::new(), cx));
+    let mode = view.read_with(cx, |view, cx| {
+        workspace::item::Item::major_mode(view, cx).map(|mode| mode.as_str().to_string())
+    });
+    assert_eq!(mode.as_deref(), Some("graph-edits-mode"));
+}

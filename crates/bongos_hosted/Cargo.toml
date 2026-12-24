@@ -27,10 +27,10 @@ chrono.workspace = true
 rand.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+smol.workspace = true
 toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
-smol.workspace = true
 tempfile.workspace = true

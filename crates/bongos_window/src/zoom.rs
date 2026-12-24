@@ -5,14 +5,12 @@ use gpui::{Context, Window};
 use workspace::{Workspace, ZoomIn};
 
 use crate::actions::ToggleDeleteOtherWindows;
-use crate::targets::targets;
 
 const CANNOT_ZOOM: &str = "This pane cannot be zoomed";
 
 /// With a zoom on, un-zooms whatever is zoomed, even when another pane has focus. Otherwise, with
-/// fewer than two target windows, does nothing; else zooms the focused window through the pane's
-/// own zoom, so a dock panel reports it to the workspace as it does for any other zoom. A window
-/// that cannot be zoomed says so in the echo area.
+/// fewer than two center windows (side windows included), does nothing; else zooms the focused
+/// window through the pane's own zoom. A window that cannot be zoomed says so in the echo area.
 pub(crate) fn toggle_zoom(
     workspace: &mut Workspace,
     _: &ToggleDeleteOtherWindows,
@@ -23,7 +21,7 @@ pub(crate) fn toggle_zoom(
         workspace.unzoom(window, cx);
         return;
     }
-    if targets(workspace, window, cx).len() < 2 {
+    if workspace.center_panes().len() < 2 {
         return;
     }
     let pane = workspace.focused_pane(window, cx);

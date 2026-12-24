@@ -2,7 +2,7 @@
 //! major mode of `prompts.txt` files, whose defaults save a file exactly as typed), the prompts
 //! mode (an editor addon that draws marker lines as rules, brightens the current block, dims sent
 //! ones, keeps the mode line, moves point off the rules and reverts edits that would join a rule
-//! into a line), the prompts pane provider of the Chats panel, and the `prompts`
+//! into a line), the prompts pane provider of the Chats list, and the `prompts`
 //! actions (navigation, new, copy, send and the auto-submit toggle among them), hidden while `prompts.enabled` is false. The
 //! file formats and pure rules live in `bongos_prompts_model`, which has no UI dependency.
 

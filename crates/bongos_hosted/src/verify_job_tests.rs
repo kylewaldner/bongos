@@ -179,6 +179,65 @@ impl Store {
     }
 }
 
+/// A plan with one warm profile, which names no keyed cache.
+fn plan_warm() -> HostedPlan {
+    let mut plan = plan_private();
+    plan.warm.push(bongos_hosted_model::plan::PlanWarm {
+        profile: "ci".into(),
+        label: Some("ubuntu-24.04".into()),
+        repository: "app".into(),
+        run: "make".into(),
+        env: BTreeMap::new(),
+        every_hours: None,
+        minutes: None,
+    });
+    plan
+}
+
+#[test]
+fn verify_host_paths_hold_the_warm_file_only_with_a_warm_profile() {
+    let warm = ".github/workflows/bongos-warm.yml".to_string();
+    assert!(!host_paths(&plan_solo()).contains(&warm));
+    assert!(!host_paths(&plan_private()).contains(&warm));
+    assert!(host_paths(&plan_warm()).contains(&warm));
+}
+
+#[test]
+fn verify_the_warm_file_is_checked_for_edits_safety_and_private_names() {
+    let plan = plan_warm();
+    let warm = ".github/workflows/bongos-warm.yml";
+    let files = host_files(&plan);
+    assert!(files.contains_key(warm));
+    let record = run_checks(
+        &input(plan.clone(), "n1"),
+        &mut Checks::default(),
+        &reader(files.clone()),
+    );
+    assert!(record.passed, "{:?}", record.checks);
+    assert!(record.hashes.contains_key(warm));
+    // Without its build step the warm file fails the safety check.
+    let mut broken = files.clone();
+    let text = broken.get_mut(warm).unwrap();
+    *text = text.replace("bongos-warm-build", "other");
+    let record = run_checks(
+        &input(plan.clone(), "n2"),
+        &mut Checks::default(),
+        &reader(broken),
+    );
+    assert!(!record.passed);
+    assert!(
+        check(&record, CHECK_SAFETY)
+            .reason
+            .contains("bongos-warm-build")
+    );
+    // A name of the project repository in it fails the private-name check.
+    let mut named = files;
+    named.get_mut(warm).unwrap().push_str("# hidden-project\n");
+    let record = run_checks(&input(plan, "n3"), &mut Checks::default(), &reader(named));
+    assert!(!check(&record, CHECK_PRIVATE).passed);
+    assert!(check(&record, CHECK_PRIVATE).reason.contains(warm));
+}
+
 #[test]
 fn verify_every_check_passes_with_a_reason_and_the_record_has_each_hash() {
     let plan = plan_private();

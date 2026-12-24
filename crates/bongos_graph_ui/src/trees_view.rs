@@ -421,6 +421,10 @@ impl Focusable for TreesView {
 impl Item for TreesView {
     type Event = ();
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("graph-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         format!("Trees of {}", self.task_id).into()
     }

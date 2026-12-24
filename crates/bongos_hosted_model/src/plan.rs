@@ -12,19 +12,21 @@
 //! project with one that cannot be planned gives every [`PlanError`] found.
 //!
 //! The registry of engine-only secrets lives with the project profile, a crate this model does not
-//! depend on, so the names are derived here from the same three settings it holds: the project
-//! token, the wake token and the Actions credential (unless it is the job's own token).
+//! depend on, so the names are derived here from the same settings it holds: the project token,
+//! the wake token, the Actions credential (unless it is the job's own token) and, with alerts on,
+//! the alert token.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use bongos_lanes_model::{LaneKind, LaneTable};
 use bongos_project_profile_model::Profile;
-use bongos_project_profile_model::format::CacheSave;
+use bongos_project_profile_model::format::{CacheBudget, CacheSave};
 use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositories, gate_rules};
 use bongos_work_model::ProjectFile;
 
-use crate::{Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
+use crate::cache_key;
+use crate::{CacheSettings, Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
 
 /// What a token of the project repository should be able to do.
 pub const SCOPE_PROJECT_TOKEN: &str =
@@ -105,6 +107,8 @@ pub enum SecretRole {
     RepositoryToken,
     RepositoryReadToken,
     Profile,
+    /// The `[alerts] token`: the dispatcher's issues-only token for the alert repository.
+    AlertToken,
 }
 
 /// The repository whose Actions secrets hold a secret.
@@ -158,6 +162,43 @@ pub struct PlanCache {
     pub kinds: Vec<String>,
     /// The kinds that save it; empty for `save = "never"`.
     pub saved_by: Vec<String>,
+    /// The keyed fields, for a cache that declares any; `None` for a plain cache.
+    pub keyed: Option<KeyedCache>,
+}
+
+/// The keyed fields of a cache (`[cache] keyed` on, see [`crate::cache_key`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyedCache {
+    /// The cache's namespace, `bongos.<profile>.<cache>.`.
+    pub namespace: String,
+    /// The files whose blob shas enter the key (`key_files`).
+    pub key_files: Vec<String>,
+    /// The folders whose files enter the key (`key_files_in`).
+    pub key_files_in: Vec<String>,
+    /// The prefixes a restore tries, expanded ([`crate::cache_key::restore_list`]).
+    pub restore: Vec<String>,
+    /// The lane kind or job that writes the cache, when declared.
+    pub writer: Option<String>,
+    /// How many saved versions to keep, when declared.
+    pub keep: Option<u32>,
+    /// Which of the run's cache budget the cache takes.
+    pub budget: CacheBudget,
+}
+
+/// A profile's `[warm]` run: a scheduled job that keeps its keyed caches warm.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanWarm {
+    pub profile: String,
+    /// The runner label of the job: the first hosted kind's label on the profile, else the
+    /// profile's first label.
+    pub label: Option<String>,
+    /// The declared code repository whose tree gives the key files, by name.
+    pub repository: String,
+    /// What the warm run runs.
+    pub run: String,
+    pub env: BTreeMap<String, String>,
+    pub every_hours: Option<u32>,
+    pub minutes: Option<u32>,
 }
 
 /// A branch of a declared code repository that a `push` trigger watches: a push to it wakes the
@@ -176,6 +217,8 @@ pub struct HostedPlan {
     pub repositories: Vec<PlanRepository>,
     pub secrets: Vec<PlanSecret>,
     pub caches: Vec<PlanCache>,
+    /// The profiles' `[warm]` runs, in profile order.
+    pub warm: Vec<PlanWarm>,
     pub host: WorkflowHost,
     /// The hosted kind that runs a trigger's workflow action.
     pub trigger_kind: Option<String>,
@@ -187,6 +230,8 @@ pub struct HostedPlan {
     pub timing: Timing,
     /// The `[fan]` table: the branch jobs' length and cache.
     pub fan: FanSettings,
+    /// The `[cache]` table: the keyed caches switch, quota and restore limit.
+    pub cache: CacheSettings,
     /// The secret names, as set (`actions` may be [`crate::JOB_TOKEN`]).
     pub tokens: Tokens,
     /// The gate rules that do not ask (`ask = false`): the ones that let work through.
@@ -218,6 +263,18 @@ pub enum PlanError {
     },
     /// `workflow_host` names a repository the project does not declare.
     UndeclaredHost { host: String },
+    /// A profile declares a keyed cache or a `[warm]` table while `[cache] keyed` is off.
+    KeyedCachesOff { profile: String },
+    /// A `[warm]` table names no repository and the project declares several (or none).
+    WarmRepositoryRequired { profile: String },
+    /// `[warm] repository` names a repository the project does not declare.
+    UnknownWarmRepository { profile: String, repository: String },
+    /// The warm repository's URL is not a GitHub repository.
+    WarmRepositoryNotOnGithub { repository: String },
+    /// The `[alerts] token` is also the name of a declared code repository's token.
+    AlertTokenIsRepositoryToken { repository: String, secret: String },
+    /// The `[alerts] token` is also the project, wake or Actions token's name.
+    AlertTokenIsEngineToken { secret: String, which: &'static str },
 }
 
 impl fmt::Display for PlanError {
@@ -257,6 +314,39 @@ impl fmt::Display for PlanError {
             PlanError::UndeclaredHost { host } => write!(
                 f,
                 "workflow_host names \"{host}\", which is not a declared code repository"
+            ),
+            PlanError::KeyedCachesOff { .. } => write!(
+                f,
+                "keyed caches are off: set `[cache] keyed = true` in github.toml"
+            ),
+            PlanError::WarmRepositoryRequired { profile } => write!(
+                f,
+                "profile \"{profile}\" has a [warm] table without a repository, and the project \
+                 does not declare exactly one code repository; name the declared code repository \
+                 whose key files it reads"
+            ),
+            PlanError::UnknownWarmRepository {
+                profile,
+                repository,
+            } => write!(
+                f,
+                "profile \"{profile}\" warms repository \"{repository}\", which is not a declared \
+                 code repository"
+            ),
+            PlanError::WarmRepositoryNotOnGithub { repository } => write!(
+                f,
+                "warm repository `{repository}` is not on github.com; its key files are read \
+                 through the GitHub contents API"
+            ),
+            PlanError::AlertTokenIsRepositoryToken { repository, secret } => write!(
+                f,
+                "[alerts] token \"{secret}\" is also the token of code repository \
+                 \"{repository}\"; give the alerts an issues-only token of their own"
+            ),
+            PlanError::AlertTokenIsEngineToken { secret, which } => write!(
+                f,
+                "[alerts] token \"{secret}\" is also the name of the {which} token; \
+                 give the alerts an issues-only token of their own"
             ),
         }
     }
@@ -374,8 +464,37 @@ impl HostedPlan {
                 }
                 Some(_) => {}
             }
+            let repository_tokens = [
+                repository.token.as_deref(),
+                repository.read_token.as_deref(),
+            ];
+            if let Some(secret) = alert_token(hosted)
+                && hosted
+                    .alerts
+                    .token_is_any_of(repository_tokens.into_iter().flatten())
+            {
+                errors.push(PlanError::AlertTokenIsRepositoryToken {
+                    repository: repository.name.clone(),
+                    secret: secret.to_string(),
+                });
+            }
         }
-        let engine_only = engine_only_names(&hosted.tokens);
+        if let Some(secret) = alert_token(hosted) {
+            let tokens = &hosted.tokens;
+            for (which, name) in [
+                ("project", tokens.project.as_deref()),
+                ("wake", tokens.wake.as_deref()),
+                ("Actions", tokens.actions.as_deref()),
+            ] {
+                if name == Some(secret) {
+                    errors.push(PlanError::AlertTokenIsEngineToken {
+                        secret: secret.to_string(),
+                        which,
+                    });
+                }
+            }
+        }
+        let engine_only = engine_only_names(hosted);
         for profile in profiles {
             for variable in &profile.variable {
                 if let Some(secret) = variable.secret.as_deref()
@@ -387,6 +506,38 @@ impl HostedPlan {
                         variable: variable.name.clone(),
                         secret: secret.to_string(),
                     });
+                }
+            }
+        }
+        for profile in profiles {
+            let keyed = profile.cache.iter().any(cache_key::is_keyed);
+            if !hosted.cache.keyed {
+                if keyed || profile.warm.is_some() {
+                    errors.push(PlanError::KeyedCachesOff {
+                        profile: profile.name.clone(),
+                    });
+                }
+                continue;
+            }
+            let Some(warm) = &profile.warm else {
+                continue;
+            };
+            match warm_repository(&warm.repository, &declared) {
+                None if warm.repository.is_empty() => {
+                    errors.push(PlanError::WarmRepositoryRequired {
+                        profile: profile.name.clone(),
+                    });
+                }
+                None => errors.push(PlanError::UnknownWarmRepository {
+                    profile: profile.name.clone(),
+                    repository: warm.repository.clone(),
+                }),
+                Some(repository) => {
+                    if cache_key::github_repo(&repository.url).is_none() {
+                        errors.push(PlanError::WarmRepositoryNotOnGithub {
+                            repository: repository.name.clone(),
+                        });
+                    }
                 }
             }
         }
@@ -424,7 +575,7 @@ impl HostedPlan {
 
         let receivers = receivers_by_secret(profiles, &kinds);
         let secrets = plan_secrets(
-            &hosted.tokens,
+            hosted,
             &repositories,
             profiles,
             &kinds,
@@ -432,12 +583,14 @@ impl HostedPlan {
             &receivers,
         );
         let caches = plan_caches(profiles, &kinds);
+        let warm = plan_warm(profiles, &kinds, &declared);
 
         Ok(HostedPlan {
             kinds,
             repositories,
             secrets,
             caches,
+            warm,
             host,
             trigger_kind: hosted.trigger_kind.clone(),
             release_source: hosted.release_source.clone(),
@@ -446,6 +599,7 @@ impl HostedPlan {
             caps: hosted.caps.clone(),
             timing: hosted.timing.clone(),
             fan: hosted.fan.clone(),
+            cache: hosted.cache.clone(),
             tokens: hosted.tokens.clone(),
             gates_not_asked: gate_rules(project)
                 .into_iter()
@@ -481,15 +635,32 @@ impl HostedPlan {
     }
 }
 
-pub(crate) fn engine_only_names(tokens: &Tokens) -> BTreeSet<&str> {
+/// The secrets no node may hold: the project token, the wake token, the Actions credential
+/// (unless it is the job's own token) and, with alerts on, the alert token.
+pub(crate) fn engine_only_names(hosted: &HostedSettings) -> BTreeSet<&str> {
+    let tokens = &hosted.tokens;
     let actions = tokens
         .actions
         .as_deref()
         .filter(|name| *name != crate::JOB_TOKEN);
-    [tokens.project.as_deref(), tokens.wake.as_deref(), actions]
-        .into_iter()
-        .flatten()
-        .collect()
+    [
+        tokens.project.as_deref(),
+        tokens.wake.as_deref(),
+        actions,
+        alert_token(hosted),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// The secret name of the alert token when alerts are on; `None` with alerts off.
+fn alert_token(hosted: &HostedSettings) -> Option<&str> {
+    let alerts = &hosted.alerts;
+    if !alerts.is_on() {
+        return None;
+    }
+    alerts.token.as_deref().filter(|name| !name.is_empty())
 }
 
 fn plan_repository(repository: &DeclaredRepository, host: Option<&str>) -> PlanRepository {
@@ -573,13 +744,14 @@ fn receivers_by_secret(
 }
 
 fn plan_secrets(
-    tokens: &Tokens,
+    hosted: &HostedSettings,
     repositories: &[PlanRepository],
     profiles: &[Profile],
     kinds: &[PlanKind],
     engine_only: &BTreeSet<&str>,
     receivers: &BTreeMap<String, Vec<SecretReceiver>>,
 ) -> Vec<PlanSecret> {
+    let tokens = &hosted.tokens;
     let mut out: Vec<PlanSecret> = Vec::new();
     let mut add = |name: &str,
                    role: SecretRole,
@@ -693,6 +865,24 @@ fn plan_secrets(
             );
         }
     }
+    if let (Some(name), Some(repository)) = (
+        alert_token(hosted),
+        hosted.alerts.issue_repository.as_deref(),
+    ) {
+        let scope = format!(
+            "Issues: read and write on {repository}; nothing else; checked by the dispatcher, \
+             see github status"
+        );
+        add(
+            name,
+            SecretRole::AlertToken,
+            format!("the dispatcher opens and updates the alert issues in {repository}"),
+            &scope,
+            None,
+            SecretHome::Host,
+            false,
+        );
+    }
 
     // Secrets a profile of a hosted kind declares or binds, by name.
     let mut profile_names: BTreeMap<String, String> = BTreeMap::new();
@@ -750,10 +940,61 @@ fn plan_caches(profiles: &[Profile], kinds: &[PlanKind]) -> Vec<PlanCache> {
                 key_env: cache.key_env.clone(),
                 kinds: used_by.clone(),
                 saved_by,
+                keyed: cache_key::is_keyed(cache).then(|| KeyedCache {
+                    namespace: cache_key::namespace(&profile.name, &cache.name),
+                    key_files: cache.key_files.clone(),
+                    key_files_in: cache.key_files_in.clone(),
+                    restore: cache_key::restore_list(&profile.name, cache),
+                    writer: cache.writer.clone(),
+                    keep: cache.keep,
+                    budget: cache.effective_budget(),
+                }),
             });
         }
     }
     out
+}
+
+/// The declared repository a `[warm] repository` names; an empty name means the only one.
+fn warm_repository<'a>(
+    name: &str,
+    declared: &'a [DeclaredRepository],
+) -> Option<&'a DeclaredRepository> {
+    if name.is_empty() {
+        return match declared {
+            [only] => Some(only),
+            _ => None,
+        };
+    }
+    declared.iter().find(|repository| repository.name == name)
+}
+
+fn plan_warm(
+    profiles: &[Profile],
+    kinds: &[PlanKind],
+    declared: &[DeclaredRepository],
+) -> Vec<PlanWarm> {
+    profiles
+        .iter()
+        .filter_map(|profile| {
+            let warm = profile.warm.as_ref()?;
+            let repository = warm_repository(&warm.repository, declared)?;
+            let label = kinds
+                .iter()
+                .find(|kind| kind.profiles.contains(&profile.name))
+                .map(|kind| kind.label.clone())
+                .or_else(|| profile.runner.labels.first().cloned());
+            Some(PlanWarm {
+                profile: profile.name.clone(),
+                label,
+                repository: repository.name.clone(),
+                run: warm.run.clone(),
+                env: warm.env.clone(),
+                every_hours: warm.every_hours,
+                minutes: warm.minutes,
+            })
+        })
+        .collect()
 }
 
 /// The two projects whose plans become golden files, built from text so a test of another crate
@@ -1240,6 +1481,318 @@ mod tests {
             error.to_string(),
             "workflow_host names \"elsewhere\", which is not a declared code repository"
         );
+    }
+
+    const KEYED_PROFILE: &str = r#"
+schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04"]
+[[cache]]
+name = "cargo"
+paths = ["{home}/.cargo/registry"]
+key_files = ["Cargo.lock"]
+key_files_in = ["crates"]
+restore_prefixes = ["{cache}", "bongos.ci.old."]
+writer = "implement"
+keep = 3
+budget = "last"
+save = ["implement"]
+[[cache]]
+name = "npm"
+paths = ["{home}/.npm"]
+[warm]
+run = "cargo build"
+repository = "app"
+every_hours = 6
+minutes = 20
+[warm.env]
+FLAVOR = "fast"
+"#;
+
+    fn profile(text: &str) -> Profile {
+        bongos_project_profile_model::parse_profile("profile.toml", text).unwrap()
+    }
+
+    /// `host_is_project` with the keyed profile, the switch on and `app` on github.com.
+    fn keyed_fixture() -> fixtures::Fixture {
+        let mut fixture = host_is_project();
+        fixture.profiles = vec![profile(KEYED_PROFILE)];
+        fixture.hosted.cache.keyed = true;
+        fixture.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\"]\n[code_repository.app]\nurl = \"https://github.com/owner/app.git\"\ntoken = \"APP_TOKEN\"\n",
+        )
+        .unwrap();
+        fixture
+    }
+
+    #[test]
+    fn plan_of_the_fixtures_has_no_keyed_cache_or_warm_run() {
+        for fixture in [host_is_project(), private_with_host()] {
+            let plan = fixture.build().unwrap();
+            assert!(plan.warm.is_empty());
+            assert!(plan.caches.iter().all(|cache| cache.keyed.is_none()));
+            // Turning the switch on changes nothing else for profiles without the new fields.
+            let mut on = fixture.clone();
+            on.hosted.cache.keyed = true;
+            let mut expected = plan.clone();
+            expected.cache.keyed = true;
+            assert_eq!(on.build().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn plan_error_a_keyed_profile_while_keyed_caches_are_off() {
+        let mut fixture = keyed_fixture();
+        fixture.hosted.cache.keyed = false;
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::KeyedCachesOff {
+                profile: "ci".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "keyed caches are off: set `[cache] keyed = true` in github.toml"
+        );
+        // A `[warm]` table alone is refused too, and so is a keyed cache alone.
+        let mut warm_only = fixture.clone();
+        warm_only.profiles[0].cache.clear();
+        assert_eq!(only_error(&warm_only).to_string(), error.to_string());
+        let mut keyed_only = fixture;
+        keyed_only.profiles[0].warm = None;
+        assert_eq!(only_error(&keyed_only).to_string(), error.to_string());
+    }
+
+    #[test]
+    fn plan_of_a_keyed_profile_with_keyed_caches_on() {
+        let plan = keyed_fixture().build().unwrap();
+        assert_eq!(plan.caches.len(), 2);
+        assert_eq!(
+            plan.caches[0].keyed,
+            Some(KeyedCache {
+                namespace: "bongos.ci.cargo.".into(),
+                key_files: vec!["Cargo.lock".into()],
+                key_files_in: vec!["crates".into()],
+                restore: vec!["bongos.ci.cargo.".into(), "bongos.ci.old.".into()],
+                writer: Some("implement".into()),
+                keep: Some(3),
+                budget: CacheBudget::Last,
+            })
+        );
+        assert_eq!(plan.caches[1].keyed, None);
+        assert_eq!(
+            plan.warm,
+            vec![PlanWarm {
+                profile: "ci".into(),
+                label: Some("ubuntu-24.04".into()),
+                repository: "app".into(),
+                run: "cargo build".into(),
+                env: BTreeMap::from([("FLAVOR".to_string(), "fast".to_string())]),
+                every_hours: Some(6),
+                minutes: Some(20),
+            }]
+        );
+    }
+
+    #[test]
+    fn plan_error_a_warm_repository_not_on_github() {
+        let mut fixture = keyed_fixture();
+        fixture.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\"]\n[code_repository.app]\nurl = \"https://git.example.com/o/n.git\"\ntoken = \"APP_TOKEN\"\n",
+        )
+        .unwrap();
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::WarmRepositoryNotOnGithub {
+                repository: "app".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "warm repository `app` is not on github.com; its key files are read through the GitHub contents API"
+        );
+    }
+
+    #[test]
+    fn plan_error_a_warm_repository_that_is_unknown_or_missing() {
+        let mut fixture = keyed_fixture();
+        fixture.profiles[0].warm.as_mut().unwrap().repository = "elsewhere".into();
+        assert_eq!(
+            only_error(&fixture),
+            PlanError::UnknownWarmRepository {
+                profile: "ci".into(),
+                repository: "elsewhere".into()
+            }
+        );
+        // With one declared repository an empty name means that one.
+        fixture.profiles[0].warm.as_mut().unwrap().repository = String::new();
+        assert_eq!(fixture.build().unwrap().warm[0].repository, "app");
+        // With several it must be named.
+        fixture.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\", \"lib\"]\n[code_repository.app]\nurl = \"https://github.com/o/app\"\ntoken = \"APP_TOKEN\"\n[code_repository.lib]\nurl = \"https://github.com/o/lib\"\ntoken = \"LIB_TOKEN\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            only_error(&fixture),
+            PlanError::WarmRepositoryRequired {
+                profile: "ci".into()
+            }
+        );
+        fixture.profiles[0].warm.as_mut().unwrap().repository = "lib".into();
+        assert_eq!(fixture.build().unwrap().warm[0].repository, "lib");
+    }
+
+    #[test]
+    fn plan_of_a_warm_table_without_repository_uses_the_only_code_repository() {
+        let mut fixture = keyed_fixture();
+        fixture.profiles = vec![profile(
+            &KEYED_PROFILE.replace("repository = \"app\"\n", ""),
+        )];
+        assert_eq!(fixture.profiles[0].warm.as_ref().unwrap().repository, "");
+        assert_eq!(fixture.build().unwrap().warm[0].repository, "app");
+        // Several declared repositories need it named.
+        let mut several = fixture;
+        several.project = toml::from_str(
+            "title = \"x\"\nrepositories = [\"app\", \"lib\"]\n[code_repository.app]\nurl = \"https://github.com/o/app\"\ntoken = \"APP_TOKEN\"\n[code_repository.lib]\nurl = \"https://github.com/o/lib\"\ntoken = \"LIB_TOKEN\"\n",
+        )
+        .unwrap();
+        let error = only_error(&several);
+        assert_eq!(
+            error,
+            PlanError::WarmRepositoryRequired {
+                profile: "ci".into()
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "profile \"ci\" has a [warm] table without a repository, and the project does not \
+             declare exactly one code repository; name the declared code repository whose key \
+             files it reads"
+        );
+    }
+
+    #[test]
+    fn plan_carries_the_alert_token_only_with_alerts_on() {
+        for fixture in [host_is_project(), private_with_host()] {
+            let off = fixture.build().unwrap();
+            assert!(
+                off.secrets
+                    .iter()
+                    .all(|secret| secret.role != SecretRole::AlertToken)
+            );
+            // A token name without an alert repository is not on.
+            let mut named = fixture.clone();
+            named.hosted.alerts.token = Some("ALERTS_TOKEN".into());
+            assert_eq!(named.build().unwrap(), off);
+
+            let mut on = fixture;
+            on.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+            let plan = on.build().unwrap();
+            let alert = secret(&plan, "ALERTS_TOKEN");
+            assert_eq!(alert.role, SecretRole::AlertToken);
+            assert_eq!(
+                alert.scope,
+                "Issues: read and write on owner/alerts; nothing else; checked by the \
+                 dispatcher, see github status"
+            );
+            assert_eq!(alert.home, SecretHome::Host);
+            assert!(alert.engine_only && !alert.in_lane_env && alert.receivers.is_empty());
+            assert_eq!(alert.repository, None);
+            // Nothing else of the plan moves.
+            let rest: Vec<PlanSecret> = plan
+                .secrets
+                .iter()
+                .filter(|secret| secret.role != SecretRole::AlertToken)
+                .cloned()
+                .collect();
+            assert_eq!(rest, off.secrets);
+            assert_eq!(plan.lane_env_names(), off.lane_env_names());
+        }
+    }
+
+    #[test]
+    fn plan_error_a_variable_bound_to_the_alert_token() {
+        let mut fixture = host_is_project();
+        fixture.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+        fixture.profiles[0].variable[0].secret = Some("ALERTS_TOKEN".into());
+        let error = only_error(&fixture);
+        assert_eq!(
+            error,
+            PlanError::EngineOnlySecretBound {
+                profile: "ci".into(),
+                scope: "kind:implement".into(),
+                variable: "GH_TOKEN".into(),
+                secret: "ALERTS_TOKEN".into(),
+            }
+        );
+        // With alerts off the same name is an ordinary profile secret.
+        fixture.hosted.alerts = crate::Alerts::default();
+        assert!(fixture.build().is_ok());
+    }
+
+    #[test]
+    fn plan_error_an_alert_token_named_like_a_code_repository_token() {
+        for (token, repository) in [
+            ("APP_TOKEN", "app"),
+            ("APP_READ_TOKEN", "app"),
+            ("HOST_TOKEN", "actions-host"),
+        ] {
+            let mut fixture = private_with_host();
+            fixture.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+            fixture.hosted.alerts.token = Some(token.into());
+            // A profile binding that name is its own error.
+            fixture.profiles[0].variable.clear();
+            let error = only_error(&fixture);
+            assert_eq!(
+                error,
+                PlanError::AlertTokenIsRepositoryToken {
+                    repository: repository.into(),
+                    secret: token.into(),
+                }
+            );
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "[alerts] token \"{token}\" is also the token of code repository \
+                     \"{repository}\"; give the alerts an issues-only token of their own"
+                )
+            );
+        }
+        // With alerts off a leftover token name is not judged.
+        let mut fixture = private_with_host();
+        fixture.hosted.alerts.token = Some("APP_TOKEN".into());
+        assert!(fixture.build().is_ok());
+    }
+
+    #[test]
+    fn plan_error_an_alert_token_named_like_an_engine_token() {
+        for which in ["project", "wake", "Actions"] {
+            let mut fixture = private_with_host();
+            fixture.hosted.alerts = crate::Alerts::on_for_tests("owner/alerts");
+            fixture.hosted.alerts.token = Some("SHARED_NAME".into());
+            match which {
+                "project" => fixture.hosted.tokens.project = Some("SHARED_NAME".into()),
+                "wake" => fixture.hosted.tokens.wake = Some("SHARED_NAME".into()),
+                _ => fixture.hosted.tokens.actions = Some("SHARED_NAME".into()),
+            }
+            fixture.profiles[0].variable.clear();
+            let errors = fixture.build().unwrap_err();
+            let expected = PlanError::AlertTokenIsEngineToken {
+                secret: "SHARED_NAME".into(),
+                which,
+            };
+            assert!(errors.contains(&expected), "{which}: {errors:?}");
+            assert_eq!(
+                expected.to_string(),
+                format!(
+                    "[alerts] token \"SHARED_NAME\" is also the name of the {which} token; \
+                     give the alerts an issues-only token of their own"
+                )
+            );
+        }
     }
 
     #[test]

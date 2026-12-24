@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/acp_thread",
-    "crates/acp_tools",
     "crates/action_log",
     "crates/activity_indicator",
     "crates/agent",
@@ -124,7 +123,6 @@ members = [
     "crates/open_router",
     "crates/outline",
     "crates/outline_panel",
-    "crates/panel",
     "crates/paths",
     "crates/picker",
     "crates/platform_title_bar",
@@ -153,7 +151,6 @@ members = [
     "crates/settings_profile_selector",
     "crates/settings_ui",
     "crates/shell_command_parser",
-    "crates/sidebar",
     "crates/snippet",
     "crates/snippet_provider",
     "crates/snippets_ui",
@@ -199,6 +196,7 @@ members = [
     "crates/bongos_avy",
     "crates/bongos_avy_model",
     "crates/bongos_buffers",
+    "crates/bongos_buffers_core",
     "crates/bongos_buffers_model",
     "crates/bongos_builder",
     "crates/bongos_builder_model",
@@ -248,6 +246,7 @@ members = [
     "crates/bongos_server",
     "crates/bongos_server_model",
     "crates/bongos_minibuffer",
+    "crates/bongos_modes",
     "crates/bongos_minibuffer_model",
     "crates/bongos_navigation",
     "crates/bongos_navigation_model",
@@ -342,7 +341,6 @@ edition = "2024"
 # Workspace member crates
 #
 
-acp_tools = { path = "crates/acp_tools" }
 acp_thread = { path = "crates/acp_thread" }
 action_log = { path = "crates/action_log" }
 activity_indicator = { path = "crates/activity_indicator" }
@@ -467,7 +465,6 @@ open_path_prompt = { path = "crates/open_path_prompt" }
 open_router = { path = "crates/open_router", features = ["schemars"] }
 outline = { path = "crates/outline" }
 outline_panel = { path = "crates/outline_panel" }
-panel = { path = "crates/panel" }
 paths = { path = "crates/paths" }
 perf = { path = "tooling/perf" }
 picker = { path = "crates/picker" }
@@ -490,7 +487,6 @@ scheduler = { path = "crates/scheduler" }
 sandbox = { path = "crates/sandbox" }
 search = { path = "crates/search" }
 session = { path = "crates/session" }
-sidebar = { path = "crates/sidebar" }
 settings = { path = "crates/settings" }
 settings_content = { path = "crates/settings_content" }
 settings_json = { path = "crates/settings_json" }
@@ -544,6 +540,7 @@ bongos_approvals_model = { path = "crates/bongos_approvals_model" }
 bongos_avy = { path = "crates/bongos_avy" }
 bongos_avy_model = { path = "crates/bongos_avy_model" }
 bongos_buffers = { path = "crates/bongos_buffers" }
+bongos_buffers_core = { path = "crates/bongos_buffers_core" }
 bongos_buffers_model = { path = "crates/bongos_buffers_model" }
 bongos_builder = { path = "crates/bongos_builder" }
 bongos_builder_model = { path = "crates/bongos_builder_model" }
@@ -596,6 +593,7 @@ bongos_setup_model = { path = "crates/bongos_setup_model" }
 bongos_server = { path = "crates/bongos_server" }
 bongos_server_model = { path = "crates/bongos_server_model" }
 bongos_minibuffer = { path = "crates/bongos_minibuffer" }
+bongos_modes = { path = "crates/bongos_modes" }
 bongos_minibuffer_model = { path = "crates/bongos_minibuffer_model" }
 bongos_navigation = { path = "crates/bongos_navigation" }
 bongos_navigation_model = { path = "crates/bongos_navigation_model" }
@@ -1160,7 +1158,6 @@ refineable = { codegen-units = 1 }
 release_channel = { codegen-units = 1 }
 reqwest_client = { codegen-units = 1 }
 session = { codegen-units = 1 }
-sidebar = { codegen-units = 1 }
 snippet = { codegen-units = 1 }
 snippets_ui = { codegen-units = 1 }
 telemetry_events = { codegen-units = 1 }

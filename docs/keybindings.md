@@ -41,7 +41,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `chat::Restore` (`c u`) | `ctrl-c c u` / `ctrl-c c u` | `ctrl-k b c u`, `space c u` / `cmd-k b c u`, `space c u` | `ctrl-k b c u` / `cmd-k b c u` |
 | `chat::ShowArchive` (`c l`) | `ctrl-c c l` / `ctrl-c c l` | `ctrl-k b c l`, `space c l` / `cmd-k b c l`, `space c l` | `ctrl-k b c l` / `cmd-k b c l` |
 | `chat::ShowArtifacts` (`c v`) | `ctrl-c c v` / `ctrl-c c v` | `ctrl-k b c v`, `space c v` / `cmd-k b c v`, `space c v` | `ctrl-k b c v` / `cmd-k b c v` |
-| `chat::TogglePanel` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
+| `chat::ShowList` (`c shift-p`) | `ctrl-c c shift-p` / `ctrl-c c shift-p` | `ctrl-k b c shift-p`, `space c shift-p` / `cmd-k b c shift-p`, `space c shift-p` | `ctrl-k b c shift-p` / `cmd-k b c shift-p` |
 | `chat::TogglePromptEditor` (`c p`) | `ctrl-c c p` / `ctrl-c c p` | `ctrl-k b c p`, `space c p` / `cmd-k b c p`, `space c p` | `ctrl-k b c p` / `cmd-k b c p` |
 
 ## checks
@@ -423,7 +423,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | Command | Emacs | Vim | VS Code |
 | --- | --- | --- | --- |
 | `work::Graph` (`w shift-g`) | `ctrl-c w shift-g` / `ctrl-c w shift-g` | `ctrl-k b w shift-g`, `space w shift-g` / `cmd-k b w shift-g`, `space w shift-g` | `ctrl-k b w shift-g` / `cmd-k b w shift-g` |
-| `work::TogglePanel` (`w w`) | `ctrl-c w w` / `ctrl-c w w` | `ctrl-k b w w`, `space w w` / `cmd-k b w w`, `space w w` | `ctrl-k b w w` / `cmd-k b w w` |
+| `work::Show` (`w w`) | `ctrl-c w w` / `ctrl-c w w` | `ctrl-k b w w`, `space w w` / `cmd-k b w w`, `space w w` | `ctrl-k b w w` / `cmd-k b w w` |
 
 ## workflow
 
@@ -521,10 +521,6 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `RunView` | `g` | `workflow::ToggleGraph` |
 | `RunView` | `l` | `workflow::OpenLogs` |
 | `RunView` | `v` | `workflow::Revise` |
-| `RunsPanel` | `a` | `workflow::Approve` |
-| `RunsPanel` | `enter` | `workflow::OpenLogs` |
-| `RunsPanel` | `l` | `workflow::OpenLogs` |
-| `RunsPanel` | `v` | `workflow::Revise` |
 | `ScratchList` | `d` | `scratch::Delete` |
 | `ScratchList` | `down` | `menu::SelectNext` |
 | `ScratchList` | `end` | `menu::SelectLast` |
@@ -548,8 +544,6 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `TaskDetailView` | `r` | `task::RunCheck` |
 | `TaskDetailView` | `s` | `task_detail::ToggleSources` |
 | `TaskDetailView` | `x` | `task::RunChecks` |
-| `WorkPanel` | `^` | `work::Up` |
-| `WorkPanel` | `tab` | `work::ToggleRow` |
 
 - **Your `keymap.json`.** It loads last, so a binding of yours wins over every profile at the same context depth.
 - **Linux exceptions.** Under VS Code the Linux and macOS keymaps bind the same commands, with `ctrl` read as `cmd`; these are the differences, because Linux terminals and window managers reserve some chords:

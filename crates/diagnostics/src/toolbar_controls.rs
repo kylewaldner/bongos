@@ -1,12 +1,9 @@
 use crate::{BufferDiagnosticsEditor, ProjectDiagnosticsEditor, ToggleDiagnosticsRefresh};
-use agent_settings::AgentSettings;
 use gpui::{Context, EventEmitter, ParentElement, Render, Window};
 use language::DiagnosticEntry;
-use settings::Settings;
 use text::{Anchor, BufferId};
 use ui::{Tooltip, prelude::*};
 use workspace::{ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, item::ItemHandle};
-use zed_actions::assistant::InlineAssist;
 use zed_actions::buffer_search;
 
 pub struct ToolbarControls {
@@ -48,8 +45,6 @@ impl Render for ToolbarControls {
             None => {}
         }
 
-        let is_agent_enabled = AgentSettings::get_global(cx).enabled(cx);
-
         let (warning_tooltip, warning_color) = if include_warnings {
             ("Exclude Warnings", Color::Warning)
         } else {
@@ -68,19 +63,6 @@ impl Render for ToolbarControls {
                     .on_click(|_, window, cx| {
                         window.dispatch_action(Box::new(buffer_search::Deploy::find()), cx);
                     })
-            })
-            .when(is_agent_enabled, |this| {
-                this.child(
-                    IconButton::new("inline_assist", IconName::ZedAssistant)
-                        .icon_size(IconSize::Small)
-                        .tooltip(Tooltip::for_action_title(
-                            "Inline Assist",
-                            &InlineAssist::default(),
-                        ))
-                        .on_click(|_, window, cx| {
-                            window.dispatch_action(Box::new(InlineAssist::default()), cx);
-                        }),
-                )
             })
             .map(|div| {
                 if is_updating {
@@ -169,5 +151,33 @@ impl ToolbarControls {
 
     fn editor(&self) -> Option<&dyn DiagnosticsToolbarEditor> {
         self.editor.as_deref()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext};
+    use settings::SettingsStore;
+
+    #[gpui::test]
+    fn test_toolbar_has_no_agent_button(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings = SettingsStore::test(cx);
+            cx.set_global(settings);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let window = cx.add_window(|_, _| ToolbarControls::new());
+        let cx = &mut VisualTestContext::from_window(window.into(), cx);
+        cx.run_until_parked();
+
+        assert!(
+            cx.debug_bounds("ICON-MagnifyingGlass").is_some(),
+            "the buffer search button should still render"
+        );
+        assert!(
+            cx.debug_bounds("ICON-ZedAssistant").is_none(),
+            "the toolbar must not render an inline assist button"
+        );
     }
 }

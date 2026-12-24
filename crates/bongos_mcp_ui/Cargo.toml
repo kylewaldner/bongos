@@ -13,6 +13,7 @@ path = "src/bongos_mcp_ui.rs"
 doctest = false
 
 [dependencies]
+bongos_buffers_model.workspace = true
 bongos_mcp.workspace = true
 bongos_mcp_model.workspace = true
 bongos_work.workspace = true

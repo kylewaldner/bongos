@@ -30,6 +30,10 @@ const ROWS_WITHOUT_READER: &[(&str, &str)] = &[
         "a sub-page link that opens one language's page; its path is a language name, not a field",
     ),
     (
+        "llm_providers",
+        "a sub-page link to the LLM providers page, not a field; the agent panel that opened it is gone",
+    ),
+    (
         "project_repository.judgment_survives_unrelated",
         "no code outside settings_content reads the field yet; the row only edits it",
     ),

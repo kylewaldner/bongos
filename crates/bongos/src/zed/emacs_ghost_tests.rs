@@ -446,7 +446,7 @@ async fn the_guard_reports_ghosts_it_is_given(cx: &mut TestAppContext) {
         )
     });
     let violations = emacs_ghost_violations(&unfiltered, SHIPPED_CONTEXT_STACKS, &partial);
-    let new_file = "ctrl-n in Workspace > Dock > Terminal resolves to inherited \
+    let new_file = "ctrl-n in Workspace > Pane > Terminal resolves to inherited \
                     workspace::NewFile; drop it, bind the key in emacs.json, or allow-list it \
                     with a reason";
     assert!(
@@ -796,10 +796,6 @@ fn is_paste(binding: &KeyBinding) -> bool {
     binding.action().name().ends_with("::Paste")
 }
 
-fn is_new_thread(binding: &KeyBinding) -> bool {
-    binding.action().name().contains("NewThread")
-}
-
 const KOTLIN_EDITOR: &[&str] = &["Workspace", "Pane", "Editor mode=full extension=kt"];
 const BUFFER_SEARCH: &[&str] = &[
     "Workspace",
@@ -832,13 +828,7 @@ async fn ghost_keys_resolve_to_no_inherited_row(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     let partial = checked_in_partial(false);
     let exemptions = exemptions(&partial);
-    let thread_stacks: [&[&str]; 4] = [
-        &["Workspace", "Dock", "ThreadsSidebar"],
-        &["Workspace", "Dock", "AgentPanel"],
-        &["Workspace", "Dock", "AgentPanel", "AcpThread"],
-        &["Workspace", "Dock", "ThreadsSidebar not_searching"],
-    ];
-    let mut cases: Vec<(&[&str], &str, &dyn Fn(&KeyBinding) -> bool)> = vec![
+    let cases: Vec<(&[&str], &str, &dyn Fn(&KeyBinding) -> bool)> = vec![
         (KOTLIN_EDITOR, "ctrl-n", &is_new_file_or_finder),
         (KOTLIN_EDITOR, "ctrl-p", &is_new_file_or_finder),
         (
@@ -852,17 +842,7 @@ async fn ghost_keys_resolve_to_no_inherited_row(cx: &mut TestAppContext) {
             &in_workspace_context,
         ),
         (
-            &["Workspace", "Dock", "Terminal"],
-            "ctrl-n",
-            &in_workspace_context,
-        ),
-        (
-            &["Workspace", "Dock", "Terminal"],
-            "ctrl-p",
-            &in_workspace_context,
-        ),
-        (
-            &["Workspace", "Dock", "ProjectPanel not_editing"],
+            &["Workspace", "Pane", "ProjectPanel not_editing"],
             "ctrl-x",
             &any_inherited,
         ),
@@ -875,9 +855,6 @@ async fn ghost_keys_resolve_to_no_inherited_row(cx: &mut TestAppContext) {
         (BUFFER_SEARCH, "ctrl-v", &is_paste),
         (PROJECT_SEARCH, "ctrl-v", &is_paste),
     ];
-    for stack in thread_stacks {
-        cases.push((stack, "ctrl-n", &is_new_thread));
-    }
 
     let filtered = [resolver(false, true, cx), resolver(true, true, cx)];
     let unfiltered = resolver(false, false, cx);
@@ -1042,7 +1019,7 @@ async fn terminal_chords_send_control_bytes(cx: &mut TestAppContext) {
         ("ctrl-x ctrl-w", "\u{18}\u{17}"),
         ("ctrl-x s", "\u{18}s"),
     ];
-    let stack = shipped(&["Workspace", "Dock", "Terminal"]);
+    let stack = shipped(&["Workspace", "Pane", "Terminal"]);
     for macos in [false, true] {
         let resolver = resolver(macos, true, cx);
         for (keys, bytes) in chords {
@@ -1117,7 +1094,7 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         PREFIX_KEPT,
     ),
     ("linux", "query_replace::Help", "ctrl-h", 2, PREFIX_KEPT),
-    ("linux", "terminal::SendKeystroke", "ctrl-c", 3, PREFIX_KEPT),
+    ("linux", "terminal::SendKeystroke", "ctrl-c", 1, PREFIX_KEPT),
     (
         "linux",
         "variable_list::CopyVariableValue",
@@ -1126,13 +1103,6 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         PREFIX_KEPT,
     ),
     ("linux", "markdown::Copy", "ctrl-c", 1, PREFIX_KEPT),
-    (
-        "linux",
-        "markdown::CopyAsMarkdown",
-        "ctrl-c",
-        1,
-        PREFIX_KEPT,
-    ),
     ("linux", "menu::Cancel", "ctrl-c", 3, PREFIX_KEPT),
     ("linux", "pane::SplitLeft", "ctrl-h", 4, PREFIX_KEPT),
     ("linux", "project_panel::Copy", "ctrl-c", 3, PREFIX_KEPT),
@@ -1153,8 +1123,8 @@ const KNOWN_HINT_MISMATCHES: &[(&str, &str, &str, usize, &str)] = &[
         1,
         PREFIX_KEPT,
     ),
-    ("macos", "terminal::Clear", "super-k", 4, PREFIX_KEPT),
-    ("macos", "terminal::SendKeystroke", "ctrl-c", 3, PREFIX_KEPT),
+    ("macos", "terminal::Clear", "super-k", 2, PREFIX_KEPT),
+    ("macos", "terminal::SendKeystroke", "ctrl-c", 1, PREFIX_KEPT),
 ];
 
 /// The reason for the entries above: the key also starts an inherited chord that the drops

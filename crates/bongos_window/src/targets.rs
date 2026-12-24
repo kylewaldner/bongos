@@ -1,9 +1,11 @@
 //! The windows (panes) a window command can act on, in reading order, and the item a new window
 //! shows.
 
-use editor::Editor;
+use bongos_buffers_core::{
+    live::{self, LiveBuffers},
+    surface::SURFACE_KIND,
+};
 use gpui::{App, Entity, Task, Window};
-use terminal_view::TerminalView;
 use workspace::{Pane, Workspace, item::ItemHandle};
 
 /// The home-row letters that label targets, then the top row.
@@ -16,45 +18,36 @@ pub fn letters(n: usize) -> Vec<char> {
     LETTERS.iter().copied().take(n).collect()
 }
 
-/// Whether the pane shows an editor or a terminal, the only things a window command targets.
-fn shows_editor_or_terminal(pane: &Entity<Pane>, cx: &App) -> bool {
-    pane.read(cx).active_item().is_some_and(|item| {
-        item.act_as::<Editor>(cx).is_some() || item.downcast::<TerminalView>().is_some()
-    })
+/// Whether `pane` is a side window: a dedicated center pane whose current tab is a surface
+/// buffer, such as the project tree or the git panel shown along an edge of the center.
+pub fn is_side_window(pane: &Entity<Pane>, cx: &App) -> bool {
+    let pane = pane.read(cx);
+    pane.is_dedicated()
+        && pane
+            .active_item()
+            .is_some_and(|item| is_surface(item.as_ref(), cx))
 }
 
-/// Every pane a window command can target, in reading order: the open left dock, the center
-/// panes (left before right, top before bottom), the open right dock, then the open bottom
-/// dock. A dock contributes the panes of its visible panel that show an editor or a terminal;
-/// panels without any (project panel, Work panel, chat list) are skipped. A zoomed pane does
-/// not hide the others.
+/// Whether `item` is a view of a surface buffer.
+pub(crate) fn is_surface(item: &dyn ItemHandle, cx: &App) -> bool {
+    let Some(id) = live::id_for_item(item, cx) else {
+        return false;
+    };
+    LiveBuffers::global(cx)
+        .and_then(|registry| registry.read(cx).kind(id))
+        .is_some_and(|kind| kind.kind_name() == SURFACE_KIND)
+}
+
+/// Every pane a window command can target, in reading order: the center panes, left before
+/// right and top before bottom, panes along the edges included. Side windows (see
+/// [`is_side_window`]) are skipped, as they show no editor or terminal. A zoomed pane does not
+/// hide the others.
 pub fn targets(workspace: &Workspace, _window: &Window, cx: &App) -> Vec<Entity<Pane>> {
-    let mut panes: Vec<Entity<Pane>> = Vec::new();
-    let mut push = |pane: Entity<Pane>| {
-        if !panes.contains(&pane) {
-            panes.push(pane);
-        }
-    };
-    let dock_panes = |dock: &Entity<workspace::dock::Dock>| -> Vec<Entity<Pane>> {
-        dock.read(cx)
-            .visible_panel()
-            .map(|panel| panel.panes(cx))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|pane| shows_editor_or_terminal(pane, cx))
-            .collect()
-    };
-    dock_panes(workspace.left_dock())
+    workspace
+        .center_panes()
         .into_iter()
-        .for_each(&mut push);
-    workspace.center_panes().into_iter().for_each(&mut push);
-    dock_panes(workspace.right_dock())
-        .into_iter()
-        .for_each(&mut push);
-    dock_panes(workspace.bottom_dock())
-        .into_iter()
-        .for_each(&mut push);
-    panes
+        .filter(|pane| !is_side_window(pane, cx))
+        .collect()
 }
 
 /// The item a new window should show: the most recently activated item of any center pane other

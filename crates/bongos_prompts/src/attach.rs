@@ -1,7 +1,7 @@
 //! Which chat a prompts editor sends to (design D13), the effective auto-submit (D15) and
 //! `prompts: toggle auto-submit`.
 //!
-//! In the Chats panel's prompts pane it is the chat the panel shows. In the center it is one of
+//! In the Chats list's prompts pane it is the chat the panel shows. In the center it is one of
 //! the non-archived chats whose prompts file is this file: the one running; with several running,
 //! the one picked ("Send to which chat?"), remembered in the mode until the editor closes or that
 //! chat ends; with none running, the closed one active last (to offer a resume); else none.
@@ -12,7 +12,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use bongos_chat::{ChatPanel, ChatRef, ChatStore, SendError, SendOptions, Sent};
+use bongos_chat::{ChatRef, ChatStore, SendError, SendOptions, Sent};
 use bongos_work::WorkStore;
 use editor::Editor;
 use gpui::{App, Context, Entity, Global, Task, Window};
@@ -34,7 +34,7 @@ pub(crate) type OnSent = Box<dyn FnOnce(Result<Sent, SendError>, &mut Window, &m
 
 /// What the prompts mode asks of the chats.
 pub(crate) trait ChatLink {
-    /// The chat the Chats panel shows, when `editor` is the editor of its prompts pane.
+    /// The chat the Chats list shows, when `editor` is the editor of its prompts pane.
     fn panel_chat(
         &self,
         workspace: &Workspace,
@@ -128,9 +128,7 @@ impl ChatLink for Chats {
         editor: &Entity<Editor>,
         cx: &App,
     ) -> Option<String> {
-        let session = workspace.panel::<ChatPanel>(cx)?.read(cx).session()?;
-        let session = session.read(cx);
-        (session.prompts_editor(cx).as_ref() == Some(editor)).then(|| session.chat_id().to_string())
+        bongos_chat::prompts_chat(workspace, editor, cx)
     }
 
     fn chats_for_file(&self, path: &Path, cx: &App) -> Vec<ChatRef> {

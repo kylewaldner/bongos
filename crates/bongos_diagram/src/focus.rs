@@ -256,6 +256,10 @@ impl Render for FocusBanner {
 impl Item for FocusBanner {
     type Event = ();
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("focus-banner-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         "Code".into()
     }

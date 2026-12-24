@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use bongos_forge::{
     ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
-    JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions,
+    JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions, TreeBlob,
     WorkflowInfo,
 };
 
@@ -306,5 +306,14 @@ impl Forge for RetryingForge<'_> {
         repo: &RepoRef,
     ) -> Result<SelectedActions, ForgeError> {
         self.retry(|| self.inner.selected_actions(opts, repo))
+    }
+
+    fn tree(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        git_ref: &str,
+    ) -> Result<Vec<TreeBlob>, ForgeError> {
+        self.retry(|| self.inner.tree(opts, repo, git_ref))
     }
 }

@@ -1940,6 +1940,38 @@ as if they had run in the run.
   authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
   fan-out does.
 
+### Warm caches
+
+A cache whose entry carries `key_files_in` is keyed: its key comes from the blob shas of those
+folders' files at a commit, so a lane restores the newest cache for the code it checks out. Only
+the warm job writes it. A relative path is under the warm repository's clone, and a cache with
+one is warmed by the warm job only: lanes and fan branches restore only the caches whose paths
+are all outside the repository clone. Keyed caches are on by default.
+
+- **The `[cache]` table** of `github.toml`. `keyed` (default `true`; `false` turns keyed caches
+  off, and a profile that declares one is then refused), `quota_gb` (default 10, the most cache
+  storage the project may hold) and `restore_minutes` (default 5, the longest a restore may take
+  before the job goes on cold).
+- **A keyed cache** in the profile's `[[cache]]` list takes `name`, `paths`, `key_files_in`,
+  `restore_prefixes` (prefixes tried in order when the exact key is missing), `writer` (must be
+  `"warm"`), `keep` and `budget`. It sets neither `save`, `key_files` nor `key_env`.
+- **`[warm]`.** `run` (what the warm job runs), `repository` (the declared code repository whose
+  tree gives the keys), and optionally `every_hours` (default 24), `minutes` and `env`.
+- **When the warm job starts.** The dispatcher checks each warm profile and starts a run when the
+  profile has never warmed (`first warm`), when a `budget = "first"` cache has no entry for its
+  current key, which a commit to the repository's default branch that changes the key files does
+  (`key changed`), or when `every_hours` have passed since the last run (`timer`). It starts none
+  while one is queued or running, and none that repeats a key set it ran within `every_hours`.
+- **Pruning.** After a run the newest `keep` saved versions of each keyed cache stay (default 3;
+  `keep` is 1 to 10) and older ones are deleted, except an entry whose key is a current one.
+  Plain caches and other keys are never pruned.
+- **Budget order.** `budget` is `"first"` (the default) or `"last"`. A `first` cache always saves.
+  A `last` cache saves only while its newest size added to the usage stays under 90% of
+  `quota_gb` (under half the quota when it has no entry yet), and not at all when the usage is
+  unknown, so at a short quota the `last` caches are skipped first.
+- **Secrets.** A cache path that reaches a secrets path, such as `{home}/.ssh`, is refused when
+  the profile loads, because a cache is not scrubbed.
+
 ### Hosted self-healing
 
 With self-healing on, a hosted task that stops is never left waiting for a person's computer. Every
@@ -2069,6 +2101,82 @@ itself. Their stops are filed as items marked "a person must act".
 - A fix queue without `dedupe = "signature"` leaves a watcher row owed with nobody told.
 - Owed watcher rows are not surfaced after self-healing is turned off.
 - Overlapping passes can file one row twice.
+
+### Person alerts
+
+When a hosted task stops and only a person can answer, the dispatcher can open a GitHub issue for it
+instead of leaving the stop to be found in `github status`. `[alerts]` in `github.toml` turns it on;
+without the table nothing is written anywhere and `github status` ends with `alerts: off`:
+
+```toml
+[alerts]
+issue_repository = "my-org/watch-desk"
+assignees = ["night-owl"]
+token = "ALERT_TOKEN"
+update_every_hours = 24
+```
+
+- `issue_repository` is the `owner/name` of the repository whose issues carry the alerts. With it
+  unset, alerts are off.
+- `token` is the secret name of the alert token, required once `issue_repository` is set. It must be a
+  name of its own: the file does not validate when it is also a name in `[tokens]` or the token of a
+  code repository. The dispatcher reads the token from the environment under that name; add it as a
+  secret of that name, then regenerate the workflows (`bongos github regenerate`) so the dispatcher
+  workflow carries it.
+- `assignees` are GitHub logins the issues are assigned to. Empty leaves them unassigned; a login the
+  host refuses opens the issue unassigned and says so.
+- `update_every_hours` (default 24) is the longest a need that is still open goes without a follow-up
+  comment. A comment is also added at once when the need's evidence changes.
+
+The table is a hosted declaration like `[self_healing]`: it is read from the project's main branch and
+only a person's commit changes it. It needs no other hosted setting, but it only sees what the
+dispatcher's pass sees: a halted task no fix holds, a fix a person must answer or that ran out of
+repair attempts, a failed verify, a held dispatch or a pause past its limit, and a watcher alert the
+pass may not cancel. A task that self-healing or a retry will answer is never an alert.
+
+An issue has the label `bongos-alert`, a title that names the need (`Needs you: task <id>`), the reason,
+how many passes saw it, up to eight lines of evidence, and the one command that clears it. The same need
+never opens a second issue, however many passes see it; when the need is gone the next pass adds a note
+and closes the issue. Nothing in an issue holds a secret, a token, or the name of the project repository
+or a code repository: they read `<secret>` and `<repository N>`.
+
+#### The token
+
+Make a fine-grained personal access token for a person or a bot account that can reach the alert
+repository, with the alert repository as its only repository and one permission, Issues: read and
+write. Nothing on any other repository: no contents, no secrets, no administration, no workflows, and
+no classic token (a classic scope other than a read of who the token is counts as broader). Once a day
+the pass probes what the token can do on the alert repository, the project repository and every code
+repository. A token that can do more than manage issues anywhere, or cannot list the alert
+repository's issues, is refused: nothing is written, and `github status` says `alerts: refused
+(<repository>): <permission> on <repository N>` until a day passed and the token is fixed.
+
+#### Clearing an alert
+
+The command in the issue is the one that clears it; `github status` lists the open alerts with theirs.
+
+- `bongos github release <task>` releases a task kept halted so a lane takes it again.
+- `bongos queue close <item> --reason "<what you did>"` closes a fix item a person had to answer.
+- `bongos github set-up` repairs the hosted files after a failed or stale verify.
+- `bongos github clear-pause` deletes a recorded pause that ran past its limit.
+- `gh run cancel <run>` cancels a run a watcher found stuck.
+
+You never close an issue by hand: when the need is gone the next dispatcher pass closes it with a note.
+An issue closed by a person while its need stands is opened again by the next pass.
+
+#### Before you turn it on
+
+- On a public repository the alert issues are public, and `github status` warns when the alert
+  repository is public and the project repository private. They name tasks and quote evidence, so use a
+  separate private repository for alerts, one only the people who answer them can read, not the
+  project repository or a code repository.
+- With the sync unreachable (the host down, the token revoked) the pass still dispatches, and `github
+  status` says `alerts: unreachable (<repository>, since <time>)`; the issues are not changed.
+- Turning alerts off leaves the open issues open. Close them by hand, or leave them until you turn
+  alerts on again, when the next pass closes the ones whose needs are gone.
+- Every engine (the dispatcher's runner and every lane's) must be on this release before you turn
+  alerts on: an older engine does not read the table, so the pass it runs opens no issue and closes
+  none, and two engines on different releases would disagree about the alerts.
 
 ## Headless binary
 
@@ -3286,6 +3394,27 @@ mv "$inbox/tmp/$name" "$inbox/new/$name"
 ```
 
 Bongos ships no helper program for posting: the file format above is the interface.
+
+## Everything is a buffer
+
+The project tree, outline, git view, terminals, Work, chats and the like are buffers: each lives in
+the buffer list whether or not a window shows it, and none of them is a panel in a dock.
+
+- The keys that used to toggle a panel no longer toggle. The same key shows the buffer in a window
+  (`work: show`, `chat: show list`, and the matching commands of the other views), or selects its
+  window if it is already shown. `C-x 0` hides it, as for every buffer, because a buffer has no
+  toggle state.
+- Closing a tab hides the buffer instead of killing it. This holds for every way of closing a tab,
+  including `ctrl-w` in the vscode and vim profiles and any binding of `pane::CloseActiveItem`: the
+  binding is unchanged, but it hides. The buffer stays alive, keeps its place and any unsaved text,
+  and is listed in the buffer list (`C-x b`); kill it with `C-x k` or from the switcher. A modified
+  file is asked about at quit and at `C-x k`, not at close.
+  Two settings tune this:
+  - `buffers.max_hidden_live_processes` (8): how many hidden buffers may keep a running process
+    (a terminal or a chat), kept between 1 and 64.
+  - `buffers.keep_parsed_hidden_files` (32): how many hidden clean file buffers keep their parsed state.
+
+  Both are on the Editor page of the settings window.
 
 ## Languages
 

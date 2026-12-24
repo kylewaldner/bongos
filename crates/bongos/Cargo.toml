@@ -31,8 +31,6 @@ visual-tests = [
     "gpui_platform/test-support",
     "dep:image",
     "dep:tempfile",
-    "dep:action_log",
-    "dep:agent_servers",
     "workspace/test-support",
     "project/test-support",
     "editor/test-support",
@@ -40,7 +38,6 @@ visual-tests = [
     "image_viewer/test-support",
     "clock/test-support",
     "acp_thread/test-support",
-    "action_log/test-support",
     "agent_ui/test-support",
     "db/test-support",
     "agent/test-support",
@@ -60,7 +57,6 @@ path = "src/visual_test_runner.rs"
 required-features = ["visual-tests"]
 
 [dependencies]
-acp_tools.workspace = true
 activity_indicator.workspace = true
 agent.workspace = true
 agent-client-protocol.workspace = true
@@ -86,6 +82,7 @@ copilot.workspace = true
 copilot_chat.workspace = true
 copilot_ui.workspace = true
 csv_preview.workspace = true
+dap.workspace = true
 dap_adapters.workspace = true
 db.workspace = true
 debug_adapter_extension.workspace = true
@@ -116,8 +113,6 @@ semver.workspace = true
 tempfile = { workspace = true, optional = true }
 clock = { workspace = true, optional = true }
 acp_thread.workspace = true
-action_log = { workspace = true, optional = true }
-agent_servers = { workspace = true, optional = true }
 gpui_tokio.workspace = true
 rayon.workspace = true
 
@@ -161,6 +156,7 @@ recent_projects.workspace = true
 bongos_app.workspace = true
 bongos_avy.workspace = true
 bongos_buffers.workspace = true
+bongos_buffers_core.workspace = true
 bongos_builder.workspace = true
 bongos_authority.workspace = true
 bongos_chat.workspace = true
@@ -187,6 +183,7 @@ bongos_linear.workspace = true
 bongos_notion.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
+bongos_modes.workspace = true
 bongos_scratch.workspace = true
 bongos_settings_editor.workspace = true
 bongos_setup.workspace = true
@@ -232,7 +229,6 @@ settings.workspace = true
 settings_profile_selector.workspace = true
 settings_ui.workspace = true
 shellexpand.workspace = true
-sidebar.workspace = true
 smol.workspace = true
 snippet_provider.workspace = true
 snippets_ui.workspace = true
@@ -298,6 +294,8 @@ bongos_server = { workspace = true, features = ["test-support"] }
 bongos_shell_env = { workspace = true, features = ["test-support"] }
 command_palette = { workspace = true, features = ["test-support"] }
 command_palette_hooks.workspace = true
+dap = { workspace = true, features = ["test-support"] }
+dap_adapters = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["input-latency-histogram", "test-support"] }
 image_viewer = { workspace = true, features = ["test-support"] }

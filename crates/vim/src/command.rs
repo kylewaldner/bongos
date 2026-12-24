@@ -1771,16 +1771,15 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
         VimCommand::new(("sort i", ""), SortLinesCaseInsensitive)
             .range(select_range)
             .default_range(CommandRange::buffer()),
-        VimCommand::str(("E", "xplore"), "project_panel::ToggleFocus"),
-        VimCommand::str(("H", "explore"), "project_panel::ToggleFocus"),
-        VimCommand::str(("L", "explore"), "project_panel::ToggleFocus"),
-        VimCommand::str(("S", "explore"), "project_panel::ToggleFocus"),
-        VimCommand::str(("Ve", "xplore"), "project_panel::ToggleFocus"),
-        VimCommand::str(("te", "rm"), "terminal_panel::Toggle"),
-        VimCommand::str(("T", "erm"), "terminal_panel::Toggle"),
-        VimCommand::str(("A", "I"), "agent::ToggleFocus"),
-        VimCommand::str(("G", "it"), "git_panel::ToggleFocus"),
-        VimCommand::str(("D", "ebug"), "debug_panel::ToggleFocus"),
+        VimCommand::str(("E", "xplore"), "project_tree::Show"),
+        VimCommand::str(("H", "explore"), "project_tree::Show"),
+        VimCommand::str(("L", "explore"), "project_tree::Show"),
+        VimCommand::str(("S", "explore"), "project_tree::Show"),
+        VimCommand::str(("Ve", "xplore"), "project_tree::Show"),
+        VimCommand::str(("te", "rm"), "workspace::NewTerminal"),
+        VimCommand::str(("T", "erm"), "workspace::NewTerminal"),
+        VimCommand::str(("G", "it"), "git::ShowPanel"),
+        VimCommand::str(("D", "ebug"), "debugger::Show"),
         VimCommand::new(("noh", "lsearch"), search::buffer_search::Dismiss),
         VimCommand::new(("$", ""), EndOfDocument),
         VimCommand::new(("%", ""), EndOfDocument),
@@ -3709,6 +3708,31 @@ mod test {
                 .and_then(|command| command.action_name)
         });
         assert_eq!(name, Some("tab_switcher::Toggle"));
+    }
+
+    #[gpui::test]
+    async fn test_colon_term_opens_a_terminal_buffer(cx: &mut TestAppContext) {
+        VimTestContext::init(cx);
+        cx.update(|cx| {
+            bongos_buffers_core::init(cx);
+            terminal_view::init(cx);
+            terminal_view::terminals::use_display_only_terminals(cx);
+        });
+        let mut cx = VimTestContext::new(cx, true).await;
+
+        cx.simulate_keystrokes(": t e r m enter");
+        cx.run_until_parked();
+
+        let rows = cx.update(|_, cx| bongos_buffers_core::live::list(cx));
+        let terminals: Vec<_> = rows.iter().filter(|row| row.kind == "terminal").collect();
+        assert_eq!(terminals.len(), 1, "`:term` opens one terminal buffer");
+        let shown = cx.workspace(|workspace, _, cx| {
+            workspace
+                .active_item(cx)
+                .and_then(|item| item.downcast::<terminal_view::TerminalView>())
+                .is_some()
+        });
+        assert!(shown, "the terminal buffer is shown in the active pane");
     }
 
     #[gpui::test]

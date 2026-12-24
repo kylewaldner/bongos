@@ -1,7 +1,8 @@
 #[cfg(test)]
 mod tab_switcher_tests;
 
-use collections::{HashMap, HashSet};
+use bongos_buffers_core::live::{self, BufferRow};
+use collections::HashMap;
 use editor::items::{
     entry_diagnostic_aware_icon_decoration_and_color, entry_git_aware_label_color,
 };
@@ -16,7 +17,7 @@ use project::Project;
 use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::Settings;
-use std::{cmp::Reverse, sync::Arc};
+use std::sync::Arc;
 use ui::{
     DecoratedIcon, IconDecoration, IconDecorationKind, ListItem, ListItemSpacing, Tooltip,
     prelude::*,
@@ -62,8 +63,8 @@ actions!(
         CloseSelectedItem,
         /// Toggles between showing all tabs or just the current pane's tabs.
         ToggleAll,
-        /// Toggles the tab switcher showing all tabs across all panes, deduplicated by path.
-        /// Opens selected items in the active pane.
+        /// Toggles the tab switcher showing every buffer. Opens the selected buffer in the active
+        /// pane.
         OpenInActivePane,
     ]
 );
@@ -101,7 +102,6 @@ impl TabSwitcher {
                     action.select_last,
                     action.confirm_on_release,
                     false,
-                    false,
                     window,
                     cx,
                 );
@@ -116,7 +116,7 @@ impl TabSwitcher {
         });
         workspace.register_action(|workspace, _action: &ToggleAll, window, cx| {
             let Some(tab_switcher) = workspace.active_modal::<Self>(cx) else {
-                Self::open(workspace, false, true, true, false, window, cx);
+                Self::open(workspace, false, true, true, window, cx);
                 return;
             };
 
@@ -128,7 +128,7 @@ impl TabSwitcher {
         });
         workspace.register_action(|workspace, _action: &OpenInActivePane, window, cx| {
             let Some(tab_switcher) = workspace.active_modal::<Self>(cx) else {
-                Self::open(workspace, false, true, true, true, window, cx);
+                Self::open(workspace, false, true, true, window, cx);
                 return;
             };
 
@@ -145,28 +145,17 @@ impl TabSwitcher {
         select_last: bool,
         confirm_on_release: bool,
         is_global: bool,
-        open_in_active_pane: bool,
         window: &mut Window,
         cx: &mut Context<Workspace>,
     ) {
-        let mut weak_pane = workspace.active_pane().downgrade();
-        for dock in [
-            workspace.left_dock(),
-            workspace.bottom_dock(),
-            workspace.right_dock(),
-        ] {
-            dock.update(cx, |this, cx| {
-                let Some(panel) = this
-                    .active_panel()
-                    .filter(|panel| panel.panel_focus_handle(cx).contains_focused(window, cx))
-                else {
-                    return;
-                };
-                if let Some(pane) = panel.pane(cx) {
-                    weak_pane = pane.downgrade();
-                }
-            })
-        }
+        // The center pane holding focus, a side window's dedicated pane included, else the
+        // active one.
+        let weak_pane = workspace
+            .panes()
+            .iter()
+            .find(|pane| pane.focus_handle(cx).contains_focused(window, cx))
+            .unwrap_or_else(|| workspace.active_pane())
+            .downgrade();
 
         let weak_workspace = workspace.weak_handle();
 
@@ -184,7 +173,6 @@ impl TabSwitcher {
                 weak_pane,
                 weak_workspace,
                 is_global,
-                open_in_active_pane,
                 window,
                 cx,
                 original_items,
@@ -242,7 +230,7 @@ impl TabSwitcher {
         };
         if !event.modified() || !init_modifiers.is_subset_of(event) {
             self.init_modifiers = None;
-            if self.picker.read(cx).delegate.matches.is_empty() {
+            if self.picker.read(cx).delegate.match_count() == 0 {
                 cx.emit(DismissEvent)
             } else {
                 window.dispatch_action(menu::Confirm.boxed_clone(), cx);
@@ -302,9 +290,10 @@ pub struct TabSwitcherDelegate {
     workspace: WeakEntity<Workspace>,
     project: Entity<Project>,
     matches: Vec<TabMatch>,
+    /// In the all panes list: the registry's rows, which `matches` does not hold.
+    live: Option<Vec<BufferRow>>,
     original_items: Vec<(Entity<Pane>, usize)>,
     is_all_panes: bool,
-    open_in_active_pane: bool,
     restored_items: bool,
 }
 
@@ -388,7 +377,6 @@ impl TabSwitcherDelegate {
         pane: WeakEntity<Pane>,
         workspace: WeakEntity<Workspace>,
         is_all_panes: bool,
-        open_in_active_pane: bool,
         window: &mut Window,
         cx: &mut Context<TabSwitcher>,
         original_items: Vec<(Entity<Pane>, usize)>,
@@ -402,8 +390,8 @@ impl TabSwitcherDelegate {
             workspace,
             project,
             matches: Vec::new(),
+            live: None,
             is_all_panes,
-            open_in_active_pane,
             original_items,
             restored_items: false,
         }
@@ -446,79 +434,48 @@ impl TabSwitcherDelegate {
         .detach();
     }
 
-    fn update_all_pane_matches(
-        &mut self,
-        query: String,
-        window: &mut Window,
-        cx: &mut Context<Picker<Self>>,
-    ) {
-        let Some(workspace) = self.workspace.upgrade() else {
-            return;
-        };
-        let mut all_items = Vec::new();
-        let mut item_index = 0;
-        for pane_handle in workspace.read(cx).panes() {
-            let pane = pane_handle.read(cx);
-            let items: Vec<Box<dyn ItemHandle>> =
-                pane.items().map(|item| item.boxed_clone()).collect();
-            for ((_detail, item), detail) in items
+    /// Lists the registry's buffers, shown and hidden, most recent first, narrowed by `query`.
+    fn update_live_matches(&mut self, query: String, cx: &mut Context<Picker<Self>>) {
+        let previous = self
+            .live
+            .as_ref()
+            .and_then(|rows| rows.get(self.selected_index))
+            .map(|row| row.id);
+        let mut rows = live::list(cx);
+        if !query.is_empty() {
+            let candidates = rows
                 .iter()
                 .enumerate()
-                .zip(tab_details(&items, window, cx))
-            {
-                all_items.push(TabMatch {
-                    pane: pane_handle.downgrade(),
-                    item_index,
-                    item: item.clone(),
-                    detail,
-                    preview: pane.is_active_preview_item(item.item_id()),
-                    text: item.tab_content_text(0, cx).to_string(),
-                });
-                item_index += 1;
-            }
-        }
-
-        let mut matches = if query.is_empty() {
-            let history = workspace.read(cx).recently_activated_items(cx);
-            all_items
-                .sort_by_key(|tab| (Reverse(history.get(&tab.item.item_id())), tab.item_index));
-            all_items
-        } else {
-            let candidates = all_items
-                .iter()
-                .enumerate()
-                .map(|(ix, tab_match)| StringMatchCandidate::new(ix, &tab_match.text))
+                .map(|(ix, row)| StringMatchCandidate::new(ix, &row.name))
                 .collect::<Vec<_>>();
-            fuzzy_nucleo::match_strings(
+            let matched = fuzzy_nucleo::match_strings(
                 &candidates,
                 &query,
                 fuzzy_nucleo::Case::Smart,
                 fuzzy_nucleo::LengthPenalty::On,
                 10000,
-            )
-            .into_iter()
-            .map(|m| all_items[m.candidate_id].clone())
-            .collect()
-        };
-
-        if self.open_in_active_pane {
-            let mut seen_paths: HashSet<project::ProjectPath> = HashSet::default();
-            matches.retain(|tab| {
-                if let Some(path) = tab.item.project_path(cx) {
-                    seen_paths.insert(path)
-                } else {
-                    true
-                }
-            });
+            );
+            rows = matched
+                .into_iter()
+                .map(|m| rows[m.candidate_id].clone())
+                .collect();
         }
-
-        let selected_item_id = self.selected_item_id();
-        self.matches = matches;
-        self.selected_index = if query.is_empty() {
-            self.compute_selected_index(selected_item_id, window, cx)
+        self.matches.clear();
+        let index = if query.is_empty() {
+            match previous {
+                Some(id) => rows
+                    .iter()
+                    .position(|row| row.id == id)
+                    .unwrap_or_else(|| self.selected_index.min(rows.len().saturating_sub(1))),
+                None if self.select_last => rows.len().saturating_sub(1),
+                None => usize::from(rows.len() > 1),
+            }
         } else {
             0
-        }
+        };
+        self.live = Some(rows);
+        self.selected_index = index;
+        cx.notify();
     }
 
     fn update_matches(
@@ -531,9 +488,9 @@ impl TabSwitcherDelegate {
             // needed because we need to borrow the workspace, but that may be borrowed when the picker
             // calls update_matches.
             let this = cx.entity();
-            window.defer(cx, move |window, cx| {
+            window.defer(cx, move |_, cx| {
                 this.update(cx, |this, cx| {
-                    this.delegate.update_all_pane_matches(query, window, cx);
+                    this.delegate.update_live_matches(query, cx);
                 })
             });
             return;
@@ -657,46 +614,29 @@ impl TabSwitcherDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<TabSwitcherDelegate>>,
     ) {
+        if self.is_all_panes {
+            return;
+        }
         let Some(tab_match) = self.matches.get(ix) else {
             return;
         };
-
-        if self.open_in_active_pane
-            && let Some(project_path) = tab_match.item.project_path(cx)
-        {
-            let Some(workspace) = self.workspace.upgrade() else {
-                return;
-            };
-            workspace.update(cx, |workspace, cx| {
-                workspace.close_items_with_project_path(
-                    &project_path,
-                    SaveIntent::Close,
-                    true,
-                    window,
-                    cx,
-                );
-            });
-        } else {
-            let Some(pane) = tab_match.pane.upgrade() else {
-                return;
-            };
-            pane.update(cx, |pane, cx| {
-                pane.close_item_by_id(tab_match.item.item_id(), SaveIntent::Close, window, cx)
-                    .detach_and_log_err(cx);
-            });
-        }
+        let Some(pane) = tab_match.pane.upgrade() else {
+            return;
+        };
+        pane.update(cx, |pane, cx| {
+            pane.close_item_by_id(tab_match.item.item_id(), SaveIntent::Close, window, cx)
+                .detach_and_log_err(cx);
+        });
     }
 
     /// Updates the selected index to ensure it matches the pane's active item,
     /// as the pane's active item can be indirectly updated and this method
     /// ensures that the picker can react to those changes.
     fn sync_selected_index(&mut self, cx: &mut Context<Picker<TabSwitcherDelegate>>) {
-        let item = if self.is_all_panes {
-            self.workspace
-                .read_with(cx, |workspace, cx| workspace.active_item(cx))
-        } else {
-            self.pane.read_with(cx, |pane, _cx| pane.active_item())
-        };
+        if self.is_all_panes {
+            return;
+        }
+        let item = self.pane.read_with(cx, |pane, _cx| pane.active_item());
 
         let Ok(Some(item)) = item else {
             return;
@@ -715,72 +655,24 @@ impl TabSwitcherDelegate {
         self.selected_index = index;
     }
 
-    fn confirm_open_in_active_pane(
+    /// Shows registry buffer `id` in the switcher's pane by its show rule.
+    fn show_live_buffer(
         &mut self,
-        selected_match: TabMatch,
+        row: BufferRow,
         window: &mut Window,
         cx: &mut Context<Picker<TabSwitcherDelegate>>,
     ) {
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
-
-        let current_pane = self
+        let pane = self
             .pane
             .upgrade()
-            .filter(|pane| {
-                workspace
-                    .read(cx)
-                    .panes()
-                    .iter()
-                    .any(|p| p.entity_id() == pane.entity_id())
-            })
-            .or_else(|| selected_match.pane.upgrade());
-
-        let Some(current_pane) = current_pane else {
-            return;
-        };
-
-        if let Some(index) = current_pane
-            .read(cx)
-            .index_for_item(selected_match.item.as_ref())
-        {
-            current_pane.update(cx, |pane, cx| {
-                pane.activate_item(index, true, true, window, cx);
-            });
-        } else if selected_match.item.project_path(cx).is_some()
-            && selected_match.item.can_split(cx)
-        {
-            let Some(workspace) = self.workspace.upgrade() else {
-                return;
-            };
-            let database_id = workspace.read(cx).database_id();
-            let task = selected_match.item.clone_on_split(database_id, window, cx);
-            let current_pane = current_pane.downgrade();
-            cx.spawn_in(window, async move |_, cx| {
-                if let Some(clone) = task.await {
-                    current_pane
-                        .update_in(cx, |pane, window, cx| {
-                            pane.add_item(clone, true, true, None, window, cx);
-                        })
-                        .log_err();
-                }
-            })
-            .detach();
-        } else {
-            let Some(source_pane) = selected_match.pane.upgrade() else {
-                return;
-            };
-            workspace::move_item(
-                &source_pane,
-                &current_pane,
-                selected_match.item.item_id(),
-                current_pane.read(cx).items_len(),
-                true,
-                window,
-                cx,
-            );
-        }
+            .unwrap_or_else(|| workspace.read(cx).active_pane().clone());
+        // The registry updates panes, so it runs once the picker no longer holds any.
+        window.defer(cx, move |window, cx| {
+            live::show(row.id, &workspace, &pane, window, cx);
+        });
     }
 }
 
@@ -804,11 +696,17 @@ impl PickerDelegate for TabSwitcherDelegate {
     }
 
     fn match_text(&self, ix: usize) -> Option<String> {
-        self.matches.get(ix).map(|tab_match| tab_match.text.clone())
+        match &self.live {
+            Some(rows) => rows.get(ix).map(|row| row.name.to_string()),
+            None => self.matches.get(ix).map(|tab_match| tab_match.text.clone()),
+        }
     }
 
     fn match_count(&self) -> usize {
-        self.matches.len()
+        match &self.live {
+            Some(rows) => rows.len(),
+            None => self.matches.len(),
+        }
     }
 
     fn selected_index(&self) -> usize {
@@ -823,7 +721,7 @@ impl PickerDelegate for TabSwitcherDelegate {
     ) {
         self.selected_index = ix;
 
-        if !self.open_in_active_pane {
+        if !self.is_all_panes {
             let Some(selected_match) = self.matches.get(self.selected_index()) else {
                 return;
             };
@@ -859,6 +757,23 @@ impl PickerDelegate for TabSwitcherDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<TabSwitcherDelegate>>,
     ) {
+        if let Some(rows) = &self.live {
+            let Some(row) = rows.get(self.selected_index()) else {
+                return;
+            };
+            let row = row.clone();
+            self.restored_items = true;
+            for (pane, index) in self.original_items.iter() {
+                pane.update(cx, |this, cx| {
+                    this.activate_item(*index, false, false, window, cx);
+                })
+            }
+            self.show_live_buffer(row, window, cx);
+            self.tab_switcher
+                .update(cx, |_, cx| cx.emit(DismissEvent))
+                .log_err();
+            return;
+        }
         let Some(selected_match) = self.matches.get(self.selected_index()).cloned() else {
             return;
         };
@@ -870,18 +785,14 @@ impl PickerDelegate for TabSwitcherDelegate {
             })
         }
 
-        if self.open_in_active_pane {
-            self.confirm_open_in_active_pane(selected_match, window, cx);
-        } else {
-            selected_match
-                .pane
-                .update(cx, |pane, cx| {
-                    if let Some(index) = pane.index_for_item(selected_match.item.as_ref()) {
-                        pane.activate_item(index, true, true, window, cx);
-                    }
-                })
-                .ok();
-        }
+        selected_match
+            .pane
+            .update(cx, |pane, cx| {
+                if let Some(index) = pane.index_for_item(selected_match.item.as_ref()) {
+                    pane.activate_item(index, true, true, window, cx);
+                }
+            })
+            .ok();
 
         // The strip stays up until it is told to close; a centered modal also closes when focus
         // moves to the tab.
@@ -911,6 +822,29 @@ impl PickerDelegate for TabSwitcherDelegate {
         window: &mut Window,
         cx: &mut Context<Picker<Self>>,
     ) -> Option<Self::ListItem> {
+        if let Some(rows) = &self.live {
+            let row = rows.get(ix)?;
+            let marks = format!(
+                "{}{}",
+                if row.dirty { "● " } else { "" },
+                if row.live { "◆ " } else { "" }
+            );
+            return Some(
+                ListItem::new(ix)
+                    .spacing(ListItemSpacing::Sparse)
+                    .inset(true)
+                    .toggle_state(selected)
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .min_w_0()
+                            .gap_2()
+                            .overflow_hidden()
+                            .child(Label::new(format!("{marks}{}", row.name)))
+                            .child(Label::new(row.mode.to_string()).color(Color::Muted)),
+                    ),
+            );
+        }
         let tab_match = self.matches.get(ix)?;
 
         let params = TabContentParams {

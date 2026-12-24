@@ -94,6 +94,176 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
     in_host(project, env, "bongos github finish", "give-back", payload)
 }
 
+/// `github cache-key --profile <profile>`: the engine host of the checkout (a live writer or one
+/// this starts) answers what the keys come from ([`bongos_hosted::cache_words::answer_of`]); this
+/// process then reads the warm repository's tree and writes the step's outputs with its own
+/// environment ([`Env::var`], [`Env::forge`]), since a live host may have been started by another
+/// step and hold neither this step's token nor its output file.
+///
+/// Exits 0 once the host answered, whatever the keys came to (a plan that does not load
+/// included). A refusal (the checkout under local authority, taken before this, or the project
+/// repository in a transaction), a host that did not start and a reply that is not JSON exit
+/// non-zero with nothing written: the step cannot know what it would have written.
+pub(super) fn cache_key(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
+    cache_word(
+        project,
+        "cache-key",
+        profile,
+        env,
+        |forge, answer, env, log| {
+            bongos_hosted::cache_words::run_answer(
+                forge,
+                answer,
+                env,
+                &bongos_hosted::cache_words::output_delimiter(),
+                log,
+            )
+        },
+    )
+}
+
+/// `github cache-budget --profile <profile>`: answered like [`cache_key`]; this process then
+/// writes `save-<n>` for each keyed cache from the repository's cache usage, with the Actions
+/// credential of its own environment. Exits 0 whatever the usage came to.
+pub(super) fn cache_budget(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
+    cache_word(
+        project,
+        "cache-budget",
+        profile,
+        env,
+        |forge, answer, env, log| {
+            bongos_hosted::cache_words::run_budget_answer(forge, answer, env, log)
+        },
+    )
+}
+
+/// `github cache-prune --profile <profile>`: answered like [`cache_key`]; this process then
+/// deletes the old entries of each keyed cache. Exits 0 whatever the provider answered.
+pub(super) fn cache_prune(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
+    cache_word(
+        project,
+        "cache-prune",
+        profile,
+        env,
+        |forge, answer, env, log| {
+            bongos_hosted::cache_words::run_prune_answer(forge, answer, env, log)
+        },
+    )
+}
+
+fn cache_word(
+    project: &ProjectRef,
+    verb: &'static str,
+    profile: &str,
+    env: &dyn Env,
+    run: impl FnOnce(
+        &dyn bongos_forge::Forge,
+        &serde_json::Value,
+        &dyn Fn(&str) -> Option<String>,
+        &mut dyn FnMut(&str),
+    ) -> i32,
+) -> Outcome {
+    let answered = in_host(
+        project,
+        env,
+        &format!("bongos github {verb}"),
+        verb,
+        json!({ "profile": profile }),
+    );
+    if answered.code != 0 {
+        return answered;
+    }
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
+        return Outcome::fail(
+            super::EXIT_PROTOCOL,
+            format!(
+                "github {verb}: the engine host's answer is not JSON; use the same bongos version as the host"
+            ),
+        );
+    };
+    let forge = env.forge();
+    let mut lines: Vec<String> = Vec::new();
+    let code = run(
+        forge.as_ref(),
+        &answer,
+        &|name| env.var(name),
+        &mut |line| lines.push(line.to_string()),
+    );
+    let mut stdout = lines.join("\n");
+    if !stdout.is_empty() {
+        stdout.push('\n');
+    }
+    Outcome {
+        code,
+        stdout,
+        stderr: answered.stderr,
+    }
+}
+
+/// `github warm --profile <profile> --phase checkout|build`: the engine host of the checkout
+/// answers what the warm job works from ([`bongos_hosted::warm_job::answer_of`]); this process
+/// then runs the phase with its own environment ([`Env::var`]): it clones the warm repository
+/// under its state directory with the token it holds and writes the step's outputs, or runs the
+/// profile's `[warm]` command there. The host is asked for the profile alone, so no token or
+/// output path reaches it.
+///
+/// Exits non-zero when the host refused or did not start, when its reply is not JSON, and when
+/// the phase failed (a plan that does not load, a failed clone, a missing key file, a failed
+/// command); a failed checkout writes no output.
+pub(super) fn warm(
+    project: &ProjectRef,
+    profile: &str,
+    phase: bongos_hosted::warm_job::Phase,
+    env: &dyn Env,
+) -> Outcome {
+    let answered = in_host(
+        project,
+        env,
+        "bongos github warm",
+        "warm",
+        json!({ "profile": profile }),
+    );
+    if answered.code != 0 {
+        return answered;
+    }
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
+        return Outcome::fail(
+            super::EXIT_PROTOCOL,
+            "github warm: the engine host's answer is not JSON; use the same bongos version as the host",
+        );
+    };
+    let headless = match std::env::current_exe() {
+        Ok(headless) => headless,
+        Err(error) => {
+            return Outcome::fail(1, format!("github warm: finding this executable: {error}"));
+        }
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let code = bongos_hosted::warm_job::run_answer(
+        phase,
+        &answer,
+        &|name| env.var(name),
+        &env.state_dir(),
+        &headless,
+        &bongos_hosted::cache_words::output_delimiter(),
+        &mut |line| lines.push(line.to_string()),
+    );
+    let mut text = lines.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    let (stdout, stderr) = if code == 0 {
+        (text, answered.stderr)
+    } else {
+        (String::new(), format!("{}{text}", answered.stderr))
+    };
+    Outcome {
+        code,
+        stdout,
+        stderr,
+    }
+}
+
 /// Sends the `github` command `verb` with `payload` to the engine host of `project`: a live writer
 /// that is not a window serves it; otherwise this process starts a host (handed over from a window
 /// writer) under `label` and stops it once the command answered.

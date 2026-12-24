@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bongos_chat::model::{read_scope_chats, seed};
-use bongos_chat::{CONTEXT_FILE, ChatDirs, ChatPanel};
+use bongos_chat::{CONTEXT_FILE, ChatDirs};
 use bongos_work::model::store::{Task, WorkTree};
 use bongos_work::model::{Kind, TodoRole};
 use bongos_work::{WorkDirs, WorkStore};
@@ -186,6 +186,9 @@ async fn harness(
         // Saved panel state (the key value store) belongs to this test alone.
         cx.set_global(db::AppDatabase::test_new());
         editor::init(cx);
+        // Chats show as buffers: the live buffer registry and the terminal view must be there.
+        bongos_buffers_core::init(cx);
+        terminal_view::init(cx);
         bongos_prompts::PromptsSettings::register(cx);
         app_state
     });
@@ -237,7 +240,7 @@ async fn harness(
             bongos_work::register(workspace);
             bongos_chat::register(workspace);
             crate::register(workspace);
-            bongos_chat::init_panel(workspace, window, cx);
+            bongos_chat::init_surface(workspace, window, cx);
         });
         multi_workspace
     });
@@ -514,11 +517,7 @@ async fn task_plan_starts_a_plan_chat_on_the_task_at_point_and_shows_it_the_seco
     cx.run_until_parked();
     assert!(!has_modal(&workspace, cx), "nothing is asked");
     assert_eq!(h.chats_in(&h.scope), chats);
-    let shown = workspace.read_with(cx, |workspace, cx| {
-        workspace
-            .panel::<ChatPanel>(cx)
-            .and_then(|panel| panel.read(cx).shown_chat().map(str::to_string))
-    });
+    let shown = workspace.read_with(cx, |workspace, cx| bongos_chat::shown_chat(workspace, cx));
     assert_eq!(shown.as_deref(), Some(id.as_str()));
     assert_eq!(
         h.log_lines("claude")

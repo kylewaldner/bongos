@@ -130,6 +130,10 @@ wait_for_terminal
 type_text 'pwd > terminal-ok.txt'
 keys Return
 assert_file "$RUN/project/terminal-ok.txt" "^$RUN/project\$"
+# Back to the editor, so the restore below has Main.kt to show: with buffers on the terminal is an
+# item of the active pane, and a terminal makes the window title just the project name.
+keys alt+1
+wait_for_title 'Main\.kt'
 
 step "7 quit"
 if [ -n "$stock" ]; then

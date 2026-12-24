@@ -2,9 +2,8 @@
 //! every other one, move to another window, and list the windows.
 //!
 //! [`New`] opens an OS window with one workspace over the active project of the window it was
-//! invoked in (the project the session shares between windows on the same folders), its docks
-//! open and showing the same panels, and a copy of the active item in its center pane, the same
-//! buffer with its own cursor. Without an active item the new window shows an empty pane on the
+//! invoked in (the project the session shares between windows on the same folders) and a copy of
+//! the active item in its center pane, the same buffer with its own cursor. Without an active item the new window shows an empty pane on the
 //! same project. The new window is the most recent one. When it cannot be opened, the error is
 //! echoed and nothing else changes.
 //!
@@ -46,8 +45,8 @@ use gpui::{
 use project::Project;
 use settings::{Settings as _, SettingsStore};
 use workspace::{
-    AppState, CloseWindow, DockStructure, MinibufferMessageKind, MultiWorkspace, OpenResult,
-    Workspace, item::ItemHandle,
+    AppState, CloseWindow, MinibufferMessageKind, MultiWorkspace, OpenResult, Workspace,
+    item::ItemHandle,
 };
 
 use crate::ServerSettings;
@@ -57,8 +56,8 @@ use crate::wait::{echo, echo_in};
 actions!(
     window,
     [
-        /// Opens a new window on the same project, showing the same docks and a copy of the
-        /// active item, and makes it the most recent window.
+        /// Opens a new window on the same project, showing a copy of the active item, and makes
+        /// it the most recent window.
         New,
         /// Closes this window without asking about unsaved buffers, which the session keeps.
         /// Closing the last window keeps bongos running.
@@ -136,7 +135,7 @@ fn new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
         return;
     }
     let source = window.window_handle();
-    let open = open_from(workspace, window, cx);
+    let open = open_from(workspace, cx);
     cx.spawn(async move |_, cx| {
         if let Err(error) = open.await {
             log::error!("opening a new window failed: {error:#}");
@@ -152,13 +151,13 @@ fn new(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspac
 }
 
 /// Opens a new window from `source`, the way [`New`] does from that window: on its active
-/// project, with its docks and a copy of its active item.
+/// project, with a copy of its active item.
 pub fn open_new_window(
     source: WindowHandle<MultiWorkspace>,
     cx: &mut App,
 ) -> Task<Result<OpenResult>> {
-    let captured = source.update(cx, |multi_workspace, window, cx| {
-        Source::of(multi_workspace.workspace().read(cx), window, cx)
+    let captured = source.update(cx, |multi_workspace, _window, cx| {
+        Source::of(multi_workspace.workspace().read(cx), cx)
     });
     match captured {
         Ok(captured) => open(captured, cx),
@@ -170,38 +169,30 @@ pub fn open_new_window(
 struct Source {
     project: Entity<Project>,
     app_state: Arc<AppState>,
-    docks: DockStructure,
     item: Option<Box<dyn ItemHandle>>,
 }
 
 impl Source {
-    fn of(workspace: &Workspace, window: &Window, cx: &App) -> Self {
+    fn of(workspace: &Workspace, cx: &App) -> Self {
         Source {
             project: workspace.project().clone(),
             app_state: workspace.app_state().clone(),
-            docks: workspace.capture_dock_state(window, cx),
             item: workspace.active_item(cx).filter(|item| item.can_split(cx)),
         }
     }
 }
 
-fn open_from(workspace: &Workspace, window: &Window, cx: &mut App) -> Task<Result<OpenResult>> {
-    open(Source::of(workspace, window, cx), cx)
+fn open_from(workspace: &Workspace, cx: &mut App) -> Task<Result<OpenResult>> {
+    open(Source::of(workspace, cx), cx)
 }
 
 fn open(source: Source, cx: &mut App) -> Task<Result<OpenResult>> {
     let Source {
         project,
         app_state,
-        docks,
         item,
     } = source;
-    let open = Workspace::new_window_on_project(
-        project,
-        app_state,
-        move |workspace, window, cx| workspace.set_dock_structure(docks, window, cx),
-        cx,
-    );
+    let open = Workspace::new_window_on_project(project, app_state, |_, _, _| {}, cx);
     cx.spawn(async move |cx| {
         let result = open.await?;
         // The window is open either way; without the copy it shows an empty pane.
