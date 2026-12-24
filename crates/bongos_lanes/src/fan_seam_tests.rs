@@ -190,7 +190,19 @@ impl World {
         }
     }
 
+    /// The seam under the world's `budget` (off and the default settings when unset).
     fn seam(&self) -> FanSeam {
+        let (budget, settings) = self
+            .budget
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or((false, HostedSettings::default()));
+        self.seam_with(settings, budget)
+    }
+
+    /// The seam under `settings`, with the job budget `budget`.
+    fn seam_with(&self, settings: HostedSettings, budget: bool) -> FanSeam {
         let world = self.clone();
         let parts: PartsFactory = Arc::new(move |repository: &str| {
             if world.parts_fail.load(Ordering::SeqCst) {
@@ -199,21 +211,15 @@ impl World {
             Ok(world.parts())
         });
         let driver = (!self.no_driver.load(Ordering::SeqCst)).then(driver_run);
-        let (budget, settings) = self
-            .budget
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or((false, HostedSettings::default()));
         FanSeam::with_clock(
             SeamConfig {
                 settings,
-                budget,
                 label: "ubuntu-24.04".to_string(),
                 driver,
                 class: WorkClass::Step,
                 // Only the tests' calls drive the worker.
                 tick: Duration::from_secs(3600),
+                budget,
             },
             parts,
             Arc::new(self.clone()),
@@ -366,9 +372,23 @@ fn layered_runtime(
     conditions: &Conditions,
     layer: &str,
 ) -> (Runtime<FakeRunner>, Installed) {
+    runtime_of(root, slot, conditions, layer, SPREAD, |_label| world.seam())
+}
+
+/// [`layered_runtime`] running the definition `text`, with the seam `seam` makes.
+fn runtime_of(
+    root: &TempDir,
+    slot: &mut SeamSlot,
+    conditions: &Conditions,
+    layer: &str,
+    text: &str,
+    seam: impl FnOnce(&str) -> FanSeam,
+) -> (Runtime<FakeRunner>, Installed) {
     let mut runtime = Runtime::new(Limits::default(), runner());
-    let installed = slot.install(&mut runtime, conditions, |_label| world.seam());
-    runtime.add(run_spec(root)).unwrap();
+    let installed = slot.install(&mut runtime, conditions, seam);
+    let mut spec = run_spec(root);
+    spec.definition = parse(text).unwrap();
+    runtime.add(spec).unwrap();
     let binding = binding(root);
     std::fs::create_dir_all(&binding.run_dir).unwrap();
     std::fs::write(
@@ -1230,4 +1250,114 @@ fn a_run_given_back_ends_as_given_back_and_no_branch_ran_on_the_driver() {
     assert!(note.starts_with("given back (fan-waited): "), "{note}");
     assert!(events.last() == Some(&Event::Cancelled), "{events:?}");
     assert!(seam.wait_stopped(RUN, HANG_GUARD));
+}
+
+/// An auto fan of 2 to 8 branches, which the seam places.
+fn auto_spread() -> String {
+    SPREAD.replace(
+        "spread = true }",
+        "spread = true, width = \"auto\", min_width = 2, max_width = 8 }",
+    )
+}
+
+/// The settings behind the budget tables: 20 hosted jobs, 16 for work, 8 of them for fans.
+fn twenty() -> HostedSettings {
+    HostedSettings::parse("schema = 1\n[caps]\nhosted_jobs = 20\n").unwrap()
+}
+
+fn pass_record(live: Option<u32>, fan_live: Option<u32>) -> String {
+    bongos_hosted::dispatch::PassRecord {
+        live,
+        fan_live,
+        ..Default::default()
+    }
+    .to_toml_string()
+}
+
+fn pass_key() -> RecordKey {
+    RecordKey::Hosted(bongos_hosted::dispatch::PASS_RECORD.to_string())
+}
+
+fn width_with(settings: HostedSettings, body: Option<String>) -> Option<u32> {
+    let world = World::new();
+    if let Some(body) = body {
+        world.put(pass_key(), body);
+    }
+    world.seam_with(settings, true).auto_width(RUN, "app", 2, 8)
+}
+
+#[test]
+fn the_width_is_the_free_jobs_between_the_minimum_and_the_maximum() {
+    // Free: the fan cap (8) less the fan jobs live, and the work total (16) less the jobs live.
+    let record = |live, fan_live| Some(pass_record(Some(live), Some(fan_live)));
+    assert_eq!(width_with(twenty(), record(11, 3)), Some(5));
+    assert_eq!(width_with(twenty(), record(15, 0)), Some(2), "one free");
+    assert_eq!(
+        width_with(twenty(), record(0, 0)),
+        Some(8),
+        "more than the maximum"
+    );
+    let sixty = HostedSettings::parse("schema = 1\n[caps]\nhosted_jobs = 60\n").unwrap();
+    assert_eq!(width_with(sixty, record(0, 0)), Some(8));
+}
+
+#[test]
+fn a_missing_or_unreadable_pass_record_gives_the_minimum() {
+    assert_eq!(width_with(twenty(), None), Some(2));
+    assert_eq!(
+        width_with(twenty(), Some("not = [ toml".to_string())),
+        Some(2)
+    );
+    assert_eq!(
+        width_with(twenty(), Some(pass_record(None, None))),
+        Some(2),
+        "a pass that wrote no counts"
+    );
+}
+
+#[test]
+fn without_the_job_budget_the_seam_chooses_no_width() {
+    let world = World::new();
+    world.put(pass_key(), pass_record(Some(0), Some(0)));
+    let mut seam = world.seam_with(twenty(), false);
+    assert_eq!(seam.auto_width(RUN, "app", 2, 8), None);
+}
+
+#[test]
+fn an_auto_fan_with_one_free_job_requests_its_minimum_and_waits() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    world.put(pass_key(), pass_record(Some(15), Some(0)));
+    let mut slot = SeamSlot::default();
+    let (mut runtime, installed) = runtime_of(
+        &root,
+        &mut slot,
+        &all_present(),
+        "shipped",
+        &auto_spread(),
+        |_| world.seam_with(twenty(), true),
+    );
+    assert_eq!(installed, Installed::New);
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::FanWidthChosen { width: 2, .. }))
+    );
+    let id = placed_requests(&events).remove(0);
+    let request = world.request(&id);
+    assert_eq!(request.indexes, vec![IndexState::Requested; 2]);
+    assert_eq!(
+        request.items,
+        vec![
+            json!({ "shard": 1, "of": 2 }),
+            json!({ "shard": 2, "of": 2 })
+        ]
+    );
+    assert!(
+        started_each(&runtime).is_empty(),
+        "the branches wait, placed"
+    );
 }

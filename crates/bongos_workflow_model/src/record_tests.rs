@@ -116,6 +116,10 @@ fn every_event() -> Vec<Event> {
             fan: plan.clone(),
             reason: "no placement seam".to_string(),
         },
+        Event::FanWidthChosen {
+            fan: plan.clone(),
+            width: 5,
+        },
         Event::FanReturned {
             key: NodeKey::new("write", 1).in_branch("plan", 0),
             reason: "the host went away".to_string(),

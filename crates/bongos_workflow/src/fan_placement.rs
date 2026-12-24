@@ -175,6 +175,26 @@ pub trait FanPlacement: Send {
     fn adopt(&mut self, fan: Adopt) {
         let _ = fan;
     }
+    /// The width of an auto fan-out of `run` (its task's `repository`) the placement chooses,
+    /// between `min_width` and `max_width`: the free slots, never less than `min_width` (the
+    /// request then waits for its minimum as any placement does). `None` when the placement
+    /// does not choose: the fan then runs at its local width. Called once per fan; the runtime
+    /// keeps the answer in the log.
+    fn auto_width(
+        &mut self,
+        run: &str,
+        repository: &str,
+        min_width: u32,
+        max_width: u32,
+    ) -> Option<u32> {
+        let _ = (run, repository, min_width, max_width);
+        None
+    }
+}
+
+/// The width of an auto fan: the `free` slots, between `min_width` and `max_width`.
+pub fn clamp_width(free: u32, min_width: u32, max_width: u32) -> u32 {
+    free.max(min_width).min(max_width.max(min_width))
 }
 
 /// A fan a run placed before the engine restarted, whose keys are still placed there.
@@ -242,7 +262,7 @@ fn attempt_of(binding: Option<&RunBinding>) -> u32 {
 }
 
 /// The task's primary repository (the first of its repositories), else its checkout's slug.
-fn repository_of(binding: &RunBinding) -> String {
+pub(crate) fn repository_of(binding: &RunBinding) -> String {
     binding
         .setup
         .repositories
@@ -483,6 +503,9 @@ pub fn size_check(count: usize, limit: Option<&SpreadLimit>) -> Result<(), Strin
 /// The items the fan `fan` spreads, in branch order: the list its last succeeded result holds
 /// under the `over` of its spreading route.
 pub fn items_of(definition: &Definition, state: &RunState, fan: &NodeKey) -> Vec<Value> {
+    if let Some(width) = state.fan_widths.get(fan) {
+        return bongos_workflow_model::scheduler::auto_fan_values(*width);
+    }
     let Some(result) = state
         .finished
         .iter()

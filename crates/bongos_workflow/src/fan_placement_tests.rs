@@ -53,6 +53,10 @@ struct Seam {
     news: Vec<FanNews>,
     cancelled: Vec<String>,
     adopted: Vec<Adopt>,
+    /// The answer to every `auto_width`; none leaves the width to the runtime.
+    width: Option<u32>,
+    /// Each `auto_width` asked, as `(run, min, max)`.
+    asks: Vec<(String, u32, u32)>,
 }
 
 #[derive(Clone, Default)]
@@ -92,6 +96,12 @@ impl FanPlacement for FakePlacement {
 
     fn adopt(&mut self, fan: Adopt) {
         self.seam().adopted.push(fan);
+    }
+
+    fn auto_width(&mut self, run: &str, _repository: &str, min: u32, max: u32) -> Option<u32> {
+        let mut seam = self.seam();
+        seam.asks.push((run.to_string(), min, max));
+        seam.width
     }
 }
 
@@ -997,4 +1007,120 @@ fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
         runtime.state(RUN).unwrap().lifecycle(),
         Lifecycle::Ended(EndState::Succeeded)
     );
+}
+
+/// An auto fan of 2 to 8 branches, spreading.
+fn auto(min_max: &str) -> String {
+    SPREAD.replace(
+        "spread = true }",
+        &format!("spread = true, width = \"auto\", {min_max} }}"),
+    )
+}
+
+fn chosen(events: &[Event]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::FanWidthChosen { width, .. } => Some(*width),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn an_auto_fan_is_placed_at_the_width_the_seam_chose_with_its_items_under_over() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert_eq!(chosen(&events), vec![5]);
+    let seam = placement.seam();
+    assert_eq!(seam.asks, vec![(RUN.to_string(), 2, 8)]);
+    assert_eq!(seam.specs.len(), 1);
+    let spec = &seam.specs[0];
+    assert_eq!(spec.keys, (0..5).map(each).collect::<Vec<_>>());
+    let expected: Vec<Value> = (1..=5)
+        .map(|shard| json!({ "shard": shard, "of": 5 }))
+        .collect();
+    assert_eq!(spec.items, expected);
+    assert_eq!(runtime.state(RUN).unwrap().placed.len(), 5);
+}
+
+#[test]
+fn a_seam_answer_outside_the_bounds_is_clamped() {
+    let _limit = LimitGuard::none();
+    for (answer, expected) in [(1, 2), (20, 8), (5, 5)] {
+        let temp = TempDir::new().unwrap();
+        let placement = FakePlacement::default();
+        placement.seam().width = Some(answer);
+        let text = auto("min_width = 2, max_width = 8");
+        let mut runtime = runtime(temp.path(), &text, Some(&placement));
+        settle(&mut runtime);
+        assert_eq!(chosen(&events(&runtime)), vec![expected]);
+        assert_eq!(placement.seam().specs[0].keys.len(), expected as usize);
+    }
+}
+
+#[test]
+fn a_resumed_run_keeps_its_width_and_does_not_ask_again() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+    runtime.quit();
+    drop(runtime);
+
+    placement.seam().width = Some(3);
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    reloaded.set_fan_placement(Box::new(placement.clone()));
+    reloaded.load(spec(temp.path(), &text)).unwrap();
+    settle(&mut reloaded);
+
+    assert_eq!(chosen(&events(&reloaded)), vec![5]);
+    assert_eq!(placement.seam().asks.len(), 1, "the seam is asked once");
+    assert_eq!(reloaded.state(RUN).unwrap().placed.len(), 5);
+}
+
+#[test]
+fn a_local_auto_fan_is_the_smaller_of_its_max_and_the_setting() {
+    let _limit = LimitGuard::none();
+    for (limit, max, expected) in [(4u32, "max_width = 8", 4usize), (8, "max_width = 3", 3)] {
+        let temp = TempDir::new().unwrap();
+        let text = auto(&format!("min_width = 2, {max}"));
+        let limits = Limits {
+            fan_out_width: limit,
+            ..Limits::default()
+        };
+        let mut runtime = Runtime::new(limits, runner());
+        runtime.add(spec(temp.path(), &text)).unwrap();
+        settle(&mut runtime);
+        assert_eq!(chosen(&events(&runtime)), vec![expected as u32]);
+        assert_eq!(
+            started_each(&runtime),
+            (0..expected as u32).map(each).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            runtime.state(RUN).unwrap().lifecycle(),
+            Lifecycle::Ended(EndState::Succeeded)
+        );
+    }
+}
+
+#[test]
+fn a_seam_that_does_not_choose_leaves_the_local_width() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+    assert_eq!(chosen(&events(&runtime)), vec![8]);
 }
