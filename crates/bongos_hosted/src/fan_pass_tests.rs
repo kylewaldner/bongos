@@ -606,3 +606,32 @@ fn fan_pass_with_no_fan_record_the_pass_is_as_today() {
     assert_eq!(with_fans.3, 1);
     assert!(!with_fans.0.contains("fan request"));
 }
+
+#[test]
+fn fan_pass_budget_live_and_fan_live_match_the_listing() {
+    let forge = forge();
+    forge.push_runs_list(Ok(vec![crate::dispatch_tests::run(
+        "bongos build-1",
+        "in_progress",
+    )]));
+    let req = request(
+        vec![IndexState::Dispatched(1); 3],
+        vec![Round {
+            round: 1,
+            indexes: vec![0, 1, 2],
+            dispatched_at: NOW - 60,
+        }],
+        2,
+    );
+    let mut store = store_with(&forge, &req);
+    add_result(&mut store, &req, 0, 1);
+    let options = PassOptions {
+        budget: true,
+        ..opts(false)
+    };
+    run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &options).unwrap();
+    let record = store.pass_record().unwrap();
+    // Two branch jobs without a result and one lane job.
+    assert_eq!(record.fan_live, Some(2));
+    assert_eq!(record.live, Some(3));
+}

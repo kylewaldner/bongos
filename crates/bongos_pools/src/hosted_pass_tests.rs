@@ -1097,6 +1097,7 @@ mod fix_queue_pass {
                 git_ref: "main".to_string(),
                 call: CallOptions::default(),
                 queues: names.read(),
+                budget: false,
             };
             let forge = FakeForge::new();
             forge.default_runs_list(Ok(Vec::new()));
@@ -1217,6 +1218,7 @@ mod fix_queue_pass {
             git_ref: "main".to_string(),
             call: CallOptions::default(),
             queues: Vec::new(),
+            budget: false,
         };
         let forge = FakeForge::new();
         forge.default_runs_list(Ok(runs));

@@ -594,6 +594,7 @@ fn pass_options(kinds: &[&str]) -> PassOptions {
         git_ref: "main".into(),
         call: CallOptions::default(),
         queues: Vec::new(),
+        budget: false,
     }
 }
 

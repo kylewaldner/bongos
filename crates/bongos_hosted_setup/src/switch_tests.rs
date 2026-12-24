@@ -54,6 +54,7 @@ fn options(forge_ref: &str) -> PassOptions {
         git_ref: forge_ref.to_string(),
         call: CallOptions::default(),
         queues: Vec::new(),
+        budget: false,
     }
 }
 

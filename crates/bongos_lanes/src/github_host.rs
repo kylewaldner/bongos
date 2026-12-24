@@ -3456,6 +3456,9 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let merged_enabled = cx.update(|cx| {
             pr_watch::PollSettings::current(cx).is_some_and(|settings| settings.enabled)
         });
+        let job_budget = cx.update(|cx| {
+            GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.job_budget)
+        });
         let watched = if merged_enabled {
             pr_watch::watched(&tree)
         } else {
@@ -3594,6 +3597,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             git_ref: String::new(),
             call,
             queues: read_queues,
+            budget: job_budget,
         };
         let state = PassState {
             state: remote.state.clone(),
