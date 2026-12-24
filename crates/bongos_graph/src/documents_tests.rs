@@ -455,6 +455,7 @@ async fn an_image_lands_byte_for_byte(cx: &mut TestAppContext) {
         .await
         .unwrap();
 
+    #[allow(clippy::disallowed_methods)]
     let shown = std::process::Command::new("git")
         .arg("-C")
         .arg(&world.repo.location().repository)
