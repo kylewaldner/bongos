@@ -132,13 +132,14 @@ fn run(
         return;
     };
     let repo = project.repo().clone();
+    let job_budget = bongos_lanes::github_host::job_budget(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let (buffer, view) = cx
             .background_spawn(async move {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs());
-                produce_with_view(command, &RepoSource::new(repo), now)
+                produce_with_view(command, &RepoSource::new(repo, job_budget), now)
             })
             .await;
         workspace
