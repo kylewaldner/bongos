@@ -351,6 +351,32 @@ async fn a_hosted_refusal_names_the_fields_but_never_their_values(cx: &mut TestA
     assert_eq!(world.only_request().fields["file"], "src/bell.rs");
 }
 
+// On a hosted job a refusal names a link by its place only: a link naming a missing task never
+// reaches the try's failure.
+#[gpui::test]
+async fn a_hosted_refusal_names_a_link_by_its_place_only(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    set_hosted(cx);
+    world.answer(Err(StepPushRefusal::Refused {
+        reason: "`fix-the-secret-bell` names no task or item".to_string(),
+    }));
+    world
+        .start(
+            r#"queue = "work", before = ["work#2"], after = ["fix-the-secret-bell"]"#,
+            false,
+        )
+        .unwrap();
+    let failure = world.push(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::QueuePushRefused);
+    assert!(
+        !failure.detail.contains("fix-the-secret-bell"),
+        "{failure:?}"
+    );
+    assert_eq!(failure.detail, "work: `<link 2>` names no task or item");
+    // The sink still got the links as written.
+    assert_eq!(world.only_request().after, vec!["fix-the-secret-bell"]);
+}
+
 // A hosted job with project writes on but no queue sink has its pools off: the refusal names
 // `pools.enabled`, not a generic "project writes are off".
 #[gpui::test]

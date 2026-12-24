@@ -312,6 +312,20 @@ pub fn materialize(
     })
 }
 
+/// What a hosted job shows of a view that could not be built ([`materialize`]): the failure's
+/// reason and what went wrong, never a document, a task folder, a run directory or a worktree.
+pub fn hosted_failure_text(failure: &Failure) -> String {
+    const SAID: [&str; 2] = [
+        "the documents view could not be read",
+        "the documents view could not be placed",
+    ];
+    let said = SAID
+        .into_iter()
+        .find(|said| failure.detail.starts_with(said))
+        .unwrap_or("the documents view would be inside a worktree of the run");
+    format!("{}: {said}", failure.reason)
+}
+
 /// The view at run start through the source that is set; `None` while none is (project writes
 /// off), when nothing is built and nothing changes.
 pub fn start_view(

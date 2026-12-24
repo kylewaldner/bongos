@@ -1146,6 +1146,18 @@ async fn a_write_is_confined_to_the_folder_of_the_runs_task(cx: &mut TestAppCont
     );
 }
 
+// A failed read of what a landing replaced logs no git error on a hosted job, which may name the
+// repository's path; the desktop keeps it.
+#[test]
+fn a_hosted_replaced_warning_leaves_out_the_git_error() {
+    let error = "fatal: not a git repository: /work/acme/billing-plans/.git";
+    let hosted = crate::documents::replaced_warning("c3", &error, true);
+    assert_eq!(hosted, "documents: what c3 replaced could not be read");
+    assert!(!hosted.contains("billing-plans"), "{hosted}");
+    let desktop = crate::documents::replaced_warning("c3", &error, false);
+    assert!(desktop.contains(error), "{desktop}");
+}
+
 const HOSTED_TOKEN: &str = "tok-2b8d-hosted-secret";
 
 /// A hosted job's write filter: `<secret>` in place of [`HOSTED_TOKEN`].

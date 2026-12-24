@@ -12,8 +12,8 @@
 //!
 //! On a hosted job (a write filter is set, [`crate::project_writes::write_filter`]) a push while
 //! project writes are on but no sink is set is refused [`POOLS_OFF`], naming `pools.enabled`; and
-//! a refusal names the queue's fields by name only: each field's value reads `<field NAME>`, and
-//! the detail is scrubbed through the filter's `text`.
+//! a refusal names the queue's fields by name only: each field's value reads `<field NAME>`, each
+//! `before`/`after` link reads `<link N>`, and the detail is scrubbed through the filter's `text`.
 //!
 //! [`push`] is the one path the built-in and the engine's [`WorkflowEngine::push_queue_item`]
 //! share: it names who pushed ([`pushed_by`]), hands the request to the sink and maps the receipt.
@@ -89,13 +89,27 @@ pub fn push(request: PushRequest, cx: &mut App) -> Task<Result<PushOutcome, Fail
     } = request;
     let by = pushed_by(&workflow, &run, &key);
     let filter = write_filter(cx);
-    // What a refusal shows of the fields on a hosted job: their names, never their values.
-    let field_labels: Vec<(String, String)> = fields
+    // What a refusal shows of the fields and links on a hosted job: the fields' names and the
+    // links' places (`<link N>`, `before` then `after`, from 1), never their values.
+    let labels: Vec<(String, String)> = fields
         .iter()
         .map(|(name, value)| (value.clone(), format!("<field {name}>")))
+        .chain(
+            before
+                .iter()
+                .chain(after.iter())
+                .enumerate()
+                .flat_map(|(index, link)| {
+                    let label = format!("<link {}>", index + 1);
+                    [
+                        (link.clone(), label.clone()),
+                        (link.trim().to_string(), label),
+                    ]
+                }),
+        )
         .collect();
     let shown = move |detail: String| match &filter {
-        Some(filter) => filter.text(&replace_names(&detail, &field_labels)),
+        Some(filter) => filter.text(&replace_names(&detail, &labels)),
         None => detail,
     };
     if shown_pools_off(cx) {

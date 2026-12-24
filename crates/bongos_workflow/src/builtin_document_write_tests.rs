@@ -286,18 +286,26 @@ async fn writes_a_file_of_the_run_tree(cx: &mut TestAppContext) {
 async fn refuses_a_from_outside_the_run_tree_naming_it(cx: &mut TestAppContext) {
     let world = World::new(cx, "tasks/a/tasks/b");
     std::fs::write(world.outside().join("secret.md"), "secret").unwrap();
-    let dotdot = world
+    world
         .start(r#"path = "x.md", from = "../outside/secret.md""#)
-        .expect_err("refused");
+        .unwrap();
+    let dotdot = world.land(cx).expect_err("refused");
     assert_eq!(dotdot.reason, FailureReason::DocumentRefused);
     assert!(dotdot.detail.contains("../outside/secret.md"), "{dotdot:?}");
-    let absolute = world
+    world
         .start(&format!(
             r#"path = "x.md", from = "{}""#,
             world.outside().join("secret.md").display()
         ))
-        .expect_err("refused");
+        .unwrap();
+    let absolute = world.land(cx).expect_err("refused");
     assert_eq!(absolute.reason, FailureReason::DocumentRefused);
+    assert!(
+        absolute
+            .detail
+            .contains(&world.outside().display().to_string()),
+        "{absolute:?}"
+    );
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(
@@ -305,9 +313,8 @@ async fn refuses_a_from_outside_the_run_tree_naming_it(cx: &mut TestAppContext) 
             world.tree.join("link.md"),
         )
         .unwrap();
-        let link = world
-            .start(r#"path = "x.md", from = "link.md""#)
-            .expect_err("refused");
+        world.start(r#"path = "x.md", from = "link.md""#).unwrap();
+        let link = world.land(cx).expect_err("refused");
         assert_eq!(link.reason, FailureReason::DocumentRefused);
         assert!(link.detail.contains("link.md"), "{link:?}");
     }
@@ -733,6 +740,60 @@ async fn a_hosted_landing_that_fails_is_a_scrubbed_refusal(cx: &mut TestAppConte
         .unwrap();
     let invalid = world.land(cx).expect_err("invalid");
     assert!(!invalid.detail.contains("billing"), "{invalid:?}");
+}
+
+// On a hosted job a `with` the try cannot plan names no path: not `from` (here an absolute path
+// into the run's view), not the folder asked for, not the run's directories.
+#[gpui::test]
+async fn a_hosted_refused_with_names_no_path(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/plans/tasks/billing");
+    set_hosted(cx);
+    let task_dir = world.view().task_dir();
+    let base = world.run_dir.parent().unwrap().display().to_string();
+    let private = [
+        base.as_str(),
+        "plan.md",
+        "billing",
+        "tasks/plans",
+        "documents/task",
+    ];
+    world
+        .start(r#"path = "x.md", from = "{{documents.task}}/plan.md""#)
+        .unwrap();
+    let from = world.land(cx).expect_err("refused");
+    assert_eq!(from.reason, FailureReason::DocumentRefused);
+    assert!(
+        from.detail
+            .contains("<from>: `from` must be a path inside the run's tree"),
+        "{from:?}"
+    );
+    for private in private {
+        assert!(!from.detail.contains(private), "{private}: {from:?}");
+    }
+    assert!(task_dir.starts_with(&base));
+
+    world
+        .start(r#"path = "x.md", folder = "{{documents.task_path}}", text = "x""#)
+        .unwrap();
+    let folder = world.land(cx).expect_err("an unknown folder");
+    assert!(folder.detail.contains("not \"<folder>\""), "{folder:?}");
+    for private in private {
+        assert!(!folder.detail.contains(private), "{private}: {folder:?}");
+    }
+    assert!(world.sink.requests.lock().unwrap().is_empty());
+
+    // On the desktop the same refusal names `from` as written.
+    cx.update(|cx| crate::project_writes::clear_write_filter(cx));
+    world
+        .start(r#"path = "x.md", from = "{{documents.task}}/plan.md""#)
+        .unwrap();
+    let desktop = world.land(cx).expect_err("refused");
+    assert!(
+        desktop
+            .detail
+            .contains(&task_dir.join("plan.md").display().to_string()),
+        "{desktop:?}"
+    );
 }
 
 #[gpui::test]
