@@ -277,8 +277,7 @@ struct Prepared {
 /// Refuses an invalid name, fields that are not an object or are too large, and an empty id; the
 /// fields scrubbed by the hosted write filter when one is set.
 fn prepare(request: RecordAppend, cx: &App) -> Result<Prepared, RecordRefusal> {
-    let name =
-        LogName::parse(&request.log).map_err(|error| RecordRefusal::Name(error.to_string()))?;
+    let name = LogName::parse(&request.log).map_err(RecordRefusal::Name)?;
     if !request.fields.is_object() {
         return Err(RecordRefusal::NotObject);
     }
