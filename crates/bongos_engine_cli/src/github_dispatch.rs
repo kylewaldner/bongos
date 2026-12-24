@@ -141,6 +141,70 @@ pub(super) fn cache_key(project: &ProjectRef, profile: &str, env: &dyn Env) -> O
     }
 }
 
+/// `github warm --profile <profile> --phase checkout|build`: the engine host of the checkout
+/// answers what the warm job works from ([`bongos_hosted::warm_job::answer_of`]); this process
+/// then runs the phase with its own environment ([`Env::var`]): it clones the warm repository
+/// under its state directory with the token it holds and writes the step's outputs, or runs the
+/// profile's `[warm]` command there. The host is asked for the profile alone, so no token or
+/// output path reaches it.
+///
+/// Exits non-zero when the host refused or did not start, when its reply is not JSON, and when
+/// the phase failed (a plan that does not load, a failed clone, a missing key file, a failed
+/// command); a failed checkout writes no output.
+pub(super) fn warm(
+    project: &ProjectRef,
+    profile: &str,
+    phase: bongos_hosted::warm_job::Phase,
+    env: &dyn Env,
+) -> Outcome {
+    let answered = in_host(
+        project,
+        env,
+        "bongos github warm",
+        "warm",
+        json!({ "profile": profile }),
+    );
+    if answered.code != 0 {
+        return answered;
+    }
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
+        return Outcome::fail(
+            super::EXIT_PROTOCOL,
+            "github warm: the engine host's answer is not JSON; use the same bongos version as the host",
+        );
+    };
+    let headless = match std::env::current_exe() {
+        Ok(headless) => headless,
+        Err(error) => {
+            return Outcome::fail(1, format!("github warm: finding this executable: {error}"));
+        }
+    };
+    let mut lines: Vec<String> = Vec::new();
+    let code = bongos_hosted::warm_job::run_answer(
+        phase,
+        &answer,
+        &|name| env.var(name),
+        &env.state_dir(),
+        &headless,
+        &bongos_hosted::cache_words::output_delimiter(),
+        &mut |line| lines.push(line.to_string()),
+    );
+    let mut text = lines.join("\n");
+    if !text.is_empty() {
+        text.push('\n');
+    }
+    let (stdout, stderr) = if code == 0 {
+        (text, answered.stderr)
+    } else {
+        (String::new(), format!("{}{text}", answered.stderr))
+    };
+    Outcome {
+        code,
+        stdout,
+        stderr,
+    }
+}
+
 /// Sends the `github` command `verb` with `payload` to the engine host of `project`: a live writer
 /// that is not a window serves it; otherwise this process starts a host (handed over from a window
 /// writer) under `label` and stops it once the command answered.
