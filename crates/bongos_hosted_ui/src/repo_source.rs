@@ -29,11 +29,13 @@ const REF_PREFIX: &str = "refs/bongos/state/v1/";
 
 pub struct RepoSource {
     repo: ProjectRepo,
+    /// `github_lanes.job_budget`, read once by the caller.
+    job_budget: bool,
 }
 
 impl RepoSource {
-    pub fn new(repo: ProjectRepo) -> Self {
-        Self { repo }
+    pub fn new(repo: ProjectRepo, job_budget: bool) -> Self {
+        Self { repo, job_budget }
     }
 
     fn provenance(&self) -> Provenance {
@@ -71,6 +73,7 @@ impl HostedSource for RepoSource {
             &planned,
             fan_cap,
             settings.self_healing.enabled,
+            self.job_budget,
         ))
         .map_err(|error| format!("reading the shared state: {error:#}"))?;
         let live = LiveCounts::from_records(&planned, fan_cap, &fresh);
@@ -84,6 +87,7 @@ impl HostedSource for RepoSource {
             verify: record(VERIFY_RECORD)
                 .and_then(|stored| toml::from_str::<VerifyRecord>(&stored.body).ok()),
             provenance: self.provenance(),
+            job_budget: self.job_budget,
         })
     }
 
