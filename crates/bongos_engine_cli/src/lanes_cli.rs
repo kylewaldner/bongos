@@ -268,6 +268,12 @@ enum GithubWord {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Write the keys of a profile's keyed caches (`--profile <profile>`) to the step's output
+    /// file, read from the warm repository with its own token.
+    CacheKey {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run one branch of a fan-out spread over hosted jobs in the foreground: start the engine
     /// host of the checkout, prepare it, run the branch's node, push its branch and write its
     /// result, stop the host.
@@ -365,6 +371,7 @@ impl GithubWord {
                         .collect(),
                 ),
                 GithubWord::VerifyJob { args } => ("verify-job", args.clone()),
+                GithubWord::CacheKey { args } => ("cache-key", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
                 // Taken by `hosted_setup_cli` before any read mode is named from this.
                 GithubWord::SetUp { .. }
@@ -810,6 +817,10 @@ pub trait Env {
     fn var(&self, name: &str) -> Option<String> {
         std::env::var(name).ok()
     }
+    /// The provider this process calls itself (`github cache-key` reads a tree with it).
+    fn forge(&self) -> std::sync::Arc<dyn bongos_forge::Forge> {
+        std::sync::Arc::new(bongos_forge::GhForge::new())
+    }
 }
 
 /// What a command printed and how it ended.
@@ -958,6 +969,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             GithubWord::Job { .. }
             | GithubWord::Dispatch { .. }
             | GithubWord::VerifyJob { .. }
+            | GithubWord::CacheKey { .. }
             | GithubWord::Finish { .. }
             | GithubWord::Branch { .. }
             | GithubWord::Evidence { .. }
@@ -1026,6 +1038,15 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
                 "verify-job",
                 json!({ "nonce": nonce }),
             ),
+            Err(text) => Outcome::fail(EXIT_USAGE, text),
+        };
+    }
+    if let Word::Github {
+        verb: GithubWord::CacheKey { args },
+    } = &parsed.word
+    {
+        return match bongos_hosted::cache_words::parse_profile(args) {
+            Ok(profile) => github_dispatch::cache_key(&project, &profile, env),
             Err(text) => Outcome::fail(EXIT_USAGE, text),
         };
     }
@@ -1486,7 +1507,7 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
         ),
         // Taken by `hosted_setup_cli` before any command is made from this.
         Word::Project { .. } => Command::HostStatus,
-        // `job`, `dispatch`, `verify-job`, `finish` and `branch` are process modes of their own
+        // `job`, `dispatch`, `verify-job`, `cache-key`, `finish` and `branch` are process modes of their own
         // (`github_job`, `github_dispatch`, `github_branch`), taken before this. The others answer through the
         // read mode, which asks the project's
         // authority first. `requirements`, `status` and `prepare` are the host commands of the

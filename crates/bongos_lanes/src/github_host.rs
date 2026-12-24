@@ -4112,6 +4112,26 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
+/// `github cache-key`: what the keys of a profile's keyed caches are read from
+/// ([`bongos_hosted::cache_words::KeyRequest`]), taken from the plan. The calling process reads
+/// the tree with the warm repository's token and writes the step's output file from its own
+/// environment: this host may serve several steps and holds neither. A plan that does not load
+/// is an answer too ([`bongos_hosted::cache_words::answer_of`]), so the step goes on without the
+/// cache; only a project repository in a transaction is refused.
+fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>> {
+    cx.spawn(async move |_cx| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let plan = load(&repo, true)
+            .await
+            .map(|loaded| loaded.plan)
+            .map_err(|error| format!("{error:#}"));
+        let answer = bongos_hosted::cache_words::answer_of(plan.as_ref(), &profile);
+        Ok(json!({ "message": answer.to_string() }))
+    })
+}
+
 fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Value>> {
     let started = (|| {
         if !is_enabled(cx) {
@@ -4151,6 +4171,12 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             };
             return verify_job(repo, nonce, cx);
         }
+        "cache-key" => {
+            let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
+                return Task::ready(Err(anyhow!("github cache-key names no profile")));
+            };
+            return cache_key(repo, profile, cx);
+        }
         "give-back" => return give_back(repo, payload, cx),
         "progress" => return progress(repo, payload, cx),
         "evidence-write" => return evidence_write(repo, payload, cx),
@@ -4183,7 +4209,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job or branch",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch or cache-key",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;

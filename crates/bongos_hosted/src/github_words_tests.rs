@@ -103,6 +103,25 @@ fn the_verbs_that_are_not_built_yet_say_so_under_github_authority() {
 }
 
 #[test]
+fn cache_key_is_a_verb_and_says_where_it_runs_without_a_host() {
+    assert!(VERBS.contains(&"cache-key"));
+    let forge = FakeForge::new();
+    let refusal = answer(
+        "cache-key",
+        &no_args(),
+        false,
+        || Ok(loaded()),
+        forge.as_ref(),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, 1);
+    assert_eq!(
+        refusal.message,
+        format!("github cache-key {}", crate::cache_words::CACHE_KEY_PROCESS)
+    );
+}
+
+#[test]
 fn finish_says_where_it_runs_without_a_host() {
     let forge = FakeForge::new();
     let refusal = answer("finish", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();

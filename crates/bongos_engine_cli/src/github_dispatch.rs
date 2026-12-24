@@ -94,6 +94,53 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
     in_host(project, env, "bongos github finish", "give-back", payload)
 }
 
+/// `github cache-key --profile <profile>`: the engine host of the checkout (a live writer or one
+/// this starts) answers what the keys come from ([`bongos_hosted::cache_words::answer_of`]); this
+/// process then reads the warm repository's tree and writes the step's outputs with its own
+/// environment ([`Env::var`], [`Env::forge`]), since a live host may have been started by another
+/// step and hold neither this step's token nor its output file.
+///
+/// Exits 0 once the host answered, whatever the keys came to (a plan that does not load
+/// included). A refusal (the checkout under local authority, taken before this, or the project
+/// repository in a transaction), a host that did not start and a reply that is not JSON exit
+/// non-zero with nothing written: the step cannot know what it would have written.
+pub(super) fn cache_key(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
+    let answered = in_host(
+        project,
+        env,
+        "bongos github cache-key",
+        "cache-key",
+        json!({ "profile": profile }),
+    );
+    if answered.code != 0 {
+        return answered;
+    }
+    let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
+        return Outcome::fail(
+            super::EXIT_PROTOCOL,
+            "github cache-key: the engine host's answer is not JSON; use the same bongos version as the host",
+        );
+    };
+    let forge = env.forge();
+    let mut lines: Vec<String> = Vec::new();
+    let code = bongos_hosted::cache_words::run_answer(
+        forge.as_ref(),
+        &answer,
+        &|name| env.var(name),
+        &bongos_hosted::cache_words::output_delimiter(),
+        &mut |line| lines.push(line.to_string()),
+    );
+    let mut stdout = lines.join("\n");
+    if !stdout.is_empty() {
+        stdout.push('\n');
+    }
+    Outcome {
+        code,
+        stdout,
+        stderr: answered.stderr,
+    }
+}
+
 /// Sends the `github` command `verb` with `payload` to the engine host of `project`: a live writer
 /// that is not a window serves it; otherwise this process starts a host (handed over from a window
 /// writer) under `label` and stops it once the command answered.

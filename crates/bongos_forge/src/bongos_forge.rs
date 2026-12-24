@@ -18,8 +18,8 @@ pub use gh::{
     environment_secret_names_args, environment_view_args, file_view_args, owner_view_args,
     pr_find_args, pr_open_args, pr_view_args, repo_organization_secret_names_args, repo_view_args,
     run_cancel_args, run_jobs_args, run_view_args, runs_list_args, secret_names_args,
-    secret_set_args, selected_actions_args, workflow_disable_args, workflow_dispatch_args,
-    workflow_enable_args, workflow_view_args,
+    secret_set_args, selected_actions_args, tree_args, workflow_disable_args,
+    workflow_dispatch_args, workflow_enable_args, workflow_view_args,
 };
 pub use types::*;
 
@@ -203,6 +203,16 @@ pub trait Forge: Send + Sync {
     }
     /// The repository's Actions cache usage.
     fn cache_usage(&self, _opts: &CallOptions, _repo: &RepoRef) -> Result<CacheUsage, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Every file (blob) of the tree at `git_ref`, recursively, with its blob sha. A tree the
+    /// provider truncates is a failure ([`truncated_tree_error`]), never a partial list.
+    fn tree(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _git_ref: &str,
+    ) -> Result<Vec<TreeBlob>, ForgeError> {
         Err(ForgeError::Unsupported)
     }
 }
