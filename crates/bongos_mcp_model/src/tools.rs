@@ -11,6 +11,9 @@ pub enum Callers {
     Step,
     /// Only a workflow step whose workflow declares graph edits of scope `own-subtree`.
     GroupStep,
+    /// Only a workflow step, and only while `workflows.project_writes` is on (the dispatcher
+    /// checks the setting; see `DispatchFlags::project_writes`).
+    ProjectStep,
 }
 
 impl Callers {
@@ -18,7 +21,7 @@ impl Callers {
     pub fn allows(self, identity: &crate::SessionIdentity) -> bool {
         match (self, &identity.kind) {
             (Callers::Any, _) => true,
-            (Callers::Step, crate::SessionKind::Step { .. }) => true,
+            (Callers::Step | Callers::ProjectStep, crate::SessionKind::Step { .. }) => true,
             (
                 Callers::GroupStep,
                 crate::SessionKind::Step {
@@ -84,7 +87,7 @@ pub(crate) const fn tool<T: JsonSchema + DeserializeOwned>(
 }
 
 /// The tool catalog, in listing order.
-pub static TOOLS: [ToolSpec; 12] = [
+pub static TOOLS: [ToolSpec; 14] = [
     tool::<GetContextInput>(
         "get_context",
         "Describe the project, task, notes and pull requests this session belongs to.",
@@ -147,6 +150,8 @@ pub static TOOLS: [ToolSpec; 12] = [
     ),
     crate::propose::PROPOSE_TASKS,
     crate::children::CREATE_CHILDREN,
+    crate::project_writes::DOCUMENT_WRITE,
+    crate::project_writes::QUEUE_PUSH,
 ];
 
 /// A task stage.
