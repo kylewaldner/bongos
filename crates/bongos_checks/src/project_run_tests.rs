@@ -21,7 +21,7 @@ use crate::task_tree::ProjectRunTree;
 use crate::test_support::{commit_everything, write_file};
 
 const RUN: &str = "r1";
-const PROJECT: &str = "p1";
+pub(crate) const PROJECT: &str = "p1";
 
 /// `docs` logs its name to `order` in the tree it runs in; `tests` is one part that blocks when
 /// `block-at` holds 1.
@@ -38,7 +38,7 @@ const SETS: [(&str, &str); 3] = [
 ];
 
 /// Writes the named sets onto the world's master and commits them.
-fn add_sets(world: &World, sets: &[(&str, &str)]) {
+pub(crate) fn add_sets(world: &World, sets: &[(&str, &str)]) {
     let repository = world.repo.location().repository.clone();
     for (name, text) in sets {
         write_file(
@@ -51,7 +51,7 @@ fn add_sets(world: &World, sets: &[(&str, &str)]) {
 }
 
 /// The project run `r1` of project task `p1` on `tree`, `repo` its repository, from no base.
-fn facts(path: Option<PathBuf>, repo: Option<PathBuf>) -> ProjectRunTree {
+pub(crate) fn facts(path: Option<PathBuf>, repo: Option<PathBuf>) -> ProjectRunTree {
     ProjectRunTree {
         project: PROJECT.to_string(),
         path,
