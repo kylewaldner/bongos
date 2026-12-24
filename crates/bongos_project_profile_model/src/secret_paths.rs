@@ -344,9 +344,15 @@ pub fn reached_secret(profile: &Profile, scope: &TokenScope, path: &str) -> Opti
     if path.starts_with('!') {
         return None;
     }
-    let expanded = expand(path, scope).ok()?;
+    // The cache action expands a leading `~` to the runner's home, so it is judged as `{home}`.
+    let path = match path.strip_prefix('~') {
+        Some(rest) => format!("{{home}}{rest}"),
+        None => path.to_string(),
+    };
+    let expanded = expand(&path, scope).ok()?;
     let (parts, climbed_token) = normalize(&expanded);
-    if climbed_token {
+    // A relative path whose `..` climbs out of the folder it is resolved in may reach anything.
+    if climbed_token || parts.first().is_some_and(|first| first == "..") {
         return Some(UNKNOWN_REACH.to_string());
     }
     let literal = literal_part(&parts);

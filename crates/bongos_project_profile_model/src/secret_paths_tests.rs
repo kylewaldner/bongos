@@ -86,6 +86,41 @@ fn dot_dot_is_resolved_before_judging() {
 }
 
 #[test]
+fn a_leading_tilde_is_judged_as_home() {
+    refused("\"~\"", "{home}/.ssh");
+    refused("\"~/\"", "{home}/.ssh");
+    refused("\"~/*\"", "{home}/.ssh");
+    refused("\"~/.ssh\"", "{home}/.ssh");
+    refused("\"~/.config\"", "{home}/.config/gcloud");
+    refused("\"~/.gradle\"", "{home}/.gradle/gradle.properties");
+    assert!(cache("\"~/.cargo/registry\", \"~/.cache/sccache\"").is_empty());
+}
+
+#[test]
+fn a_relative_path_that_climbs_out_is_refused() {
+    refused("\"../shared\"", "{home}");
+    refused("\"a/../../x\"", "{home}");
+    refused("\"./../x\"", "{home}");
+    assert!(cache("\"target\", \"a/../b\"").is_empty());
+    // Unkeyed, it is refused and told the fix.
+    let found = errors("[[cache]]\nname = \"a\"\npaths = [\"../shared\"]");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(
+        found[0].starts_with("cache `a` path `../shared` reaches the secrets path `{home}`"),
+        "{found:?}"
+    );
+    // Keyed by key_files_in, it is refused too.
+    let found = errors(
+        "[[cache]]\nname = \"a\"\npaths = [\"../shared\"]\nkey_files_in = [\"Cargo.lock\"]\n\
+         writer = \"warm\"\n[warm]\nrun = \"build\"",
+    );
+    assert_eq!(
+        found,
+        ["cache `a` path `../shared` reaches the secrets path `{home}`; a cache is not scrubbed"]
+    );
+}
+
+#[test]
 fn an_unkeyed_cache_is_told_the_fix() {
     let found = errors("[[cache]]\nname = \"a\"\npaths = [\"{home}/.cargo\"]");
     assert_eq!(found.len(), 1, "{found:?}");
