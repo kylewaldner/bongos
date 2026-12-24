@@ -22,15 +22,29 @@ use std::io::Write as _;
 use std::path::Path;
 
 use bongos_forge::{CallOptions, Forge, RepoRef, Token};
+use bongos_hosted_model::budget::{self, BudgetCache};
 use bongos_hosted_model::cache_key::{self, KeyError};
-use bongos_hosted_model::plan::{HostedPlan, PlanCache};
-use bongos_project_profile_model::format::Cache;
+use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
+use bongos_hosted_model::plan::{HostedPlan, KeyedCache, PlanCache};
+use bongos_hosted_model::prune;
+use bongos_project_profile_model::format::{Cache, CacheBudget};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 /// What `cache-key` says when it reaches the read mode: it is a process mode of its own.
 pub const CACHE_KEY_PROCESS: &str =
     "runs as bongos-headless github cache-key --project <checkout> --profile <profile>";
+
+/// What `cache-budget` says when it reaches the read mode: it is a process mode of its own.
+pub const CACHE_BUDGET_PROCESS: &str =
+    "runs as bongos-headless github cache-budget --project <checkout> --profile <profile>";
+
+/// What `cache-prune` says when it reaches the read mode: it is a process mode of its own.
+pub const CACHE_PRUNE_PROCESS: &str =
+    "runs as bongos-headless github cache-prune --project <checkout> --profile <profile>";
+
+/// The variable that names the repository the workflows run in.
+pub const REPOSITORY_ENV: &str = "GITHUB_REPOSITORY";
 
 /// The variable that names the step's output file.
 pub const OUTPUT_ENV: &str = "GITHUB_OUTPUT";
@@ -117,12 +131,21 @@ pub struct WarmRepository {
 }
 
 /// One keyed cache: what enters its key and the prefixes its restore tries.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct KeyedCacheRequest {
     pub name: String,
     pub key_files: Vec<String>,
     pub key_files_in: Vec<String>,
     pub restore: Vec<String>,
+    /// The cache's namespace, `bongos.<profile>.<cache>.`.
+    #[serde(default)]
+    pub namespace: String,
+    /// How many saved versions to keep, when declared.
+    #[serde(default)]
+    pub keep: Option<u32>,
+    /// Which of the run's cache budget the cache takes.
+    #[serde(default)]
+    pub budget: CacheBudget,
 }
 
 /// What the keys of a profile are computed from, taken from the plan by the engine host.
@@ -132,6 +155,9 @@ pub struct KeyRequest {
     pub warm: Result<WarmRepository, RepositoryFailure>,
     /// The profile's keyed caches, in plan order.
     pub caches: Vec<KeyedCacheRequest>,
+    /// The cache quota in bytes (`[cache] quota_gb`); only `cache-budget` reads it.
+    #[serde(default)]
+    pub quota_bytes: u64,
 }
 
 /// The key and restore list of one keyed cache.
@@ -202,17 +228,25 @@ pub fn key_request(plan: &HostedPlan, profile: &str) -> KeyRequest {
                     key_files: keyed.key_files.clone(),
                     key_files_in: keyed.key_files_in.clone(),
                     restore: keyed.restore.clone(),
+                    namespace: keyed.namespace.clone(),
+                    keep: keyed.keep,
+                    budget: keyed.budget,
                 })
             })
             .collect(),
+        quota_bytes: 0,
     }
 }
 
-/// The engine host's answer to `cache-key`: `{"request": <KeyRequest>}` for a loaded plan, or
-/// `{"plan_error": <why>}` when the plan did not load.
-pub fn answer_of(plan: Result<&HostedPlan, &String>, profile: &str) -> Value {
+/// The engine host's answer to `cache-key`, `cache-budget` and `cache-prune`: `{"request":
+/// <KeyRequest>}` for a loaded plan (`quota_gb` is `[cache] quota_gb`), or `{"plan_error": <why>}`
+/// when the plan did not load.
+pub fn answer_of(plan: Result<&HostedPlan, &String>, profile: &str, quota_gb: u32) -> Value {
     match plan {
-        Ok(plan) => match serde_json::to_value(key_request(plan, profile)) {
+        Ok(plan) => match serde_json::to_value(KeyRequest {
+            quota_bytes: budget::quota_bytes(quota_gb),
+            ..key_request(plan, profile)
+        }) {
             Ok(request) => json!({ "request": request }),
             Err(error) => json!({ "plan_error": error.to_string() }),
         },
@@ -431,12 +465,53 @@ pub fn run_answer(
     delimiter: &str,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
+    run_answer_with("cache-key", answer, log, |request, log| {
+        run_cache_key(forge, request, env, delimiter, log)
+    })
+}
+
+/// [`run_answer`] for `cache-budget`.
+pub fn run_budget_answer(
+    forge: &dyn Forge,
+    answer: &Value,
+    env: &dyn Fn(&str) -> Option<String>,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    run_answer_with("cache-budget", answer, log, |request, log| {
+        run_cache_budget(forge, request, env, log)
+    })
+}
+
+/// [`run_answer`] for `cache-prune`.
+pub fn run_prune_answer(
+    forge: &dyn Forge,
+    answer: &Value,
+    env: &dyn Fn(&str) -> Option<String>,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    run_answer_with("cache-prune", answer, log, |request, log| {
+        run_cache_prune(forge, request, env, log)
+    })
+}
+
+fn run_answer_with(
+    word: &str,
+    answer: &Value,
+    log: &mut dyn FnMut(&str),
+    run: impl FnOnce(&KeyRequest, &mut dyn FnMut(&str)) -> i32,
+) -> i32 {
+    let prefix = format!("github {word}");
+    let nothing = if word == "cache-key" {
+        "nothing written"
+    } else {
+        "nothing done"
+    };
     if let Some(error) = answer.get("plan_error") {
         let error = error
             .as_str()
             .map_or_else(|| error.to_string(), str::to_string);
         log(&format!(
-            "{LOG_PREFIX}: the plan could not be loaded, so no key is known and nothing was written: {error}"
+            "{prefix}: the plan could not be loaded, so nothing is known and nothing was done: {error}"
         ));
         return 0;
     }
@@ -445,24 +520,247 @@ pub fn run_answer(
         .cloned()
         .map(serde_json::from_value::<KeyRequest>)
     {
-        Some(Ok(request)) => run_cache_key(forge, &request, env, delimiter, log),
+        Some(Ok(request)) => run(&request, log),
         Some(Err(error)) => {
             log(&format!(
-                "{LOG_PREFIX}: the engine host's answer cannot be read ({error}); nothing written; use the same bongos version as the host"
+                "{prefix}: the engine host's answer cannot be read ({error}); {nothing}; use the same bongos version as the host"
             ));
             0
         }
         None => {
             log(&format!(
-                "{LOG_PREFIX}: the engine host sent no key request; nothing written; use the same bongos version as the host"
+                "{prefix}: the engine host sent no key request; {nothing}; use the same bongos version as the host"
             ));
             0
         }
     }
 }
 
+/// The repository the workflows run in and the call options with the Actions credential: the
+/// actions token the workflow passes, else the job's own token, else the provider's own sign-in
+/// (the same order as the dispatcher's calls).
+pub fn actions_call(
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(RepoRef, CallOptions), String> {
+    let slug = env(REPOSITORY_ENV)
+        .and_then(|slug| RepoRef::parse(&slug))
+        .ok_or_else(|| {
+            format!("the repository the workflows run in is not known ({REPOSITORY_ENV})")
+        })?;
+    let call = [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
+        .iter()
+        .find_map(|name| env(name).filter(|value| !value.is_empty()))
+        .map(|token| CallOptions::with_token(Token::new(token)))
+        .unwrap_or_default();
+    Ok((slug, call))
+}
+
+/// A line sink that replaces the values of the credentials `env` holds.
+fn redacting<'a>(
+    env: &'a dyn Fn(&str) -> Option<String>,
+    request: &KeyRequest,
+    log: &'a mut dyn FnMut(&str),
+    prefix: &'a str,
+) -> impl FnMut(String) + 'a {
+    let mut secrets: Vec<String> = Vec::new();
+    if let Ok(repository) = &request.warm {
+        secrets.extend(env(&repository.token));
+    }
+    secrets.extend(
+        [ACTIONS_API_ENV, GITHUB_TOKEN_ENV]
+            .iter()
+            .filter_map(|name| env(name)),
+    );
+    secrets.retain(|value| !value.is_empty());
+    move |line: String| {
+        let mut line = format!("{prefix}: {line}");
+        for secret in &secrets {
+            line = line.replace(secret.as_str(), "<redacted>");
+        }
+        log(&line);
+    }
+}
+
+/// `github cache-budget`: one append of `save-<n>=true|false` for each keyed cache of `request`
+/// to the file `env` names as [`OUTPUT_ENV`], from [`budget::decide`] over the repository's
+/// cache usage and the size of each cache's newest entry. A usage that cannot be read is no
+/// usage (first caches save, last caches do not); a cache whose list failed has no newest size.
+/// Always 0.
+pub fn run_cache_budget(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let mut say = redacting(env, request, log, "github cache-budget");
+    if request.caches.is_empty() {
+        say(format!(
+            "profile `{}` has no keyed cache; nothing written",
+            request.profile
+        ));
+        return 0;
+    }
+    let target = actions_call(env);
+    let (usage, newest): (Option<_>, Vec<Option<u64>>) = match &target {
+        Ok((slug, call)) => {
+            let usage = match forge.cache_usage(call, slug) {
+                Ok(usage) => Some(usage),
+                Err(error) => {
+                    say(format!("the cache usage could not be read: {error}"));
+                    None
+                }
+            };
+            let newest = request
+                .caches
+                .iter()
+                .map(
+                    |cache| match forge.caches_list(call, slug, &cache.namespace) {
+                        Ok(entries) => budget::newest_size(&entries),
+                        Err(error) => {
+                            say(format!(
+                                "cache `{}`: the entries could not be listed: {error}",
+                                cache.name
+                            ));
+                            None
+                        }
+                    },
+                )
+                .collect();
+            (usage, newest)
+        }
+        Err(error) => {
+            say(error.clone());
+            (None, vec![None; request.caches.len()])
+        }
+    };
+    let caches: Vec<BudgetCache> = request
+        .caches
+        .iter()
+        .zip(&newest)
+        .map(|(cache, newest_size)| BudgetCache {
+            budget: cache.budget,
+            newest_size: *newest_size,
+        })
+        .collect();
+    let saves = budget::decide(usage, request.quota_bytes, &caches);
+    let mut text = String::new();
+    for (index, (cache, save)) in request.caches.iter().zip(&saves).enumerate() {
+        text.push_str(&format!("save-{index}={save}\n"));
+        say(format!("cache `{}`: save-{index} {save}", cache.name));
+    }
+    match env(OUTPUT_ENV).filter(|path| !path.is_empty()) {
+        Some(path) => {
+            if let Err(error) = append_output(Path::new(&path), &text) {
+                say(format!("the output file could not be written: {error}"));
+            }
+        }
+        None => say(format!("{OUTPUT_ENV} is not set; no output written")),
+    }
+    0
+}
+
+/// `github cache-prune`: for each keyed cache of `request`, lists the entries under its
+/// namespace, plans with [`prune::plan`] (protecting the current keys, read as `cache-key` reads
+/// them) and deletes by id. A key that cannot be computed leaves that cache untouched; a failed
+/// list deletes nothing; a failed delete is logged and left for the next run; a delete that
+/// finds the entry gone counts as deleted. Always 0.
+pub fn run_cache_prune(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let outcomes = keys_from_forge(forge, request, env);
+    let mut say = redacting(env, request, log, "github cache-prune");
+    if request.caches.is_empty() {
+        say(format!(
+            "profile `{}` has no keyed cache; nothing pruned",
+            request.profile
+        ));
+        return 0;
+    }
+    let (slug, call) = match actions_call(env) {
+        Ok(target) => target,
+        Err(error) => {
+            say(format!("{error}; nothing pruned"));
+            return 0;
+        }
+    };
+    for (cache, outcome) in request.caches.iter().zip(&outcomes) {
+        let current = match &outcome.keys {
+            Ok(keys) => keys.key.clone(),
+            Err(failure) => {
+                say(format!(
+                    "cache `{}`: the current key is not known ({failure}); nothing pruned",
+                    cache.name
+                ));
+                continue;
+            }
+        };
+        let entries = match forge.caches_list(&call, &slug, &cache.namespace) {
+            Ok(entries) => entries,
+            Err(error) => {
+                say(format!(
+                    "cache `{}`: the entries could not be listed ({error}); nothing pruned",
+                    cache.name
+                ));
+                continue;
+            }
+        };
+        let declared = PlanCache {
+            profile: request.profile.clone(),
+            name: cache.name.clone(),
+            paths: Vec::new(),
+            key_files: cache.key_files.clone(),
+            key_env: Vec::new(),
+            kinds: Vec::new(),
+            saved_by: Vec::new(),
+            keyed: Some(KeyedCache {
+                namespace: cache.namespace.clone(),
+                key_files: cache.key_files.clone(),
+                key_files_in: cache.key_files_in.clone(),
+                restore: cache.restore.clone(),
+                writer: None,
+                keep: cache.keep,
+                budget: cache.budget,
+            }),
+        };
+        let doomed = prune::plan(&entries, &[declared], &[current]);
+        let mut deleted = 0usize;
+        for id in &doomed {
+            match forge.cache_delete(&call, &slug, *id) {
+                Ok(()) => deleted += 1,
+                Err(bongos_forge::ForgeError::NotFound) => {
+                    deleted += 1;
+                    say(format!(
+                        "cache `{}`: entry {id} was already deleted",
+                        cache.name
+                    ));
+                }
+                Err(error) => say(format!(
+                    "cache `{}`: entry {id} could not be deleted ({error}); the next run prunes again",
+                    cache.name
+                )),
+            }
+        }
+        say(format!(
+            "cache `{}`: {} listed, {deleted} deleted, {} kept",
+            cache.name,
+            entries.len(),
+            entries.len() - deleted.min(entries.len())
+        ));
+    }
+    0
+}
+
 /// The profile of `--profile <profile>` in the arguments after `cache-key`.
 pub fn parse_profile(args: &[String]) -> Result<String, String> {
+    parse_profile_of("cache-key", args)
+}
+
+/// The profile of `--profile <profile>` in the arguments after the word `cache-key`,
+/// `cache-budget` or `cache-prune`.
+pub fn parse_profile_of(word: &str, args: &[String]) -> Result<String, String> {
     let mut profile = None;
     let mut rest = args.iter();
     while let Some(arg) = rest.next() {
@@ -470,12 +768,12 @@ pub fn parse_profile(args: &[String]) -> Result<String, String> {
             "--profile" => profile = rest.next().cloned(),
             other => {
                 return Err(format!(
-                    "github cache-key: unknown argument {other}; try --profile <profile>"
+                    "github {word}: unknown argument {other}; try --profile <profile>"
                 ));
             }
         }
     }
     profile
         .filter(|profile| !profile.trim().is_empty())
-        .ok_or_else(|| "github cache-key needs --profile <profile>".to_string())
+        .ok_or_else(|| format!("github {word} needs --profile <profile>"))
 }

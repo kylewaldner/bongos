@@ -134,6 +134,20 @@ fn warm_is_a_verb_and_says_where_it_runs_without_a_host() {
 }
 
 #[test]
+fn cache_budget_and_cache_prune_are_verbs_and_say_where_they_run_without_a_host() {
+    for (verb, process) in [
+        ("cache-budget", crate::cache_words::CACHE_BUDGET_PROCESS),
+        ("cache-prune", crate::cache_words::CACHE_PRUNE_PROCESS),
+    ] {
+        assert!(VERBS.contains(&verb));
+        let forge = FakeForge::new();
+        let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+        assert_eq!(refusal.code, 1);
+        assert_eq!(refusal.message, format!("github {verb} {process}"));
+    }
+}
+
+#[test]
 fn finish_says_where_it_runs_without_a_host() {
     let forge = FakeForge::new();
     let refusal = answer("finish", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();

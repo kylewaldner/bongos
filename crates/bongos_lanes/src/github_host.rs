@@ -4112,7 +4112,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
-/// `github cache-key`: what the keys of a profile's keyed caches are read from
+/// `github cache-key`, `cache-budget` and `cache-prune`: what the keys of a profile's keyed caches are read from
 /// ([`bongos_hosted::cache_words::KeyRequest`]), taken from the plan. The calling process reads
 /// the tree with the warm repository's token and writes the step's output file from its own
 /// environment: this host may serve several steps and holds neither. A plan that does not load
@@ -4125,9 +4125,14 @@ fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Va
         }
         let plan = load(&repo, true)
             .await
-            .map(|loaded| loaded.plan)
+            .map(|loaded| (loaded.plan, loaded.hosted.cache.quota_gb))
             .map_err(|error| format!("{error:#}"));
-        let answer = bongos_hosted::cache_words::answer_of(plan.as_ref(), &profile);
+        let quota_gb = plan.as_ref().map_or(0, |(_, quota_gb)| *quota_gb);
+        let answer = bongos_hosted::cache_words::answer_of(
+            plan.as_ref().map(|(plan, _)| plan),
+            &profile,
+            quota_gb,
+        );
         Ok(json!({ "message": answer.to_string() }))
     })
 }
@@ -4191,9 +4196,9 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             };
             return verify_job(repo, nonce, cx);
         }
-        "cache-key" => {
+        "cache-key" | "cache-budget" | "cache-prune" => {
             let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
-                return Task::ready(Err(anyhow!("github cache-key names no profile")));
+                return Task::ready(Err(anyhow!("github {verb} names no profile")));
             };
             return cache_key(repo, profile, cx);
         }
@@ -4235,7 +4240,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key or warm",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget or cache-prune",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;

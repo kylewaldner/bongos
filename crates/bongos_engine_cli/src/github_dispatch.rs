@@ -105,11 +105,69 @@ pub(super) fn finish(project: &ProjectRef, args: &[String], env: &dyn Env) -> Ou
 /// repository in a transaction), a host that did not start and a reply that is not JSON exit
 /// non-zero with nothing written: the step cannot know what it would have written.
 pub(super) fn cache_key(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
+    cache_word(
+        project,
+        "cache-key",
+        profile,
+        env,
+        |forge, answer, env, log| {
+            bongos_hosted::cache_words::run_answer(
+                forge,
+                answer,
+                env,
+                &bongos_hosted::cache_words::output_delimiter(),
+                log,
+            )
+        },
+    )
+}
+
+/// `github cache-budget --profile <profile>`: answered like [`cache_key`]; this process then
+/// writes `save-<n>` for each keyed cache from the repository's cache usage, with the Actions
+/// credential of its own environment. Exits 0 whatever the usage came to.
+pub(super) fn cache_budget(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
+    cache_word(
+        project,
+        "cache-budget",
+        profile,
+        env,
+        |forge, answer, env, log| {
+            bongos_hosted::cache_words::run_budget_answer(forge, answer, env, log)
+        },
+    )
+}
+
+/// `github cache-prune --profile <profile>`: answered like [`cache_key`]; this process then
+/// deletes the old entries of each keyed cache. Exits 0 whatever the provider answered.
+pub(super) fn cache_prune(project: &ProjectRef, profile: &str, env: &dyn Env) -> Outcome {
+    cache_word(
+        project,
+        "cache-prune",
+        profile,
+        env,
+        |forge, answer, env, log| {
+            bongos_hosted::cache_words::run_prune_answer(forge, answer, env, log)
+        },
+    )
+}
+
+fn cache_word(
+    project: &ProjectRef,
+    verb: &'static str,
+    profile: &str,
+    env: &dyn Env,
+    run: impl FnOnce(
+        &dyn bongos_forge::Forge,
+        &serde_json::Value,
+        &dyn Fn(&str) -> Option<String>,
+        &mut dyn FnMut(&str),
+    ) -> i32,
+) -> Outcome {
     let answered = in_host(
         project,
         env,
-        "bongos github cache-key",
-        "cache-key",
+        &format!("bongos github {verb}"),
+        verb,
         json!({ "profile": profile }),
     );
     if answered.code != 0 {
@@ -118,16 +176,17 @@ pub(super) fn cache_key(project: &ProjectRef, profile: &str, env: &dyn Env) -> O
     let Ok(answer) = serde_json::from_str::<serde_json::Value>(answered.stdout.trim()) else {
         return Outcome::fail(
             super::EXIT_PROTOCOL,
-            "github cache-key: the engine host's answer is not JSON; use the same bongos version as the host",
+            format!(
+                "github {verb}: the engine host's answer is not JSON; use the same bongos version as the host"
+            ),
         );
     };
     let forge = env.forge();
     let mut lines: Vec<String> = Vec::new();
-    let code = bongos_hosted::cache_words::run_answer(
+    let code = run(
         forge.as_ref(),
         &answer,
         &|name| env.var(name),
-        &bongos_hosted::cache_words::output_delimiter(),
         &mut |line| lines.push(line.to_string()),
     );
     let mut stdout = lines.join("\n");

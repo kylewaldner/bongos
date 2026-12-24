@@ -1,17 +1,18 @@
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 
-use bongos_forge::{FakeForge, ForgeCall, ForgeError, RepoInfo, TreeBlob};
+use bongos_forge::{CacheEntry, FakeForge, ForgeCall, ForgeError, RepoInfo, TreeBlob};
 use bongos_hosted_model::cache_key;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_hosted_model::plan::fixtures::host_is_project;
-use bongos_project_profile_model::format::Cache;
+use bongos_project_profile_model::format::{Cache, CacheBudget};
 use bongos_project_profile_model::validate::{Rules, validate};
 use serde_json::json;
 
 use crate::cache_words::{
     CacheKeys, KeyFailure, KeyRequest, OUTPUT_ENV, RepositoryFailure, answer_of, key_request,
-    keys_from_forge, parse_profile, render_outputs, run_answer, run_cache_key,
+    keys_from_forge, parse_profile, parse_profile_of, render_outputs, run_answer,
+    run_budget_answer, run_cache_budget, run_cache_key, run_cache_prune, run_prune_answer,
 };
 
 const TOKEN: &str = "s3cr3t-repository-token-value";
@@ -454,7 +455,7 @@ fn cache_key_the_host_answer_gives_the_same_outputs_as_the_request() {
     let direct = Job::new();
     direct.run(&full_forge(), &key_request(&plan, "ci"));
     let answered = Job::new();
-    let answer = answer_of(Ok(&plan), "ci");
+    let answer = answer_of(Ok(&plan), "ci", 10);
     let (code, lines) = answered.run_answer(&full_forge(), &answer);
     assert_eq!(code, 0);
     assert_eq!(answered.output(), direct.output());
@@ -466,7 +467,7 @@ fn cache_key_the_host_answer_gives_the_same_outputs_as_the_request() {
 fn cache_key_a_plan_that_does_not_load_writes_nothing_and_exits_zero() {
     let job = Job::new();
     let forge = FakeForge::new();
-    let answer = answer_of(Err(&"profile.toml: bad".to_string()), "ci");
+    let answer = answer_of(Err(&"profile.toml: bad".to_string()), "ci", 10);
     let (code, lines) = job.run_answer(&forge, &answer);
     assert_eq!(code, 0);
     assert!(!job.output.exists());
@@ -528,5 +529,311 @@ fn cache_key_parse_profile_needs_a_profile() {
         parse_profile(&["--nope".into()])
             .unwrap_err()
             .contains("unknown argument --nope")
+    );
+}
+
+/// A job that also knows the repository the workflows run in.
+fn actions_job() -> Job {
+    let mut job = Job::new();
+    job.vars
+        .insert("GITHUB_REPOSITORY".to_string(), "owner/app".to_string());
+    job
+}
+
+/// One entry of the Actions cache, created on day `id` of a fixed month.
+fn entry(id: u64, key: String, size: u64) -> CacheEntry {
+    CacheEntry {
+        id,
+        key,
+        git_ref: "refs/heads/trunk".into(),
+        size_in_bytes: size,
+        created_at: format!("2026-01-{id:02}T00:00:00Z"),
+        last_accessed_at: format!("2026-01-{id:02}T00:00:00Z"),
+    }
+}
+
+fn versioned(cache: &str, id: u64) -> String {
+    format!("bongos.ci.{cache}.{id:032x}")
+}
+
+fn cargo_key() -> String {
+    expected_key("cargo", &["crates", "tools"], &TREE)
+}
+
+fn npm_key() -> String {
+    expected_key("npm", &["web"], &TREE)
+}
+
+/// The forge of [`full_forge`] holding five cargo entries (the newest is the current key), four
+/// npm entries (the newest is the current key) and a foreign entry.
+fn forge_with_entries() -> std::sync::Arc<FakeForge> {
+    let forge = full_forge();
+    for id in 1..=4 {
+        forge.seed_cache(entry(id, versioned("cargo", id), 10));
+    }
+    forge.seed_cache(entry(5, cargo_key(), 10));
+    for id in 11..=13 {
+        forge.seed_cache(entry(id, versioned("npm", id), 10));
+    }
+    forge.seed_cache(entry(14, npm_key(), 10));
+    forge.seed_cache(entry(99, "setup-node-linux-npm-abc".into(), 10));
+    forge
+}
+
+fn ids(forge: &FakeForge) -> Vec<u64> {
+    let call = bongos_forge::CallOptions::default();
+    let slug = bongos_forge::RepoRef::parse("owner/app").unwrap();
+    let mut ids: Vec<u64> = bongos_forge::Forge::caches_list(forge, &call, &slug, "")
+        .unwrap()
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
+fn prune(job: &Job, forge: &FakeForge) -> (i32, Vec<String>) {
+    let mut lines = Vec::new();
+    let lookup = job.lookup();
+    let code = run_cache_prune(forge, &request(), &lookup, &mut |line| {
+        lines.push(line.to_string())
+    });
+    (code, lines)
+}
+
+#[test]
+fn cache_prune_keeps_each_caches_newest_and_leaves_a_foreign_cache() {
+    let job = actions_job();
+    let forge = forge_with_entries();
+    let (code, lines) = prune(&job, &forge);
+    assert_eq!(code, 0);
+    // cargo keeps 3 (5, 4, 3), npm keeps 2 (14, 13), the foreign entry stays.
+    assert_eq!(ids(&forge), [3, 4, 5, 13, 14, 99]);
+    assert!(
+        lines.iter().any(|line| line.contains("`cargo`")),
+        "{lines:?}"
+    );
+    assert_no_secret(&job, &lines);
+}
+
+#[test]
+fn cache_prune_never_deletes_a_current_key() {
+    let job = actions_job();
+    let forge = full_forge();
+    // The current key is the oldest entry, beyond `keep`.
+    forge.seed_cache(entry(1, cargo_key(), 10));
+    for id in 2..=6 {
+        forge.seed_cache(entry(id, versioned("cargo", id), 10));
+    }
+    let (code, _) = prune(&job, &forge);
+    assert_eq!(code, 0);
+    assert_eq!(ids(&forge), [1, 4, 5, 6]);
+}
+
+#[test]
+fn cache_prune_a_delete_that_fails_once_leaves_extra_entries_and_exits_zero() {
+    let job = actions_job();
+    let forge = forge_with_entries();
+    forge.fail_once("cache_delete", ForgeError::Other("boom".into()));
+    let (code, lines) = prune(&job, &forge);
+    assert_eq!(code, 0);
+    // One entry that should have gone is still there; the rest went.
+    let left = ids(&forge);
+    assert_eq!(left.len(), 7, "{left:?}");
+    assert!(left.contains(&99));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("could not be deleted")),
+        "{lines:?}"
+    );
+    // The next run prunes the rest.
+    let (code, _) = prune(&job, &forge);
+    assert_eq!(code, 0);
+    assert_eq!(ids(&forge), [3, 4, 5, 13, 14, 99]);
+}
+
+#[test]
+fn cache_prune_a_list_that_fails_deletes_nothing_and_exits_zero() {
+    let job = actions_job();
+    let forge = forge_with_entries();
+    forge.fail_once("caches_list", ForgeError::Offline);
+    let (code, lines) = prune(&job, &forge);
+    assert_eq!(code, 0);
+    // The failed list is the first cache's: that one is left whole, the other is pruned.
+    assert_eq!(ids(&forge), [1, 2, 3, 4, 5, 13, 14, 99]);
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("could not be listed")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn cache_prune_a_delete_that_finds_the_entry_gone_counts_as_deleted() {
+    let job = actions_job();
+    let forge = forge_with_entries();
+    forge.fail_once("cache_delete", ForgeError::NotFound);
+    let (code, lines) = prune(&job, &forge);
+    assert_eq!(code, 0);
+    assert!(
+        lines.iter().any(|line| line.contains("already deleted")),
+        "{lines:?}"
+    );
+    assert!(
+        !lines
+            .iter()
+            .any(|line| line.contains("could not be deleted")),
+        "{lines:?}"
+    );
+    let first = ids(&forge);
+    assert!(first.contains(&99));
+    // The first delete found nothing to remove: it counts as done, so its entry was not retried.
+    assert_eq!(first.len(), 7, "{first:?}");
+}
+
+#[test]
+fn cache_prune_without_a_known_key_leaves_the_cache_alone() {
+    let mut job = actions_job();
+    job.vars.remove("APP_TOKEN");
+    let forge = forge_with_entries();
+    let (code, lines) = prune(&job, &forge);
+    assert_eq!(code, 0);
+    assert_eq!(ids(&forge).len(), 10);
+    assert!(
+        lines.iter().any(|line| line.contains("not known")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn cache_prune_a_plan_that_does_not_load_does_nothing() {
+    let job = actions_job();
+    let forge = forge_with_entries();
+    let mut lines = Vec::new();
+    let lookup = job.lookup();
+    let answer = answer_of(Err(&"bad".to_string()), "ci", 10);
+    let code = run_prune_answer(&*forge, &answer, &lookup, &mut |line| {
+        lines.push(line.to_string())
+    });
+    assert_eq!(code, 0);
+    assert_eq!(ids(&forge).len(), 10);
+    assert!(
+        lines.iter().any(|line| line.contains("github cache-prune")),
+        "{lines:?}"
+    );
+}
+
+fn budgeted(first_last: [CacheBudget; 2]) -> KeyRequest {
+    let mut request = request();
+    request.quota_bytes = 100;
+    for (cache, budget) in request.caches.iter_mut().zip(first_last) {
+        cache.budget = budget;
+    }
+    request
+}
+
+fn budget(job: &Job, forge: &FakeForge, request: &KeyRequest) -> (i32, Vec<String>) {
+    let mut lines = Vec::new();
+    let lookup = job.lookup();
+    let code = run_cache_budget(forge, request, &lookup, &mut |line| {
+        lines.push(line.to_string())
+    });
+    (code, lines)
+}
+
+#[test]
+fn cache_budget_writes_a_save_output_for_each_cache_from_the_decision() {
+    let job = actions_job();
+    let forge = FakeForge::new();
+    // Usage 20 of 100: a last cache with a 10 byte newest entry has room (30 < 90).
+    forge.seed_cache(entry(1, versioned("npm", 1), 10));
+    forge.seed_cache(entry(2, versioned("cargo", 2), 10));
+    let (code, lines) = budget(
+        &job,
+        &forge,
+        &budgeted([CacheBudget::First, CacheBudget::Last]),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "save-0=true\nsave-1=true\n");
+    assert_no_secret(&job, &lines);
+}
+
+#[test]
+fn cache_budget_a_last_cache_without_room_does_not_save() {
+    let job = actions_job();
+    let forge = FakeForge::new();
+    forge.seed_cache(entry(1, versioned("npm", 1), 95));
+    let (code, _) = budget(
+        &job,
+        &forge,
+        &budgeted([CacheBudget::First, CacheBudget::Last]),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "save-0=true\nsave-1=false\n");
+}
+
+#[test]
+fn cache_budget_a_usage_that_fails_saves_first_caches_only() {
+    let job = actions_job();
+    let forge = FakeForge::new();
+    forge.fail_once("cache_usage", ForgeError::Offline);
+    let (code, lines) = budget(
+        &job,
+        &forge,
+        &budgeted([CacheBudget::First, CacheBudget::Last]),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "save-0=true\nsave-1=false\n");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("usage could not be read")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn cache_budget_a_list_that_fails_has_no_newest_size() {
+    let job = actions_job();
+    let forge = FakeForge::new();
+    // Usage 60 is past half the quota: a last cache with no entry known does not save.
+    forge.seed_cache(entry(1, versioned("cargo", 1), 60));
+    forge.fail_once("caches_list", ForgeError::Offline);
+    let (code, _) = budget(
+        &job,
+        &forge,
+        &budgeted([CacheBudget::Last, CacheBudget::First]),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "save-0=false\nsave-1=true\n");
+}
+
+#[test]
+fn cache_budget_the_host_answer_carries_the_quota() {
+    let job = actions_job();
+    let forge = FakeForge::new();
+    let answer = answer_of(Ok(&plan_of(PROFILE, true)), "ci", 1);
+    let lookup = job.lookup();
+    let code = run_budget_answer(&*forge, &answer, &lookup, &mut |_| {});
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "save-0=true\nsave-1=true\n");
+    assert_eq!(
+        answer["request"]["quota_bytes"],
+        json!(1024u64 * 1024 * 1024)
+    );
+}
+
+#[test]
+fn cache_budget_and_prune_parse_their_profile() {
+    assert_eq!(
+        parse_profile_of("cache-budget", &["--profile".into(), "ci".into()]),
+        Ok("ci".to_string())
+    );
+    assert!(
+        parse_profile_of("cache-prune", &[])
+            .unwrap_err()
+            .contains("github cache-prune needs --profile")
     );
 }
