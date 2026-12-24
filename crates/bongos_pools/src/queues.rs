@@ -1478,6 +1478,8 @@ pub(crate) fn push_folding_in(
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let folds = dedupe.filter(|dedupe| dedupe.decl.dedupe.is_some());
     let items = if links.is_empty() && folds.is_none() {

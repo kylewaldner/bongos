@@ -96,6 +96,8 @@ pub(crate) fn put_item(writer: &StateWriter, seq: u64, pairs: &[(&str, &str)]) {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     writer
         .transact(|tx| {
