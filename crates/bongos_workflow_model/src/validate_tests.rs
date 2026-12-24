@@ -1595,6 +1595,54 @@ fn spread_of_one_node_routed_to_the_join_validates() {
     assert_no_errors(&text);
 }
 
+fn auto_text(keys: &str) -> String {
+    mutate("width = 8", &format!("width = \"auto\", {keys}"))
+}
+
+#[test]
+fn auto_width_validates_and_is_refused_when_incomplete() {
+    assert_no_errors(&auto_text("spread = true, max_width = 4"));
+    assert_no_errors(&auto_text("spread = true, min_width = 2, max_width = 4"));
+    let refused = [
+        ("max_width = 4", "width = \"auto\" needs spread = true"),
+        ("spread = true", "width = \"auto\" needs fan_out.max_width"),
+        (
+            "spread = true, min_width = 5, max_width = 4",
+            "fan_out.min_width 5 is above fan_out.max_width 4",
+        ),
+        (
+            "spread = true, min_width = 0, max_width = 4",
+            "fan_out.min_width must be at least 1",
+        ),
+    ];
+    for (keys, message) in refused {
+        assert_error(&auto_text(keys), Some("plan"), "fan_out = ", message);
+    }
+}
+
+#[test]
+fn auto_max_width_is_checked_against_the_spread_limit() {
+    let text = auto_text("spread = true, max_width = 9");
+    assert_error_with(
+        &text,
+        &spread_context(4),
+        Some("plan"),
+        "fan_out = ",
+        "spread: max_width 9 is above the limit 4 (workflows.spread_max_branches)",
+    );
+}
+
+#[test]
+fn width_range_with_a_fixed_width_is_refused() {
+    let text = spread_text("spread = true, max_width = 4", SPREAD_BRANCH);
+    assert_error(
+        &text,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.min_width and fan_out.max_width mean nothing without width = \"auto\"",
+    );
+}
+
 #[test]
 fn spread_refusals() {
     let two_routes = "kind = \"agent\"\nprompt = \"implement_item.md\"\noutput = { again = { type = \"choice\", values = [\"yes\", \"no\"] } }\nroutes = [\n  { when = { again = \"yes\" }, to = \"test\" },\n  { when = { again = \"no\" }, to = \"test\" },\n]";
