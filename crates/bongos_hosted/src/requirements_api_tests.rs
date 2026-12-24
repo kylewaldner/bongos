@@ -564,7 +564,11 @@ fn the_alert_token_is_present_or_missing_by_its_name() {
     let token = row(&list, "ALERTS_TOKEN");
     assert_eq!(token.kind, Kind::Token);
     assert_eq!(token.presence, Presence::Present);
-    assert!(token.scope.starts_with("Issues: read and write on owner/alerts;"));
+    assert!(
+        token
+            .scope
+            .starts_with("Issues: read and write on owner/alerts;")
+    );
 
     // Not listed in the host or its organization: missing, and the check fails.
     let forge = healthy();

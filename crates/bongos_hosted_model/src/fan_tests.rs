@@ -490,7 +490,7 @@ fn fan_branch_dropped_withholds_the_alert_token_only_with_alerts_on() {
     assert_eq!(names(&split.kept), ["NPM_TOKEN"]);
 
     // Off, even with a token name left in the table, nothing is withheld for it.
-    let mut off = on.clone();
+    let mut off = on;
     off.alerts.issue_repository = None;
     let split = branch_dropped(&off, &[], &variables);
     assert!(split.dropped.is_empty());
