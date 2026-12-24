@@ -771,6 +771,9 @@ struct Step {
     name: String,
     id: Option<String>,
     condition: Option<String>,
+    /// Written as `continue-on-error: true` when set.
+    continue_on_error: bool,
+    timeout_minutes: Option<u32>,
     uses: Option<String>,
     env: Vec<(String, String)>,
     with: Vec<(String, String)>,
@@ -808,6 +811,12 @@ impl Step {
         }
         if let Some(condition) = &self.condition {
             let _ = writeln!(out, "        if: {condition}");
+        }
+        if self.continue_on_error {
+            out.push_str("        continue-on-error: true\n");
+        }
+        if let Some(minutes) = self.timeout_minutes {
+            let _ = writeln!(out, "        timeout-minutes: {minutes}");
         }
         if let Some(uses) = &self.uses {
             let _ = writeln!(out, "        uses: {uses}");
@@ -1228,6 +1237,255 @@ fn cache_paths(cache: &PlanCache) -> String {
     out
 }
 
+// ---- keyed caches ----
+//
+// A keyed cache (`PlanCache::keyed`) is restored under the key `github cache-key --profile <p>`
+// computes from the warm repository's tree, so its steps run after the install and clone steps.
+// The design, kept as simple as the outputs allow:
+//
+// - One "Cache keys" step per profile with a keyed cache in the file, in the order the profiles'
+//   first keyed caches appear: the first is `bongos-cache-keys`, later ones `bongos-cache-keys-2`,
+//   `-3` and so on. The word writes `key-<n>` and `restore-<n>` for every keyed cache of the
+//   profile, `n` its index among the profile's keyed caches in plan order (not among the file's),
+//   so each restore reads `n` from the whole plan and the outputs line up whichever of them the
+//   file restores. The step's `env` holds the warm repository's token and nothing else.
+// - Each keyed cache then gets its restore, clean and log steps ([`keyed_restore_steps`]); the
+//   restore ids are `bongos-cache-restore-<k>`, `k` counting the file's keyed caches from 1.
+// - Every step may fail without failing the job: a missing key or a failed restore builds cold.
+//   A keyed cache is never saved from a lane or fan file.
+
+/// The id of the cache-key step of the `group`-th profile (from 0) of a file.
+fn cache_keys_id(group: usize) -> String {
+    if group == 0 {
+        "bongos-cache-keys".into()
+    } else {
+        format!("bongos-cache-keys-{}", group + 1)
+    }
+}
+
+/// The `n` of the `key-<n>`/`restore-<n>` outputs of a keyed cache: its index among its
+/// profile's keyed caches, in plan order.
+fn keyed_index(plan: &HostedPlan, cache: &PlanCache) -> usize {
+    plan.caches
+        .iter()
+        .filter(|other| other.profile == cache.profile && other.keyed.is_some())
+        .position(|other| std::ptr::eq(other, cache))
+        .unwrap_or_default()
+}
+
+/// The token name of the repository whose tree keys `profile`'s caches: its warm run's
+/// repository, else the only declared repository. `None` when there is none, and the word then
+/// writes empty keys.
+fn warm_token<'a>(plan: &'a HostedPlan, profile: &str) -> Option<&'a str> {
+    let repository = match plan.warm.iter().find(|warm| warm.profile == profile) {
+        Some(warm) => plan
+            .repositories
+            .iter()
+            .find(|repository| repository.name == warm.repository)?,
+        None => match plan.repositories.as_slice() {
+            [only] => only,
+            _ => return None,
+        },
+    };
+    Some(repository.token.as_str())
+}
+
+/// An `if:` value: plain when it is safe, else single-quoted.
+fn condition_scalar(expression: &str) -> String {
+    let plain = expression
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b" ._-'=|/()!&".contains(&b));
+    if plain {
+        expression.to_string()
+    } else {
+        quoted(expression)
+    }
+}
+
+/// `condition`, and `extra` too when given.
+fn and_condition(extra: Option<&str>, condition: &str) -> String {
+    match extra {
+        Some(extra) => condition_scalar(&format!("({extra}) && ({condition})")),
+        None => condition_scalar(condition),
+    }
+}
+
+/// A cache path as a shell word: `{home}` (or a leading `~`) is `"$HOME"`, the rest single-quoted.
+/// `None` for a path that is empty or would remove the home directory or the root.
+fn shell_path(path: &str) -> Option<String> {
+    let path = path.trim();
+    let path = match path.strip_prefix('~') {
+        Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{{home}}{rest}"),
+        _ => path.to_string(),
+    };
+    if path.replace("{home}", "").trim_matches('/').is_empty() {
+        return None;
+    }
+    let word: String = path
+        .split("{home}")
+        .map(|part| {
+            if part.is_empty() {
+                String::new()
+            } else {
+                shell(part)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\"$HOME\"");
+    Some(word)
+}
+
+/// The step that computes the keys of `profile`'s keyed caches.
+fn cache_keys_step(plan: &HostedPlan, profile: &str, id: &str, condition: Option<&str>) -> Step {
+    let mut step = Step::run(
+        &format!("Cache keys {profile}"),
+        format!(
+            "{} github cache-key --project {} --profile {}\n",
+            shell(HEADLESS),
+            shell(PROJECT_DIR),
+            shell(profile)
+        ),
+    )
+    .id(id);
+    step.condition = condition.map(condition_scalar);
+    step.continue_on_error = true;
+    if let Some(token) = warm_token(plan, profile) {
+        step = step.env(token, secret(token));
+    }
+    step
+}
+
+/// The restore, clean and log steps of a keyed cache whose key is output `key-<n>` of step
+/// `key_step_id`: the restore (id `restore_id`) runs only with a key and may fail or time out
+/// after `restore_minutes`; a failed restore removes what it left; a run with no key or no match
+/// says it builds cold. `extra_condition`, an expression, holds for every step when given.
+fn keyed_restore_steps(
+    cache: &PlanCache,
+    n: usize,
+    restore_minutes: u32,
+    key_step_id: &str,
+    restore_id: &str,
+    extra_condition: Option<&str>,
+) -> Vec<Step> {
+    let key = format!("steps.{key_step_id}.outputs.key-{n}");
+    let label = format!("{}/{}", cache.profile, cache.name);
+    let restore = Step {
+        name: format!("Restore cache {label}"),
+        id: Some(restore_id.into()),
+        condition: Some(and_condition(extra_condition, &format!("{key} != ''"))),
+        continue_on_error: true,
+        timeout_minutes: Some(restore_minutes),
+        uses: Some(CACHE_RESTORE.uses()),
+        env: vec![(
+            "SEGMENT_DOWNLOAD_TIMEOUT_MINS".into(),
+            restore_minutes.to_string(),
+        )],
+        with: vec![
+            ("path".into(), cache_paths(cache)),
+            ("key".into(), format!("${{{{ {key} }}}}")),
+            (
+                "restore-keys".into(),
+                format!("${{{{ steps.{key_step_id}.outputs.restore-{n} }}}}"),
+            ),
+        ],
+        ..Step::default()
+    };
+
+    let mut script = String::new();
+    let words: Vec<Option<String>> = cache.paths.iter().map(|path| shell_path(path)).collect();
+    if words.iter().flatten().any(|word| word.contains("$HOME")) {
+        script.push_str(
+            "if [ -z \"${HOME:-}\" ]; then\n  echo \"::warning::HOME is not set; the cache is not cleaned\"\n  exit 0\nfi\n",
+        );
+    }
+    for (path, word) in cache.paths.iter().zip(&words) {
+        match word {
+            Some(word) => {
+                let _ = writeln!(script, "rm -rf -- {word}");
+            }
+            None => {
+                let _ = writeln!(
+                    script,
+                    "echo {}",
+                    shell(&format!("::warning::not removing cache path {path:?}"))
+                );
+            }
+        }
+    }
+    if script.is_empty() {
+        script.push_str("true\n");
+    }
+    let clean = Step::run(&format!("Clean cache {label}"), script).condition(&and_condition(
+        extra_condition,
+        &format!("steps.{restore_id}.outcome == 'failure'"),
+    ));
+
+    let restored = format!("steps.{restore_id}");
+    let cold = format!(
+        "{key} == '' || ({restored}.outcome == 'success' && {restored}.outputs.cache-hit != 'true' && {restored}.outputs.cache-matched-key == '')"
+    );
+    let log = Step::run(
+        &format!("Cache {label} miss"),
+        format!(
+            "echo {}\n",
+            shell(&format!(
+                "cache `{}`: cache miss, building cold",
+                cache.name
+            ))
+        ),
+    )
+    .condition(&and_condition(extra_condition, &cold));
+    vec![restore, clean, log]
+}
+
+/// The steps of a file's keyed caches, each with the labels it restores on (empty: always): one
+/// cache-key step per profile, then each of its caches' [`keyed_restore_steps`].
+fn keyed_cache_steps(plan: &HostedPlan, caches: &[(&PlanCache, Vec<&str>)]) -> Vec<Step> {
+    let mut profiles: Vec<&str> = Vec::new();
+    for (cache, _) in caches {
+        if !profiles.contains(&cache.profile.as_str()) {
+            profiles.push(&cache.profile);
+        }
+    }
+    let mut steps = Vec::new();
+    let mut restored = 0;
+    for (group, profile) in profiles.into_iter().enumerate() {
+        let id = cache_keys_id(group);
+        let members: Vec<&(&PlanCache, Vec<&str>)> = caches
+            .iter()
+            .filter(|(cache, _)| cache.profile == profile)
+            .collect();
+        let mut labels: Vec<&str> = Vec::new();
+        for (_, cache_labels) in &members {
+            for label in cache_labels {
+                if !labels.contains(label) {
+                    labels.push(label);
+                }
+            }
+        }
+        let group_condition = (!labels.is_empty()).then(|| label_expression(&labels));
+        steps.push(cache_keys_step(
+            plan,
+            profile,
+            &id,
+            group_condition.as_deref(),
+        ));
+        for (cache, cache_labels) in members {
+            restored += 1;
+            let extra = (!cache_labels.is_empty()).then(|| label_expression(cache_labels));
+            steps.extend(keyed_restore_steps(
+                cache,
+                keyed_index(plan, cache),
+                plan.cache.restore_minutes,
+                &id,
+                &format!("bongos-cache-restore-{restored}"),
+                extra.as_deref(),
+            ));
+        }
+    }
+    steps
+}
+
 fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
     let name = &kind.name;
     let is_trigger = plan.trigger_kind.as_deref() == Some(name.as_str());
@@ -1265,7 +1523,7 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
         .collect();
 
     let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
-    for (_, cache) in &caches {
+    for (_, cache) in caches.iter().filter(|(_, cache)| cache.keyed.is_none()) {
         let prefix = cache_prefix(cache);
         steps.push(Step {
             name: format!("Restore cache {}/{}", cache.profile, cache.name),
@@ -1280,6 +1538,12 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
     }
     steps.push(install_step(plan));
     steps.push(clone_step(plan));
+    let keyed: Vec<(&PlanCache, Vec<&str>)> = caches
+        .iter()
+        .filter(|(_, cache)| cache.keyed.is_some())
+        .map(|(_, cache)| (*cache, Vec::new()))
+        .collect();
+    steps.extend(keyed_cache_steps(plan, &keyed));
 
     let mut job_script = format!(
         "set -- github job --project {} --kind {}\n",
@@ -1309,7 +1573,8 @@ fn lane_body(plan: &HostedPlan, kind: &PlanKind) -> String {
 
     for (index, cache) in caches
         .iter()
-        .filter(|(_, cache)| cache.saved_by.contains(name))
+        // A keyed cache is never saved here, whatever its `saved_by`.
+        .filter(|(_, cache)| cache.keyed.is_none() && cache.saved_by.contains(name))
     {
         let key_id = format!("bongos-cache-key-{}", index + 1);
         let mut script = format!("cd {}\nkey=\"$(\n  {{\n", shell(PROJECT_DIR));
@@ -1388,11 +1653,7 @@ fn hosted_labels(plan: &HostedPlan) -> Vec<&str> {
 /// An `if:` that holds when the `label` input is one of `labels`. A label is a single-quoted
 /// string of the expression; the whole is single-quoted for YAML unless it is plain.
 fn label_condition(labels: &[&str]) -> String {
-    let expression = labels
-        .iter()
-        .map(|label| format!("inputs.label == {}", quoted(label)))
-        .collect::<Vec<_>>()
-        .join(" || ");
+    let expression = label_expression(labels);
     let plain = expression
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || b" ._-'=|/".contains(&b));
@@ -1401,6 +1662,15 @@ fn label_condition(labels: &[&str]) -> String {
     } else {
         quoted(&expression)
     }
+}
+
+/// The expression of [`label_condition`], not yet a YAML scalar.
+fn label_expression(labels: &[&str]) -> String {
+    labels
+        .iter()
+        .map(|label| format!("inputs.label == {}", quoted(label)))
+        .collect::<Vec<_>>()
+        .join(" || ")
 }
 
 /// The branch jobs of a fan-out spread over hosted jobs: one matrix entry per index of a round,
@@ -1447,36 +1717,48 @@ fn fan_body(plan: &HostedPlan) -> String {
     env.extend(run_env());
 
     let mut steps: Vec<Step> = mask_step(plan).into_iter().collect();
-    if plan.fan.cache == FanCache::Restore {
-        for cache in &plan.caches {
-            let cache_labels: Vec<&str> = labels
-                .iter()
-                .copied()
-                .filter(|label| {
-                    plan.kinds
-                        .iter()
-                        .any(|kind| kind.label == *label && cache.kinds.contains(&kind.name))
-                })
-                .collect();
-            if cache_labels.is_empty() {
-                continue;
-            }
-            let prefix = cache_prefix(cache);
-            steps.push(Step {
-                name: format!("Restore cache {}/{}", cache.profile, cache.name),
-                condition: Some(label_condition(&cache_labels)),
-                uses: Some(CACHE_RESTORE.uses()),
-                with: vec![
-                    ("path".into(), cache_paths(cache)),
-                    ("key".into(), format!("{prefix}${{{{ github.run_id }}}}")),
-                    ("restore-keys".into(), format!("{prefix}\n")),
-                ],
-                ..Step::default()
-            });
-        }
+    // The caches the branch restores, each with the labels whose kinds use it.
+    let restored: Vec<(&PlanCache, Vec<&str>)> = if plan.fan.cache == FanCache::Restore {
+        plan.caches
+            .iter()
+            .map(|cache| {
+                let cache_labels: Vec<&str> = labels
+                    .iter()
+                    .copied()
+                    .filter(|label| {
+                        plan.kinds
+                            .iter()
+                            .any(|kind| kind.label == *label && cache.kinds.contains(&kind.name))
+                    })
+                    .collect();
+                (cache, cache_labels)
+            })
+            .filter(|(_, cache_labels)| !cache_labels.is_empty())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    for (cache, cache_labels) in restored.iter().filter(|(cache, _)| cache.keyed.is_none()) {
+        let prefix = cache_prefix(cache);
+        steps.push(Step {
+            name: format!("Restore cache {}/{}", cache.profile, cache.name),
+            condition: Some(label_condition(cache_labels)),
+            uses: Some(CACHE_RESTORE.uses()),
+            with: vec![
+                ("path".into(), cache_paths(cache)),
+                ("key".into(), format!("{prefix}${{{{ github.run_id }}}}")),
+                ("restore-keys".into(), format!("{prefix}\n")),
+            ],
+            ..Step::default()
+        });
     }
     steps.push(install_step(plan));
     steps.push(clone_step(plan));
+    let keyed: Vec<(&PlanCache, Vec<&str>)> = restored
+        .into_iter()
+        .filter(|(cache, _)| cache.keyed.is_some())
+        .collect();
+    steps.extend(keyed_cache_steps(plan, &keyed));
     steps.push(
         Step::run(
             "Run the branch",
