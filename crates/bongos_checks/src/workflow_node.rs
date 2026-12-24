@@ -515,9 +515,9 @@ pub(crate) fn branch_check_env(
     job: &DetachedBuiltinJob,
     base: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
 ) -> Vec<(String, String)> {
-    let base = base.into_iter().filter_map(|(name, value)| {
-        Some((name.into_string().ok()?, value.into_string().ok()?))
-    });
+    let base = base
+        .into_iter()
+        .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)));
     job.process_env(base)
 }
 
