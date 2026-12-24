@@ -91,6 +91,7 @@ pub fn class_word(class: EndClass) -> &'static str {
         EndClass::Cancelled => "cancelled",
         EndClass::RunnerLost => "runner-lost",
         EndClass::UsageLimit => "usage-limit",
+        EndClass::FanWaited => "fan-waited",
     }
 }
 
@@ -101,6 +102,7 @@ pub fn parse_class(word: &str) -> Option<EndClass> {
         EndClass::Cancelled,
         EndClass::RunnerLost,
         EndClass::UsageLimit,
+        EndClass::FanWaited,
     ]
     .into_iter()
     .find(|class| class_word(*class) == word)
@@ -299,7 +301,8 @@ fn release_of(
     let end = |class: EndClass| {
         Release::Note(RunEnd {
             class,
-            usage_limit: class == EndClass::UsageLimit,
+            // A fan that waited for a hosted job gives back uncounted, as a usage limit does.
+            usage_limit: matches!(class, EndClass::UsageLimit | EndClass::FanWaited),
             cancel_recorded: class == EndClass::Cancelled,
         })
     };

@@ -397,6 +397,39 @@ fn a_live_warm_run_takes_a_job_from_the_lanes() {
 }
 
 #[test]
+fn under_the_job_budget_a_live_warm_run_takes_a_job_from_the_lanes() {
+    let forge = forge();
+    let store = verified_store(&forge);
+    let mut seams = seams("tip-1", "lock");
+    script_runs(
+        &forge,
+        Vec::new(),
+        Ok(vec![warm_run("lock", "in_progress", 60)]),
+    );
+    let mut settings = bongos_hosted_model::HostedSettings::parse(
+        "schema = 1\n[caps]\nhosted_jobs = 3\nfan_room = 0\n",
+    )
+    .unwrap();
+    settings.switches.dispatch = true;
+    let opts = PassOptions {
+        now: NOW,
+        budget: true,
+        ..dt::options(settings, &["build", "docs"])
+    };
+    // A budget of 3 less the warm run leaves two jobs for the four ready items.
+    let report = pass_with(
+        &store,
+        &forge,
+        &mut seams,
+        &[("build", 2), ("docs", 2)],
+        &opts,
+    );
+    assert_eq!(report.plan.starts.len(), 2, "{:?}", report.plan.starts);
+    assert_eq!(lane_dispatches(&forge), 2);
+    assert!(warm_dispatches(&forge).is_empty());
+}
+
+#[test]
 fn a_live_lane_job_filling_the_total_starts_no_warm_run() {
     let forge = forge();
     let store = verified_store(&forge);

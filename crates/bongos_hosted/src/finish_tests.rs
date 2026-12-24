@@ -438,6 +438,37 @@ fn finish_a_succeeded_task_clears_the_note() {
 }
 
 #[test]
+fn finish_a_fan_waited_end_does_not_count() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.record.as_mut().unwrap().note = Some(after(
+        None,
+        RunEnd {
+            class: EndClass::RunnerLost,
+            usage_limit: false,
+            cancel_recorded: false,
+        },
+        TREE,
+    ));
+    let done = give_back(&mut fake, &request(Caller::End, ended(EndClass::FanWaited))).unwrap();
+    let end = RunEnd {
+        class: EndClass::FanWaited,
+        usage_limit: true,
+        cancel_recorded: false,
+    };
+    assert_eq!(done.released, Some((TASK.to_string(), Release::Note(end))));
+    let note = fake.record.unwrap().note.unwrap();
+    assert_eq!(note.class, EndClass::FanWaited);
+    assert_eq!(note.attempts, 1, "a fan that waited is not a try");
+}
+
+#[test]
+fn finish_the_fan_waited_word_round_trips() {
+    let word = crate::finish::class_word(EndClass::FanWaited);
+    assert_eq!(word, "fan-waited");
+    assert_eq!(crate::finish::parse_class(word), Some(EndClass::FanWaited));
+}
+
+#[test]
 fn finish_a_usage_limit_writes_the_pause_and_does_not_count() {
     let mut fake = Fake::holding(run("7", 1), run("7", 1));
     let request = GiveBackRequest {

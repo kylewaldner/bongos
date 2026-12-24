@@ -386,32 +386,88 @@ pub fn pick(
     lane: &LaneId,
     opts: &PickOptions,
 ) -> PickOutcome {
+    pick_planned(graph, state, table, lane, opts, None)
+}
+
+/// [`pick`] for a hosted job planned for the unit `planned` (a task id, of a leaf or its owner):
+/// when `lane` could take that unit now, it is the pick, ahead of a higher ranked one. A unit that
+/// is not takeable (done, held, taken by another lane) leaves the pick as [`pick`] makes it.
+pub fn pick_planned(
+    graph: &PickGraph,
+    state: &LanesState,
+    table: &LaneTable,
+    lane: &LaneId,
+    opts: &PickOptions,
+    planned: Option<&str>,
+) -> PickOutcome {
     let picker = Picker::new(graph, table, opts);
-    picker.pick(state, lane)
+    picker.pick(state, lane, planned)
 }
 
 /// The owner tasks `lane` could take now, best ranked first, each once: the tasks the eligible
 /// leaves of [`pick`] give the lane (rules 1 to 7). A lane under a remote authority asks to claim
 /// them in this order, so a task another engine holds gives way to the next one.
+///
+/// `planned` is the unit a hosted job was planned for (a task id): the candidate it names, or the
+/// one whose owner it is a leaf of, goes first ([`prefer_first`]); a unit that is not a candidate
+/// leaves the order as it is.
 pub fn claim_candidates(
     graph: &PickGraph,
     state: &LanesState,
     table: &LaneTable,
     lane: &LaneId,
     opts: &PickOptions,
+    planned: Option<&str>,
 ) -> Vec<TaskId> {
     let Ok(evaluation) = Picker::new(graph, table, opts).evaluate(state, lane) else {
         return Vec::new();
     };
     let mut seen = BTreeSet::new();
-    evaluation
+    let mut preferred = None;
+    let ordered: Vec<TaskId> = evaluation
         .eligible
         .into_iter()
-        .filter_map(|ranked| ranked.value.owner_change)
-        .filter(|change| change.lane.as_ref() == Some(lane) && change.to != OwnerState::Done)
-        .map(|change| change.task)
-        .filter(|task| seen.insert(task.clone()))
-        .collect()
+        .filter(|ranked| takes_owner(ranked, lane))
+        .filter_map(|ranked| {
+            if preferred.is_none() && names_unit(&ranked, planned) {
+                preferred = ranked.value.owner_change.as_ref().map(|c| c.task.clone());
+            }
+            let change = ranked.value.owner_change?;
+            seen.insert(change.task.clone()).then_some(change.task)
+        })
+        .collect();
+    prefer_first(ordered, preferred.as_ref())
+}
+
+/// Whether `ranked` has `lane` take (or resume) an owner task.
+fn takes_owner(ranked: &Ranked<Choice>, lane: &LaneId) -> bool {
+    ranked
+        .value
+        .owner_change
+        .as_ref()
+        .is_some_and(|change| change.lane.as_ref() == Some(lane) && change.to != OwnerState::Done)
+}
+
+/// Whether the unit a hosted job was planned for (`planned`) is `ranked`'s leaf or its owner.
+fn names_unit(ranked: &Ranked<Choice>, planned: Option<&str>) -> bool {
+    planned.is_some_and(|id| {
+        ranked.task.0 == id
+            || ranked
+                .value
+                .owner_change
+                .as_ref()
+                .is_some_and(|change| change.task.0 == id)
+    })
+}
+
+/// `candidates` with `id` first when it is one of them, the others in their order; the same order
+/// when `id` is absent or not among them.
+pub fn prefer_first<T: PartialEq>(mut candidates: Vec<T>, id: Option<&T>) -> Vec<T> {
+    if let Some(at) = id.and_then(|id| candidates.iter().position(|candidate| candidate == id)) {
+        let picked = candidates.remove(at);
+        candidates.insert(0, picked);
+    }
+    candidates
 }
 
 /// The dry run: [`pick`] for every lane in index order against a scratch copy of the state, so
@@ -438,7 +494,7 @@ pub fn explain(
     let mut per_lane = Vec::new();
     let mut assigned = BTreeSet::new();
     for lane in &lanes {
-        let outcome = Picker::new(graph, table, &scratch_opts).pick(&scratch, lane);
+        let outcome = Picker::new(graph, table, &scratch_opts).pick(&scratch, lane, None);
         // A paused, stopped or halted lane takes nothing in the real pass, so its hypothetical
         // claim is shown but not applied for the lanes after it.
         if !lane_live(&scratch, lane) {
@@ -711,16 +767,24 @@ impl<'a> Picker<'a> {
         }
     }
 
-    fn pick(&self, state: &LanesState, lane: &LaneId) -> PickOutcome {
+    fn pick(&self, state: &LanesState, lane: &LaneId, planned: Option<&str>) -> PickOutcome {
         let evaluation = match self.evaluate(state, lane) {
             Ok(evaluation) => evaluation,
             Err(hold) => return PickOutcome::Hold(hold),
         };
         let Evaluation {
-            eligible,
+            mut eligible,
             waiting,
             released,
         } = evaluation;
+        // The unit a hosted job was planned for goes first when this lane could take it.
+        if let Some(at) = eligible
+            .iter()
+            .position(|ranked| takes_owner(ranked, lane) && names_unit(ranked, planned))
+        {
+            let ranked = eligible.remove(at);
+            eligible.insert(0, ranked);
+        }
         match eligible.into_iter().next() {
             Some(best) => {
                 let leaf = self.graph.task(&best.task);

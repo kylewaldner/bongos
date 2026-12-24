@@ -22,7 +22,7 @@ use std::io::Write as _;
 use std::path::Path;
 
 use bongos_forge::{CallOptions, Forge, RepoRef, Token};
-use bongos_hosted_model::budget::{self, BudgetCache};
+use bongos_hosted_model::cache_budget::{self as budget, BudgetCache};
 use bongos_hosted_model::cache_key::{self, KeyError};
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::plan::{HostedPlan, KeyedCache, PlanCache};

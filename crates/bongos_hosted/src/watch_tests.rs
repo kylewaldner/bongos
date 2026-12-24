@@ -237,6 +237,7 @@ impl Pass {
             repo: &self.repo,
             call: &self.call,
             runs: None,
+            kinds: &[],
         };
         watch(fake, &input)
     }

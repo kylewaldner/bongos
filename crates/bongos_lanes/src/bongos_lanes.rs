@@ -109,7 +109,7 @@ pub use dry_run::{
 pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
-pub use fix_facts::{GraphFacts, fix_holds, queue_plan};
+pub use fix_facts::{GraphFacts, fix_holds, queue_plan, queue_plan_parked};
 pub use gate_notify::{notify_open_gates, observe_gates};
 pub use group_jobs::{GroupJobs, group_job_request};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
@@ -149,7 +149,7 @@ pub use locations::{
 };
 pub use pick_extension::{
     ExtensionPick, Holds, JobChange, LaneAfterJob, PickContext, PickExtension, PickExtensions,
-    instance_room, pick_context, pick_holds, run_at_node, run_created, run_failure,
+    PlannedPick, instance_room, pick_context, pick_holds, run_at_node, run_created, run_failure,
     task_active_run, transaction_project, with_pick_context, with_pick_extensions,
 };
 pub use prepare::{

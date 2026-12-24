@@ -29,11 +29,13 @@ const REF_PREFIX: &str = "refs/bongos/state/v1/";
 
 pub struct RepoSource {
     repo: ProjectRepo,
+    /// `github_lanes.job_budget`, read once by the caller.
+    job_budget: bool,
 }
 
 impl RepoSource {
-    pub fn new(repo: ProjectRepo) -> Self {
-        Self { repo }
+    pub fn new(repo: ProjectRepo, job_budget: bool) -> Self {
+        Self { repo, job_budget }
     }
 
     fn provenance(&self) -> Provenance {
@@ -49,8 +51,8 @@ impl HostedSource for RepoSource {
     }
 
     fn requirements(&self) -> Result<RequirementsData, String> {
-        let loaded =
-            smol::block_on(load(&self.repo, true)).map_err(|error| format!("{error:#}"))?;
+        let loaded = smol::block_on(load(&self.repo, true, self.job_budget))
+            .map_err(|error| format!("{error:#}"))?;
         let list = requirements_list(&loaded, &GhForge::new());
         Ok(RequirementsData {
             list,
@@ -59,8 +61,8 @@ impl HostedSource for RepoSource {
     }
 
     fn status(&self) -> Result<StatusData, String> {
-        let loaded =
-            smol::block_on(load(&self.repo, true)).map_err(|error| format!("{error:#}"))?;
+        let loaded = smol::block_on(load(&self.repo, true, self.job_budget))
+            .map_err(|error| format!("{error:#}"))?;
         let settings = loaded.hosted.clone();
         let planned = planned_kinds(&loaded);
         let fan_cap = fan_cap(&loaded);
@@ -71,6 +73,7 @@ impl HostedSource for RepoSource {
             &planned,
             fan_cap,
             settings.self_healing.enabled,
+            self.job_budget,
         ))
         .map_err(|error| format!("reading the shared state: {error:#}"))?;
         let live = LiveCounts::from_records(&planned, fan_cap, &fresh);
@@ -84,11 +87,13 @@ impl HostedSource for RepoSource {
             verify: record(VERIFY_RECORD)
                 .and_then(|stored| toml::from_str::<VerifyRecord>(&stored.body).ok()),
             provenance: self.provenance(),
+            job_budget: self.job_budget,
         })
     }
 
     fn hosted_view(&self) -> Result<HostedView, String> {
-        smol::block_on(read_hosted_view(&self.repo)).map_err(|error| format!("{error:#}"))
+        smol::block_on(read_hosted_view(&self.repo, self.job_budget))
+            .map_err(|error| format!("{error:#}"))
     }
 
     fn sync(&self) -> Result<SyncData, String> {
@@ -98,8 +103,8 @@ impl HostedSource for RepoSource {
             .ok_or_else(|| "the project's authority is not open here".to_string())?;
         let report = smol::block_on(system.refresh())
             .map_err(|error| format!("refreshing the shared state: {error:#}"))?;
-        let loaded =
-            smol::block_on(load(&self.repo, true)).map_err(|error| format!("{error:#}"))?;
+        let loaded = smol::block_on(load(&self.repo, true, self.job_budget))
+            .map_err(|error| format!("{error:#}"))?;
         let slug = workflow_repository(&loaded).ok_or_else(|| {
             "the repository the workflows run in is not known (GITHUB_REPOSITORY)".to_string()
         })?;

@@ -303,6 +303,7 @@ fn pass_options(
         git_ref,
         call: input.call.clone(),
         queues: Vec::new(),
+        budget: false,
     })
 }
 
@@ -481,12 +482,13 @@ pub(crate) fn switch_mode(args: &[String], cx: &mut App) -> Task<anyhow::Result<
         }
     };
     let approvals = approvals_dir(paths::data_dir());
+    let budget = bongos_lanes::github_host::job_budget(cx);
     cx.background_spawn(async move {
         let line = if args.apply { read_proof_line() } else { None };
         let env = |name: &str| std::env::var(name).ok();
         let refused =
             |text: String| anyhow::Error::new(ReadExit::message(ExitClass::Refused.code(), text));
-        let input = read_input(&repo)
+        let input = read_input(&repo, budget)
             .await
             .map_err(|error| refused(fallback_scrub(&env).text(&error)))?;
         let forge = GhForge::new();

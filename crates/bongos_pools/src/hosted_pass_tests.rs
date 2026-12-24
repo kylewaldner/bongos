@@ -835,7 +835,7 @@ fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
 // queue, its health step finds the item ended, releases the halted task the item held and deletes
 // the evidence the item named. The store, the forge and the step's seams are fakes over one
 // in-memory remote; the queue record is the remote queue store's own.
-mod fix_queue_pass {
+pub(crate) mod fix_queue_pass {
     use std::sync::Arc;
 
     use bongos_forge::{CallOptions, FakeForge, RepoRef};
@@ -867,7 +867,7 @@ mod fix_queue_pass {
 
     /// The pass's store over the remote: reads, lists the `hosted/` records and swaps as the
     /// project's authority does.
-    struct RemoteStore(Arc<FakeRemote>);
+    pub(crate) struct RemoteStore(pub(crate) Arc<FakeRemote>);
 
     impl PassStore for RemoteStore {
         fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
@@ -1097,6 +1097,7 @@ mod fix_queue_pass {
                 git_ref: "main".to_string(),
                 call: CallOptions::default(),
                 queues: names.read(),
+                budget: false,
             };
             let forge = FakeForge::new();
             forge.default_runs_list(Ok(Vec::new()));
@@ -1217,6 +1218,7 @@ mod fix_queue_pass {
             git_ref: "main".to_string(),
             call: CallOptions::default(),
             queues: Vec::new(),
+            budget: false,
         };
         let forge = FakeForge::new();
         forge.default_runs_list(Ok(runs));

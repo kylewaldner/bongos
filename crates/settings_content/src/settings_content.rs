@@ -1605,6 +1605,10 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub fan_out: Option<bool>,
+    /// Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
+    ///
+    /// Default: true
+    pub job_budget: Option<bool>,
     /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
     /// several hosted jobs.
     ///

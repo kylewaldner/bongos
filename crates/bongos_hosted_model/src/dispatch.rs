@@ -3,15 +3,62 @@
 
 use std::collections::BTreeSet;
 
+use serde::{Deserialize, Serialize};
+
 use crate::Switches;
 
+/// The class of a unit of work in the fair order: lower classes go first.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum WorkClass {
+    Fix = 0,
+    Finish = 1,
+    #[default]
+    Step = 2,
+}
+
+impl WorkClass {
+    fn from_rank(rank: u8) -> Self {
+        match rank {
+            0 => WorkClass::Fix,
+            1 => WorkClass::Finish,
+            _ => WorkClass::Step,
+        }
+    }
+
+    /// The class after rising one class for every `aging_minutes` waited since `since`, never
+    /// above `Fix`. A missing `since`, or an `aging_minutes` of 0, means no rise.
+    pub fn effective(self, since: Option<u64>, now: u64, aging_minutes: u32) -> Self {
+        let (Some(since), true) = (since, aging_minutes > 0) else {
+            return self;
+        };
+        let waited = now.saturating_sub(since) / 60;
+        let rise = waited / aging_minutes as u64;
+        WorkClass::from_rank((self as u8).saturating_sub(rise.min(u8::MAX as u64) as u8))
+    }
+}
+
+/// The order the fair plan follows, as a person reads it.
+pub fn fair_rule(aging_minutes: u32) -> String {
+    format!(
+        "fixes, then finishes and release checks, then steps; oldest first; one class up per {aging_minutes} minutes waited"
+    )
+}
+
 /// One unit of work the picker assigned to a kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WorkItem {
     /// Halted, or claimed elsewhere: never counted as ready.
     pub halted: bool,
     /// Released with all its work finished, waiting to merge: never counted as ready.
     pub done: bool,
+    /// The fix item id, firing id or task id.
+    pub id: String,
+    pub class: WorkClass,
+    /// Unix seconds the work was first seen waiting.
+    pub since: Option<u64>,
 }
 
 impl WorkItem {
@@ -107,14 +154,68 @@ pub struct PlanInput {
     pub fan_live: u32,
     /// The cap on fan jobs.
     pub fan_cap: u32,
+    /// The fair plan's inputs; `None` plans as before.
+    pub fair: Option<FairInput>,
 }
 
-/// A request for `wanted` fan jobs, started whole or not at all.
+/// The inputs of the fair plan: one ordered walk of every ready unit within a split budget.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FairInput {
+    /// Unix seconds of this pass.
+    pub now: u64,
+    /// A unit rises one class for every this many minutes waited (0: never rises).
+    pub aging_minutes: u32,
+    /// The part of the budget lane jobs may use. With `fan_room` it replaces `total_cap`.
+    pub lanes_room: u32,
+    /// The part of the budget only fan jobs use.
+    pub fan_room: u32,
+    /// (kind, slots) kept of `lanes_room` for a kind with ready work and nothing live. A kind
+    /// not named keeps one slot, as the plan without `fair` does.
+    pub minimums: Vec<(String, u32)>,
+}
+
+/// A request for `wanted` fan jobs: started whole or not at all, or in part under the fair plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FanDemand {
     pub id: String,
     pub wanted: u32,
     pub label: String,
+    pub class: WorkClass,
+    /// Unix seconds the request was made.
+    pub since: Option<u64>,
+}
+
+/// The unit that won a lane start of the fair plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub kind: String,
+    pub slot: u32,
+    /// The work item id, or the firing id of a trigger kind start.
+    pub id: String,
+}
+
+/// Why a unit of the fair plan was left unstarted (or a fan only started in part).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaitReason {
+    /// Every slot of its kind is taken.
+    KindCapFull,
+    /// The fan-out cap is reached.
+    FanOutFull,
+    /// No room is left of the lanes' part of the budget.
+    LanesRoomFull,
+    /// The room left is kept for the minimums of other kinds.
+    KeptForMinimums,
+    /// The fan room and the lanes' room left over are used.
+    FanRoomFull,
+}
+
+/// A unit of the fair plan left unstarted, in walk order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wait {
+    pub id: String,
+    /// The lane kind, or `None` for a fan demand.
+    pub kind: Option<String>,
+    pub reason: WaitReason,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,10 +248,21 @@ pub struct Plan {
     pub held: Option<Hold>,
     /// The firings consumed by a start.
     pub fired: Vec<Firing>,
-    /// Ids of the fan demands started whole.
+    /// Ids of the fan demands started this pass. Under the fair plan a demand may start in
+    /// part; `fan_counts` has how many indexes each takes.
     pub fan_starts: Vec<String>,
-    /// (demand id, name of the cap that blocked it: "fan-out" or "total").
+    /// (demand id, name of the cap that blocked it: "fan-out" or "total"). Under the fair plan,
+    /// only the demands that start nothing.
     pub fan_waits: Vec<(String, String)>,
+    /// Fair plan only: (demand id, indexes it takes this pass), in the order of `fan_starts`.
+    pub fan_counts: Vec<(String, u32)>,
+    /// Fair plan only: the unit that won each lane start, in the order of `starts`. Fans are
+    /// not picks: their part is in `fan_counts`.
+    pub picks: Vec<Pick>,
+    /// Fair plan only: every unit left unstarted, and every fan started only in part; lane
+    /// units in walk order, then fans in walk order. Work an idle job of its kind will take is
+    /// not a wait.
+    pub waits: Vec<Wait>,
 }
 
 /// The workflow file a kind's lane is started from.
@@ -226,6 +338,10 @@ pub fn plan(input: &PlanInput) -> Plan {
 
     out.held = hold(input);
     if out.held.is_some() {
+        return out;
+    }
+    if let Some(fair) = &input.fair {
+        plan_fair(input, fair, occupied, &mut out);
         return out;
     }
 
@@ -310,6 +426,246 @@ pub fn plan(input: &PlanInput) -> Plan {
     out
 }
 
+/// One unit of the fair walk.
+enum Unit<'a> {
+    /// A ready work item of `kinds[kind]`, or the pending firing of the trigger kind.
+    Lane {
+        kind: usize,
+        id: &'a str,
+        firing: Option<&'a Firing>,
+    },
+    /// `fans[demand]`.
+    Fan { demand: usize },
+}
+
+/// The walk key of a unit: (effective class, since, id). A missing `since` counts as now.
+fn fair_key<'a>(
+    fair: &FairInput,
+    class: WorkClass,
+    since: Option<u64>,
+    id: &'a str,
+) -> (WorkClass, u64, &'a str) {
+    (
+        class.effective(since, fair.now, fair.aging_minutes),
+        since.unwrap_or(fair.now),
+        id,
+    )
+}
+
+/// The fair plan: one walk of every ready unit in `(effective class, since, id)` order within
+/// the budget `lanes_room + fan_room` (which replaces `total_cap`). Room is the budget less
+/// what is live, never below 0, and the plan never cancels anything.
+fn plan_fair(
+    input: &PlanInput,
+    fair: &FairInput,
+    mut occupied: BTreeSet<(String, u32)>,
+    out: &mut Plan,
+) {
+    let mut units: Vec<((WorkClass, u64, &str), Unit)> = Vec::new();
+    // The first pending firing is a finish of the trigger kind, as the plan without `fair`
+    // starts one firing a pass.
+    if let (Some(trigger), Some(firing)) = (&input.trigger_kind, input.firings.first())
+        && let Some(index) = input.kinds.iter().position(|k| &k.name == trigger)
+    {
+        units.push((
+            fair_key(fair, WorkClass::Finish, None, &firing.id),
+            Unit::Lane {
+                kind: index,
+                id: &firing.id,
+                firing: Some(firing),
+            },
+        ));
+    }
+    for (index, kind) in input.kinds.iter().enumerate() {
+        for item in kind.explain.iter().filter(|w| w.ready()) {
+            units.push((
+                fair_key(fair, item.class, item.since, &item.id),
+                Unit::Lane {
+                    kind: index,
+                    id: &item.id,
+                    firing: None,
+                },
+            ));
+        }
+    }
+    for (index, demand) in input.fans.iter().enumerate() {
+        if demand.wanted > 0 {
+            units.push((
+                fair_key(fair, demand.class, demand.since, &demand.id),
+                Unit::Fan { demand: index },
+            ));
+        }
+    }
+    // Stable: equal keys keep table order, lanes before fans.
+    units.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let jobs_of = |occupied: &BTreeSet<(String, u32)>, kind: &str| {
+        occupied.iter().filter(|(k, _)| k == kind).count() as u32
+    };
+    let lanes_live = occupied.len() as u32;
+    let budget = fair.lanes_room.saturating_add(fair.fan_room);
+    let mut total_free = budget
+        .saturating_sub(lanes_live)
+        .saturating_sub(input.fan_live);
+    // Fan jobs beyond the fan room run in the lanes' room.
+    let mut lane_free = fair
+        .lanes_room
+        .saturating_sub(lanes_live)
+        .saturating_sub(input.fan_live.saturating_sub(fair.fan_room));
+    let mut fan_free = fair.fan_room.saturating_sub(input.fan_live);
+
+    // Live jobs not holding a task take a ready item of their kind themselves.
+    let mut idle: Vec<u32> = input
+        .kinds
+        .iter()
+        .map(|kind| {
+            occupied
+                .iter()
+                .filter(|(k, slot)| {
+                    k == &kind.name
+                        && !kind
+                            .lanes
+                            .iter()
+                            .any(|lane| lane.slot == *slot && lane.holds_task)
+                })
+                .count() as u32
+        })
+        .collect();
+    // Slots kept for each kind with ready work and nothing live, used up by its own starts.
+    let mut reserve: Vec<u32> = input
+        .kinds
+        .iter()
+        .map(|kind| {
+            let ready = kind.explain.iter().filter(|w| w.ready()).count() as u32;
+            if ready == 0 || kind.cap == 0 || jobs_of(&occupied, &kind.name) > 0 {
+                return 0;
+            }
+            let minimum = fair
+                .minimums
+                .iter()
+                .find(|(name, _)| name == &kind.name)
+                .map_or(1, |(_, slots)| *slots);
+            minimum.min(kind.cap).min(ready)
+        })
+        .collect();
+
+    let mut lanes_closed = false;
+    let mut fan_jobs = input.fan_live;
+    let mut fan_taken = vec![0u32; input.fans.len()];
+    let mut fan_order: Vec<usize> = Vec::new();
+    for (_, unit) in &units {
+        match unit {
+            Unit::Lane {
+                kind: index,
+                id,
+                firing,
+            } => {
+                let kind = &input.kinds[*index];
+                let mut wait = |reason| {
+                    out.waits.push(Wait {
+                        id: id.to_string(),
+                        kind: Some(kind.name.clone()),
+                        reason,
+                    })
+                };
+                if firing.is_none() && idle[*index] > 0 {
+                    idle[*index] -= 1;
+                    continue;
+                }
+                let free_slot =
+                    (1..=kind.cap).find(|slot| !occupied.contains(&(kind.name.clone(), *slot)));
+                let Some(slot) = free_slot.filter(|_| jobs_of(&occupied, &kind.name) < kind.cap)
+                else {
+                    wait(WaitReason::KindCapFull);
+                    continue;
+                };
+                let room = lane_free.min(total_free);
+                if lanes_closed || room == 0 {
+                    lanes_closed = true;
+                    wait(WaitReason::LanesRoomFull);
+                    continue;
+                }
+                // A unit drawing on its own kind's minimum starts in any room; others leave
+                // the slots kept for the minimums of the other kinds.
+                let kept: u32 = reserve
+                    .iter()
+                    .enumerate()
+                    .filter(|(other, _)| other != index)
+                    .map(|(_, slots)| *slots)
+                    .sum();
+                if reserve[*index] == 0 && room <= kept {
+                    wait(WaitReason::KeptForMinimums);
+                    continue;
+                }
+                occupied.insert((kind.name.clone(), slot));
+                lane_free -= 1;
+                total_free -= 1;
+                reserve[*index] = reserve[*index].saturating_sub(1);
+                out.starts.push(Start {
+                    kind: kind.name.clone(),
+                    slot,
+                });
+                out.picks.push(Pick {
+                    kind: kind.name.clone(),
+                    slot,
+                    id: id.to_string(),
+                });
+                if let Some(firing) = firing {
+                    out.fired.push((*firing).clone());
+                }
+            }
+            Unit::Fan { demand: index } => {
+                fan_order.push(*index);
+                let take = input.fans[*index]
+                    .wanted
+                    .min(input.fan_cap.saturating_sub(fan_jobs))
+                    .min(fan_free.min(total_free));
+                fan_taken[*index] += take;
+                fan_jobs += take;
+                fan_free -= take;
+                total_free -= take;
+            }
+        }
+    }
+
+    // Then the lanes' room left after every lane unit was served, in the same order.
+    let kept: u32 = reserve.iter().sum();
+    let mut left = lane_free.min(total_free).saturating_sub(kept);
+    for index in &fan_order {
+        let take = (input.fans[*index].wanted - fan_taken[*index])
+            .min(input.fan_cap.saturating_sub(fan_jobs))
+            .min(left);
+        fan_taken[*index] += take;
+        fan_jobs += take;
+        left -= take;
+    }
+
+    for index in &fan_order {
+        let demand = &input.fans[*index];
+        let taken = fan_taken[*index];
+        if taken > 0 {
+            out.fan_starts.push(demand.id.clone());
+            out.fan_counts.push((demand.id.clone(), taken));
+        }
+        if taken < demand.wanted {
+            let full = fan_jobs >= input.fan_cap;
+            out.waits.push(Wait {
+                id: demand.id.clone(),
+                kind: None,
+                reason: if full {
+                    WaitReason::FanOutFull
+                } else {
+                    WaitReason::FanRoomFull
+                },
+            });
+            if taken == 0 {
+                let cap = if full { "fan-out" } else { "total" };
+                out.fan_waits.push((demand.id.clone(), cap.to_string()));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -344,6 +700,7 @@ mod tests {
             fans: Vec::new(),
             fan_live: 0,
             fan_cap: 0,
+            fair: None,
         }
     }
 
@@ -352,6 +709,8 @@ mod tests {
             id: id.into(),
             wanted,
             label: id.into(),
+            class: WorkClass::Step,
+            since: None,
         }
     }
 
@@ -589,8 +948,8 @@ mod tests {
             halted: true,
             ..WorkItem::default()
         };
-        k.explain.push(halted);
-        k.explain.push(halted);
+        k.explain.push(halted.clone());
+        k.explain.push(halted.clone());
         assert_eq!(starts(&plan(&input(vec![k]))), vec![pair("feature", 1)]);
         let mut k = kind("feature", 3, 0);
         k.explain.push(halted);
@@ -604,8 +963,8 @@ mod tests {
             ..WorkItem::default()
         };
         let mut k = kind("feature", 3, 1);
-        k.explain.push(done);
-        k.explain.push(done);
+        k.explain.push(done.clone());
+        k.explain.push(done.clone());
         assert_eq!(starts(&plan(&input(vec![k]))), vec![pair("feature", 1)]);
         let mut k = kind("feature", 3, 0);
         k.explain.push(done);
@@ -681,5 +1040,313 @@ mod tests {
     #[test]
     fn dispatch_workflow_file_names_the_kind() {
         assert_eq!(workflow_file("feature"), "bongos-lane-feature.yml");
+    }
+
+    const NOW: u64 = 1_000_000;
+
+    fn fair(lanes_room: u32, fan_room: u32) -> FairInput {
+        FairInput {
+            now: NOW,
+            aging_minutes: 60,
+            lanes_room,
+            fan_room,
+            minimums: Vec::new(),
+        }
+    }
+
+    /// A ready item that has waited `minutes`.
+    fn item(id: &str, class: WorkClass, minutes: u64) -> WorkItem {
+        WorkItem {
+            id: id.into(),
+            class,
+            since: Some(NOW - minutes * 60),
+            ..WorkItem::default()
+        }
+    }
+
+    fn fair_kind(name: &str, cap: u32, items: Vec<WorkItem>) -> KindInput {
+        KindInput {
+            name: name.into(),
+            cap,
+            explain: items,
+            lanes: Vec::new(),
+        }
+    }
+
+    fn fan_since(id: &str, wanted: u32, minutes: u64) -> FanDemand {
+        FanDemand {
+            since: Some(NOW - minutes * 60),
+            ..demand(id, wanted)
+        }
+    }
+
+    fn fair_wait(id: &str, kind: Option<&str>, reason: WaitReason) -> Wait {
+        Wait {
+            id: id.into(),
+            kind: kind.map(str::to_string),
+            reason,
+        }
+    }
+
+    fn pick_ids(plan: &Plan) -> Vec<&str> {
+        plan.picks.iter().map(|p| p.id.as_str()).collect()
+    }
+
+    #[test]
+    fn fair_class_rises_one_class_per_aging_period() {
+        let at = |minutes: u64| Some(NOW - minutes * 60);
+        assert_eq!(WorkClass::Step.effective(at(59), NOW, 60), WorkClass::Step);
+        assert_eq!(
+            WorkClass::Step.effective(at(60), NOW, 60),
+            WorkClass::Finish
+        );
+        assert_eq!(WorkClass::Step.effective(at(500), NOW, 60), WorkClass::Fix);
+        assert_eq!(WorkClass::Step.effective(None, NOW, 60), WorkClass::Step);
+        assert_eq!(WorkClass::Step.effective(at(500), NOW, 0), WorkClass::Step);
+        assert!(fair_rule(60).ends_with("one class up per 60 minutes waited"));
+    }
+
+    #[test]
+    fn fair_an_older_large_fan_starts_in_part_before_a_later_small_one() {
+        let mut i = input(Vec::new());
+        i.fan_cap = 8;
+        i.fair = Some(fair(0, 4));
+        i.fans = vec![fan_since("small", 1, 5), fan_since("large", 6, 30)];
+        let p = plan(&i);
+        assert_eq!(p.fan_starts, vec!["large".to_string()]);
+        assert_eq!(p.fan_counts, vec![("large".to_string(), 4)]);
+        assert_eq!(
+            p.waits,
+            vec![
+                fair_wait("large", None, WaitReason::FanRoomFull),
+                fair_wait("small", None, WaitReason::FanRoomFull),
+            ]
+        );
+        assert_eq!(p.fan_waits, vec![wait("small", "total")]);
+    }
+
+    #[test]
+    fn fair_each_start_names_its_winning_unit_in_picks() {
+        let mut i = input(vec![
+            fair_kind(
+                "feature",
+                3,
+                vec![
+                    item("step-new", WorkClass::Step, 1),
+                    item("fix-1", WorkClass::Fix, 2),
+                    item("step-old", WorkClass::Step, 30),
+                ],
+            ),
+            fair_kind("trigger", 1, Vec::new()),
+        ]);
+        i.trigger_kind = Some("trigger".into());
+        i.firings.push(Firing { id: "f1".into() });
+        i.fair = Some(fair(3, 0));
+        let p = plan(&i);
+        assert_eq!(
+            starts(&p),
+            vec![pair("feature", 1), pair("trigger", 1), pair("feature", 2)]
+        );
+        assert_eq!(pick_ids(&p), vec!["fix-1", "f1", "step-old"]);
+        for (start, pick) in p.starts.iter().zip(&p.picks) {
+            assert_eq!((&start.kind, start.slot), (&pick.kind, pick.slot));
+        }
+        assert_eq!(p.fired, vec![Firing { id: "f1".into() }]);
+        assert_eq!(
+            p.waits,
+            vec![fair_wait(
+                "step-new",
+                Some("feature"),
+                WaitReason::LanesRoomFull
+            )]
+        );
+    }
+
+    #[test]
+    fn fair_a_stream_of_fixes_cannot_keep_a_step_waiting_past_two_aging_periods() {
+        let mut items: Vec<WorkItem> = (0..5)
+            .map(|n| item(&format!("fix-{n}"), WorkClass::Fix, n))
+            .collect();
+        items.push(item("step-young", WorkClass::Step, 119));
+        items.push(item("step-old", WorkClass::Step, 120));
+        let mut i = input(vec![fair_kind("feature", 5, items)]);
+        i.fair = Some(fair(1, 0));
+        let p = plan(&i);
+        assert_eq!(pick_ids(&p), vec!["step-old"]);
+        // One period short, the step still waits behind every fix.
+        i.kinds[0].explain.retain(|w| w.id != "step-old");
+        assert_eq!(pick_ids(&plan(&i)), vec!["fix-4"]);
+    }
+
+    #[test]
+    fn fair_a_fan_gets_its_fan_room_while_lanes_fill_the_lanes_room() {
+        let items = (0..10)
+            .map(|n| item(&format!("fix-{n}"), WorkClass::Fix, 100 + n))
+            .collect();
+        let mut i = input(vec![fair_kind("feature", 10, items)]);
+        i.fan_cap = 8;
+        i.fair = Some(fair(4, 2));
+        i.fans = vec![fan_since("fan", 5, 1)];
+        let p = plan(&i);
+        assert_eq!(p.starts.len(), 4);
+        assert_eq!(p.fan_counts, vec![("fan".to_string(), 2)]);
+        assert_eq!(p.fan_starts, vec!["fan".to_string()]);
+        // With no lane work, the fan also takes the lanes' room, within the fan-out cap.
+        i.kinds[0].explain.clear();
+        let p = plan(&i);
+        assert_eq!(p.fan_counts, vec![("fan".to_string(), 5)]);
+        assert!(p.waits.is_empty());
+        i.fan_cap = 3;
+        let p = plan(&i);
+        assert_eq!(p.fan_counts, vec![("fan".to_string(), 3)]);
+        assert_eq!(
+            p.waits,
+            vec![fair_wait("fan", None, WaitReason::FanOutFull)]
+        );
+    }
+
+    #[test]
+    fn fair_keeps_a_minimum_share_for_an_idle_kind() {
+        let a = (0..5)
+            .map(|n| item(&format!("a-{n}"), WorkClass::Fix, 100 + n))
+            .collect();
+        let b = (0..3)
+            .map(|n| item(&format!("b-{n}"), WorkClass::Step, n))
+            .collect();
+        let mut i = input(vec![fair_kind("a", 5, a), fair_kind("b", 5, b)]);
+        let mut f = fair(4, 0);
+        f.minimums = vec![("b".into(), 2)];
+        i.fair = Some(f);
+        let p = plan(&i);
+        assert_eq!(
+            starts(&p),
+            vec![pair("a", 1), pair("a", 2), pair("b", 1), pair("b", 2)]
+        );
+        assert_eq!(
+            p.waits
+                .iter()
+                .map(|w| (w.id.as_str(), w.reason))
+                .collect::<Vec<_>>(),
+            vec![
+                ("a-2", WaitReason::KeptForMinimums),
+                ("a-1", WaitReason::KeptForMinimums),
+                ("a-0", WaitReason::KeptForMinimums),
+                ("b-0", WaitReason::LanesRoomFull),
+            ]
+        );
+        // A kind not named keeps one slot, as without the fair plan.
+        i.fair.as_mut().unwrap().minimums.clear();
+        assert_eq!(
+            starts(&plan(&i)),
+            vec![pair("a", 1), pair("a", 2), pair("a", 3), pair("b", 1)]
+        );
+    }
+
+    #[test]
+    fn fair_two_idle_kinds_room_one_first_in_walk_order_starts() {
+        let mut i = input(vec![
+            fair_kind("a", 2, vec![item("a-0", WorkClass::Step, 5)]),
+            fair_kind("b", 2, vec![item("b-0", WorkClass::Step, 30)]),
+        ]);
+        i.fair = Some(fair(1, 0));
+        let p = plan(&i);
+        assert_eq!(starts(&p), vec![pair("b", 1)]);
+        assert_eq!(pick_ids(&p), vec!["b-0"]);
+        assert_eq!(
+            p.waits,
+            vec![fair_wait("a-0", Some("a"), WaitReason::LanesRoomFull)]
+        );
+    }
+
+    #[test]
+    fn fair_a_unit_whose_kind_cap_is_full_competes_for_nothing() {
+        let mut i = input(vec![
+            fair_kind("a", 1, vec![item("a-old", WorkClass::Fix, 50)]),
+            fair_kind("b", 2, vec![item("b-new", WorkClass::Step, 1)]),
+        ]);
+        i.runs
+            .push(run("bongos a-1", RunState::InProgress, 1, true));
+        i.kinds[0].lanes.push(LaneRef {
+            slot: 1,
+            holds_task: true,
+        });
+        i.fair = Some(fair(2, 0));
+        let p = plan(&i);
+        assert_eq!(pick_ids(&p), vec!["b-new"]);
+        assert_eq!(
+            p.waits,
+            vec![fair_wait("a-old", Some("a"), WaitReason::KindCapFull)]
+        );
+    }
+
+    #[test]
+    fn fair_45_live_against_a_budget_of_30_starts_nothing() {
+        let items = (0..5)
+            .map(|n| item(&format!("fix-{n}"), WorkClass::Fix, n))
+            .collect();
+        let mut i = input(vec![fair_kind("feature", 60, items)]);
+        for slot in 1..=45 {
+            i.runs.push(run(
+                &format!("bongos feature-{slot}"),
+                RunState::InProgress,
+                1,
+                true,
+            ));
+            i.kinds[0].lanes.push(LaneRef {
+                slot,
+                holds_task: true,
+            });
+        }
+        i.fan_cap = 8;
+        i.fair = Some(fair(25, 5));
+        i.fans = vec![fan_since("fan", 2, 1)];
+        let p = plan(&i);
+        assert!(p.starts.is_empty() && p.fan_starts.is_empty() && p.ghosts.is_empty());
+        assert!(p.picks.is_empty() && p.fan_counts.is_empty());
+        assert_eq!(p.waits.len(), 6);
+        assert!(
+            p.waits[..5]
+                .iter()
+                .all(|w| w.reason == WaitReason::LanesRoomFull)
+        );
+        assert_eq!(p.waits[5], fair_wait("fan", None, WaitReason::FanRoomFull));
+    }
+
+    #[test]
+    fn fair_none_plans_as_before_and_leaves_the_new_fields_empty() {
+        let mut i = input(vec![kind("a", 5, 5), kind("b", 5, 1)]);
+        i.total_cap = 5;
+        i.fan_cap = 8;
+        i.fans = vec![demand("x", 2), demand("y", 4)];
+        let p = plan(&i);
+        assert_eq!(
+            p,
+            Plan {
+                starts: vec![
+                    Start {
+                        kind: "a".into(),
+                        slot: 1
+                    },
+                    Start {
+                        kind: "a".into(),
+                        slot: 2
+                    },
+                    Start {
+                        kind: "b".into(),
+                        slot: 1
+                    },
+                ],
+                fan_starts: vec!["x".into()],
+                fan_waits: vec![wait("y", "total")],
+                ..Plan::default()
+            }
+        );
+    }
+
+    #[test]
+    fn fair_empty_state_starts_nothing_and_waits_for_nothing() {
+        let mut i = input(Vec::new());
+        i.fair = Some(fair(10, 5));
+        assert_eq!(plan(&i), Plan::default());
     }
 }

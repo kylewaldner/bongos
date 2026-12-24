@@ -18,7 +18,7 @@ use tempfile::TempDir;
 use crate::broker_tests::{POLL, World, ask, lease, need, pool, watch};
 use crate::host_commands::{
     POOLS_OFF, POOLS_SCHEMA, PoolCommand, QUEUE_ITEMS_SCHEMA, QueueCommand, TRIGGERS_SCHEMA, by_of,
-    pool_reply, queue_reply, trigger_reply,
+    pool_reply, queue_reply, settle, trigger_reply,
 };
 use crate::queue_links_tests::{bench, put, source};
 use crate::queues_tests::{FIXES, book, fields, items, queues};
@@ -43,6 +43,8 @@ fn push(queues: &Queues, text: &str, person: Option<&str>, attest: bool) -> Valu
             unattended: None,
             before: Vec::new(),
             after: Vec::new(),
+            areas: Vec::new(),
+            paths: Vec::new(),
             person: person.map(str::to_string),
         },
         attest,
@@ -98,6 +100,40 @@ fn a_pushed_item_is_in_the_next_list() {
     assert!(refs(&list(&queues, None, Some("done"))).is_empty());
 }
 
+// A push with areas and paths stores both lists on the item.
+#[test]
+fn a_push_stores_its_areas_and_its_paths() {
+    let root = TempDir::new().unwrap();
+    let writer = queue_writer(&root);
+    let queues = queues("p", &writer, &book("p", FIXES));
+    queue_reply(
+        &queues,
+        QueueCommand::Push {
+            queue: "fixes".to_string(),
+            fields: fields(&[("test", "x")]),
+            unattended: None,
+            before: Vec::new(),
+            after: Vec::new(),
+            areas: vec!["editor".to_string(), "ui".to_string()],
+            paths: vec!["crates/foo/**".to_string()],
+            person: None,
+        },
+        false,
+    )
+    .unwrap();
+    let stored = items(&writer);
+    assert_eq!(stored[0].areas, ["editor", "ui"]);
+    assert_eq!(stored[0].paths, ["crates/foo/**"]);
+    let sent: QueueCommand = serde_json::from_value(json!({
+        "verb": "push", "queue": "fixes", "areas": ["a"], "paths": ["p/**"],
+    }))
+    .unwrap();
+    assert!(matches!(
+        sent,
+        QueueCommand::Push { areas, paths, .. } if areas == ["a"] && paths == ["p/**"]
+    ));
+}
+
 // `by` is the person's name only from a peer that may speak for one; else `cli`.
 #[test]
 fn a_person_is_named_only_by_a_peer_that_may_attest_one() {
@@ -135,6 +171,8 @@ fn a_push_the_queue_refuses_writes_nothing() {
                 unattended: None,
                 before: Vec::new(),
                 after: Vec::new(),
+                areas: Vec::new(),
+                paths: Vec::new(),
                 person: None,
             },
             false,
@@ -350,6 +388,8 @@ fn the_payload_the_command_line_sends_is_read() {
             unattended: Some(false),
             before: Vec::new(),
             after: Vec::new(),
+            areas: Vec::new(),
+            paths: Vec::new(),
             person: None,
         }
     );
@@ -993,4 +1033,102 @@ async fn a_list_shows_the_healing_of_an_item(_cx: &mut TestAppContext) {
         shown[3]["text"],
         "a person must act: the branch is protected"
     );
+}
+
+/// An authority system that logs the order of `refresh` and `settled`.
+struct OrderedSystem {
+    engine: bongos_project_repo_model::authority::EngineId,
+    record: bongos_project_repo_model::authority::AuthorityRecord,
+    log: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    refresh_fails: bool,
+}
+
+fn ordered(refresh_fails: bool) -> (Arc<OrderedSystem>, Arc<std::sync::Mutex<Vec<&'static str>>>) {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let system = Arc::new(OrderedSystem {
+        engine: bongos_project_repo_model::authority::EngineId::new("laptop").unwrap(),
+        record: Default::default(),
+        log: log.clone(),
+        refresh_fails,
+    });
+    (system, log)
+}
+
+impl bongos_project_repo::AuthoritySystem for OrderedSystem {
+    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
+        &self.engine
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        &self.record
+    }
+
+    fn sentence(&self) -> String {
+        "an ordered system in a test".to_string()
+    }
+
+    fn shared(&self) -> bongos_project_repo::SharedWrites {
+        bongos_project_repo::SharedWrites::InTransaction
+    }
+
+    fn landing(&self) -> bongos_project_repo::LandingRoute {
+        bongos_project_repo::LandingRoute::LocalQueue
+    }
+
+    fn locks(&self) -> Option<Arc<dyn bongos_project_repo::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, _namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        bongos_project_repo_model::authority::Provenance::Cache { at: None }
+    }
+
+    fn approvals_here(&self) -> bool {
+        true
+    }
+
+    fn readiness(
+        &self,
+        _env: &bongos_project_repo::EngineEnvironment,
+    ) -> gpui::Task<Vec<bongos_project_repo::Missing>> {
+        gpui::Task::ready(Vec::new())
+    }
+
+    fn refresh(&self) -> gpui::Task<Result<bongos_project_repo::RefreshReport>> {
+        self.log.lock().unwrap().push("refresh");
+        gpui::Task::ready(if self.refresh_fails {
+            Err(anyhow::anyhow!("the remote is unreachable"))
+        } else {
+            Ok(Default::default())
+        })
+    }
+
+    fn settled(&self) -> gpui::Task<()> {
+        self.log.lock().unwrap().push("settled");
+        gpui::Task::ready(())
+    }
+
+    fn handoff(&self) -> Arc<dyn bongos_project_repo::HandoffSide> {
+        unreachable!("settle does not hand off")
+    }
+}
+
+#[gpui::test]
+async fn settle_refreshes_before_it_waits_for_the_adoption(_cx: &mut TestAppContext) {
+    let (system, log) = ordered(false);
+    settle(Some(system)).await.unwrap();
+    assert_eq!(*log.lock().unwrap(), ["refresh", "settled"]);
+}
+
+#[gpui::test]
+async fn a_failed_refresh_is_returned_and_nothing_waits_after_it(_cx: &mut TestAppContext) {
+    let (system, log) = ordered(true);
+    let error = settle(Some(system)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("the remote is unreachable"));
+    assert_eq!(*log.lock().unwrap(), ["refresh"]);
+}
+
+#[gpui::test]
+async fn settle_without_an_authority_is_ok_at_once(_cx: &mut TestAppContext) {
+    settle(None).await.unwrap();
 }

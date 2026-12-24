@@ -176,6 +176,7 @@ fn switch_a_jobs_author_through_the_same_path_refuses() {
         git_ref: "main".into(),
         call: world.input.call.clone(),
         queues: Vec::new(),
+        budget: false,
     };
     for author in [
         Author::agent("a"),

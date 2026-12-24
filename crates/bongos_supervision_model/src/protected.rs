@@ -289,6 +289,8 @@ pub fn baked_in() -> ProtectedSection {
                     "nodes.*.tier",
                     "nodes.*.routes.*.max_passes",
                     "nodes.*.routes.*.fan_out.width",
+                    "nodes.*.routes.*.fan_out.min_width",
+                    "nodes.*.routes.*.fan_out.max_width",
                     "instances",
                     "dispatcher",
                 ],

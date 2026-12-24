@@ -576,6 +576,25 @@ fn render_grouped_puts_the_by_hand_items_under_their_heading() {
 }
 
 #[test]
+fn job_budget_rows_name_the_source_of_each_derived_cap() {
+    let fixture = host_is_project().with_hosted(
+        "schema = 1\nrelease_source = \"https://example.com/o/r/releases\"\ntrigger_kind = \"implement\"\n[caps]\nhosted_jobs = 20\nreserve_jobs = 3\n[tokens]\nproject = \"PROJECT_TOKEN\"\nproject_repository = \"PROJECT_REPOSITORY\"\nactions = \"job\"\nagent = \"AGENT_TOKEN\"\n",
+    );
+    let plan = fixture.build_with_budget().unwrap();
+    let list = requirements(&plan);
+    let fan = find(&list, Kind::Cap, "fan_out");
+    assert!(
+        fan.purpose.contains("fan_out 8 (derived)"),
+        "{}",
+        fan.purpose
+    );
+    let reserve = find(&list, Kind::Cap, "reserve_jobs");
+    assert!(reserve.purpose.contains("(written)"), "{}", reserve.purpose);
+    let kind = find(&list, Kind::Cap, "kind implement");
+    assert!(kind.purpose.contains("(derived)"), "{}", kind.purpose);
+}
+
+#[test]
 fn keyed_cache_row_says_the_warm_job_writes_it_and_how_many_it_keeps() {
     use crate::plan::KeyedCache;
     let mut plan = host_is_project().build().unwrap();

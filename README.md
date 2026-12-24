@@ -1915,9 +1915,11 @@ as if they had run in the run.
   `over_limit = "inside"`, which keeps such a fan inside the run. `over_limit` needs `spread`.
 - **The size limit.** The spread limit is `min(fan.max_branches, caps.fan_out, caps.total)` of
   `github.toml`, and the error names the setting that set it. A fan wider than it runs inside the
-  run. The dispatcher starts a fan's branch jobs all at once or not at all: while `caps.fan_out` or
-  the total cannot hold every waiting branch of a fan, none of them starts and the Lanes view and
-  the dry run say `fan-out waits: cap fan-out is full`.
+  run. Under the job budget (see Hosted job budget, on by default) the dispatcher starts as many
+  of a fan's branch jobs as there is room for and the rest in later rounds, which may start while
+  the first round still runs. With `github_lanes.job_budget` off it starts them all at once or not
+  at all: while `caps.fan_out` or the total cannot hold every waiting branch of a fan, none of them
+  starts and the Lanes view and the dry run say `fan-out waits: cap fan-out is full`.
 - **Settings.** In `github.toml`, `[caps] fan_out` (8) is the most branch jobs live at once; 0
   turns spreading off. `[fan]` holds `max_branches` (16, the widest one fan may be), `wait_minutes`
   (30, how long the run waits for its branches; a request whose run is gone is cleaned up after
@@ -1996,6 +1998,99 @@ run.
   An unregistered failing test fails its branch and the run, with that branch's evidence.
 - **Kept local.** A checks branch whose `with.items_from` names an earlier node's list keeps its
   whole fan inside the run, as the branch job cannot read the run's state.
+
+### Hosted job budget
+
+One number says how many hosted jobs a project may run at once, and every cap, share and fan
+limit follows from it. The user setting `github_lanes.job_budget` (on by default, "Hosted Job
+Budget" in the settings editor) turns it on; with it off every cap is read as written and fans
+start all at once or not at all, as before.
+
+- **The one setting.** In `github.toml`, `[caps] hosted_jobs = 40` counts every job bongos starts:
+  lane jobs, fan branch jobs and the reserve for the dispatcher, timer and verify jobs. It is at
+  least 1 and may not be above a written `account_jobs`. Without it the caps keep their defaults
+  and only the fan room is derived (from `account_jobs`). A cap you write always wins over the
+  derived one, and `github status` says which is which.
+- **What derives.** Division rounds down; N is `hosted_jobs`.
+
+  | Cap | Key | Derived | N = 20 | N = 40 |
+  |---|---|---|---|---|
+  | reserve | `caps.reserve_jobs` | N / 5 | 4 | 8 |
+  | total | `caps.total` | N - reserve | 16 | 32 |
+  | fan-out cap | `caps.fan_out` | total / 2, at least 1 | 8 | 16 |
+  | widest fan | `fan.max_branches` | total | 16 | 32 |
+  | spread limit | none | the smallest of the three above | 8 | 16 |
+  | fan room | `caps.fan_room` | N / 4, at most `fan_out`, at least 1 when total is 2 or more | 5 | 10 |
+  | a kind's share | `caps.kind.<kind>` | `"rest"` | 11 | 22 |
+
+  `fan.wait_minutes` (30) and `caps.aging_minutes` (60) are not derived. Raising `hosted_jobs`
+  starts more lanes and wider fans and changes no generated file; the dispatcher is the only
+  limit.
+- **Shares.** The fan room is kept for fans; lanes share the rest of the total. A kind's share in
+  `[caps.kind]` is a number (that many jobs, as before), `{ min = 2 }` (at least 2, and it may grow
+  into what the others leave) or `"rest"` (what fixed shares and minimums leave, which may be 0).
+  An unwritten kind takes `"rest"`. Written shares and a fan room that do not fit the total are
+  kept as written and `github status` warns (`kind shares 12 and fan room 5 are above total 16;
+  fans may wait on lanes`); a derived fan room is cut so fixed shares fit, with a warning.
+
+  ```toml
+  [caps]
+  hosted_jobs = 40
+  [caps.kind]
+  implement = "rest"
+  review = { min = 2 }
+  deploy = 1
+  ```
+- **The fair rule.** Each pass starts work in one order: fixes, then finishes and release checks,
+  then steps; oldest first; one class up per `caps.aging_minutes` (60) waited, so a step behind a
+  stream of fixes still starts. A unit whose own cap is full is skipped; the first lane unit that
+  finds no room ends lane starts for that pass, so nothing later passes it. The job a start
+  dispatches takes the unit that won it: the fix item or task the pass picked, unless another lane
+  took it meanwhile. Lowering `hosted_jobs` never cancels a job: with 30 running and a budget of 10
+  nothing new starts until fewer than 10 run.
+- **Partial fans.** A fan takes the fan room first, then any lane room left once every lane unit
+  of the pass was served, always within `caps.fan_out`. It starts as many branches as fit and the
+  rest wait as `requested` for a later round, which may start while the first round's run is still
+  going. An older wide fan starts, in part, before a later small one.
+- **The wait policy.** `[fan] wait_policy` says what a run does when its branches wait past
+  `wait_minutes`: `"wait"` (the default) keeps waiting and logs it once, `"give_back"` cancels
+  the fan and gives the task back without counting an attempt, and `"local"` runs the branches on
+  the lane job's own runner, which needs `allow_local = true`. A branch lost past `retries` gives
+  the task back (counted) unless the policy is `"local"`. Under `"wait"` and `"give_back"` no
+  branch ever runs on the driver's runner; a waiting run still ends at `timing.job_minutes`.
+- **`width = "auto"`.** A spread fan can size itself: `fan_out = { over = "shards", to = "test",
+  width = "auto", min_width = 2, max_width = 8, spread = true }`. The width is chosen once, when the
+  fan starts, from the jobs free at the last pass, between `min_width` (1) and `max_width`
+  (required, within the spread limit); with too few free the fan starts at `min_width` and waits.
+  Its items are `{ shard = 1..w, of = w }`, written under `over`. On your own machine the width is
+  the smaller of `max_width` and `workflows.fan_out_width`, which the local setting may hold below
+  `min_width`.
+- **Areas on fixes.** `bongos queue push fixes --field reason=... --areas billing --paths
+  'crates/billing/**'` stores area tags and path globs on the item. While a started task group
+  with a leaf in one of those areas has not finished, the fix waits and says so (`waits for task
+  Invoice export (area billing)`); once every open leaf of the group is parked, or it is done, the
+  fix starts. A hosted pass does not check paths and says `paths not checked here`.
+- **Dead holds.** A pool hold of a hosted job that died (no live or queued run of its slot and no
+  start within `timing.start_grace_minutes`, or a newer run in that slot) is released by the
+  dispatcher's health step with `health_actions` and `github_lanes.job_budget` on, in one swap with a record
+  `hosted/released-<pool>-<engine>-<ticket>-<since>` (`<since>` is when the hold was granted, in
+  unix milliseconds) naming the reason and the run evidence. The newest
+  50 records are kept. `github dispatch --report` only says what it would release.
+- **Status.** `github status` (and `--json`, under `"budget"`) shows the budget and how many jobs
+  run, every cap with its source, each kind's share, the order, the wait policy, what waits and
+  why, the holds released and any warning:
+
+  ```
+  budget: 40 hosted jobs (caps.hosted_jobs), 12 running: 28 left
+  share implement: rest, 22 now
+  order: fixes, then finishes and release checks, then steps; oldest first; one class up per 60 minutes waited
+  fan wait: keep waiting after 30 minutes (fan.wait_policy)
+  waits: fan f2a9 (step, 4 min): total is full
+  ```
+- **When the setting turns on.** `bongos-fan.yml` changes once: the `max-parallel` line goes, since
+  the dispatcher now limits each round. `github status` says `fan file: regeneration pending`
+  until `github: regenerate workflows` writes it; then run the verify job again, as dispatch waits
+  for a verify of the changed file. Turning the setting off changes it back the same way.
 
 ### Warm caches
 

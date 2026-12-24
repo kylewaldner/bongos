@@ -200,7 +200,7 @@ fn routes_parse_every_shape() {
     let fan_out = plan.routes[0].fan_out.as_ref().unwrap();
     assert_eq!(fan_out.over, "items");
     assert_eq!(fan_out.to, "implement_item");
-    assert_eq!(fan_out.width, Some(8));
+    assert_eq!(fan_out.width, Some(crate::definition::Width::Fixed(8)));
     assert_eq!(plan.routes[0].to, None);
 
     let test = definition.node("test").unwrap();
@@ -565,4 +565,27 @@ fn spread_keys_parse_and_default() {
     let inside = fan_out("width = 8, spread = true, over_limit = \"inside\"");
     assert!(inside.spread);
     assert_eq!(inside.over_limit, OverLimit::Inside);
+}
+
+#[test]
+fn width_reads_as_a_number_or_auto() {
+    use crate::definition::Width;
+    let fan_out = |text: &str| {
+        let definition = parse(&FULL.replacen("width = 8", text, 1)).unwrap();
+        definition.node("plan").unwrap().routes[0]
+            .fan_out
+            .clone()
+            .unwrap()
+    };
+    let fixed = fan_out("width = 8");
+    assert_eq!(fixed.width, Some(Width::Fixed(8)));
+    assert_eq!((fixed.min_width, fixed.max_width), (None, None));
+    assert_eq!(serde_json::to_string(&Width::Fixed(8)).unwrap(), "8");
+    let auto = fan_out("width = \"auto\", spread = true, min_width = 2, max_width = 6");
+    assert_eq!(auto.width, Some(Width::Auto));
+    assert_eq!((auto.min_width, auto.max_width), (Some(2), Some(6)));
+    assert_eq!(serde_json::to_string(&Width::Auto).unwrap(), "\"auto\"");
+    assert_eq!(Width::Auto.fixed(), None);
+    assert_eq!(Width::Fixed(3).fixed(), Some(3));
+    assert!(parse(&FULL.replacen("width = 8", "width = \"wide\"", 1)).is_err());
 }

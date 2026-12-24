@@ -53,6 +53,10 @@ struct Seam {
     news: Vec<FanNews>,
     cancelled: Vec<String>,
     adopted: Vec<Adopt>,
+    /// The answer to every `auto_width`; none leaves the width to the runtime.
+    width: Option<u32>,
+    /// Each `auto_width` asked, as `(run, min, max)`.
+    asks: Vec<(String, u32, u32)>,
 }
 
 #[derive(Clone, Default)]
@@ -92,6 +96,12 @@ impl FanPlacement for FakePlacement {
 
     fn adopt(&mut self, fan: Adopt) {
         self.seam().adopted.push(fan);
+    }
+
+    fn auto_width(&mut self, run: &str, _repository: &str, min: u32, max: u32) -> Option<u32> {
+        let mut seam = self.seam();
+        seam.asks.push((run.to_string(), min, max));
+        seam.width
     }
 }
 
@@ -791,6 +801,203 @@ fn a_placement_that_fails_keeps_the_fan_and_its_keys_start_here() {
 }
 
 #[test]
+fn a_placement_that_waits_records_nothing_and_is_offered_again_at_the_next_tick() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::Wait("the head was not pushed".to_string()));
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    runtime.tick();
+    runtime.tick();
+    let asked = placement.seam().specs.len();
+    // Over these two ticks the run reaches the spread and offers it once.
+    assert_eq!(asked, 1, "the spread was offered once");
+
+    let waiting = events(&runtime);
+    assert_eq!(kept_reason(&waiting), None, "a wait is not a keep");
+    assert_eq!(placed_count(&waiting), 0);
+    assert!(started_each(&runtime).is_empty(), "no key starts here");
+
+    // Once per tick, not once per round: the next tick offers it once more.
+    runtime.tick();
+    assert_eq!(placement.seam().specs.len(), asked + 1);
+    // The wait is logged once, on the change into waiting, however often it is offered.
+    assert_eq!(runtime.waits_logged(), 1);
+    placement.seam().answer = None;
+    runtime.tick();
+    let placed = events(&runtime);
+    assert_eq!(placed_count(&placed), 1);
+    assert_eq!(kept_reason(&placed), None);
+    assert!(started_each(&runtime).is_empty());
+    assert_eq!(runtime.waits_logged(), 1);
+}
+
+#[test]
+fn a_run_given_back_starts_nothing_more_even_when_its_keys_finish() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "no hosted job took a branch in time".to_string(),
+    });
+    settle(&mut runtime);
+    for index in 0..3 {
+        placement.tell(finished(each(index), "did it"));
+    }
+    settle(&mut runtime);
+
+    let held = events(&runtime);
+    assert!(
+        !held
+            .iter()
+            .any(|event| matches!(event, Event::BranchMerged { .. })),
+        "{held:?}"
+    );
+    assert!(
+        !runtime
+            .runner()
+            .started
+            .iter()
+            .any(|(_, key)| key.node == "gather"),
+        "the join does not start"
+    );
+    assert!(runtime.given_back(RUN).is_some());
+    runtime.cancel(RUN).unwrap();
+    let (state, note) = given_back_end(&events(&runtime)).unwrap();
+    assert_eq!(state, EndState::Failed);
+    assert!(note.starts_with("given back (fan-waited): "), "{note}");
+}
+
+/// The run's `Ended` before its `Cancelled`, with its note.
+fn given_back_end(events: &[Event]) -> Option<(EndState, String)> {
+    let at = events
+        .iter()
+        .position(|event| matches!(event, Event::Cancelled))?;
+    match events.get(at.checked_sub(1)?)? {
+        Event::Ended {
+            state,
+            note: Some(note),
+            ..
+        } => Some((*state, note.clone())),
+        _ => None,
+    }
+}
+
+#[test]
+fn give_back_news_holds_the_run_until_its_cancel_ends_it_as_given_back() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN), None);
+    placement.tell(FanNews::WaitedLong {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        minutes: 30,
+        policy: "wait".to_string(),
+    });
+    let before = events(&runtime);
+    settle(&mut runtime);
+    assert_eq!(events(&runtime), before, "a long wait changes nothing");
+
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "no hosted job took a branch in time".to_string(),
+    });
+    settle(&mut runtime);
+    let given = runtime.given_back(RUN).cloned().unwrap();
+    assert_eq!(given.class, "fan-waited");
+    assert!(given.reason.contains("req-1"), "{}", given.reason);
+    assert_eq!(
+        events(&runtime),
+        before,
+        "nothing is written before the cancel"
+    );
+    assert!(started_each(&runtime).is_empty(), "no branch ran here");
+
+    runtime.cancel(RUN).unwrap();
+    let events = events(&runtime);
+    let (state, note) = given_back_end(&events).unwrap();
+    assert_eq!(state, EndState::Failed);
+    assert!(note.starts_with("given back (fan-waited): "), "{note}");
+    assert!(
+        !replay(&events)
+            .finished
+            .iter()
+            .any(|finished| finished.key.node == "each"),
+        "no branch finished"
+    );
+    assert_eq!(runtime.given_back(RUN), None);
+    assert_eq!(placement.seam().cancelled, vec![RUN.to_string()]);
+}
+
+#[test]
+fn a_give_back_for_a_lost_branch_keeps_the_loss_class() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "runner-lost".to_string(),
+        reason: "branch 1 was lost past its retries".to_string(),
+    });
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN).unwrap().class, "runner-lost");
+    runtime.cancel(RUN).unwrap();
+    let (_, note) = given_back_end(&events(&runtime)).unwrap();
+    assert!(note.starts_with("given back (runner-lost): "), "{note}");
+}
+
+#[test]
+fn a_placement_that_gives_back_starts_no_key_and_offers_the_spread_once() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::GiveBack {
+        class: "fan-waited".to_string(),
+        reason: "the fan was not placed: the head was not pushed".to_string(),
+    });
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+
+    assert_eq!(placement.seam().specs.len(), 1);
+    let events = events(&runtime);
+    assert_eq!(kept_reason(&events), None);
+    assert_eq!(placed_count(&events), 0);
+    assert!(started_each(&runtime).is_empty());
+    assert_eq!(runtime.given_back(RUN).unwrap().class, "fan-waited");
+}
+
+#[test]
+fn give_back_news_of_a_run_not_live_is_dropped() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    runtime.cancel(RUN).unwrap();
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "late".to_string(),
+    });
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN), None);
+}
+
+#[test]
 fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
@@ -805,6 +1012,24 @@ fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
         runtime.state(RUN).unwrap().lifecycle(),
         Lifecycle::Ended(EndState::Succeeded)
     );
+}
+
+/// An auto fan of 2 to 8 branches, spreading.
+fn auto(min_max: &str) -> String {
+    SPREAD.replace(
+        "spread = true }",
+        &format!("spread = true, width = \"auto\", {min_max} }}"),
+    )
+}
+
+fn chosen(events: &[Event]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::FanWidthChosen { width, .. } => Some(*width),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `split` spreads a list of three nodes; `unit` and `review` are agents, `lint` a program.
@@ -911,6 +1136,7 @@ fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        class: Default::default(),
         nodes: spec.nodes.clone(),
         task: None,
         results: Default::default(),
@@ -1322,6 +1548,93 @@ fn finishes_of(events: &[Event], key: &NodeKey) -> Vec<(Option<Value>, Option<St
 }
 
 #[test]
+fn an_auto_fan_is_placed_at_the_width_the_seam_chose_with_its_items_under_over() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert_eq!(chosen(&events), vec![5]);
+    let seam = placement.seam();
+    assert_eq!(seam.asks, vec![(RUN.to_string(), 2, 8)]);
+    assert_eq!(seam.specs.len(), 1);
+    let spec = &seam.specs[0];
+    assert_eq!(spec.keys, (0..5).map(each).collect::<Vec<_>>());
+    let expected: Vec<Value> = (1..=5)
+        .map(|shard| json!({ "shard": shard, "of": 5 }))
+        .collect();
+    assert_eq!(spec.items, expected);
+    assert_eq!(runtime.state(RUN).unwrap().placed.len(), 5);
+}
+
+#[test]
+fn a_seam_answer_outside_the_bounds_is_clamped() {
+    let _limit = LimitGuard::none();
+    for (answer, expected) in [(1, 2), (20, 8), (5, 5)] {
+        let temp = TempDir::new().unwrap();
+        let placement = FakePlacement::default();
+        placement.seam().width = Some(answer);
+        let text = auto("min_width = 2, max_width = 8");
+        let mut runtime = runtime(temp.path(), &text, Some(&placement));
+        settle(&mut runtime);
+        assert_eq!(chosen(&events(&runtime)), vec![expected]);
+        assert_eq!(placement.seam().specs[0].keys.len(), expected as usize);
+    }
+}
+
+#[test]
+fn a_resumed_run_keeps_its_width_and_does_not_ask_again() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+    runtime.quit();
+    drop(runtime);
+
+    placement.seam().width = Some(3);
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    reloaded.set_fan_placement(Box::new(placement.clone()));
+    reloaded.load(spec(temp.path(), &text)).unwrap();
+    settle(&mut reloaded);
+
+    assert_eq!(chosen(&events(&reloaded)), vec![5]);
+    assert_eq!(placement.seam().asks.len(), 1, "the seam is asked once");
+    assert_eq!(reloaded.state(RUN).unwrap().placed.len(), 5);
+}
+
+#[test]
+fn a_local_auto_fan_is_the_smaller_of_its_max_and_the_setting() {
+    let _limit = LimitGuard::none();
+    for (limit, max, expected) in [(4u32, "max_width = 8", 4usize), (8, "max_width = 3", 3)] {
+        let temp = TempDir::new().unwrap();
+        let text = auto(&format!("min_width = 2, {max}"));
+        let limits = Limits {
+            fan_out_width: limit,
+            ..Limits::default()
+        };
+        let mut runtime = Runtime::new(limits, runner());
+        runtime.add(spec(temp.path(), &text)).unwrap();
+        settle(&mut runtime);
+        assert_eq!(chosen(&events(&runtime)), vec![expected as u32]);
+        assert_eq!(
+            started_each(&runtime),
+            (0..expected as u32).map(each).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            runtime.state(RUN).unwrap().lifecycle(),
+            Lifecycle::Ended(EndState::Succeeded)
+        );
+    }
+}
+
+#[test]
 fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
@@ -1420,6 +1733,17 @@ fn returned(key: NodeKey) -> FanNews {
         reason: "the job was cancelled".to_string(),
         lost: true,
     }
+}
+
+#[test]
+fn a_seam_that_does_not_choose_leaves_the_local_width() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+    assert_eq!(chosen(&events(&runtime)), vec![8]);
 }
 
 #[test]

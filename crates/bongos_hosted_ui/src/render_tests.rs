@@ -77,6 +77,7 @@ fn status_fixture() -> StatusData {
         slot: 2,
         at: NOW - 100,
         firing: None,
+        pick: None,
     };
     StatusData {
         settings,
@@ -115,6 +116,7 @@ fn status_fixture() -> StatusData {
         provenance: Provenance::Cache {
             at: Some(NOW - 600),
         },
+        job_budget: false,
     }
 }
 
@@ -297,6 +299,7 @@ fn one_read() -> bongos_hosted::dispatch::Records {
         repository: "app".into(),
         label: "ubuntu-24.04".into(),
         created_at: NOW,
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         branch_list: branch_list(&items),
         items,
         inputs: BTreeMap::new(),
@@ -353,6 +356,7 @@ fn the_window_and_the_word_agree_on_one_read() {
             pass: None,
             verify: None,
             provenance: Provenance::Live,
+            job_budget: false,
         },
         NOW,
     );
@@ -364,6 +368,7 @@ fn the_window_and_the_word_agree_on_one_read() {
         current_hash: Box::new(|_, _| None),
         live: Some(live),
         limits: Default::default(),
+        budget: Default::default(),
         now: 0,
         alerts: None,
     };
@@ -390,4 +395,25 @@ fn the_window_and_the_word_agree_on_one_read() {
         word_text.contains("live: implement: 1 of 4 live"),
         "{word_text}"
     );
+}
+
+#[test]
+fn the_status_buffer_shows_derived_caps_under_the_budget_and_todays_without() {
+    let mut data = status_fixture();
+    data.settings = HostedSettings::parse("schema = 1\n[caps]\nhosted_jobs = 40\n").unwrap();
+    data.kinds = vec![KindLive {
+        name: "build".to_string(),
+        cap: 3,
+        live: 2,
+    }];
+    data.job_budget = true;
+    let text = status_text(&data, NOW);
+    assert!(text.contains("account_jobs 40, reserve_jobs 8"), "{text}");
+    assert!(text.contains("total: 2 of 32 live"), "{text}");
+    assert!(text.contains("build: 2 of 22 live"), "{text}");
+
+    data.job_budget = false;
+    let text = status_text(&data, NOW);
+    assert!(text.contains("account_jobs 20, reserve_jobs 4"), "{text}");
+    assert!(text.contains("build: 2 of 3 live"), "{text}");
 }

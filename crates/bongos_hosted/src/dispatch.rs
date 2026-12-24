@@ -26,6 +26,13 @@
 //! any start. A rate limit of the provider before the record ends the pass with
 //! [`HOSTING_RATE_LIMIT`] in the record; one met by a dispatch call stops the dispatch calls after
 //! it. `--report` writes nothing and dispatches nothing.
+//!
+//! Under the job budget ([`PassOptions::budget`]) the caps come from
+//! [`bongos_hosted_model::budget::derive`] and the plan is the fair one. The record then also keeps
+//! each start's pick, the first sighting of each waiting unit, what waits and why, and the jobs
+//! live or pending. The lane records read are those of slots `1..=max(cap, high-water)`, where
+//! the high-water slot is the highest one a listed run that has not completed or a task claim
+//! names, so a job above a lowered cap stays in sight; lowering a cap never cancels a job.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -33,16 +40,17 @@ use crate::fan_pass::{self, FanStarted, FanWaiting};
 use crate::triggers::finished_firings;
 use crate::warm_pass::{self, WARM_WORKFLOW, WarmPass, WarmSeam};
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, RunInfo};
-use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::alerts::ALERTS_RECORD;
+use bongos_hosted_model::budget::{Derived, derive};
 use bongos_hosted_model::dispatch::{
-    Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput, RecentStart,
-    RunState, VerifyState, WorkItem, plan, workflow_file,
+    FairInput, Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput,
+    RecentStart, RunState, VerifyState, WaitReason, WorkClass, WorkItem, plan, workflow_file,
 };
 use bongos_hosted_model::fan::FAN_FILE;
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, TIMER_FILE, WARM_FILE, content_hash, fan_file, header_hash, lane_file,
 };
+use bongos_hosted_model::{HostedSettings, KindShare};
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use serde::{Deserialize, Serialize};
 
@@ -117,6 +125,8 @@ pub struct SeamInput<'a> {
     /// The runs of every lane workflow file the pass listed; `None` when a listing was cut short
     /// (a rate limit), so no seam judges a slot dead from it.
     pub runs: Option<&'a [RunInfo]>,
+    /// The hosted kinds whose lane runs the pass listed.
+    pub kinds: &'a [String],
 }
 
 /// What a seam did (or, with `health_actions` off or `--report`, would do).
@@ -140,6 +150,8 @@ pub struct SeamReport {
     pub lanes_seen: Option<Vec<LaneSeen>>,
     /// The ids of the fan requests the fans step removed ([`crate::fan_pass::clean_up`]).
     pub fans_deleted: Vec<String>,
+    /// The pool holds of dead hosted jobs the health step released, one line each.
+    pub holds_released: Vec<String>,
     /// Every line the watchers raised this pass ([`crate::watch`]).
     pub watch_alerts: Vec<WatchAlert>,
     /// The keys of the watcher lines whose stop the project's triggers have fired: those fired
@@ -233,6 +245,10 @@ pub struct PassOptions {
     pub call: CallOptions,
     /// Queue names whose records the pass's read also carries to `explain`.
     pub queues: Vec<String>,
+    /// The job budget (`github_lanes.job_budget`): caps come from
+    /// [`bongos_hosted_model::budget::derive`], the plan is the fair one and the record keeps what
+    /// waits, what is live and each start's pick. Off, the pass is as it was.
+    pub budget: bool,
 }
 
 /// A start the pass made, or meant to make.
@@ -245,6 +261,34 @@ pub struct StartEntry {
     /// The firing it carries, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub firing: Option<String>,
+    /// The unit the fair plan picked for this start (a fix item, firing or task id), for the job
+    /// to take first; cleared, as the firing is, when the dispatch fails.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pick: Option<String>,
+}
+
+/// When a pass first saw a unit of work waiting, by the pass's own clock.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UnitSeen {
+    /// The fix item, task or fan request id.
+    pub id: String,
+    /// Unix seconds.
+    pub at: u64,
+}
+
+/// A unit the fair plan left unstarted (or a fan it started only in part), and why.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Waiting {
+    pub id: String,
+    /// `fix`, `finish` or `step`.
+    pub class: String,
+    /// The lane kind; absent for a fan request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Unix seconds it has waited since, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    pub reason: String,
 }
 
 /// When a pass first saw a pause record (at its version).
@@ -329,6 +373,19 @@ pub struct PassRecord {
     /// The fan requests the plan held back, with the cap that held each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fan_waiting: Vec<FanWaiting>,
+    /// Job budget only: the first sighting of every unit seen waiting, kept across passes, so a
+    /// unit's age never depends on another reader's clock.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting_seen: Vec<UnitSeen>,
+    /// Job budget only: the units the plan left waiting, with why.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub waiting: Vec<Waiting>,
+    /// Job budget only: the hosted jobs live or pending (lane and branch jobs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live: Option<u32>,
+    /// Job budget only: the branch jobs live or pending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fan_live: Option<u32>,
     /// Warm profile to the tip of its warm repository's default branch at the last pass that
     /// fully evaluated it ([`crate::warm_pass`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -464,6 +521,37 @@ pub fn slot_engine(kind: &str, slot: u32) -> String {
     format!("hosted-{kind}-{slot}")
 }
 
+/// The kind and slot of a hosted engine id (`hosted-<kind>-<slot>`, [`slot_engine`]).
+pub fn engine_kind_slot(engine: &str) -> Option<(String, u32)> {
+    let rest = engine.strip_prefix("hosted-")?;
+    let (kind, slot) = rest.rsplit_once('-')?;
+    let slot: u32 = slot.parse().ok()?;
+    (!kind.is_empty()).then(|| (kind.to_string(), slot))
+}
+
+/// The unit the plan picked for `kind`'s job in `slot`, from the starts of `record` still pending:
+/// that of the latest start of the slot that carries one. `None` when the slot has no such start.
+pub fn pick_for(record: &PassRecord, kind: &str, slot: u32) -> Option<String> {
+    record
+        .pending
+        .iter()
+        .filter(|start| start.kind == kind && start.slot == slot)
+        .filter(|start| start.pick.is_some())
+        .max_by_key(|start| start.at)
+        .and_then(|start| start.pick.clone())
+}
+
+/// The unit the plan picked for the job of hosted engine `engine`, read fresh from the pass
+/// record. A record that is missing or cannot be read or parsed, an engine that is no hosted slot
+/// and a start with no pick all give `None`: the job then takes work as it does without a plan.
+pub fn planned_pick_of(store: &dyn PassStore, engine: &str) -> Option<String> {
+    let (kind, slot) = engine_kind_slot(engine)?;
+    let key = hosted(PASS_RECORD);
+    let records = store.read_fresh(std::slice::from_ref(&key)).ok()?;
+    let record = PassRecord::parse(&records.get(&key)?.body)?;
+    pick_for(&record, &kind, slot)
+}
+
 /// The run name a generated lane workflow gives a run of `kind` in `slot`.
 pub fn run_name(kind: &str, slot: u32) -> String {
     format!("bongos {kind}-{slot}")
@@ -500,16 +588,94 @@ pub fn verify_paths_for(kinds: &[String], fan_out: u32, warm: bool) -> Vec<Strin
     paths
 }
 
-/// The keys of the pass's read.
-fn key_set(options: &PassOptions, listed: &[String]) -> Vec<RecordKey> {
+/// The slots the plan uses of each kind: its cap, from [`derive`] under the job budget.
+fn kind_caps(options: &PassOptions, derived: Option<&Derived>) -> BTreeMap<String, u32> {
+    match derived {
+        Some(derived) => derived
+            .shares
+            .iter()
+            .map(|(kind, _, cap)| (kind.clone(), *cap))
+            .collect(),
+        None => options
+            .kinds
+            .iter()
+            .map(|kind| (kind.clone(), options.settings.caps.kind_cap(kind)))
+            .collect(),
+    }
+}
+
+/// The kind and slot `rest` (`<kind>-<slot>`) names, when its kind is one of `kinds`.
+fn kind_slot<'a>(rest: &str, kinds: &'a [String]) -> Option<(&'a str, u32)> {
+    let (kind, slot) = rest.rsplit_once('-')?;
+    let slot: u32 = slot.parse().ok()?;
+    let kind = kinds.iter().find(|name| *name == kind)?;
+    Some((kind.as_str(), slot))
+}
+
+/// The highest slot of each kind named by a listed run that has not completed or by a task
+/// claim's engine: a job above a lowered cap is still read, so nothing loses sight of it.
+pub fn high_water(records: &Records, runs: &[RunInfo], kinds: &[String]) -> BTreeMap<String, u32> {
+    let mut high: BTreeMap<String, u32> = BTreeMap::new();
+    let mut note = |found: Option<(&str, u32)>| {
+        if let Some((kind, slot)) = found {
+            let entry = high.entry(kind.to_string()).or_default();
+            *entry = (*entry).max(slot);
+        }
+    };
+    for run in runs {
+        if run_state(&run.status) != RunState::Completed {
+            note(
+                run.name
+                    .strip_prefix("bongos ")
+                    .and_then(|rest| kind_slot(rest, kinds)),
+            );
+        }
+    }
+    for (key, stored) in records {
+        let RecordKey::Task(_) = key else {
+            continue;
+        };
+        let Ok(table) = stored.body.parse::<toml::Table>() else {
+            continue;
+        };
+        if table.get("lane").and_then(|v| v.as_str()).is_none() {
+            continue;
+        }
+        note(
+            table
+                .get("engine")
+                .and_then(|v| v.as_str())
+                .and_then(|engine| engine.strip_prefix("hosted-"))
+                .and_then(|rest| kind_slot(rest, kinds)),
+        );
+    }
+    high
+}
+
+/// The slots read of each kind: `1..=max(cap, high-water)`.
+fn read_slots(caps: &BTreeMap<String, u32>, high: &BTreeMap<String, u32>) -> BTreeMap<String, u32> {
+    caps.iter()
+        .map(|(kind, cap)| {
+            let high = high.get(kind).copied().unwrap_or(0);
+            (kind.clone(), (*cap).max(high))
+        })
+        .collect()
+}
+
+/// The keys of the pass's read, with the lane records of `slots` of each kind.
+fn key_set(
+    options: &PassOptions,
+    listed: &[String],
+    slots: &BTreeMap<String, u32>,
+) -> Vec<RecordKey> {
     let mut keys: Vec<RecordKey> = options
         .task_ids
         .iter()
         .map(|id| RecordKey::Task(id.clone()))
         .collect();
     for kind in &options.kinds {
-        let cap = options.settings.caps.kind_cap(kind);
-        keys.extend((1..=cap).filter_map(|slot| lane_key(kind, slot)));
+        let last = slots.get(kind).copied().unwrap_or(0);
+        keys.extend((1..=last).filter_map(|slot| lane_key(kind, slot)));
     }
     let mut names: BTreeSet<String> = KNOWN_RECORDS.iter().map(|name| name.to_string()).collect();
     names.extend(listed.iter().cloned());
@@ -527,7 +693,8 @@ fn minutes_between(earlier: u64, later: u64) -> u32 {
     u32::try_from(later.saturating_sub(earlier) / 60).unwrap_or(u32::MAX)
 }
 
-pub(crate) fn run_state(status: &str) -> RunState {
+/// The state a listed run's `status` stands for; one not known is taken as in progress.
+pub fn run_state(status: &str) -> RunState {
     match status {
         "queued" | "requested" | "pending" => RunState::Queued,
         "waiting" => RunState::Waiting,
@@ -538,7 +705,7 @@ pub(crate) fn run_state(status: &str) -> RunState {
 }
 
 /// When a run was created, in unix seconds; `None` when its time cannot be read.
-pub(crate) fn run_created(run: &RunInfo) -> Option<u64> {
+pub fn run_created(run: &RunInfo) -> Option<u64> {
     chrono::DateTime::parse_from_rfc3339(&run.created_at)
         .ok()
         .and_then(|time| u64::try_from(time.timestamp()).ok())
@@ -620,7 +787,13 @@ fn verify_state_for(
             Some("the last verify failed".into()),
         ));
     }
-    for path in verify_paths_for(&options.kinds, options.settings.caps.fan_out, warm) {
+    // The plan's own fan cap: derived under the job budget.
+    let fan_out = if options.budget {
+        derive(&options.settings, &options.kinds).fan_out.number
+    } else {
+        options.settings.caps.fan_out
+    };
+    for path in verify_paths_for(&options.kinds, fan_out, warm) {
         let (Some(verified), Some(verified_content)) =
             (record.hashes.get(&path), record.contents.get(&path))
         else {
@@ -673,6 +846,90 @@ fn holds_task(records: &Records, kind: &str, slot: u32) -> bool {
         .and_then(|key| records.get(&key))
         .and_then(|stored| stored.body.parse::<toml::Table>().ok())
         .is_some_and(|table| table.get("task").and_then(|v| v.as_str()).is_some())
+}
+
+fn class_text(class: WorkClass) -> &'static str {
+    match class {
+        WorkClass::Fix => "fix",
+        WorkClass::Finish => "finish",
+        WorkClass::Step => "step",
+    }
+}
+
+fn wait_text(reason: WaitReason, kind: Option<&str>) -> String {
+    match (reason, kind) {
+        (WaitReason::KindCapFull, Some(kind)) => format!("cap of {kind} is full"),
+        (WaitReason::KindCapFull, None) => "its cap is full".to_string(),
+        (WaitReason::FanOutFull, _) => "fan_out is full".to_string(),
+        (WaitReason::LanesRoomFull, _) => "the lanes' room is full".to_string(),
+        (WaitReason::KeptForMinimums, _) => {
+            "the room left is kept for other kinds' minimums".to_string()
+        }
+        (WaitReason::FanRoomFull, _) => "total is full".to_string(),
+    }
+}
+
+/// The plan's waits as the record keeps them, each with its class and age.
+fn waiting_of(input: &PlanInput, planned: &Plan) -> Vec<Waiting> {
+    planned
+        .waits
+        .iter()
+        .map(|wait| {
+            let (class, since) = match &wait.kind {
+                Some(kind) => input
+                    .kinds
+                    .iter()
+                    .find(|k| &k.name == kind)
+                    .and_then(|k| k.explain.iter().find(|item| item.id == wait.id))
+                    // A unit of the kind that is no work item is its pending firing.
+                    .map_or((WorkClass::Finish, None), |item| (item.class, item.since)),
+                None => input
+                    .fans
+                    .iter()
+                    .find(|demand| demand.id == wait.id)
+                    .map_or((WorkClass::Step, None), |demand| {
+                        (demand.class, demand.since)
+                    }),
+            };
+            Waiting {
+                id: wait.id.clone(),
+                class: class_text(class).to_string(),
+                kind: wait.kind.clone(),
+                since,
+                reason: wait_text(wait.reason, wait.kind.as_deref()),
+            }
+        })
+        .collect()
+}
+
+/// The lane jobs live or pending: every slot a listed run that has not completed names (a ghost
+/// run excepted), above a lowered cap too, and every pending start no run shows yet.
+fn live_lane_jobs(
+    input: &PlanInput,
+    planned: &Plan,
+    pending: &[StartEntry],
+    kinds: &[String],
+) -> u32 {
+    let mut live: BTreeSet<(String, u32)> = BTreeSet::new();
+    for run in &input.runs {
+        if run.state == RunState::Completed
+            || planned
+                .ghosts
+                .iter()
+                .any(|ghost| ghost.run_name == run.name)
+        {
+            continue;
+        }
+        if let Some((kind, slot)) = run
+            .name
+            .strip_prefix("bongos ")
+            .and_then(|rest| kind_slot(rest, kinds))
+        {
+            live.insert((kind.to_string(), slot));
+        }
+    }
+    live.extend(pending.iter().map(|start| (start.kind.clone(), start.slot)));
+    u32::try_from(live.len()).unwrap_or(u32::MAX)
 }
 
 /// The lane jobs the plan counts as holding a job before it starts any: the listed runs not
@@ -742,27 +999,27 @@ pub fn run_pass(
     let now = options.now;
     let settings = &options.settings;
     let timing = &settings.timing;
+    // Under the job budget every cap comes from the derivation.
+    let derived = options.budget.then(|| derive(settings, &options.kinds));
+    let caps = kind_caps(options, derived.as_ref());
+    let mut slots = caps.clone();
 
     // A fresh read fetches; the list then sees the records that fetch mirrored, and the read of
     // the whole key set is the one the pass decides on.
     let first = store
-        .read_fresh(&key_set(options, &[]))
+        .read_fresh(&key_set(options, &[], &slots))
         .map_err(PassError::State)?;
     let listed = store.list_hosted().map_err(PassError::State)?;
-    let records = if listed
+    let mut records = if listed
         .iter()
         .all(|name| KNOWN_RECORDS.contains(&name.as_str()))
     {
         first
     } else {
         store
-            .read_fresh(&key_set(options, &listed))
+            .read_fresh(&key_set(options, &listed, &slots))
             .map_err(PassError::State)?
     };
-    let previous_stored = records.get(&hosted(PASS_RECORD));
-    let previous = previous_stored
-        .and_then(|stored| PassRecord::parse(&stored.body))
-        .unwrap_or_default();
 
     // The runs of every generated workflow file the pass starts.
     let mut runs = Vec::new();
@@ -809,6 +1066,22 @@ pub fn run_pass(
             }
         }
     }
+    // Under the job budget a job above a lowered cap is still read: its lane record joins the
+    // read, so the plan and the health step see it.
+    if options.budget {
+        let wanted = read_slots(&caps, &high_water(&records, &lane_runs, &options.kinds));
+        if wanted != slots {
+            slots = wanted;
+            records = store
+                .read_fresh(&key_set(options, &listed, &slots))
+                .map_err(PassError::State)?;
+        }
+    }
+    let records = records;
+    let previous_stored = records.get(&hosted(PASS_RECORD));
+    let previous = previous_stored
+        .and_then(|stored| PassRecord::parse(&stored.body))
+        .unwrap_or_default();
 
     // The warm runs, listed once beside the lane lists when the plan has a warm profile. A failed
     // or rate-limited listing means no warm decision and the unmodified total cap.
@@ -834,6 +1107,7 @@ pub fn run_pass(
         repo: &options.repo,
         call: &options.call,
         runs: (!rate_limited).then_some(lane_runs.as_slice()),
+        kinds: &options.kinds,
     };
     let mut seam = SeamReport::default();
     for report in [
@@ -855,6 +1129,7 @@ pub fn run_pass(
             seam.lanes_seen = report.lanes_seen;
         }
         seam.fans_deleted.extend(report.fans_deleted);
+        seam.holds_released.extend(report.holds_released);
         seam.watch_alerts.extend(report.watch_alerts);
         seam.stops_fired.extend(report.stops_fired);
         seam.watch_incomplete |= report.watch_incomplete;
@@ -866,7 +1141,7 @@ pub fn run_pass(
         &records
     } else {
         reread = store
-            .read_fresh(&key_set(options, &listed))
+            .read_fresh(&key_set(options, &listed, &slots))
             .map_err(PassError::State)?;
         &reread
     };
@@ -926,16 +1201,43 @@ pub fn run_pass(
     });
     let pause = pause_input(&records, pause_seen.as_ref(), now);
 
+    // Under the job budget each unit's age is its first sighting by a pass, kept in the record.
+    let mut waiting_seen: Vec<UnitSeen> = Vec::new();
+    let mut seen_at = |id: &str| -> u64 {
+        if let Some(seen) = waiting_seen.iter().find(|seen| seen.id == id) {
+            return seen.at;
+        }
+        let at = previous
+            .waiting_seen
+            .iter()
+            .find(|seen| seen.id == id)
+            .map_or(now, |seen| seen.at);
+        waiting_seen.push(UnitSeen {
+            id: id.to_string(),
+            at,
+        });
+        at
+    };
     let kinds: Vec<KindInput> = options
         .kinds
         .iter()
         .map(|kind| {
-            let cap = settings.caps.kind_cap(kind);
+            let cap = caps.get(kind).copied().unwrap_or(0);
+            let mut explain = explained.remove(kind).unwrap_or_default();
+            if options.budget {
+                for item in explain
+                    .iter_mut()
+                    .filter(|item| item.ready() && !item.id.is_empty())
+                {
+                    let at = seen_at(&item.id);
+                    item.since = item.since.or(Some(at));
+                }
+            }
             KindInput {
                 name: kind.clone(),
                 cap,
-                explain: explained.remove(kind).unwrap_or_default(),
-                lanes: (1..=cap)
+                explain,
+                lanes: (1..=slots.get(kind).copied().unwrap_or(cap))
                     .map(|slot| LaneRef {
                         slot,
                         holds_task: holds_task(&records, kind, slot),
@@ -944,6 +1246,32 @@ pub fn run_pass(
             }
         })
         .collect();
+    let mut fan_demands = fan_pass::demands(&fans);
+    if options.budget {
+        for demand in &mut fan_demands {
+            let at = seen_at(&demand.id);
+            demand.since = demand.since.or(Some(at));
+        }
+    }
+    let warm_live = warm_runs.as_deref().map_or(0, warm_pass::live_runs);
+    // A live warm run holds a job of the budget too: off the lanes' room first, then the fans'.
+    let fair = derived.as_ref().map(|derived| FairInput {
+        now,
+        aging_minutes: settings.caps.aging_minutes,
+        lanes_room: derived.lanes_room.saturating_sub(warm_live),
+        fan_room: derived
+            .fan_room
+            .number
+            .saturating_sub(warm_live.saturating_sub(derived.lanes_room)),
+        minimums: derived
+            .shares
+            .iter()
+            .filter_map(|(kind, share, _)| match share {
+                KindShare::Min(count) => Some((kind.clone(), *count)),
+                _ => None,
+            })
+            .collect(),
+    });
     let input = PlanInput {
         kinds,
         runs,
@@ -972,10 +1300,10 @@ pub fn run_pass(
             firings
         },
         // A live warm run holds a job: lanes never take its slot.
-        total_cap: settings
-            .caps
-            .total
-            .saturating_sub(warm_runs.as_deref().map_or(0, warm_pass::live_runs)),
+        total_cap: derived
+            .as_ref()
+            .map_or(settings.caps.total, |derived| derived.total.number)
+            .saturating_sub(warm_live),
         trigger_kind: settings.trigger_kind.clone(),
         switches: settings.switches,
         start_grace_minutes: timing.start_grace_minutes,
@@ -985,9 +1313,12 @@ pub fn run_pass(
         pause,
         // `--report` plans as a pass would, to say what it would start; nothing is dispatched.
         report_only: rate_limited,
-        fans: fan_pass::demands(&fans),
+        fans: fan_demands,
         fan_live: fan_pass::live(&fans),
-        fan_cap: settings.caps.fan_out,
+        fan_cap: derived
+            .as_ref()
+            .map_or(settings.caps.fan_out, |derived| derived.fan_out.number),
+        fair,
     };
     let mut planned = if rate_limited {
         Plan::default()
@@ -1000,19 +1331,37 @@ pub fn run_pass(
 
     // The starts, each with the firing the plan consumed for it (the first start of the trigger
     // kind when the plan fired one).
+    // Under the fair plan a firing goes with the start its pick names.
     let mut fired = planned.fired.iter();
     let starts: Vec<StartEntry> = planned
         .starts
         .iter()
-        .map(|start| StartEntry {
-            kind: start.kind.clone(),
-            slot: start.slot,
-            at: now,
-            firing: if Some(&start.kind) == settings.trigger_kind.as_ref() {
+        .map(|start| {
+            let pick = planned
+                .picks
+                .iter()
+                .find(|pick| pick.kind == start.kind && pick.slot == start.slot)
+                .map(|pick| pick.id.clone());
+            let firing = if input.fair.is_some() {
+                pick.as_ref().and_then(|id| {
+                    planned
+                        .fired
+                        .iter()
+                        .find(|firing| &firing.id == id)
+                        .map(|firing| firing.id.clone())
+                })
+            } else if Some(&start.kind) == settings.trigger_kind.as_ref() {
                 fired.next().map(|firing| firing.id.clone())
             } else {
                 None
-            },
+            };
+            StartEntry {
+                kind: start.kind.clone(),
+                slot: start.slot,
+                at: now,
+                firing,
+                pick,
+            }
         })
         .collect();
 
@@ -1089,9 +1438,9 @@ pub fn run_pass(
                 now,
                 runs,
                 recorded_tips: &previous.warm_tips,
-                free_jobs: settings
-                    .caps
-                    .total
+                free_jobs: derived
+                    .as_ref()
+                    .map_or(settings.caps.total, |derived| derived.total.number)
                     .saturating_sub(warm_pass::live_runs(runs))
                     .saturating_sub(used),
                 report_only: options.report_only,
@@ -1138,12 +1487,34 @@ pub fn run_pass(
     // Each fan the plan started is marked by a swap before the record and before its dispatch:
     // a pass that dies after the mark leaves the indexes `dispatched`, which the driver's grace
     // rule recovers.
-    let (mut fan_started, mark_notes) =
-        fan_pass::mark(store, forge, options, &fans, &planned.fan_starts);
+    let (mut fan_started, mark_notes) = fan_pass::mark_parts(
+        store,
+        forge,
+        options,
+        &fans,
+        &planned.fan_starts,
+        &planned.fan_counts,
+    );
     skipped.extend(mark_notes.iter().cloned());
     report.seams.notes.extend(mark_notes);
     let mut pending = carried;
     pending.extend(starts.iter().cloned());
+    let (waiting, live, fan_live) = if options.budget {
+        let lane_live = live_lane_jobs(&input, &planned, &pending, &options.kinds);
+        let fan_live = input.fan_live.saturating_add(
+            fan_started
+                .iter()
+                .map(|fan| u32::try_from(fan.indexes.len()).unwrap_or(u32::MAX))
+                .fold(0u32, u32::saturating_add),
+        );
+        (
+            waiting_of(&input, &planned),
+            Some(lane_live.saturating_add(fan_live)),
+            Some(fan_live),
+        )
+    } else {
+        (Vec::new(), None, None)
+    };
     let record = PassRecord {
         at: now,
         started: starts.clone(),
@@ -1173,6 +1544,10 @@ pub fn run_pass(
         firings_deleted: deleted,
         fan_started: fan_started.clone(),
         fan_waiting,
+        waiting_seen,
+        waiting,
+        live,
+        fan_live,
         warm_tips,
         stops_fired: report.seams.stops_fired.clone(),
     };
@@ -1262,13 +1637,14 @@ fn release_failed_firings(store: &dyn PassStore, report: &mut PassReport) {
         }
     }
     for (failed, _) in &report.failed {
-        if failed.firing.is_none() {
+        if failed.firing.is_none() && failed.pick.is_none() {
             continue;
         }
         for pending in record.pending.iter_mut().filter(|pending| {
             pending.kind == failed.kind && pending.slot == failed.slot && pending.at == failed.at
         }) {
             pending.firing = None;
+            pending.pick = None;
             changed = true;
         }
     }
@@ -1380,6 +1756,9 @@ impl PassReport {
         }
         for canceled in &self.seams.canceled {
             line(format!("canceled: {canceled}"));
+        }
+        for released in &self.seams.holds_released {
+            line(format!("released hold: {released}"));
         }
         for note in &self.seams.notes {
             line(note.clone());

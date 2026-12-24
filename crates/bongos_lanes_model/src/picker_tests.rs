@@ -2683,6 +2683,7 @@ fn claim_candidates_omit_a_held_task() {
         &table,
         &lane("build", 1),
         &PickOptions::default(),
+        None,
     );
     assert_eq!(free.len(), 2);
     let held = claim_candidates(
@@ -2691,6 +2692,111 @@ fn claim_candidates_omit_a_held_task() {
         &table,
         &lane("build", 1),
         &fix_hold("a", false),
+        None,
     );
     assert_eq!(held, vec![id("b")]);
+}
+
+#[test]
+fn the_pick_goes_to_the_planned_task_when_the_lane_can_take_it() {
+    let flat = graph(&["a", "b"], vec![w("a"), w("b")]);
+    let table = builds(1);
+    let state = LanesState::default();
+    let opts = PickOptions::default();
+    let picked_by = |planned: Option<&str>| {
+        picked(&pick_planned(
+            &flat,
+            &state,
+            &table,
+            &lane("build", 1),
+            &opts,
+            planned,
+        ))
+    };
+    let best = picked(&pick(&flat, &state, &table, &lane("build", 1), &opts));
+    assert_eq!(picked_by(None), best);
+    assert_eq!(picked_by(Some("gone")), best);
+    assert_eq!(picked_by(Some("b")), pair("b", "w"));
+    assert_eq!(picked_by(Some("a")), pair("a", "w"));
+}
+
+#[test]
+fn a_planned_task_is_claimed_ahead_of_a_higher_ranked_one() {
+    let flat = graph(&["a", "b"], vec![w("a"), w("b")]);
+    let table = builds(1);
+    let state = LanesState::default();
+    let candidates = |planned: Option<&str>| {
+        claim_candidates(
+            &flat,
+            &state,
+            &table,
+            &lane("build", 1),
+            &PickOptions::default(),
+            planned,
+        )
+    };
+    let ranked = candidates(None);
+    assert_eq!(ranked, vec![id("a"), id("b")]);
+    assert_eq!(candidates(Some("b")), vec![id("b"), id("a")]);
+    // The planned unit may name the leaf under a candidate owner.
+    let groups = graph(
+        &["A", "B"],
+        vec![
+            PickTask::group("A", &["a1"]),
+            w("a1"),
+            PickTask::group("B", &["b1"]),
+            w("b1"),
+        ],
+    );
+    let leaf = claim_candidates(
+        &groups,
+        &state,
+        &table,
+        &lane("build", 1),
+        &PickOptions::default(),
+        Some("b1"),
+    );
+    assert_eq!(leaf.first(), Some(&id("B")));
+}
+
+#[test]
+fn a_planned_task_that_is_not_a_candidate_keeps_the_order() {
+    let graph = graph(&["a", "b"], vec![w("a"), w("b")]);
+    let table = builds(1);
+    let state = LanesState::default();
+    let ranked = claim_candidates(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &PickOptions::default(),
+        None,
+    );
+    let planned = claim_candidates(
+        &graph,
+        &state,
+        &table,
+        &lane("build", 1),
+        &PickOptions::default(),
+        Some("gone"),
+    );
+    assert_eq!(planned, ranked);
+}
+
+#[test]
+fn prefer_first_moves_the_planned_id_to_the_front_and_keeps_the_rest_in_order() {
+    let list = vec![id("a"), id("b"), id("c")];
+    assert_eq!(
+        prefer_first(list.clone(), Some(&id("c"))),
+        vec![id("c"), id("a"), id("b")]
+    );
+    assert_eq!(prefer_first(list.clone(), Some(&id("a"))), list);
+}
+
+#[test]
+fn prefer_first_with_an_absent_planned_id_keeps_the_order() {
+    let list = vec![id("a"), id("b"), id("c")];
+    assert_eq!(prefer_first(list.clone(), None), list);
+    assert_eq!(prefer_first(list.clone(), Some(&id("z"))), list);
+    assert_eq!(prefer_first(Vec::<TaskId>::new(), Some(&id("z"))), vec![]);
 }

@@ -51,7 +51,7 @@ use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
 use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
 use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
-use bongos_hosted_model::dispatch::WorkItem;
+use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::plan::HostedPlan;
@@ -330,6 +330,24 @@ pub struct PassTriggers {
 /// Builds the trigger step of the dispatcher pass; `None` runs the pass with no trigger step.
 pub type PassTriggersFactory = Rc<dyn Fn(PassTriggersRequest, &mut App) -> Option<PassTriggers>>;
 
+/// What the dead-hold step of the dispatcher pass is built from: the project and the pools file
+/// at the commit the pass reads.
+pub struct PassHoldsRequest {
+    pub project: String,
+    /// The text of the pools file ([`POOLS_DEFINITIONS_FILE`]) at that commit; empty when there is
+    /// none.
+    pub pools_text: String,
+}
+
+/// The pass's dead-hold step: releases the pool holds of hosted jobs whose run is gone. It runs on
+/// the pass's own thread, in the health step after the give-backs, over the pass's store.
+pub trait PassHolds: Send {
+    fn release(&mut self, store: &dyn PassStore, input: &SeamInput) -> SeamReport;
+}
+
+/// Builds the dead-hold step of the dispatcher pass; `None` runs the pass with no such step.
+pub type PassHoldsFactory = Rc<dyn Fn(PassHoldsRequest, &mut App) -> Option<Box<dyn PassHolds>>>;
+
 /// What the watchers step of the dispatcher pass judges with: the watcher declarations in force at
 /// the commit the pass reads (or why they could not be read) and the thresholds they override.
 pub struct PassWatchRules {
@@ -438,6 +456,7 @@ struct HostedHooks {
     preflight: Option<RunnerPreflight>,
     verify: Option<RunnerVerify>,
     pass_triggers: Option<PassTriggersFactory>,
+    pass_holds: Option<PassHoldsFactory>,
     pass_queues: Option<PassQueuesFactory>,
     pass_watch: Option<PassWatchFactory>,
     stop_sink: Option<StopSinkFactory>,
@@ -470,6 +489,12 @@ pub fn set_runner_verify(verify: RunnerVerify, cx: &mut App) {
 /// this one, sweeps the timers and the push triggers).
 pub fn set_pass_triggers(factory: PassTriggersFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_triggers = Some(factory);
+}
+
+/// Sets what builds the dead-hold step of the dispatcher pass (the pools crate, which sits above
+/// this one, owns the pool records and their declarations).
+pub fn set_pass_holds(factory: PassHoldsFactory, cx: &mut App) {
+    cx.default_global::<HostedHooks>().pass_holds = Some(factory);
 }
 
 /// Sets what names the queues the dispatcher pass reads for the links of their fixes (the pools
@@ -591,7 +616,7 @@ fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
     cx.spawn(async move |cx| {
         use futures::StreamExt as _;
         while events.next().await.is_some() {
-            let read = hosted_settings_readable(&repo).await;
+            let read = hosted_settings_readable(&repo, job_budget_async(&cx)).await;
             cx.update(|cx| hosted_settings_read_kept(&project, read, cx));
         }
     })
@@ -600,29 +625,76 @@ fn watch_hosted_settings(repo: &ProjectRepo, cx: &mut App) {
 
 /// The hosted settings of `repo` at the commit it shows; `None` when there are none or they
 /// cannot be read.
-async fn hosted_settings_shown(repo: &ProjectRepo) -> Option<HostedSettings> {
-    hosted_settings_readable(repo).await.flatten()
+async fn hosted_settings_shown(repo: &ProjectRepo, budget: bool) -> Option<HostedSettings> {
+    hosted_settings_readable(repo, budget).await.flatten()
 }
 
 /// The hosted settings of `repo` at the commit it shows: `Some(None)` when the project has none,
 /// and `None` when they cannot be read (no commit, a failed read, a file that does not parse), so
 /// the observers keep the last good settings rather than lose the engine-only secrets.
-async fn hosted_settings_readable(repo: &ProjectRepo) -> Option<Option<HostedSettings>> {
+async fn hosted_settings_readable(
+    repo: &ProjectRepo,
+    budget: bool,
+) -> Option<Option<HostedSettings>> {
     let commit = repo.shown_commit().await.ok()?.0;
     let path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let text = file_at(repo, &commit, &path).await.ok()?;
-    settings_of_file_placed(text.as_deref())
+    settings_of_file_placed(text.as_deref(), budget)
+}
+
+/// Whether `github_lanes.job_budget` is on; on when no settings are registered, as the default
+/// has it.
+pub fn job_budget(cx: &App) -> bool {
+    GithubLanesSettings::try_get(cx).is_none_or(|settings| settings.job_budget)
+}
+
+pub(crate) fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
+    cx.update(|cx| job_budget(cx))
+}
+
+/// The most branches one fan-out may start and the name of the setting behind it: the settings'
+/// own limit, or under the job budget the derived one (which no kind list changes).
+pub(crate) fn spread_limit_of(settings: &HostedSettings, budget: bool) -> (u32, String) {
+    let (written, name) = settings.spread_limit();
+    if !budget {
+        return (written, name.to_string());
+    }
+    let derived = bongos_hosted_model::budget::derive(settings, &[])
+        .spread_limit
+        .number;
+    let name = if derived == written {
+        name
+    } else {
+        "caps.hosted_jobs"
+    };
+    (derived, name.to_string())
+}
+
+/// The cap on fan jobs: `caps.fan_out`, or under the job budget the derived one.
+pub(crate) fn fan_out_of(settings: &HostedSettings, budget: bool) -> u32 {
+    if budget {
+        bongos_hosted_model::budget::derive(settings, &[])
+            .fan_out
+            .number
+    } else {
+        settings.caps.fan_out
+    }
 }
 
 /// [`settings_of_file`], and the spread limit the workflow validator checks is set from the
 /// result: cleared when there is no file or it does not parse.
-pub(crate) fn settings_of_file_placed(text: Option<&str>) -> Option<Option<HostedSettings>> {
+///
+/// With the job budget on (`budget`) the limit is the derived one ([`spread_limit_of`]).
+pub(crate) fn settings_of_file_placed(
+    text: Option<&str>,
+    budget: bool,
+) -> Option<Option<HostedSettings>> {
     let read = settings_of_file(text);
     let limit = read.as_ref().and_then(Option::as_ref).map(|settings| {
-        let (max_branches, setting) = settings.spread_limit();
+        let (max_branches, setting) = spread_limit_of(settings, budget);
         bongos_workflow::fan_placement::SpreadLimit {
             max_branches,
-            setting: setting.to_string(),
+            setting,
             work_minutes: Some((settings.fan.job_minutes, "fan.job_minutes".to_string())),
         }
     });
@@ -656,6 +728,9 @@ pub const TRIGGERS_DEFINITIONS_FILE: &str = "triggers/triggers.toml";
 
 /// The file of the queues, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
 pub const QUEUES_DEFINITIONS_FILE: &str = "queues/queues.toml";
+
+/// The file of the pools, inside [`DEFINITIONS_DIR`] (the pools crate names it too).
+pub const POOLS_DEFINITIONS_FILE: &str = "pools/pools.toml";
 
 /// The text of the triggers file at `commit`; empty when there is none or it cannot be read.
 async fn triggers_text_at(repo: &ProjectRepo, commit: &str) -> String {
@@ -746,12 +821,12 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             bail!(AUTHORITY_REFUSAL);
         }
         let project = repo.location().id.clone();
-        let read = hosted_settings_readable(&repo).await;
+        let read = hosted_settings_readable(&repo, job_budget_async(&cx)).await;
         cx.update(|cx| {
             hosted_settings_read_kept(&project, read, cx);
             watch_hosted_settings(&repo, cx);
         });
-        let loaded = load(&repo, true).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
         cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
         // What the evidence of this job's runs is scrubbed of: the job's secrets and the
         // private repositories' names.
@@ -834,7 +909,7 @@ fn fan_conditions(repo: &ProjectRepo, loaded: &Loaded, cx: &App) -> crate::fan_s
         remote: bongos_work_engine::branch_sync::shares_remotely(Some(repo)),
         fan_out_setting: GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.fan_out),
         dispatch: loaded.hosted.switches.dispatch,
-        fan_cap: loaded.hosted.caps.fan_out,
+        fan_cap: fan_out_of(&loaded.hosted, job_budget(cx)),
     }
 }
 
@@ -860,6 +935,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
         return;
     };
     let settings = loaded.hosted.clone();
+    let budget = job_budget(cx);
     let workflows = workflow_repository(loaded);
     let tokens: BTreeMap<String, String> = loaded
         .plan
@@ -906,7 +982,9 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
                     settings,
                     label: label.to_string(),
                     driver: HostedRun::from_env(),
+                    class: bongos_hosted_model::dispatch::WorkClass::Step,
                     tick: crate::fan_seam::DEFAULT_TICK,
+                    budget,
                 },
                 parts,
             )
@@ -1504,7 +1582,9 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         if let Ok(Some(held)) = &held {
             tasks.push(held.task.clone());
         }
-        let settings = hosted_settings_shown(&repo).await.unwrap_or_default();
+        let settings = hosted_settings_shown(&repo, job_budget_async(&cx))
+            .await
+            .unwrap_or_default();
         let project = repo.location().id.clone();
         let (targets, kept) = cx.update(|cx| {
             let mut targets = BTreeMap::new();
@@ -1834,7 +1914,7 @@ fn progress(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Valu
             }
             None => None,
         };
-        let interval = hosted_settings_shown(&repo)
+        let interval = hosted_settings_shown(&repo, job_budget_async(&cx))
             .await
             .unwrap_or_default()
             .timing
@@ -2285,7 +2365,7 @@ fn evidence_write(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Resul
     let executor = cx.background_executor().clone();
     cx.spawn(async move |cx| {
         // Off does nothing: the setting is read before the authority or the remote is.
-        let healing = hosted_settings_shown(&repo)
+        let healing = hosted_settings_shown(&repo, job_budget_async(&cx))
             .await
             .unwrap_or_default()
             .self_healing;
@@ -2384,7 +2464,7 @@ fn runs_of_lane(
 fn healing(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let kind = payload["kind"].as_str().map(str::to_string);
     cx.spawn(async move |cx| {
-        let enabled = hosted_settings_shown(&repo)
+        let enabled = hosted_settings_shown(&repo, job_budget_async(&cx))
             .await
             .unwrap_or_default()
             .self_healing
@@ -2646,6 +2726,51 @@ fn claim_firing_verb(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
             Err(why) => json!({ "claimed": false, "trigger": null, "why": format!("{why:?}") }),
         };
         Ok(json!({ "message": message.to_string() }))
+    })
+}
+
+/// The unit the pass planned for this job's slot, as a job under the job budget takes it. With the
+/// budget off nothing is read and the plan is ignored. A record that cannot be read gives no pick.
+pub(crate) fn pick_under_budget(
+    budget: bool,
+    store: &dyn PassStore,
+    engine: &str,
+) -> Option<String> {
+    budget
+        .then(|| bongos_hosted::dispatch::planned_pick_of(store, engine))
+        .flatten()
+}
+
+/// `github planned-pick`: reads the pick of this job's start in the pass record (`hosted/pass`,
+/// read fresh from the remote) and hands it to the lane before its start, to the pick and every
+/// pick extension ([`crate::PlannedPick`]). The answer's message is `{"pick": <id or null>}`;
+/// every failure, a missing record and the job budget being off answer no pick, which leaves the
+/// lane taking work as it did before.
+fn planned_pick(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    let budget = job_budget(cx);
+    let remote = if budget {
+        crate::host::remote_authority(&repo, cx).ok().flatten()
+    } else {
+        None
+    };
+    cx.spawn(async move |cx| {
+        let pick = match remote {
+            Some(remote) => {
+                let engine = remote.engine.as_str().to_string();
+                let (tx, rx) = futures::channel::oneshot::channel();
+                std::thread::spawn(move || {
+                    let store = PassState {
+                        state: remote.state,
+                        code: None,
+                    };
+                    tx.send(pick_under_budget(true, &store, &engine)).ok();
+                });
+                rx.await.ok().flatten()
+            }
+            None => None,
+        };
+        cx.update(|cx| crate::PlannedPick::set(pick.clone(), cx));
+        Ok(json!({ "message": json!({ "pick": pick }).to_string() }))
     })
 }
 
@@ -3155,6 +3280,10 @@ struct HostSeams {
     merged: HostMerged,
     /// The trigger step, when the pools crate gave one.
     triggers: Option<PassTriggers>,
+    /// The dead-hold step, when the pools crate gave one.
+    holds: Option<Box<dyn PassHolds>>,
+    /// The job budget (`github_lanes.job_budget`): off, the dead-hold step never runs.
+    budget: bool,
     /// The warm step's view of the code repositories; `None` when the plan has no warm profile.
     warm: Option<HostWarm>,
 }
@@ -3299,7 +3428,14 @@ impl bongos_hosted::warm_pass::WarmSeam for HostWarm {
 
 impl PassSeams for HostSeams {
     fn health(&mut self, input: &SeamInput) -> SeamReport {
-        bongos_hosted::health::give_back(&mut self.health, input)
+        let report = bongos_hosted::health::give_back(&mut self.health, input);
+        health_step(
+            report,
+            self.holds.as_deref_mut(),
+            self.budget,
+            &self.fans,
+            input,
+        )
     }
 
     fn fans(&mut self, input: &SeamInput) -> SeamReport {
@@ -3330,6 +3466,25 @@ impl PassSeams for HostSeams {
             .as_mut()
             .map(|warm| warm as &mut dyn bongos_hosted::warm_pass::WarmSeam)
     }
+}
+
+/// The health step's report `given` with the dead-hold step's, which runs after the give-backs
+/// over `store`; with no dead-hold step (the pools crate not installed or off), or with the job
+/// budget (`budget`, `github_lanes.job_budget`) off, `given` alone: the step reads and writes
+/// nothing then.
+pub(crate) fn health_step(
+    mut given: SeamReport,
+    holds: Option<&mut (dyn PassHolds + 'static)>,
+    budget: bool,
+    store: &dyn PassStore,
+    input: &SeamInput,
+) -> SeamReport {
+    if let Some(holds) = holds.filter(|_| budget) {
+        let released = holds.release(store, input);
+        given.holds_released.extend(released.holds_released);
+        given.notes.extend(released.notes);
+    }
+    given
 }
 
 /// The watchers step of a pass: the stall and overrun watchers over the hosted lanes' progress
@@ -3485,24 +3640,47 @@ struct QueueViewItem {
     item: bongos_pools_model::Item,
 }
 
+/// A fix item that is free for a kind.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FreeFix {
+    /// The item id.
+    pub(crate) id: String,
+    /// When it was pushed, in unix seconds; `None` when its stamp is not a date.
+    pub(crate) pushed_at: Option<u64>,
+}
+
 /// What the links of the read queues say for one plan.
 #[derive(Default)]
 pub(crate) struct QueueFixes {
     /// The wait reason of each task a live fix holds.
     pub(crate) holds: BTreeMap<bongos_lanes_model::TaskId, bongos_lanes_model::WaitReason>,
-    /// How many free fixes each hosted kind would take.
-    pub(crate) ready: BTreeMap<String, usize>,
+    /// The free fixes each hosted kind would take, in the order of the queues read.
+    pub(crate) ready: BTreeMap<String, Vec<FreeFix>>,
     /// The report's line for each waiting or free fix and each record that could not be read.
     pub(crate) lines: Vec<String>,
 }
 
+/// What a hosted line adds for an item with paths: the hosted pass knows no files a group
+/// changed, so a path never made it wait.
+fn paths_note(item: &bongos_pools_model::Item) -> &'static str {
+    if item.paths.is_empty() {
+        ""
+    } else {
+        "; paths not checked here"
+    }
+}
+
 /// Plans the links of the queue records of `queues` in `records` over `graph`. A record that
 /// cannot be parsed is skipped and named; a fix is free when the links let it go, nothing holds
-/// it and no `after` item of it is outside what was read (as a remote take judges it).
+/// it and no `after` item of it is outside what was read (as a remote take judges it). `parked`
+/// leaves count as parked and `moving` tasks (claimed by a lane, a hosted job's say) as started,
+/// since this engine's graph sees neither.
 pub(crate) fn queue_fixes(
     queues: &HostedQueues,
     records: &Records,
     graph: &bongos_lanes_model::PickGraph,
+    parked: BTreeSet<bongos_lanes_model::TaskId>,
+    moving: BTreeSet<bongos_lanes_model::TaskId>,
 ) -> QueueFixes {
     use bongos_pools_model::links::item_name;
     use bongos_pools_model::{ItemStanding, LinkKind};
@@ -3525,7 +3703,7 @@ pub(crate) fn queue_fixes(
     }
     let items: Vec<bongos_pools_model::Item> =
         read.iter().map(|(_, entry)| entry.item.clone()).collect();
-    let plan = crate::fix_facts::queue_plan(graph, &items);
+    let plan = crate::fix_facts::queue_plan_claimed(graph, &items, parked, moving);
     fixes.holds = crate::fix_facts::fix_holds(&plan);
     let known: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     for (queue, entry) in &read {
@@ -3534,9 +3712,11 @@ pub(crate) fn queue_fixes(
         match plan.items.get(&item.id) {
             Some(ItemStanding::Waits(waits)) => {
                 let reasons: Vec<String> = waits.iter().map(ToString::to_string).collect();
-                fixes
-                    .lines
-                    .push(format!("{name} waits: {}", reasons.join(", ")));
+                fixes.lines.push(format!(
+                    "{name} waits: {}{}",
+                    reasons.join(", "),
+                    paths_note(item)
+                ));
             }
             Some(ItemStanding::Pickable) if entry.holder.is_none() && item.is_takeable() => {
                 if item
@@ -3555,19 +3735,73 @@ pub(crate) fn queue_fixes(
                     .filter(|(_, pulled)| pulled.contains(queue))
                     .map(|(kind, _)| kind.as_str())
                     .collect();
+                let pushed_at = chrono::DateTime::parse_from_rfc3339(&item.pushed.at)
+                    .ok()
+                    .and_then(|at| u64::try_from(at.timestamp()).ok());
                 for kind in &kinds {
-                    *fixes.ready.entry(kind.to_string()).or_default() += 1;
+                    fixes
+                        .ready
+                        .entry(kind.to_string())
+                        .or_default()
+                        .push(FreeFix {
+                            id: item.id.clone(),
+                            pushed_at,
+                        });
                 }
                 if !kinds.is_empty() {
-                    fixes
-                        .lines
-                        .push(format!("{name} is free for {}", kinds.join(", ")));
+                    fixes.lines.push(format!(
+                        "{name} is free for {}{}",
+                        kinds.join(", "),
+                        paths_note(item)
+                    ));
                 }
             }
             _ => {}
         }
     }
     fixes
+}
+
+/// The work item of a free fix: a `Fix`, aged from when it was pushed.
+pub(crate) fn free_fix_item(fix: &FreeFix) -> WorkItem {
+    WorkItem {
+        id: fix.id.clone(),
+        class: WorkClass::Fix,
+        since: fix.pushed_at,
+        ..WorkItem::default()
+    }
+}
+
+/// The work item of an assignment: a `Finish` when every leaf under its task (the owner it
+/// changes, else the assigned task) is finished, otherwise a `Step`. Its `since` is left to the
+/// pass, which fills it from the first sighting of the id.
+pub(crate) fn assignment_item(
+    graph: &bongos_lanes_model::PickGraph,
+    assignment: &bongos_lanes_model::Assignment,
+) -> WorkItem {
+    use bongos_lanes_model::AssignedWork;
+    let task = match &assignment.work {
+        AssignedWork::Leaf { task, .. } => Some(task),
+        AssignedWork::Extension { task, .. } => task.as_ref(),
+    };
+    let owner = assignment
+        .owner_change
+        .first()
+        .map(|change| &change.task)
+        .or(task);
+    let finished = owner.is_some_and(|owner| {
+        let leaves = graph.leaves_under(owner);
+        !leaves.is_empty() && leaves.iter().all(|leaf| leaf.is_finished())
+    });
+    WorkItem {
+        id: task.map_or_else(|| assignment.workflow.clone(), |task| task.0.clone()),
+        class: if finished {
+            WorkClass::Finish
+        } else {
+            WorkClass::Step
+        },
+        ..WorkItem::default()
+    }
 }
 
 /// What `explain` assigns to each hosted kind over the records of one pass: every remote claim
@@ -3602,6 +3836,7 @@ pub(crate) fn hosted_explain(
         let graph = rebuilt.as_ref().unwrap_or(&lanes.graph);
         let mut claimed = BTreeMap::new();
         let mut holders = BTreeMap::new();
+        let mut parked = BTreeSet::new();
         for (key, stored) in records {
             let RecordKey::Task(id) = key else {
                 continue;
@@ -3624,6 +3859,12 @@ pub(crate) fn hosted_explain(
                     },
                 );
             } else if claim.state == Some(OwnerState::Halted) {
+                parked.extend(
+                    graph
+                        .leaves_under(&task)
+                        .into_iter()
+                        .map(|leaf| leaf.id.clone()),
+                );
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
             } else if claim.released_done(crate::remote_claims::leaves_now(graph, &task).as_ref()) {
                 claimed.insert(
@@ -3632,7 +3873,8 @@ pub(crate) fn hosted_explain(
                 );
             }
         }
-        let fixes = queue_fixes(&queues, records, graph);
+        let moving: BTreeSet<TaskId> = holders.keys().cloned().collect();
+        let fixes = queue_fixes(&queues, records, graph, parked, moving);
         *queues
             .lines
             .lock()
@@ -3677,13 +3919,21 @@ pub(crate) fn hosted_explain(
                 let mut items: Vec<WorkItem> = dry
                     .per_lane
                     .iter()
-                    .filter(|(lane, outcome)| {
-                        &lane.kind == kind && matches!(outcome, PickOutcome::Assign(_))
+                    .filter(|(lane, _)| &lane.kind == kind)
+                    .filter_map(|(_, outcome)| match outcome {
+                        PickOutcome::Assign(assignment) => Some(assignment),
+                        _ => None,
                     })
-                    .map(|_| WorkItem::default())
+                    .map(|assignment| assignment_item(graph, assignment))
                     .collect();
-                let free = fixes.ready.get(kind).copied().unwrap_or(0);
-                items.extend(std::iter::repeat_n(WorkItem::default(), free));
+                items.extend(
+                    fixes
+                        .ready
+                        .get(kind)
+                        .into_iter()
+                        .flatten()
+                        .map(free_fix_item),
+                );
                 (kind.clone(), items)
             })
             .collect()
@@ -3715,12 +3965,12 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             system.settled().await;
         }
         let project = repo.location().id.clone();
-        let settings = hosted_settings_shown(&repo).await;
+        let settings = hosted_settings_shown(&repo, job_budget_async(&cx)).await;
         cx.update(|cx| {
             hosted_settings_read(&project, settings, cx);
             watch_hosted_settings(&repo, cx);
         });
-        let loaded = load(&repo, true).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
         let (mut lanes, mut tree) =
             crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
         // The results live in the engines' work stores, not in the definitions: the tasks' remote
@@ -3776,12 +4026,13 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let merged_found = Arc::new(std::sync::Mutex::new(Vec::new()));
         // Only the dispatcher pass sweeps the triggers of a hosted project.
         let shown = repo.shown_commit().await.map(|shown| shown.0);
-        let (triggers_text, queues_text) = match &shown {
+        let (triggers_text, queues_text, pools_text) = match &shown {
             Ok(commit) => (
                 triggers_text_at(&repo, commit).await,
                 definitions_text_at(&repo, commit, QUEUES_DEFINITIONS_FILE).await,
+                definitions_text_at(&repo, commit, POOLS_DEFINITIONS_FILE).await,
             ),
-            Err(_) => (String::new(), String::new()),
+            Err(_) => (String::new(), String::new(), String::new()),
         };
         // The watcher declarations in force at that commit.
         let watcher_files = match &shown {
@@ -3835,6 +4086,22 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
         });
+        // The health step also releases the pool holds of hosted jobs that died, only with the job
+        // budget on.
+        let budget = job_budget_async(&cx);
+        let holds = cx.update(|cx| {
+            if !budget {
+                return None;
+            }
+            let factory = cx.try_global::<HostedHooks>()?.pass_holds.clone()?;
+            factory(
+                PassHoldsRequest {
+                    project: project.clone(),
+                    pools_text,
+                },
+                cx,
+            )
+        });
         // The health step files its stops only with self-healing on; off, no sink is even asked
         // for.
         let health_sink = if loaded.hosted.self_healing.enabled {
@@ -3855,6 +4122,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 code: Some(code),
             },
             triggers,
+            holds,
+            budget,
             watch,
             warm,
             health: HostHealth {
@@ -3915,6 +4184,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             git_ref: String::new(),
             call,
             queues: read_queues,
+            budget,
         };
         let state = PassState {
             state: remote.state.clone(),
@@ -4008,7 +4278,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let written = cx.update(|cx| pr_watch::apply(merged, cx)).await;
             log::info!("github dispatch: {written} pull request result(s) written");
         }
-        let view = hosted_view(&report, &warm_runs, &view_settings, &view_kinds);
+        let view = hosted_view(&report, &warm_runs, &view_settings, &view_kinds, budget);
         cx.update(|cx| publish_hosted_view(view, cx));
         let fix_lines = std::mem::take(
             &mut *fix_lines
@@ -4296,15 +4566,18 @@ pub struct HostedView {
 
 /// The view of one pass, from what the pass saw: its records and the lane runs it listed, with
 /// the warm runs `warm_runs` (empty for a plan with no warm profile).
+///
+/// Under the job budget (`budget`) the cap waits are the plan's own ([`plan_waits`]).
 pub(crate) fn hosted_view(
     report: &bongos_hosted::dispatch::PassReport,
     warm_runs: &[bongos_forge::RunInfo],
     settings: &HostedSettings,
     kinds: &[String],
+    budget: bool,
 ) -> HostedView {
     let runs: Vec<bongos_forge::RunInfo> =
         report.lane_runs.iter().chain(warm_runs).cloned().collect();
-    hosted_view_of(
+    hosted_view_with(
         report
             .records
             .iter()
@@ -4312,7 +4585,33 @@ pub(crate) fn hosted_view(
         &runs,
         settings,
         kinds,
+        budget.then_some(report.plan.waits.as_slice()),
     )
+}
+
+/// The cap waits a fair plan's `waits` stand for: a full kind or the lanes' room reads as a full
+/// cap, a full fan-out as the fan cap, once each, in the plan's order.
+pub(crate) fn plan_waits(
+    waits: &[bongos_hosted_model::dispatch::Wait],
+) -> Vec<crate::dry_run::HostedWait> {
+    use crate::dry_run::HostedWait;
+    use bongos_hosted_model::dispatch::WaitReason;
+    let mut out: Vec<HostedWait> = Vec::new();
+    for wait in waits {
+        let shown = match (wait.reason, &wait.kind) {
+            (WaitReason::KindCapFull, Some(kind)) => HostedWait::CapFull { name: kind.clone() },
+            (WaitReason::FanOutFull, _) => HostedWait::FanCapFull {
+                name: "fan-out".into(),
+            },
+            _ => HostedWait::CapFull {
+                name: "total".into(),
+            },
+        };
+        if !out.contains(&shown) {
+            out.push(shown);
+        }
+    }
+    out
 }
 
 /// How many runs of one lane workflow a desktop read lists.
@@ -4394,17 +4693,18 @@ pub(crate) fn desktop_hosted_view<'a>(
 /// project's tasks, of every planned lane slot (whose progress carries the fan branches the Lanes
 /// view and the Runs panel show) and of the fans, and the runs of the lane workflows. Its forge
 /// calls block, so it runs on a background thread.
-pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
-    let loaded = load(repo, true).await?;
+pub async fn read_hosted_view(repo: &ProjectRepo, budget: bool) -> Result<HostedView> {
+    let loaded = load(repo, true, budget).await?;
     let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
     let keys: Vec<RecordKey> = lanes
         .graph
         .walk()
         .filter_map(|task| crate::remote_claims::task_key(&task.id).ok())
         .collect();
-    let records = read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded))
-        .await
-        .context("reading the tasks' shared state")?;
+    let records =
+        read_records_with_status(repo, keys, &planned_kinds(&loaded), fan_cap(&loaded), false)
+            .await
+            .context("reading the tasks' shared state")?;
     let kinds: Vec<String> = loaded
         .plan
         .kinds
@@ -4442,6 +4742,18 @@ pub(crate) fn hosted_view_of<'a>(
     runs: &[bongos_forge::RunInfo],
     settings: &HostedSettings,
     kinds: &[String],
+) -> HostedView {
+    hosted_view_with(records, runs, settings, kinds, None)
+}
+
+/// [`hosted_view_of`], with the plan's waits (`plan`) taking the place of the cap waits it works
+/// out itself.
+pub(crate) fn hosted_view_with<'a>(
+    records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
+    runs: &[bongos_forge::RunInfo],
+    settings: &HostedSettings,
+    kinds: &[String],
+    plan: Option<&[bongos_hosted_model::dispatch::Wait]>,
 ) -> HostedView {
     use crate::dry_run::HostedWait;
     use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
@@ -4545,6 +4857,15 @@ pub(crate) fn hosted_view_of<'a>(
         });
     }
 
+    if let Some(plan) = plan {
+        waits.retain(|wait| {
+            !matches!(
+                wait,
+                HostedWait::CapFull { .. } | HostedWait::FanCapFull { .. }
+            )
+        });
+        waits.extend(plan_waits(plan));
+    }
     let mut held = Vec::new();
     let mut progress = Vec::new();
     for (key, body) in records {
@@ -4727,7 +5048,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             system.settled().await;
         }
         let project = repo.location().id.clone();
-        let loaded = load(&repo, true).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
 
         let sandbox = cx
             .background_spawn(async {
@@ -4846,11 +5167,11 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
 /// is an answer too ([`bongos_hosted::cache_words::answer_of`]), so the step goes on without the
 /// cache; only a project repository in a transaction is refused.
 fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>> {
-    cx.spawn(async move |_cx| {
+    cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let plan = load(&repo, true)
+        let plan = load(&repo, true, job_budget_async(&cx))
             .await
             .map(|loaded| (loaded.plan, loaded.hosted.cache.quota_gb))
             .map_err(|error| format!("{error:#}"));
@@ -4871,11 +5192,11 @@ fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Va
 /// does not load is an answer too ([`bongos_hosted::warm_job::answer_of`]), which fails the job;
 /// only a project repository in a transaction is refused.
 fn warm(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>> {
-    cx.spawn(async move |_cx| {
+    cx.spawn(async move |cx| {
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let plan = load(&repo, true)
+        let plan = load(&repo, true, job_budget_async(&cx))
             .await
             .map(|loaded| loaded.plan)
             .map_err(|error| format!("{error:#}"));
@@ -4944,12 +5265,14 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "release" => return release_task(repo, payload, cx),
         "clear-pause" => return clear_pause(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
+        "planned-pick" => return planned_pick(repo, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),
         _ => {}
     }
     let limits = api_limits(cx);
+    let budget = job_budget(cx);
     cx.background_spawn(async move {
-        let message = match run(&repo, &verb, &args, true, limits).await {
+        let message = match run(&repo, &verb, &args, true, limits, budget, unix_now()).await {
             Ok(message) => message,
             // A report that found something failing: the text is the answer, the code its exit.
             Err(refusal) if refusal.report => {
@@ -4980,8 +5303,9 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         Err(error) => return Task::ready(Err(error)),
     };
     let limits = api_limits(cx);
+    let budget = job_budget(cx);
     cx.background_spawn(async move {
-        run(&repo, &verb, &rest, true, limits)
+        run(&repo, &verb, &rest, true, limits, budget, unix_now())
             .await
             .map_err(|refusal| {
                 anyhow::Error::new(if refusal.report {
@@ -5004,10 +5328,12 @@ async fn run(
     args: &[String],
     enabled: bool,
     limits: bongos_hosted::requirements_api::ApiLimits,
+    budget: bool,
+    now: u64,
 ) -> Result<String, Refusal> {
     let local = in_transaction(repo).await;
     let mut loaded = if !local && matches!(verb, "requirements" | "status") {
-        let mut loaded = load(repo, enabled).await.map_err(|error| Refusal {
+        let mut loaded = load(repo, enabled, budget).await.map_err(|error| Refusal {
             code: 1,
             message: format!("{error:#}"),
             report: false,
@@ -5026,6 +5352,7 @@ async fn run(
             &planned_kinds(loaded),
             fan_cap(loaded),
             loaded.hosted.self_healing.enabled,
+            budget,
         ))
         .map_err(|error| Refusal {
             code: 1,
@@ -5033,6 +5360,12 @@ async fn run(
             report: false,
         })?;
         loaded.live = Some(live_counts(loaded, &records));
+        loaded.budget = bongos_hosted::github_words::BudgetStatus::read(
+            budget,
+            now,
+            &records,
+            loaded.budget.fan_file_pending,
+        );
         let record = records
             .get(&RecordKey::Hosted(
                 bongos_hosted_model::alerts::ALERTS_RECORD.to_string(),
@@ -5168,15 +5501,17 @@ impl std::error::Error for PlanBuildError {}
 /// The project's definitions at the commit it shows, as the answers read them, with the
 /// project's profiles and the current hash of each workflow of the project and shipped layers.
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
-/// stays `unknown`.
-pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
-    load_at(repo, enabled, unix_now(), None).await
+/// stays `unknown`. With `budget` (`github_lanes.job_budget`) the plan's caps are the derived
+/// ones, so the files set up writes and the ones verify expects agree under the budget.
+pub async fn load(repo: &ProjectRepo, enabled: bool, budget: bool) -> Result<Loaded> {
+    load_at(repo, enabled, budget, unix_now(), None).await
 }
 
 /// [`load`] with the caller's clock and the alerts record read from the shared state, if any.
 pub async fn load_at(
     repo: &ProjectRepo,
     enabled: bool,
+    budget: bool,
     now: u64,
     alerts_record: Option<&bongos_hosted_model::alerts::AlertsRecord>,
 ) -> Result<Loaded> {
@@ -5208,7 +5543,7 @@ pub async fn load_at(
     let lanes = bongos_lanes_model::parse(&lanes_text)
         .map_err(|error| anyhow!("{lanes_path}: line {}: {}", error.line, error.message))?;
     let profiles = profiles_at(repo, &commit).await?;
-    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles)
+    let plan = HostedPlan::build_with_budget(&project, &hosted, &lanes, &profiles, budget)
         .map_err(PlanBuildError)?
         .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await));
     // The project repository is the project's own `origin`; its owner is not known to be a person,
@@ -5222,6 +5557,16 @@ pub async fn load_at(
         .await
         .ok();
     let hashes = project_workflow_hashes(repo, &commit).await;
+    let fan_file_pending = if plan.has_fan_file() {
+        let path = bongos_hosted_model::generate::fan_file();
+        file_at(repo, &commit, &path)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|text| bongos_hosted::github_words::fan_file_pending(&plan, &text))
+    } else {
+        false
+    };
     let options = PresenceOptions {
         call: CallOptions::default(),
         project_repository: remote.as_deref().and_then(repo_ref_of_url),
@@ -5240,6 +5585,10 @@ pub async fn load_at(
         }),
         live: None,
         limits: Default::default(),
+        budget: bongos_hosted::github_words::BudgetStatus {
+            fan_file_pending,
+            ..Default::default()
+        },
         now,
         alerts,
     })
@@ -5256,16 +5605,19 @@ pub async fn read_status_records(
     planned: &[(String, u32)],
     fan_cap: u32,
     with_endings: bool,
+    budget: bool,
 ) -> Result<Records> {
-    let keys = if with_endings {
+    // Under the job budget the task records are read too: a claim's lane names a job above a
+    // lowered cap, which the counts must still see.
+    let keys = if with_endings || budget {
         let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
             .await
             .context("reading the plan's tasks")?;
-        status_task_keys(with_endings, lanes.graph.walk().map(|task| task.id.clone()))
+        status_task_keys(true, lanes.graph.walk().map(|task| task.id.clone()))
     } else {
         Vec::new()
     };
-    read_records_with_status(repo, keys, planned, fan_cap).await
+    read_records_with_status(repo, keys, planned, fan_cap, budget).await
 }
 
 /// The task record keys `status` reads for the endings: those of `ids` with self-healing on, none
@@ -5288,6 +5640,7 @@ async fn read_records_with_status(
     keys: Vec<RecordKey>,
     planned: &[(String, u32)],
     fan_cap: u32,
+    budget: bool,
 ) -> Result<Records> {
     let remote = repo
         .opened_authority()
@@ -5296,15 +5649,29 @@ async fn read_records_with_status(
             SharedWrites::InTransaction => None,
         });
     match remote {
-        Some(state) => remote_records_with_status(state.as_ref(), keys, planned, fan_cap).await,
+        Some(state) => {
+            remote_records_with_status(state.as_ref(), keys, planned, fan_cap, budget).await
+        }
         None => {
             let mut keys = keys;
-            keys.extend(bongos_hosted::github_words::status_keys(planned));
-            Ok(records_of(
+            keys.extend(bongos_hosted::github_words::status_keys(
+                planned,
+                &Default::default(),
+            ));
+            let mut records = records_of(
                 repo.read_fresh(&keys)
                     .await
                     .context("reading the shared state")?,
-            ))
+            );
+            let above = keys_above_the_caps(planned, &records);
+            if !above.is_empty() {
+                records.extend(records_of(
+                    repo.read_fresh(&above)
+                        .await
+                        .context("reading the shared state")?,
+                ));
+            }
+            Ok(records)
         }
     }
 }
@@ -5316,15 +5683,28 @@ pub(crate) async fn remote_records_with_status(
     mut keys: Vec<RecordKey>,
     planned: &[(String, u32)],
     fan_cap: u32,
+    budget: bool,
 ) -> Result<Records> {
-    keys.extend(bongos_hosted::github_words::status_keys(planned));
+    keys.extend(bongos_hosted::github_words::status_keys(
+        planned,
+        &Default::default(),
+    ));
     let mut records = records_of(
         state
             .read_fresh(&keys)
             .await
             .context("reading the shared state")?,
     );
-    if fan_cap == 0 {
+    let above = keys_above_the_caps(planned, &records);
+    if !above.is_empty() {
+        records.extend(records_of(
+            state
+                .read_fresh(&above)
+                .await
+                .context("reading the shared state")?,
+        ));
+    }
+    if fan_cap == 0 && !budget {
         return Ok(records);
     }
     // The list sees the records the fresh read above mirrored.
@@ -5335,7 +5715,9 @@ pub(crate) async fn remote_records_with_status(
         .into_iter()
         .filter(|key| {
             matches!(key, RecordKey::Hosted(name)
-                if bongos_hosted_model::fan::parse_record_name(name).is_some())
+                if (fan_cap > 0 && bongos_hosted_model::fan::parse_record_name(name).is_some())
+                    || (budget
+                        && name.starts_with(bongos_hosted::github_words::RELEASED_PREFIX)))
         })
         .collect();
     if !fan_keys.is_empty() {
@@ -5346,6 +5728,18 @@ pub(crate) async fn remote_records_with_status(
         records.extend(records_of(fan));
     }
     Ok(records)
+}
+
+/// The lane keys above the caps of `planned` that a task claim in `records` names: a job above a
+/// lowered cap is still read.
+fn keys_above_the_caps(planned: &[(String, u32)], records: &Records) -> Vec<RecordKey> {
+    let names: Vec<String> = planned.iter().map(|(name, _)| name.clone()).collect();
+    let high = bongos_hosted::dispatch::high_water(records, &[], &names);
+    let all = bongos_hosted::github_words::status_keys(planned, &high);
+    let within = bongos_hosted::github_words::status_keys(planned, &Default::default());
+    all.into_iter()
+        .filter(|key| !within.contains(key))
+        .collect()
 }
 
 /// The live counts of `loaded`'s plan from `records` ([`read_status_records`]).

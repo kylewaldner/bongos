@@ -96,6 +96,8 @@ pub(crate) fn put_item(writer: &StateWriter, seq: u64, pairs: &[(&str, &str)]) {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     writer
         .transact(|tx| {
@@ -879,6 +881,7 @@ async fn the_links_of_a_folded_push_join_the_item(_cx: &mut TestAppContext) {
         before: Vec::new(),
         after: vec!["fixes#2".to_string()],
         stopped: false,
+        ..Default::default()
     };
     let folded = queues
         .push_folding(
@@ -913,6 +916,7 @@ fn push_signed_linked(
         before: before.iter().map(|link| link.to_string()).collect(),
         after: after.iter().map(|link| link.to_string()).collect(),
         stopped: false,
+        ..Default::default()
     };
     queues.push_folding(
         "fixes",
