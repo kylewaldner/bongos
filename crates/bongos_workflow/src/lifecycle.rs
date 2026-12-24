@@ -70,6 +70,20 @@ pub const NOTHING_TO_ANSWER: &str =
 /// The heading a revision comment goes under in the node's prompt.
 pub const REVISION_HEADING: &str = "Revision requested:";
 
+/// What a project run works on and where ([`Lifecycle::project_run`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRunFacts {
+    /// The project task id of the run's subject.
+    pub project: String,
+    /// The tree the run works in; `None` for a run in its own work directory, or while its tree
+    /// is not made yet.
+    pub path: Option<PathBuf>,
+    /// The repository the run's tree is a worktree of; `None` unless the tree is of a repository.
+    pub repo: Option<PathBuf>,
+    /// The branch the run's branch was made from; `None` unless the tree is of a repository.
+    pub base: Option<String>,
+}
+
 /// What a start runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartSubject {
@@ -1928,6 +1942,43 @@ impl<R: Runner> Lifecycle<R> {
     /// The task `run` belongs to.
     pub fn task_of(&self, run: &str) -> Option<&str> {
         self.entry(run).ok().map(|entry| entry.task_id.as_str())
+    }
+
+    /// The run and task a detached built-in is adopted for: a project run's task id is empty, so
+    /// its subject has no task, as does a run this does not know.
+    pub(crate) fn node_subject(&self, run: &str) -> crate::builtin_nodes::NodeSubject {
+        crate::builtin_nodes::NodeSubject {
+            run: run.to_string(),
+            task: self
+                .task_of(run)
+                .filter(|task| !task.is_empty())
+                .map(str::to_string),
+        }
+    }
+
+    /// What a project run works on and where; `None` for a task run, or a run it does not know.
+    pub fn project_run(&self, run: &str) -> Option<ProjectRunFacts> {
+        let entry = self.entry(run).ok()?;
+        let bongos_workflow_model::record::RunSubject::Project { id } = &entry.record.subject
+        else {
+            return None;
+        };
+        let (repo, base) = match &entry.record.tree {
+            Some(RunTreeRecord::Repository { repo, base, .. }) => {
+                (Some(repo.clone()), Some(base.clone()))
+            }
+            _ => (None, None),
+        };
+        let path = match &entry.record.tree {
+            Some(RunTreeRecord::Work) => None,
+            _ => Some(entry.worktree.path.clone()).filter(|path| !path.as_os_str().is_empty()),
+        };
+        Some(ProjectRunFacts {
+            project: id.clone(),
+            path,
+            repo,
+            base,
+        })
     }
 
     /// The active run of `task_id`, if any.

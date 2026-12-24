@@ -152,6 +152,109 @@ fn a_project_run_on_a_repository_works_on_a_run_branch_from_its_base_and_merges_
 }
 
 #[test]
+fn project_run_gives_the_repository_and_base_of_a_repository_tree() {
+    let mut world = World::new();
+    let (mut lifecycle, git, repo) = git_lifecycle(&mut world);
+    git_out(&git, &repo, &["branch", "integration"]);
+    let run = world
+        .start(&mut lifecycle, repository_request(&repo, "integration"))
+        .unwrap();
+
+    let tree = lifecycle.worktree(&run).unwrap().clone();
+    assert_eq!(
+        lifecycle.project_run(&run),
+        Some(crate::lifecycle::ProjectRunFacts {
+            project: GROUP.to_string(),
+            path: Some(tree.path),
+            repo: Some(repo),
+            base: Some("main".to_string()),
+        })
+    );
+    // A project run has no task: its adoption subject names the run alone.
+    assert_eq!(
+        lifecycle.node_subject(&run),
+        crate::builtin_nodes::NodeSubject {
+            run: run.clone(),
+            task: None,
+        }
+    );
+}
+
+#[test]
+fn project_run_gives_a_path_and_no_base_for_an_existing_directory_and_a_snapshot() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let existing = world.root.join("copy");
+    fs::create_dir_all(&existing).unwrap();
+    let in_existing = world
+        .start(
+            &mut lifecycle,
+            StartRequest {
+                tree: RunTree::Existing {
+                    path: existing.clone(),
+                },
+                ..project_request("single")
+            },
+        )
+        .unwrap();
+    let snapshot_path = snapshot(&world);
+    let in_snapshot = world
+        .start(
+            &mut lifecycle,
+            StartRequest {
+                tree: RunTree::Snapshot {
+                    path: snapshot_path.clone(),
+                },
+                ..project_request("single")
+            },
+        )
+        .unwrap();
+
+    for (run, path) in [(in_existing, existing), (in_snapshot, snapshot_path)] {
+        assert_eq!(
+            lifecycle.project_run(&run),
+            Some(crate::lifecycle::ProjectRunFacts {
+                project: GROUP.to_string(),
+                path: Some(path),
+                repo: None,
+                base: None,
+            })
+        );
+    }
+}
+
+#[test]
+fn project_run_gives_no_path_for_a_work_directory_and_nothing_for_a_task_run() {
+    let world = World::new();
+    let mut lifecycle = world.lifecycle();
+    let project = world
+        .start(&mut lifecycle, project_request("single"))
+        .unwrap();
+    assert_eq!(
+        lifecycle.project_run(&project),
+        Some(crate::lifecycle::ProjectRunFacts {
+            project: GROUP.to_string(),
+            path: None,
+            repo: None,
+            base: None,
+        })
+    );
+
+    let mut other = world.lifecycle();
+    let task = world.start(&mut other, with_workflow("single")).unwrap();
+    assert_eq!(other.project_run(&task), None);
+    assert_eq!(other.project_run("no-such-run"), None);
+    // A task run's adoption subject names its task.
+    assert_eq!(
+        other.node_subject(&task),
+        crate::builtin_nodes::NodeSubject {
+            run: task.clone(),
+            task: Some(LEAF.to_string()),
+        }
+    );
+}
+
+#[test]
 fn a_project_run_whose_target_is_checked_out_elsewhere_waits_with_its_branch_and_that_checkout_unchanged()
  {
     let mut world = World::new();

@@ -42,6 +42,7 @@ use serde_json::Value;
 
 pub use bongos_workflow_model::SpreadLimit;
 
+use crate::builtin_nodes::NodeSubject;
 use crate::dispatch_agent::object_result;
 use crate::lifecycle::{RUN_FILE, definition_copy_dir};
 use crate::reports::QUESTION_FIELD;
@@ -629,18 +630,18 @@ fn freeze(
 }
 
 /// Freezes what the branches of a detached built-in node need before they are placed: given the
-/// node's program (its `use`), the run's task, the node and its `with`, the answer of that
+/// node's program (its `use`), the run and its task, the node and its `with`, the answer of that
 /// program's [`crate::builtin_nodes::DetachedBuiltin::freeze`].
 pub type Freeze<'a> =
-    dyn FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + 'a;
+    dyn FnMut(&str, &NodeSubject, &str, &toml::Table) -> Result<Option<String>, String> + 'a;
 
 /// A [`Freeze`] for a runtime ticked with no app to freeze in: a node running one of the
 /// `detached` built-ins cannot be frozen, so its fan stays here rather than being placed with
 /// nothing frozen; a node running any other program freezes nothing.
 pub fn freeze_without_app(
     detached: &BTreeSet<String>,
-) -> impl FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
-    move |program, _task, _node, _with| {
+) -> impl FnMut(&str, &NodeSubject, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
+    move |program, _subject, _node, _with| {
         if detached.contains(program) {
             Err(format!(
                 "'{program}' is a detached built-in and there is no app to freeze it in"
@@ -659,7 +660,10 @@ pub fn frozen_of(
     spec: &FanSpec,
     freeze: &mut Freeze,
 ) -> Result<BTreeMap<String, String>, String> {
-    let task = Some(spec.task_id.as_str()).filter(|task| !task.is_empty());
+    let subject = NodeSubject {
+        run: spec.run.clone(),
+        task: Some(spec.task_id.clone()).filter(|task| !task.is_empty()),
+    };
     let mut frozen = BTreeMap::new();
     let mut asked: Vec<&str> = Vec::new();
     for name in &spec.nodes {
@@ -673,7 +677,7 @@ pub fn frozen_of(
         let Some(program) = node.program() else {
             continue;
         };
-        match freeze(program, task, name, &node.with) {
+        match freeze(program, &subject, name, &node.with) {
             Ok(Some(text)) => {
                 frozen.insert(name.clone(), text);
             }

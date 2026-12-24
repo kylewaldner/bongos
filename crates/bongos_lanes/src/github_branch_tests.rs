@@ -553,7 +553,7 @@ impl bongos_workflow::builtin_nodes::DetachedBuiltin for FakeBuiltin {
 
     fn freeze(
         &self,
-        _task: Option<&str>,
+        _subject: &bongos_workflow::builtin_nodes::NodeSubject,
         _node: &str,
         _with: &toml::Table,
         _cx: &mut App,
@@ -564,7 +564,7 @@ impl bongos_workflow::builtin_nodes::DetachedBuiltin for FakeBuiltin {
     fn adopt(
         &self,
         _key: &NodeKey,
-        _task: Option<&str>,
+        _subject: &bongos_workflow::builtin_nodes::NodeSubject,
         _bundle: &str,
         _cx: &mut App,
     ) -> Task<std::result::Result<Value, String>> {
@@ -614,6 +614,7 @@ fn builtin_job(root: &Path, deadline: std::time::Duration) -> DetachedBuiltinJob
         with: toml::Table::new(),
         tree: work_dir.join("tree"),
         scratch: work_dir.join("scratch"),
+        run: None,
         task: Some("T-7".to_string()),
         repo: Some("app".to_string()),
         base_branch: Some("main".to_string()),

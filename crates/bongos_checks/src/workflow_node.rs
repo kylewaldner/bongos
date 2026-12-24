@@ -46,7 +46,9 @@ use bongos_checks_model::flaky::{self, FlakeHistory, Registry};
 use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{MAIN_BRANCH, StateWriter};
-use bongos_workflow::builtin_nodes::{DetachedBuiltin, DetachedBuiltinJob, DetachedBuiltinOutcome};
+use bongos_workflow::builtin_nodes::{
+    DetachedBuiltin, DetachedBuiltinJob, DetachedBuiltinOutcome, NodeSubject,
+};
 use bongos_workflow::detached::DEADLINE_GRACE;
 use bongos_workflow::runtime::Finish;
 use bongos_workflow::{
@@ -692,12 +694,12 @@ impl DetachedBuiltin for ChecksNode {
     /// `definitions/`), not from the branch's tree.
     fn freeze(
         &self,
-        task: Option<&str>,
+        subject: &NodeSubject,
         _node: &str,
         with: &toml::Table,
         cx: &mut App,
     ) -> Result<Option<String>, String> {
-        let Some(task_id) = task.filter(|task| !task.is_empty()) else {
+        let Some(task_id) = subject.task.as_deref().filter(|task| !task.is_empty()) else {
             return Ok(None);
         };
         let engine = self
@@ -748,7 +750,7 @@ impl DetachedBuiltin for ChecksNode {
     fn adopt(
         &self,
         key: &NodeKey,
-        run_task: Option<&str>,
+        subject: &NodeSubject,
         bundle: &str,
         cx: &mut App,
     ) -> Task<Result<Value, String>> {
@@ -780,7 +782,7 @@ impl DetachedBuiltin for ChecksNode {
                 "the evidence bundle holds records of more than one task".to_string(),
             ));
         }
-        if let Some(run_task) = run_task
+        if let Some(run_task) = subject.task.as_deref()
             && run_task != task_id
         {
             return Task::ready(Err(format!(

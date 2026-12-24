@@ -1065,11 +1065,9 @@ impl WorkflowEngine {
                 .program
                 .as_deref()
                 .and_then(|program| builtins.get(program));
-            let run_task = self.lifecycle().task_of(&adoption.run).map(str::to_string);
+            let subject = self.lifecycle().node_subject(&adoption.run);
             let task = match builtin {
-                Some(builtin) => {
-                    builtin.adopt(&adoption.key, run_task.as_deref(), &adoption.bundle, cx)
-                }
+                Some(builtin) => builtin.adopt(&adoption.key, &subject, &adoption.bundle, cx),
                 None => gpui::Task::ready(Err(format!(
                     "no built-in '{}' is registered to adopt it",
                     adoption.program.as_deref().unwrap_or_default()
@@ -3061,14 +3059,20 @@ impl LiveRunIndex {
 /// fails or panics keeps the fan here rather than taking the runs down with it.
 pub(crate) fn app_freeze(
     cx: &mut App,
-) -> impl FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
+) -> impl FnMut(
+    &str,
+    &crate::builtin_nodes::NodeSubject,
+    &str,
+    &toml::Table,
+) -> Result<Option<String>, String>
++ '_ {
     let builtins = crate::builtin_nodes::DetachedBuiltins::global(cx);
-    move |program, task, node, with| {
+    move |program, subject, node, with| {
         let Some(builtin) = builtins.get(program) else {
             return Ok(None);
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            builtin.freeze(task, node, with, cx)
+            builtin.freeze(subject, node, with, cx)
         }))
         .unwrap_or_else(|_| Err(format!("the freeze of '{program}' failed")))
     }
