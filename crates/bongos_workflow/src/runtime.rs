@@ -252,6 +252,11 @@ pub struct RunSetup {
     /// run's record keeps it (`RunToml::repos`): where the `merge` node merges each of them. Empty
     /// for a lane run, whose further repositories were started branch-only.
     pub repos: Vec<record::RepoTree>,
+    /// For a run with no task, the declared code repository its hosted branches clone, resolved
+    /// from its tree, the project's repositories and `work.repositories` when the run was bound
+    /// ([`crate::fan_placement::declared_repository_of`]), or why there is none. Placement and
+    /// adoption on reload both read it. `None` for a task run.
+    pub project_repository: Option<Result<String, String>>,
     /// What the run's gates are matched on against the project's `[[gates]]` rules; `None` when
     /// the run's record was not read, and then every gate asks.
     pub gate: Option<GateFacts>,

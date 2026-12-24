@@ -485,6 +485,12 @@ struct DecisionObservers(Vec<Rc<dyn Fn(&crate::NewDecision, &mut App)>>);
 
 impl Global for DecisionObservers {}
 
+/// `work.repositories` with their expanded checkout paths, as the lifecycle binds a run with no
+/// task to its declared repository ([`Lifecycle::set_checkouts`]).
+fn checkouts_of(cx: &App) -> Vec<(String, PathBuf)> {
+    crate::builtin_run::work_checkouts(cx).into_iter().collect()
+}
+
 /// The files folders of the open project repositories whose state this process reads as a
 /// client: another process holds their writer, and their runs.
 fn files_held_elsewhere(cx: &App) -> Vec<PathBuf> {
@@ -960,6 +966,7 @@ impl WorkflowEngine {
             .is_some_and(|settings| settings.fan_out_checks);
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
+        lifecycle.set_checkouts(checkouts_of(cx));
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
         lifecycle.runtime_mut().set_fan_out_checks(fan_out_checks);
         lifecycle
@@ -990,9 +997,12 @@ impl WorkflowEngine {
         if !self.ticker.load_pending.swap(false, Ordering::SeqCst) {
             return;
         }
-        let report = self
-            .lifecycle()
-            .load_runs_except(&tree, &files_held_elsewhere(cx));
+        let checkouts = checkouts_of(cx);
+        let report = {
+            let mut lifecycle = self.lifecycle();
+            lifecycle.set_checkouts(checkouts);
+            lifecycle.load_runs_except(&tree, &files_held_elsewhere(cx))
+        };
         match report {
             Ok(report) => {
                 for (path, reason) in &report.skipped {
@@ -1814,6 +1824,7 @@ impl WorkflowEngine {
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_checkouts(checkouts_of(cx));
             lifecycle.set_gating(StartPreflights::any(cx));
             // A test run starts only under the rules loaded now (refused while there are none).
             if request.test_mode {
@@ -2299,6 +2310,7 @@ impl WorkflowEngine {
         let restarted = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_checkouts(checkouts_of(cx));
             lifecycle.restart(run, dirs, commit)
         };
         let restarted = match restarted {
@@ -2653,6 +2665,7 @@ impl WorkflowEngine {
         let result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_checkouts(checkouts_of(cx));
             command(&mut lifecycle, &self.dirs)
         };
         self.tick_runs(cx);
