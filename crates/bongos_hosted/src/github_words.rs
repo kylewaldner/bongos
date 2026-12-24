@@ -7,11 +7,12 @@
 //! shared state is written in the project's own transaction.
 
 use bongos_forge::Forge;
-use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::alerts::{ALERTS_RECORD, AlertsRecord, OpenIssue, SyncOutcome};
 use bongos_hosted_model::healing::Ending;
 use bongos_hosted_model::note::HostedNote;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, mark_gate_rules};
+use bongos_hosted_model::{Alerts, HostedSettings};
 use bongos_project_repo_model::authority::RecordKey;
 
 use crate::dispatch::{PASS_RECORD, Records, VERIFY_RECORD, lane_key};
@@ -109,6 +110,30 @@ pub struct Loaded {
     pub live: Option<LiveCounts>,
     /// How often and how long one forge call is tried (`github_lanes.setup`).
     pub limits: ApiLimits,
+    /// The caller's clock, in seconds since the epoch; every age `status` shows counts from it.
+    pub now: u64,
+    /// The alert repository's cached state; `None` when none was read.
+    pub alerts: Option<AlertsView>,
+}
+
+/// What `status` shows of the alerts: the repository the settings name and the cached record
+/// about it, if any.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlertsView {
+    pub repository: String,
+    pub record: Option<AlertsRecord>,
+}
+
+impl AlertsView {
+    /// The view of `settings` and the `record` read from the shared state; `None` with alerts off.
+    /// A record about another repository is ignored.
+    pub fn build(settings: &Alerts, record: Option<&AlertsRecord>) -> Option<Self> {
+        let repository = settings.issue_repository.clone()?;
+        let record = record
+            .filter(|record| record.repository == repository)
+            .cloned();
+        Some(Self { repository, record })
+    }
 }
 
 /// One hosted kind with its cap and how many of its slots hold a task now.
@@ -151,6 +176,7 @@ pub fn status_keys(planned: &[(String, u32)]) -> Vec<RecordKey> {
     let mut keys = vec![
         RecordKey::Hosted(PASS_RECORD.to_string()),
         RecordKey::Hosted(VERIFY_RECORD.to_string()),
+        RecordKey::Hosted(ALERTS_RECORD.to_string()),
     ];
     for (kind, cap) in planned {
         keys.extend((1..=*cap).filter_map(|slot| lane_key(kind, slot)));
@@ -382,6 +408,7 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
             }
             doc["live"] = value;
         }
+        doc["alerts"] = alerts_json(loaded);
         return serde_json::to_string_pretty(&doc).unwrap_or_default();
     }
     let on = |value: bool| if value { "on" } else { "off" };
@@ -434,7 +461,169 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         hosted.timing.job_minutes,
         hosted.timing.stop_new_work_minutes
     ));
+    out.push_str(&alerts_text(loaded));
     out
+}
+
+/// The alerts of `loaded` as the record names them: the repository and its record, `None` with
+/// alerts off.
+fn alerts_of(loaded: &Loaded) -> Option<(String, Option<&AlertsRecord>)> {
+    let repository = loaded.hosted.alerts.issue_repository.clone()?;
+    let record = loaded
+        .alerts
+        .as_ref()
+        .filter(|view| view.repository == repository)
+        .and_then(|view| view.record.as_ref())
+        .filter(|record| record.repository == repository);
+    Some((repository, record))
+}
+
+fn minutes_ago(now: u64, at: u64) -> String {
+    format!("{} min ago", now.saturating_sub(at) / 60)
+}
+
+/// How long an issue has been open: whole hours, or minutes under an hour.
+fn open_for(now: u64, opened_at: u64) -> String {
+    let seconds = now.saturating_sub(opened_at);
+    if seconds >= 3600 {
+        format!("{} h", seconds / 3600)
+    } else {
+        format!("{} min", seconds / 60)
+    }
+}
+
+fn alert_line(issue: &OpenIssue, now: u64) -> String {
+    format!(
+        "alert: {}, open {}, {}, clear: {}\n",
+        issue.title,
+        open_for(now, issue.opened_at),
+        issue.url,
+        issue.clear
+    )
+}
+
+/// The reason the alert token was refused: the token check's, else the sync's.
+fn refusal_reason(record: &AlertsRecord) -> &str {
+    if record.token.reason.is_empty() {
+        &record.sync.reason
+    } else {
+        &record.token.reason
+    }
+}
+
+/// The alerts lines of `status`, after every other line.
+fn alerts_text(loaded: &Loaded) -> String {
+    let now = loaded.now;
+    let Some((repository, record)) = alerts_of(loaded) else {
+        return "alerts: off\n".to_string();
+    };
+    let Some(record) = record else {
+        return "alerts: not synced yet\n".to_string();
+    };
+    let mut out = String::new();
+    match record.sync.outcome {
+        SyncOutcome::Ok => {
+            let synced = minutes_ago(now, record.sync.at);
+            if record.open.is_empty() {
+                out.push_str(&format!(
+                    "alerts: none open ({repository}, synced {synced})\n"
+                ));
+            } else {
+                out.push_str(&format!(
+                    "alerts: {} open ({repository}, synced {synced})\n",
+                    record.open.len()
+                ));
+            }
+        }
+        SyncOutcome::Unreachable => out.push_str(&format!(
+            "alerts: unreachable ({repository}, since {}): {}\n",
+            minutes_ago(now, record.sync.at),
+            record.sync.reason
+        )),
+        SyncOutcome::Refused => out.push_str(&format!(
+            "alerts: refused ({repository}): {}\n",
+            refusal_reason(record)
+        )),
+    }
+    if record.sync.outcome != SyncOutcome::Refused {
+        for issue in &record.open {
+            out.push_str(&alert_line(issue, now));
+        }
+    }
+    if let Some(warning) = alerts_warning(&repository, record) {
+        out.push_str(&format!("alerts: warning: {warning}\n"));
+    }
+    out
+}
+
+/// The warning for a public alert repository beside a private project repository.
+fn alerts_warning(repository: &str, record: &AlertsRecord) -> Option<String> {
+    (record.visibility.alert_public && record.visibility.project_private).then(|| {
+        format!(
+            "{repository} is public and the project repository is private; issues show task names"
+        )
+    })
+}
+
+fn alerts_json(loaded: &Loaded) -> serde_json::Value {
+    let now = loaded.now;
+    let Some((repository, record)) = alerts_of(loaded) else {
+        return serde_json::json!({
+            "state": "off",
+            "repository": null,
+            "synced_at": null,
+            "open": [],
+            "token": null,
+            "warning": null,
+        });
+    };
+    let Some(record) = record else {
+        return serde_json::json!({
+            "state": "not_synced",
+            "repository": repository,
+            "synced_at": null,
+            "open": [],
+            "token": null,
+            "warning": null,
+        });
+    };
+    let state = match record.sync.outcome {
+        SyncOutcome::Ok => "ok",
+        SyncOutcome::Unreachable => "unreachable",
+        SyncOutcome::Refused => "refused",
+    };
+    let open: Vec<serde_json::Value> = if record.sync.outcome == SyncOutcome::Refused {
+        Vec::new()
+    } else {
+        record
+            .open
+            .iter()
+            .map(|issue| {
+                serde_json::json!({
+                    "key": issue.key,
+                    "number": issue.number,
+                    "title": issue.title,
+                    "url": issue.url,
+                    "opened_at": issue.opened_at,
+                    "age_seconds": now.saturating_sub(issue.opened_at),
+                    "clear": issue.clear,
+                })
+            })
+            .collect()
+    };
+    let token = match record.sync.outcome {
+        SyncOutcome::Refused => Some(refusal_reason(record).to_string()),
+        SyncOutcome::Unreachable => Some(record.sync.reason.clone()),
+        SyncOutcome::Ok => None,
+    };
+    serde_json::json!({
+        "state": state,
+        "repository": repository,
+        "synced_at": record.sync.at,
+        "open": open,
+        "token": token,
+        "warning": alerts_warning(&repository, record),
+    })
 }
 
 /// The requirements as JSON: the plain JSON list with a `by_hand` flag on each item.

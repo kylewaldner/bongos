@@ -4365,6 +4365,13 @@ async fn run(
             report: false,
         })?;
         loaded.live = Some(live_counts(loaded, &records));
+        let record = records
+            .get(&RecordKey::Hosted(
+                bongos_hosted_model::alerts::ALERTS_RECORD.to_string(),
+            ))
+            .and_then(|stored| bongos_hosted_model::alerts::AlertsRecord::parse(&stored.body).ok());
+        loaded.alerts =
+            bongos_hosted::github_words::AlertsView::build(&loaded.hosted.alerts, record.as_ref());
     }
     answer(
         verb,
@@ -4495,6 +4502,16 @@ impl std::error::Error for PlanBuildError {}
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
 /// stays `unknown`.
 pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
+    load_at(repo, enabled, unix_now(), None).await
+}
+
+/// [`load`] with the caller's clock and the alerts record read from the shared state, if any.
+pub async fn load_at(
+    repo: &ProjectRepo,
+    enabled: bool,
+    now: u64,
+    alerts_record: Option<&bongos_hosted_model::alerts::AlertsRecord>,
+) -> Result<Loaded> {
     let commit = repo.shown_commit().await?.0;
     let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let hosted = match file_at(repo, &commit, &hosted_path).await? {
@@ -4542,6 +4559,7 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
         project_repository: remote.as_deref().and_then(repo_ref_of_url),
         user_owners: Default::default(),
     };
+    let alerts = bongos_hosted::github_words::AlertsView::build(&hosted.alerts, alerts_record);
     Ok(Loaded {
         enabled,
         hosted,
@@ -4554,6 +4572,8 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
         }),
         live: None,
         limits: Default::default(),
+        now,
+        alerts,
     })
 }
 
