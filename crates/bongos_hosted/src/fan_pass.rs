@@ -26,7 +26,7 @@
 use std::collections::BTreeMap;
 
 use bongos_forge::{ForgeError, RunInfo};
-use bongos_hosted_model::dispatch::FanDemand;
+use bongos_hosted_model::dispatch::{FanDemand, WorkClass};
 use bongos_hosted_model::fan::{
     self, FAN_FILE, FanRecordName, FanRequest, FanResult, IndexState, live_jobs, parse_record_name,
     ref_prefix, request_record, round_run_name,
@@ -153,6 +153,8 @@ pub fn demands(fans: &[ListedFan]) -> Vec<FanDemand> {
                 id: fan.id.clone(),
                 wanted,
                 label: fan.request.label.clone(),
+                class: WorkClass::Step,
+                since: None,
             })
         })
         .collect()

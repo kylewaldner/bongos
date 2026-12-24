@@ -824,6 +824,7 @@ fn a_free_fix_counts_for_the_kind_that_pulls_its_queue_and_starts_a_lane() {
         fans: Vec::new(),
         fan_live: 0,
         fan_cap: 0,
+        fair: None,
     };
     assert_eq!(
         plan(&input).starts,
