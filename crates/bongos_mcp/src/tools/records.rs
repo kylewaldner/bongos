@@ -143,7 +143,7 @@ pub fn record_read(
     let log = match LogName::parse(&name) {
         Ok(log) => log,
         Err(error) => {
-            let text = name_error_text(&name, &error.to_string(), cx);
+            let text = name_error_text(&name, &error, cx);
             return refuse(text);
         }
     };
