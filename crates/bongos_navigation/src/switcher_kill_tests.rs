@@ -5,28 +5,28 @@ use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 
 use bongos_buffers_core::live::{self, BufferKind};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
-use bongos_minibuffer::{Candidate, ReadKeyView, Session, SessionHandle, Source};
+use bongos_minibuffer::{Candidate, Session, SessionHandle, Source};
 use bongos_window::test_support::split_center;
 use editor::Editor;
 use fs::FakeFs;
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Context, Entity, EntityId, EventEmitter,
-    FocusHandle, Focusable, IntoElement, Render, SharedString, Task, TestAppContext,
-    VisualTestContext, Window, WindowHandle, div,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Render, SharedString, Task,
+    TestAppContext, VisualTestContext, Window, WindowHandle, div,
 };
 use project::{Fs as _, Project, ProjectPath};
 use serde_json::json;
 use settings::{KeymapFile, SettingsStore};
 use workspace::{
     AppState, MinibufferRouting, MultiWorkspace, Pane, SaveIntent, Workspace, WorkspaceHandle as _,
-    item::{Item, ItemEvent, SaveOptions},
+    item::{Item, ItemEvent},
 };
 use zed_actions::minibuffer;
 
 use crate::actions::KillBuffer;
 use crate::goto_file_open::FileTarget;
 use crate::registry::NO_PICKER;
-use crate::switcher::{HOST, SwitchTarget, candidates, start};
+use crate::switcher::{HOST, candidates, start};
 use crate::switcher_kill::current;
 
 async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext, Arc<FakeFs>) {
@@ -76,56 +76,8 @@ async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext
         window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
+    cx.update(|_, cx| bongos_buffers_core::init(cx));
     (workspace, cx, fs)
-}
-
-/// An item that is dirty and cannot be saved.
-struct FailingItem {
-    focus_handle: FocusHandle,
-}
-
-impl EventEmitter<ItemEvent> for FailingItem {}
-
-impl Focusable for FailingItem {
-    fn focus_handle(&self, _: &App) -> FocusHandle {
-        self.focus_handle.clone()
-    }
-}
-
-impl Render for FailingItem {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
-    }
-}
-
-impl Item for FailingItem {
-    type Event = ItemEvent;
-
-    fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
-        f(*event)
-    }
-
-    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        "Failing.kt".into()
-    }
-
-    fn is_dirty(&self, _: &App) -> bool {
-        true
-    }
-
-    fn can_save(&self, _: &App) -> bool {
-        true
-    }
-
-    fn save(
-        &mut self,
-        _: SaveOptions,
-        _: Entity<Project>,
-        _: &mut Window,
-        _: &mut Context<Self>,
-    ) -> Task<anyhow::Result<()>> {
-        Task::ready(Err(anyhow::anyhow!("disk full")))
-    }
 }
 
 fn project_path(
@@ -157,12 +109,6 @@ async fn open(
         .expect("a file opens as an editor")
 }
 
-/// Types into `editor`, which makes it dirty.
-fn edit(editor: &Entity<Editor>, cx: &mut VisualTestContext) {
-    cx.update(|window, cx| editor.update(cx, |editor, cx| editor.insert("X", window, cx)));
-    cx.run_until_parked();
-}
-
 /// Puts the active item of `pane` on its navigation history, as leaving it with a jump would.
 fn record_in_history(pane: &Entity<Pane>, cx: &mut VisualTestContext) {
     cx.update(|_, cx| {
@@ -190,15 +136,6 @@ fn close(pane: &Entity<Pane>, item: EntityId, cx: &mut VisualTestContext) {
 
 fn items(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Vec<EntityId> {
     cx.read(|cx| pane.read(cx).items().map(|item| item.item_id()).collect())
-}
-
-fn is_dirty(pane: &Entity<Pane>, item: EntityId, cx: &mut VisualTestContext) -> bool {
-    cx.read(|cx| {
-        pane.read(cx)
-            .items()
-            .find(|candidate| candidate.item_id() == item)
-            .is_some_and(|item| item.is_dirty(cx))
-    })
 }
 
 fn active_pane(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Pane> {
@@ -232,28 +169,9 @@ fn set_input(handle: &SessionHandle, text: &str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn selected_item(handle: &SessionHandle, cx: &mut VisualTestContext) -> Option<EntityId> {
-    cx.read(|cx| {
-        handle.selected(cx).and_then(|value| {
-            value
-                .downcast_ref::<SwitchTarget>()
-                .map(|target| target.item)
-        })
-    })
-}
-
 fn select_next(cx: &mut VisualTestContext) {
     cx.dispatch_action(minibuffer::SelectNext);
     cx.run_until_parked();
-}
-
-fn prompt(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Option<String> {
-    cx.read(|cx| {
-        workspace
-            .read(cx)
-            .active_modal::<ReadKeyView>(cx)
-            .map(|view| view.read(cx).prompt_text().to_string())
-    })
 }
 
 fn answer(keys: &str, cx: &mut VisualTestContext) {
@@ -272,10 +190,6 @@ fn titles(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Stri
         .collect()
 }
 
-async fn load(fs: &Arc<FakeFs>, path: &str) -> String {
-    fs.load(Path::new(path)).await.expect("the file exists")
-}
-
 fn capture_messages(cx: &mut VisualTestContext) -> Rc<RefCell<Vec<String>>> {
     let messages = Rc::new(RefCell::new(Vec::<String>::new()));
     cx.update(|_, cx| {
@@ -288,233 +202,6 @@ fn capture_messages(cx: &mut VisualTestContext) -> Rc<RefCell<Vec<String>>> {
         });
     });
     messages
-}
-
-#[gpui::test]
-async fn kill_on_a_clean_item_closes_it_and_keeps_the_switcher_with_its_input(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx, _) = setup(cx).await;
-    let cx = &mut cx;
-    let pane = active_pane(&workspace, cx);
-    let a = open(&workspace, &pane, "a.txt", cx).await;
-    let b = open(&workspace, &pane, "b.txt", cx).await;
-    let c = open(&workspace, &pane, "c.txt", cx).await;
-
-    let handle = open_switcher(&workspace, cx);
-    set_input(&handle, "txt", cx);
-    select_next(cx);
-    assert_eq!(selected_item(&handle, cx), Some(a.entity_id()));
-
-    // The real key, from the keymap.
-    answer("ctrl-k", cx);
-
-    assert_eq!(items(&pane, cx), [b.entity_id(), c.entity_id()]);
-    assert!(handle.is_open(), "the switcher stays");
-    assert_eq!(cx.read(|cx| handle.input(cx)).as_deref(), Some("txt"));
-    assert_eq!(cx.read(|cx| handle.selected_index(cx)), Some(1));
-    assert_eq!(prompt(&workspace, cx), None, "a clean item asks nothing");
-}
-
-#[gpui::test]
-async fn kill_on_the_only_item_closes_it(cx: &mut TestAppContext) {
-    let (workspace, mut cx, _) = setup(cx).await;
-    let cx = &mut cx;
-    let pane = active_pane(&workspace, cx);
-    open(&workspace, &pane, "a.txt", cx).await;
-
-    let handle = open_switcher(&workspace, cx);
-    cx.dispatch_action(KillBuffer);
-    cx.run_until_parked();
-
-    assert_eq!(items(&pane, cx), []);
-    assert!(handle.is_open());
-    assert_eq!(selected_item(&handle, cx), None, "no row is left");
-}
-
-#[gpui::test]
-async fn kill_on_three_dirty_items_asks_three_questions_and_loses_no_edit(cx: &mut TestAppContext) {
-    let (workspace, mut cx, fs) = setup(cx).await;
-    let cx = &mut cx;
-    let pane = active_pane(&workspace, cx);
-    let a = open(&workspace, &pane, "a.txt", cx).await;
-    let b = open(&workspace, &pane, "b.txt", cx).await;
-    let c = open(&workspace, &pane, "c.txt", cx).await;
-    for editor in [&a, &b, &c] {
-        edit(editor, cx);
-    }
-    let (a, b, c) = (a.entity_id(), b.entity_id(), c.entity_id());
-
-    // The first row is the previous item, b: save.
-    let old = open_switcher(&workspace, cx);
-    assert_eq!(selected_item(&old, cx), Some(b));
-    cx.dispatch_action(KillBuffer);
-    cx.run_until_parked();
-    assert!(!old.is_open(), "the switcher closes for the question");
-    assert_eq!(
-        prompt(&workspace, cx).as_deref(),
-        Some("b.txt has unsaved changes: (s)ave, (d)iscard, (c)ancel")
-    );
-    assert_eq!(
-        items(&pane, cx),
-        [a, b, c],
-        "nothing closes before the answer"
-    );
-    answer("s", cx);
-    assert_eq!(
-        load(&fs, "/root/b.txt").await,
-        "Xb\n",
-        "save writes the file"
-    );
-    assert_eq!(items(&pane, cx), [a, c]);
-    let reopened = switcher(&workspace, cx);
-    assert_eq!(selected_item(&reopened, cx), Some(a));
-
-    // Next, a: discard.
-    cx.dispatch_action(KillBuffer);
-    cx.run_until_parked();
-    assert_eq!(
-        prompt(&workspace, cx).as_deref(),
-        Some("a.txt has unsaved changes: (s)ave, (d)iscard, (c)ancel")
-    );
-    answer("d", cx);
-    assert_eq!(
-        load(&fs, "/root/a.txt").await,
-        "a\n",
-        "discard writes nothing"
-    );
-    assert_eq!(items(&pane, cx), [c]);
-    let reopened = switcher(&workspace, cx);
-    assert_eq!(selected_item(&reopened, cx), Some(c));
-
-    // Last, c: cancel keeps it, dirty.
-    cx.dispatch_action(KillBuffer);
-    cx.run_until_parked();
-    assert_eq!(
-        prompt(&workspace, cx).as_deref(),
-        Some("c.txt has unsaved changes: (s)ave, (d)iscard, (c)ancel")
-    );
-    answer("c", cx);
-    assert_eq!(items(&pane, cx), [c]);
-    assert!(is_dirty(&pane, c, cx), "the edit is still there");
-    assert_eq!(load(&fs, "/root/c.txt").await, "c\n");
-    assert!(switcher(&workspace, cx).is_open());
-    assert_eq!(prompt(&workspace, cx), None);
-}
-
-#[gpui::test]
-async fn kill_with_ctrl_g_at_the_question_closes_nothing_and_keeps_the_input(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx, fs) = setup(cx).await;
-    let cx = &mut cx;
-    let pane = active_pane(&workspace, cx);
-    let a = open(&workspace, &pane, "a.txt", cx).await;
-    open(&workspace, &pane, "b.txt", cx).await;
-    open(&workspace, &pane, "c.txt", cx).await;
-    edit(&a, cx);
-
-    // The rows are b, a, c: a is the second one.
-    let handle = open_switcher(&workspace, cx);
-    set_input(&handle, "txt", cx);
-    select_next(cx);
-    assert_eq!(selected_item(&handle, cx), Some(a.entity_id()));
-    cx.dispatch_action(KillBuffer);
-    cx.run_until_parked();
-    assert!(prompt(&workspace, cx).is_some());
-    answer("ctrl-g", cx);
-
-    assert!(is_dirty(&pane, a.entity_id(), cx));
-    assert_eq!(load(&fs, "/root/a.txt").await, "a\n");
-    let reopened = switcher(&workspace, cx);
-    assert_eq!(cx.read(|cx| reopened.input(cx)).as_deref(), Some("txt"));
-    assert_eq!(selected_item(&reopened, cx), Some(a.entity_id()));
-    assert_eq!(cx.read(|cx| reopened.selected_index(cx)), Some(1));
-}
-
-#[gpui::test]
-async fn a_failed_save_keeps_the_item_open_and_dirty_and_echoes_the_error(cx: &mut TestAppContext) {
-    let (workspace, mut cx, _) = setup(cx).await;
-    let cx = &mut cx;
-    let messages = capture_messages(cx);
-    let pane = active_pane(&workspace, cx);
-    let failing = cx.update(|_, cx| {
-        cx.new(|cx| FailingItem {
-            focus_handle: cx.focus_handle(),
-        })
-    });
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace.add_item(
-            pane.clone(),
-            Box::new(failing.clone()),
-            None,
-            true,
-            true,
-            window,
-            cx,
-        );
-    });
-    cx.run_until_parked();
-
-    let handle = open_switcher(&workspace, cx);
-    set_input(&handle, "Fail", cx);
-    cx.dispatch_action(KillBuffer);
-    cx.run_until_parked();
-    assert!(prompt(&workspace, cx).is_some());
-    messages.borrow_mut().clear();
-    answer("s", cx);
-
-    let failing = failing.entity_id();
-    assert_eq!(items(&pane, cx), [failing], "the item stays open");
-    assert!(is_dirty(&pane, failing, cx), "and dirty");
-    assert!(
-        messages
-            .borrow()
-            .iter()
-            .any(|message| message.contains("Failing.kt") && message.contains("disk full")),
-        "the error is echoed: {:?}",
-        messages.borrow()
-    );
-    let reopened = switcher(&workspace, cx);
-    assert_eq!(cx.read(|cx| reopened.input(cx)).as_deref(), Some("Fail"));
-}
-
-#[gpui::test]
-async fn an_item_closed_elsewhere_during_the_question_makes_the_answer_do_nothing(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx, fs) = setup(cx).await;
-    let cx = &mut cx;
-    let pane = active_pane(&workspace, cx);
-    let a = open(&workspace, &pane, "a.txt", cx).await;
-    let b = open(&workspace, &pane, "b.txt", cx).await;
-    edit(&a, cx);
-
-    open_switcher(&workspace, cx);
-    cx.dispatch_action(KillBuffer);
-    cx.run_until_parked();
-    assert!(prompt(&workspace, cx).is_some());
-    // Closed from elsewhere while the question is open.
-    let a = a.entity_id();
-    close(&pane, a, cx);
-    assert_eq!(items(&pane, cx), [b.entity_id()]);
-
-    answer("s", cx);
-
-    assert_eq!(
-        items(&pane, cx),
-        [b.entity_id()],
-        "the answer closes nothing"
-    );
-    assert_eq!(
-        load(&fs, "/root/a.txt").await,
-        "a\n",
-        "and saves nothing: the item was discarded elsewhere"
-    );
-    assert_eq!(prompt(&workspace, cx), None);
-    let reopened = switcher(&workspace, cx);
-    assert!(reopened.is_open());
-    assert_eq!(selected_item(&reopened, cx), Some(b.entity_id()));
 }
 
 /// Opens a.txt, b.txt and c.txt, and closes a.txt, which stays on the navigation history.
@@ -533,24 +220,25 @@ async fn with_a_closed_file(
 }
 
 #[gpui::test]
-async fn recently_closed_rows_come_after_open_ones_dimmed_and_the_setting_hides_them(
+async fn recently_closed_rows_come_after_buffer_rows_dimmed_and_the_setting_hides_them(
     cx: &mut TestAppContext,
 ) {
     let (workspace, mut cx, _) = setup(cx).await;
     let cx = &mut cx;
     let pane = active_pane(&workspace, cx);
     with_a_closed_file(&workspace, &pane, cx).await;
+    register(FakeKind::clean("notes.txt", ShowRule::Twice), cx);
 
     let rows = rows(&workspace, cx);
     let names: Vec<_> = rows.iter().map(|row| row.primary.as_ref()).collect();
     assert_eq!(
         names,
-        ["b.txt", "c.txt", "a.txt"],
-        "open items, then closed"
+        ["notes.txt", "a.txt"],
+        "registry buffers, then closed files; open items without a buffer have no row"
     );
     assert_eq!(
         rows.iter().map(|row| row.dimmed).collect::<Vec<_>>(),
-        [false, false, true]
+        [false, true]
     );
     let closed = rows.last().expect("a closed row");
     assert!(matches!(
@@ -568,11 +256,7 @@ async fn recently_closed_rows_come_after_open_ones_dimmed_and_the_setting_hides_
             });
         });
     });
-    assert_eq!(
-        titles(&workspace, cx),
-        ["b.txt", "c.txt"],
-        "hidden when off"
-    );
+    assert_eq!(titles(&workspace, cx), ["notes.txt"], "hidden when off");
 }
 
 #[gpui::test]
@@ -608,8 +292,6 @@ async fn ret_on_a_recently_closed_row_reopens_the_file_and_the_row_previews(
     with_a_closed_file(&workspace, &pane, cx).await;
 
     let handle = open_switcher(&workspace, cx);
-    select_next(cx);
-    select_next(cx);
     assert!(cx.read(|cx| {
         handle
             .selected(cx)
@@ -642,21 +324,22 @@ async fn ret_on_a_recently_closed_row_reopens_the_file_and_the_row_previews(
     assert!(cx.read(|cx| pane.read(cx).preview().is_none()));
 }
 
-/// Two panes: `source` with `keep` tabs and the item to move last, and the pane that is not
-/// active. Returns the panes and the item.
-async fn two_panes_with_an_item_to_move(
+/// Two panes: `source` with `keep` tabs and the registry buffer `moved.txt` last, and the pane that
+/// is not active. Returns the panes and the buffer.
+async fn two_panes_with_a_buffer_to_move(
     workspace: &Entity<Workspace>,
     keep: &[&str],
     cx: &mut VisualTestContext,
-) -> (Vec<Entity<Pane>>, EntityId) {
+) -> (Vec<Entity<Pane>>, BufferId) {
     let panes = cx.update(|window, cx| split_center(workspace, 2, window, cx));
     open(workspace, &panes[1], "c.txt", cx).await;
     for name in keep {
         open(workspace, &panes[0], name, cx).await;
     }
-    let moved = open(workspace, &panes[0], "moved.txt", cx).await;
+    let moved = register(FakeKind::clean("moved.txt", ShowRule::Moves), cx);
+    show(moved, workspace, &panes[0], cx);
     focus(&panes[0], cx);
-    (panes, moved.entity_id())
+    (panes, moved)
 }
 
 /// Opens the switcher on `moved.txt`, opens the M-o menu and answers it with `keys`.
@@ -669,29 +352,31 @@ fn move_through_menu(workspace: &Entity<Workspace>, keys: &str, cx: &mut VisualT
 }
 
 #[gpui::test]
-async fn m_o_other_pane_moves_the_item_and_keeps_every_tab_of_the_source(cx: &mut TestAppContext) {
+async fn m_o_other_pane_shows_the_buffer_there_and_keeps_every_tab_of_the_source(
+    cx: &mut TestAppContext,
+) {
     let (workspace, mut cx, _) = setup(cx).await;
     let cx = &mut cx;
-    let (panes, moved) =
-        two_panes_with_an_item_to_move(&workspace, &["keep1.txt", "keep2.txt"], cx).await;
+    let (panes, _) =
+        two_panes_with_a_buffer_to_move(&workspace, &["keep1.txt", "keep2.txt"], cx).await;
     let kept = items(&panes[0], cx)[..2].to_vec();
 
     move_through_menu(&workspace, "o", cx);
 
     assert_eq!(items(&panes[0], cx), kept, "every other tab stays");
-    assert!(items(&panes[1], cx).contains(&moved));
+    assert_eq!(items(&panes[1], cx).len(), 2, "the buffer joined c.txt");
     assert_eq!(pane_count(&workspace, cx), 2);
     assert_eq!(active_pane(&workspace, cx), panes[1]);
 }
 
 #[gpui::test]
-async fn m_o_split_right_moves_the_item_into_a_new_pane_keeping_the_source_tabs(
+async fn m_o_split_right_shows_the_buffer_in_a_new_pane_keeping_the_source_tabs(
     cx: &mut TestAppContext,
 ) {
     let (workspace, mut cx, _) = setup(cx).await;
     let cx = &mut cx;
-    let (panes, moved) =
-        two_panes_with_an_item_to_move(&workspace, &["keep1.txt", "keep2.txt"], cx).await;
+    let (panes, _) =
+        two_panes_with_a_buffer_to_move(&workspace, &["keep1.txt", "keep2.txt"], cx).await;
     let kept = items(&panes[0], cx)[..2].to_vec();
 
     move_through_menu(&workspace, "r", cx);
@@ -700,15 +385,17 @@ async fn m_o_split_right_moves_the_item_into_a_new_pane_keeping_the_source_tabs(
     assert_eq!(pane_count(&workspace, cx), 3);
     let created = active_pane(&workspace, cx);
     assert!(!panes.contains(&created));
-    assert_eq!(items(&created, cx), [moved]);
+    assert_eq!(items(&created, cx).len(), 1);
 }
 
 #[gpui::test]
-async fn m_o_split_down_moves_the_item_and_keeps_a_source_that_it_empties(cx: &mut TestAppContext) {
+async fn m_o_split_down_shows_the_buffer_in_a_new_pane_and_keeps_a_source_that_it_empties(
+    cx: &mut TestAppContext,
+) {
     let (workspace, mut cx, _) = setup(cx).await;
     let cx = &mut cx;
-    let (panes, moved) = two_panes_with_an_item_to_move(&workspace, &[], cx).await;
-    assert_eq!(items(&panes[0], cx), [moved]);
+    let (panes, _) = two_panes_with_a_buffer_to_move(&workspace, &[], cx).await;
+    assert_eq!(items(&panes[0], cx).len(), 1);
 
     move_through_menu(&workspace, "d", cx);
 
@@ -716,20 +403,29 @@ async fn m_o_split_down_moves_the_item_and_keeps_a_source_that_it_empties(cx: &m
     assert_eq!(pane_count(&workspace, cx), 3);
     let created = active_pane(&workspace, cx);
     assert!(!panes.contains(&created));
-    assert_eq!(items(&created, cx), [moved]);
+    assert_eq!(items(&created, cx).len(), 1);
+}
+
+/// Three panes: `keep1.txt` and the registry buffer `moved.txt` in the first, `c.txt` in the
+/// last. Returns the panes.
+async fn three_panes_with_a_buffer_to_move(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Vec<Entity<Pane>> {
+    let panes = cx.update(|window, cx| split_center(workspace, 3, window, cx));
+    open(workspace, &panes[2], "c.txt", cx).await;
+    open(workspace, &panes[0], "keep1.txt", cx).await;
+    let moved = register(FakeKind::clean("moved.txt", ShowRule::Moves), cx);
+    show(moved, workspace, &panes[0], cx);
+    focus(&panes[0], cx);
+    panes
 }
 
 #[gpui::test]
-async fn m_o_pane_by_letter_moves_the_item_into_the_picked_pane(cx: &mut TestAppContext) {
+async fn m_o_pane_by_letter_shows_the_buffer_in_the_picked_pane(cx: &mut TestAppContext) {
     let (workspace, mut cx, _) = setup(cx).await;
     let cx = &mut cx;
-    let panes = cx.update(|window, cx| split_center(&workspace, 3, window, cx));
-    open(&workspace, &panes[2], "c.txt", cx).await;
-    open(&workspace, &panes[0], "keep1.txt", cx).await;
-    let moved = open(&workspace, &panes[0], "moved.txt", cx)
-        .await
-        .entity_id();
-    focus(&panes[0], cx);
+    let panes = three_panes_with_a_buffer_to_move(&workspace, cx).await;
     let kept = items(&panes[0], cx)[..1].to_vec();
 
     move_through_menu(&workspace, "p", cx);
@@ -740,7 +436,7 @@ async fn m_o_pane_by_letter_moves_the_item_into_the_picked_pane(cx: &mut TestApp
     answer("d", cx);
 
     assert_eq!(items(&panes[0], cx), kept);
-    assert!(items(&panes[2], cx).contains(&moved));
+    assert_eq!(items(&panes[2], cx).len(), 2);
     assert!(items(&panes[1], cx).is_empty());
     assert_eq!(pane_count(&workspace, cx), 3);
 }
@@ -749,13 +445,7 @@ async fn m_o_pane_by_letter_moves_the_item_into_the_picked_pane(cx: &mut TestApp
 async fn the_open_in_pane_action_asks_for_a_pane_letter_like_m_o_p(cx: &mut TestAppContext) {
     let (workspace, mut cx, _) = setup(cx).await;
     let cx = &mut cx;
-    let panes = cx.update(|window, cx| split_center(&workspace, 3, window, cx));
-    open(&workspace, &panes[2], "c.txt", cx).await;
-    open(&workspace, &panes[0], "keep1.txt", cx).await;
-    let moved = open(&workspace, &panes[0], "moved.txt", cx)
-        .await
-        .entity_id();
-    focus(&panes[0], cx);
+    let panes = three_panes_with_a_buffer_to_move(&workspace, cx).await;
     let kept = items(&panes[0], cx)[..1].to_vec();
 
     let handle = open_switcher(&workspace, cx);
@@ -773,7 +463,7 @@ async fn the_open_in_pane_action_asks_for_a_pane_letter_like_m_o_p(cx: &mut Test
     answer("d", cx);
 
     assert_eq!(items(&panes[0], cx), kept);
-    assert!(items(&panes[2], cx).contains(&moved));
+    assert_eq!(items(&panes[2], cx).len(), 2);
     assert_eq!(pane_count(&workspace, cx), 3);
 }
 
@@ -783,13 +473,7 @@ async fn the_open_in_pane_action_with_the_m_o_menu_open_still_asks_for_a_pane_le
 ) {
     let (workspace, mut cx, _) = setup(cx).await;
     let cx = &mut cx;
-    let panes = cx.update(|window, cx| split_center(&workspace, 3, window, cx));
-    open(&workspace, &panes[2], "c.txt", cx).await;
-    open(&workspace, &panes[0], "keep1.txt", cx).await;
-    let moved = open(&workspace, &panes[0], "moved.txt", cx)
-        .await
-        .entity_id();
-    focus(&panes[0], cx);
+    let panes = three_panes_with_a_buffer_to_move(&workspace, cx).await;
 
     let handle = open_switcher(&workspace, cx);
     set_input(&handle, "moved", cx);
@@ -800,7 +484,7 @@ async fn the_open_in_pane_action_with_the_m_o_menu_open_still_asks_for_a_pane_le
     assert!(!handle.is_open());
     answer("d", cx);
 
-    assert!(items(&panes[2], cx).contains(&moved));
+    assert_eq!(items(&panes[2], cx).len(), 2);
     assert_eq!(pane_count(&workspace, cx), 3);
 }
 
@@ -915,26 +599,27 @@ async fn closing_the_window_after_the_switcher_closed_releases_its_preview(
     assert!(preview, "the preview is released");
 }
 
-/// The one clean view of a [`DocKind`] buffer.
-struct DocItem {
+/// The one clean view of a [`FakeKind`] buffer.
+struct FakeItem {
+    name: &'static str,
     focus_handle: FocusHandle,
 }
 
-impl EventEmitter<ItemEvent> for DocItem {}
+impl EventEmitter<ItemEvent> for FakeItem {}
 
-impl Focusable for DocItem {
+impl Focusable for FakeItem {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
 }
 
-impl Render for DocItem {
+impl Render for FakeItem {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div()
+        div().track_focus(&self.focus_handle)
     }
 }
 
-impl Item for DocItem {
+impl Item for FakeItem {
     type Event = ItemEvent;
 
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
@@ -942,28 +627,49 @@ impl Item for DocItem {
     }
 
     fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
-        "Doc.kt".into()
+        self.name.into()
     }
 }
 
-/// A clean buffer of the live buffer registry.
-struct DocKind;
+/// A buffer of the live buffer registry.
+struct FakeKind {
+    name: &'static str,
+    rule: ShowRule,
+    check: KillCheck,
+}
 
-impl BufferKind for DocKind {
+impl FakeKind {
+    fn clean(name: &'static str, rule: ShowRule) -> Self {
+        Self {
+            name,
+            rule,
+            check: KillCheck::Clean,
+        }
+    }
+
+    fn modified(name: &'static str, rule: ShowRule) -> Self {
+        Self {
+            check: KillCheck::Modified,
+            ..Self::clean(name, rule)
+        }
+    }
+}
+
+impl BufferKind for FakeKind {
     fn kind_name(&self) -> &'static str {
-        "doc"
+        "fake"
     }
 
     fn name(&self, _: &App) -> SharedString {
-        "Doc.kt".into()
+        self.name.into()
     }
 
     fn major_mode(&self, _: &App) -> ModeName {
-        ModeName::new("doc-mode")
+        ModeName::new("fake-mode")
     }
 
     fn show_rule(&self) -> ShowRule {
-        ShowRule::Twice
+        self.rule
     }
 
     fn new_view(
@@ -972,13 +678,15 @@ impl BufferKind for DocKind {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<Box<dyn workspace::ItemHandle>> {
-        Some(Box::new(cx.new(|cx| DocItem {
+        let name = self.name;
+        Some(Box::new(cx.new(|cx| FakeItem {
+            name,
             focus_handle: cx.focus_handle(),
         })))
     }
 
     fn kill_check(&self, _: &App) -> KillCheck {
-        KillCheck::Clean
+        self.check.clone()
     }
 
     fn kill(&self, _: &mut Window, _: &mut App) -> Task<anyhow::Result<()>> {
@@ -994,29 +702,52 @@ impl BufferKind for DocKind {
     }
 }
 
-#[gpui::test]
-async fn ctrl_k_kills_a_live_buffer_through_the_registry(cx: &mut TestAppContext) {
-    let (workspace, mut cx, _) = setup(cx).await;
-    let cx = &mut cx;
+fn register(kind: FakeKind, cx: &mut VisualTestContext) -> BufferId {
+    let kind: Rc<dyn BufferKind> = Rc::new(kind);
+    cx.update(|_, cx| live::register(kind, None, cx))
+        .expect("the registry is installed")
+}
+
+fn show(
+    id: BufferId,
+    workspace: &Entity<Workspace>,
+    pane: &Entity<Pane>,
+    cx: &mut VisualTestContext,
+) {
+    cx.update(|window, cx| live::show(id, workspace, pane, window, cx));
+    cx.run_until_parked();
+}
+
+/// A kill handler that records what it is asked to kill, and removes the buffers from the
+/// registry when `removes`.
+fn record_kills(removes: bool, cx: &mut VisualTestContext) -> Rc<RefCell<Vec<Vec<BufferId>>>> {
     let asked = Rc::new(RefCell::new(Vec::<Vec<BufferId>>::new()));
     cx.update(|_, cx| {
-        bongos_buffers_core::init(cx);
         let asked = asked.clone();
         live::set_kill_handler(
-            move |ids, _, _, _| {
+            move |ids, _, _, cx| {
+                if removes {
+                    for id in &ids {
+                        live::remove(*id, cx);
+                    }
+                }
                 asked.borrow_mut().push(ids);
                 Task::ready(Ok(()))
             },
             cx,
         );
     });
-    let kind: Rc<dyn BufferKind> = Rc::new(DocKind);
-    let id = cx
-        .update(|_, cx| live::register(kind, None, cx))
-        .expect("the registry is installed");
+    asked
+}
+
+#[gpui::test]
+async fn ctrl_k_kills_a_live_buffer_through_the_registry(cx: &mut TestAppContext) {
+    let (workspace, mut cx, _) = setup(cx).await;
+    let cx = &mut cx;
+    let asked = record_kills(false, cx);
+    let id = register(FakeKind::clean("Doc.kt", ShowRule::Twice), cx);
     let pane = active_pane(&workspace, cx);
-    cx.update(|window, cx| live::show(id, &workspace, &pane, window, cx));
-    cx.run_until_parked();
+    show(id, &workspace, &pane, cx);
     let handle = open_switcher(&workspace, cx);
     answer("ctrl-k", cx);
     assert_eq!(*asked.borrow(), [vec![id]]);
@@ -1024,4 +755,90 @@ async fn ctrl_k_kills_a_live_buffer_through_the_registry(cx: &mut TestAppContext
         handle.is_open(),
         "a buffer that asks nothing keeps the switcher"
     );
+}
+
+#[gpui::test]
+async fn kill_on_a_clean_buffer_removes_its_row_and_keeps_the_switcher_with_its_input(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx, _) = setup(cx).await;
+    let cx = &mut cx;
+    let asked = record_kills(true, cx);
+    register(FakeKind::clean("a.txt", ShowRule::Twice), cx);
+    let b = register(FakeKind::clean("b.txt", ShowRule::Twice), cx);
+    register(FakeKind::clean("c.txt", ShowRule::Twice), cx);
+
+    let handle = open_switcher(&workspace, cx);
+    set_input(&handle, "txt", cx);
+    select_next(cx);
+    assert_eq!(titles(&workspace, cx), ["c.txt", "b.txt", "a.txt"]);
+
+    // The real key, from the keymap.
+    answer("ctrl-k", cx);
+
+    assert_eq!(*asked.borrow(), [vec![b]]);
+    assert_eq!(titles(&workspace, cx), ["c.txt", "a.txt"]);
+    assert!(handle.is_open(), "the switcher stays");
+    assert_eq!(cx.read(|cx| handle.input(cx)).as_deref(), Some("txt"));
+    assert_eq!(cx.read(|cx| handle.selected_index(cx)), Some(1));
+}
+
+#[gpui::test]
+async fn kill_on_the_only_buffer_leaves_no_row(cx: &mut TestAppContext) {
+    let (workspace, mut cx, _) = setup(cx).await;
+    let cx = &mut cx;
+    record_kills(true, cx);
+    register(FakeKind::clean("a.txt", ShowRule::Twice), cx);
+
+    let handle = open_switcher(&workspace, cx);
+    cx.dispatch_action(KillBuffer);
+    cx.run_until_parked();
+
+    assert_eq!(titles(&workspace, cx), Vec::<String>::new());
+    assert!(handle.is_open());
+    assert!(
+        cx.read(|cx| handle.selected(cx)).is_none(),
+        "no row is left"
+    );
+}
+
+#[gpui::test]
+async fn kill_on_a_modified_buffer_reopens_the_switcher_with_its_input_and_row(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx, _) = setup(cx).await;
+    let cx = &mut cx;
+    // The kill is answered with a cancel: nothing is removed.
+    let asked = record_kills(false, cx);
+    register(FakeKind::clean("a.txt", ShowRule::Twice), cx);
+    let b = register(FakeKind::modified("b.txt", ShowRule::Twice), cx);
+    register(FakeKind::clean("c.txt", ShowRule::Twice), cx);
+
+    let old = open_switcher(&workspace, cx);
+    set_input(&old, "txt", cx);
+    select_next(cx);
+    cx.dispatch_action(KillBuffer);
+    cx.run_until_parked();
+
+    assert_eq!(*asked.borrow(), [vec![b]]);
+    assert!(!old.is_open(), "the switcher closes for the question");
+    let reopened = switcher(&workspace, cx);
+    assert_eq!(cx.read(|cx| reopened.input(cx)).as_deref(), Some("txt"));
+    assert_eq!(cx.read(|cx| reopened.selected_index(cx)), Some(1));
+    assert_eq!(titles(&workspace, cx), ["c.txt", "b.txt", "a.txt"]);
+}
+
+#[gpui::test]
+async fn kill_on_a_recently_closed_row_says_it_is_not_a_buffer(cx: &mut TestAppContext) {
+    let (workspace, mut cx, _) = setup(cx).await;
+    let cx = &mut cx;
+    let pane = active_pane(&workspace, cx);
+    with_a_closed_file(&workspace, &pane, cx).await;
+    let messages = capture_messages(cx);
+
+    open_switcher(&workspace, cx);
+    cx.dispatch_action(KillBuffer);
+    cx.run_until_parked();
+
+    assert_eq!(*messages.borrow(), [crate::switcher_kill::NOT_A_BUFFER]);
 }
