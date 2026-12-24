@@ -238,17 +238,22 @@ pub struct TokenScope {
     pub unknown: bool,
 }
 
+/// The classic scopes that only read who the token's user is. Every other classic scope reaches
+/// repositories, gists, packages or organizations, and counts as broader.
+pub const HARMLESS_CLASSIC_SCOPES: &[&str] = &["read:user", "user:email"];
+
 impl TokenScope {
-    /// The token can do more than manage issues, or the probe could not tell.
+    /// The token can do more than manage issues, or the probe could not tell. A classic scope
+    /// counts as broader unless it is in [`HARMLESS_CLASSIC_SCOPES`].
     pub fn broader(&self) -> bool {
         self.contents_write
             || self.secrets_read
             || self.administration
             || self.unknown
-            || self.classic_scopes.iter().any(|scope| {
-                matches!(scope.as_str(), "repo" | "public_repo" | "workflow")
-                    || scope.starts_with("admin:")
-            })
+            || self
+                .classic_scopes
+                .iter()
+                .any(|scope| !HARMLESS_CLASSIC_SCOPES.contains(&scope.as_str()))
     }
 
     /// Issues are readable and writable on the repository.
