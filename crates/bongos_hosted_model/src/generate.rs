@@ -2121,9 +2121,10 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
         concurrency: Some(format!(
             "      group: bongos-warm-{profile}\n      cancel-in-progress: false\n"
         )),
-        timeout_minutes: Some(warm.minutes.unwrap_or(
-            DEFAULT_WARM_MINUTES.min(plan.timing.provider_job_limit_minutes),
-        )),
+        timeout_minutes: Some(
+            warm.minutes
+                .unwrap_or(DEFAULT_WARM_MINUTES.min(plan.timing.provider_job_limit_minutes)),
+        ),
         env,
         steps,
         ..Job::default()
