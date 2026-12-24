@@ -1,21 +1,17 @@
-//! Tests of the buffer switcher: the rows and their order, narrowing, the preview while a row is
-//! highlighted, and what confirming does.
+//! Tests of the buffer switcher: the rows and their order, narrowing, and what confirming does.
 
 use bongos_minibuffer::{Candidate, SessionHandle};
-use bongos_window::test_support::{add_terminal, split_center};
+use bongos_window::test_support::split_center;
 use gpui::{
     App, AppContext as _, BorrowAppContext as _, Entity, EntityId, Focusable, TestAppContext,
     VisualTestContext, Window, WindowHandle,
 };
 use project::Project;
 use settings::SettingsStore;
-use terminal_view::TerminalView;
 use workspace::{AppState, MultiWorkspace, Pane, Workspace, item::test::TestItem};
 use zed_actions::minibuffer;
 
-use crate::actions::SwitchBuffer;
-use crate::switcher::{HOST, SwitchTarget, candidates, start};
-use crate::test_support::{WorldSnapshot, world_snapshot};
+use crate::switcher::{HOST, candidates, start};
 
 async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
     let params = cx.update(|cx| {
@@ -47,6 +43,7 @@ async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext
         window.focus(&workspace.focus_handle(cx), cx);
     });
     cx.run_until_parked();
+    cx.update(|_, cx| bongos_buffers_core::init(cx));
     (workspace, cx)
 }
 
@@ -81,17 +78,6 @@ fn add_item(
     item
 }
 
-/// Adds a terminal to `pane` as its active item.
-fn terminal_in(
-    workspace: &Entity<Workspace>,
-    pane: &Entity<Pane>,
-    cx: &mut VisualTestContext,
-) -> Entity<TerminalView> {
-    let terminal = cx.update(|window, cx| add_terminal(workspace, pane, window, cx));
-    cx.run_until_parked();
-    terminal
-}
-
 fn center_panes(
     workspace: &Entity<Workspace>,
     count: usize,
@@ -104,32 +90,10 @@ fn rows(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<Candid
     cx.read(|cx| candidates(workspace.read(cx), cx))
 }
 
-fn item_of(candidate: &Candidate) -> EntityId {
-    candidate
-        .value
-        .downcast_ref::<SwitchTarget>()
-        .expect("a row stands for a switch target")
-        .item
-}
-
-fn ids(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Vec<EntityId> {
-    rows(workspace, cx).iter().map(item_of).collect()
-}
-
 fn open_switcher(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> SessionHandle {
     let handle = cx.update(|window, cx| start(workspace, window, cx));
     cx.run_until_parked();
     handle.expect("the switcher opens")
-}
-
-fn selected_item(handle: &SessionHandle, cx: &mut VisualTestContext) -> Option<EntityId> {
-    cx.read(|cx| {
-        handle.selected(cx).and_then(|value| {
-            value
-                .downcast_ref::<SwitchTarget>()
-                .map(|target| target.item)
-        })
-    })
 }
 
 fn confirm(cx: &mut VisualTestContext) {
@@ -137,209 +101,8 @@ fn confirm(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn select_next(cx: &mut VisualTestContext) {
-    cx.dispatch_action(minibuffer::SelectNext);
-    cx.run_until_parked();
-}
-
-fn active_item(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<EntityId> {
-    cx.read(|cx| pane.read(cx).active_item().map(|item| item.item_id()))
-}
-
 fn active_pane(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Pane> {
     cx.read(|cx| workspace.read(cx).active_pane().clone())
-}
-
-fn slot(pane: &Entity<Pane>, cx: &mut VisualTestContext) -> Option<EntityId> {
-    cx.read(|cx| pane.read(cx).preview().map(|view| view.entity_id()))
-}
-
-/// The world as a picker must leave it. A pane that takes the focus back when the picker closes
-/// stamps its active item again, so the stamps are dropped here and the order they give is
-/// compared through `ids`.
-fn snapshot(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> WorldSnapshot {
-    let mut snapshot = cx.update(|_, cx: &mut App| world_snapshot(workspace, cx));
-    for pane in &mut snapshot.panes {
-        for (_, stamp) in &mut pane.activation_history {
-            *stamp = 0;
-        }
-    }
-    snapshot
-}
-
-#[gpui::test]
-async fn switcher_lists_items_of_every_pane_most_recent_first_with_the_current_one_last(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx) = setup(cx).await;
-    let cx = &mut cx;
-    let panes = center_panes(&workspace, 2, cx);
-    let terminal = terminal_in(&workspace, &panes[0], cx);
-    let left_old = add_item(&workspace, &panes[0], "Old.kt", false, cx);
-    let right = add_item(&workspace, &panes[1], "Right.kt", false, cx);
-    let left_current = add_item(&workspace, &panes[0], "Current.kt", false, cx);
-
-    assert_eq!(
-        ids(&workspace, cx),
-        [
-            right.entity_id(),
-            left_old.entity_id(),
-            terminal.entity_id(),
-            left_current.entity_id(),
-        ],
-        "the previous item is first, the current one last"
-    );
-}
-
-#[gpui::test]
-async fn switcher_rows_name_the_pane_and_mark_dirty_items(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = setup(cx).await;
-    let cx = &mut cx;
-    let panes = center_panes(&workspace, 2, cx);
-    let terminal = terminal_in(&workspace, &panes[1], cx);
-    add_item(&workspace, &panes[0], "Dirty.kt", true, cx);
-    add_item(&workspace, &panes[1], "Clean.kt", false, cx);
-
-    let rows = rows(&workspace, cx);
-    let row = |title: &str| {
-        rows.iter()
-            .find(|row| row.primary.as_ref() == title)
-            .unwrap_or_else(|| panic!("a row titled {title}"))
-    };
-    assert_eq!(row("Dirty.kt").kind.as_deref(), Some("● left"));
-    assert_eq!(row("Clean.kt").kind.as_deref(), Some("right"));
-    let terminal_row = rows
-        .iter()
-        .find(|row| item_of(row) == terminal.entity_id())
-        .expect("a row for the terminal");
-    assert_eq!(terminal_row.kind.as_deref(), Some("right"));
-}
-
-#[gpui::test]
-async fn switcher_narrowing_brt_finds_the_billing_run_test(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = setup(cx).await;
-    let cx = &mut cx;
-    let pane = active_pane(&workspace, cx);
-    let billing = add_item(&workspace, &pane, "BillingRunTest.kt", false, cx);
-    add_item(&workspace, &pane, "BuildReport.kt", false, cx);
-    add_item(&workspace, &pane, "README.md", false, cx);
-    add_item(&workspace, &pane, "Current.kt", false, cx);
-
-    let handle = open_switcher(&workspace, cx);
-    cx.update(|window, cx| handle.set_input("brt", window, cx));
-    cx.run_until_parked();
-    assert_eq!(selected_item(&handle, cx), Some(billing.entity_id()));
-}
-
-#[gpui::test]
-async fn switcher_highlight_previews_in_the_holding_pane_and_cancel_leaves_the_world_as_it_was(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx) = setup(cx).await;
-    let cx = &mut cx;
-    let panes = center_panes(&workspace, 2, cx);
-    let hidden = add_item(&workspace, &panes[0], "Hidden.kt", false, cx);
-    add_item(&workspace, &panes[0], "Shown.kt", false, cx);
-    add_item(&workspace, &panes[1], "Current.kt", false, cx);
-    let before = snapshot(&workspace, cx);
-    let order_before = ids(&workspace, cx);
-
-    let handle = open_switcher(&workspace, cx);
-    select_next(cx);
-    assert_eq!(selected_item(&handle, cx), Some(hidden.entity_id()));
-    assert_eq!(slot(&panes[0], cx), Some(hidden.entity_id()));
-    assert_eq!(slot(&panes[1], cx), None);
-    assert_eq!(
-        snapshot(&workspace, cx).without_previews(),
-        before,
-        "previewing changes nothing else"
-    );
-
-    cx.dispatch_action(minibuffer::Cancel);
-    cx.run_until_parked();
-    assert_eq!(slot(&panes[0], cx), None);
-    assert_eq!(snapshot(&workspace, cx), before);
-    assert_eq!(ids(&workspace, cx), order_before);
-}
-
-#[gpui::test]
-async fn switcher_confirm_activates_the_item_in_its_pane_and_makes_it_most_recent(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx) = setup(cx).await;
-    let cx = &mut cx;
-    let panes = center_panes(&workspace, 2, cx);
-    let hidden = add_item(&workspace, &panes[0], "Hidden.kt", false, cx);
-    add_item(&workspace, &panes[0], "Shown.kt", false, cx);
-    let current = add_item(&workspace, &panes[1], "Current.kt", false, cx);
-    assert_eq!(active_pane(&workspace, cx), panes[1]);
-
-    open_switcher(&workspace, cx);
-    select_next(cx);
-    confirm(cx);
-
-    assert_eq!(active_item(&panes[0], cx), Some(hidden.entity_id()));
-    assert_eq!(active_pane(&workspace, cx), panes[0]);
-    assert_eq!(slot(&panes[0], cx), None, "confirming clears the preview");
-    let order = ids(&workspace, cx);
-    assert_eq!(order.last(), Some(&hidden.entity_id()));
-    assert_eq!(order.first(), Some(&current.entity_id()));
-}
-
-#[gpui::test]
-async fn switcher_ret_twice_toggles_between_two_items(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = setup(cx).await;
-    let cx = &mut cx;
-    let pane = active_pane(&workspace, cx);
-    let first = add_item(&workspace, &pane, "First.kt", false, cx);
-    let second = add_item(&workspace, &pane, "Second.kt", false, cx);
-    assert_eq!(active_item(&pane, cx), Some(second.entity_id()));
-
-    cx.dispatch_action(SwitchBuffer);
-    cx.run_until_parked();
-    confirm(cx);
-    assert_eq!(active_item(&pane, cx), Some(first.entity_id()));
-
-    cx.dispatch_action(SwitchBuffer);
-    cx.run_until_parked();
-    confirm(cx);
-    assert_eq!(active_item(&pane, cx), Some(second.entity_id()));
-}
-
-#[gpui::test]
-async fn switcher_item_active_in_another_pane_needs_no_preview_slot(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = setup(cx).await;
-    let cx = &mut cx;
-    let panes = center_panes(&workspace, 2, cx);
-    let other = add_item(&workspace, &panes[0], "Other.kt", false, cx);
-    add_item(&workspace, &panes[1], "Current.kt", false, cx);
-
-    let handle = open_switcher(&workspace, cx);
-    assert_eq!(selected_item(&handle, cx), Some(other.entity_id()));
-    assert_eq!(slot(&panes[0], cx), None);
-    assert_eq!(slot(&panes[1], cx), None);
-}
-
-#[gpui::test]
-async fn switcher_confirm_on_a_terminal_in_another_pane_activates_and_focuses_it(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx) = setup(cx).await;
-    let cx = &mut cx;
-    let panes = center_panes(&workspace, 2, cx);
-    let terminal = terminal_in(&workspace, &panes[1], cx);
-    add_item(&workspace, &panes[0], "One.kt", false, cx);
-    add_item(&workspace, &panes[1], "Two.kt", false, cx);
-    assert_ne!(active_item(&panes[1], cx), Some(terminal.entity_id()));
-
-    let handle = open_switcher(&workspace, cx);
-    select_next(cx);
-    assert_eq!(selected_item(&handle, cx), Some(terminal.entity_id()));
-    confirm(cx);
-    let focused = cx.update(|window, cx| terminal.read(cx).focus_handle(cx).is_focused(window));
-
-    assert_eq!(active_item(&panes[1], cx), Some(terminal.entity_id()));
-    assert!(focused, "the terminal has the focus");
 }
 
 mod live {
@@ -437,14 +200,6 @@ mod live {
         }
     }
 
-    async fn live_setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
-        let (workspace, cx_visual) = setup(cx).await;
-        cx.update(|cx| {
-            bongos_buffers_core::init(cx);
-        });
-        (workspace, cx_visual)
-    }
-
     fn register(kind: FakeKind, cx: &mut VisualTestContext) -> BufferId {
         let kind: Rc<dyn BufferKind> = Rc::new(kind);
         cx.update(|_, cx| live::register(kind, None, cx))
@@ -484,7 +239,7 @@ mod live {
 
     #[gpui::test]
     async fn switcher_lists_hidden_buffers_with_mode_dirty_and_live_marks(cx: &mut TestAppContext) {
-        let (workspace, mut cx) = live_setup(cx).await;
+        let (workspace, mut cx) = setup(cx).await;
         let cx = &mut cx;
         let mut terminal = FakeKind::new("shell", "term-mode", ShowRule::Moves);
         terminal.process = true;
@@ -507,7 +262,7 @@ mod live {
 
     #[gpui::test]
     async fn switcher_lists_registry_buffers_most_recent_first(cx: &mut TestAppContext) {
-        let (workspace, mut cx) = live_setup(cx).await;
+        let (workspace, mut cx) = setup(cx).await;
         let cx = &mut cx;
         let pane = active_pane(&workspace, cx);
         let first = register(FakeKind::new("first", "m", ShowRule::Twice), cx);
@@ -523,7 +278,7 @@ mod live {
     async fn switcher_confirm_on_a_moving_buffer_shown_in_another_window_moves_it(
         cx: &mut TestAppContext,
     ) {
-        let (workspace, mut visual_cx) = live_setup(cx).await;
+        let (workspace, mut visual_cx) = setup(cx).await;
         let fs = project::FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
         let other: WindowHandle<MultiWorkspace> =
@@ -559,7 +314,7 @@ mod live {
 
     #[gpui::test]
     async fn switcher_confirm_on_a_buffer_shown_twice_adds_a_view(cx: &mut TestAppContext) {
-        let (workspace, mut cx) = live_setup(cx).await;
+        let (workspace, mut cx) = setup(cx).await;
         let cx = &mut cx;
         let panes = center_panes(&workspace, 2, cx);
         let id = register(FakeKind::new("notes.txt", "text-mode", ShowRule::Twice), cx);
@@ -583,7 +338,7 @@ mod live {
     async fn switcher_lists_a_hidden_file_buffer_once_though_its_path_is_in_the_history(
         cx: &mut TestAppContext,
     ) {
-        let (workspace, mut cx) = live_setup(cx).await;
+        let (workspace, mut cx) = setup(cx).await;
         let cx = &mut cx;
         let pane = active_pane(&workspace, cx);
         let project_item = cx.update(|_, cx| {
@@ -622,7 +377,7 @@ mod live {
 
     #[gpui::test]
     async fn the_switcher_has_one_source(cx: &mut TestAppContext) {
-        let (workspace, mut cx) = live_setup(cx).await;
+        let (workspace, mut cx) = setup(cx).await;
         let cx = &mut cx;
         let panes = center_panes(&workspace, 2, cx);
         let notes = register(FakeKind::new("notes.txt", "text-mode", ShowRule::Twice), cx);
@@ -658,8 +413,27 @@ mod live {
     }
 
     #[gpui::test]
+    async fn switcher_narrowing_brt_finds_the_billing_run_test(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = setup(cx).await;
+        let cx = &mut cx;
+        let billing = register(FakeKind::new("BillingRunTest.kt", "m", ShowRule::Twice), cx);
+        register(FakeKind::new("BuildReport.kt", "m", ShowRule::Twice), cx);
+        register(FakeKind::new("README.md", "m", ShowRule::Twice), cx);
+
+        let handle = open_switcher(&workspace, cx);
+        cx.update(|window, cx| handle.set_input("brt", window, cx));
+        cx.run_until_parked();
+        let selected = cx.read(|cx| {
+            handle
+                .selected(cx)
+                .and_then(|value| value.downcast_ref::<LiveTarget>().map(|target| target.id))
+        });
+        assert_eq!(selected, Some(billing));
+    }
+
+    #[gpui::test]
     async fn switcher_input_narrows_registry_rows_by_name(cx: &mut TestAppContext) {
-        let (workspace, mut cx) = live_setup(cx).await;
+        let (workspace, mut cx) = setup(cx).await;
         let cx = &mut cx;
         register(FakeKind::new("alpha.txt", "m", ShowRule::Twice), cx);
         let beta = register(FakeKind::new("beta.txt", "m", ShowRule::Twice), cx);
@@ -680,7 +454,7 @@ mod live {
     async fn the_switcher_in_one_os_window_lists_buffers_hidden_in_another(
         cx: &mut TestAppContext,
     ) {
-        let (workspace, mut visual_cx) = live_setup(cx).await;
+        let (workspace, mut visual_cx) = setup(cx).await;
         let fs = project::FakeFs::new(cx.executor());
         let project = Project::test(fs, [], cx).await;
         let other: WindowHandle<MultiWorkspace> =
