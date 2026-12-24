@@ -13,6 +13,7 @@ use bongos_forge::{CallOptions, FakeForge, ForgeError, JobInfo, RepoRef, RunInfo
 use bongos_hosted::dispatch::{PassWrite, Records, Stored};
 use bongos_hosted::fan::{CANCELLED, FanClock, FanGit, FanStore};
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{
     FAN_FILE, FanRequest, FanResult, IndexState, branch_job_name, branch_ref, head_ref,
     mark_dispatched, request_record, result_record, round_run_name,
@@ -190,6 +191,7 @@ impl World {
                     attempt: 1,
                     url: "https://example.invalid/runs/4242".to_string(),
                 }),
+                class: WorkClass::Step,
                 // Only the tests' calls drive the worker.
                 tick: Duration::from_secs(3600),
             },

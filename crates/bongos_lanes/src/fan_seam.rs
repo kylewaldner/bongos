@@ -36,9 +36,10 @@ use bongos_hosted::fan::{
     News,
 };
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{IndexState, request_id};
 use bongos_hosted_model::note::HostedRun;
-use bongos_lanes_model::{BranchState, FanProgress, IndexProgress};
+use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, RunSubject};
 use bongos_workflow::fan_placement::{Adopt, FanNews, FanPlacement, FanSpec, Placed};
 use bongos_workflow::runtime::{Runner, Runtime};
 use bongos_workflow::worktrees::fan_out_branch_name;
@@ -189,8 +190,18 @@ pub struct SeamConfig {
     /// The hosted run of this job, which each request names as its driver; `None` outside a
     /// hosted job, where nothing is placed.
     pub driver: Option<HostedRun>,
+    /// The class of this job's subject ([`class_of_subject`]), which each request records.
+    pub class: WorkClass,
     /// How often an idle worker wakes to poll.
     pub tick: Duration,
+}
+
+/// The class of a job's subject in the fair order: a fix job is `Fix`, every other job `Step`.
+pub fn class_of_subject(subject: &RunSubject) -> WorkClass {
+    match subject {
+        RunSubject::Other(kind) if kind == "fix" => WorkClass::Fix,
+        _ => WorkClass::Step,
+    }
 }
 
 /// The placement seam of one engine. Clones share it.
@@ -625,6 +636,7 @@ impl RunWorker<'_> {
             head,
             repository: spec.repository.clone(),
             label: self.config.label.clone(),
+            class: self.config.class,
             items: spec.items.clone(),
             inputs: spec.inputs.clone(),
             upstream: spec.upstream.clone(),
