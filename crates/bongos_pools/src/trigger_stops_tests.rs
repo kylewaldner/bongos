@@ -351,3 +351,18 @@ fn the_app_gate_files_through_the_stop_sink_under_the_hosted_settings(cx: &mut T
         }
     }
 }
+
+// Where no `github` verb read the hosted settings (a window or host on the desktop), the triggers'
+// gate reads those of the verified commit's `github/github.toml`: self-healing on there is on, and
+// no file or one that does not parse is none.
+#[test]
+fn the_commit_hosted_settings_are_read_from_the_github_file() {
+    let on = crate::participant::hosted_settings_of(Some(
+        "schema = 1\n\n[self_healing]\nenabled = true\nqueue = \"fixes\"\n",
+    ))
+    .expect("the file parses");
+    assert!(on.self_healing.enabled);
+    assert_eq!(on.self_healing.queue.as_deref(), Some("fixes"));
+    assert!(crate::participant::hosted_settings_of(None).is_none());
+    assert!(crate::participant::hosted_settings_of(Some("schema = [")).is_none());
+}
