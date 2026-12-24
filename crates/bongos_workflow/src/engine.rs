@@ -937,7 +937,7 @@ impl WorkflowEngine {
     /// One tick of the runs: the runner's snapshot is refreshed, then the lifecycle ticks under
     /// the current settings. Does nothing (and reads nothing) while no run is loaded, after a
     /// quit, or while workflows are off. Whether anything changed; the caller publishes.
-    fn tick_runs(&self, cx: &App) -> bool {
+    fn tick_runs(&self, cx: &mut App) -> bool {
         if self.ticker.stopped() {
             return false;
         }
@@ -965,7 +965,19 @@ impl WorkflowEngine {
         lifecycle
             .runtime_mut()
             .set_start_gates(crate::env_waits::NodeStartGates::any(cx));
-        lifecycle.tick()
+        // A fan placed elsewhere carries what its built-in nodes froze, frozen as it is placed.
+        let builtins = crate::builtin_nodes::DetachedBuiltins::global(cx);
+        let mut freeze = |program: &str, task: Option<&str>, node: &str, with: &toml::Table| {
+            let Some(builtin) = builtins.get(program) else {
+                return Ok(None);
+            };
+            // A freeze that fails keeps the fan here rather than taking the runs down with it.
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                builtin.freeze(task, node, with, cx)
+            }))
+            .unwrap_or_else(|_| Err(format!("the freeze of '{program}' failed")))
+        };
+        lifecycle.tick_with(&mut freeze)
     }
 
     /// Loads the runs on disk once, at the first work tree the app's engine sees. A run that

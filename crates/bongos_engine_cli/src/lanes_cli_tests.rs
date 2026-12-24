@@ -2506,8 +2506,13 @@ fn github_branch_prepares_the_writer_then_sends_the_branch() {
     assert_eq!(payload["request"], "f0123456789abcdef0123");
     assert_eq!(payload["round"], 2);
     assert_eq!(payload["index"], 3);
-    // The node may run for an hour: the answer is waited for longer than that.
-    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(3600));
+    // The answer outlasts the longest branch job, so a node at its full limit is answered.
+    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(152 * 60));
+    let longest = bongos_hosted_model::HostedSettings::default()
+        .timing
+        .provider_job_limit_minutes;
+    assert_eq!(u64::from(longest), github_branch::BRANCH_JOB_LIMIT_MINUTES);
+    assert!(answer_timeout(&sent[2]) > std::time::Duration::from_secs(u64::from(longest) * 60));
     assert!(
         !fake.log().iter().any(|line| line.starts_with("start_host")),
         "{:?}",

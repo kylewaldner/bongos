@@ -106,6 +106,12 @@ pub struct FanSpec {
     /// The task's primary repository (the first of its repositories), else its checkout's slug;
     /// empty for a run with no binding.
     pub repository: String,
+    /// The task's base branch (its `base`); empty when it names none or the run has no binding.
+    pub base_branch: String,
+    /// What each detached built-in node of the fan froze for its branches
+    /// ([`crate::builtin_nodes::DetachedBuiltin::freeze`]), by node; a node that froze nothing
+    /// is not here.
+    pub frozen: BTreeMap<String, String>,
     /// Who started the run, from its facts or its record; `None` when neither was read. A branch
     /// run elsewhere runs under it, so a heal run's branch is held to a heal run's rules.
     pub started_by: Option<bongos_workflow_model::record::StartedBy>,
@@ -245,6 +251,20 @@ fn repository_of(binding: &RunBinding) -> String {
         .first()
         .cloned()
         .unwrap_or_else(|| binding.checkout.slug.clone())
+}
+
+/// The base branch of the run's task: the `base` of its file as the work tree joined it, else
+/// of the `task.toml` in its directory; empty when it names none or the file is not read.
+fn base_branch_of(binding: &RunBinding) -> String {
+    let base = match &binding.setup.task_source {
+        Some(source) => source.file.base.clone(),
+        None => {
+            bongos_work_model::read_task(&bongos_work_model::layout::task_file(&binding.task_dir))
+                .ok()
+                .and_then(|file| file.base)
+        }
+    };
+    base.unwrap_or_default()
 }
 
 impl FanSpec {
@@ -428,6 +448,8 @@ pub(crate) fn spec_for(
         task_id: branch.task_id,
         task_branch: branch.branch,
         repository: binding.map(repository_of).unwrap_or_default(),
+        base_branch: binding.map(base_branch_of).unwrap_or_default(),
+        frozen: BTreeMap::new(),
         started_by: binding
             .and_then(|binding| binding.setup.facts.started_by)
             .or_else(|| record.as_ref().map(|record| record.started_by)),
@@ -604,6 +626,59 @@ fn freeze(
         return Ok(());
     }
     Err("which is not frozen into the request".to_string())
+}
+
+/// Freezes what the branches of a detached built-in node need before they are placed: given the
+/// node's program (its `use`), the run's task, the node and its `with`, the answer of that
+/// program's [`crate::builtin_nodes::DetachedBuiltin::freeze`].
+pub type Freeze<'a> =
+    dyn FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + 'a;
+
+/// A [`Freeze`] that freezes nothing: for a runtime ticked with no app to freeze in.
+pub fn freeze_nothing(
+    _program: &str,
+    _task: Option<&str>,
+    _node: &str,
+    _with: &toml::Table,
+) -> Result<Option<String>, String> {
+    Ok(None)
+}
+
+/// What the nodes of `spec` that run a built-in by `use` froze for their branches, by node:
+/// `freeze` is asked once per distinct such node. A node that cannot be frozen keeps the fan
+/// here, for the reason this gives.
+pub fn frozen_of(
+    definition: &Definition,
+    spec: &FanSpec,
+    freeze: &mut Freeze,
+) -> Result<BTreeMap<String, String>, String> {
+    let task = Some(spec.task_id.as_str()).filter(|task| !task.is_empty());
+    let mut frozen = BTreeMap::new();
+    let mut asked: Vec<&str> = Vec::new();
+    for name in &spec.nodes {
+        if asked.contains(&name.as_str()) {
+            continue;
+        }
+        asked.push(name);
+        let Some(node) = definition.node(name) else {
+            continue;
+        };
+        let Some(program) = node.program() else {
+            continue;
+        };
+        match freeze(program, task, name, &node.with) {
+            Ok(Some(text)) => {
+                frozen.insert(name.clone(), text);
+            }
+            Ok(None) => {}
+            Err(why) => {
+                return Err(format!(
+                    "node '{name}' cannot be frozen for its branches: {why}"
+                ));
+            }
+        }
+    }
+    Ok(frozen)
 }
 
 /// Why `count` branches stay here under `limit`: wider than the limit names its setting. With no

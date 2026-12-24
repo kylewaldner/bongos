@@ -14,9 +14,16 @@ use super::{Env, Outcome, ProjectRef};
 /// What the word says when one of its three values is missing.
 pub(super) const USAGE: &str = "github branch needs --request <id> --round <round> --index <index>";
 
-/// How long the host's answer to `github branch` is waited for: the node may run for an hour
-/// (the detached node's default deadline), and the fetch, push and write come around it.
-pub(super) const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2 * 60 * 60);
+/// The longest a branch job may run, in minutes: `fan.job_minutes` is held within
+/// `timing.provider_job_limit_minutes`, whose default (the provider's own job limit) is this.
+pub(super) const BRANCH_JOB_LIMIT_MINUTES: u64 = 360;
+
+/// How long the host's answer to `github branch` is waited for: past the longest a branch job
+/// may run ([`BRANCH_JOB_LIMIT_MINUTES`]), where the provider ends the job, with a margin for the
+/// fetch, push and write around the node. A node at its full `max_minutes` (150 minutes, with
+/// its grace) is answered long before.
+pub(super) const ANSWER_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs((BRANCH_JOB_LIMIT_MINUTES + 30) * 60);
 
 /// Runs the branch `index` of `round` of the request `request` for `project`.
 pub(super) fn run(

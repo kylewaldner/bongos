@@ -396,8 +396,12 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
         request,
     };
     let result = match host.run_node(&run) {
+        // A program or checks branch's reason is scrubbed like the rest of what it reports.
         NodeOutcome::Unavailable(reason) => FanResult {
-            unavailable: Some(reason),
+            unavailable: Some(match scrub {
+                Some(scrub) => scrub.text(&reason),
+                None => reason,
+            }),
             ..empty_result(id, index, round)
         },
         NodeOutcome::Finished {
@@ -421,7 +425,23 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
                         };
                         return finish(host, job, result);
                     };
-                    bundle = Some(scrubbed);
+                    // The scrub and the rewrite may lengthen a bundle the node fitted to the
+                    // limit: one past it fails, as a bundle that does not fit does on the node.
+                    let limit = context.settings.fan.evidence_bytes as usize;
+                    if scrubbed.len() > limit {
+                        result = None;
+                        failure = Some(Failure {
+                            reason: FailureReason::ProgramResultInvalid.label().to_string(),
+                            detail: format!(
+                                "its scrubbed evidence is {} bytes, above the limit of {limit} \
+                                 (fan.evidence_bytes)",
+                                scrubbed.len()
+                            ),
+                        });
+                        bundle = None;
+                    } else {
+                        bundle = Some(scrubbed);
+                    }
                 }
             } else {
                 // An agent node leaves no evidence; nothing unscrubbed is written for one.
