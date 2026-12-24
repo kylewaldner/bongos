@@ -441,10 +441,60 @@ fn the_claude_table_has_every_row_at_the_known_good_version() {
             "--session-id",
             "--name",
             "--model",
+            "--mcp-config",
         ] {
             assert!(caps.has_flag(flag), "{flag} at {version}");
         }
     }
+}
+
+/// Every flag name a source file gates on with `has_flag("...")` or `has_flag(CONST)`.
+fn gated_flags(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = source;
+    while let Some(at) = rest.find("has_flag(") {
+        rest = &rest[at + "has_flag(".len()..];
+        let Some(end) = rest.find(')') else { break };
+        let arg = rest[..end].trim();
+        if let Some(literal) = arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+            found.push(literal.to_string());
+        } else if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+            let declaration = format!("const {arg}: &str = \"");
+            if let Some(start) = source.find(&declaration) {
+                let value = &source[start + declaration.len()..];
+                if let Some(close) = value.find('"') {
+                    found.push(value[..close].to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn every_flag_the_launch_code_gates_on_is_a_version_table_row() {
+    let caps = claude_table_caps(Some("2.1.327 (Claude Code)"));
+    let mut total = 0;
+    for (file, source) in [
+        ("claude.rs", include_str!("claude.rs")),
+        (
+            "launch.rs",
+            include_str!("../../bongos_chat_engine/src/launch.rs"),
+        ),
+        (
+            "runtime.rs",
+            include_str!("../../bongos_chat/src/runtime.rs"),
+        ),
+    ] {
+        for flag in gated_flags(source) {
+            total += 1;
+            assert!(
+                caps.has_flag(&flag),
+                "{file} gates on {flag}, which has no VERSION_TABLE row"
+            );
+        }
+    }
+    assert!(total > 0, "no has_flag gates found in any source");
 }
 
 #[test]
