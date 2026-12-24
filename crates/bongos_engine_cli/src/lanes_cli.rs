@@ -497,6 +497,15 @@ enum QueueWord {
         /// An item or task this item comes after; repeat it for each.
         #[arg(long = "after", value_name = "ref")]
         after: Vec<String>,
+        /// Area tags the item touches, comma separated (`--areas a,b`): it waits on a started
+        /// task group that has a leaf in one of them.
+        #[arg(long = "areas", value_name = "tag", value_delimiter = ',')]
+        areas: Vec<String>,
+        /// Path globs the item touches, comma separated or repeated (`--paths 'crates/foo/**'`):
+        /// it waits on a started task group that changed a file one matches. A hosted pass does
+        /// not check paths.
+        #[arg(long = "paths", value_name = "glob", value_delimiter = ',')]
+        paths: Vec<String>,
     },
     /// Add links to an item already in a queue: the item named, or with `--own` the item this
     /// run holds (`BONGOS_RUN_ID`).
@@ -1426,6 +1435,8 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
                     unattended,
                     before,
                     after,
+                    areas,
+                    paths,
                 } => extension(
                     "queue",
                     "push",
@@ -1436,6 +1447,8 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
                         "unattended": unattended.map(OnOff::text),
                         "before": before,
                         "after": after,
+                        "areas": areas,
+                        "paths": paths,
                     }),
                 ),
                 QueueWord::Link {

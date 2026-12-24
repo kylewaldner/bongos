@@ -1493,6 +1493,7 @@ pub(crate) fn push_folding_in(
         if !links.is_empty() && !(links.stopped && folded.state == ItemState::Exhausted) {
             add_links(&mut folded, links, &items, tasks, &item.pushed).map_err(LinkRefusal)?;
         }
+        links.scope_onto(&mut folded);
         dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
         if let Some(bid) = dedupe.heal {
             bid.judge(&mut folded, false, &item.pushed.at);
@@ -1503,6 +1504,7 @@ pub(crate) fn push_folding_in(
             folded: true,
         });
     }
+    links.scope_onto(&mut item);
     if !links.is_empty() {
         let added = item.pushed.clone();
         add_links(&mut item, links, &items, tasks, &added).map_err(LinkRefusal)?;
@@ -1787,6 +1789,7 @@ impl Queues {
                 by,
                 Some(dedupe),
                 |item, items, added| {
+                    links.scope_onto(item);
                     if links.is_empty() || (links.stopped && item.state == ItemState::Exhausted) {
                         return Ok(());
                     }

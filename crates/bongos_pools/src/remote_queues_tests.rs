@@ -683,6 +683,7 @@ async fn push_deduped_linked(
         before: before.iter().map(|link| link.to_string()).collect(),
         after: after.iter().map(|link| link.to_string()).collect(),
         stopped: false,
+        ..Default::default()
     };
     let tasks = crate::queue_links::LinkTasks::default();
     store
