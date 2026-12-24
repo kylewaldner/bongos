@@ -371,10 +371,18 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
         ("reserve_jobs", caps.reserve_jobs),
         ("total", caps.total),
     ] {
+        let text = match plan.budget.as_ref().map(|d| match name {
+            "account_jobs" => d.account,
+            "reserve_jobs" => d.reserve,
+            _ => d.total,
+        }) {
+            Some(derived) => format!("{name} {value} ({})", source_text(derived.source)),
+            None => format!("{name} = {value}"),
+        };
         out.push(Requirement::new(
             Kind::Cap,
             name,
-            format!("{name} = {value}"),
+            text,
             "github.toml [caps]",
         ));
     }
@@ -382,10 +390,17 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
         out.push(Requirement::new(
             Kind::Cap,
             "fan_out",
-            format!(
-                "at most {} hosted branch jobs of fan-outs at once",
-                caps.fan_out
-            ),
+            match &plan.budget {
+                Some(d) => format!(
+                    "fan_out {} ({}): at most that many hosted branch jobs of fan-outs at once",
+                    caps.fan_out,
+                    source_text(d.fan_out.source)
+                ),
+                None => format!(
+                    "at most {} hosted branch jobs of fan-outs at once",
+                    caps.fan_out
+                ),
+            },
             "github.toml [caps]",
         ));
     }
@@ -393,7 +408,14 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
         out.push(Requirement::new(
             Kind::Cap,
             format!("kind {}", kind.name),
-            format!("at most {} jobs of {} at once", kind.cap, kind.name),
+            if plan.budget.is_some() {
+                format!(
+                    "at most {} jobs of {} at once (derived)",
+                    kind.cap, kind.name
+                )
+            } else {
+                format!("at most {} jobs of {} at once", kind.cap, kind.name)
+            },
             "github.toml [caps] kind",
         ));
     }
@@ -558,6 +580,17 @@ pub fn requirements(plan: &HostedPlan) -> Vec<Requirement> {
             .unwrap_or_else(|| "release source not set".into()),
     ));
     out
+}
+
+/// How a derived number's source reads in a requirement row.
+fn source_text(source: crate::budget::Source) -> String {
+    use crate::budget::Source;
+    match source {
+        Source::Written => "written".into(),
+        Source::Derived => "derived".into(),
+        Source::Default => "default".into(),
+        Source::Clamped { from } => format!("derived, clamped from {from}"),
+    }
 }
 
 /// The fan rows of a plan with a `caps.fan_out` above 0 (none without one): each `[fan]` setting
