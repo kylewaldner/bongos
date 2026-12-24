@@ -13,11 +13,13 @@
 #   5. C-x 3 in a file shows it twice; in a terminal it moves the terminal.
 #   6. C-x b from a chat opens the switcher.
 #   7. C-h m shows the help buffer (describe-mode.png).
-#   8. A hidden chat's bell reaching the inbox: not covered; no code path writes an inbox item from a
-#      chat (the bell makes the chat read waiting in the Chats list only).
+#   8. A hidden chat's bell reaches the inbox: with the chat behind prompts.txt, a BEL written to the
+#      chat's terminal (the tty of the fake claude the app runs) makes one chat-waiting item.
 #   9. Hidden file, note and scratch buffers are listed by C-x b (switcher-hidden.png), the app is
 #      quit and started again, and the switcher lists them again (switcher-restored.png) next to a
-#      new shell.
+#      new shell. After the second quit no saved hidden buffer is a `*scratch-2*` (the scratch came
+#      back once, as `*scratch*`). Which buffers are saved hidden depends on the tabs the panes
+#      keep, so the note and chat rows are only logged; their restore is covered by unit tests.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -54,7 +56,54 @@ in_title() {
   wait_for_title "$1" || fail "$2: the window title is '$(window_title)'"
 }
 
-sleep_gone() { ! pgrep -f "sleep 600" >/dev/null; }
+INBOX="$WORK_ROOT/inbox"
+
+# app_process <is|has> <text>: prints the tty (pts/N) of the first process under the app (APP_PID)
+# on a terminal whose command line is <text> (is) or contains it (has); fails when there is none.
+# Processes of other scenarios or of the machine never match.
+app_process() {
+  ps -eo pid=,ppid=,tty=,args= | python3 -I -c '
+import sys
+root, mode, text = sys.argv[1:4]
+children = {}
+for line in sys.stdin:
+    fields = line.rstrip("\n").split(None, 3)
+    if len(fields) == 4:
+        children.setdefault(fields[1], []).append(fields)
+todo = [root]
+while todo:
+    for pid, _, tty, args in children.get(todo.pop(), []):
+        matches = args == text if mode == "is" else text in args
+        if matches and tty.startswith("pts/"):
+            print(tty)
+            sys.exit(0)
+        todo.append(pid)
+sys.exit(1)' "$APP_PID" "$1" "$2"
+}
+
+sleep_running() { app_process is "sleep 600" >/dev/null; }
+sleep_gone() { ! sleep_running; }
+
+# chat_waiting_items: how many chat-waiting items the inbox holds, read or not.
+chat_waiting_items() {
+  { grep -rlx -- 'kind: chat-waiting' "$INBOX/new" "$INBOX/cur" 2>/dev/null || true; } | wc -l
+}
+has_chat_waiting_item() { [ "$(chat_waiting_items)" -ge 1 ]; }
+
+# hidden_rows: the saved hidden buffers of the app's database, one `<kind> <record>` line each.
+hidden_rows() {
+  python3 -I - "$HOME" <<'PY'
+import glob, sqlite3, sys
+for path in glob.glob(sys.argv[1] + "/.local/share/*/db/0-*/db.sqlite"):
+    db = sqlite3.connect("file:" + path + "?mode=ro", uri=True)
+    try:
+        rows = db.execute("select kind, record from hidden_buffers order by position").fetchall()
+    except sqlite3.OperationalError:
+        continue
+    for kind, record in rows:
+        print(kind, record)
+PY
+}
 
 app_alive() { kill -0 "$APP_PID" 2>/dev/null; }
 
@@ -277,7 +326,7 @@ mark kill-terminal-prompt
 act keys n
 wait_for_settled
 app_alive || fail "the app died after answering no"
-pgrep -f "sleep 600" >/dev/null || fail "answering no to the kill prompt ended the running command"
+sleep_running || fail "answering no to the kill prompt ended the running command"
 # The tab is named after the foreground command now.
 switch_to "sleep 600"
 before=$(screen_hash)
@@ -338,6 +387,23 @@ act keys ctrl+x k
 wait_for_settled
 
 # ---------------------------------------------------------------------------------------------
+step "buffers 8: a hidden chat's bell reaches the inbox"
+# The chat is shown, then prompts.txt takes its place in the same window: no window shows the chat.
+switch_to "implement claude"
+switch_to "prompts.txt"
+in_title 'prompts\.txt' "C-x b prompts.txt before the bell"
+before_bell=$(chat_waiting_items)
+CHAT_TTY=$(app_process has "test-fixtures/fake-claude") || fail "no fake claude runs under the app"
+# A BEL written to the chat's terminal reaches the app as the CLI's own bell would.
+printf '\007' >"/dev/$CHAT_TTY"
+chat_bell_posted() { [ "$(chat_waiting_items)" -gt "$before_bell" ]; }
+poll 30 "the hidden chat's bell in the inbox" chat_bell_posted || fail "the hidden chat's bell made no inbox item"
+wait_for_settled
+[ "$(chat_waiting_items)" -eq $((before_bell + 1)) ] || fail "one bell made $(($(chat_waiting_items) - before_bell)) inbox items"
+app_alive || fail "the app died after the chat's bell"
+say "smoke: the hidden chat's bell made one chat-waiting inbox item"
+
+# ---------------------------------------------------------------------------------------------
 step "buffers 9: hidden buffers are listed, and come back after a restart with a new shell"
 focus_editor
 act keys ctrl+c s n
@@ -364,6 +430,12 @@ mark switcher-restored
 act keys ctrl+g
 say "smoke: switcher-restored.png lists the hidden buffers after the restart"
 quit_app || fail "the app did not quit the second time"
+saved=$(hidden_rows)
+say "smoke: the hidden buffers saved after the restart: $(printf '%s\n' "$saved" | cut -c1-120 | tr '\n' ';')"
+# The restart brings the scratch buffer back once, under its own name.
+if printf '%s\n' "$saved" | grep -qF '"*scratch-2*"'; then
+  fail "the scratch buffer came back as *scratch-2* after the restart"
+fi
 
 say "smoke: scenario 82-everything-is-a-buffer passed"
 cp "$RUN/config-backup/settings-82.json" "$SETTINGS_FILE"
