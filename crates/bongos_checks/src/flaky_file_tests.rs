@@ -1514,7 +1514,10 @@ async fn a_sighting_owed_while_its_signature_is_in_flight_is_filed_and_not_lost(
     fixture.queue.down(true);
     open_gate.send(()).ok();
     let first_filed = first_lane.await;
-    assert_eq!(first_filed, [(signature(INVOICE), Err(NO_QUEUE.to_string()))]);
+    assert_eq!(
+        first_filed,
+        [(signature(INVOICE), Err(NO_QUEUE.to_string()))]
+    );
     assert_eq!(fixture.repo.landed(), 1);
     let pending = fixture.pending();
     assert_eq!(pending.len(), 1, "{pending:?}");

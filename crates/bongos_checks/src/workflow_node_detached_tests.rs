@@ -419,9 +419,7 @@ fn cut_detail(cx: &mut TestAppContext, max_minutes: Option<u32>) -> String {
 }
 
 #[gpui::test]
-fn a_detached_run_cut_at_its_limit_fails_naming_the_branch_and_the_limit(
-    cx: &mut TestAppContext,
-) {
+fn a_detached_run_cut_at_its_limit_fails_naming_the_branch_and_the_limit(cx: &mut TestAppContext) {
     assert_eq!(
         cut_detail(cx, Some(3)),
         "branch 2 of 'shard' stopped at its time limit of 3 min (max_minutes)"
@@ -429,9 +427,7 @@ fn a_detached_run_cut_at_its_limit_fails_naming_the_branch_and_the_limit(
 }
 
 #[gpui::test]
-fn a_detached_run_of_a_node_without_max_minutes_cut_names_the_deadline(
-    cx: &mut TestAppContext,
-) {
+fn a_detached_run_of_a_node_without_max_minutes_cut_names_the_deadline(cx: &mut TestAppContext) {
     assert_eq!(
         cut_detail(cx, None),
         "branch 2 of 'shard' stopped at its time limit of 3 min (deadline)"
