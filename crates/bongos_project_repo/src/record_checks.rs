@@ -112,10 +112,12 @@ pub(crate) fn checks() -> [Arc<dyn LandingCheck>; 2] {
     [Arc::new(RecordConfined), Arc::new(RecordUnchanged)]
 }
 
-/// Whether any of `paths` (from the repository root) is under `definitions/records/`.
+/// Whether any of `paths` (from the repository root) is `definitions/records` or under it.
 pub(crate) fn touches_records<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
     let prefix = format!("{RECORD_DIR}/");
-    paths.into_iter().any(|path| path.starts_with(&prefix))
+    paths
+        .into_iter()
+        .any(|path| path == RECORD_DIR || path.starts_with(&prefix))
 }
 
 impl ProjectRepo {
@@ -162,6 +164,14 @@ impl ProjectRepo {
     }
 }
 
+/// The `record-confined` stamp: the tree, main, and the record append with the segments it prunes.
+pub(crate) fn confined_stamp(tree: &str, master: &str, record: Option<&RecordAppend>) -> Stamp {
+    let (name, id, prune) = record
+        .map(|append| (append.name.as_str(), append.id.as_str(), &append.prune[..]))
+        .unwrap_or_default();
+    Stamp(format!("{tree}:{master}:{name}:{id}:{prune:?}"))
+}
+
 /// Refuses a record append that does more than add one line to its log's newest segment and
 /// delete the segments it prunes, or that would create a log past [`MAX_LOGS`].
 pub(crate) struct RecordConfined;
@@ -177,11 +187,7 @@ impl LandingCheck for RecordConfined {
 
     /// Main is part of it: the new blob is compared with main's.
     fn stamp(&self, input: &CheckInput) -> Stamp {
-        let (name, id) = input
-            .record
-            .map(|append| (append.name.as_str(), append.id.as_str()))
-            .unwrap_or_default();
-        Stamp(format!("{}:{}:{name}:{id}", input.tree.0, input.master.0))
+        confined_stamp(&input.tree.0, &input.master.0, input.record)
     }
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {

@@ -5,7 +5,8 @@ use futures::executor::block_on;
 use tempfile::TempDir;
 
 use crate::record_checks::{
-    RecordAppend, WrittenFile, by_append_outcome, confined_outcome, unchanged_outcome,
+    RecordAppend, WrittenFile, by_append_outcome, confined_outcome, confined_stamp,
+    unchanged_outcome,
 };
 use crate::test_support::{
     fixture_project, land, landed, main_commit, new_copy, person, run_git, start, write_definition,
@@ -582,4 +583,45 @@ fn a_landing_without_squashing_refuses_a_record_append() {
         ]
     );
     assert_eq!(main_commit(&repo), base);
+}
+
+#[test]
+fn a_non_person_change_adding_the_records_path_itself_is_refused_by_records_by_append() {
+    for kind in [AuthorKind::Agent, AuthorKind::Workflow] {
+        assert!(
+            matches!(
+                by_append_outcome(false, kind, ["definitions/records"]),
+                CheckOutcome::Fail { .. }
+            ),
+            "{kind:?}"
+        );
+    }
+    assert_eq!(
+        by_append_outcome(false, AuthorKind::Person, ["definitions/records"]),
+        CheckOutcome::Pass
+    );
+    // A neighbor with the same prefix is not the records folder.
+    assert_eq!(
+        by_append_outcome(false, AuthorKind::Agent, ["definitions/records-old"]),
+        CheckOutcome::Pass
+    );
+}
+
+#[test]
+fn the_record_confined_stamp_changes_with_the_prune_list() {
+    let full = append_at("b", "r1", &[OLD, DAY]);
+    let smaller = append_at("b", "r1", &[OLD]);
+    let none = append_at("b", "r1", &[]);
+    let stamps = [
+        confined_stamp("t", "m", Some(&full)),
+        confined_stamp("t", "m", Some(&smaller)),
+        confined_stamp("t", "m", Some(&none)),
+        confined_stamp("t", "m", None),
+    ];
+    for (index, stamp) in stamps.iter().enumerate() {
+        for other in &stamps[index + 1..] {
+            assert_ne!(stamp, other);
+        }
+    }
+    assert_eq!(stamps[0], confined_stamp("t", "m", Some(&full)));
 }
