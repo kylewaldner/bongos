@@ -16,6 +16,11 @@
 //! one of the request's rounds that has not completed (a dispatch that errored yet created its
 //! run) holds the new round back, so that work never runs twice.
 //!
+//! Under the job budget the plan may start a demand in part ([`mark_parts`]): the lowest of its
+//! waiting indexes, the rest left for a later round. A round of only `requested` indexes, which
+//! no earlier run carries, starts once every earlier round has its results or a listed run; a
+//! round carrying `retry` indexes waits as above.
+//!
 //! The cleanup ([`clean_up`], the pass's `fans` step) removes each request whose driver run is
 //! not live by `run_view` and which is older than `fan.wait_minutes`: it cancels the request's
 //! live round runs, deletes its refs on the code repository, then its results, then the request,
@@ -211,13 +216,51 @@ impl FanRuns<'_> {
 /// Marks each request the plan started (`starts`, its demand ids) by a swap of
 /// `mark_dispatched` at the version read. A request that may not be marked is skipped with a
 /// note: a lost swap (another pass marked it), a refused transition, or a later round whose
-/// earlier round still has a live run (or whose runs could not be listed).
+/// earlier round still has a live run (or whose runs could not be listed). Each demand is
+/// marked whole; [`mark_parts`] marks the plan's parts.
 pub fn mark(
     store: &dyn PassStore,
     forge: &dyn bongos_forge::Forge,
     options: &PassOptions,
     fans: &[ListedFan],
     starts: &[String],
+) -> (Vec<FanStarted>, Vec<String>) {
+    mark_parts(store, forge, options, fans, starts, &[])
+}
+
+/// The earlier round of `fan` that holds back a new round made only of `requested` indexes,
+/// under the job budget: a round with neither a result for each of its indexes nor a listed run
+/// (its dispatch may not have happened). A listed run, running or not, frees the new round,
+/// whose indexes no earlier run carries.
+fn unserved_round(fan: &ListedFan, listed: &[RunInfo]) -> Option<u32> {
+    fan.request
+        .rounds
+        .iter()
+        .find(|round| {
+            let answered = round.indexes.iter().all(|index| {
+                fan.results
+                    .iter()
+                    .any(|(result, _, _)| result.index == *index)
+            });
+            let run = round_run_name(&fan.id, round.round);
+            !answered && !listed.iter().any(|listed| listed.name == run)
+        })
+        .map(|round| round.round)
+}
+
+/// [`mark`], with the plan's `counts` (demand id, indexes it takes this pass). Under the job
+/// budget ([`PassOptions::budget`]) a demand with a count marks that many of its waiting
+/// indexes, lowest first, and leaves the rest for a later round; a round made only of
+/// `requested` indexes starts once every earlier round has its results or a listed run
+/// ([`unserved_round`]). A round carrying `retry` indexes waits as without the budget. Without
+/// the budget `counts` is ignored.
+pub fn mark_parts(
+    store: &dyn PassStore,
+    forge: &dyn bongos_forge::Forge,
+    options: &PassOptions,
+    fans: &[ListedFan],
+    starts: &[String],
+    counts: &[(String, u32)],
 ) -> (Vec<FanStarted>, Vec<String>) {
     let mut marked = Vec::new();
     let mut notes = Vec::new();
@@ -230,8 +273,16 @@ pub fn mark(
         let Some(fan) = fans.iter().find(|fan| &fan.id == id) else {
             continue;
         };
-        let indexes = wanted_indexes(&fan.request);
+        let mut indexes = wanted_indexes(&fan.request);
+        if options.budget
+            && let Some((_, count)) = counts.iter().find(|(demand, _)| demand == id)
+        {
+            indexes.truncate(*count as usize);
+        }
         let round = next_round(&fan.request);
+        let only_requested = indexes
+            .iter()
+            .all(|&index| fan.request.indexes[index as usize] == IndexState::Requested);
         if !fan.request.rounds.is_empty() {
             let listed = match runs.get() {
                 Ok(listed) => listed,
@@ -243,9 +294,28 @@ pub fn mark(
                     continue;
                 }
             };
-            let rounds = fan.request.rounds.iter().map(|r| r.round);
-            if let Some(run) = listed.iter().find(|run| {
-                live_round_run(run, id, rounds.clone()) || run.name == round_run_name(id, round)
+            if options.budget && only_requested {
+                if let Some(run) = listed
+                    .iter()
+                    .find(|run| run.name == round_run_name(id, round))
+                {
+                    notes.push(format!(
+                        "fan request {id}: round {round} not dispatched: the run \"{}\" is \
+                         listed already",
+                        run.name
+                    ));
+                    continue;
+                }
+                if let Some(earlier) = unserved_round(fan, listed) {
+                    notes.push(format!(
+                        "fan request {id}: round {round} not dispatched: round {earlier} has \
+                         no listed run and not all its results"
+                    ));
+                    continue;
+                }
+            } else if let Some(run) = listed.iter().find(|run| {
+                let rounds = fan.request.rounds.iter().map(|r| r.round);
+                live_round_run(run, id, rounds) || run.name == round_run_name(id, round)
             }) {
                 notes.push(format!(
                     "fan request {id}: round {round} not dispatched: the run \"{}\" is listed \

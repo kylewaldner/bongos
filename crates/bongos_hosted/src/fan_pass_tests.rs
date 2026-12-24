@@ -654,3 +654,196 @@ fn a_demand_carries_the_class_and_creation_time_of_its_request() {
     assert_eq!(demands[0].class, WorkClass::Fix);
     assert_eq!(demands[0].since, Some(created_at));
 }
+
+fn budget_opts() -> PassOptions {
+    PassOptions {
+        budget: true,
+        ..opts(false)
+    }
+}
+
+/// One `mark_parts` of the request `id` over what `store` holds now.
+fn mark_now(
+    store: &FakeStore,
+    forge: &FakeForge,
+    options: &PassOptions,
+    id: &str,
+    counts: &[(String, u32)],
+) -> (Vec<FanStarted>, Vec<String>) {
+    let records = store.records.borrow().clone();
+    let (fans, _) = listed_fans(&records);
+    mark_parts(store, forge, options, &fans, &[id.to_string()], counts)
+}
+
+fn round_of(indexes: Vec<u32>) -> Round {
+    Round {
+        round: 1,
+        indexes,
+        dispatched_at: NOW - 60,
+    }
+}
+
+#[test]
+fn fan_pass_budget_a_partial_fan_marks_its_part_then_the_rest_while_round_one_runs() {
+    let forge = forge();
+    let req = request(vec![IndexState::Requested; 8], Vec::new(), 1);
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    let (marked, notes) = mark_now(&store, &forge, &budget_opts(), &id, &[(id.clone(), 3)]);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(marked.len(), 1);
+    assert_eq!((marked[0].round, marked[0].indexes.clone()), (1, vec![0, 1, 2]));
+    let after = stored_request(&store, &id).unwrap();
+    assert_eq!(&after.indexes[..3], &[IndexState::Dispatched(1); 3]);
+    assert_eq!(&after.indexes[3..], &[IndexState::Requested; 5]);
+    // The mark was swapped at the version read.
+    assert_eq!(store.swaps.borrow()[0].0[0].expected.as_deref(), Some("v2"));
+
+    // Round 1's run is listed and in progress, with no result yet: round 2 starts the rest.
+    forge.default_runs_list(Ok(vec![fan_run(9, &round_run_name(&id, 1), "in_progress")]));
+    let (marked, notes) = mark_now(&store, &forge, &budget_opts(), &id, &[(id.clone(), 5)]);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(marked.len(), 1);
+    assert_eq!(
+        (marked[0].round, marked[0].indexes.clone()),
+        (2, vec![3, 4, 5, 6, 7])
+    );
+    let after = stored_request(&store, &id).unwrap();
+    assert_eq!(after.rounds.len(), 2);
+    assert_eq!(&after.indexes[3..], &[IndexState::Dispatched(2); 5]);
+}
+
+#[test]
+fn fan_pass_budget_the_pass_dispatches_the_plans_part_and_a_later_round_beside_a_running_one() {
+    let forge = forge();
+    let req = request(vec![IndexState::Requested; 8], Vec::new(), 1);
+    let id = req.id();
+    let mut store = store_with(&forge, &req);
+    let mut options = budget_opts();
+    options.settings.caps.total = 3;
+    let report = run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &options).unwrap();
+    let part = report.plan.fan_counts.clone();
+    assert_eq!(part.len(), 1, "{:?}", report.plan);
+    let taken = part[0].1;
+    assert!(taken > 0 && taken < 8, "{part:?}");
+    let first: Vec<u32> = (0..taken).collect();
+    let calls = fan_dispatches(&forge);
+    assert_eq!(calls.len(), 1);
+    assert!(
+        calls[0].contains(&format!("indexes={}", serde_json::to_string(&first).unwrap())),
+        "{calls:?}"
+    );
+
+    // Round 1's results are in while its run is still listed in progress: the next pass
+    // dispatches round 2 from the indexes left.
+    for index in 0..taken {
+        add_result(&mut store, &req, index, 1);
+    }
+    forge.default_runs_list(Ok(vec![fan_run(9, &round_run_name(&id, 1), "in_progress")]));
+    options.now = NOW + 60;
+    run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &options).unwrap();
+    let calls = fan_dispatches(&forge);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].contains(&"round=2".to_string()), "{calls:?}");
+    let second = format!("indexes=[{taken}");
+    assert!(calls[1].iter().any(|input| input.starts_with(&second)), "{calls:?}");
+}
+
+#[test]
+fn fan_pass_budget_a_round_carrying_retry_waits_for_a_listed_earlier_run() {
+    let forge = forge();
+    let mut indexes = vec![IndexState::Dispatched(1); 3];
+    indexes[0] = IndexState::Retry;
+    indexes.push(IndexState::Requested);
+    let req = request(indexes, vec![round_of(vec![0, 1, 2])], 1);
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    forge.default_runs_list(Ok(vec![fan_run(9, &round_run_name(&id, 1), "in_progress")]));
+    let (marked, notes) = mark_now(&store, &forge, &budget_opts(), &id, &[(id.clone(), 2)]);
+    assert!(marked.is_empty(), "{marked:?}");
+    assert!(notes[0].contains("round 2 not dispatched"), "{notes:?}");
+    assert!(notes[0].contains("has not completed"), "{notes:?}");
+    assert_eq!(stored_request(&store, &id).unwrap().rounds.len(), 1);
+
+    // Once the run completed, the round with the retry index starts.
+    forge.default_runs_list(Ok(vec![fan_run(9, &round_run_name(&id, 1), "completed")]));
+    let (marked, notes) = mark_now(&store, &forge, &budget_opts(), &id, &[(id.clone(), 2)]);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(marked[0].indexes, vec![0, 3]);
+}
+
+#[test]
+fn fan_pass_budget_an_earlier_round_with_no_run_and_no_results_holds_the_next_back() {
+    let forge = forge();
+    let mut indexes = vec![IndexState::Dispatched(1); 2];
+    indexes.extend([IndexState::Requested; 2]);
+    let req = request(indexes, vec![round_of(vec![0, 1])], 1);
+    let id = req.id();
+    let mut store = store_with(&forge, &req);
+    forge.default_runs_list(Ok(Vec::new()));
+    let (marked, notes) = mark_now(&store, &forge, &budget_opts(), &id, &[(id.clone(), 2)]);
+    assert!(marked.is_empty(), "{marked:?}");
+    assert!(
+        notes[0].contains("round 2 not dispatched: round 1 has no listed run"),
+        "{notes:?}"
+    );
+    // One result of two is not enough either.
+    add_result(&mut store, &req, 0, 1);
+    let (marked, _) = mark_now(&store, &forge, &budget_opts(), &id, &[(id.clone(), 2)]);
+    assert!(marked.is_empty(), "{marked:?}");
+    // With every result in, round 2 starts with no run listed.
+    add_result(&mut store, &req, 1, 1);
+    let (marked, notes) = mark_now(&store, &forge, &budget_opts(), &id, &[(id.clone(), 2)]);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!((marked[0].round, marked[0].indexes.clone()), (2, vec![2, 3]));
+}
+
+#[test]
+fn fan_pass_without_the_budget_counts_are_ignored_and_a_live_run_holds_back() {
+    let forge = forge();
+    let req = request(vec![IndexState::Requested; 8], Vec::new(), 1);
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    let (marked, _) = mark_now(&store, &forge, &opts(false), &id, &[(id.clone(), 3)]);
+    assert_eq!(marked[0].indexes, (0..8).collect::<Vec<u32>>());
+
+    let mut indexes = vec![IndexState::Dispatched(1); 3];
+    indexes.extend([IndexState::Requested; 5]);
+    let req = request(indexes, vec![round_of(vec![0, 1, 2])], 1);
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    forge.default_runs_list(Ok(vec![fan_run(9, &round_run_name(&id, 1), "in_progress")]));
+    let (marked, notes) = mark_now(&store, &forge, &opts(false), &id, &[(id.clone(), 5)]);
+    assert!(marked.is_empty(), "{marked:?}");
+    assert!(notes[0].contains("has not completed"), "{notes:?}");
+}
+
+#[test]
+fn fan_pass_budget_a_failed_run_listing_marks_no_later_round() {
+    let forge = forge();
+    let mut indexes = vec![IndexState::Dispatched(1); 2];
+    indexes.extend([IndexState::Requested; 2]);
+    let req = request(indexes, vec![round_of(vec![0, 1])], 1);
+    let id = req.id();
+    let mut store = store_with(&forge, &req);
+    add_result(&mut store, &req, 0, 1);
+    add_result(&mut store, &req, 1, 1);
+    forge.default_runs_list(Err(ForgeError::Offline));
+    let (marked, notes) = mark_now(&store, &forge, &budget_opts(), &id, &[(id.clone(), 2)]);
+    assert!(marked.is_empty(), "{marked:?}");
+    assert!(notes[0].contains("could not be listed"), "{notes:?}");
+    assert!(store.swaps.borrow().is_empty());
+}
+
+#[test]
+fn fan_pass_budget_a_request_with_no_rounds_is_marked_without_listing_runs() {
+    let forge = forge();
+    let req = request(vec![IndexState::Requested; 3], Vec::new(), 1);
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    // A demand with no count is marked whole.
+    let (marked, notes) = mark_now(&store, &forge, &budget_opts(), &id, &[]);
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!((marked[0].round, marked[0].indexes.clone()), (1, vec![0, 1, 2]));
+    assert!(forge.calls().iter().all(|call| call.method != "runs_list"));
+}
