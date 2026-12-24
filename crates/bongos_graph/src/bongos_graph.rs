@@ -103,19 +103,36 @@ pub fn init(cx: &mut App) {
         .detach();
 }
 
-/// Appends the records a workflow writes ([`Records`]) while `workflows.records` is true, and sets
-/// no sink while it is false: an append is then refused "records are off (workflows.records)".
+/// Appends the records a workflow writes ([`Records`]) and reads them back
+/// ([`records::LocalRecordsSource`]) while `workflows.records` is true, and sets no sink and no
+/// source while it is false: an append or a read is then refused "records are off
+/// (workflows.records)".
 fn follow_records(cx: &mut App) {
+    use bongos_workflow::project_writes as writes;
+    // A hosted job (a write filter is set) installs its own sink and source, which may refuse
+    // every append and read; toggling the setting must not replace them with the local ones.
+    if writes::write_filter(cx).is_some() {
+        return;
+    }
     let on = records::records_on(cx);
-    let set = bongos_workflow::project_writes::record_sink(cx).is_some();
-    if on && !set {
+    let sink_set = writes::record_sink(cx).is_some();
+    if on && !sink_set {
         // The global holds sinks as `Arc`s; this one is built from the app's own (single
         // threaded) project list and is only called from the app's thread.
         #[allow(clippy::arc_with_non_send_sync)]
         let sink = Arc::new(Records::new(app_projects()));
-        bongos_workflow::project_writes::set_record_sink(sink, cx);
-    } else if !on && set {
-        bongos_workflow::project_writes::clear_record_sink(cx);
+        writes::set_record_sink(sink, cx);
+    } else if !on && sink_set {
+        writes::clear_record_sink(cx);
+    }
+    let source_set = writes::records_source(cx).is_some();
+    if on && !source_set {
+        // As the sink: built from the app's project list, only called from the app's thread.
+        #[allow(clippy::arc_with_non_send_sync)]
+        let source = Arc::new(records::LocalRecordsSource::new(app_projects()));
+        writes::set_records_source(source, cx);
+    } else if !on && source_set {
+        writes::clear_records_source(cx);
     }
 }
 
