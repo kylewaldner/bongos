@@ -1026,6 +1026,15 @@ impl<'a> Driver<'a> {
         }
         let bundle = match &result.evidence {
             None => None,
+            // A name other than its round's record is never read, and its round's record may
+            // never come: the round is lost, as when the record it names is missing.
+            Some(named) if *named != evidence_key(&key.request, key.index, round) => {
+                return Acted::EvidenceMissing(format!(
+                    "request {} index {}: the result names the evidence {named}, not its round \
+                     {round} record",
+                    key.request, key.index
+                ));
+            }
             Some(named) => match self.evidence(key, round, named) {
                 Ok(Some(bundle)) => Some(bundle),
                 Ok(None) => {
@@ -1068,17 +1077,11 @@ impl<'a> Driver<'a> {
         })
     }
 
-    /// The evidence record `named` of `round`, as the result of `key` in that round names it;
-    /// only that round's record is ever read, so a lost round's partial evidence is not. `None`
-    /// when the record is not there.
+    /// The evidence record `named` of `round`, as the result of `key` in that round names it
+    /// (the caller checked it is that round's); only that round's record is ever read, so a lost
+    /// round's partial evidence is not. `None` when the record is not there.
     fn evidence(&self, key: &BranchKey, round: u32, named: &str) -> Result<Option<String>, String> {
         let (id, index) = (&key.request, key.index);
-        if named != evidence_key(id, index, round) {
-            return Err(format!(
-                "request {id} index {index}: the result names the evidence {named}, not its \
-                 round {round} record"
-            ));
-        }
         let record = evidence_record(id, index, round);
         let records = self
             .store

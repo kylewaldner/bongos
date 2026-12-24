@@ -995,6 +995,9 @@ pub struct Runtime<R: Runner> {
     /// `github_lanes.fan_out_checks` ([`Runtime::set_fan_out_checks`]): a spread program node may
     /// be placed, and a branch of it run here reads a frozen document.
     fan_out_checks: bool,
+    /// The programs registered as detached built-ins ([`Runtime::set_detached_programs`]): a
+    /// [`Runtime::tick`] with no freeze keeps a fan with such a node here.
+    detached_programs: BTreeSet<String>,
     /// The placed keys whose finish waits for its bundle to be adopted, by run and key, in this
     /// process only: a crash before the finish is appended leaves the key placed, and the
     /// placement's news after the restart adopts it again.
@@ -1071,6 +1074,7 @@ impl<R: Runner> Runtime<R> {
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
             fan_out_checks: false,
+            detached_programs: BTreeSet::new(),
             adopting: BTreeMap::new(),
             adopted: Vec::new(),
             next_adoption: 0,
@@ -1156,6 +1160,18 @@ impl<R: Runner> Runtime<R> {
     /// for it ([`NodeStart::frozen`]).
     pub fn set_fan_out_checks(&mut self, on: bool) {
         self.fan_out_checks = on;
+    }
+
+    /// Sets the programs registered as detached built-ins. A [`Self::tick`], which has no app to
+    /// freeze in, keeps a spread fan with a node running one of them here (naming the node),
+    /// rather than placing it with nothing frozen for its branches.
+    pub fn set_detached_programs(&mut self, programs: BTreeSet<String>) {
+        self.detached_programs = programs;
+    }
+
+    /// The programs set by [`Self::set_detached_programs`].
+    pub fn detached_programs(&self) -> &BTreeSet<String> {
+        &self.detached_programs
     }
 
     /// Reads the project's `[[gates]]` rules from `source` each time a node's gate opens, from now
@@ -1849,9 +1865,11 @@ impl<R: Runner> Runtime<R> {
 
     /// One pass of the run loop: appends the tries that ended, admits queued runs while run slots
     /// are free, and carries out what [`scheduler::step`] gives each executing run, until nothing
-    /// changes. Whether anything changed.
+    /// changes. Whether anything changed. With no app to freeze in, a fan with a node running a
+    /// detached built-in stays here ([`fan_placement::freeze_without_app`]).
     pub fn tick(&mut self) -> bool {
-        self.tick_with(&mut fan_placement::freeze_nothing)
+        let detached = self.detached_programs.clone();
+        self.tick_with(&mut fan_placement::freeze_without_app(&detached))
     }
 
     /// [`Self::tick`], where a spread fan placed elsewhere carries what `freeze` froze for its

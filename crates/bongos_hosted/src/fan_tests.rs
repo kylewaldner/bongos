@@ -1496,6 +1496,36 @@ fn fan_missing_evidence_a_result_names_loses_the_round() {
 }
 
 #[test]
+fn fan_result_naming_another_rounds_evidence_loses_the_round() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(2)));
+    fake.dispatch_all(&id);
+    // Round 1's result names round 2's record, which is there but never its to read.
+    fake.put(evidence_record(&id, 0, 2), "schema = 1\n".to_string());
+    fake.put_result(&FanResult {
+        evidence: Some(evidence_key(&id, 0, 2)),
+        ..with_evidence(&id, 0, 1)
+    });
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "never a pass: {:?}", report.news);
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|problem| problem.contains("not its round 1 record: round 1 is lost")),
+        "{:?}",
+        report.problems
+    );
+    assert_eq!(reads_of(&fake, &evidence_record(&id, 0, 2)), 0);
+    assert!(!fake.records.borrow().contains_key(&result_record(&id, 0)));
+    let request = fake.request(&id);
+    assert_eq!(request.indexes[0], IndexState::Retry);
+    assert_eq!(request.indexes[1], IndexState::Dispatched(1));
+    assert!(fetches(&fake).is_empty());
+}
+
+#[test]
 fn fan_lost_rounds_evidence_is_never_read_and_the_retried_rounds_is() {
     let fake = Fake::new();
     let mut driver = driver(&fake);

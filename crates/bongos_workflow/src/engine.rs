@@ -965,19 +965,10 @@ impl WorkflowEngine {
         lifecycle
             .runtime_mut()
             .set_start_gates(crate::env_waits::NodeStartGates::any(cx));
-        // A fan placed elsewhere carries what its built-in nodes froze, frozen as it is placed.
-        let builtins = crate::builtin_nodes::DetachedBuiltins::global(cx);
-        let mut freeze = |program: &str, task: Option<&str>, node: &str, with: &toml::Table| {
-            let Some(builtin) = builtins.get(program) else {
-                return Ok(None);
-            };
-            // A freeze that fails keeps the fan here rather than taking the runs down with it.
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                builtin.freeze(task, node, with, cx)
-            }))
-            .unwrap_or_else(|_| Err(format!("the freeze of '{program}' failed")))
-        };
-        lifecycle.tick_with(&mut freeze)
+        lifecycle
+            .runtime_mut()
+            .set_detached_programs(crate::builtin_nodes::DetachedBuiltins::global(cx).names());
+        lifecycle.tick_with(&mut app_freeze(cx))
     }
 
     /// Loads the runs on disk once, at the first work tree the app's engine sees. A run that
@@ -2855,6 +2846,24 @@ impl LiveRunIndex {
     }
 }
 
+/// The [`crate::fan_placement::Freeze`] of every tick the app runs: a fan placed elsewhere
+/// carries what its detached built-in nodes froze in `cx`, frozen as it is placed. A freeze that
+/// fails or panics keeps the fan here rather than taking the runs down with it.
+pub(crate) fn app_freeze(
+    cx: &mut App,
+) -> impl FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
+    let builtins = crate::builtin_nodes::DetachedBuiltins::global(cx);
+    move |program, task, node, with| {
+        let Some(builtin) = builtins.get(program) else {
+            return Ok(None);
+        };
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            builtin.freeze(task, node, with, cx)
+        }))
+        .unwrap_or_else(|_| Err(format!("the freeze of '{program}' failed")))
+    }
+}
+
 /// The index of the engine of this process, set once the engine is made.
 static LIVE_RUN_INDEX: Mutex<Option<LiveRunIndex>> = Mutex::new(None);
 
@@ -2881,7 +2890,9 @@ impl WorkflowEngine {
                     change: None,
                     cause,
                 };
-                engine.lifecycle().graph_edits_ended(&run, &key, receipt);
+                engine
+                    .lifecycle()
+                    .graph_edits_ended(&run, &key, receipt, &mut app_freeze(cx));
                 engine.publish(cx);
             };
             let Some(sink) = GraphEditSinks::get(cx) else {
@@ -2921,7 +2932,13 @@ impl WorkflowEngine {
             cx.spawn(async move |cx| {
                 let receipt = receipt.await;
                 cx.update(|cx| {
-                    if !engine.lifecycle().graph_edits_ended(&run, &key, receipt) {
+                    let held = engine.lifecycle().graph_edits_ended(
+                        &run,
+                        &key,
+                        receipt,
+                        &mut app_freeze(cx),
+                    );
+                    if !held {
                         log::warn!(
                             "workflows: run {run}, {key}: graph edits ended after the key was let go"
                         );

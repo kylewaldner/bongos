@@ -1525,3 +1525,162 @@ fn a_checks_fan_whose_freeze_fails_is_kept_naming_the_node() {
     );
     assert!(placement.seam().specs.is_empty());
 }
+
+#[test]
+fn a_checks_fan_ticked_with_no_app_is_kept_when_checks_is_a_detached_builtin() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.set_detached_programs(std::collections::BTreeSet::from(["checks".to_string()]));
+    runtime.bind(RUN, based_binding(temp.path()));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some(
+            "node 'each' cannot be frozen for its branches: 'checks' is a detached built-in and \
+             there is no app to freeze it in"
+        )
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+}
+
+/// A lifecycle whose runtime runs [`checks_spread`] as run [`RUN`], placing through `placement`.
+fn checks_lifecycle(
+    root: &Path,
+    placement: &FakePlacement,
+) -> crate::lifecycle::Lifecycle<FakeRunner> {
+    let worktrees = crate::test_world::DirWorktrees {
+        root: root.join("worktrees"),
+        error: Arc::default(),
+    };
+    let mut lifecycle =
+        crate::lifecycle::Lifecycle::new(runner(), Box::new(worktrees), Default::default());
+    let runtime = lifecycle.runtime_mut();
+    runtime.set_fan_placement(Box::new(placement.clone()));
+    runtime.add(spec(root, &checks_spread())).unwrap();
+    runtime.set_fan_out_checks(true);
+    runtime.set_detached_programs(std::collections::BTreeSet::from(["checks".to_string()]));
+    runtime.bind(RUN, based_binding(root));
+    lifecycle
+}
+
+fn refused() -> crate::graph_edits::GraphEditReceipt {
+    crate::graph_edits::GraphEditReceipt::Refused {
+        change: None,
+        cause: "off".to_string(),
+    }
+}
+
+#[test]
+fn the_tick_after_graph_edits_end_freezes_a_placed_fan() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut lifecycle = checks_lifecycle(temp.path(), &placement);
+    let split = NodeKey::new("split", 1);
+    for _ in 0..8 {
+        lifecycle.graph_edits_ended(
+            RUN,
+            &split,
+            refused(),
+            &mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+                Ok(Some("[history]\n".to_string()))
+            },
+        );
+    }
+
+    let specs = std::mem::take(&mut placement.seam().specs);
+    assert_eq!(
+        specs.len(),
+        1,
+        "{:?}",
+        kept_reason(&events(lifecycle.runtime()))
+    );
+    assert_eq!(
+        specs[0].frozen,
+        std::collections::BTreeMap::from([("each".to_string(), "[history]\n".to_string())])
+    );
+}
+
+#[test]
+fn a_lifecycle_ticked_with_no_app_keeps_a_detached_builtin_fan_here() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut lifecycle = checks_lifecycle(temp.path(), &placement);
+    for _ in 0..8 {
+        lifecycle.tick();
+    }
+
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(
+        kept_reason(&events(lifecycle.runtime())).as_deref(),
+        Some(
+            "node 'each' cannot be frozen for its branches: 'checks' is a detached built-in and \
+             there is no app to freeze it in"
+        )
+    );
+}
+
+/// A detached built-in whose freeze panics.
+struct PanickingFreeze;
+
+impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
+    fn run(
+        &self,
+        _job: crate::builtin_nodes::DetachedBuiltinJob,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<crate::builtin_nodes::DetachedBuiltinOutcome> {
+        unreachable!("only frozen")
+    }
+
+    fn freeze(
+        &self,
+        _task: Option<&str>,
+        _node: &str,
+        _with: &toml::Table,
+        _cx: &mut gpui::App,
+    ) -> Result<Option<String>, String> {
+        panic!("the freeze blew up")
+    }
+
+    fn adopt(
+        &self,
+        _key: &NodeKey,
+        _bundle: &str,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<Result<Value, String>> {
+        unreachable!("only frozen")
+    }
+}
+
+#[gpui::test]
+fn a_fan_whose_freeze_panics_in_the_app_is_kept_naming_the_node(cx: &mut gpui::TestAppContext) {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    cx.update(|cx| {
+        crate::builtin_nodes::BuiltinNodes::register_detached(
+            "checks",
+            Arc::new(PanickingFreeze),
+            cx,
+        );
+        for _ in 0..8 {
+            runtime.tick_with(&mut crate::engine::app_freeze(cx));
+        }
+    });
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("node 'each' cannot be frozen for its branches: the freeze of 'checks' failed")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+}

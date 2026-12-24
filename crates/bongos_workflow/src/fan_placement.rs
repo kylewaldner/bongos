@@ -30,7 +30,7 @@
 //! A list fan (a route with a `to` list and `spread`) has one node per listed branch
 //! ([`FanSpec::nodes`]); each distinct node is checked and one kept node keeps the whole fan.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
 
 use bongos_workflow_model::definition::{Definition, Node, NodeKind};
@@ -634,14 +634,21 @@ fn freeze(
 pub type Freeze<'a> =
     dyn FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + 'a;
 
-/// A [`Freeze`] that freezes nothing: for a runtime ticked with no app to freeze in.
-pub fn freeze_nothing(
-    _program: &str,
-    _task: Option<&str>,
-    _node: &str,
-    _with: &toml::Table,
-) -> Result<Option<String>, String> {
-    Ok(None)
+/// A [`Freeze`] for a runtime ticked with no app to freeze in: a node running one of the
+/// `detached` built-ins cannot be frozen, so its fan stays here rather than being placed with
+/// nothing frozen; a node running any other program freezes nothing.
+pub fn freeze_without_app(
+    detached: &BTreeSet<String>,
+) -> impl FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
+    move |program, _task, _node, _with| {
+        if detached.contains(program) {
+            Err(format!(
+                "'{program}' is a detached built-in and there is no app to freeze it in"
+            ))
+        } else {
+            Ok(None)
+        }
+    }
 }
 
 /// What the nodes of `spec` that run a built-in by `use` froze for their branches, by node:

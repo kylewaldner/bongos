@@ -242,6 +242,16 @@ impl DetachedBuiltins {
             .get(name)
             .cloned()
     }
+
+    /// The `use` names of the registered detached built-ins.
+    pub fn names(&self) -> std::collections::BTreeSet<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .keys()
+            .cloned()
+            .collect()
+    }
 }
 
 impl BuiltinNodes {
