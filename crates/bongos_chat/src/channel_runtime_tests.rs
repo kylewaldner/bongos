@@ -1076,8 +1076,10 @@ async fn test_an_enter_at_the_trust_dialog_does_not_mark_a_hooked_chat_prompted(
         terminal.update(cx, |terminal, _| terminal.input(b"\r".to_vec()));
     });
     assert!(
-        !c.h.runtime
-            .read_with(cx, |runtime, _| runtime.live(&id).unwrap().prompt_reported()),
+        !c.h.runtime.read_with(cx, |runtime, _| runtime
+            .live(&id)
+            .unwrap()
+            .prompt_reported()),
         "no prompt report arrived, yet the chat reads as having one"
     );
     c.close_and_settle(&id, &other, cx).await;
