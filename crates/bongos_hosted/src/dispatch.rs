@@ -138,6 +138,8 @@ pub struct SeamReport {
     pub lanes_seen: Option<Vec<LaneSeen>>,
     /// The ids of the fan requests the fans step removed ([`crate::fan_pass::clean_up`]).
     pub fans_deleted: Vec<String>,
+    /// The pool holds of dead hosted jobs the health step released, one line each.
+    pub holds_released: Vec<String>,
 }
 
 /// The steps of a pass before the plan. Each does nothing until it is built.
@@ -595,7 +597,8 @@ fn minutes_between(earlier: u64, later: u64) -> u32 {
     u32::try_from(later.saturating_sub(earlier) / 60).unwrap_or(u32::MAX)
 }
 
-fn run_state(status: &str) -> RunState {
+/// The state a listed run's `status` stands for; one not known is taken as in progress.
+pub fn run_state(status: &str) -> RunState {
     match status {
         "queued" | "requested" | "pending" => RunState::Queued,
         "waiting" => RunState::Waiting,
@@ -606,7 +609,7 @@ fn run_state(status: &str) -> RunState {
 }
 
 /// When a run was created, in unix seconds; `None` when its time cannot be read.
-fn run_created(run: &RunInfo) -> Option<u64> {
+pub fn run_created(run: &RunInfo) -> Option<u64> {
     chrono::DateTime::parse_from_rfc3339(&run.created_at)
         .ok()
         .and_then(|time| u64::try_from(time.timestamp()).ok())
@@ -946,6 +949,7 @@ pub fn run_pass(
             seam.lanes_seen = report.lanes_seen;
         }
         seam.fans_deleted.extend(report.fans_deleted);
+        seam.holds_released.extend(report.holds_released);
     }
 
     // A claim the health step gave back is free now: the plan reads the records again.
@@ -1516,6 +1520,9 @@ impl PassReport {
         }
         for canceled in &self.seams.canceled {
             line(format!("canceled: {canceled}"));
+        }
+        for released in &self.seams.holds_released {
+            line(format!("released hold: {released}"));
         }
         for note in &self.seams.notes {
             line(note.clone());
