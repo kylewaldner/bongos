@@ -1655,3 +1655,113 @@ fn a_trigger_run_with_neither_task_nor_repo_works_in_its_own_work_directory() {
     assert_eq!(lifecycle.status(&run), Some(RunStatus::Succeeded));
     assert_eq!(worktrees.calls(), 0, "no tree and no git");
 }
+
+/// The world's project declaring `names` as its code repositories.
+fn declaring(world: &mut World, names: &[&str]) {
+    let mut file = bongos_work_model::ProjectFile::new("App");
+    file.repositories = names.iter().map(|name| name.to_string()).collect();
+    world.tree.projects[0].file = Some(file);
+}
+
+#[test]
+fn a_project_run_on_a_repository_is_bound_to_the_declared_repository_at_its_path_on_reload_too() {
+    let mut world = World::new();
+    declaring(&mut world, &["docs", "app"]);
+    let repo = world.root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let checkouts = vec![
+        ("docs".to_string(), world.root.join("docs")),
+        ("app".to_string(), repo.clone()),
+    ];
+    let mut lifecycle = world.lifecycle();
+    lifecycle.set_checkouts(checkouts.clone());
+    let run = world
+        .start(&mut lifecycle, repository_request(&repo, "integration"))
+        .unwrap();
+    let binding = lifecycle.binding(&run).unwrap();
+    assert_eq!(
+        binding.setup.project_repository,
+        Some(Ok("app".to_string()))
+    );
+    // The base its start named, which its branches' base reruns resolve against.
+    assert_eq!(binding.checkout.branch.as_deref(), Some("main"));
+
+    // Reloaded with the same checkouts, it names the same one, so adoption agrees with placement.
+    let mut relaunched = world.lifecycle();
+    relaunched.set_checkouts(checkouts);
+    relaunched.load_runs(&world.tree).unwrap();
+    assert_eq!(relaunched.binding(&run).unwrap().setup, binding.setup);
+}
+
+#[test]
+fn a_project_run_on_a_repository_at_no_declared_path_of_several_is_refused_naming_it() {
+    let mut world = World::new();
+    declaring(&mut world, &["docs", "app"]);
+    let repo = world.root.join("repo");
+    fs::create_dir_all(&repo).unwrap();
+    let mut lifecycle = world.lifecycle();
+    lifecycle.set_checkouts(vec![("docs".to_string(), world.root.join("docs"))]);
+    let run = world
+        .start(&mut lifecycle, repository_request(&repo, "integration"))
+        .unwrap();
+    let reason = match lifecycle.binding(&run).unwrap().setup.project_repository {
+        Some(Err(reason)) => reason,
+        other => panic!("{other:?}"),
+    };
+    assert!(reason.contains(&repo.display().to_string()), "{reason}");
+}
+
+#[test]
+fn a_project_run_in_an_existing_directory_takes_only_the_lone_declared_repository() {
+    let mut world = World::new();
+    let existing = world.root.join("copy");
+    fs::create_dir_all(&existing).unwrap();
+    let start = |world: &World| {
+        let mut lifecycle = world.lifecycle();
+        // A checkout at the directory's path is no match: the tree carries no repository.
+        lifecycle.set_checkouts(vec![("docs".to_string(), existing.clone())]);
+        let run = world
+            .start(
+                &mut lifecycle,
+                StartRequest {
+                    tree: RunTree::Existing {
+                        path: existing.clone(),
+                    },
+                    ..project_request("single")
+                },
+            )
+            .unwrap();
+        lifecycle.binding(&run).unwrap().setup.project_repository
+    };
+    declaring(&mut world, &["app"]);
+    assert_eq!(start(&world), Some(Ok("app".to_string())));
+    declaring(&mut world, &["docs", "app"]);
+    assert_eq!(
+        start(&world),
+        Some(Err(
+            "no declared repository matches the run's tree".to_string()
+        ))
+    );
+    // A project that declares none: never its slug.
+    world.tree.projects[0].file = None;
+    assert_eq!(
+        start(&world),
+        Some(Err(
+            "no declared repository matches the run's tree".to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_task_run_names_no_project_repository() {
+    let mut world = World::new();
+    declaring(&mut world, &["app"]);
+    let mut lifecycle = world.lifecycle();
+    let run = world
+        .start(&mut lifecycle, with_workflow("single"))
+        .unwrap();
+    assert_eq!(
+        lifecycle.binding(&run).unwrap().setup.project_repository,
+        None
+    );
+}

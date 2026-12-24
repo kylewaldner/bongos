@@ -1807,3 +1807,152 @@ fn the_app_freezes_a_detached_builtin_for_the_run_and_its_task(cx: &mut gpui::Te
     );
     assert_eq!(placement.seam().specs.len(), 1);
 }
+
+/// [`frozen_binding`] as a run with no task is bound: no task, the base its start named in its
+/// checkout's branch, the project's slug as its checkout's, and `repository` the declared
+/// repository its tree resolved to (or why there is none).
+fn project_binding(root: &Path, repository: Result<String, String>) -> crate::runtime::RunBinding {
+    let mut binding = frozen_binding(root);
+    binding.task_id = String::new();
+    binding.checkout.slug = "app-project".to_string();
+    binding.checkout.branch = Some("main".to_string());
+    binding.setup.repositories = Vec::new();
+    binding.setup.project_repository = Some(repository);
+    binding
+}
+
+/// The spec of the program spread `split` of [`frozen_state`] under `binding`.
+fn program_spec(binding: &crate::runtime::RunBinding) -> Result<FanSpec, String> {
+    let definition = parse(&program_spread()).unwrap();
+    fan_placement::spec_for(
+        RUN,
+        &definition,
+        Some(binding),
+        &frozen_state(),
+        &NodeKey::new("split", 1),
+        &keys(),
+        true,
+    )
+}
+
+/// The fans `binding`'s run would be offered for adoption after a reload, with `split` placed.
+fn adopted_under(binding: &crate::runtime::RunBinding) -> Vec<Adopt> {
+    let placed = Event::FanPlaced {
+        fan: NodeKey::new("split", 1),
+        request: "req-1".to_string(),
+        keys: keys(),
+    };
+    let state = replay(&[Event::Created, placed.clone()]);
+    fan_placement::adoptions(RUN, &[placed], Some(binding), &state)
+}
+
+#[test]
+fn a_project_runs_spec_carries_its_base_and_its_declared_repository_and_adoption_agrees() {
+    let temp = TempDir::new().unwrap();
+    let binding = project_binding(temp.path(), Ok("app".to_string()));
+    let spec = program_spec(&binding).unwrap();
+    assert_eq!(spec.base_branch, "main");
+    assert_eq!(spec.repository, "app");
+    assert_eq!(spec.task_id, "");
+    let adopted = adopted_under(&binding);
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].repository, "app");
+}
+
+#[test]
+fn a_project_run_with_no_declared_repository_keeps_its_fan_and_never_names_its_slug() {
+    let temp = TempDir::new().unwrap();
+    let binding = project_binding(
+        temp.path(),
+        Err(fan_placement::NO_DECLARED_REPOSITORY.to_string()),
+    );
+    assert_eq!(
+        program_spec(&binding).unwrap_err(),
+        "no declared repository matches the run's tree"
+    );
+    let adopted = adopted_under(&binding);
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].repository, "");
+    assert_ne!(adopted[0].repository, binding.checkout.slug);
+}
+
+#[test]
+fn a_task_runs_spec_keeps_its_repository_and_its_tasks_base() {
+    let temp = TempDir::new().unwrap();
+    let mut binding = based_binding(temp.path());
+    assert_eq!(binding.setup.project_repository, None);
+    let spec = program_spec(&binding).unwrap();
+    // The base of its task file, never its checkout's branch.
+    assert_eq!(spec.base_branch, "main");
+    assert_eq!(spec.task_branch, "feature/parser");
+    assert_eq!(spec.repository, binding.checkout.slug);
+    binding.setup.repositories = vec!["app".to_string(), "docs".to_string()];
+    let spec = program_spec(&binding).unwrap();
+    assert_eq!(spec.repository, "app");
+    assert_eq!(adopted_under(&binding)[0].repository, "app");
+}
+
+#[test]
+fn a_run_with_no_task_names_the_declared_repository_of_its_tree() {
+    use bongos_workflow_model::record::RunTreeRecord;
+    use std::path::PathBuf;
+
+    let app = PathBuf::from("/repos/app");
+    let docs = PathBuf::from("/repos/docs");
+    let other = PathBuf::from("/repos/other");
+    let checkouts = vec![
+        ("docs".to_string(), docs.clone()),
+        ("app".to_string(), app.clone()),
+    ];
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+    let on = |repo: &Path| RunTreeRecord::Repository {
+        repo: repo.to_path_buf(),
+        base: "main".to_string(),
+        merge_into: None,
+    };
+    let none = || Err(fan_placement::NO_DECLARED_REPOSITORY.to_string());
+    let of = |tree: Option<&RunTreeRecord>, declared: &[&str], checkouts: &[(String, PathBuf)]| {
+        fan_placement::declared_repository_of(tree, &names(declared), checkouts)
+    };
+
+    // A repository tree takes the entry at its path, whichever the project declares first.
+    assert_eq!(
+        of(Some(&on(&app)), &["docs", "app"], &checkouts),
+        Ok("app".to_string())
+    );
+    assert_eq!(
+        of(Some(&on(&docs)), &["docs", "app"], &checkouts),
+        Ok("docs".to_string())
+    );
+    // At no entry's path: the lone declared repository, else no match.
+    assert_eq!(
+        of(Some(&on(&other)), &["app"], &checkouts),
+        Ok("app".to_string())
+    );
+    assert_eq!(of(Some(&on(&other)), &[], &[]), none());
+    // Several declared and none at its path: refused, naming the path.
+    let refused = of(Some(&on(&other)), &["docs", "app"], &checkouts).unwrap_err();
+    assert!(refused.contains("/repos/other"), "{refused}");
+    assert_ne!(refused, fan_placement::NO_DECLARED_REPOSITORY);
+
+    // A tree with no repository takes only the lone declared repository, never a path match.
+    let existing = RunTreeRecord::Existing { path: app.clone() };
+    let lane = RunTreeRecord::Lane {
+        path: app,
+        run_dir: PathBuf::from("/lanes/one/run"),
+    };
+    for tree in [
+        Some(&existing),
+        Some(&lane),
+        Some(&RunTreeRecord::Work),
+        None,
+    ] {
+        assert_eq!(
+            of(tree, &["app"], &checkouts),
+            Ok("app".to_string()),
+            "{tree:?}"
+        );
+        assert_eq!(of(tree, &["docs", "app"], &checkouts), none(), "{tree:?}");
+        assert_eq!(of(tree, &[], &checkouts), none(), "{tree:?}");
+    }
+}
