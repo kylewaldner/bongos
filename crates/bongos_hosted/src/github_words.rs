@@ -52,7 +52,7 @@ pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
 /// The verbs of the word.
-pub const VERBS: [&str; 8] = [
+pub const VERBS: [&str; 10] = [
     "requirements",
     "status",
     "dispatch",
@@ -61,6 +61,8 @@ pub const VERBS: [&str; 8] = [
     "prepare",
     "verify-job",
     "branch",
+    "release",
+    "clear-pause",
 ];
 
 /// A verb that did not answer: the text for standard error and the exit code.
@@ -238,7 +240,9 @@ pub fn answer(
             }
         }
         "prepare" | "give-back" | "preflight" | "progress" | "evidence-write" | "cancel-check"
-        | "firing" => Err(Refusal::refused(format!("github {verb} {HOST_ONLY}"))),
+        | "firing" | "release" | "clear-pause" => {
+            Err(Refusal::refused(format!("github {verb} {HOST_ONLY}")))
+        }
         "job" => Err(Refusal::refused(format!("github job {JOB_PROCESS}"))),
         "dispatch" => Err(Refusal::refused(format!(
             "github dispatch {DISPATCH_PROCESS}"
