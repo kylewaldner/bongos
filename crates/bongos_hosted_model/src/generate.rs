@@ -27,7 +27,7 @@ use crate::FanCache;
 use crate::actions::{CACHE_RESTORE, CACHE_SAVE};
 use crate::fan::FAN_FILE;
 use crate::note::{RUN_ATTEMPT_ENV, RUN_ID_ENV, RUN_URL_ENV};
-use crate::plan::{HostedPlan, PlanCache, PlanKind, SecretRole, WorkflowHost};
+use crate::plan::{HostedPlan, PlanCache, PlanKind, PlanWarm, SecretRole, WorkflowHost};
 use crate::requirements::TIMER_ENVIRONMENT;
 
 /// The version of this generator, written in every header.
@@ -37,6 +37,8 @@ pub const WORKFLOWS_DIR: &str = ".github/workflows";
 pub const DISPATCH_FILE: &str = ".github/workflows/bongos-dispatch.yml";
 pub const TIMER_FILE: &str = ".github/workflows/bongos-timer.yml";
 pub const VERIFY_FILE: &str = ".github/workflows/bongos-verify.yml";
+/// The warm file, which runs the warm job of each profile with a `[warm]` table.
+pub const WARM_FILE: &str = ".github/workflows/bongos-warm.yml";
 /// In the project repository, only when the workflow host is another repository.
 pub const WAKE_FILE: &str = crate::requirements::WAKE_WORKFLOW_FILE;
 
@@ -95,6 +97,15 @@ pub const STEP_ENV_NAMES: [&str; 9] = [
     FAN_ROUND_ENV,
     FAN_INDEX_ENV,
 ];
+
+/// The step of a warm job that runs the build phase.
+pub const WARM_BUILD_STEP: &str = "bongos-warm-build";
+
+/// The step of a warm job that prunes old cache entries.
+pub const WARM_PRUNE_STEP: &str = "bongos-cache-prune";
+
+/// The steps a warm job must keep.
+pub const WARM_SAFETY_STEPS: [&str; 2] = [WARM_BUILD_STEP, WARM_PRUNE_STEP];
 
 /// The name of the job in a lane file.
 pub const LANE_JOB: &str = "lane";
@@ -275,6 +286,11 @@ fn validate(plan: &HostedPlan, options: &GenerateOptions) -> Result<(), Generate
             }
         }
     }
+    for warm in &plan.warm {
+        if !is_plain_name(&warm.profile) {
+            return Err(GenerateError::InvalidName(warm.profile.clone()));
+        }
+    }
     if let Some((owner, name)) = wake_host(plan) {
         for part in [owner, name] {
             if !is_plain_name(part) {
@@ -315,10 +331,16 @@ fn written_strings(plan: &HostedPlan) -> impl Iterator<Item = &str> {
         .push_branches
         .iter()
         .map(|watched| watched.branch.as_str());
+    let warm = plan
+        .warm
+        .iter()
+        .flat_map(|warm| [Some(warm.profile.as_str()), warm.label.as_deref()])
+        .flatten();
     [plan.release_source.as_deref(), plan.release_pin.as_deref()]
         .into_iter()
         .flatten()
         .chain(kinds)
+        .chain(warm)
         .chain(caches)
         .chain(repositories)
         .chain(branches)
@@ -374,6 +396,9 @@ fn render_files(plan: &HostedPlan, options: &GenerateOptions) -> Vec<GeneratedFi
     }
     if plan.has_fan_file() {
         out.push(file(fan_file(), host, &fan_body(plan), options));
+    }
+    if !plan.warm.is_empty() {
+        out.push(file(WARM_FILE.into(), host, &warm_body(plan), options));
     }
     if !plan.is_empty() && plan.host.is_separate() {
         out.push(file(
@@ -466,6 +491,20 @@ pub fn safety_steps(content: &str) -> Vec<&'static str> {
 /// `id:` key of that name, read as [`safety_steps`] reads a lane file.
 pub fn fan_safety_steps(content: &str) -> Vec<&'static str> {
     missing_steps(content, FAN_JOB, &FAN_SAFETY_STEPS)
+}
+
+/// The [`WARM_SAFETY_STEPS`] missing from the warm job of any of `profiles` in the warm file,
+/// read as [`safety_steps`] reads a lane file.
+pub fn warm_safety_steps(content: &str, profiles: &[&str]) -> Vec<&'static str> {
+    let mut missing: Vec<&'static str> = Vec::new();
+    for profile in profiles {
+        for step in missing_steps(content, &warm_job_key(profile), &WARM_SAFETY_STEPS) {
+            if !missing.contains(&step) {
+                missing.push(step);
+            }
+        }
+    }
+    missing
 }
 
 /// The `wanted` steps missing from the job `job_name` (see [`safety_steps`]).
@@ -853,6 +892,10 @@ impl Step {
 #[derive(Default)]
 struct Job {
     name: &'static str,
+    /// The job's key when it is not `name`.
+    key: Option<String>,
+    /// The job's own `concurrency:` block, as written beneath it.
+    concurrency: Option<String>,
     /// The job's `name:`, the name its runs show.
     title: Option<String>,
     condition: Option<String>,
@@ -868,7 +911,19 @@ struct Job {
 impl Job {
     fn render(&self, out: &mut String) {
         out.push_str("jobs:\n");
-        let _ = writeln!(out, "  {}:", self.name);
+        self.render_job(out);
+    }
+
+    /// The job under a `jobs:` key written by the caller.
+    fn render_job(&self, out: &mut String) {
+        match &self.key {
+            Some(key) => {
+                let _ = writeln!(out, "  {key}:");
+            }
+            None => {
+                let _ = writeln!(out, "  {}:", self.name);
+            }
+        }
         if let Some(title) = &self.title {
             let _ = writeln!(out, "    name: {}", scalar(title));
         }
@@ -876,6 +931,10 @@ impl Job {
             let _ = writeln!(out, "    if: {condition}");
         }
         let _ = writeln!(out, "    runs-on: {}", scalar(&self.runs_on));
+        if let Some(concurrency) = &self.concurrency {
+            out.push_str("    concurrency:\n");
+            out.push_str(concurrency);
+        }
         if let Some(strategy) = &self.strategy {
             out.push_str("    strategy:\n");
             out.push_str(strategy);
@@ -1084,6 +1143,17 @@ fn dispatch_body(plan: &HostedPlan) -> String {
     // One key per name: the project and Actions tokens may share a secret. With the fan file, the
     // code repositories' tokens too: the pass deletes the refs of finished fans.
     let fans = plan.caps.fan_out > 0;
+    // With a warm run, the tokens of the warm repositories too: the dispatcher reads their trees.
+    let warm_tokens: BTreeSet<&str> = plan
+        .warm
+        .iter()
+        .filter_map(|warm| {
+            plan.repositories
+                .iter()
+                .find(|repository| repository.name == warm.repository)
+        })
+        .map(|repository| repository.token.as_str())
+        .collect();
     let names: BTreeSet<&str> = plan
         .secrets
         .iter()
@@ -1091,7 +1161,8 @@ fn dispatch_body(plan: &HostedPlan) -> String {
             matches!(
                 secret.role,
                 SecretRole::ProjectToken | SecretRole::ProjectRepository | SecretRole::Actions
-            ) || (fans && secret.role == SecretRole::RepositoryToken)
+            ) || (secret.role == SecretRole::RepositoryToken
+                && (fans || warm_tokens.contains(secret.name.as_str())))
         })
         .map(|secret| secret.name.as_str())
         .collect();
@@ -1269,7 +1340,7 @@ fn keyed_index(plan: &HostedPlan, cache: &PlanCache) -> usize {
     plan.caches
         .iter()
         .filter(|other| other.profile == cache.profile && other.keyed.is_some())
-        .position(|other| std::ptr::eq(other, cache))
+        .position(|other| other.name == cache.name)
         .unwrap_or_default()
 }
 
@@ -1318,7 +1389,14 @@ fn shell_path(path: &str) -> Option<String> {
         Some(rest) if rest.is_empty() || rest.starts_with('/') => format!("{{home}}{rest}"),
         _ => path.to_string(),
     };
-    if path.replace("{home}", "").trim_matches('/').is_empty() {
+    let bare = path.replace("{home}", "");
+    if bare.trim_matches('/').is_empty() {
+        return None;
+    }
+    // A glob, an exclusion or a parent folder is never removed.
+    if bare.contains(['*', '?', '[', ']', '{', '}', '!'])
+        || bare.split('/').any(|part| part == "..")
+    {
         return None;
     }
     let word: String = path
@@ -1422,7 +1500,7 @@ fn keyed_restore_steps(
 
     let restored = format!("steps.{restore_id}");
     let cold = format!(
-        "{key} == '' || ({restored}.outcome == 'success' && {restored}.outputs.cache-hit != 'true' && {restored}.outputs.cache-matched-key == '')"
+        "{key} == '' || {restored}.outcome == 'failure' || ({restored}.outcome == 'success' && {restored}.outputs.cache-hit != 'true' && {restored}.outputs.cache-matched-key == '')"
     );
     let log = Step::run(
         &format!("Cache {label} miss"),
@@ -1789,6 +1867,205 @@ fn fan_body(plan: &HostedPlan) -> String {
     }
     .render(&mut out);
     out
+}
+
+/// The key of the job that warms `profile` in the warm file.
+pub fn warm_job_key(profile: &str) -> String {
+    format!("warm-{}", profile.replace('.', "_"))
+}
+
+/// The credential of the Actions API as a step's `env` entry: the job's own token or the declared
+/// secret, under the name the cache words read.
+fn actions_env(plan: &HostedPlan) -> Option<(String, String)> {
+    if plan.tokens.actions_uses_job_token() {
+        Some((GITHUB_TOKEN_ENV.into(), "${{ github.token }}".into()))
+    } else {
+        plan.tokens
+            .actions
+            .as_deref()
+            .map(|name| (ACTIONS_API_ENV.into(), secret(name)))
+    }
+}
+
+/// A step of the warm file with the secrets it reads in its own `env`: the warm file's jobs hold
+/// no secret in their job-level `env`.
+fn with_project_secrets(names: &[&Option<String>], mut step: Step) -> Step {
+    for name in names.iter().copied().flatten() {
+        if !step.env.iter().any(|(existing, _)| existing == name) {
+            step = step.env(name, secret(name));
+        }
+    }
+    step
+}
+
+/// The warm file: one job per profile with a `[warm]` table, run by `workflow_dispatch` with the
+/// profile and its key set. A job restores the profile's keyed caches under the keys of the warm
+/// repository's tree, builds when one of them missed, saves the caches the budget allows and
+/// prunes the entries no longer wanted. The job's `env` holds no secret: each secret is on the
+/// step that reads it, and the build step has none.
+fn warm_body(plan: &HostedPlan) -> String {
+    let mut out = header("bongos warm");
+    out.push_str("run-name: bongos warm ${{ inputs.profile }} ${{ inputs.key }}\n");
+    out.push_str(
+        "on:\n  workflow_dispatch:\n    inputs:\n      profile:\n        description: The profile whose caches this run warms\n        required: true\n        type: choice\n        options:\n",
+    );
+    for warm in &plan.warm {
+        let _ = writeln!(out, "          - {}", scalar(&warm.profile));
+    }
+    out.push_str(
+        "      key:\n        description: The key set of the profile this run warms\n        required: false\n        type: string\n        default: ''\n",
+    );
+    out.push_str(permissions(plan));
+    out.push_str(DEFAULTS);
+    out.push_str("jobs:\n");
+    for warm in &plan.warm {
+        warm_job(plan, warm).render_job(&mut out);
+    }
+    out
+}
+
+fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
+    let profile = warm.profile.as_str();
+    let keys = cache_keys_id(0);
+    let caches: Vec<&PlanCache> = plan
+        .caches
+        .iter()
+        .filter(|cache| cache.profile == profile && cache.keyed.is_some())
+        .collect();
+    let run_word = |phase_word: &str| {
+        format!(
+            "{} github {phase_word} --project {} --profile {}",
+            shell(HEADLESS),
+            shell(PROJECT_DIR),
+            shell(profile)
+        )
+    };
+    let token = warm_token(plan, profile);
+
+    let mut env = vec![
+        (ENGINE_ID_ENV.to_string(), format!("hosted-warm-{profile}")),
+        (DATA_DIR_ENV.into(), DATA_DIR.into()),
+        (ROLE_ENV.into(), "warm".into()),
+    ];
+    env.extend(run_env());
+
+    let mut steps: Vec<Step> = mask_step(plan)
+        .into_iter()
+        .map(|step| with_project_secrets(&[&plan.tokens.project_repository], step))
+        .collect();
+    steps.push(install_step(plan));
+    steps.push(with_project_secrets(
+        &[&plan.tokens.project_repository, &plan.tokens.project],
+        clone_step(plan),
+    ));
+
+    let mut checkout = Step::run(
+        &format!("Warm checkout {profile}"),
+        format!("{} --phase checkout\n", run_word("warm")),
+    )
+    .id(&keys);
+    if let Some(token) = token {
+        checkout = checkout.env(token, secret(token));
+    }
+    steps.push(checkout);
+
+    let mut restore_ids = Vec::new();
+    for (index, cache) in caches.iter().enumerate() {
+        let restore_id = format!("bongos-cache-restore-{}", index + 1);
+        steps.extend(keyed_restore_steps(
+            cache,
+            keyed_index(plan, cache),
+            plan.cache.restore_minutes,
+            &keys,
+            &restore_id,
+            None,
+        ));
+        restore_ids.push(restore_id);
+    }
+
+    // The build runs when some restore did not find its exact key.
+    let mut build = Step::run(
+        &format!("Warm build {profile}"),
+        format!("{} --phase build\n", run_word("warm")),
+    )
+    .id(WARM_BUILD_STEP);
+    if !restore_ids.is_empty() {
+        let missed: Vec<String> = restore_ids
+            .iter()
+            .map(|id| format!("steps.{id}.outputs.cache-hit != 'true'"))
+            .collect();
+        build.condition = Some(condition_scalar(&missed.join(" || ")));
+    }
+    steps.push(build);
+
+    let built = format!("steps.{WARM_BUILD_STEP}.outcome == 'success'");
+    if !caches.is_empty() {
+        let mut budget = Step::run(
+            &format!("Cache budget {profile}"),
+            format!("{}\n", run_word("cache-budget")),
+        )
+        .id("bongos-cache-budget")
+        .condition(&condition_scalar(&built))
+        .env("GITHUB_REPOSITORY", "${{ github.repository }}".into());
+        budget.continue_on_error = true;
+        if let Some((name, value)) = actions_env(plan) {
+            budget = budget.env(&name, value);
+        }
+        steps.push(budget);
+        for (cache, restore_id) in caches.iter().zip(&restore_ids) {
+            let n = keyed_index(plan, cache);
+            steps.push(Step {
+                name: format!("Save cache {}/{}", cache.profile, cache.name),
+                condition: Some(condition_scalar(&format!(
+                    "{built} && steps.bongos-cache-budget.outputs.save-{n} == 'true' && steps.{restore_id}.outputs.cache-hit != 'true'"
+                ))),
+                continue_on_error: true,
+                uses: Some(CACHE_SAVE.uses()),
+                with: vec![
+                    ("path".into(), cache_paths(cache)),
+                    ("key".into(), format!("${{{{ steps.{keys}.outputs.key-{n} }}}}")),
+                ],
+                ..Step::default()
+            });
+        }
+    }
+
+    let mut prune = Step::run(
+        &format!("Prune caches {profile}"),
+        format!("{}\n", run_word("cache-prune")),
+    )
+    .id(WARM_PRUNE_STEP)
+    .condition(&condition_scalar(&format!(
+        "always() && steps.{keys}.outcome == 'success'"
+    )))
+    .env("GITHUB_REPOSITORY", "${{ github.repository }}".into());
+    if let Some(token) = token {
+        prune = prune.env(token, secret(token));
+    }
+    if let Some((name, value)) = actions_env(plan) {
+        prune = prune.env(&name, value);
+    }
+    steps.push(prune);
+
+    Job {
+        name: "warm",
+        key: Some(warm_job_key(profile)),
+        condition: Some(condition_scalar(&format!("inputs.profile == '{profile}'"))),
+        runs_on: warm
+            .label
+            .clone()
+            .unwrap_or_else(|| CONTROL_LABEL.to_string()),
+        concurrency: Some(format!(
+            "      group: bongos-warm-{profile}\n      cancel-in-progress: false\n"
+        )),
+        timeout_minutes: Some(
+            warm.minutes
+                .unwrap_or(plan.timing.provider_job_limit_minutes),
+        ),
+        env,
+        steps,
+        ..Job::default()
+    }
 }
 
 /// In the project repository: a push of the definitions to the default branch sends the

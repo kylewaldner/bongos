@@ -349,6 +349,23 @@ fn dispatch_verify_paths_include_the_fan_file_with_a_fan_cap() {
 }
 
 #[test]
+fn dispatch_verify_paths_for_holds_the_warm_file_only_when_asked() {
+    let warm = ".github/workflows/bongos-warm.yml".to_string();
+    let kinds = vec!["build".to_string()];
+    for fan_out in [0, 4] {
+        let with = verify_paths_for(&kinds, fan_out, true);
+        assert_eq!(with.last(), Some(&warm));
+        assert_eq!(with.iter().filter(|path| **path == warm).count(), 1);
+        assert!(!verify_paths_for(&kinds, fan_out, false).contains(&warm));
+        assert!(!verify_paths(&kinds, fan_out).contains(&warm));
+        assert_eq!(
+            verify_paths(&kinds, fan_out),
+            verify_paths_for(&kinds, fan_out, false)
+        );
+    }
+}
+
+#[test]
 fn dispatch_an_unverified_fan_file_starts_nothing() {
     let forge = forge();
     let store = FakeStore::new(&forge);

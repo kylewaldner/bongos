@@ -34,7 +34,7 @@ use bongos_hosted_model::dispatch::{
 };
 use bongos_hosted_model::fan::FAN_FILE;
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, TIMER_FILE, content_hash, fan_file, header_hash, lane_file,
+    DISPATCH_FILE, TIMER_FILE, WARM_FILE, content_hash, fan_file, header_hash, lane_file,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use serde::{Deserialize, Serialize};
@@ -426,10 +426,18 @@ fn hosted(name: &str) -> RecordKey {
 /// The workflow files whose verify a pass checks: the dispatcher, the timer, each kind's lane and,
 /// with a hosted kind and a `caps.fan_out` above 0, the fan file.
 pub fn verify_paths(kinds: &[String], fan_out: u32) -> Vec<String> {
+    verify_paths_for(kinds, fan_out, false)
+}
+
+/// [`verify_paths`], with the warm file too when `warm` (the plan has a `[warm]` run).
+pub fn verify_paths_for(kinds: &[String], fan_out: u32, warm: bool) -> Vec<String> {
     let mut paths = vec![DISPATCH_FILE.to_string(), TIMER_FILE.to_string()];
     paths.extend(kinds.iter().map(|kind| lane_file(kind)));
     if !kinds.is_empty() && fan_out > 0 {
         paths.push(fan_file());
+    }
+    if warm {
+        paths.push(WARM_FILE.to_string());
     }
     paths
 }
