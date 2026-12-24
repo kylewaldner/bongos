@@ -1044,7 +1044,41 @@ impl WorkflowEngine {
         if self.tick_runs(cx) {
             self.publish(cx);
         }
+        self.start_adoptions(cx);
         true
+    }
+
+    /// Adopts the bundles of finished placed keys through their detached built-ins
+    /// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]); each adoption's end is handed back to
+    /// the runtime, which appends the key's finish at the next tick, and the runs are woken.
+    fn start_adoptions(&self, cx: &mut App) {
+        let adoptions = self.lifecycle().runtime_mut().take_adoptions();
+        if adoptions.is_empty() {
+            return;
+        }
+        let builtins = crate::builtin_nodes::DetachedBuiltins::global(cx);
+        for adoption in adoptions {
+            let builtin = adoption
+                .program
+                .as_deref()
+                .and_then(|program| builtins.get(program));
+            let task = match builtin {
+                Some(builtin) => builtin.adopt(&adoption.key, &adoption.bundle, cx),
+                None => gpui::Task::ready(Err(format!(
+                    "no built-in '{}' is registered to adopt it",
+                    adoption.program.as_deref().unwrap_or_default()
+                ))),
+            };
+            let engine = self.clone();
+            cx.spawn(async move |cx| {
+                let result = task.await;
+                cx.update(|cx| {
+                    engine.lifecycle().runtime_mut().adopted(&adoption, result);
+                    engine.wake(cx);
+                });
+            })
+            .detach();
+        }
     }
 
     /// Starts the engine's tick loop unless one runs already: every [`TICK_INTERVAL`] it loads
@@ -1272,6 +1306,7 @@ impl WorkflowEngine {
         if self.tick_runs(cx) {
             self.publish(cx);
         }
+        self.start_adoptions(cx);
     }
 
     /// The id of the project run `run` belongs to, once it was placed.

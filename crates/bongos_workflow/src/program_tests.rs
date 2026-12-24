@@ -217,6 +217,7 @@ impl Fixture {
             mode: Mode::Allow,
             trees: Vec::new(),
             git_credential: None,
+            branch_label: None,
         }
     }
 
@@ -466,6 +467,32 @@ fn the_time_cap_names_itself_and_stops_the_process() {
         "stopped at the time cap of 1 min (max_minutes)"
     );
     assert!(fixture.runner.in_flight().is_empty());
+}
+
+#[test]
+fn a_spread_branch_cut_at_its_time_cap_names_the_branch() {
+    let Some(fixture) = Fixture::new() else {
+        return;
+    };
+    let mut node = fixture.node("pass");
+    node.caps.max_time = Duration::from_secs(150 * 60);
+    node.branch_label = Some("branch 3 of 'shard'".to_string());
+    let failure = crate::runner_program::classify(
+        &key(),
+        &node,
+        crate::runner_program::Exit::TimedOut,
+        false,
+        &crate::runner_program::DenialLog::ended(Vec::new()),
+        crate::runner_program::ResultFile::Missing,
+        "",
+    )
+    .unwrap_err();
+    assert_eq!(failure.reason, FailureReason::TimeCapHit);
+    assert_eq!(
+        failure.detail,
+        "branch 3 of 'shard' stopped at its time limit of 150 min (max_minutes)"
+    );
+    assert!(!failure.detail.contains("did not end within"));
 }
 
 #[test]

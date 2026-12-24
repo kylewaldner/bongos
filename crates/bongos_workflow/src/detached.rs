@@ -7,14 +7,17 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bongos_workflow_model::definition::NodeKind as DefinitionKind;
+use bongos_workflow_model::definition::{Node, NodeKind as DefinitionKind};
 use bongos_workflow_model::inputs::Input;
+use bongos_workflow_model::state_doc::FrozenBranch;
 use bongos_workflow_model::template::{self, Scope};
 use bongos_workflow_model::{Definition, EnvEdit, Failure, FailureReason, NodeKey, RunState};
 use serde_json::Value;
 
+use crate::builtin_nodes::{DetachedBuiltinJob, DetachedBuiltinOutcome};
 use crate::dispatch::AppRunner;
 use crate::dispatch_program::expand_with;
 use crate::lifecycle::definition_copy_dir;
@@ -30,6 +33,72 @@ const POLL_PAUSE: Duration = Duration::from_millis(10);
 
 /// How long a detached node may run when the caller gives no deadline.
 pub const DEFAULT_DEADLINE: Duration = Duration::from_secs(3600);
+
+/// How long past the node's own `max_minutes` a detached node is waited for, so its own time cap
+/// ends it first and the deadline is only a backstop.
+pub const DEADLINE_GRACE: Duration = Duration::from_secs(120);
+
+/// The time a detached node is waited on with; `None` in a [`DetachedNode`] is the system clock.
+pub trait DetachedClock: Send + Sync {
+    fn now(&self) -> Instant;
+    /// Waits `pause` before the next look.
+    fn pause(&self, pause: Duration);
+}
+
+/// The system clock: `Instant::now` and a thread sleep.
+pub struct SystemClock;
+
+impl DetachedClock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn pause(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+}
+
+/// Looks at `poll` every [`POLL_PAUSE`] on `clock` until it gives a value, or `None` once
+/// `deadline` has passed since the call. The detached node and a host's wait both poll with it.
+pub fn poll_until<T>(
+    clock: &dyn DetachedClock,
+    deadline: Duration,
+    mut poll: impl FnMut() -> Option<T>,
+) -> Option<T> {
+    let started_at = clock.now();
+    loop {
+        if clock.now().saturating_duration_since(started_at) >= deadline {
+            return None;
+        }
+        if let Some(value) = poll() {
+            return Some(value);
+        }
+        clock.pause(POLL_PAUSE);
+    }
+}
+
+/// Runs a detached built-in for a branch thread. Blocking: it returns once the built-in's try
+/// ended. Never call it on the main thread: the host side blocks the calling thread on a oneshot
+/// while the main thread runs the built-in's task, so a call there deadlocks.
+///
+/// The host enforces the job's `deadline`: the detached node does not poll a host's run, so a
+/// host that ignores it blocks the branch thread for as long as the built-in runs.
+pub trait DetachedHost: Send + Sync {
+    /// Whether a detached built-in is registered for program nodes with `use = program`.
+    fn serves(&self, program: &str) -> bool;
+    /// Runs `job` through the detached built-in registered for `program`, blocking until it ends.
+    fn run(&self, program: &str, job: DetachedBuiltinJob) -> DetachedBuiltinOutcome;
+}
+
+/// How long a detached run of `node` is waited for: its own `max_minutes` and
+/// [`DEADLINE_GRACE`], else `given`, else [`DEFAULT_DEADLINE`].
+pub fn deadline_for(node: &Node, given: Option<Duration>) -> Duration {
+    node.settings
+        .max_minutes
+        .map(|minutes| Duration::from_secs(u64::from(minutes) * 60) + DEADLINE_GRACE)
+        .or(given)
+        .unwrap_or(DEFAULT_DEADLINE)
+}
 
 /// What a detached node is run with.
 pub struct DetachedNode {
@@ -60,8 +129,24 @@ pub struct DetachedNode {
     pub facts: RunFacts,
     /// An agent session of an earlier try to resume; a detached node has none to give.
     pub resume_session: Option<String>,
-    /// How long to wait for the node in all; `None` is [`DEFAULT_DEADLINE`].
+    /// How long to wait for the node in all when it sets no `max_minutes` ([`deadline_for`]);
+    /// `None` is [`DEFAULT_DEADLINE`].
     pub deadline: Option<Duration>,
+    /// What runs a `use` node's detached built-in; with none a `use` node is unavailable.
+    pub host: Option<Arc<dyn DetachedHost>>,
+    /// The id of the run's task, when it has one.
+    pub task: Option<String>,
+    /// The hosted repository the branch works on (`owner/name`), when known.
+    pub repo: Option<String>,
+    /// The branch the work lands on, when known.
+    pub base_branch: Option<String>,
+    /// The run's identity and enclosing results, for a branch of a spread fan-out: a program
+    /// node's state document is built from it, and its time cap names the branch.
+    pub frozen: Option<FrozenBranch>,
+    /// What the detached built-in froze for the branch before it was placed.
+    pub builtin_frozen: Option<String>,
+    /// The clock the node is waited on with; `None` is the system clock.
+    pub clock: Option<Arc<dyn DetachedClock>>,
 }
 
 /// What a detached node did.
@@ -90,6 +175,8 @@ pub struct DetachedFinish {
     pub branch_tip: Option<String>,
     /// The worktree the node ran in.
     pub worktree: PathBuf,
+    /// The work a detached built-in left for the run's side to adopt.
+    pub bundle: Option<String>,
 }
 
 /// Reads the definition in `dir` (its `workflow.toml` and the output schemas beside it), as a run
@@ -104,8 +191,17 @@ fn unavailable_for(request: &DetachedNode) -> Option<String> {
     if request.resume_session.is_some() {
         return Some("the node resumes a session of an earlier try".to_string());
     }
-    if node.use_node.is_some() {
-        return Some("a built-in node runs through the run's own engine".to_string());
+    if let Some(program) = &node.use_node {
+        match &request.host {
+            None => return Some("a built-in node runs through the run's own engine".to_string()),
+            Some(host) if !host.serves(&program.value) => {
+                return Some(format!(
+                    "no built-in '{}' is registered to run detached",
+                    program.value
+                ));
+            }
+            Some(_) => {}
+        }
     }
     if node.needs.is_some() {
         return Some("the node waits for a pool".to_string());
@@ -182,6 +278,7 @@ fn failed(key: &NodeKey, reason: FailureReason, detail: String) -> DetachedOutco
         confinement_refusals: Vec::new(),
         branch_tip: None,
         worktree: PathBuf::new(),
+        bundle: None,
     })
 }
 
@@ -243,6 +340,10 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
     }
     let is_agent = node.kind.value == DefinitionKind::Agent;
     let prompt = node.prompt.as_ref().map(|prompt| prompt.value.clone());
+    let program = node.program().map(str::to_string);
+    let with = node.with.clone();
+    let deadline = deadline_for(node, request.deadline);
+    let clock: Arc<dyn DetachedClock> = request.clock.clone().unwrap_or(Arc::new(SystemClock));
 
     let run_dir = request.work_dir.clone();
     let path = run_dir.join("tree");
@@ -316,17 +417,40 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         }
     }
 
+    if let (Some(program), Some(host)) = (&program, &request.host) {
+        return run_through_host(
+            &request,
+            host.as_ref(),
+            program,
+            &key,
+            with,
+            path,
+            deadline,
+            clock.as_ref(),
+        );
+    }
+
+    // A branch of a spread fan-out runs under its run's identity, so its document and its records
+    // name the run, task and branches it was frozen with.
+    let frozen = request.frozen.as_ref();
+    let run_id = frozen.map_or(RUN, |frozen| frozen.run.as_str());
+    let task_id = frozen
+        .map(|frozen| frozen.task_id.clone())
+        .filter(|task| !task.is_empty())
+        .unwrap_or_else(|| RUN.to_string());
     let binding = RunBinding {
-        workflow: definition.name.clone(),
-        task_id: RUN.to_string(),
+        workflow: frozen.map_or_else(|| definition.name.clone(), |frozen| frozen.workflow.clone()),
+        task_id: task_id.clone(),
         task_dir: run_dir.join("task"),
         run_dir: run_dir.join("run"),
         attempt_dir,
         worktree: tree,
         checkout: TaskCheckout {
-            slug: RUN.to_string(),
+            slug: task_id,
             worktree: None,
-            branch: None,
+            branch: frozen
+                .map(|frozen| frozen.branch.clone())
+                .filter(|branch| !branch.is_empty()),
         },
         inputs: request.inputs.clone(),
         setup: RunSetup {
@@ -343,10 +467,9 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         },
     };
     let state = RunState::default();
-    let started_at = Instant::now();
-    let deadline = request.deadline.unwrap_or(DEFAULT_DEADLINE);
+    let started_at = clock.now();
     let started = runner.start_node(NodeStart {
-        run: RUN,
+        run: run_id,
         definition: &definition,
         key: &key,
         try_number: 1,
@@ -357,7 +480,7 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         resume: None,
         reply: None,
         routed: None,
-        frozen: None,
+        frozen,
     });
     if let Err(failure) = &started {
         // Nothing started (no interpreter or sandbox): the caller runs the node some other way.
@@ -367,42 +490,33 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
     }
     let finish = match started {
         Err(failure) => Err(failure),
-        Ok(_) => loop {
-            if started_at.elapsed() >= deadline {
-                runner.stop(&[(RUN.to_string(), key.clone())]);
-                break Err(Failure::new(
+        Ok(_) => {
+            let finished = poll_until(clock.as_ref(), deadline, || {
+                runner.poll().into_iter().find(|finish| finish.key == key)
+            });
+            finished.ok_or_else(|| {
+                runner.stop(&[(run_id.to_string(), key.clone())]);
+                Failure::new(
                     FailureReason::TimeCapHit,
                     Some(key.clone()),
                     format!("the node did not end within {} seconds", deadline.as_secs()),
-                ));
-            }
-            let finishes = runner.poll();
-            if let Some(finish) = finishes.into_iter().find(|finish| finish.key == key) {
-                break Ok(finish);
-            }
-            std::thread::sleep(POLL_PAUSE);
-        },
+                )
+            })
+        }
     };
-    let tip = futures::executor::block_on(request.git.run(
-        &request.repository,
-        &[
-            "rev-parse",
-            "--verify",
-            &format!("refs/heads/{}^{{commit}}", request.branch),
-        ],
-    ))
-    .ok();
+    let elapsed = clock.now().saturating_duration_since(started_at);
     let mut done = DetachedFinish {
         key: key.clone(),
         result: None,
         failure: None,
         cost_usd: 0.0,
         turns: None,
-        elapsed_ms: 0,
+        elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
         session_id: None,
         confinement_refusals: Vec::new(),
-        branch_tip: tip,
+        branch_tip: branch_tip(&request),
         worktree: path,
+        bundle: None,
     };
     match finish {
         Ok(finish) => {
@@ -419,6 +533,89 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
         Err(failure) => done.failure = Some(failure),
     }
     DetachedOutcome::Finished(done)
+}
+
+/// The commit the node's branch is at; `None` when git could not say.
+fn branch_tip(request: &DetachedNode) -> Option<String> {
+    futures::executor::block_on(request.git.run(
+        &request.repository,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("refs/heads/{}^{{commit}}", request.branch),
+        ],
+    ))
+    .ok()
+}
+
+/// Runs the `use` node of `request` through its detached built-in on `host`, in the worktree at
+/// `tree`, blocking until it ends.
+fn run_through_host(
+    request: &DetachedNode,
+    host: &dyn DetachedHost,
+    program: &str,
+    key: &NodeKey,
+    with: toml::Table,
+    tree: PathBuf,
+    deadline: Duration,
+    clock: &dyn DetachedClock,
+) -> DetachedOutcome {
+    let scratch = request.work_dir.join("scratch");
+    if let Err(error) = fs::create_dir_all(&scratch) {
+        discard(request, &tree);
+        return failed(
+            key,
+            FailureReason::WorktreeUnavailable,
+            format!("{}: {error}", scratch.display()),
+        );
+    }
+    let started_at = clock.now();
+    let job = DetachedBuiltinJob {
+        node: request.node.clone(),
+        label: request
+            .frozen
+            .as_ref()
+            .map_or_else(|| request.node.clone(), |frozen| frozen.label.clone()),
+        item: request.item.clone(),
+        with,
+        tree: tree.clone(),
+        scratch,
+        task: request.task.clone(),
+        repo: request.repo.clone(),
+        base_branch: request.base_branch.clone(),
+        project: None,
+        code_repository: request.repository.clone(),
+        frozen: request.builtin_frozen.clone(),
+        deadline,
+    };
+    let outcome = host.run(program, job);
+    let elapsed = clock.now().saturating_duration_since(started_at);
+    let failure = match (&outcome.result, outcome.failure) {
+        (_, Some(failure)) => Some(failure),
+        (Some(_), None) => None,
+        (None, None) => Some(Failure::new(
+            FailureReason::ProgramResultInvalid,
+            Some(key.clone()),
+            format!("the built-in '{program}' ended with neither a result nor a failure"),
+        )),
+    };
+    DetachedOutcome::Finished(DetachedFinish {
+        key: key.clone(),
+        result: if failure.is_some() {
+            None
+        } else {
+            outcome.result
+        },
+        failure,
+        cost_usd: 0.0,
+        turns: None,
+        elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        session_id: None,
+        confinement_refusals: Vec::new(),
+        branch_tip: branch_tip(request),
+        worktree: tree,
+        bundle: outcome.bundle,
+    })
 }
 
 #[cfg(test)]

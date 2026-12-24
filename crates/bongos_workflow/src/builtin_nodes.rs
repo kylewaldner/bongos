@@ -142,3 +142,115 @@ impl BuiltinNodes {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
+
+/// One try of a built-in program node run detached, as a branch of a spread fan-out that runs
+/// elsewhere: everything the built-in reads instead of the run's state.
+#[derive(Clone)]
+pub struct DetachedBuiltinJob {
+    pub node: String,
+    /// The branch in words (`branch 3 of 'shard'`), else the node's name.
+    pub label: String,
+    /// The text `{{item}}` stands for.
+    pub item: Option<String>,
+    /// The node's `with`, rendered for the branch.
+    pub with: toml::Table,
+    /// The linked worktree cut for the branch (the work directory's `tree`), never the work
+    /// directory itself.
+    pub tree: std::path::PathBuf,
+    /// A directory of the work directory the built-in may write freely.
+    pub scratch: std::path::PathBuf,
+    /// The id of the run's task, when it has one.
+    pub task: Option<String>,
+    /// The hosted repository the branch works on (`owner/name`), when known.
+    pub repo: Option<String>,
+    /// The branch the work lands on, when known.
+    pub base_branch: Option<String>,
+    /// The project repository, when the host has it open.
+    pub project: Option<bongos_project_repo::ProjectRepo>,
+    /// The repository the tree is a worktree of.
+    pub code_repository: std::path::PathBuf,
+    /// What [`DetachedBuiltin::freeze`] froze for the branch before it was placed.
+    pub frozen: Option<String>,
+    /// How long the try may take in all.
+    pub deadline: std::time::Duration,
+}
+
+/// What a detached try of a built-in ended in: exactly one of `result` and `failure`, and the
+/// work it left for the run's side to take in ([`DetachedBuiltin::adopt`]).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DetachedBuiltinOutcome {
+    pub result: Option<serde_json::Value>,
+    pub failure: Option<Failure>,
+    pub bundle: Option<String>,
+}
+
+/// A built-in program node that also runs as a detached branch.
+pub trait DetachedBuiltin: Send + Sync + 'static {
+    /// Runs one detached try of `job`.
+    fn run(&self, job: DetachedBuiltinJob, cx: &mut App) -> gpui::Task<DetachedBuiltinOutcome>;
+
+    /// What the branch of `node` of task `task` needs frozen before it is placed (handed back as
+    /// [`DetachedBuiltinJob::frozen`]); `None` when nothing, an error when it cannot be placed.
+    fn freeze(
+        &self,
+        task: Option<&str>,
+        node: &str,
+        with: &toml::Table,
+        cx: &mut App,
+    ) -> Result<Option<String>, String>;
+
+    /// Takes in the work a finished branch of `key` left in `bundle`, before its finish is
+    /// recorded; the result is recorded as the key's result, an error fails the key.
+    ///
+    /// Must be idempotent for a given `bundle`: the adoption is held only in memory, so after a
+    /// crash before the key's finish is appended, the placement's news is replayed and the same
+    /// bundle is adopted again. A second adoption must give the same result and leave the same
+    /// state as the first (it finds the work it already took in, and does not take it twice).
+    fn adopt(
+        &self,
+        key: &NodeKey,
+        bundle: &str,
+        cx: &mut App,
+    ) -> gpui::Task<Result<serde_json::Value, String>>;
+}
+
+/// The registered detached built-ins, by the `use` name of their program nodes.
+#[derive(Clone, Default)]
+pub struct DetachedBuiltins(Arc<Mutex<BTreeMap<String, Arc<dyn DetachedBuiltin>>>>);
+
+impl Global for DetachedBuiltins {}
+
+impl DetachedBuiltins {
+    /// The global registry (shared: a later registration is seen through it).
+    pub fn global(cx: &mut App) -> Self {
+        cx.default_global::<Self>().clone()
+    }
+
+    pub fn insert(&self, name: impl Into<String>, node: Arc<dyn DetachedBuiltin>) {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(name.into(), node);
+    }
+
+    pub fn get(&self, name: &str) -> Option<Arc<dyn DetachedBuiltin>> {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(name)
+            .cloned()
+    }
+}
+
+impl BuiltinNodes {
+    /// Registers `node` to run the program nodes with `use = program` as detached branches, in
+    /// the global [`DetachedBuiltins`].
+    pub fn register_detached(
+        program: impl Into<String>,
+        node: Arc<dyn DetachedBuiltin>,
+        cx: &mut App,
+    ) {
+        cx.default_global::<DetachedBuiltins>()
+            .insert(program, node);
+    }
+}
