@@ -33,6 +33,7 @@ fn request(indexes: Vec<IndexState>, rounds: Vec<Round>, age_minutes: u64) -> Fa
         repository: "app".into(),
         label: "ubuntu-24.04".into(),
         created_at: NOW - age_minutes * 60,
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         branch_list: branch_list(&items),
         items,
         inputs: BTreeMap::new(),
@@ -605,4 +606,22 @@ fn fan_pass_with_no_fan_record_the_pass_is_as_today() {
     assert!(with_fans.4.is_empty());
     assert_eq!(with_fans.3, 1);
     assert!(!with_fans.0.contains("fan request"));
+}
+
+#[test]
+fn a_demand_carries_the_class_and_creation_time_of_its_request() {
+    use bongos_hosted_model::dispatch::WorkClass;
+    let mut fix = request(vec![IndexState::Requested], Vec::new(), 7);
+    fix.class = WorkClass::Fix;
+    let created_at = fix.created_at;
+    let fans = [ListedFan {
+        id: fix.id(),
+        version: "1".into(),
+        request: fix,
+        results: Vec::new(),
+    }];
+    let demands = demands(&fans);
+    assert_eq!(demands.len(), 1);
+    assert_eq!(demands[0].class, WorkClass::Fix);
+    assert_eq!(demands[0].since, Some(created_at));
 }

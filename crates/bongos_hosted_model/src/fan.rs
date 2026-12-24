@@ -25,6 +25,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use crate::HostedSettings;
+use crate::dispatch::WorkClass;
 use crate::note::HostedRun;
 use crate::plan::engine_only_names;
 
@@ -258,6 +259,10 @@ pub struct FanRequest {
     pub label: String,
     /// When the request was written, in unix seconds.
     pub created_at: u64,
+    /// The class of the job that wrote the request, which its demand takes in the fair order.
+    /// Not part of [`FanRequest::id`]; a request written without one is a `step`.
+    #[serde(default)]
+    pub class: WorkClass,
     /// [`branch_list`] of `items`, recorded so both sides can compare.
     pub branch_list: String,
     /// One item per branch, in branch order.

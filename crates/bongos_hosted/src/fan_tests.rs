@@ -262,6 +262,7 @@ fn spec(items: Vec<Value>) -> FanSpec {
         head: HEAD.to_string(),
         repository: "app".to_string(),
         label: "ubuntu-24.04".to_string(),
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         items,
         inputs: BTreeMap::new(),
         upstream: BTreeMap::new(),
@@ -1276,4 +1277,18 @@ fn fan_adopt_records_the_restarted_job_as_driver_and_restarts_the_age() {
     let request = fake.request(&id);
     assert_eq!(request.driver, restarted);
     assert_eq!(request.created_at, NOW + 100_000);
+}
+
+#[test]
+fn fan_place_stores_the_class_of_its_spec() {
+    let fake = Fake::new();
+    let mut fix = spec(items(2));
+    fix.class = bongos_hosted_model::dispatch::WorkClass::Fix;
+    let Placed::Request(id) = driver(&fake).place(fix) else {
+        panic!("not placed");
+    };
+    assert_eq!(
+        fake.request(&id).class,
+        bongos_hosted_model::dispatch::WorkClass::Fix
+    );
 }
