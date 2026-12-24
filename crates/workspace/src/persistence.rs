@@ -2748,7 +2748,7 @@ mod tests {
             read_multi_workspace_state,
         },
     };
-    use gpui::TaskExt;
+    use gpui::{TaskExt, UpdateGlobal as _};
 
     use gpui::AppContext as _;
     use pretty_assertions::assert_eq;
@@ -4871,6 +4871,152 @@ mod tests {
         assert!(
             serialized.is_some(),
             "flush_serialization should have persisted the workspace to DB"
+        );
+    }
+
+    async fn breakpoint_workspace_fixture(
+        cx: &mut gpui::TestAppContext,
+        save_breakpoints: bool,
+    ) -> (
+        gpui::Entity<MultiWorkspace>,
+        gpui::Entity<Project>,
+        WorkspaceDb,
+        WorkspaceId,
+        &mut gpui::VisualTestContext,
+    ) {
+        crate::tests::init_test(cx);
+        cx.update(|cx| {
+            settings::SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.debugger.get_or_insert_default().save_breakpoints =
+                        Some(save_breakpoints);
+                });
+            });
+        });
+
+        let fs = fs::FakeFs::new(cx.executor());
+        fs.insert_tree(
+            "/root",
+            json!({ "main.rs": "fn a() {}\nfn b() {}\nfn c() {}\n" }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), ["/root".as_ref()], cx).await;
+
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let db = cx.update(|_, cx| WorkspaceDb::global(cx));
+        let workspace_id = db.next_id().await.unwrap();
+        workspace.update(cx, |ws, _cx| ws.set_database_id(workspace_id));
+
+        let breakpoints = BTreeMap::from_iter([(
+            Arc::<Path>::from(Path::new("/root/main.rs")),
+            vec![SourceBreakpoint {
+                row: 1,
+                path: Arc::from(Path::new("/root/main.rs")),
+                message: None,
+                condition: None,
+                hit_condition: None,
+                state: BreakpointState::Enabled,
+            }],
+        )]);
+        project
+            .update(cx, |project, cx| {
+                project.breakpoint_store().update(cx, |store, cx| {
+                    store.with_serialized_breakpoints(breakpoints, cx)
+                })
+            })
+            .await
+            .unwrap();
+        (multi_workspace, project, db, workspace_id, cx)
+    }
+
+    #[gpui::test]
+    async fn test_breakpoints_serialized_when_save_breakpoints_on(cx: &mut gpui::TestAppContext) {
+        let (multi_workspace, _project, db, workspace_id, cx) =
+            breakpoint_workspace_fixture(cx, true).await;
+        let task = multi_workspace.update_in(cx, |mw, window, cx| {
+            mw.workspace()
+                .update(cx, |ws, cx| ws.flush_serialization(window, cx))
+        });
+        task.await;
+
+        let serialized = db.workspace_for_id(workspace_id).unwrap();
+        assert_eq!(serialized.breakpoints.len(), 1);
+        assert_eq!(serialized.breakpoints.values().next().unwrap().len(), 1);
+    }
+
+    #[gpui::test]
+    async fn test_breakpoints_not_serialized_when_save_breakpoints_off(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (multi_workspace, _project, db, workspace_id, cx) =
+            breakpoint_workspace_fixture(cx, false).await;
+        let task = multi_workspace.update_in(cx, |mw, window, cx| {
+            mw.workspace()
+                .update(cx, |ws, cx| ws.flush_serialization(window, cx))
+        });
+        task.await;
+
+        let serialized = db.workspace_for_id(workspace_id).unwrap();
+        assert!(
+            serialized.breakpoints.is_empty(),
+            "breakpoints were persisted with debugger.save_breakpoints off: {:?}",
+            serialized.breakpoints
+        );
+    }
+
+    #[gpui::test]
+    async fn test_breakpoints_not_restored_when_save_breakpoints_off(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (multi_workspace, project, db, workspace_id, cx) =
+            breakpoint_workspace_fixture(cx, false).await;
+        // Persist rows directly, as an earlier run with the setting on would have.
+        let mut serialized = db.workspace_for_id(workspace_id);
+        if serialized.is_none() {
+            let task = multi_workspace.update_in(cx, |mw, window, cx| {
+                mw.workspace()
+                    .update(cx, |ws, cx| ws.flush_serialization(window, cx))
+            });
+            task.await;
+            serialized = db.workspace_for_id(workspace_id);
+        }
+        let mut serialized = serialized.unwrap();
+        serialized.breakpoints = project.read_with(cx, |project, cx| {
+            project
+                .breakpoint_store()
+                .read(cx)
+                .all_source_breakpoints(cx)
+        });
+        assert_eq!(serialized.breakpoints.len(), 1, "fixture has a breakpoint");
+        db.save_workspace(serialized.clone()).await;
+
+        // Clear the live store, then restore.
+        project
+            .update(cx, |project, cx| {
+                project.breakpoint_store().update(cx, |store, cx| {
+                    store.with_serialized_breakpoints(BTreeMap::default(), cx)
+                })
+            })
+            .await
+            .unwrap();
+        let restored = multi_workspace.update_in(cx, |mw, window, cx| {
+            mw.workspace().update(cx, |_, cx| {
+                crate::Workspace::load_workspace(serialized, Vec::new(), window, cx)
+            })
+        });
+        restored.await.ok();
+
+        let live = project.read_with(cx, |project, cx| {
+            project
+                .breakpoint_store()
+                .read(cx)
+                .all_source_breakpoints(cx)
+        });
+        assert!(
+            live.values().all(|bps| bps.is_empty()),
+            "breakpoints were restored with debugger.save_breakpoints off: {live:?}"
         );
     }
 

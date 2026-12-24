@@ -21146,6 +21146,7 @@ dependencies = [
  "clock",
  "collections",
  "component",
+ "dap",
  "db",
  "dirs",
  "fs",
