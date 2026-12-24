@@ -26,6 +26,8 @@
 //! - [`verify_wait`]: the wait after set up for the files to land and for the verify record.
 //! - [`warm_job`]: the warm job of `github warm`, which clones the warm repository, writes the
 //!   keys of its keyed caches and runs the profile's `[warm]` command.
+//! - [`warm_pass`]: the dispatcher pass's warm step, which starts the warm job when a profile's
+//!   keys have no entry or its timer is due.
 
 pub mod cache_words;
 pub mod checkouts;
@@ -50,6 +52,7 @@ pub mod triggers;
 pub mod verify_job;
 pub mod verify_wait;
 pub mod warm_job;
+pub mod warm_pass;
 pub mod watch;
 
 #[cfg(test)]
@@ -98,5 +101,7 @@ mod verify_job_tests;
 mod verify_wait_tests;
 #[cfg(test)]
 mod warm_job_tests;
+#[cfg(test)]
+mod warm_pass_tests;
 #[cfg(test)]
 mod watch_tests;
