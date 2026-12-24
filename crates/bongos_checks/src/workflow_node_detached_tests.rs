@@ -497,6 +497,8 @@ async fn a_detached_run_while_the_engine_is_drained_is_refused(cx: &mut TestAppC
             open(
                 EphemeralTask {
                     task: Some(TASK.to_string()),
+                    subject: None,
+                    set: None,
                     repo: Some("app".to_string()),
                     base_branch: None,
                     tree: tree.clone(),
@@ -868,6 +870,488 @@ async fn adopted_records_satisfy_no_task_row(cx: &mut TestAppContext) {
         .transact(|tx| store_record(tx, &passed).map(|_| ()))
         .unwrap();
     assert_eq!(shard_tone(&world, cx), Tone::Success);
+}
+
+// Branches of a project run.
+
+/// The run [`subject`] names, a project run when it has no task.
+const PROJECT_RUN: &str = "run-1";
+
+/// The check set `verify` of the project runs: `suite` and `shard` as [`CHECKS`] declares them.
+const RUN_SETS: [(&str, &str); 1] = [(
+    "verify",
+    "[[check]]
+name = \"suite\"
+run = \"checks/flaky-log\"
+result_file = true
+
+[[check]]
+name = \"shard\"
+run = \"checks/flaky-once\"
+result_file = true
+",
+)];
+
+fn set_project_runs(cx: &mut TestAppContext, on: bool) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.task_checks.get_or_insert_default().project_runs = Some(on);
+            });
+        });
+    });
+}
+
+/// [`world`] with [`RUN_SETS`] at master, its project run working in the world's tree and
+/// `task_checks.project_runs` on.
+fn run_world(cx: &mut TestAppContext) -> (World, Rc<FakeClock>, FakeQueue) {
+    use crate::project_run_tests::{PROJECT, add_sets, facts};
+    let (world, clock, queue) = world(cx);
+    add_sets(&world, &RUN_SETS);
+    *world.runs.project_run.borrow_mut() =
+        Some(facts(Some(world.tree.clone()), Some(world.tree.clone())));
+    world.open_project_task(PROJECT);
+    set_project_runs(cx, true);
+    (world, clock, queue)
+}
+
+/// [`job`] as a branch of the project run: no task, its run, and `with.set = "verify"`.
+fn run_job(world: &World, tree: &Path, checks: &[&str]) -> DetachedBuiltinJob {
+    let mut job = job(world, tree, checks);
+    job.task = None;
+    job.run = Some(PROJECT_RUN.to_string());
+    job.with
+        .insert("set".to_string(), toml::Value::String("verify".to_string()));
+    job
+}
+
+fn run_subject_id() -> String {
+    crate::subject::run_subject(PROJECT_RUN)
+}
+
+/// Every record of the project run's subject in the project's state, oldest first.
+fn subject_records(world: &World) -> Vec<EvidenceRecord> {
+    let mut records = world
+        .writer()
+        .read(|read| scan_records(read, &task_prefix(&run_subject_id())))
+        .unwrap();
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    records
+}
+
+/// [`branch_record`] as a branch of the project run brings it back.
+fn run_record(id: &str) -> EvidenceRecord {
+    EvidenceRecord {
+        task_id: run_subject_id(),
+        project_run: Some(PROJECT_RUN.to_string()),
+        ..branch_record(id)
+    }
+}
+
+async fn adopt_run(
+    node: &ChecksNode,
+    cx: &mut TestAppContext,
+    index: u32,
+    bundle: &str,
+) -> Result<Value, String> {
+    cx.update(|cx| node.adopt(&branch_key(index), &subject(None), bundle, cx))
+        .await
+}
+
+/// Runs `checks` of the project run's set locally, on the world's tree, as the run's subject.
+async fn local_subject_run(
+    world: &World,
+    cx: &mut TestAppContext,
+    checks: Option<&[&str]>,
+) -> (crate::engine::RunReport, Value) {
+    let key = NodeKey::new("verify", 1);
+    let prepared = world
+        .engine
+        .read_with(cx, |engine, cx| {
+            crate::project_run::open(engine, PROJECT_RUN, &key, "verify", cx)
+        })
+        .unwrap();
+    let decls: Vec<_> = prepared
+        .task
+        .set
+        .judged()
+        .iter()
+        .map(|row| row.decl.clone())
+        .collect();
+    let request = RunChecksRequest {
+        task_id: run_subject_id(),
+        checks: checks.map(|checks| checks.iter().map(|check| check.to_string()).collect()),
+        clean: false,
+        started_by: StartedBy::Run {
+            run_id: PROJECT_RUN.to_string(),
+            node_key: key.to_string(),
+        },
+        node: Some((PROJECT_RUN.to_string(), key.clone())),
+        params: None,
+    };
+    let report = world
+        .engine
+        .update(cx, |engine, cx| engine.run_prepared(request, prepared, cx))
+        .await;
+    cx.run_until_parked();
+    let records = subject_records(world);
+    let result = crate::workflow_node::node_result(report.results(), &records, &decls);
+    (report, result)
+}
+
+#[gpui::test]
+async fn a_taskless_branch_reruns_a_registered_flake_in_the_branch_passes_with_a_note_and_files_nothing(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, _clock, queue) = run_world(cx);
+    let node = node(&world, cx);
+    let tree = linked_tree(&world, "branch-tree");
+    let mut job = run_job(&world, &tree, &["shard"]);
+    job.with.insert(
+        "item".to_string(),
+        toml::Value::String("{{item}}".to_string()),
+    );
+    job.item = Some("shard-3".to_string());
+
+    let outcome = run(&node, cx, job).await;
+    cx.run_until_parked();
+
+    assert_eq!(outcome.failure, None, "{outcome:?}");
+    let result = outcome.result.clone().expect("a result");
+    assert_eq!(result["verdict"], "pass", "{result}");
+    assert!(
+        result["summary"].as_str().unwrap().contains("flaky"),
+        "{result}"
+    );
+    assert_eq!(
+        result["cleared"],
+        json!(["shard: billing::retry (shard-3)"])
+    );
+    // The run and its three reruns, in the branch's tree only.
+    assert_eq!(lines(&tree, "scope-log").len(), 4);
+    assert!(world.lines("scope-log").is_empty());
+    // Every record is the run's subject's, naming the run.
+    let bundle = bundle_of(&outcome);
+    assert_eq!(bundle.records.len(), 4);
+    for record in &bundle.records {
+        assert_eq!(record.task_id, run_subject_id());
+        assert_eq!(record.project_run.as_deref(), Some(PROJECT_RUN));
+    }
+    // Nothing filed or owed, and nothing in the project's state.
+    assert_eq!(queue.sightings("fixes#2"), []);
+    assert!(subject_records(&world).is_empty());
+    assert!(world.records("shard").is_empty());
+    assert!(pending_in(&world.writer()).is_empty());
+}
+
+#[gpui::test]
+async fn adopted_records_of_a_project_run_land_under_its_subject_and_satisfy_no_task_row(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, _clock, queue) = run_world(cx);
+    let node = node(&world, cx);
+    let mut passed = run_record("rec-a");
+    passed.check = "shard".to_string();
+    passed.verdict = Verdict::Pass;
+    passed.failing = Vec::new();
+    passed.flaky = None;
+    let before = shard_tone(&world, cx);
+    assert_ne!(before, Tone::Success);
+
+    let adopted = adopt_run(
+        &node,
+        cx,
+        1,
+        &bundle(vec![passed.clone(), run_record("rec-b")]),
+    )
+    .await;
+    settle_until(cx, "the sighting is filed", || {
+        evidence_of(&queue, "fixes#1").len() == 1
+    });
+
+    assert!(adopted.is_ok(), "{adopted:?}");
+    let records = subject_records(&world);
+    let ids: Vec<&str> = records.iter().map(|record| record.id.as_str()).collect();
+    assert_eq!(ids, ["rec-a", "rec-b"]);
+    for record in &records {
+        assert!(record_key(record).starts_with(&task_prefix(&run_subject_id())));
+        assert_eq!(record.project_run.as_deref(), Some(PROJECT_RUN));
+        assert!(!record.counts_for_rows());
+        match &record.output {
+            bongos_checks_model::evidence::Output::Path(path) => {
+                assert!(path.contains(&run_subject_id()), "{path}");
+            }
+            other => panic!("no output: {other:?}"),
+        }
+    }
+    // No task has a record of it, and the task's row is as it was.
+    assert!(world.records("shard").is_empty());
+    assert!(world.records("suite").is_empty());
+    assert_eq!(shard_tone(&world, cx), before);
+    // The flake of the adopted fail is filed, as a local run of the subject files it.
+    assert_eq!(evidence_of(&queue, "fixes#1"), ["rec-b"]);
+    assert_eq!(suite_history(&world), [true]);
+}
+
+#[gpui::test]
+async fn adopting_a_project_runs_bundle_twice_changes_nothing(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let (world, _clock, queue) = run_world(cx);
+    let node = node(&world, cx);
+    let text = bundle(vec![run_record("rec-a")]);
+
+    let first = adopt_run(&node, cx, 1, &text).await;
+    settle_until(cx, "the sighting is filed", || {
+        evidence_of(&queue, "fixes#1").len() == 1
+    });
+    settle_until(cx, "the filing is done", || {
+        pending_in(&world.writer()).is_empty()
+    });
+    let records = subject_records(&world);
+    assert_eq!(records.len(), 1);
+
+    let second = adopt_run(&node, cx, 1, &text).await;
+    cx.run_until_parked();
+
+    assert!(first.is_ok(), "{first:?}");
+    assert_eq!(first, second);
+    assert_eq!(subject_records(&world), records);
+    assert_eq!(suite_history(&world), [true]);
+    assert_eq!(evidence_of(&queue, "fixes#1"), ["rec-a"]);
+    assert!(pending_in(&world.writer()).is_empty());
+}
+
+#[gpui::test]
+async fn a_project_runs_bundle_with_a_record_of_another_run_or_a_task_is_refused(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, _clock, queue) = run_world(cx);
+    let node = node(&world, cx);
+    let other_run = EvidenceRecord {
+        task_id: crate::subject::run_subject("run-2"),
+        project_run: Some("run-2".to_string()),
+        ..branch_record("rec-b")
+    };
+    let wrong_run = EvidenceRecord {
+        project_run: Some("run-2".to_string()),
+        ..run_record("rec-c")
+    };
+    let unnamed = EvidenceRecord {
+        project_run: None,
+        ..run_record("rec-d")
+    };
+    for (index, records) in [
+        (1, vec![other_run]),
+        (2, vec![branch_record("rec-e")]),
+        (3, vec![wrong_run]),
+        (4, vec![unnamed]),
+        (5, vec![run_record("rec-a"), branch_record("rec-f")]),
+    ] {
+        let adopted = adopt_run(&node, cx, index, &bundle(records)).await;
+        assert!(adopted.is_err(), "{index}: {adopted:?}");
+    }
+    cx.run_until_parked();
+
+    assert!(subject_records(&world).is_empty());
+    assert!(world.records("suite").is_empty());
+    let other = world
+        .writer()
+        .read(|read| scan_records(read, &task_prefix(&crate::subject::run_subject("run-2"))))
+        .unwrap();
+    assert!(other.is_empty());
+    assert!(suite_history(&world).is_empty());
+    assert_eq!(evidence_of(&queue, "fixes#1"), Vec::<String>::new());
+}
+
+#[gpui::test]
+async fn joined_verdicts_of_a_project_runs_branches_equal_a_local_subject_run(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, _clock, _queue) = run_world(cx);
+    let node = node(&world, cx);
+    // The local run goes first, so the history it appends is in no branch's seed either way.
+    let (_report, local) = local_subject_run(&world, cx, None).await;
+    let local_records = subject_records(&world).len();
+
+    let texts = |value: &Value| -> Vec<String> {
+        let mut texts: Vec<String> = value
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+            .into_iter()
+            .map(|text| text.as_str().unwrap().to_string())
+            .collect();
+        texts.sort();
+        texts
+    };
+    let flaky_of = |record: &EvidenceRecord| {
+        (
+            record.check.clone(),
+            record.verdict.clone(),
+            record.flaky.as_ref().map(|outcome| {
+                outcome
+                    .tests
+                    .iter()
+                    // The reruns' record ids differ between runs; their count does not.
+                    .map(|test| match &test.verdict {
+                        TestVerdict::Known { reruns } => format!("known, {} reruns", reruns.len()),
+                        other => format!("{other:?}"),
+                    })
+                    .collect::<Vec<_>>()
+            }),
+        )
+    };
+    let mut verdicts = Vec::new();
+    let mut failing = Vec::new();
+    let mut cleared = Vec::new();
+    let mut branch_flaky = Vec::new();
+    for (index, check) in [(1, "suite"), (2, "shard")] {
+        let tree = linked_tree(&world, &format!("branch-{check}"));
+        let outcome = run(
+            &node,
+            cx,
+            DetachedBuiltinJob {
+                scratch: world.root().join(format!("job-{check}")),
+                ..run_job(&world, &tree, &[check])
+            },
+        )
+        .await;
+        cx.run_until_parked();
+        assert_eq!(outcome.failure, None, "{outcome:?}");
+        let result = outcome.result.clone().unwrap();
+        branch_flaky.push(flaky_of(whole_record(&bundle_of(&outcome))));
+        let adopted = adopt_run(&node, cx, index, outcome.bundle.as_deref().unwrap()).await;
+        assert_eq!(adopted.as_ref(), Ok(&result));
+        verdicts.push(result["verdict"].as_str().unwrap().to_string());
+        failing.extend(texts(&result["failing"]));
+        cleared.extend(texts(&result["cleared"]));
+    }
+    cx.run_until_parked();
+    // Joined as a join of the branches' verdicts: any fail fails, all passing pass.
+    let joined = if verdicts.iter().any(|verdict| verdict == "fail") {
+        "fail"
+    } else if verdicts.iter().all(|verdict| verdict == "pass") {
+        "pass"
+    } else {
+        "no_verdict"
+    };
+    assert_eq!(joined, local["verdict"], "{local}");
+    failing.sort();
+    cleared.sort();
+    assert_eq!(failing, texts(&local["failing"]), "{local}");
+    assert_eq!(cleared, texts(&local["cleared"]), "{local}");
+    // Each check's record judged its tests as the local run's did.
+    let all = subject_records(&world);
+    let mut local_flaky: Vec<_> = all
+        .iter()
+        .filter(|record| record.origin.is_none())
+        .filter(|record| {
+            record
+                .variant
+                .params
+                .as_ref()
+                .is_none_or(|params| !params.flaky_rerun)
+        })
+        .map(flaky_of)
+        .collect();
+    local_flaky.sort_by(|a, b| a.0.cmp(&b.0));
+    branch_flaky.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(branch_flaky, local_flaky);
+    // The adopted records are kept beside the local run's, all of the subject.
+    assert!(all.len() > local_records, "{all:?}");
+    assert_eq!(
+        all.iter().filter(|record| record.origin.is_some()).count(),
+        all.len() - local_records
+    );
+}
+
+#[gpui::test]
+async fn a_project_runs_frozen_history_over_the_threshold_is_not_accepted_as_locally(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, _clock, _queue) = run_world(cx);
+    let node = node(&world, cx);
+    let older = [false; 5];
+    let recent: Vec<bool> = (0..20).map(|n| n < 11).collect();
+    seed_history(&world.writer(), "suite", &older);
+    seed_history(&world.writer(), "suite", &recent);
+    let with = run_job(&world, &world.tree, &["suite"]).with;
+
+    // The run's project state gives the frozen history, from the set's checks.
+    let frozen = cx
+        .update(|cx| node.freeze(&subject(None), "verify", &with, cx))
+        .unwrap()
+        .expect("a frozen history");
+    assert_eq!(
+        parse_history(&frozen).unwrap(),
+        FlakeHistory::from([(signature("suite"), recent.clone())])
+    );
+    // An unknown set cannot be placed; with the setting off nothing is frozen.
+    let mut unknown = with.clone();
+    unknown.insert("set".to_string(), toml::Value::String("nope".to_string()));
+    assert!(
+        cx.update(|cx| node.freeze(&subject(None), "verify", &unknown, cx))
+            .is_err()
+    );
+    set_project_runs(cx, false);
+    assert_eq!(
+        cx.update(|cx| node.freeze(&subject(None), "verify", &with, cx)),
+        Ok(None)
+    );
+    set_project_runs(cx, true);
+
+    let tree = linked_tree(&world, "branch-tree");
+    let detached = run(
+        &node,
+        cx,
+        DetachedBuiltinJob {
+            frozen: Some(frozen),
+            ..run_job(&world, &tree, &["suite"])
+        },
+    )
+    .await;
+    let (local, _) = local_subject_run(&world, cx, Some(&["suite"])).await;
+
+    assert_eq!(detached.failure, None, "{detached:?}");
+    assert_eq!(detached.result.as_ref().unwrap()["verdict"], "fail");
+    let not_accepted = TestVerdict::NotAccepted {
+        why: "flaking too often to hide".to_string(),
+    };
+    let bundle = bundle_of(&detached);
+    assert_eq!(verdict_of(whole_record(&bundle)), not_accepted);
+    assert_eq!(lines(&tree, "scope-log"), ["unset"]);
+    assert_eq!(local.results()[0].verdict, Verdict::Fail);
+    let here = subject_records(&world);
+    assert_eq!(here.len(), 1, "{here:?}");
+    assert_eq!(verdict_of(&here[0]), not_accepted);
+    assert_eq!(world.lines("scope-log"), ["unset"]);
+}
+
+#[gpui::test]
+async fn with_project_runs_off_a_taskless_branch_fails_naming_no_task(cx: &mut TestAppContext) {
+    let (world, _clock, _queue) = run_world(cx);
+    set_project_runs(cx, false);
+    let node = node(&world, cx);
+    let tree = world.tree.clone();
+    let job = run_job(&world, &tree, &["suite"]);
+    let scratch = job.scratch.clone();
+
+    let outcome = run(&node, cx, job).await;
+
+    let failure = outcome.failure.expect("the job fails");
+    assert_eq!(
+        failure.detail,
+        "branch 2 of 'shard' cannot run checks: the request names no task"
+    );
+    assert_eq!(outcome.result, None);
+    assert_eq!(outcome.bundle, None);
+    assert!(!scratch.exists());
+    assert!(lines(&tree, "scope-log").is_empty());
 }
 
 #[test]
