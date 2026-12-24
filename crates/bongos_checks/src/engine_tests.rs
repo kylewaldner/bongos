@@ -271,6 +271,7 @@ impl World {
             output_dir: self.output.clone(),
             index_dir: self.index.clone(),
             code_repositories: vec![self.tree.clone()],
+            state: None,
         }
     }
 
@@ -308,6 +309,11 @@ impl World {
             checks: Some(checks.iter().map(|check| check.to_string()).collect()),
             ..RunChecksRequest::person(TASK)
         }
+    }
+
+    /// Forgets every task, as an engine whose Work store knows none of them.
+    pub(crate) fn forget_tasks(&self) {
+        self.source.tasks.borrow_mut().clear();
     }
 
     /// The folder holding everything of the world.
@@ -1353,7 +1359,7 @@ exit 1
 /// A world whose task runs [`FLAKY_CHECKS`] with [`FLAKY_REGISTRY`] committed on master (so at
 /// the pin), `task_checks.flaky_registry` on, scratch trees under the world's folder, and the
 /// pool `gpu` of one slot.
-fn flaky_world(cx: &mut TestAppContext) -> (World, FakePool) {
+pub(crate) fn flaky_world(cx: &mut TestAppContext) -> (World, FakePool) {
     let clock = FakeClock::manual();
     let world = World::with_checks(cx, true, clock.clone(), FLAKY_CHECKS);
     let repository = world.repo.location().repository.clone();
@@ -1578,13 +1584,13 @@ async fn engine_a_cancel_mid_rerun_leaves_the_fail_and_the_next_run_classifies_i
 /// A fix queue that records each sighting filed and each watcher, and refuses every call, so no
 /// registry change follows a filing.
 #[derive(Clone, Default)]
-struct RecordingQueue {
+pub(crate) struct RecordingQueue {
     filed: Rc<RefCell<Vec<String>>>,
     watchers: Rc<Cell<u32>>,
 }
 
 impl RecordingQueue {
-    fn filed(&self) -> Vec<String> {
+    pub(crate) fn filed(&self) -> Vec<String> {
         self.filed.borrow().clone()
     }
 }
@@ -1642,11 +1648,16 @@ impl crate::flaky_seams::FlakyQueue for RecordingQueue {
     }
 }
 
-const OTHER: &str = "billing::other";
+pub(crate) const OTHER: &str = "billing::other";
 
 /// Installs a [`RecordingQueue`] and writes a pending sighting of `billing::other`, which an
 /// earlier filing left.
 fn owed_world(cx: &mut TestAppContext, world: &World) -> RecordingQueue {
+    owed_in(cx, &world.writer())
+}
+
+/// [`owed_world`] with the pending sighting written through `writer`.
+pub(crate) fn owed_in(cx: &mut TestAppContext, writer: &StateWriter) -> RecordingQueue {
     let queue = RecordingQueue::default();
     cx.update(|cx| crate::flaky_seams::FlakyQueueRegistry::set(Rc::new(queue.clone()), cx));
     let row = crate::flaky_state::PendingRow {
@@ -1665,8 +1676,7 @@ fn owed_world(cx: &mut TestAppContext, world: &World) -> RecordingQueue {
         sent: None,
     };
     let signature = bongos_checks_model::flaky::signature("suite", OTHER);
-    world
-        .writer()
+    writer
         .transact(|tx| crate::flaky_state::put_pending(tx, &signature, &row))
         .unwrap();
     queue
