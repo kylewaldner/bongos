@@ -405,3 +405,61 @@ fn wait_times_out_at_give_up() {
     assert_eq!(failure.detail, "wait timed out");
     assert_eq!(clock.now(), Duration::from_secs(30 * 60));
 }
+
+/// A checks key inside a fan-out branch gets the branch's worktree before it starts, as a program
+/// or agent key does; a checks key outside a fan and another built-in in a branch get none.
+#[test]
+fn a_checks_key_in_a_fan_out_branch_gets_its_branch_worktree_before_it_starts() {
+    let repo = repo();
+    let run_dir = repo.home.parent().unwrap().join("run-dir");
+    fs::create_dir_all(&run_dir).unwrap();
+    let mut binding = binding(&repo.dir);
+    binding.worktree.run_dir = run_dir.clone();
+    let definition = parse(
+        r#"
+schema = 1
+name = "shards"
+start = "list"
+
+[nodes.list]
+kind = "program"
+run = "true"
+output = { shards = { type = "list", of = "text" } }
+routes = [{ fan_out = { over = "shards", to = "suite" } }]
+
+[nodes.suite]
+kind = "program"
+use = "checks"
+routes = [{ to = "gather" }]
+
+[nodes.gather]
+kind = "program"
+use = "merge"
+join = { wait = "all" }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let branch = crate::worktrees::branch_worktree_path(&run_dir, "list", 2);
+    let tree =
+        |key: &NodeKey| crate::runtime::checks_branch_tree(&definition, Some(&binding), key);
+
+    tree(&NodeKey::new("suite", 1)).unwrap();
+    tree(&NodeKey::new("gather", 1).in_branch("list", 2)).unwrap();
+    tree(&NodeKey::new("suite", 1).in_branch("list", 2)).unwrap();
+    crate::runtime::checks_branch_tree(&definition, None, &NodeKey::new("suite", 1)).unwrap();
+
+    assert!(branch.is_dir(), "{}", branch.display());
+    assert_eq!(fs::read_to_string(branch.join("run.txt")).unwrap(), "run\n");
+    let made: Vec<_> = fs::read_dir(branch.parent().unwrap())
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.file_name())
+        .collect();
+    assert_eq!(made.len(), 1, "{made:?}");
+    // Made once: the next start finds it.
+    tree(&NodeKey::new("suite", 1).in_branch("list", 2)).unwrap();
+}
