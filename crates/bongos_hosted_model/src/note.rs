@@ -55,6 +55,8 @@ pub enum EndClass {
     RunnerLost,
     /// A usage limit stopped the work.
     UsageLimit,
+    /// A fan-out found no free hosted job under its wait policy, and the run was given back.
+    FanWaited,
 }
 
 /// The note a given-back task keeps on its claim for the next run.
@@ -81,7 +83,8 @@ pub struct HostedNote {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RunEnd {
     pub class: EndClass,
-    /// The task was given back because a usage limit was reached: the try does not count.
+    /// The task was given back because a usage limit was reached, or because a fan-out found
+    /// no free hosted job ([`EndClass::FanWaited`]): the try does not count.
     pub usage_limit: bool,
     /// A cancel record existed for the run: the end is a cancel, whatever its class. The first
     /// cancel since the tree last changed does not count; later ones do.
