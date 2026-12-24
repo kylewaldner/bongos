@@ -284,7 +284,13 @@ fn judged(record: &EvidenceRecord, registry: &Registry, key: &str) -> bool {
 /// The registry in `pin`; `None` when the pin has no registry file or it is invalid (a file with
 /// errors clears nothing).
 pub(crate) fn registry_at(pin: &Pin) -> Option<Registry> {
-    let path = match pin.resolve(REGISTRY_PATH) {
+    registry_in(&pin.definitions())
+}
+
+/// The registry in the `definitions/` folder `definitions` (a pin's, or master's checkout); `None`
+/// as for [`registry_at`].
+pub(crate) fn registry_in(definitions: &std::path::Path) -> Option<Registry> {
+    let path = match crate::pin::resolve_in(definitions, REGISTRY_PATH) {
         Ok(path) => path,
         Err(PinPathError::Missing(_)) => return None,
         Err(error) => {
