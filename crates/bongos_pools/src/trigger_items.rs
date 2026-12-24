@@ -137,7 +137,9 @@ impl Triggers {
     }
 
     /// Files the failed trigger run `run` as a stop, once, through the stop gate. A run that
-    /// holds a lane claim (this engine is a lane job) is left to the lane's give-back.
+    /// holds a lane claim (this engine is a lane job) is left to the lane's give-back. The gate is
+    /// read here, and the filing runs on the background executor: a sink over a remote authority
+    /// blocks on its queue, which must not happen on this thread. A failure is logged there.
     fn file_failed_run(&self, run: &str, cx: &mut App) {
         let Some(source) = self.0.stop_gate.borrow().clone() else {
             return;
@@ -154,7 +156,20 @@ impl Triggers {
             trigger,
             lane_claimed: self.hosted_role() == crate::HostedRole::Lane,
         };
-        crate::trigger_stops::file_failed_run(source(cx), &failed);
+        if crate::trigger_stops::stop_facts(&failed).is_none() {
+            return;
+        }
+        let gate = source(cx);
+        if !gate.project_writes || gate.sink.is_none() {
+            return;
+        }
+        self.0
+            .parts
+            .background
+            .spawn(async move {
+                crate::trigger_stops::file_failed_run(gate, &failed);
+            })
+            .detach();
     }
 
     /// Whether an item of the queues is claimed by a trigger for `run`.

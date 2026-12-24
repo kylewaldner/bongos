@@ -246,10 +246,11 @@ async fn a_repeat_failure_of_the_same_cause_folds(_cx: &mut TestAppContext) {
     assert_eq!(stored[0].healing.as_ref().unwrap().count, 2);
 }
 
-// Two failures filed at once through two sinks over one store land as one item: the fold is
-// inside the queue's transaction.
+// Two failures of one cause filed through two sinks over one local store land as one item. The
+// local push is sequential, so this does not race; the remote race, where the loser of the swap
+// re-reads and folds, is `two_filers_of_one_signature_fold_into_one_item` in `self_healing_tests`.
 #[gpui::test]
-async fn concurrent_failures_make_one_item(_cx: &mut TestAppContext) {
+async fn two_sinks_over_one_store_make_one_item(_cx: &mut TestAppContext) {
     let bench = queue_bench();
     let a = PoolsStopSink::new(local_queues(&bench.writer, FIXES), "fixes", 20);
     let b = PoolsStopSink::new(local_queues(&bench.writer, FIXES), "fixes", 20);

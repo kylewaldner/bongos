@@ -1169,8 +1169,20 @@ mod fix_queue_pass {
         runs: Vec<bongos_forge::RunInfo>,
         cx: &mut gpui::TestAppContext,
     ) {
+        trigger_pass_with(remote, runs, true, cx);
+    }
+
+    /// [`trigger_pass`] with self-healing on or off.
+    fn trigger_pass_with(
+        remote: &Arc<FakeRemote>,
+        runs: Vec<bongos_forge::RunInfo>,
+        healing: bool,
+        cx: &mut gpui::TestAppContext,
+    ) {
         let mut hosted = HostedSettings::default();
-        hosted.self_healing = SelfHealing::on_for_tests(QUEUE);
+        if healing {
+            hosted.self_healing = SelfHealing::on_for_tests(QUEUE);
+        }
         let request = bongos_lanes::github_host::PassTriggersRequest {
             project: "p".to_string(),
             engine: engine(DISPATCHER_ENGINE),
@@ -1275,6 +1287,45 @@ mod fix_queue_pass {
             asked.lock().unwrap().len(),
             2,
             "the off pass asked for no sink"
+        );
+    }
+
+    // With self-healing off the pass files nothing and asks for no sink.
+    #[gpui::test]
+    fn the_pass_with_self_healing_off_files_nothing(cx: &mut gpui::TestAppContext) {
+        let seen = crate::trigger_stops_tests::Seen::default();
+        let asked = crate::trigger_stops_tests::set_recording_sink(&seen, cx);
+        crate::trigger_stops_tests::set_project_writes(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        claimed_firing(&remote, "nightly", 42);
+        trigger_pass_with(
+            &remote,
+            vec![super::run(42, "completed", Some("failure"))],
+            false,
+            cx,
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(asked.lock().unwrap().is_empty());
+    }
+
+    // A run that timed out ended automatically (`job-time-limit`): it is not a stop.
+    #[gpui::test]
+    fn the_pass_does_not_file_a_timed_out_run(cx: &mut gpui::TestAppContext) {
+        let seen = crate::trigger_stops_tests::Seen::default();
+        crate::trigger_stops_tests::set_recording_sink(&seen, cx);
+        crate::trigger_stops_tests::set_project_writes(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        claimed_firing(&remote, "nightly", 42);
+        trigger_pass(
+            &remote,
+            vec![super::run(42, "completed", Some("timed_out"))],
+            cx,
+        );
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(
+            remote.body(&bongos_hosted::triggers::firing_key("nightly-42")),
+            None,
+            "the timed-out run still ended its firing"
         );
     }
 }

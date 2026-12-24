@@ -170,6 +170,9 @@ impl StopSink for SharedStopSink {
 pub struct PassStops {
     sink: Option<SharedSink>,
     project_writes: bool,
+    /// The runs filed by this pass. Once per run across passes rests on the pass deleting the
+    /// ended run's firing record in the same pass, so a later pass no longer counts the run as its
+    /// own; should one be filed again anyway, the sink folds it into the live item by signature.
     seen: BTreeSet<u64>,
 }
 
