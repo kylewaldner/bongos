@@ -3542,7 +3542,12 @@ mod alerts_after_pass {
             hard: true,
         }];
         run(&forge, &store, &settings, &first, &token_env(), &call);
-        assert_eq!(open_issues(&forge).len(), 2, "{:?}", forge.issues(&slug(ALERT_REPO)));
+        assert_eq!(
+            open_issues(&forge).len(),
+            2,
+            "{:?}",
+            forge.issues(&slug(ALERT_REPO))
+        );
 
         // A rate limit: the default plan and no watcher line, over a partial listing.
         let mut limited = report_of(&store);
@@ -3642,10 +3647,17 @@ mod alerts_after_pass {
                 assert!(!text.contains(hidden), "{hidden} in {text}");
             }
         }
-        assert!(issues[0].body.contains("see owner/alerts"), "{}", issues[0].body);
+        assert!(
+            issues[0].body.contains("see owner/alerts"),
+            "{}",
+            issues[0].body
+        );
         assert!(issues[0].body.contains("<secret>"), "{}", issues[0].body);
         let record = store.get(&alerts_key()).expect("a record").body;
-        assert!(!record.contains(PLANTED) && !record.contains(PROJECT_REPO), "{record}");
+        assert!(
+            !record.contains(PLANTED) && !record.contains(PROJECT_REPO),
+            "{record}"
+        );
     }
 
     #[test]
@@ -3654,13 +3666,27 @@ mod alerts_after_pass {
         let store = Store::default();
         halt(&store, "t1");
         let call = CallOptions::default();
-        run(&forge, &store, &settings(), &report_of(&store), &token_env(), &call);
+        run(
+            &forge,
+            &store,
+            &settings(),
+            &report_of(&store),
+            &token_env(),
+            &call,
+        );
         let first = store.alerts().expect("a record");
         assert_eq!(first.repository, ALERT_REPO);
         assert_eq!(first.open.len(), 1);
         assert_eq!(first.open[0].seen, 1);
         let mark = forge.calls().len();
-        let lines = run(&forge, &store, &settings(), &report_of(&store), &token_env(), &call);
+        let lines = run(
+            &forge,
+            &store,
+            &settings(),
+            &report_of(&store),
+            &token_env(),
+            &call,
+        );
         let next = store.alerts().expect("a record");
         assert_eq!(next.open.len(), 1, "{lines:?}");
         assert_eq!(next.open[0].seen, 2);
@@ -3683,10 +3709,20 @@ mod alerts_after_pass {
         *store.lose.lock().unwrap() = 1;
         let reads = *store.reads.lock().unwrap();
         let call = CallOptions::default();
-        let lines = run(&forge, &store, &settings(), &report_of(&store), &token_env(), &call);
+        let lines = run(
+            &forge,
+            &store,
+            &settings(),
+            &report_of(&store),
+            &token_env(),
+            &call,
+        );
         assert_eq!(*store.reads.lock().unwrap(), reads + 1);
         assert_eq!(*store.swaps.lock().unwrap(), 2);
-        assert!(lines.iter().all(|line| !line.contains("not written")), "{lines:?}");
+        assert!(
+            lines.iter().all(|line| !line.contains("not written")),
+            "{lines:?}"
+        );
         assert_eq!(store.alerts().expect("a record").open.len(), 1);
         assert_eq!(forge.issues(&slug(ALERT_REPO)).len(), 1);
 
@@ -3694,7 +3730,14 @@ mod alerts_after_pass {
         let store = Store::default();
         halt(&store, "t1");
         *store.lose.lock().unwrap() = 2;
-        let lines = run(&forge, &store, &settings(), &report_of(&store), &token_env(), &call);
+        let lines = run(
+            &forge,
+            &store,
+            &settings(),
+            &report_of(&store),
+            &token_env(),
+            &call,
+        );
         assert_eq!(*store.swaps.lock().unwrap(), 2);
         assert!(
             lines

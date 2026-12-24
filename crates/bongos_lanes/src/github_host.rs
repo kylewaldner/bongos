@@ -3869,7 +3869,10 @@ pub(crate) fn alerts_after_pass(after: AfterPass<'_>) -> Vec<String> {
     let mut stored = after.report.records.get(&key).cloned();
     let mut lines = Vec::new();
     for attempt in 0..2 {
-        let record = match stored.as_ref().map(|stored| AlertsRecord::parse(&stored.body)) {
+        let record = match stored
+            .as_ref()
+            .map(|stored| AlertsRecord::parse(&stored.body))
+        {
             Some(Ok(record)) => Some(record),
             Some(Err(error)) => {
                 lines.push(format!("alerts: {error}; it is written anew"));

@@ -73,10 +73,7 @@ pub fn for_alerts(
     env: impl Fn(&str) -> Option<String>,
 ) -> Scrub {
     let mut secrets = plan_secrets(plan, &env);
-    if let Some(value) = alert_token
-        .and_then(&env)
-        .filter(|value| !value.is_empty())
-    {
+    if let Some(value) = alert_token.and_then(&env).filter(|value| !value.is_empty()) {
         secrets.push(value);
     }
     let project = project_slug(plan, project_repository, &env);

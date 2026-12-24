@@ -488,10 +488,7 @@ fn key_set(options: &PassOptions, listed: &[String]) -> Vec<RecordKey> {
         let cap = options.settings.caps.kind_cap(kind);
         keys.extend((1..=cap).filter_map(|slot| lane_key(kind, slot)));
     }
-    let mut names: BTreeSet<String> = KNOWN_RECORDS
-        .iter()
-        .map(|name| name.to_string())
-        .collect();
+    let mut names: BTreeSet<String> = KNOWN_RECORDS.iter().map(|name| name.to_string()).collect();
     names.extend(listed.iter().cloned());
     keys.extend(names.iter().map(|name| hosted(name)));
     keys.extend(
