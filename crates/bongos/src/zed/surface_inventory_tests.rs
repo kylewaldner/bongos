@@ -31,6 +31,8 @@ const SURFACES: &[(&str, &str, &str)] = &[
     // Not on this branch yet: listed so the guard holds them when they land.
     ("SetupFlowView", "derived", "item-default"),
     ("GeneralSettingsView", "derived", "item-default"),
+    ("SettingsEditorView", "derived", "item-default"),
+    ("FlakyTestsView", "derived", "item-default"),
     ("TaskDetailView", "task-detail-mode", "item-default"),
     ("TreesView", "graph-mode", "item-default"),
     ("EditsView", "graph-edits-mode", "item-default"),

@@ -24,7 +24,6 @@ test-support = [
 
 [dependencies]
 anyhow.workspace = true
-bongos_buffers_model.workspace = true
 bongos_checks.workspace = true
 bongos_engine_host.workspace = true
 bongos_graph_model.workspace = true

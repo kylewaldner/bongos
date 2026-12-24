@@ -33,7 +33,10 @@ workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
+bongos_buffers.workspace = true
+bongos_buffers_core.workspace = true
 bongos_settings_editor = { workspace = true, features = ["test-support"] }
+bongos_window = { workspace = true, features = ["test-support"] }
 bongos_work_model.workspace = true
 db = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }

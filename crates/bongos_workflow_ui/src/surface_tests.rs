@@ -1,5 +1,5 @@
 //! The Runs view as a buffer: `workflow: show runs` opens it in a window at the bottom, a second
-//! one selects it, it shows in two windows at once, and a run view is in `run-mode`. A child of the lifecycle tests, for the run view's world.
+//! one selects it, it shows in two windows at once, and a run view is in `run-mode`. A child of the view tests, for the run view's world.
 
 use bongos_buffers_core::live;
 use bongos_buffers_core::surface::SurfaceItem;
@@ -31,7 +31,7 @@ async fn harness(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
         bongos_window::init(cx);
         bongos_buffers::init(cx);
         cx.default_global::<MinibufferRouting>();
-        crate::WorkflowsSettings::register(cx);
+        bongos_workflow::WorkflowsSettings::register(cx);
         app_state
     });
     cx.update(|cx| {

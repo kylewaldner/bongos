@@ -10,7 +10,8 @@ use gpui::{App, AppContext as _, Global};
 use settings::Settings as _;
 use util::ResultExt as _;
 
-use crate::WorkflowsSettings;
+use bongos_workflow::WorkflowsSettings;
+
 use crate::runs_panel::RunsPanel;
 
 /// The major mode of the Runs buffer.

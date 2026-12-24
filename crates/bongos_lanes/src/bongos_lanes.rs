@@ -200,7 +200,6 @@ pub use window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_messa
 pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     LanesSettings::register(cx);
-    lanes_view::register_mode(cx);
     definitions::register(cx);
     LanesExporter::register();
     let runs = LaneRuns::default();

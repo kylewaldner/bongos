@@ -603,6 +603,10 @@ impl Focusable for ProfileInstallView {
 impl Item for ProfileInstallView {
     type Event = InstallViewEvent;
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("profile-install-mode"))
+    }
+
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
         match &self.kind {
             Kind::Install(installing) => {

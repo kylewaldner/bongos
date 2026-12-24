@@ -23,3 +23,5 @@ mod picker_tests;
 mod run_view_tests;
 #[path = "runs_panel_tests.rs"]
 mod runs_panel_tests;
+#[path = "surface_tests.rs"]
+mod surface_tests;

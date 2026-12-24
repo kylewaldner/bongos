@@ -26,6 +26,11 @@ pub use surfaces::{
     startable_workflows, summarize_then_start, summary_inputs, ungated_steps,
 };
 
+/// Registers `lanes-mode`, the major mode of the lanes view. Call after `bongos_lanes::init`.
+pub fn init(cx: &mut gpui::App) {
+    lanes_view::register_mode(cx);
+}
+
 #[cfg(test)]
 mod actions_tests;
 #[cfg(test)]

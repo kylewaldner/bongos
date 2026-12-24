@@ -4109,7 +4109,6 @@ mod tests {
             center_group: Default::default(),
             window_bounds: Default::default(),
             display: Default::default(),
-            docks: Default::default(),
             centered_layout: false,
             session_id: Some("saved-session".to_owned()),
             bookmarks: Default::default(),

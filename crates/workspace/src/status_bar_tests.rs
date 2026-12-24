@@ -192,7 +192,7 @@ async fn shuffled_registrations_draw_in_slot_order(cx: &mut TestAppContext) {
         // A fresh bar each round, so every order starts from nothing.
         let fresh = workspace.update_in(cx, |workspace, window, cx| {
             let pane = workspace.active_pane().clone();
-            let fresh = cx.new(|cx| StatusBar::new(&pane, None, window, cx));
+            let fresh = cx.new(|cx| StatusBar::new(&pane, window, cx));
             workspace.status_bar = fresh.clone();
             cx.notify();
             fresh
