@@ -51,7 +51,8 @@ use crate::flaky_guard::{proof_row, prune_proofs};
 use crate::flaky_repo::ProjectRegistryRepo;
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, Sighting};
 use crate::flaky_state::{
-    EarlierLabel, PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof, scan_pending,
+    EarlierLabel, PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof,
+    scan_pending,
 };
 use crate::flaky_writer::{Applied, RegistryChange, RegistryProof, RegistryRepo, RegistryWriter};
 use crate::run::Now;
@@ -163,10 +164,7 @@ fn unfiled(earlier: &PendingRow, evidence: &str) -> Vec<String> {
     ids
 }
 
-/// Reads back the stored row of `signature`, whose work runs on `row`, and appends to
-/// `row.earlier` the evidence another filing folded into it meanwhile: what the stored row has
-/// not filed, less what `row` already owes and the work already `filed`. Every write of a running
-/// row goes through it, so the work never drops evidence it does not know of.
+/// The label `row` holds for `evidence`: its own, or the one it kept when it folded it.
 fn label_of(row: &PendingRow, evidence: &str) -> EarlierLabel {
     row.earlier_labels
         .get(evidence)
@@ -184,6 +182,10 @@ fn keep_label(row: &mut PendingRow, from: &PendingRow, id: &str) {
         .insert(id.to_string(), label_of(from, id));
 }
 
+/// Reads back the stored row of `signature`, whose work runs on `row`, and appends to
+/// `row.earlier` the evidence another filing folded into it meanwhile: what the stored row has
+/// not filed, less what `row` already owes and the work already `filed`. Every write of a running
+/// row goes through it, so the work never drops evidence it does not know of.
 fn absorb(
     tx: &mut bongos_project_repo::StateTx,
     signature: &str,

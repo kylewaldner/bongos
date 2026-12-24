@@ -1732,13 +1732,21 @@ async fn folded_sightings_of_a_task_and_a_subject_run_each_keep_their_own_label(
     assert_eq!(
         labels,
         [
-            ("fail-a".to_string(), task_a.task_id.clone(), Some("run-7".to_string())),
+            (
+                "fail-a".to_string(),
+                task_a.task_id.clone(),
+                Some("run-7".to_string())
+            ),
             (
                 "fail-b".to_string(),
                 "run r1 of workflow verify".to_string(),
                 Some("r1".to_string())
             ),
-            ("fail-c".to_string(), task_c.task_id.clone(), Some("run-7".to_string())),
+            (
+                "fail-c".to_string(),
+                task_c.task_id.clone(),
+                Some("run-7".to_string())
+            ),
         ]
     );
     assert!(fixture.pending().is_empty());

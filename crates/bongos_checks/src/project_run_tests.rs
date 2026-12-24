@@ -603,6 +603,9 @@ async fn removing_the_entry_makes_the_same_failure_count_against_the_next_subjec
     assert_eq!(tests.len(), 1);
     assert_eq!(
         tests,
-        [("billing::retry".to_string(), "unclassified: the base tree could not be built".to_string())]
+        [(
+            "billing::retry".to_string(),
+            "unclassified: the base tree could not be built".to_string()
+        )]
     );
 }
