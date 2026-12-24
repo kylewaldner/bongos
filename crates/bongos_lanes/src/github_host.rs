@@ -931,6 +931,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
         return;
     };
     let settings = loaded.hosted.clone();
+    let budget = job_budget(cx);
     let workflows = workflow_repository(loaded);
     let tokens: BTreeMap<String, String> = loaded
         .plan
@@ -979,6 +980,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
                     driver: HostedRun::from_env(),
                     class: bongos_hosted_model::dispatch::WorkClass::Step,
                     tick: crate::fan_seam::DEFAULT_TICK,
+                    budget,
                 },
                 parts,
             )
