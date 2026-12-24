@@ -126,12 +126,17 @@ pub enum FanNews {
     /// The placed `key` of `run` finished its try, with its typed result or its failure. The
     /// runtime runs no policy proof for a placed key: the placement side owns enforcement of the
     /// tool-call policy for the branches it placed, and reports a violation as a failure here.
+    ///
+    /// A succeeded finish with a `bundle` (the work a detached built-in left) is adopted first
+    /// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]): the result adopting returns is the
+    /// key's result, a failed adoption fails the key, and the finish is appended only after.
     Finished {
         run: String,
         key: NodeKey,
         outcome: Result<Value, Failure>,
         cost_usd: f64,
         elapsed_ms: u64,
+        bundle: Option<String>,
     },
     /// The placed `key` of `run` came back unfinished (`lost` when its placement was lost).
     Returned {

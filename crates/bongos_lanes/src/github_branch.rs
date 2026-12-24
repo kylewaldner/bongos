@@ -482,6 +482,13 @@ impl BranchHost for HostBranch {
             },
             resume_session: None,
             deadline: None,
+            host: None,
+            task: None,
+            repo: None,
+            base_branch: None,
+            frozen: None,
+            builtin_frozen: None,
+            clock: None,
         };
         match self.engine.run_detached_node(node) {
             DetachedOutcome::Unavailable { reason } => NodeOutcome::Unavailable(reason),

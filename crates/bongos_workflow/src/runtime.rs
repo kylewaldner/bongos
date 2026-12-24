@@ -995,6 +995,34 @@ pub struct Runtime<R: Runner> {
     /// `github_lanes.fan_out_checks` ([`Runtime::set_fan_out_checks`]): a spread program node may
     /// be placed, and a branch of it run here reads a frozen document.
     fan_out_checks: bool,
+    /// The placed keys whose finish waits for its bundle to be adopted, by run and key, in this
+    /// process only: a crash before the finish is appended leaves the key placed, and the
+    /// placement's news after the restart adopts it again.
+    adopting: BTreeMap<(String, NodeKey), PendingAdoption>,
+    /// The adoptions that ended, not yet appended as finishes, in order.
+    adopted: Vec<(String, NodeKey, Result<Value, String>)>,
+}
+
+/// A placed key's finish waiting for its bundle to be adopted.
+#[derive(Debug, Clone)]
+struct PendingAdoption {
+    program: Option<String>,
+    bundle: String,
+    cost_usd: f64,
+    elapsed_ms: u64,
+    /// Whether the engine has taken it ([`Runtime::take_adoptions`]).
+    handed: bool,
+}
+
+/// A bundle the engine adopts through the detached built-in of `program`
+/// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]), then reports with [`Runtime::adopted`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Adoption {
+    pub run: String,
+    pub key: NodeKey,
+    /// The `use` of the key's node; `None` when it has none (adopting it fails).
+    pub program: Option<String>,
+    pub bundle: String,
 }
 
 /// Why a spread is kept when no placement is set.
@@ -1035,7 +1063,73 @@ impl<R: Runner> Runtime<R> {
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
             fan_out_checks: false,
+            adopting: BTreeMap::new(),
+            adopted: Vec::new(),
         }
+    }
+
+    /// The bundles of placed keys to adopt that the engine has not taken yet, each handed once.
+    pub fn take_adoptions(&mut self) -> Vec<Adoption> {
+        self.adopting
+            .iter_mut()
+            .filter(|(_, pending)| !pending.handed)
+            .map(|((run, key), pending)| {
+                pending.handed = true;
+                Adoption {
+                    run: run.clone(),
+                    key: key.clone(),
+                    program: pending.program.clone(),
+                    bundle: pending.bundle.clone(),
+                }
+            })
+            .collect()
+    }
+
+    /// The adoption of the bundle of `key` of `run` ended with `result`: the next tick appends
+    /// the key's finish, with that result, or failed with the reason. Whether it was adopting.
+    pub fn adopted(&mut self, run: &str, key: &NodeKey, result: Result<Value, String>) -> bool {
+        if !self.adopting.contains_key(&(run.to_string(), key.clone())) {
+            return false;
+        }
+        self.adopted.push((run.to_string(), key.clone(), result));
+        true
+    }
+
+    /// Appends the finishes of the keys whose adoption ended. Whether anything changed.
+    fn take_adopted(&mut self) -> bool {
+        let mut changed = false;
+        for (run, key, result) in std::mem::take(&mut self.adopted) {
+            let Some(pending) = self.adopting.remove(&(run.clone(), key.clone())) else {
+                continue;
+            };
+            let placed = self.find(&run).filter(|index| {
+                let state = self.runs[*index].state();
+                !state.is_over() && state.placed.contains_key(&key)
+            });
+            let Some(index) = placed else {
+                log::warn!(
+                    "workflows: the adopted {key} of run {run}, no longer placed, was dropped"
+                );
+                continue;
+            };
+            let outcome = result.map_err(|why| {
+                Failure::new(
+                    FailureReason::ProgramResultInvalid,
+                    Some(key.clone()),
+                    format!("the branch's work could not be adopted: {why}"),
+                )
+            });
+            self.finish_placed(
+                index,
+                run,
+                key,
+                outcome,
+                pending.cost_usd,
+                pending.elapsed_ms,
+            );
+            changed = true;
+        }
+        changed
     }
 
     /// Sets `github_lanes.fan_out_checks`: while on, a spread program node is offered for
@@ -2741,6 +2835,7 @@ impl<R: Runner> Runtime<R> {
     fn step_runs(&mut self) -> bool {
         self.adopt_placed();
         let mut changed = self.take_fan_news();
+        changed |= self.take_adopted();
         self.release_ended_placements();
         for index in 0..self.runs.len() {
             // A run executing only for a verification process of its success end gets no
@@ -3042,35 +3137,77 @@ impl<R: Runner> Runtime<R> {
             FanNews::Finished {
                 run,
                 key,
+                outcome: Ok(_),
+                cost_usd,
+                elapsed_ms,
+                bundle: Some(bundle),
+            } => {
+                // Its finish waits for the adoption; news told again meanwhile adopts nothing more.
+                let slot = (run, key);
+                if self.adopting.contains_key(&slot) {
+                    return false;
+                }
+                let program = self.runs[index]
+                    .definition
+                    .node(&slot.1.node)
+                    .and_then(|node| node.program())
+                    .map(str::to_string);
+                self.adopting.insert(
+                    slot,
+                    PendingAdoption {
+                        program,
+                        bundle,
+                        cost_usd,
+                        elapsed_ms,
+                        handed: false,
+                    },
+                );
+                return false;
+            }
+            FanNews::Finished {
+                run,
+                key,
                 outcome,
                 cost_usd,
                 elapsed_ms,
-            } => {
-                let try_number = self.runs[index]
-                    .state()
-                    .running
-                    .get(&key)
-                    .map_or(1, |running| running.try_number);
-                let finish = Finish {
-                    run,
-                    key,
-                    try_number,
-                    outcome,
-                    cost_usd,
-                    turns: None,
-                    elapsed_ms,
-                    session_id: None,
-                    confinement_refusals: Vec::new(),
-                    agent: AgentEnd::default(),
-                };
-                self.finish_try(index, finish);
-            }
+                ..
+            } => self.finish_placed(index, run, key, outcome, cost_usd, elapsed_ms),
             FanNews::Returned {
                 key, reason, lost, ..
             } => self.runs[index].append(Event::FanReturned { key, reason, lost }),
             FanNews::Waited { .. } => return false,
         }
         true
+    }
+
+    /// Appends the finish of the placed `key` of run `index`, as a local try's would be.
+    fn finish_placed(
+        &mut self,
+        index: usize,
+        run: String,
+        key: NodeKey,
+        outcome: Result<Value, Failure>,
+        cost_usd: f64,
+        elapsed_ms: u64,
+    ) {
+        let try_number = self.runs[index]
+            .state()
+            .running
+            .get(&key)
+            .map_or(1, |running| running.try_number);
+        let finish = Finish {
+            run,
+            key,
+            try_number,
+            outcome,
+            cost_usd,
+            turns: None,
+            elapsed_ms,
+            session_id: None,
+            confinement_refusals: Vec::new(),
+            agent: AgentEnd::default(),
+        };
+        self.finish_try(index, finish);
     }
 
     /// Starts a try of `key`. The process is spawned before its `NodeStarted` is appended, since

@@ -818,6 +818,7 @@ impl RunWorker<'_> {
                     outcome,
                     cost_usd,
                     elapsed_ms,
+                    bundle: None,
                 }]
             }
             News::Returned { reason, lost, .. } => {

@@ -176,6 +176,7 @@ fn finished(key: NodeKey, summary: &str) -> FanNews {
         outcome: Ok(json!({ "summary": summary })),
         cost_usd: 0.0,
         elapsed_ms: 0,
+        bundle: None,
     }
 }
 
@@ -600,6 +601,7 @@ fn news_of_a_key_not_placed_changes_nothing() {
         outcome: Ok(json!({ "summary": "stray" })),
         cost_usd: 0.0,
         elapsed_ms: 0,
+        bundle: None,
     });
     settle(&mut runtime);
 
@@ -1242,5 +1244,122 @@ fn with_fan_out_checks_off_a_program_fan_is_kept_and_reads_the_run_state() {
             false,
         ),
         Err("node 'each' is a program node and reads the engine state".to_string())
+    );
+}
+
+fn bundled(key: NodeKey, bundle: &str) -> FanNews {
+    FanNews::Finished {
+        run: RUN.to_string(),
+        key,
+        outcome: Ok(json!({ "summary": "from the branch" })),
+        cost_usd: 0.5,
+        elapsed_ms: 7,
+        bundle: Some(bundle.to_string()),
+    }
+}
+
+/// The finishes of `key` in the run's log, with their results and failure details.
+fn finishes_of(events: &[Event], key: &NodeKey) -> Vec<(Option<Value>, Option<String>)> {
+    replay(events)
+        .finished
+        .into_iter()
+        .filter(|finished| finished.key == *key)
+        .map(|finished| {
+            (
+                finished.result,
+                finished.failure.map(|failure| failure.detail),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(bundled(each(0), "bundle-0"));
+    settle(&mut runtime);
+
+    assert!(
+        finishes_of(&events(&runtime), &each(0)).is_empty(),
+        "no finish before the adoption"
+    );
+    let adoptions = runtime.take_adoptions();
+    assert_eq!(adoptions.len(), 1);
+    assert_eq!(adoptions[0].run, RUN);
+    assert_eq!(adoptions[0].key, each(0));
+    assert_eq!(adoptions[0].bundle, "bundle-0");
+    // News told again while it is adopted adopts nothing more.
+    placement.tell(bundled(each(0), "bundle-0"));
+    settle(&mut runtime);
+    assert!(runtime.take_adoptions().is_empty());
+
+    assert!(runtime.adopted(RUN, &each(0), Ok(json!({ "summary": "adopted" }))));
+    settle(&mut runtime);
+    assert_eq!(
+        finishes_of(&events(&runtime), &each(0)),
+        vec![(Some(json!({ "summary": "adopted" })), None)]
+    );
+}
+
+#[test]
+fn a_failed_adoption_fails_the_key() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(bundled(each(1), "bundle-1"));
+    settle(&mut runtime);
+    assert_eq!(runtime.take_adoptions().len(), 1);
+
+    runtime.adopted(RUN, &each(1), Err("the patch does not apply".to_string()));
+    settle(&mut runtime);
+    // The failed try is the key's first finish; a retry of it, if any, runs here.
+    let finishes = finishes_of(&events(&runtime), &each(1));
+    assert!(!finishes.is_empty());
+    assert_eq!(
+        finishes[0].0, None,
+        "a failed adoption never passes the key"
+    );
+    let detail = finishes[0].1.clone().expect("the key failed");
+    assert!(detail.contains("the patch does not apply"), "{detail}");
+}
+
+#[test]
+fn a_crash_between_adopt_and_its_finish_adopts_again_once() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(bundled(each(2), "bundle-2"));
+    settle(&mut runtime);
+    assert_eq!(runtime.take_adoptions().len(), 1);
+    // The adoption ran, then the process died before the finish was appended.
+    drop(runtime);
+
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    reloaded.set_fan_placement(Box::new(placement.clone()));
+    reloaded.load(spec(temp.path(), SPREAD)).unwrap();
+    settle(&mut reloaded);
+    assert!(finishes_of(&events(&reloaded), &each(2)).is_empty());
+    // The adopted placement tells the branch's finish again, twice in one pass.
+    placement.tell(bundled(each(2), "bundle-2"));
+    placement.tell(bundled(each(2), "bundle-2"));
+    settle(&mut reloaded);
+    let adoptions = reloaded.take_adoptions();
+    assert_eq!(adoptions.len(), 1, "adopted again exactly once");
+    assert_eq!(adoptions[0].bundle, "bundle-2");
+
+    reloaded.adopted(RUN, &each(2), Ok(json!({ "summary": "adopted" })));
+    settle(&mut reloaded);
+    assert!(reloaded.take_adoptions().is_empty());
+    assert_eq!(
+        finishes_of(&events(&reloaded), &each(2)),
+        vec![(Some(json!({ "summary": "adopted" })), None)]
     );
 }
