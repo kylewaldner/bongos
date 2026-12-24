@@ -14,6 +14,8 @@
 //! project writes are on but no sink is set is refused [`POOLS_OFF`], naming `pools.enabled`; and
 //! a refusal names the queue's fields by name only: each field's value reads `<field NAME>`, each
 //! `before`/`after` link reads `<link N>`, and the detail is scrubbed through the filter's `text`.
+//! When a link was given the sink's reason is dropped for "a link was refused", since it can name
+//! a task a link resolved to.
 //!
 //! [`push`] is the one path the built-in and the engine's [`WorkflowEngine::push_queue_item`]
 //! share: it names who pushed ([`pushed_by`]), hands the request to the sink and maps the receipt.
@@ -108,6 +110,7 @@ pub fn push(request: PushRequest, cx: &mut App) -> Task<Result<PushOutcome, Fail
                 }),
         )
         .collect();
+    let hosted_links = filter.is_some() && !(before.is_empty() && after.is_empty());
     let shown = move |detail: String| match &filter {
         Some(filter) => filter.text(&replace_names(&detail, &labels)),
         None => detail,
@@ -139,11 +142,20 @@ pub fn push(request: PushRequest, cx: &mut App) -> Task<Result<PushOutcome, Fail
             item,
             duplicate: true,
         }),
-        Err(refusal) => Err(failure(
-            FailureReason::QueuePushRefused,
-            &key,
-            shown(format!("{queue}: {}", refusal.reason())),
-        )),
+        Err(refusal) => {
+            // The sink's text can name a task a link resolved to by its graph name, which no
+            // relabeling of the link as written catches: with links on a hosted job it is dropped.
+            let detail = if hosted_links {
+                format!("{queue}: a link was refused")
+            } else {
+                format!("{queue}: {}", refusal.reason())
+            };
+            Err(failure(
+                FailureReason::QueuePushRefused,
+                &key,
+                shown(detail),
+            ))
+        }
     })
 }
 

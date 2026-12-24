@@ -372,9 +372,32 @@ async fn a_hosted_refusal_names_a_link_by_its_place_only(cx: &mut TestAppContext
         !failure.detail.contains("fix-the-secret-bell"),
         "{failure:?}"
     );
-    assert_eq!(failure.detail, "work: `<link 2>` names no task or item");
+    assert_eq!(failure.detail, "work: a link was refused");
     // The sink still got the links as written.
     assert_eq!(world.only_request().after, vec!["fix-the-secret-bell"]);
+}
+
+// A link that resolves to a real task can make the sink's refusal (a cycle, or both before and
+// after) name the task by its graph name; on a hosted job that name never reaches the failure.
+#[gpui::test]
+async fn a_hosted_refusal_never_names_a_task_a_link_resolved_to(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    set_hosted(cx);
+    world.answer(Err(StepPushRefusal::Refused {
+        reason: "this would make a cycle: work#3 -> zebra-quartz-task -> work#3; fix cannot come \
+                 both before and after zebra-quartz-task"
+            .to_string(),
+    }));
+    world
+        .start(
+            r#"queue = "work", before = ["task-9"], after = ["task-9"]"#,
+            false,
+        )
+        .unwrap();
+    let failure = world.push(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::QueuePushRefused);
+    assert!(!failure.detail.contains("zebra-quartz-task"), "{failure:?}");
+    assert!(!failure.detail.contains("task-9"), "{failure:?}");
 }
 
 // A hosted job with project writes on but no queue sink has its pools off: the refusal names
