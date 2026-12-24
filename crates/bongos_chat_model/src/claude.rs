@@ -41,7 +41,8 @@ pub const HIDDEN_FLAGS: &[HiddenFlag] = &[HiddenFlag {
 /// was exercised or read from that binary's `--help`), plus the `hooks` row: `--settings` hooks
 /// (`SessionStart`, the channel's reports) worked on 2.1.319, and a second row records 2.1.327, the
 /// installed version, as verified. Every row sits at 2.1.319 because earlier versions were not tried, so the
-/// first version that has each one is unknown. Nothing reads this table for a launch yet.
+/// first version that has each one is unknown. The launch code gates on these rows (`--mcp-config`
+/// decides whether a chat gets the MCP server), so a flag it checks must have a row here.
 pub const VERSION_TABLE: VersionTable = VersionTable::new(&[
     VersionRow {
         name: "--append-system-prompt-file",
@@ -85,6 +86,11 @@ pub const VERSION_TABLE: VersionTable = VersionTable::new(&[
     },
     VersionRow {
         name: "--model",
+        min_version: "2.1.319",
+        verified: true,
+    },
+    VersionRow {
+        name: "--mcp-config",
         min_version: "2.1.319",
         verified: true,
     },
