@@ -181,7 +181,7 @@ fn the_log_past_the_cap_is_refused_naming_the_cap() {
     repo.record_record_append(
         &copy.change_id,
         &LogName::parse("log-1").unwrap(),
-        &CommitId(base.clone()),
+        &CommitId(base),
         "r2",
         &[],
     )
