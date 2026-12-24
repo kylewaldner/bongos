@@ -1954,8 +1954,10 @@ run.
   `workflows.ceilings.spread_max_minutes` (360) and `fan.job_minutes` of `github.toml`, and the
   error names whichever is smaller ("max_minutes 200 is above the ceiling 180 (fan.job_minutes)").
   Leave room under `fan.job_minutes`: the branch job also fetches, sets up and pushes, so a
-  150-minute shard fits a 180-minute job. A checks node takes `max_minutes` only as a spread
-  branch. A branch cut at its limit fails naming the branch and the limit.
+  150-minute shard fits a 180-minute job. A checks node that is not a spread branch
+  ignores `max_minutes`. A branch cut at its limit fails naming the branch and the limit. Only the
+  hosted (detached) path cuts a branch: a spread checks fan that falls back to running inside the
+  run is not cut at its `max_minutes`.
 - **Checks in a branch.** A checks branch runs its checks on the branch's tree with a task of its
   own and a throwaway state, and files nothing itself. Its evidence records, output tails and the
   rate history it appended come back as one bundle (at most `fan.evidence_bytes`, 262144), which

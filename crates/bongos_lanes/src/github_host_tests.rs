@@ -1241,6 +1241,14 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
     };
 
     let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    // Clears the process-global spread limit however the test ends.
+    struct ResetSpreadLimit;
+    impl Drop for ResetSpreadLimit {
+        fn drop(&mut self) {
+            settings_of_file_placed(None);
+        }
+    }
+    let _reset = ResetSpreadLimit;
     let hosted = "schema = 1\n[fan]\njob_minutes = 180\n";
     assert!(matches!(
         settings_of_file_placed(Some(hosted)),

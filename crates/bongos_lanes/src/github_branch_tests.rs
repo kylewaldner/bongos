@@ -584,16 +584,22 @@ impl DetachedClock for StillClock {
     }
 }
 
-/// A clock each wait on moves forward by the pause.
-struct MovingClock(std::sync::Mutex<std::time::Instant>);
+/// A clock each wait moves forward by the pause, but only once the built-in has started its run,
+/// so the deadline can never pass before there is a run to drop.
+struct MovingClock {
+    now: std::sync::Mutex<std::time::Instant>,
+    builtin: Arc<FakeBuiltin>,
+}
 
 impl DetachedClock for MovingClock {
     fn now(&self) -> std::time::Instant {
-        *self.0.lock().unwrap()
+        *self.now.lock().unwrap()
     }
 
     fn pause(&self, pause: std::time::Duration) {
-        *self.0.lock().unwrap() += pause;
+        if !self.builtin.ran.lock().unwrap().is_empty() {
+            *self.now.lock().unwrap() += pause;
+        }
         std::thread::yield_now();
     }
 }
@@ -696,9 +702,10 @@ fn a_built_in_past_its_deadline_fails_and_its_run_is_dropped(cx: &mut gpui::Test
     let host = Arc::new(MainThreadHost {
         builtins,
         calls,
-        clock: Arc::new(MovingClock(
-            std::sync::Mutex::new(std::time::Instant::now()),
-        )),
+        clock: Arc::new(MovingClock {
+            now: std::sync::Mutex::new(std::time::Instant::now()),
+            builtin: builtin.clone(),
+        }),
     });
     let outcome = run_on_branch_thread(
         &host,
@@ -715,9 +722,9 @@ fn a_built_in_past_its_deadline_fails_and_its_run_is_dropped(cx: &mut gpui::Test
     // The main thread drops the run it started once the branch thread stopped waiting.
     cx.run_until_parked();
     let started = builtin.ran.lock().unwrap().len();
-    assert!(started <= 1);
+    assert_eq!(started, 1);
     assert_eq!(
         builtin.dropped.load(std::sync::atomic::Ordering::SeqCst),
-        started
+        1
     );
 }

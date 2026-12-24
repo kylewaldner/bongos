@@ -947,7 +947,11 @@ fn a_private_name_reaches_no_record_of_a_program_or_checks_branch() {
             set_kind(&fake, kind);
             let words = format!("acme/private-app broke with {secret} in private-app");
             *fake.outcome.borrow_mut() = NodeOutcome::Finished {
-                result: (!failed).then(|| json!({ "verdict": "fail", "summary": words })),
+                result: (!failed).then(|| json!({
+                    "verdict": "fail",
+                    "summary": words,
+                    "acme/private-app": { (secret): "x" },
+                })),
                 failure: failed.then(|| Failure {
                     reason: "ProgramExitedNonzero".into(),
                     detail: words.clone(),

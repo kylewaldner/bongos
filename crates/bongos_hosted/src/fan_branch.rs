@@ -239,7 +239,7 @@ pub fn node_of(request: &FanRequest, index: u32) -> Option<&str> {
     }
 }
 
-/// `value` with every string in it scrubbed (object keys are field names and stay).
+/// `value` with every string in it, and every object key, scrubbed.
 fn scrub_value(scrub: &Scrub, value: Value) -> Value {
     match value {
         Value::String(text) => Value::String(scrub.text(&text)),
@@ -252,7 +252,7 @@ fn scrub_value(scrub: &Scrub, value: Value) -> Value {
         Value::Object(fields) => Value::Object(
             fields
                 .into_iter()
-                .map(|(name, item)| (name, scrub_value(scrub, item)))
+                .map(|(name, item)| (scrub.text(&name), scrub_value(scrub, item)))
                 .collect(),
         ),
         other => other,

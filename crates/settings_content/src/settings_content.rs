@@ -1605,7 +1605,8 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub fan_out: Option<bool>,
-    /// Whether the checks of a hosted lane fan out over several hosted jobs.
+    /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
+    /// several hosted jobs.
     ///
     /// Default: true
     pub fan_out_checks: Option<bool>,

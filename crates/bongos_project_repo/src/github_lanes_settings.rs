@@ -11,7 +11,8 @@ pub struct GithubLanesSettings {
     pub status_refresh_seconds: u32,
     /// Whether a hosted lane may fan its work out over several hosted jobs.
     pub fan_out: bool,
-    /// Whether the checks of a hosted lane fan out over several hosted jobs.
+    /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
+    /// several hosted jobs.
     pub fan_out_checks: bool,
     /// The headless setup of a hosted project.
     pub setup: GithubLanesSetup,
