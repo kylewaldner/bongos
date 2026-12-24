@@ -1,5 +1,5 @@
 //! The secrets only the engine may hold: the project token, the wake token and the Actions
-//! credential a hosted project declares. A profile may not bind one of them to a `[[variable]]`
+//! credential a hosted project declares, and its alert token when alerts are on. A profile may not bind one of them to a `[[variable]]`
 //! (or to a timer's environment file), because a variable reaches every node and an agent could
 //! then read it.
 //!
@@ -39,11 +39,20 @@ impl EngineOnlySecrets {
         )
     }
 
-    /// The registry of `settings`, or the empty one when the project declares none.
+    /// The registry of `settings` (its tokens and, with alerts on, the alert token), or the empty
+    /// one when the project declares none.
     pub fn from_hosted(settings: Option<&HostedSettings>) -> Self {
-        settings
-            .map(|settings| Self::from_tokens(&settings.tokens))
-            .unwrap_or_default()
+        let Some(settings) = settings else {
+            return Self::default();
+        };
+        let mut registry = Self::from_tokens(&settings.tokens);
+        let alerts = &settings.alerts;
+        if alerts.is_on()
+            && let Some(token) = alerts.token.as_deref().filter(|name| !name.is_empty())
+        {
+            registry.names.insert(token.to_string());
+        }
+        registry
     }
 
     /// Whether `name` is an engine-only secret.

@@ -535,3 +535,66 @@ fn with_no_hosted_lane_kind_nothing_is_required_and_nothing_is_asked() {
     assert!(forge.calls().is_empty());
     assert_eq!(exit_class(&list), ExitClass::Pass);
 }
+
+/// The private fixture's plan with alerts on: its alert token is a secret of the host.
+fn alerts_plan() -> HostedPlan {
+    let mut fixture = private_with_host();
+    fixture.hosted.alerts = bongos_hosted_model::Alerts::on_for_tests("owner/alerts");
+    fixture.build().unwrap()
+}
+
+fn alerts_list(forge: &FakeForge) -> Vec<Requirement> {
+    let clock = FakeClock::new();
+    checked_list(&alerts_plan(), forge, &options(None), LIMITS, &clock)
+}
+
+#[test]
+fn the_alert_token_is_present_or_missing_by_its_name() {
+    let with_alerts = || {
+        ALL_SECRETS
+            .iter()
+            .chain(&["ALERTS_TOKEN"])
+            .map(|s| s.to_string())
+            .collect::<Vec<_>>()
+    };
+    // Listed by name among the host's secrets: present.
+    let forge = healthy();
+    forge.default_secret_names(Ok(with_alerts()));
+    let list = alerts_list(&forge);
+    let token = row(&list, "ALERTS_TOKEN");
+    assert_eq!(token.kind, Kind::Token);
+    assert_eq!(token.presence, Presence::Present);
+    assert!(token.scope.starts_with("Issues: read and write on owner/alerts;"));
+
+    // Not listed in the host or its organization: missing, and the check fails.
+    let forge = healthy();
+    let list = alerts_list(&forge);
+    assert_eq!(row(&list, "ALERTS_TOKEN").presence, Presence::Missing);
+    assert_eq!(exit_class(&list), ExitClass::Fail);
+
+    // Set at organization level: present.
+    let forge = healthy();
+    forge.set_organization_secret_names(with_alerts());
+    let list = alerts_list(&forge);
+    assert_eq!(row(&list, "ALERTS_TOKEN").presence, Presence::Present);
+}
+
+#[test]
+fn a_failing_secrets_listing_leaves_the_alert_token_unknown_and_failing() {
+    let forge = healthy();
+    forge.default_secret_names(Err(ForgeError::Offline));
+    let list = alerts_list(&forge);
+    let token = row(&list, "ALERTS_TOKEN");
+    assert!(
+        matches!(token.presence, Presence::Unknown { .. }),
+        "{:?}",
+        token.presence
+    );
+    assert_eq!(exit_class(&list), ExitClass::Fail);
+}
+
+#[test]
+fn with_alerts_off_no_alert_token_is_required() {
+    let list = list_of(&healthy());
+    assert!(!list.iter().any(|r| r.name.contains("ALERTS_TOKEN")));
+}

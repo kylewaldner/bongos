@@ -472,3 +472,27 @@ fn fan_branch_dropped_drops_repository_and_engine_only_tokens() {
     assert!(split.dropped.is_empty());
     assert_eq!(split.kept.len(), 1);
 }
+
+#[test]
+fn fan_branch_dropped_withholds_the_alert_token_only_with_alerts_on() {
+    let variables = [
+        variable("ALERTS", Some("ALERTS_TOKEN")),
+        variable("NPM_TOKEN", Some("NPM_TOKEN")),
+    ];
+    let names = |list: &[Variable]| list.iter().map(|v| v.name.clone()).collect::<Vec<_>>();
+
+    let on = HostedSettings {
+        alerts: crate::Alerts::on_for_tests("owner/alerts"),
+        ..HostedSettings::default()
+    };
+    let split = branch_dropped(&on, &[], &variables);
+    assert_eq!(names(&split.dropped), ["ALERTS"]);
+    assert_eq!(names(&split.kept), ["NPM_TOKEN"]);
+
+    // Off, even with a token name left in the table, nothing is withheld for it.
+    let mut off = on.clone();
+    off.alerts.issue_repository = None;
+    let split = branch_dropped(&off, &[], &variables);
+    assert!(split.dropped.is_empty());
+    assert_eq!(names(&split.kept), ["ALERTS", "NPM_TOKEN"]);
+}
