@@ -1,6 +1,6 @@
 //! The mode line (design D11): "prompt 7/12 · pending · auto-submit on" (or "sent 14:02" for a
 //! sent block). The center shows it as a status bar item while the active item is an editor with
-//! the mode; the Chats panel's session header shows it through the pane provider.
+//! the mode; the Chats list's session header shows it through the pane provider.
 
 use editor::Editor;
 use gpui::{App, Context, Entity, IntoElement, Render, SharedString, Subscription, Window, div};

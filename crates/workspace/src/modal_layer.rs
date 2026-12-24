@@ -6,7 +6,7 @@ use std::rc::Rc;
 use ui::prelude::*;
 
 use crate::{
-    DockPosition, Pane, Toast, Workspace,
+    Pane, Toast, Workspace,
     modal_dialog::{ModalPreview, render_dialog},
 };
 
@@ -279,17 +279,16 @@ pub fn routes_to_minibuffer(name: &str, cx: &App) -> bool {
 }
 
 /// Where focus was when a prompt opened in the minibuffer strip: the focused handle, the pane it
-/// was in (center or dock), that pane's active item and the dock it was in. Hiding the prompt
-/// puts focus back from it even when the pane, the item or the dock changed meanwhile (see
+/// was in and that pane's active item. Hiding the prompt puts focus back from it even when the
+/// pane or the item changed meanwhile (see
 /// [`Workspace::restore_modal_origin`]). Only prompts the minibuffer hosts (in the strip or a
 /// dialog) record one, and only while something is routed to the minibuffer.
 #[derive(Clone)]
 pub struct ModalOrigin {
     pub focus: FocusHandle,
-    /// `None` when focus was in no pane (a dock panel without panes, the workspace itself).
+    /// `None` when focus was in no pane (the workspace itself).
     pub pane: Option<WeakEntity<Pane>>,
     pub item: Option<EntityId>,
-    pub dock: Option<DockPosition>,
     pub(crate) workspace: WeakEntity<Workspace>,
 }
 

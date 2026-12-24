@@ -31,8 +31,8 @@ pub mod chat {
             NewThinking,
             /// Starts a free chat on the focused task.
             NewFree,
-            /// Shows or hides the Chats panel.
-            TogglePanel,
+            /// Shows the Chats list in a window on the right.
+            ShowList,
             /// Picks an open chat of the focused task and shows it, resuming it if it is closed.
             Open,
             /// Picks an open chat of any task and shows it.
@@ -82,7 +82,7 @@ pub mod chat {
     actions!(
         chat,
         [
-            /// Debug builds only: writes the text of the view the Chats panel shows to
+            /// Debug builds only: writes the text of the view the Chats list shows to
             /// `chat-view.txt` in the logs directory.
             DumpView,
         ]
@@ -100,7 +100,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<chat::NewReview>(),
         TypeId::of::<chat::NewThinking>(),
         TypeId::of::<chat::NewFree>(),
-        TypeId::of::<chat::TogglePanel>(),
+        TypeId::of::<chat::ShowList>(),
         TypeId::of::<chat::Open>(),
         TypeId::of::<chat::OpenAny>(),
         TypeId::of::<chat::Next>(),

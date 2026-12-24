@@ -76,6 +76,8 @@ pub struct ScratchBuffers {
     workspaces: Vec<TrackedWorkspace>,
     hook_installed: bool,
     next_created: u64,
+    /// Buffers a restored editor already took the place of: a second restored editor never does.
+    adopted_restored: Vec<gpui::EntityId>,
 }
 
 struct GlobalScratchBuffers(Entity<ScratchBuffers>);
@@ -91,6 +93,7 @@ pub fn project_closed_message(name: &str) -> String {
 /// `scratch_buffers.enabled`.
 pub fn init(cx: &mut App) {
     let registry = cx.new(|_| ScratchBuffers {
+        adopted_restored: Vec::new(),
         entries: BTreeMap::new(),
         workspaces: Vec::new(),
         hook_installed: false,
@@ -131,8 +134,9 @@ fn sync_hook(cx: &mut App) {
 }
 
 /// Turns an untitled editor into a scratch buffer. A new one takes the next free numbered name;
-/// a restored one takes `*scratch*` when free and starts empty.
-fn adopt_untitled(
+/// a restored one takes `*scratch*` when free, or in place of an empty `*scratch*` no pane has
+/// shown yet (the one the restore of hidden buffers made), and starts empty.
+pub(crate) fn adopt_untitled(
     editor: &Entity<Editor>,
     origin: UntitledOrigin,
     window: &mut Window,
@@ -156,14 +160,26 @@ fn adopt_untitled(
     }
     let name = {
         let this = registry.read(cx);
+        // A `*scratch*` the restore of hidden buffers made (empty, never shown, in this project)
+        // is the same buffer as the restored editor: the editor takes its place, so the buffer
+        // comes back once, under its own name.
+        let default_is_restored_empty = this.entries.get(names::DEFAULT).is_some_and(|entry| {
+            !entry.shown
+                && entry.project == project.downgrade()
+                && entry.buffer.read(cx).len() == 0
+                && !this.adopted_restored.contains(&entry.buffer.entity_id())
+        });
         match origin {
-            UntitledOrigin::Restored if !this.entries.contains_key(names::DEFAULT) => {
+            UntitledOrigin::Restored
+                if default_is_restored_empty || !this.entries.contains_key(names::DEFAULT) =>
+            {
                 names::DEFAULT.to_string()
             }
             _ => names::next_free(&this.taken()),
         }
     };
     if origin == UntitledOrigin::Restored {
+        registry.update(cx, |this, _| this.adopted_restored.push(buffer.entity_id()));
         buffer.update(cx, |buffer, cx| {
             if buffer.len() > 0 {
                 buffer.set_text("", cx);
@@ -204,6 +220,9 @@ fn adopt(
     decorate(&editor, &name, cx);
     let entry_window = window.window_handle();
     let project = project.downgrade();
+    let mirrored_name = name.clone();
+    let mirrored_project = project.clone();
+    let buffer_id = buffer.entity_id();
     registry.update(cx, |this, cx| {
         let buffer_events = watch_buffer(&buffer, cx);
         let created = this.next_created;
@@ -222,6 +241,13 @@ fn adopt(
             },
         );
     });
+    crate::kinds::scratch::mirror(
+        &mirrored_name,
+        buffer_id,
+        mirrored_project,
+        Some(window),
+        cx,
+    );
 }
 
 /// Turns the scratch buffer `buffer` into a file buffer once it gains a file.
@@ -305,7 +331,6 @@ impl ScratchBuffers {
             .retain(|tracked| tracked.workspace.upgrade().is_some());
         let events = cx.subscribe(&workspace, |this, _, event, cx| match event {
             workspace::Event::ItemAdded { item } => this.mark_shown(item.as_ref(), cx),
-            workspace::Event::ItemRemoved { .. } => this.drop_closed_empty(cx),
             _ => {}
         });
         let released_id = workspace.entity_id();
@@ -374,8 +399,17 @@ impl ScratchBuffers {
             }
             kept.insert(name);
         }
-        self.entries
-            .retain(|name, entry| entry.project.entity_id() != project_id || kept.contains(name));
+        let mut gone = Vec::new();
+        self.entries.retain(|name, entry| {
+            let keep = entry.project.entity_id() != project_id || kept.contains(name);
+            if !keep {
+                gone.push(name.clone());
+            }
+            keep
+        });
+        for name in gone {
+            crate::kinds::scratch::forget_later(&name, cx);
+        }
     }
 
     fn mark_shown(&mut self, item: &dyn ItemHandle, cx: &App) {
@@ -411,36 +445,6 @@ impl ScratchBuffers {
             .any(|pane| pane.read(cx).items().any(|item| item.item_id() == item_id))
     }
 
-    /// Drops every shown, empty scratch buffer that no pane holds an editor of.
-    fn drop_closed_empty(&mut self, cx: &mut Context<Self>) {
-        let panes = self.all_panes(None, cx);
-        let mut held = HashSet::new();
-        for pane in &panes {
-            for item in pane.read(cx).items() {
-                for entry in self.entries.values() {
-                    let buffer_id = entry.buffer.entity_id();
-                    if editor_of(item.as_ref(), buffer_id, cx).is_some() {
-                        held.insert(buffer_id);
-                    }
-                }
-            }
-        }
-        let mut dropped = Vec::new();
-        self.entries.retain(|name, entry| {
-            let keep = !entry.shown
-                || held.contains(&entry.buffer.entity_id())
-                || entry.buffer.read(cx).len() > 0;
-            if !keep {
-                dropped.push(name.clone());
-            }
-            keep
-        });
-        // Text queued for a closed buffer is dropped, as for a killed one.
-        for name in dropped {
-            crate::append::fail_killed(&name, cx);
-        }
-    }
-
     /// Turns the scratch buffer `buffer`, which now has a file, into a file buffer: it is no
     /// longer discardable nor in fundamental mode (so its language follows the file), every
     /// editor of it drops the scratch addon and its title, and the entry is dropped, which frees
@@ -460,6 +464,7 @@ impl ScratchBuffers {
         };
         // Text still queued for the name never goes into the file, nor into a new buffer.
         crate::append::fail_killed(&name, cx);
+        crate::kinds::scratch::forget_later(&name, cx);
         buffer.update(cx, |buffer, cx| buffer.set_discardable(false, cx));
         if let Some(project) = entry.project.upgrade() {
             project.update(cx, |project, cx| project.set_fundamental(buffer, false, cx));
@@ -523,6 +528,34 @@ impl ScratchBuffers {
                 for item in pane.read(cx).items() {
                     if let Some(editor) = editor_of(item.as_ref(), buffer_id, cx) {
                         found.push((pane.clone(), tracked.window, editor));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Every editor of the buffer `buffer_id` in a center pane of a tracked workspace, with its
+    /// workspace, pane and that pane's window.
+    pub(crate) fn pane_views(
+        &self,
+        buffer_id: EntityId,
+        cx: &App,
+    ) -> Vec<(
+        Entity<Workspace>,
+        Entity<Pane>,
+        AnyWindowHandle,
+        Entity<Editor>,
+    )> {
+        let mut found = Vec::new();
+        for tracked in &self.workspaces {
+            let Some(workspace) = tracked.workspace.upgrade() else {
+                continue;
+            };
+            for pane in workspace.read(cx).panes() {
+                for item in pane.read(cx).items() {
+                    if let Some(editor) = editor_of(item.as_ref(), buffer_id, cx) {
+                        found.push((workspace.clone(), pane.clone(), tracked.window, editor));
                     }
                 }
             }
@@ -681,6 +714,43 @@ impl ScratchBuffers {
         Some(editor)
     }
 
+    /// A new view of the scratch buffer `name` for a pane of `workspace`: the held editor when
+    /// this is its window and no pane holds it, else a new editor of the same buffer.
+    pub(crate) fn view_for(
+        name: &str,
+        workspace: &Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Option<Entity<Editor>> {
+        let registry = Self::global(cx)?;
+        let (buffer, held, home, project) = {
+            let entry = registry.read(cx).entries.get(name)?;
+            (
+                entry.buffer.clone(),
+                entry.editor.clone(),
+                entry.window,
+                entry.project.upgrade()?,
+            )
+        };
+        let held_shown =
+            registry
+                .read(cx)
+                .shows_item(held.entity_id(), Some(workspace.read(cx)), cx);
+        let editor = if window.window_handle() == home && !held_shown {
+            held
+        } else {
+            let editor = cx.new(|cx| Editor::for_buffer(buffer, Some(project), window, cx));
+            decorate(&editor, name, cx);
+            editor
+        };
+        registry.update(cx, |this, _| {
+            if let Some(entry) = this.entries.get_mut(name) {
+                entry.shown = true;
+            }
+        });
+        Some(editor)
+    }
+
     /// Drops the scratch buffer `name` and closes every editor of it in every workspace without
     /// saving. The closing runs once the current update ends, so a workspace action may call
     /// this. Returns whether `name` existed.
@@ -692,6 +762,9 @@ impl ScratchBuffers {
             return false;
         };
         crate::append::fail_killed(name, cx);
+        crate::kinds::scratch::forget(name, cx);
+        // The session, if one holds it, lets go of it and its recovery file too.
+        workspace::forget_killed_session_buffer(&entry.buffer, cx);
         let buffer_id = entry.buffer.entity_id();
         drop(entry);
         let workspaces = registry
@@ -739,6 +812,7 @@ impl ScratchBuffers {
             registry.update(cx, |this, _| this.remove_buffer(buffer_id));
             if let Some(name) = name {
                 crate::append::fail_killed(&name, cx);
+                crate::kinds::scratch::forget(&name, cx);
             }
         }
     }

@@ -236,6 +236,9 @@ async fn flow_window(cx: &mut TestAppContext) -> (Flow, &mut VisualTestContext) 
         });
         cx.set_global(AppDatabase::test_new());
         crate::init(cx);
+        bongos_buffers_core::init(cx);
+        bongos_window::init(cx);
+        bongos_buffers::init(cx);
         app_state
     });
     let (dir, root) = temp_root();
@@ -255,7 +258,7 @@ async fn flow_window(cx: &mut TestAppContext) -> (Flow, &mut VisualTestContext) 
     let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
     workspace.update_in(cx, |workspace, window, cx| {
         crate::actions::register(workspace);
-        bongos_work::init_panel(workspace, window, cx);
+        bongos_work::init_surface(workspace, window, cx);
         window.focus(&gpui::Focusable::focus_handle(workspace, cx), cx)
     });
     cx.run_until_parked();
@@ -419,7 +422,7 @@ async fn finish_writes_through_apply_closes_the_item_and_focuses_the_work_panel(
     assert_eq!(flow.starts(cx), 1, "the apply ran once");
 
     let focused = flow.workspace.update_in(cx, |workspace, window, cx| {
-        let panel = workspace.panel::<WorkPanel>(cx).expect("the Work panel");
+        let panel = workspace::buffers::surface::<WorkPanel>(workspace, cx).expect("the Work view");
         panel.focus_handle(cx).contains_focused(window, cx)
     });
     assert!(focused, "the Work panel has focus");

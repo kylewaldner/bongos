@@ -21,27 +21,17 @@ pub fn shows_prompts(layout: Layout) -> bool {
     layout == Layout::Dual
 }
 
-/// The layout after `chat: toggle prompt editor`.
-pub fn toggled(layout: Layout) -> Layout {
-    match layout {
-        Layout::Dual => Layout::ChatOnly,
-        Layout::ChatOnly => Layout::Dual,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn test_the_setting_forces_chat_only_and_the_toggle_flips() {
+    fn test_the_setting_forces_chat_only() {
         assert_eq!(effective(Layout::Dual, true), Layout::Dual);
         assert_eq!(effective(Layout::ChatOnly, true), Layout::ChatOnly);
         assert_eq!(effective(Layout::Dual, false), Layout::ChatOnly);
         assert_eq!(effective(Layout::ChatOnly, false), Layout::ChatOnly);
         assert!(shows_prompts(Layout::Dual));
         assert!(!shows_prompts(Layout::ChatOnly));
-        assert_eq!(toggled(Layout::Dual), Layout::ChatOnly);
-        assert_eq!(toggled(Layout::ChatOnly), Layout::Dual);
     }
 }

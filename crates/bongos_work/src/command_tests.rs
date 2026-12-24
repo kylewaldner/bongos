@@ -84,6 +84,9 @@ pub(crate) async fn harness(
         let app_state = AppState::test(cx);
         editor::init(cx);
         command_palette_hooks::init(cx);
+        bongos_buffers_core::init(cx);
+        bongos_window::init(cx);
+        bongos_buffers::init(cx);
         WorkSettings::register(cx);
         app_state
     });
@@ -744,7 +747,7 @@ const NAMES: [&str; 80] = [
     "artifact::HideAll",
     "artifact::ShareAll",
     "artifact::Link",
-    "work::TogglePanel",
+    "work::Show",
     "work::Up",
     "work::ToggleRow",
     "work::FilterTodo",

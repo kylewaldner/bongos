@@ -192,7 +192,7 @@ async fn shuffled_registrations_draw_in_slot_order(cx: &mut TestAppContext) {
         // A fresh bar each round, so every order starts from nothing.
         let fresh = workspace.update_in(cx, |workspace, window, cx| {
             let pane = workspace.active_pane().clone();
-            let fresh = cx.new(|cx| StatusBar::new(&pane, None, window, cx));
+            let fresh = cx.new(|cx| StatusBar::new(&pane, window, cx));
             workspace.status_bar = fresh.clone();
             cx.notify();
             fresh
@@ -227,7 +227,8 @@ async fn shuffled_registrations_draw_in_slot_order(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn dividers_only_between_shown_groups(cx: &mut TestAppContext) {
     let (workspace, cx) = open_workspace(cx).await;
-    // The workspace places its own dock buttons in the dock slots.
+    // The workspace has no dock buttons, so a stand-in fills the docks group before the pills.
+    place_probe(cx, &workspace, StatusSlot::LeftDock, 40.);
     let needs_you = place_probe(cx, &workspace, StatusSlot::NeedsYou, 60.);
     let inbox = place_probe(cx, &workspace, StatusSlot::Inbox, 60.);
     place_probe(cx, &workspace, StatusSlot::Task, 120.);
@@ -327,7 +328,7 @@ async fn the_old_calls_place_items_as_before(cx: &mut TestAppContext) {
     );
 
     // Placed items around them: old left items after the task group and before the gap, old
-    // right items after the right dock.
+    // right items after the place group.
     for (slot, width) in [
         (StatusSlot::Task, 300.),
         (StatusSlot::Mcp, 40.),
@@ -343,7 +344,7 @@ async fn the_old_calls_place_items_as_before(cx: &mut TestAppContext) {
     assert!(drawn(cx, StatusSlot::Task).right() <= old_left.left());
     assert!(old_left.right() <= gap.left());
     assert!(gap.right() <= drawn(cx, StatusSlot::Mcp).left());
-    assert!(drawn(cx, StatusSlot::RightDock).right() <= old_b.left());
+    assert!(drawn(cx, StatusSlot::Position).right() <= old_b.left());
     assert!(old_b.right() <= old_a.left());
     assert!(f32::from(old_a.right()) > window_width - 20.);
 
@@ -386,7 +387,7 @@ async fn the_old_calls_place_items_as_before(cx: &mut TestAppContext) {
         bar.read_with(cx, |bar, _| bar.unplaced_item_count()),
         unplaced
     );
-    assert_eq!(bar.read_with(cx, |bar, _| bar.placed_slots().len()), 6);
+    assert_eq!(bar.read_with(cx, |bar, _| bar.placed_slots().len()), 3);
 }
 
 #[gpui::test]

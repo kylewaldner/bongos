@@ -123,3 +123,14 @@ fn a_fully_merged_task_shows_merged_for_every_repository() {
     assert_eq!(merge_state("wiki", &merged, None), "not merged");
     assert_eq!(merge_state("app", &[], None), "not merged");
 }
+
+#[gpui::test]
+async fn the_trees_view_reports_graph_mode(cx: &mut gpui::TestAppContext) {
+    let view = gpui::AppContext::new(cx, |cx| {
+        crate::trees_view::TreesView::with_facts("root", &[], cx)
+    });
+    let mode = view.read_with(cx, |view, cx| {
+        workspace::item::Item::major_mode(view, cx).map(|mode| mode.as_str().to_string())
+    });
+    assert_eq!(mode.as_deref(), Some("graph-mode"));
+}

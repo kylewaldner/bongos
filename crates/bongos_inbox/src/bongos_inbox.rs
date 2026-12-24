@@ -24,10 +24,7 @@ mod badge;
 #[cfg(debug_assertions)]
 mod dump;
 mod item;
-mod modal;
 pub mod rows;
-#[cfg(debug_assertions)]
-mod sidebar;
 mod view;
 
 use command_palette_hooks::CommandPaletteFilter;
@@ -60,15 +57,10 @@ pub use actions::{ActionHandler, ActionOutcome, InboxActions, ItemRef};
 pub use badge::{InboxBadge, badge_label};
 pub use bongos_inbox_engine::targets::{Located, TargetResolvers, TargetState};
 pub use item::{ActionCap, Block, ItemDetail, LineKind, Paragraph};
-pub use modal::ItemModal;
-pub use view::{
-    Clock, InboxView, Layout, SourceNoteSource, now, set_clock, set_source_note_source,
-};
+pub use view::{Clock, InboxView, SourceNoteSource, now, set_clock, set_source_note_source};
 
 #[cfg(debug_assertions)]
 pub use dump::{DUMP_FILE, DumpDir};
-#[cfg(debug_assertions)]
-pub use sidebar::InboxSidebar;
 
 actions!(
     inbox,
@@ -82,7 +74,7 @@ actions!(
         /// Scans the inbox directory again.
         Refresh,
         /// Marks the item under the inbox cursor read and shows it: in the item pane, which takes
-        /// the focus, or in the modal.
+        /// the focus.
         OpenItem,
         /// Same as `inbox: open item`.
         FocusItem,
@@ -109,10 +101,7 @@ actions!(
     [
         /// Debug builds only: writes the unread count and the rows of the inbox (of this window's
         /// inbox view when it has one) to `inbox-view.txt` in the logs directory.
-        DumpView,
-        /// Debug builds only: shows the inbox list alone, in the sidebar layout, in a panel of the
-        /// right dock; RET on a row opens the item in a modal.
-        OpenAsSidebar
+        DumpView
     ]
 );
 
@@ -121,6 +110,7 @@ actions!(
 /// worktrees the targets resolve against.
 pub fn init(dirs: InboxDirs, fs: Arc<dyn Fs>, cx: &mut App) {
     bongos_inbox_engine::init(dirs, fs, cx);
+    view::register_mode(cx);
     if let Some(inbox) = Inbox::global(cx) {
         inbox.update(cx, |inbox, _| wire(inbox));
     }
@@ -170,7 +160,7 @@ fn open_worktree_roots(cx: &App) -> Vec<PathBuf> {
 }
 
 /// Registers the workspace-level handlers on every workspace: `inbox: open`, `inbox: refresh`
-/// and, in debug builds, `inbox: dump view` and `inbox: open as sidebar`. The cursor and read actions are the view's.
+/// and, in debug builds, `inbox: dump view`. The cursor and read actions are the view's.
 fn register_actions(cx: &mut App) {
     cx.default_global::<InboxActions>();
     cx.observe_new(|workspace: &mut Workspace, _, _| register(workspace))
@@ -188,10 +178,6 @@ fn register(workspace: &mut Workspace) {
     #[cfg(debug_assertions)]
     workspace.register_action(|workspace, _: &DumpView, window, cx| {
         dump::dump_view(workspace, window, cx)
-    });
-    #[cfg(debug_assertions)]
-    workspace.register_action(|workspace, _: &OpenAsSidebar, window, cx| {
-        sidebar::open_as_sidebar(workspace, window, cx)
     });
 }
 
@@ -214,10 +200,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<Filter>(),
     ];
     #[cfg(debug_assertions)]
-    {
-        types.push(TypeId::of::<DumpView>());
-        types.push(TypeId::of::<OpenAsSidebar>());
-    }
+    types.push(TypeId::of::<DumpView>());
     types
 }
 
@@ -257,3 +240,6 @@ mod actions_tests;
 
 #[cfg(test)]
 mod filter_tests;
+
+#[cfg(test)]
+mod surface_tests;

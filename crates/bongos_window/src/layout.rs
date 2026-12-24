@@ -10,8 +10,6 @@ use crate::actions::{BalancePanes, MoveBufferToPane, SwapPanes};
 use crate::picker::pick_pane;
 use crate::targets::{clone_for_split, recent_other_item, targets};
 
-const CENTER_ONLY: &str = "Pane commands act on the center panes";
-
 /// Un-zooms, then gives every center window in a split the same share of it.
 pub(crate) fn balance_panes(
     workspace: &mut Workspace,
@@ -87,17 +85,13 @@ fn axis_holding<'a>(member: &'a Member, pane: &Entity<Pane>) -> Option<&'a PaneA
 
 /// Un-zooms, then swaps the focused center window with the next one in tree order (wrapping),
 /// tabs and all. Focus stays at the same place on screen, in the window now there. With one
-/// center window nothing changes. A window in a dock changes nothing; the echo area says so.
+/// center window nothing changes.
 pub(crate) fn swap_panes(
     workspace: &mut Workspace,
     _: &SwapPanes,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if workspace.focused_dock_position(window, cx).is_some() {
-        bongos_minibuffer::message(window, cx, CENTER_ONLY);
-        return;
-    }
     let current = workspace.active_pane().clone();
     let panes = workspace.center_panes();
     let Some(position) = panes.iter().position(|pane| *pane == current) else {
@@ -122,18 +116,13 @@ pub(crate) fn swap_panes(
 /// Picks another window and moves the focused center window's current tab into it, focused.
 /// The source window stays: it shows its most recently shown remaining tab, or when it has none,
 /// a clone of the workspace's most recent other item, else nothing. Picking the source window,
-/// having no current tab, or a picked window that closed before the pick does nothing. A window
-/// in a dock changes nothing; the echo area says so.
+/// having no current tab, or a picked window that closed before the pick does nothing.
 pub(crate) fn move_buffer_to_pane(
     workspace: &mut Workspace,
     _: &MoveBufferToPane,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if workspace.focused_dock_position(window, cx).is_some() {
-        bongos_minibuffer::message(window, cx, CENTER_ONLY);
-        return;
-    }
     let source = workspace.active_pane().clone();
     let Some(item_id) = source.read(cx).active_item().map(|item| item.item_id()) else {
         return;
@@ -187,7 +176,7 @@ fn move_item(
 }
 
 /// Activates and focuses `destination`'s tab for the file `item` shows, which took its place.
-fn focus_same_entry(
+pub(crate) fn focus_same_entry(
     destination: &Entity<Pane>,
     item: &dyn ItemHandle,
     window: &mut Window,

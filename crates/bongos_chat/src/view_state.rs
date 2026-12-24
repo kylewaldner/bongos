@@ -1,6 +1,6 @@
-//! The Chats panel's saved state (design D20): the `bongos_chat` namespace of the key value store
-//! holds `view` (`list`, or the id of the chat shown), `all_tasks`, `filter`, `archived_expanded`
-//! and `last_agent`, so a new panel (a new window, a restart) comes back as the last one was.
+//! The Chats list's saved state: the `bongos_chat` namespace of the key value store holds
+//! `all_tasks`, `filter`, `archived_expanded` and `last_agent`, so a new list (a new window, a
+//! restart) comes back as the last one was.
 //!
 //! Every value is plain text. Reads are synchronous; writes run in the background. A missing or
 //! unreadable value is the default.
@@ -11,8 +11,6 @@ use util::ResultExt as _;
 
 /// The namespace of the key value store.
 pub(crate) const KVP_NAMESPACE: &str = "bongos_chat";
-/// `list`, or the id of the chat the panel shows.
-pub(crate) const VIEW_KEY: &str = "view";
 /// `true` while the list shows the chats of every task.
 pub(crate) const ALL_TASKS_KEY: &str = "all_tasks";
 /// What the list is filtered by.
@@ -21,9 +19,6 @@ pub(crate) const FILTER_KEY: &str = "filter";
 pub(crate) const ARCHIVED_EXPANDED_KEY: &str = "archived_expanded";
 /// The name of the agent `chat: new` started last.
 pub(crate) const LAST_AGENT_KEY: &str = "last_agent";
-
-/// The value of the `view` key while the list is shown.
-pub(crate) const LIST_VIEW: &str = "list";
 
 /// The saved value of `key`.
 pub(crate) fn read(key: &str, cx: &App) -> Option<String> {

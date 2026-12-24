@@ -26,8 +26,9 @@
 //! - `chat: fork`, `chat: fork to task` and `chat: fork to task as` live in [`crate::fork`]; opening
 //!   a chat whose directory is gone offers them.
 //!
-//! Showing a chat opens the Chats dock without moving focus: the terminal never takes focus by
-//! itself. While `chats.enabled` is false every command only says so.
+//! Showing a chat shows the chat's buffer in the active window (see [`crate::buffer`]), and
+//! `chat: close` and the commands on the shown chat act on the active chat buffer first. While `chats.enabled` is false every command only
+//! says so.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -52,12 +53,12 @@ use crate::cleanup::{Cleanup, cleanup_verdict};
 use crate::health::agent_title;
 use crate::launch::extension_section;
 use crate::live_modes::is_open;
-use crate::panel::{NO_CHAT, enabled_panel};
+use crate::register::NO_CHAT;
 use crate::scope::{ChatScope, project_repositories, resolve_scope};
 use crate::send::show_toast;
 use crate::{
-    ChatHealth, ChatPanel, ChatRuntime, ChatStore, ChatsSettings, Health, HealthState,
-    LaunchRequest, PROBE_TIMEOUT, SendError, SendOptions, Sent, send, task_facts,
+    ChatHealth, ChatRuntime, ChatStore, ChatsSettings, Health, HealthState, LaunchRequest,
+    PROBE_TIMEOUT, SendError, SendOptions, Sent, send, task_facts,
 };
 
 /// How long a new chat waits for the index to list its record before the panel shows it.
@@ -921,22 +922,15 @@ pub fn open_chat(
     })
 }
 
-/// Shows `chat_id` in the workspace's Chats panel and opens its dock, without moving focus.
-/// Returns whether it is shown.
+/// Shows `chat_id` as a chat buffer in the active window (see [`crate::buffer`]). Returns whether
+/// it is shown.
 pub(crate) fn reveal(
     chat_id: &str,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) -> bool {
-    let Some(panel) = workspace.panel::<ChatPanel>(cx) else {
-        return false;
-    };
-    let shown = panel.update(cx, |panel, cx| panel.show_chat(chat_id, window, cx));
-    if shown {
-        workspace.open_panel::<ChatPanel>(window, cx);
-    }
-    shown
+    crate::buffer::show_chat_buffer(chat_id, workspace, window, cx)
 }
 
 /// Runs the registered chat start hooks for a chat that was just started or resumed and shown.
@@ -1131,13 +1125,10 @@ fn cycle(step: isize, workspace: &mut Workspace, window: &mut Window, cx: &mut C
     if !chats_on(workspace, cx) {
         return;
     }
-    let Some(panel) = enabled_panel(workspace, cx) else {
-        return;
-    };
     let Some(tree) = ready(workspace, cx) else {
         return;
     };
-    let shown = panel.read(cx).shown_chat().map(str::to_string);
+    let shown = crate::buffer::shown_chat(workspace, cx);
     let task_id = bongos_work::focused(&tree, cx).or_else(|| {
         let runtime = ChatRuntime::global(cx)?;
         let store = runtime.read(cx).store().read(cx);
@@ -1174,11 +1165,7 @@ fn close(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
     if !chats_on(workspace, cx) {
         return;
     }
-    let Some(panel) = enabled_panel(workspace, cx) else {
-        return;
-    };
-    let Some(chat_id) = panel.read(cx).shown_chat().map(str::to_string) else {
-        show_toast(workspace, NO_CHAT.to_string(), cx);
+    let Some(chat_id) = shown_chat(workspace, cx) else {
         return;
     };
     let Some(runtime) = ChatRuntime::global(cx) else {
@@ -1350,13 +1337,12 @@ pub(crate) fn delete_chat(chat_id: &str, cx: &mut App) -> Task<Result<(), String
     })
 }
 
-/// The chat the Chats panel shows; a toast says why not.
+/// The chat the active window shows (see [`crate::buffer::shown_chat`]); a toast says why none.
 pub(crate) fn shown_chat(workspace: &mut Workspace, cx: &mut Context<Workspace>) -> Option<String> {
     if !chats_on(workspace, cx) {
         return None;
     }
-    let panel = enabled_panel(workspace, cx)?;
-    let shown = panel.read(cx).shown_chat().map(str::to_string);
+    let shown = crate::buffer::shown_chat(workspace, cx);
     if shown.is_none() {
         show_toast(workspace, NO_CHAT.to_string(), cx);
     }

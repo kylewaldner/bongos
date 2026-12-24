@@ -12,6 +12,11 @@
 //!
 //! Turning it off is refused while a buffer it holds has unsaved edits; while off, nothing is
 //! held and none of its observers act.
+//!
+//! A buffer killed through the live buffer registry (`buffer::KillBuffer`) leaves the session the
+//! same way: the registry's buffer kinds hand it to [`workspace::forget_killed_session_buffer`],
+//! which ends up in [`Session::kill_discarding`], so the session stops holding it, forgets when it
+//! was shown and deletes its recovery file.
 
 use std::rc::Rc;
 
@@ -395,20 +400,55 @@ pub(crate) fn editor_buffer(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Bu
         .as_singleton()
 }
 
+/// Whether the live buffer registry is installed.
+fn live_registry_installed(cx: &App) -> bool {
+    bongos_buffers_core::live::LiveBuffers::global(cx).is_some()
+}
+
 /// What the session lends the workspace crate.
 struct Provider(WeakEntity<Session>);
 
 impl SessionBuffers for Provider {
     fn buffers_by_recency(&self, cx: &App) -> Vec<Entity<Buffer>> {
-        self.0
-            .upgrade()
-            .map(|session| session.read(cx).buffers_by_recency(cx))
-            .unwrap_or_default()
+        let Some(session) = self.0.upgrade() else {
+            return Vec::new();
+        };
+        let held = session.read(cx).buffers_by_recency(cx);
+        if !live_registry_installed(cx) {
+            return held;
+        }
+        // The live registry's recency decides the order, so the switcher and the session agree;
+        // a buffer that is no file or scratch buffer of the registry keeps its place after those
+        // that are. No workspace, pane or editor is read: one may be mid-update, as a workspace
+        // is while it serializes its editors, which asks for these buffers.
+        let recency = bongos_buffers_core::live::ids_by_recency(cx);
+        let mut ordered: Vec<(usize, Entity<Buffer>)> = Vec::new();
+        let mut rest = Vec::new();
+        for buffer in held {
+            let position = bongos_buffers::kinds::registry_id_of(&buffer, cx)
+                .and_then(|id| recency.iter().position(|recent| *recent == id));
+            match position {
+                Some(position) => ordered.push((position, buffer)),
+                None => rest.push(buffer),
+            }
+        }
+        ordered.sort_by_key(|(position, _)| *position);
+        ordered
+            .into_iter()
+            .map(|(_, buffer)| buffer)
+            .chain(rest)
+            .collect()
     }
 
     fn discard(&self, buffers: &[Entity<Buffer>], cx: &mut App) {
         if let Some(session) = self.0.upgrade() {
             session.update(cx, |session, cx| session.discard(buffers, cx));
+        }
+    }
+
+    fn forget_killed(&self, buffer: &Entity<Buffer>, cx: &mut App) {
+        if let Some(session) = self.0.upgrade() {
+            session.update(cx, |session, cx| session.kill_discarding(buffer, cx));
         }
     }
 }

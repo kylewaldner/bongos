@@ -494,3 +494,20 @@ async fn a_refresh_that_shrinks_the_list_clamps_the_selected_row(cx: &mut TestAp
 
     assert_eq!(view.read_with(cx, |view, _| view.selected_thread()), 0);
 }
+
+#[gpui::test]
+async fn a_review_tab_reports_review_mode(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    enable(cx, true);
+    make_store(dir.path(), cx);
+    let state_store = ViewStateStore::new(dir.path().join("state"));
+    let view = cx
+        .update(|cx| ReviewView::from_row(&row(), None, state_store, Arc::new(clock()), cx))
+        .unwrap();
+    let mode = cx.read(|cx| {
+        workspace::item::ItemHandle::major_mode(&view, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "review-mode");
+}

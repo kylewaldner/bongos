@@ -18,7 +18,7 @@ use ui::{
 };
 use util::ResultExt as _;
 use util::paths::PathExt;
-use workspace::{ModalView, MultiWorkspace, Workspace, dock::DockPosition};
+use workspace::{ModalView, MultiWorkspace, Workspace};
 
 use crate::git_panel::show_error_toast;
 use crate::worktree_service::{RemoteBranchName, WorktreeCreateTarget, worktree_create_targets};
@@ -49,26 +49,21 @@ impl WorktreePicker {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let focused_dock = workspace
-            .upgrade()
-            .and_then(|workspace| workspace.read(cx).focused_dock_position(window, cx));
-        Self::new_inner(project, workspace, focused_dock, false, window, cx)
+        Self::new_inner(project, workspace, false, window, cx)
     }
 
     pub fn new_modal(
         project: Entity<Project>,
         workspace: WeakEntity<Workspace>,
-        focused_dock: Option<DockPosition>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        Self::new_inner(project, workspace, focused_dock, true, window, cx)
+        Self::new_inner(project, workspace, true, window, cx)
     }
 
     fn new_inner(
         project: Entity<Project>,
         workspace: WeakEntity<Workspace>,
-        focused_dock: Option<DockPosition>,
         show_footer: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -109,7 +104,6 @@ impl WorktreePicker {
             selected_index: 0,
             project,
             workspace,
-            focused_dock,
             current_branch_name,
             default_branch: None,
             has_multiple_repositories,
@@ -285,7 +279,6 @@ struct WorktreePickerDelegate {
     selected_index: usize,
     project: Entity<Project>,
     workspace: WeakEntity<Workspace>,
-    focused_dock: Option<DockPosition>,
     current_branch_name: Option<String>,
     default_branch: Option<RemoteBranchName>,
     has_multiple_repositories: bool,
@@ -943,7 +936,6 @@ impl PickerDelegate for WorktreePickerDelegate {
                                 branch_target: NewWorktreeBranchTarget::CurrentBranch,
                             },
                             window,
-                            self.focused_dock,
                             cx,
                         );
                     });
@@ -965,7 +957,6 @@ impl PickerDelegate for WorktreePickerDelegate {
                                 },
                             },
                             window,
-                            self.focused_dock,
                             cx,
                         );
                     });
@@ -1001,7 +992,6 @@ impl PickerDelegate for WorktreePickerDelegate {
                                         display_name: worktree.directory_name(main_worktree_path),
                                     },
                                     window,
-                                    self.focused_dock,
                                     cx,
                                 );
                             });
@@ -1030,7 +1020,6 @@ impl PickerDelegate for WorktreePickerDelegate {
                                 branch_target,
                             },
                             window,
-                            self.focused_dock,
                             cx,
                         );
                     });

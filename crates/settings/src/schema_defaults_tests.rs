@@ -26,11 +26,11 @@ fn schema_defaults_base_keymap() {
 }
 
 #[test]
-fn schema_defaults_nested_work_dock() {
+fn schema_defaults_nested_work_enabled() {
     let schema = real_schema();
     assert_eq!(
-        schema.pointer("/properties/work/properties/dock/default"),
-        Some(&json!("left"))
+        schema.pointer("/properties/work/properties/enabled/default"),
+        Some(&json!(true))
     );
 }
 

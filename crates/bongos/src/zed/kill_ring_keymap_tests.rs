@@ -36,11 +36,13 @@ const EDITOR_KEYS: &[(&str, &str)] = &[
 ];
 
 const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
-const AGENT_DIFF_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full editor_agent_diff"];
-const AGENT_DIFF: [&str; 3] = ["Workspace", "Pane", "AgentDiff"];
-const AGENT_EDITOR: [&str; 4] = ["Workspace", "Dock", "AcpThread", "Editor mode=full"];
-const TERMINAL: [&str; 4] = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Dock", "ChatPanel", "ChatSession", "Terminal"];
+const TERMINAL: [&str; 3] = ["Workspace", "Pane", "Terminal"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
 const ISEARCH: [&str; 3] = ["Workspace", "Isearch", "Editor mode=full"];
 const STRIP_ISEARCH: [&str; 4] = ["Workspace", "Minibuffer", "Isearch", "Editor mode=full"];
 const KILL_RING: [&str; 3] = ["Workspace", "KillRing", "Editor"];
@@ -103,100 +105,31 @@ async fn kill_ring_keys_resolve_to_the_emacs_actions_in_editors(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn yank_keys_shadow_the_git_and_agent_keys_only_inside_editors(cx: &mut TestAppContext) {
+async fn yank_keys_shadow_the_git_keys_only_inside_editors(cx: &mut TestAppContext) {
     init_keymap_test(cx);
-    // Zed binds these in editors; the Emacs base takes them over there. The agent's message
-    // editor gets its keep-all key back, so alt-shift-y is lost only in the editor-agent-diff
-    // context (`Editor && editor_agent_diff`), which is accepted.
+    // Zed binds these in editors; the Emacs base takes them over there.
     let zed = Keymap::new(load_all(&LINUX, false, cx));
     assert_eq!(first(&zed, "alt-y", &EDITOR), Some("git::StageAndNext"));
-    assert_eq!(
-        first(&zed, "alt-y", &AGENT_DIFF_EDITOR),
-        Some("agent::Keep")
-    );
-    for platform in [LINUX, MACOS] {
-        let zed = Keymap::new(load_all(&platform, false, cx));
-        assert_eq!(
-            first(&zed, "alt-shift-y", &AGENT_DIFF_EDITOR),
-            Some("agent::KeepAll"),
-            "{}",
-            platform.default
-        );
-        let keymap = Keymap::new(load_all(&platform, true, cx));
-        assert_eq!(
-            first(&keymap, "alt-shift-y", &AGENT_DIFF_EDITOR),
-            Some("emacs::BrowseKillRing"),
-            "{}",
-            platform.emacs
-        );
-        assert_eq!(
-            first(&keymap, "alt-y", &AGENT_DIFF_EDITOR),
-            Some("emacs::YankPop"),
-            "{}",
-            platform.emacs
-        );
-        // Outside editors the agent diff keeps its keys.
-        assert_eq!(
-            first(&keymap, "alt-shift-y", &AGENT_DIFF),
-            Some("agent::KeepAll"),
-            "{}",
-            platform.emacs
-        );
-    }
-    let keymap = Keymap::new(load_all(&LINUX, true, cx));
-    assert_eq!(first(&keymap, "alt-y", &AGENT_DIFF), Some("agent::Keep"));
-    // ctrl-alt-y keeps Zed's bindings in editors.
-    assert_eq!(
-        first(&keymap, "ctrl-alt-y", &EDITOR),
-        Some("git::ToggleStaged")
-    );
-    assert_eq!(
-        first(&keymap, "ctrl-alt-y", &AGENT_DIFF_EDITOR),
-        Some("agent::Keep")
-    );
-    assert_eq!(
-        first(&keymap, "ctrl-alt-y", &AGENT_DIFF),
-        Some("agent::Keep")
-    );
-}
-
-#[gpui::test]
-async fn the_agent_editor_keeps_its_keep_all_key(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
     for platform in [LINUX, MACOS] {
         let keymap = Keymap::new(load_all(&platform, true, cx));
-        assert_eq!(
-            first(&keymap, "alt-shift-y", &AGENT_EDITOR),
-            Some("agent::KeepAll"),
-            "{}",
-            platform.emacs
-        );
         assert_eq!(
             first(&keymap, "alt-shift-y", &EDITOR),
             Some("emacs::BrowseKillRing"),
             "{}",
             platform.emacs
         );
+        assert_eq!(
+            first(&keymap, "alt-y", &EDITOR),
+            Some("emacs::YankPop"),
+            "{}",
+            platform.emacs
+        );
     }
-}
-
-#[gpui::test]
-async fn the_agent_editor_keeps_its_thinking_mode_key(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
+    // ctrl-alt-y keeps Zed's binding in editors.
     let keymap = Keymap::new(load_all(&LINUX, true, cx));
     assert_eq!(
-        first(&keymap, "ctrl-alt-k", &AGENT_EDITOR),
-        Some("agent::ToggleThinkingMode")
-    );
-    // macOS puts thinking mode on cmd-alt-k, so ctrl-alt-k kills the whole line there.
-    let keymap = Keymap::new(load_all(&MACOS, true, cx));
-    assert_eq!(
-        first(&keymap, "cmd-alt-k", &AGENT_EDITOR),
-        Some("agent::ToggleThinkingMode")
-    );
-    assert_eq!(
-        first(&keymap, "ctrl-alt-k", &AGENT_EDITOR),
-        Some("emacs::KillWholeLine")
+        first(&keymap, "ctrl-alt-y", &EDITOR),
+        Some("git::ToggleStaged")
     );
 }
 

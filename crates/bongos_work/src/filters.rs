@@ -271,8 +271,8 @@ fn filter_todo(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     let Some(tree) = ready(workspace, cx) else {
         return;
     };
-    let Some(panel) = workspace.panel::<crate::WorkPanel>(cx) else {
-        show_toast(workspace, "The Work panel is not open".to_string(), cx);
+    let Some(panel) = crate::panel::work_view(workspace, cx) else {
+        show_toast(workspace, "The Work view is not open".to_string(), cx);
         return;
     };
     let names = todo_names(&tree);
@@ -303,8 +303,8 @@ fn filter_kind(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
     if ready(workspace, cx).is_none() {
         return;
     }
-    let Some(panel) = workspace.panel::<crate::WorkPanel>(cx) else {
-        show_toast(workspace, "The Work panel is not open".to_string(), cx);
+    let Some(panel) = crate::panel::work_view(workspace, cx) else {
+        show_toast(workspace, "The Work view is not open".to_string(), cx);
         return;
     };
     let current = panel.read(cx).filters().kind;
@@ -339,8 +339,8 @@ fn toggle_graph(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
     if ready(workspace, cx).is_none() {
         return;
     }
-    let Some(panel) = workspace.panel::<crate::WorkPanel>(cx) else {
-        show_toast(workspace, "The Work panel is not open".to_string(), cx);
+    let Some(panel) = crate::panel::work_view(workspace, cx) else {
+        show_toast(workspace, "The Work view is not open".to_string(), cx);
         return;
     };
     let refusal = panel.update(cx, |panel, cx| panel.toggle_graph(cx));

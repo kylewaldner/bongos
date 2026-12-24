@@ -8,7 +8,7 @@ use gpui::{KeyBinding, Keymap, TestAppContext};
 use settings::BaseKeymap;
 
 use super::keybinding_profile_tests::{
-    EDITOR, PANE_TERMINAL, TERMINAL, VIM_NORMAL, WORKSPACE, first, load_profile, resolve,
+    EDITOR, PANE_TERMINAL, VIM_NORMAL, WORKSPACE, first, load_profile, resolve,
 };
 use super::tests::init_keymap_test;
 
@@ -66,33 +66,17 @@ const NATIVE: &[(&str, &[&str])] = &[
     ),
     ("isearch", &["Workspace", "Isearch", "Editor mode=full"]),
     ("center terminal", &PANE_TERMINAL),
-    ("dock terminal", &TERMINAL),
-    ("dock editor", &["Workspace", "Dock", "Editor mode=full"]),
     (
-        "dock pane editor",
+        "debugger pane editor",
         &[
             "Workspace",
-            "Dock",
+            "Pane",
             "DebugPanel",
             "Pane",
             "Editor mode=full",
         ],
     ),
-    (
-        "dock agent editor",
-        &[
-            "Workspace",
-            "Dock",
-            "AgentPanel",
-            "AcpThread",
-            "Editor mode=full",
-        ],
-    ),
-    (
-        "center agent editor",
-        &["Workspace", "Pane", "AcpThread", "Editor mode=full"],
-    ),
-    ("project panel", &["Workspace", "Dock", "ProjectPanel"]),
+    ("project panel", &["Workspace", "Pane", "ProjectPanel"]),
     (
         "completions",
         &["Workspace", "Pane", "Editor mode=full showing_completions"],
@@ -217,9 +201,7 @@ async fn the_menus_and_modes_that_own_an_arrow_keep_it(cx: &mut TestAppContext) 
             ("up", "completions", "editor::ContextMenuPrevious"),
             ("up", "code actions", "editor::ContextMenuPrevious"),
             ("left", "pane single-line editor", "editor::MoveLeft"),
-            ("left", "dock editor", "editor::MoveLeft"),
-            ("left", "dock pane editor", "editor::MoveLeft"),
-            ("up", "center agent editor", "editor::MoveUp"),
+            ("left", "debugger pane editor", "editor::MoveLeft"),
             ("up", "minibuffer", "minibuffer::SelectPrev"),
             (
                 "left",
@@ -232,7 +214,6 @@ async fn the_menus_and_modes_that_own_an_arrow_keep_it(cx: &mut TestAppContext) 
                 "project_panel::ExpandSelectedEntry",
             ),
             ("up", "center terminal", "terminal::SendKeystroke"),
-            ("up", "dock terminal", "terminal::SendKeystroke"),
         ] {
             assert_eq!(
                 first(&keymap, input, place(name)),

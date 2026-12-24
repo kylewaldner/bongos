@@ -980,8 +980,10 @@ impl TerminalBuilder {
                 window_id,
             },
             child_exited: None,
+            process_exited: false,
             keyboard_input_sent: false,
             keyboard_inputs: 0,
+            has_bell: false,
             init_command_startup_marker: None,
             init_command_startup_tx: None,
             event_loop_task: Task::ready(Ok(())),
@@ -989,6 +991,10 @@ impl TerminalBuilder {
             path_style,
             #[cfg(any(test, feature = "test-support"))]
             input_log: Vec::new(),
+            #[cfg(any(test, feature = "test-support"))]
+            simulated_running_process: false,
+            #[cfg(any(test, feature = "test-support"))]
+            shutdowns: 0,
         };
 
         TerminalBuilder {
@@ -1206,8 +1212,10 @@ impl TerminalBuilder {
                     window_id,
                 },
                 child_exited: None,
+                process_exited: false,
                 keyboard_input_sent: false,
                 keyboard_inputs: 0,
+                has_bell: false,
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
                 event_loop_task: Task::ready(Ok(())),
@@ -1215,6 +1223,10 @@ impl TerminalBuilder {
                 path_style,
                 #[cfg(any(test, feature = "test-support"))]
                 input_log: Vec::new(),
+                #[cfg(any(test, feature = "test-support"))]
+                simulated_running_process: false,
+                #[cfg(any(test, feature = "test-support"))]
+                shutdowns: 0,
             };
 
             if !activation_script.is_empty() && no_task {
@@ -1368,9 +1380,15 @@ pub struct Terminal {
     template: CopyTemplate,
     activation_script: Vec<String>,
     child_exited: Option<ExitStatus>,
+    /// Whether the terminal's process ended, with or without an exit status. Kept on the
+    /// model so an exit while no view is attached shows in a view made later.
+    process_exited: bool,
     keyboard_input_sent: bool,
     /// How many times [`Terminal::input`] wrote to the terminal.
     keyboard_inputs: u64,
+    /// Whether a bell rang since the user last attended to this terminal. Kept on the
+    /// model so a bell that rings while no view is attached is not lost.
+    has_bell: bool,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
@@ -1378,6 +1396,11 @@ pub struct Terminal {
     path_style: PathStyle,
     #[cfg(any(test, feature = "test-support"))]
     input_log: Vec<Vec<u8>>,
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_running_process: bool,
+    /// How many times [`Terminal::shut_down`] ran.
+    #[cfg(any(test, feature = "test-support"))]
+    shutdowns: usize,
 }
 
 struct CopyTemplate {
@@ -1479,6 +1502,7 @@ impl Terminal {
                 cx.emit(Event::BlinkChanged(blinking));
             }
             TerminalBackendEvent::Bell => {
+                self.has_bell = true;
                 cx.emit(Event::Bell);
             }
             TerminalBackendEvent::Exit => self.register_task_finished(None, cx),
@@ -1776,6 +1800,65 @@ impl Terminal {
         drop(term);
         self.detect_init_command_startup_marker();
         cx.emit(Event::Wakeup);
+    }
+
+    /// Whether a bell rang since the flag was last cleared.
+    pub fn has_bell(&self) -> bool {
+        self.has_bell
+    }
+
+    /// Clears the bell flag, notifying observers only when it was set.
+    pub fn clear_bell(&mut self, cx: &mut Context<Self>) {
+        if self.has_bell {
+            self.has_bell = false;
+            cx.notify();
+        }
+    }
+
+    /// Whether the terminal's process ended, whether or not a view watched it end.
+    pub fn has_exited(&self) -> bool {
+        self.process_exited
+    }
+
+    /// The exit status of the terminal's child process, once it ended with one.
+    pub fn exit_status(&self) -> Option<ExitStatus> {
+        self.child_exited
+    }
+
+    /// Whether a child process runs in the terminal: a PTY terminal whose process has not
+    /// ended. A display-only terminal has no child.
+    pub fn has_running_process(&self) -> bool {
+        #[cfg(any(test, feature = "test-support"))]
+        let pty = self.is_pty() || self.simulated_running_process;
+        #[cfg(not(any(test, feature = "test-support")))]
+        let pty = self.is_pty();
+        pty && !self.process_exited
+    }
+
+    /// Makes a display-only terminal report a running process until it exits.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_running_process(&mut self) {
+        self.simulated_running_process = true;
+    }
+
+    /// Makes a display-only terminal run `spawned_task` as a task, with a running process, until
+    /// a simulated child exit ends it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_task(&mut self, spawned_task: SpawnInTerminal) {
+        let (completion_tx, completion_rx) = async_channel::unbounded();
+        self.completion_tx = Some(completion_tx);
+        self.task = Some(TaskState {
+            status: TaskStatus::Running,
+            completion_rx,
+            spawned_task,
+        });
+        self.simulated_running_process = true;
+    }
+
+    /// Handles a child exit as if the PTY reported it.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_child_exit(&mut self, exit_status: ExitStatus, cx: &mut Context<Self>) {
+        self.process_event(TerminalBackendEvent::ChildExit(exit_status), cx);
     }
 
     pub fn total_lines(&self) -> usize {
@@ -2751,10 +2834,19 @@ impl Terminal {
         cx: &mut Context<Terminal>,
     ) {
         if let Some(tx) = &self.completion_tx {
-            tx.try_send(exit_status).ok();
+            // One message reaches one receiver, and each `wait_for_completed_task` waits on its
+            // own clone of the receiver, so every receiver gets a copy; the task's own receiver
+            // keeps one for a later `wait_for_completed_task`.
+            for _ in 0..tx.receiver_count().max(1) {
+                tx.try_send(exit_status).ok();
+            }
         }
         if let Some(e) = exit_status {
             self.child_exited = Some(e);
+        }
+        if !self.process_exited {
+            self.process_exited = true;
+            cx.notify();
         }
         self.complete_init_command_startup_handshake();
         let task = match &mut self.task {
@@ -2885,8 +2977,32 @@ fn task_summary(task: &TaskState, exit_status: Option<ExitStatus>) -> (bool, Str
     (success, task_line, command_line)
 }
 
-impl Drop for Terminal {
-    fn drop(&mut self) {
+impl Terminal {
+    /// Ends the terminal's process now, as dropping the terminal does, while views may still
+    /// hold the model: they show it exited and it reports no running process. Safe to call more
+    /// than once and on a display-only terminal.
+    pub fn shut_down(&mut self, cx: &mut Context<Self>) {
+        #[cfg(any(test, feature = "test-support"))]
+        {
+            self.shutdowns += 1;
+            self.simulated_running_process = false;
+        }
+        self.terminate_pty();
+        if !self.process_exited {
+            self.process_exited = true;
+            cx.notify();
+        }
+    }
+
+    /// How many times [`Terminal::shut_down`] ran.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn shutdown_count(&self) -> usize {
+        self.shutdowns
+    }
+
+    /// Shuts the pty down and terminates its child, then kills the child shortly after, leaving
+    /// the terminal display-only. Does nothing when it is display-only already.
+    fn terminate_pty(&mut self) {
         if let TerminalType::Pty { pty_tx, info } =
             std::mem::replace(&mut self.terminal_type, TerminalType::DisplayOnly)
         {
@@ -2901,6 +3017,12 @@ impl Drop for Terminal {
                 })
                 .detach();
         }
+    }
+}
+
+impl Drop for Terminal {
+    fn drop(&mut self) {
+        self.terminate_pty();
     }
 }
 
@@ -3816,6 +3938,56 @@ mod tests {
         );
         let input_log = terminal.update(cx, |terminal, _| terminal.take_input_log());
         assert_eq!(input_log, vec![b"agent\r".to_vec()]);
+    }
+
+    #[gpui::test]
+    async fn test_bell_flag_starts_clear_and_clearing_clear_terminal_is_noop(
+        cx: &mut TestAppContext,
+    ) {
+        let terminal = cx.new(|cx| {
+            TerminalBuilder::new_display_only(
+                SettingsCursorShape::default(),
+                AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                PathStyle::local(),
+            )
+            .subscribe(cx)
+        });
+        let notifications = std::rc::Rc::new(std::cell::Cell::new(0usize));
+        let _subscription = cx.update(|cx| {
+            let notifications = notifications.clone();
+            cx.observe(&terminal, move |_, _| {
+                notifications.set(notifications.get() + 1)
+            })
+        });
+
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(b"no bell here\n", cx);
+        });
+        cx.run_until_parked();
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+
+        let before = notifications.get();
+        terminal.update(cx, |terminal, cx| terminal.clear_bell(cx));
+        cx.run_until_parked();
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+        assert_eq!(
+            notifications.get(),
+            before,
+            "clearing a clear bell should not notify"
+        );
+
+        terminal.update(cx, |terminal, cx| terminal.write_output(b"\x07", cx));
+        cx.run_until_parked();
+        assert!(terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+
+        let before = notifications.get();
+        terminal.update(cx, |terminal, cx| terminal.clear_bell(cx));
+        cx.run_until_parked();
+        assert!(!terminal.read_with(cx, |terminal, _| terminal.has_bell()));
+        assert_eq!(notifications.get(), before + 1);
     }
 
     #[gpui::test]

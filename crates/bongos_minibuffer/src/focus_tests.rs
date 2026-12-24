@@ -1,5 +1,5 @@
 //! Tests of focus restore: where focus goes when a prompt in the strip ends, after the pane, the
-//! item or the dock it came from changed meanwhile, for chained and replaced prompts, and with
+//! item or the terminal pane it came from changed meanwhile, for chained and replaced prompts, and with
 //! real key dispatch through the `Minibuffer` key context.
 
 use std::cell::RefCell;
@@ -13,7 +13,7 @@ use gpui::{
 };
 use project::Project;
 use settings::{MinibufferStyleContent, SettingsStore};
-use workspace::dock::{DockPosition, test::TestPanel};
+use workspace::item::test::TestItem;
 use workspace::{
     AppState, DialogShape, DialogSize, MinibufferHost, ModalOrigin, ModalView as _, MultiWorkspace,
     Pane, SplitDirection, Workspace,
@@ -162,7 +162,6 @@ async fn minibuffer_cancel_returns_to_the_same_editor_and_cursor(cx: &mut TestAp
     assert!(strip_focused(&workspace, cx));
     let recorded = origin(&workspace, cx).expect("a prompt in the strip records its origin");
     assert_eq!(recorded.item, Some(editor.entity_id()));
-    assert_eq!(recorded.dock, None);
 
     cancel(cx);
     assert!(!session_open(&workspace, cx));
@@ -242,39 +241,43 @@ async fn minibuffer_closing_the_origin_item_lands_in_the_active_item(cx: &mut Te
 }
 
 #[gpui::test]
-async fn minibuffer_restores_a_dock_origin_and_the_center_once_the_dock_closed(
+async fn minibuffer_restores_a_terminal_origin_and_the_center_once_its_pane_closed(
     cx: &mut TestAppContext,
 ) {
     let (workspace, mut cx) = window(cx, &[HOST]).await;
     let cx = &mut cx;
     let editor = add_editor(&workspace, None, cx);
-    let panel = workspace.update_in(cx, |workspace, window, cx| {
-        let panel = cx.new(|cx| TestPanel::new(DockPosition::Bottom, 100, cx));
-        workspace.add_panel(panel.clone(), window, cx);
-        workspace.toggle_panel_focus::<TestPanel>(window, cx);
-        panel
+    // An item in a split pane stands in for the terminal.
+    let (panel, terminal_pane) = workspace.update_in(cx, |workspace, window, cx| {
+        let pane = workspace.active_pane().clone();
+        let new_pane = workspace.split_pane(pane, SplitDirection::Right, window, cx);
+        let panel = cx.new(TestItem::new);
+        new_pane.update(cx, |pane, cx| {
+            pane.add_item(Box::new(panel.clone()), true, true, None, window, cx)
+        });
+        window.focus(&panel.focus_handle(cx), cx);
+        (panel, new_pane)
     });
     cx.run_until_parked();
     let terminal = panel.read_with(cx, |panel, cx| panel.focus_handle(cx));
     assert!(focused(&terminal, cx));
 
-    // The dock is still open: the panel gets focus back.
+    // The pane is still there: the terminal gets focus back.
     open_session(&workspace, cx, session(&Rc::default()));
     assert_eq!(
-        origin(&workspace, cx).and_then(|origin| origin.dock),
-        Some(DockPosition::Bottom)
+        origin(&workspace, cx).and_then(|origin| origin.pane),
+        Some(terminal_pane.downgrade())
     );
     cancel(cx);
     assert!(focused(&terminal, cx));
 
-    // The dock closed during the prompt: the center pane does.
+    // The terminal's pane closed during the prompt: the center pane does.
     open_session(&workspace, cx, session(&Rc::default()));
-    workspace.update_in(cx, |workspace, window, cx| {
-        workspace
-            .bottom_dock()
-            .update(cx, |dock, cx| dock.set_open(false, window, cx))
+    terminal_pane.update_in(cx, |pane, window, cx| {
+        pane.remove_item(panel.entity_id(), false, true, window, cx)
     });
     cx.run_until_parked();
+    drop(terminal_pane);
     focus_strip(&workspace, cx);
     cancel(cx);
     assert!(focused(&editor.focus_handle_of(cx), cx));

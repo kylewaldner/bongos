@@ -409,3 +409,15 @@ async fn with_no_notes_the_list_says_so(cx: &mut TestAppContext) {
         );
     });
 }
+
+#[gpui::test]
+async fn the_list_tab_reports_scratch_list_mode(cx: &mut TestAppContext) {
+    let mut env = setup(cx, true).await;
+    let list = env.list();
+    let mode = env.cx.read(|cx| {
+        workspace::item::ItemHandle::major_mode(&list, cx)
+            .as_str()
+            .to_string()
+    });
+    assert_eq!(mode, "scratch-list-mode");
+}

@@ -459,7 +459,14 @@ pub fn init(cx: &mut App) {
                     cx,
                 );
             })
-            .register_action(|_, _: &OpenSettings, window, cx| {
+            .register_action(|workspace, _: &OpenSettings, window, cx| {
+                if let Some(hook) = cx
+                    .try_global::<EmbedSettingsHook>()
+                    .map(|hook| hook.0.clone())
+                {
+                    hook(workspace, window, cx);
+                    return;
+                }
                 let window_handle = window.window_handle().downcast::<MultiWorkspace>();
                 open_settings_editor(None, None, window_handle, cx);
             })
@@ -587,7 +594,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::SaturatingBool>(render_toggle_button)
         .add_basic_renderer::<settings::CursorShape>(render_dropdown)
         .add_basic_renderer::<settings::RestoreOnStartupBehavior>(render_dropdown)
-        .add_basic_renderer::<settings::BottomDockLayout>(render_dropdown)
         .add_basic_renderer::<settings::OnLastWindowClosed>(render_dropdown)
         .add_basic_renderer::<settings::CliDefaultOpenBehavior>(render_dropdown)
         .add_basic_renderer::<settings::DefaultOpenBehavior>(render_dropdown)
@@ -611,10 +617,7 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::MacMetaKeyContent>(render_dropdown)
         .add_basic_renderer::<settings::SnippetSortOrder>(render_dropdown)
         .add_basic_renderer::<settings::ClosePosition>(render_dropdown)
-        .add_basic_renderer::<settings::DockSide>(render_dropdown)
-        .add_basic_renderer::<settings::TerminalDockPosition>(render_dropdown)
-        .add_basic_renderer::<settings::DockPosition>(render_dropdown)
-        .add_basic_renderer::<settings::SidebarDockPosition>(render_dropdown)
+        .add_basic_renderer::<settings::SidebarPlacement>(render_dropdown)
         .add_basic_renderer::<settings::GitGutterSetting>(render_dropdown)
         .add_basic_renderer::<settings::GitHunkStyleSetting>(render_dropdown)
         .add_basic_renderer::<settings::GitPathStyle>(render_dropdown)
@@ -934,6 +937,8 @@ fn active_language_mut() -> Option<std::sync::RwLockWriteGuard<'static, Option<S
 
 pub struct SettingsWindow {
     title_bar: Option<Entity<PlatformTitleBar>>,
+    /// Whether the view fills a pane of a workspace instead of a window of its own.
+    embedded: bool,
     original_window: Option<WindowHandle<MultiWorkspace>>,
     files: Vec<(SettingsUiFile, FocusHandle)>,
     worktree_root_dirs: HashMap<WorktreeId, String>,
@@ -1759,7 +1764,39 @@ impl SettingsUiFile {
     }
 }
 
+impl Focusable for SettingsWindow {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+/// Shows the settings in `workspace` instead of in a window of their own.
+pub type EmbedSettings = Rc<dyn Fn(&mut Workspace, &mut Window, &mut Context<Workspace>)>;
+
+struct EmbedSettingsHook(EmbedSettings);
+
+impl Global for EmbedSettingsHook {}
+
+/// Sets what the open-settings command does in a workspace: with a hook set it runs the hook and
+/// opens no window of its own.
+pub fn set_embed_hook(hook: EmbedSettings, cx: &mut App) {
+    cx.set_global(EmbedSettingsHook(hook));
+}
+
 impl SettingsWindow {
+    /// The settings as a view that fills a pane of a workspace: it has no title bar and no window
+    /// decorations of its own.
+    pub fn new_embedded(
+        original_window: Option<WindowHandle<MultiWorkspace>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut this = Self::new(original_window, window, cx);
+        this.title_bar = None;
+        this.embedded = true;
+        this
+    }
+
     fn new(
         original_window: Option<WindowHandle<MultiWorkspace>>,
         window: &mut Window,
@@ -1969,6 +2006,7 @@ impl SettingsWindow {
 
         let mut this = Self {
             title_bar,
+            embedded: false,
             original_window,
 
             worktree_root_dirs: HashMap::default(),
@@ -4472,89 +4510,90 @@ impl Render for SettingsWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let ui_font = theme_settings::setup_ui_font(window, cx);
 
-        client_side_decorations(
-            v_flex()
-                .text_color(cx.theme().colors().text)
-                .size_full()
-                .children(self.title_bar.clone())
-                .child(
-                    div()
-                        .id("settings-window")
-                        .key_context("SettingsWindow")
-                        .track_focus(&self.focus_handle)
-                        .on_action(cx.listener(|this, _: &OpenCurrentFile, window, cx| {
-                            this.open_current_settings_file(window, cx);
-                        }))
-                        .on_action(|_: &Minimize, window, _cx| {
-                            window.minimize_window();
-                        })
-                        .on_action(cx.listener(|this, _: &search::FocusSearch, window, cx| {
-                            this.search_bar.focus_handle(cx).focus(window, cx);
-                        }))
-                        .on_action(cx.listener(|this, _: &ToggleFocusNav, window, cx| {
-                            if this
-                                .navbar_focus_handle
-                                .focus_handle(cx)
-                                .contains_focused(window, cx)
-                            {
-                                this.open_and_scroll_to_navbar_entry(
-                                    this.navbar_entry,
-                                    None,
-                                    true,
-                                    window,
-                                    cx,
-                                );
-                            } else {
-                                this.focus_and_scroll_to_nav_entry(this.navbar_entry, window, cx);
-                            }
-                        }))
-                        .on_action(cx.listener(
-                            |this, FocusFile(file_index): &FocusFile, window, cx| {
-                                this.focus_file_at_index(*file_index as usize, window, cx);
-                            },
-                        ))
-                        .on_action(cx.listener(|this, _: &FocusNextFile, window, cx| {
-                            let next_index = usize::min(
-                                this.focused_file_index(window, cx) + 1,
-                                this.files.len().saturating_sub(1),
+        let embedded = self.embedded;
+        let content = v_flex()
+            .text_color(cx.theme().colors().text)
+            .size_full()
+            .children(self.title_bar.clone())
+            .child(
+                div()
+                    .id("settings-window")
+                    .key_context("SettingsWindow")
+                    .track_focus(&self.focus_handle)
+                    .on_action(cx.listener(|this, _: &OpenCurrentFile, window, cx| {
+                        this.open_current_settings_file(window, cx);
+                    }))
+                    .on_action(|_: &Minimize, window, _cx| {
+                        window.minimize_window();
+                    })
+                    .on_action(cx.listener(|this, _: &search::FocusSearch, window, cx| {
+                        this.search_bar.focus_handle(cx).focus(window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &ToggleFocusNav, window, cx| {
+                        if this
+                            .navbar_focus_handle
+                            .focus_handle(cx)
+                            .contains_focused(window, cx)
+                        {
+                            this.open_and_scroll_to_navbar_entry(
+                                this.navbar_entry,
+                                None,
+                                true,
+                                window,
+                                cx,
                             );
-                            this.focus_file_at_index(next_index, window, cx);
-                        }))
-                        .on_action(cx.listener(|this, _: &FocusPreviousFile, window, cx| {
-                            let prev_index = this.focused_file_index(window, cx).saturating_sub(1);
-                            this.focus_file_at_index(prev_index, window, cx);
-                        }))
-                        .on_action(cx.listener(|this, _: &menu::SelectNext, window, cx| {
-                            if this
-                                .search_bar
-                                .focus_handle(cx)
-                                .contains_focused(window, cx)
-                            {
-                                this.focus_and_scroll_to_first_visible_nav_entry(window, cx);
-                            } else {
-                                window.focus_next(cx);
-                            }
-                        }))
-                        .on_action(|_: &menu::SelectPrevious, window, cx| {
-                            window.focus_prev(cx);
-                        })
-                        .flex()
-                        .flex_row()
-                        .flex_1()
-                        .min_h_0()
-                        .font(ui_font)
-                        .bg(cx.theme().colors().background)
-                        .text_color(cx.theme().colors().text)
-                        .when(!cfg!(target_os = "macos"), |this| {
-                            this.border_t_1().border_color(cx.theme().colors().border)
-                        })
-                        .child(self.render_nav(window, cx))
-                        .child(self.render_page(window, cx)),
-                ),
-            window,
-            cx,
-            Tiling::default(),
-        )
+                        } else {
+                            this.focus_and_scroll_to_nav_entry(this.navbar_entry, window, cx);
+                        }
+                    }))
+                    .on_action(cx.listener(
+                        |this, FocusFile(file_index): &FocusFile, window, cx| {
+                            this.focus_file_at_index(*file_index as usize, window, cx);
+                        },
+                    ))
+                    .on_action(cx.listener(|this, _: &FocusNextFile, window, cx| {
+                        let next_index = usize::min(
+                            this.focused_file_index(window, cx) + 1,
+                            this.files.len().saturating_sub(1),
+                        );
+                        this.focus_file_at_index(next_index, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &FocusPreviousFile, window, cx| {
+                        let prev_index = this.focused_file_index(window, cx).saturating_sub(1);
+                        this.focus_file_at_index(prev_index, window, cx);
+                    }))
+                    .on_action(cx.listener(|this, _: &menu::SelectNext, window, cx| {
+                        if this
+                            .search_bar
+                            .focus_handle(cx)
+                            .contains_focused(window, cx)
+                        {
+                            this.focus_and_scroll_to_first_visible_nav_entry(window, cx);
+                        } else {
+                            window.focus_next(cx);
+                        }
+                    }))
+                    .on_action(|_: &menu::SelectPrevious, window, cx| {
+                        window.focus_prev(cx);
+                    })
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h_0()
+                    .font(ui_font)
+                    .bg(cx.theme().colors().background)
+                    .text_color(cx.theme().colors().text)
+                    .when(!cfg!(target_os = "macos"), |this| {
+                        this.border_t_1().border_color(cx.theme().colors().border)
+                    })
+                    .child(self.render_nav(window, cx))
+                    .child(self.render_page(window, cx)),
+            );
+        if embedded {
+            content.into_any_element()
+        } else {
+            client_side_decorations(content, window, cx, Tiling::default()).into_any_element()
+        }
     }
 }
 
@@ -5250,6 +5289,7 @@ pub mod test {
             };
             Self {
                 title_bar: None,
+                embedded: false,
                 original_window: None,
                 worktree_root_dirs: HashMap::default(),
                 files: Vec::default(),
@@ -5387,6 +5427,7 @@ pub mod test {
 
         let mut settings_window = SettingsWindow {
             title_bar: None,
+            embedded: false,
             original_window: None,
             worktree_root_dirs: HashMap::default(),
             files: Vec::default(),
@@ -6475,6 +6516,33 @@ pub mod test {
             [
                 "navigation.include_recent_closed",
                 "navigation.preview_max_file_size"
+            ]
+        );
+    }
+
+    #[gpui::test]
+    async fn test_buffers_settings_are_listed_on_a_page(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| register_settings(cx));
+        cx.update(|cx| {
+            let app_state = AppState::test(cx);
+            AppState::set_global(app_state, cx);
+        });
+        let paths: Vec<&str> = cx.update(|cx| {
+            crate::page_data::settings_data(cx)
+                .into_iter()
+                .flat_map(|page| page.items.into_vec())
+                .filter_map(|item| match item {
+                    SettingsPageItem::SettingItem(item) => item.field.json_path(),
+                    _ => None,
+                })
+                .filter(|path| path.starts_with("buffers."))
+                .collect()
+        });
+        assert_eq!(
+            paths,
+            [
+                "buffers.max_hidden_live_processes",
+                "buffers.keep_parsed_hidden_files"
             ]
         );
     }

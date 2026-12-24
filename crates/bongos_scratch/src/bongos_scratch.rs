@@ -18,7 +18,7 @@ pub use delete::{DELETE_HOST, NO_NOTE_MESSAGE, delete_prompt};
 pub use list_view::{
     LOADING_TEXT, SORT_CHOICES, SORT_HOST, ScratchListEvent, ScratchListView, list_tab,
 };
-pub use note_view::{NoteView, UNTITLED_NOTE, note_tab, open_note};
+pub use note_view::{NOTES_MODE, NoteView, UNTITLED_NOTE, note_tab, open_note};
 pub use notes::{
     BEING_DELETED_MESSAGE, CONFLICT_COPY_MESSAGE, DELETED_MESSAGE, NOT_DELETED_PREFIX,
     NOT_REMOVED_PREFIX, NOT_SAVED_PREFIX, NoteList, RELOADED_MESSAGE, SavedNote, ScratchNotes,
@@ -32,6 +32,7 @@ pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     ScratchSettings::register(cx);
     actions::declare_prefix_meanings(cx);
+    note_view::register_restorer(cx);
 }
 
 #[cfg(test)]

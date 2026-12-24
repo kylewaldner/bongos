@@ -221,6 +221,7 @@ impl VsCodeSettings {
             navigation: None,
             undo_tree: None,
             scratch_buffers: None,
+            buffers: None,
             work: None,
             inbox: None,
             chats: None,
@@ -533,7 +534,6 @@ impl VsCodeSettings {
 
     fn git_panel_settings_content(&self) -> Option<GitPanelSettingsContent> {
         skip_default(GitPanelSettingsContent {
-            button: self.read_bool("git.enabled"),
             fallback_branch_name: self.read_string("git.defaultBranchName"),
             ..Default::default()
         })
@@ -836,9 +836,7 @@ impl VsCodeSettings {
             auto_fold_dirs: self.read_bool("explorer.compactFolders"),
             auto_reveal_entries: self.read_bool("explorer.autoReveal"),
             bold_folder_labels: None,
-            button: None,
             default_width: None,
-            dock: None,
             drag_and_drop: None,
             entry_spacing: None,
             file_icons: None,
@@ -902,7 +900,6 @@ impl VsCodeSettings {
                         TerminalBlink::Off
                     }
                 }),
-            button: None,
             copy_on_select: self.read_bool("terminal.integrated.copyOnSelection"),
             cursor_shape: self.read_enum("terminal.integrated.cursorStyle", |s| match s {
                 "block" => Some(CursorShapeContent::Block),
@@ -910,9 +907,6 @@ impl VsCodeSettings {
                 "underline" => Some(CursorShapeContent::Underline),
                 _ => None,
             }),
-            default_height: None,
-            default_width: None,
-            dock: None,
             font_fallbacks,
             font_family,
             font_features: None,
@@ -946,8 +940,6 @@ impl VsCodeSettings {
             scrollbar: None,
             scroll_multiplier: None,
             toolbar: None,
-            show_count_badge: None,
-            flexible: None,
         })
     }
 
@@ -1029,7 +1021,6 @@ impl VsCodeSettings {
                 "onWindowChange" => Some(AutosaveSetting::OnWindowChange),
                 _ => None,
             }),
-            bottom_dock_layout: None,
             centered_layout: None,
             cli_default_open_behavior: None,
             default_open_behavior: None,
@@ -1054,7 +1045,6 @@ impl VsCodeSettings {
             on_last_window_closed: None,
             pane_split_direction_horizontal: None,
             pane_split_direction_vertical: None,
-            resize_all_panels_in_dock: None,
             restore_on_file_reopen: self.read_bool("workbench.editor.restoreViewState"),
             restore_on_startup: None,
             window_decorations: None,

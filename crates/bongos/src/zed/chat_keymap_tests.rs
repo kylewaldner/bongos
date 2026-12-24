@@ -1,4 +1,4 @@
-//! The Chats key table of the Emacs base keymap (`C-c c`), the `ChatPanel > Terminal` block that
+//! The Chats key table of the Emacs base keymap (`C-c c`), the `ChatBuffer > Terminal` block that
 //! keeps it working in chat terminals, and the `ChatList` letters.
 
 use gpui::{KeyBinding, KeyContext, Keymap, Keystroke, TestAppContext};
@@ -12,7 +12,7 @@ const MACOS: (&str, &str) = ("keymaps/default-macos.json", "keymaps/macos/emacs.
 /// Every key sequence of the D21 table and the action it runs.
 const CHAT_KEYS: &[(&str, &str)] = &[
     ("ctrl-c c n", "chat::New"),
-    ("ctrl-c c P", "chat::TogglePanel"),
+    ("ctrl-c c P", "chat::ShowList"),
     ("ctrl-c c o", "chat::Open"),
     ("ctrl-c c ]", "chat::Next"),
     ("ctrl-c c [", "chat::Previous"),
@@ -56,8 +56,13 @@ const UNBOUND: &[&str] = &[
 ];
 
 const WORKSPACE: [&str; 2] = ["Workspace", "Pane"];
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Dock", "ChatPanel", "ChatSession", "Terminal"];
-const CHAT_LIST: [&str; 4] = ["Workspace", "Dock", "ChatPanel", "ChatList"];
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
+const CHAT_LIST: [&str; 3] = ["Workspace", "Pane", "ChatList"];
 
 fn load(paths: &[&str], cx: &TestAppContext) -> (Keymap, Vec<KeyBinding>) {
     cx.update(|cx| {
@@ -187,7 +192,7 @@ async fn a_plain_terminal_is_unchanged(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for (default, emacs) in [LINUX, MACOS] {
         let (keymap, _) = load(&[default, emacs], cx);
-        let terminal = ["Workspace", "Dock", "TerminalPanel", "Terminal"];
+        let terminal = ["Workspace", "Pane", "Terminal"];
         let (names, pending) = resolve(&keymap, "ctrl-c", &terminal);
         assert_eq!(names.first(), Some(&"terminal::SendKeystroke"), "{emacs}");
         assert!(!pending, "{emacs}");
@@ -252,6 +257,37 @@ async fn default_keymaps_have_no_chat_keys(cx: &mut TestAppContext) {
         for binding in &bindings {
             let name = binding.action().name();
             assert!(!name.starts_with("chat::"), "{default}: {name}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_keys_of_the_old_panel_rows_resolve_in_chat_and_terminal_buffers(
+    cx: &mut TestAppContext,
+) {
+    init_keymap_test(cx);
+    let terminal_buffer = ["Workspace", "Pane", "Terminal"];
+    for (default, emacs) in [LINUX, MACOS] {
+        let (keymap, _) = load(&[default, emacs], cx);
+        for (input, action) in [
+            ("ctrl-c w B", "task::Propose"),
+            ("ctrl-c ctrl-c", "terminal::SendKeystroke"),
+            ("ctrl-g", "terminal::SendKeystroke"),
+        ] {
+            let (names, _) = resolve(&keymap, input, &CHAT_TERMINAL);
+            assert_eq!(names.first(), Some(&action), "{emacs}: {input} in a chat");
+        }
+        for (input, action) in [
+            ("ctrl-c", "terminal::SendKeystroke"),
+            ("ctrl-g", "terminal::SendKeystroke"),
+            ("ctrl-x ctrl-s", "terminal::SendText"),
+        ] {
+            let (names, _) = resolve(&keymap, input, &terminal_buffer);
+            assert_eq!(
+                names.first(),
+                Some(&action),
+                "{emacs}: {input} in a terminal"
+            );
         }
     }
 }

@@ -262,6 +262,8 @@ pub struct SettingsContent {
     pub undo_tree: Option<UndoTreeSettingsContent>,
     /// Settings for scratch buffers: buffers that belong to no file.
     pub scratch_buffers: Option<ScratchBuffersSettingsContent>,
+    /// Settings for the buffer list: every buffer kept alive whether or not a pane shows it.
+    pub buffers: Option<BuffersSettingsContent>,
 
     /// Settings for the Work view: projects and tasks kept as files under `~/.bongos`.
     pub work: Option<WorkSettingsContent>,
@@ -657,10 +659,6 @@ pub struct DebuggerSettingsContent {
     ///
     /// Default: true
     pub save_breakpoints: Option<bool>,
-    /// Whether to show the debug button in the status bar.
-    ///
-    /// Default: true
-    pub button: Option<bool>,
     /// Time in milliseconds until timeout error when connecting to a TCP debug adapter
     ///
     /// The timeout is in milliseconds.
@@ -675,10 +673,6 @@ pub struct DebuggerSettingsContent {
     ///
     /// Default: true
     pub format_dap_log_messages: Option<bool>,
-    /// The dock position of the debug panel
-    ///
-    /// Default: Bottom
-    pub dock: Option<DockPosition>,
 }
 
 /// The granularity of one 'step' in the stepping requests `next`, `stepIn`, `stepOut`, and `stepBack`.
@@ -708,39 +702,9 @@ pub enum SteppingGranularity {
     Instruction,
 }
 
-#[derive(
-    Copy,
-    Clone,
-    Debug,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    PartialEq,
-    Eq,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum DockPosition {
-    Left,
-    Bottom,
-    Right,
-}
-
 #[with_fallible_options]
 #[derive(Clone, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug)]
 pub struct GitPanelSettingsContent {
-    /// Whether to show the panel button in the status bar.
-    ///
-    /// Default: true
-    pub button: Option<bool>,
-    /// Where to dock the panel.
-    ///
-    /// The agentic layout docks it on the right and the classic layout on the left.
-    ///
-    /// Default: right
-    pub dock: Option<DockPosition>,
     /// Default width of the panel in pixels.
     ///
     /// Default: 360
@@ -1162,21 +1126,11 @@ pub enum HourFormat {
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
 pub struct OutlinePanelSettingsContent {
-    /// Whether to show the outline panel button in the status bar.
-    ///
-    /// Default: true
-    pub button: Option<bool>,
     /// Customize default width (in pixels) taken by outline panel
     ///
     /// Default: 300
     #[serde(serialize_with = "crate::serialize_optional_f32_with_two_decimal_places")]
     pub default_width: Option<f32>,
-    /// The position of outline panel
-    ///
-    /// The agentic layout docks it on the right and the classic layout on the left.
-    ///
-    /// Default: right
-    pub dock: Option<DockSide>,
     /// Whether to show file icons in the outline panel.
     ///
     /// Default: true
@@ -1216,25 +1170,6 @@ pub struct OutlinePanelSettingsContent {
     ///
     /// Default: 100
     pub expand_outlines_with_depth: Option<usize>,
-}
-
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    PartialEq,
-    Eq,
-    Serialize,
-    Deserialize,
-    JsonSchema,
-    MergeFrom,
-    strum::VariantArray,
-    strum::VariantNames,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum DockSide {
-    Left,
-    Right,
 }
 
 #[derive(
@@ -1521,6 +1456,20 @@ pub struct ScratchBuffersSettingsContent {
     pub save_flow: Option<bool>,
 }
 
+/// Settings for the buffer list.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct BuffersSettingsContent {
+    /// How many hidden buffers may keep a live process. Values are kept between 1 and 64.
+    ///
+    /// Default: 8
+    pub max_hidden_live_processes: Option<usize>,
+    /// How many hidden clean file buffers keep their parsed state.
+    ///
+    /// Default: 32
+    pub keep_parsed_hidden_files: Option<usize>,
+}
+
 /// Settings for the inbox.
 #[with_fallible_options]
 #[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
@@ -1548,11 +1497,7 @@ pub struct WorkSettingsContent {
     ///
     /// Default: 3.0
     pub stale_after_days: Option<f64>,
-    /// Where the Work panel docks.
-    ///
-    /// Default: left
-    pub dock: Option<DockPosition>,
-    /// Default width of the Work panel, in pixels.
+    /// Default width of the Work window, in pixels.
     ///
     /// Default: 320
     #[schemars(range(min = 100.0, max = 2000.0))]
@@ -3446,11 +3391,7 @@ pub struct ChatsSettingsContent {
     ///
     /// Default: true
     pub enabled: Option<bool>,
-    /// Where the chat panel docks.
-    ///
-    /// Default: right
-    pub dock: Option<DockPosition>,
-    /// Default width of the chat panel, in pixels.
+    /// Default width of the Chats list window, in pixels.
     ///
     /// Default: 720
     #[schemars(range(min = 100.0, max = 2000.0))]
@@ -3707,6 +3648,61 @@ mod base_keymap_variant_tests {
                 BaseKeymapContent::None
             ]
         );
+    }
+}
+
+#[cfg(test)]
+mod removed_dock_keys_tests {
+    use crate::{ParseStatus, SettingsContent, fallible_options};
+
+    /// A settings file written when panels had docks still loads: every dock key is ignored and
+    /// the keys that remain keep their values.
+    #[test]
+    fn removed_dock_keys_still_load() {
+        let text = r#"{
+            "bottom_dock_layout": "full",
+            "resize_all_panels_in_dock": ["left", "bottom"],
+            "confirm_quit": true,
+            "agent": { "dock": "left", "button": false, "sidebar_side": "right" },
+            "collaboration_panel": { "dock": "right", "button": false, "default_width": 250 },
+            "debugger": { "dock": "bottom", "button": false, "timeout": 1234 },
+            "terminal": { "dock": "bottom", "copy_on_select": true },
+            "project_panel": { "dock": "left", "default_width": 311 }
+        }"#;
+        let (content, status) = fallible_options::parse_json::<SettingsContent>(text);
+        assert!(matches!(status, ParseStatus::Success), "{status:?}");
+        let content = content.unwrap();
+        assert_eq!(content.workspace.confirm_quit, Some(true));
+        let agent = content.agent.unwrap();
+        assert_eq!(agent.button, Some(false));
+        assert_eq!(agent.sidebar_side, Some(crate::SidebarPlacement::Right));
+        assert_eq!(content.debugger.unwrap().timeout, Some(1234));
+        assert_eq!(content.terminal.unwrap().copy_on_select, Some(true));
+        assert_eq!(content.project_panel.unwrap().default_width, Some(311.0));
+    }
+
+    /// No settings type is named after a dock position: the settings JSON schema has no
+    /// definition for one, and none for the removed dock side and bottom dock layout types.
+    #[test]
+    fn settings_schema_names_no_dock_type() {
+        let schema = schemars::schema_for!(SettingsContent);
+        let text = serde_json::to_string(&schema).unwrap();
+        let definitions: Vec<&str> = ["DockPosition", "DockSide", "BottomDockLayout"]
+            .into_iter()
+            .filter(|name| {
+                text.contains(&format!("\"{name}\"")) || text.contains(&format!("/{name}\""))
+            })
+            .collect();
+        assert!(
+            definitions.is_empty(),
+            "the settings schema still defines {definitions:?}"
+        );
+        assert!(
+            !text.contains("DockPosition"),
+            "a schema name contains DockPosition"
+        );
+        // The check sees a definition when there is one.
+        assert!(text.contains("SidebarPlacement"));
     }
 }
 

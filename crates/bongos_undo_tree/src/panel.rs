@@ -492,6 +492,10 @@ impl Render for UndoTreePanel {
 impl Item for UndoTreePanel {
     type Event = UndoTreePanelEvent;
 
+    fn major_mode(&self, _: &gpui::App) -> Option<bongos_buffers_model::ModeName> {
+        Some(bongos_buffers_model::ModeName::new("undo-tree-mode"))
+    }
+
     fn to_item_events(event: &Self::Event, f: &mut dyn FnMut(ItemEvent)) {
         match event {
             UndoTreePanelEvent::Close => f(ItemEvent::CloseItem),

@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+bongos_buffers_model.workspace = true
 bongos_emacs.workspace = true
 bongos_lanes_ui.workspace = true
 bongos_project_profile.workspace = true

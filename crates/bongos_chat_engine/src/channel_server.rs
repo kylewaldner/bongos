@@ -392,6 +392,21 @@ impl Registration {
     }
 }
 
+/// A registration of `token` for `chat` in a token registry of its own, with no socket, for a
+/// test that delivers reports straight to the runtime. The registration is current while the
+/// returned keeper lives.
+#[cfg(any(test, feature = "test-support"))]
+pub fn test_registration(chat: ChatId, token: Token) -> (Registration, Box<dyn std::any::Any>) {
+    let shared = Arc::new(Shared::default());
+    lock(&shared.tokens).insert(chat.clone(), token.clone());
+    let registration = Registration {
+        chat,
+        token,
+        tokens: Arc::downgrade(&shared),
+    };
+    (registration, Box::new(shared))
+}
+
 impl Drop for Registration {
     fn drop(&mut self) {
         let Some(shared) = self.tokens.upgrade() else {
