@@ -18,9 +18,9 @@
 //!
 //! The cleanup ([`clean_up`], the pass's `fans` step) removes each request whose driver run is
 //! not live by `run_view` and which is older than `fan.wait_minutes`: it cancels the request's
-//! live round runs, deletes its refs on the code repository, then its results, then the request,
-//! each at the version read, stopping at the first step that fails. A driver whose state the
-//! forge cannot tell is left alone. With `health_actions` off, or for `--report`, it only says
+//! live round runs, deletes its refs on the code repository, then its results with their
+//! evidence records, then the request, each at the version read, stopping at the first step that
+//! fails. A driver whose state the forge cannot tell is left alone. With `health_actions` off, or for `--report`, it only says
 //! what it would remove.
 
 use std::collections::BTreeMap;
@@ -457,11 +457,33 @@ fn remove(
         refs.delete_ref(repository, &name)
             .map_err(|error| format!("{name} on {repository} was not deleted: {error}"))?;
     }
-    let results: Vec<(RecordKey, String)> = fan
+    let mut results: Vec<(RecordKey, String)> = fan
         .results
         .iter()
         .map(|(_, key, version)| (key.clone(), version.clone()))
         .collect();
+    // The evidence records its rounds' jobs may have written go with the results.
+    let evidence: Vec<RecordKey> = fan
+        .request
+        .rounds
+        .iter()
+        .flat_map(|round| {
+            round
+                .indexes
+                .iter()
+                .map(|index| fan::evidence_record(id, *index, round.round))
+        })
+        .collect();
+    if !evidence.is_empty() {
+        let stored = store
+            .read_fresh(&evidence)
+            .map_err(|error| format!("its evidence was not read: {error}"))?;
+        results.extend(
+            evidence
+                .into_iter()
+                .filter_map(|key| Some((key.clone(), stored.get(&key)?.version.clone()))),
+        );
+    }
     if !results.is_empty() {
         store
             .delete(results)

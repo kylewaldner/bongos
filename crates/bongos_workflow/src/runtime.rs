@@ -995,6 +995,9 @@ pub struct Runtime<R: Runner> {
     /// `github_lanes.fan_out_checks` ([`Runtime::set_fan_out_checks`]): a spread program node may
     /// be placed, and a branch of it run here reads a frozen document.
     fan_out_checks: bool,
+    /// The programs registered as detached built-ins ([`Runtime::set_detached_programs`]): a
+    /// [`Runtime::tick`] with no freeze keeps a fan with such a node here.
+    detached_programs: BTreeSet<String>,
     /// The placed keys whose finish waits for its bundle to be adopted, by run and key, in this
     /// process only: a crash before the finish is appended leaves the key placed, and the
     /// placement's news after the restart adopts it again.
@@ -1071,6 +1074,7 @@ impl<R: Runner> Runtime<R> {
             placement_released: BTreeSet::new(),
             to_adopt: Vec::new(),
             fan_out_checks: false,
+            detached_programs: BTreeSet::new(),
             adopting: BTreeMap::new(),
             adopted: Vec::new(),
             next_adoption: 0,
@@ -1156,6 +1160,18 @@ impl<R: Runner> Runtime<R> {
     /// for it ([`NodeStart::frozen`]).
     pub fn set_fan_out_checks(&mut self, on: bool) {
         self.fan_out_checks = on;
+    }
+
+    /// Sets the programs registered as detached built-ins. A [`Self::tick`], which has no app to
+    /// freeze in, keeps a spread fan with a node running one of them here (naming the node),
+    /// rather than placing it with nothing frozen for its branches.
+    pub fn set_detached_programs(&mut self, programs: BTreeSet<String>) {
+        self.detached_programs = programs;
+    }
+
+    /// The programs set by [`Self::set_detached_programs`].
+    pub fn detached_programs(&self) -> &BTreeSet<String> {
+        &self.detached_programs
     }
 
     /// Reads the project's `[[gates]]` rules from `source` each time a node's gate opens, from now
@@ -1849,14 +1865,22 @@ impl<R: Runner> Runtime<R> {
 
     /// One pass of the run loop: appends the tries that ended, admits queued runs while run slots
     /// are free, and carries out what [`scheduler::step`] gives each executing run, until nothing
-    /// changes. Whether anything changed.
+    /// changes. Whether anything changed. With no app to freeze in, a fan with a node running a
+    /// detached built-in stays here ([`fan_placement::freeze_without_app`]).
     pub fn tick(&mut self) -> bool {
-        let changed = self.run_rounds();
+        let detached = self.detached_programs.clone();
+        self.tick_with(&mut fan_placement::freeze_without_app(&detached))
+    }
+
+    /// [`Self::tick`], where a spread fan placed elsewhere carries what `freeze` froze for its
+    /// built-in nodes ([`fan_placement::frozen_of`]).
+    pub fn tick_with(&mut self, freeze: &mut fan_placement::Freeze) -> bool {
+        let changed = self.run_rounds(freeze);
         self.notify_drained();
         changed
     }
 
-    fn run_rounds(&mut self) -> bool {
+    fn run_rounds(&mut self, freeze: &mut fan_placement::Freeze) -> bool {
         if self.quitting {
             return false;
         }
@@ -1866,7 +1890,7 @@ impl<R: Runner> Runtime<R> {
             let lifted = self.lift_start_gates();
             let woken = self.wake_parked();
             let admitted = self.start_processes() | self.admit_queued();
-            let stepped = self.step_runs();
+            let stepped = self.step_runs(freeze);
             if !lifted && !woken && !admitted && !stepped {
                 return changed;
             }
@@ -2851,7 +2875,7 @@ impl<R: Runner> Runtime<R> {
     /// the placement's news ([`Self::take_fan_news`]). A run with nothing running and nothing to
     /// do now (its only work waits for an admission or runs elsewhere) is parked and frees its
     /// slot.
-    fn step_runs(&mut self) -> bool {
+    fn step_runs(&mut self, freeze: &mut fan_placement::Freeze) -> bool {
         self.adopt_placed();
         let mut changed = self.take_fan_news();
         changed |= self.take_adopted();
@@ -2904,7 +2928,7 @@ impl<R: Runner> Runtime<R> {
                 if session.is_some() && free == 0 {
                     continue;
                 }
-                let (go_on, did) = self.apply(index, command);
+                let (go_on, did) = self.apply(index, command, freeze);
                 stepped |= did;
                 if let Some(key) = session
                     && self.runs[index].in_flight.contains(&key)
@@ -2932,7 +2956,12 @@ impl<R: Runner> Runtime<R> {
 
     /// Carries out one command; whether the rest of the step may still be carried out, and
     /// whether it changed anything (a start that waits for its admission changes nothing).
-    fn apply(&mut self, index: usize, command: Command) -> (bool, bool) {
+    fn apply(
+        &mut self,
+        index: usize,
+        command: Command,
+        freeze: &mut fan_placement::Freeze,
+    ) -> (bool, bool) {
         match command {
             Command::Start(key) => return (true, self.start(index, key, false)),
             Command::OpenGate(key) => {
@@ -3020,7 +3049,7 @@ impl<R: Runner> Runtime<R> {
                     note: None,
                 });
             }
-            Command::Spread { fan, keys } => self.spread(index, fan, keys),
+            Command::Spread { fan, keys } => self.spread(index, fan, keys, freeze),
         }
         (true, true)
     }
@@ -3029,8 +3058,14 @@ impl<R: Runner> Runtime<R> {
     /// `FanPlaced` is one write once the request exists; kept (a drain, no placement, what its
     /// node reads, its width, or a placement that refused or failed), its `FanKept` names why and
     /// the next step starts its keys here.
-    fn spread(&mut self, index: usize, fan: NodeKey, keys: Vec<NodeKey>) {
-        match self.place_spread(index, &fan, &keys) {
+    fn spread(
+        &mut self,
+        index: usize,
+        fan: NodeKey,
+        keys: Vec<NodeKey>,
+        freeze: &mut fan_placement::Freeze,
+    ) {
+        match self.place_spread(index, &fan, &keys, freeze) {
             Ok(request) => {
                 // A run a retry reopened can place again: that placement is to be released too.
                 let id = self.runs[index].id.clone();
@@ -3053,6 +3088,7 @@ impl<R: Runner> Runtime<R> {
         index: usize,
         fan: &NodeKey,
         keys: &[NodeKey],
+        freeze: &mut fan_placement::Freeze,
     ) -> Result<String, String> {
         if self.draining {
             return Err("workflows are draining".to_string());
@@ -3060,10 +3096,11 @@ impl<R: Runner> Runtime<R> {
         if self.fan_placement.is_none() {
             return Err(NO_PLACEMENT_SEAM.to_string());
         }
-        let spec = self.fan_spec(index, fan, keys)?;
+        let mut spec = self.fan_spec(index, fan, keys)?;
         // A spread wider than the limit is kept only when it asks for `inside`; `over_limit`
         // `refuse` is the definition validator's, and the runtime keeps such a fan here as well.
         fan_placement::size_check(keys.len(), fan_placement::spread_limit().as_ref())?;
+        spec.frozen = fan_placement::frozen_of(&self.runs[index].definition, &spec, freeze)?;
         let placement = self
             .fan_placement
             .as_mut()

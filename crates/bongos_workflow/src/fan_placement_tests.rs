@@ -1413,3 +1413,274 @@ fn an_adoption_of_a_returned_key_never_finishes_its_next_try() {
     }
     assert!(runtime.take_adoptions().is_empty());
 }
+
+#[test]
+fn a_program_fan_over_fan_max_branches_is_kept_naming_the_setting() {
+    let _limit = LimitGuard::set(SpreadLimit {
+        max_branches: 2,
+        setting: "fan.max_branches".to_string(),
+        work_minutes: None,
+    });
+    let temp = TempDir::new().unwrap();
+    let text = program_spread().replace("spread = true", "spread = true, over_limit = \"inside\"");
+    assert_ne!(text, program_spread());
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, frozen_binding(temp.path()));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("wider than fan.max_branches (3 branches, the limit is 2)")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+}
+
+/// [`SPREAD`] with `each` the checks node, running the task's `unit` check.
+fn checks_spread() -> String {
+    let text = SPREAD.replace(
+        "[nodes.each]\nkind = \"agent\"\noutput = { summary = { type = \"text\" } }\n",
+        "[nodes.each]\nkind = \"program\"\nuse = \"checks\"\nwith = { checks = [\"unit\"] }\n",
+    );
+    assert_ne!(text, SPREAD);
+    text
+}
+
+/// A binding whose task's `task.toml` names the base branch `main`.
+fn based_binding(root: &Path) -> crate::runtime::RunBinding {
+    let binding = frozen_binding(root);
+    let mut file = bongos_work_model::TaskFile::new("Ship it", bongos_work_model::Kind::PrShip);
+    file.base = Some("main".to_string());
+    std::fs::create_dir_all(&binding.task_dir).unwrap();
+    std::fs::write(
+        bongos_work_model::layout::task_file(&binding.task_dir),
+        bongos_work_model::serialize_task(&file).unwrap(),
+    )
+    .unwrap();
+    binding
+}
+
+#[test]
+fn a_placed_checks_fan_carries_its_base_branch_and_the_history_frozen_once_per_node() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    let mut asked: Vec<(String, Option<String>, String, toml::Table)> = Vec::new();
+    for _ in 0..8 {
+        runtime.tick_with(&mut |program: &str,
+                                task: Option<&str>,
+                                node: &str,
+                                with: &toml::Table| {
+            asked.push((
+                program.to_string(),
+                task.map(str::to_string),
+                node.to_string(),
+                with.clone(),
+            ));
+            Ok(Some("[history]\n".to_string()))
+        });
+    }
+
+    let specs = std::mem::take(&mut placement.seam().specs);
+    assert_eq!(specs.len(), 1, "{:?}", kept_reason(&events(&runtime)));
+    let spec = &specs[0];
+    assert_eq!(spec.base_branch, "main");
+    assert_eq!(spec.branch, "branch-1");
+    assert_eq!(spec.task_branch, "feature/parser");
+    assert_eq!(
+        spec.frozen,
+        std::collections::BTreeMap::from([("each".to_string(), "[history]\n".to_string())])
+    );
+    // One distinct checks node, three branches: one freeze.
+    assert_eq!(asked.len(), 1);
+    let (program, task, node, with) = &asked[0];
+    assert_eq!(program, "checks");
+    assert_eq!(task.as_deref(), Some("task"));
+    assert_eq!(node, "each");
+    assert_eq!(with.get("checks"), Some(&toml::Value::from(vec!["unit"])));
+}
+
+#[test]
+fn a_checks_fan_whose_freeze_fails_is_kept_naming_the_node() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    for _ in 0..8 {
+        runtime.tick_with(&mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+            Err("the task has no checks state".to_string())
+        });
+    }
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("node 'each' cannot be frozen for its branches: the task has no checks state")
+    );
+    assert!(placement.seam().specs.is_empty());
+}
+
+#[test]
+fn a_checks_fan_ticked_with_no_app_is_kept_when_checks_is_a_detached_builtin() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.set_detached_programs(std::collections::BTreeSet::from(["checks".to_string()]));
+    runtime.bind(RUN, based_binding(temp.path()));
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some(
+            "node 'each' cannot be frozen for its branches: 'checks' is a detached built-in and \
+             there is no app to freeze it in"
+        )
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+}
+
+/// A lifecycle whose runtime runs [`checks_spread`] as run [`RUN`], placing through `placement`.
+fn checks_lifecycle(
+    root: &Path,
+    placement: &FakePlacement,
+) -> crate::lifecycle::Lifecycle<FakeRunner> {
+    let worktrees = crate::test_world::DirWorktrees {
+        root: root.join("worktrees"),
+        error: Arc::default(),
+    };
+    let mut lifecycle =
+        crate::lifecycle::Lifecycle::new(runner(), Box::new(worktrees), Default::default());
+    let runtime = lifecycle.runtime_mut();
+    runtime.set_fan_placement(Box::new(placement.clone()));
+    runtime.add(spec(root, &checks_spread())).unwrap();
+    runtime.set_fan_out_checks(true);
+    runtime.set_detached_programs(std::collections::BTreeSet::from(["checks".to_string()]));
+    runtime.bind(RUN, based_binding(root));
+    lifecycle
+}
+
+fn refused() -> crate::graph_edits::GraphEditReceipt {
+    crate::graph_edits::GraphEditReceipt::Refused {
+        change: None,
+        cause: "off".to_string(),
+    }
+}
+
+#[test]
+fn the_tick_after_graph_edits_end_freezes_a_placed_fan() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut lifecycle = checks_lifecycle(temp.path(), &placement);
+    let split = NodeKey::new("split", 1);
+    for _ in 0..8 {
+        lifecycle.graph_edits_ended(
+            RUN,
+            &split,
+            refused(),
+            &mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+                Ok(Some("[history]\n".to_string()))
+            },
+        );
+    }
+
+    let specs = std::mem::take(&mut placement.seam().specs);
+    assert_eq!(
+        specs.len(),
+        1,
+        "{:?}",
+        kept_reason(&events(lifecycle.runtime()))
+    );
+    assert_eq!(
+        specs[0].frozen,
+        std::collections::BTreeMap::from([("each".to_string(), "[history]\n".to_string())])
+    );
+}
+
+#[test]
+fn a_lifecycle_ticked_with_no_app_keeps_a_detached_builtin_fan_here() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut lifecycle = checks_lifecycle(temp.path(), &placement);
+    for _ in 0..8 {
+        lifecycle.tick();
+    }
+
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(
+        kept_reason(&events(lifecycle.runtime())).as_deref(),
+        Some(
+            "node 'each' cannot be frozen for its branches: 'checks' is a detached built-in and \
+             there is no app to freeze it in"
+        )
+    );
+}
+
+/// A detached built-in whose freeze panics.
+struct PanickingFreeze;
+
+impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
+    fn run(
+        &self,
+        _job: crate::builtin_nodes::DetachedBuiltinJob,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<crate::builtin_nodes::DetachedBuiltinOutcome> {
+        unreachable!("only frozen")
+    }
+
+    fn freeze(
+        &self,
+        _task: Option<&str>,
+        _node: &str,
+        _with: &toml::Table,
+        _cx: &mut gpui::App,
+    ) -> Result<Option<String>, String> {
+        panic!("the freeze blew up")
+    }
+
+    fn adopt(
+        &self,
+        _key: &NodeKey,
+        _bundle: &str,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<Result<Value, String>> {
+        unreachable!("only frozen")
+    }
+}
+
+#[gpui::test]
+fn a_fan_whose_freeze_panics_in_the_app_is_kept_naming_the_node(cx: &mut gpui::TestAppContext) {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    cx.update(|cx| {
+        crate::builtin_nodes::BuiltinNodes::register_detached(
+            "checks",
+            Arc::new(PanickingFreeze),
+            cx,
+        );
+        for _ in 0..8 {
+            runtime.tick_with(&mut crate::engine::app_freeze(cx));
+        }
+    });
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some("node 'each' cannot be frozen for its branches: the freeze of 'checks' failed")
+    );
+    assert!(placement.seam().specs.is_empty());
+    assert_eq!(started_each(&runtime), keys());
+}
