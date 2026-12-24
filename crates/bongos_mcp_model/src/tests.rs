@@ -12,7 +12,7 @@ fn tool(name: &str) -> &'static ToolSpec {
 #[test]
 fn inputs_reject_unknown_and_mistyped_fields() {
     // (tool, a field of its input, a valid object for it)
-    let table: [(&str, Option<&str>); 12] = [
+    let table: [(&str, Option<&str>); 14] = [
         ("get_context", None),
         ("list_tasks", Some("blocked")),
         ("create_task", Some("title")),
@@ -25,6 +25,8 @@ fn inputs_reject_unknown_and_mistyped_fields() {
         ("report_outcome", Some("kind")),
         ("propose_tasks", Some("why")),
         ("create_children", Some("group")),
+        ("document_write", Some("folder")),
+        ("queue_push", Some("fields")),
     ];
     for (name, field) in table {
         let spec = tool(name);
@@ -36,6 +38,8 @@ fn inputs_reject_unknown_and_mistyped_fields() {
             "report_outcome" => json!({ "kind": "none" }),
             "propose_tasks" => json!({ "root": { "label": "a", "goal": "g" } }),
             "create_children" => json!({ "children": [{ "ref": "a", "goal": "g" }] }),
+            "document_write" => json!({ "path": "a.md", "text": "x" }),
+            "queue_push" => json!({ "queue": "q" }),
             _ => json!({}),
         };
         assert_eq!(spec.validate_input(arguments.clone()), Ok(()), "{name}");
@@ -58,12 +62,12 @@ fn inputs_reject_unknown_and_mistyped_fields() {
 }
 
 #[test]
-fn tools_are_twelve_with_unique_names() {
-    assert_eq!(TOOLS.len(), 12);
+fn tools_are_fourteen_with_unique_names() {
+    assert_eq!(TOOLS.len(), 14);
     let mut names: Vec<_> = TOOLS.iter().map(|tool| tool.name).collect();
     names.sort_unstable();
     names.dedup();
-    assert_eq!(names.len(), 12);
+    assert_eq!(names.len(), 14);
 }
 
 #[test]
@@ -73,6 +77,8 @@ fn only_report_outcome_is_for_steps() {
             Callers::Step
         } else if tool.name == "create_children" {
             Callers::GroupStep
+        } else if ["document_write", "queue_push"].contains(&tool.name) {
+            Callers::ProjectStep
         } else {
             Callers::Any
         };
@@ -90,6 +96,8 @@ fn write_flags_match_the_catalog() {
         "report_outcome",
         "propose_tasks",
         "create_children",
+        "document_write",
+        "queue_push",
     ];
     for tool in &TOOLS {
         assert_eq!(tool.write, writes.contains(&tool.name), "{}", tool.name);
@@ -127,6 +135,7 @@ fn step(scope: Scope) -> SessionIdentity {
 const READY: DispatchFlags = DispatchFlags {
     writes_disabled: false,
     initialized: true,
+    project_writes: false,
 };
 
 fn call_line(id: u64, name: &str, arguments: Value) -> String {
@@ -163,6 +172,7 @@ fn tools_need_initialize_unless_resumed() {
     let fresh = DispatchFlags {
         writes_disabled: false,
         initialized: false,
+        project_writes: false,
     };
     let reply = reply_of(dispatch(&line, &chat(), &fresh));
     assert_eq!(reply["id"], json!(1));
@@ -184,6 +194,7 @@ fn write_toggle_refuses_writes_before_parsing() {
     let flags = DispatchFlags {
         writes_disabled: true,
         initialized: true,
+        project_writes: false,
     };
     let identity = step(Scope::Task);
     for tool in TOOLS.iter().filter(|tool| tool.write) {
@@ -228,6 +239,7 @@ fn chat_calling_report_outcome_with_writes_off_is_told_it_is_for_steps() {
     let flags = DispatchFlags {
         writes_disabled: true,
         initialized: true,
+        project_writes: false,
     };
     let line = call_line(3, "report_outcome", json!({ "kind": "none" }));
     let text = tool_error_text(dispatch(&line, &chat(), &flags));
@@ -357,9 +369,13 @@ fn initialize_ping_and_tools_list_answer() {
     let list = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/list" }).to_string();
     let reply = reply_of(dispatch(&list, &chat(), &READY));
     let listed = reply["result"]["tools"].as_array().expect("a tool list");
-    // A chat is not offered the group tool.
-    assert_eq!(listed.len(), TOOLS.len() - 1);
-    for (entry, tool) in listed.iter().zip(&TOOLS) {
+    // A chat is not offered the group tool or the project write tools.
+    let offered: Vec<_> = TOOLS
+        .iter()
+        .filter(|tool| tool.callers == Callers::Any || tool.callers == Callers::Step)
+        .collect();
+    assert_eq!(listed.len(), offered.len());
+    for (entry, tool) in listed.iter().zip(offered) {
         assert_eq!(entry["name"], json!(tool.name));
         assert_eq!(entry["description"], json!(tool.description));
         assert_eq!(entry["inputSchema"], tool.input_schema());
@@ -443,7 +459,7 @@ fn propose_tasks_is_a_write_tool_for_any_caller_and_the_last_of_the_catalog() {
     assert_eq!(PROPOSE_TASKS.name, "propose_tasks");
     assert!(PROPOSE_TASKS.write);
     assert_eq!(PROPOSE_TASKS.callers, Callers::Any);
-    assert_eq!(TOOLS.len(), 12);
+    assert_eq!(TOOLS.len(), 14);
     assert_eq!(TOOLS[10].name, PROPOSE_TASKS.name);
 }
 
@@ -470,6 +486,7 @@ fn write_toggle_refuses_propose_tasks_without_parsing_it() {
     let flags = DispatchFlags {
         writes_disabled: true,
         initialized: true,
+        project_writes: false,
     };
     for identity in [chat(), step(Scope::Task)] {
         let line = call_line(
@@ -564,4 +581,48 @@ fn create_children_input_parses_every_child_field_and_rejects_unknown_ones() {
     bad["edges"][0]["unblock"] = json!("whenever");
     assert!(spec.validate_input(bad).unwrap_err().contains("unblock"));
     assert!(spec.validate_input(json!({ "edges": [] })).is_err());
+}
+
+const WRITES_ON: DispatchFlags = DispatchFlags {
+    writes_disabled: false,
+    initialized: true,
+    project_writes: true,
+};
+
+fn listed_with(identity: &SessionIdentity, flags: &DispatchFlags) -> Vec<String> {
+    let line = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string();
+    reply_of(dispatch(&line, identity, flags))["result"]["tools"]
+        .as_array()
+        .expect("a tool list")
+        .iter()
+        .map(|tool| tool["name"].as_str().expect("a name").to_string())
+        .collect()
+}
+
+#[test]
+fn project_write_tools_are_listed_only_to_a_step_while_project_writes_are_on() {
+    let both = ["document_write".to_string(), "queue_push".to_string()];
+    for name in &both {
+        assert!(listed_with(&step(Scope::Task), &WRITES_ON).contains(name));
+        assert!(!listed_with(&step(Scope::Task), &READY).contains(name));
+        assert!(!listed_with(&chat(), &WRITES_ON).contains(name));
+        assert!(!listed_with(&chat(), &READY).contains(name));
+    }
+}
+
+#[test]
+fn project_write_tools_are_refused_when_called_while_hidden() {
+    let document = json!({ "path": "a.md", "text": "x" });
+    let line = call_line(5, "document_write", document);
+    let text = tool_error_text(dispatch(&line, &chat(), &WRITES_ON));
+    assert_eq!(text, "document_write is for workflow steps");
+    let text = tool_error_text(dispatch(&line, &step(Scope::Task), &READY));
+    assert!(text.contains("project writes are off"), "{text}");
+    let line = call_line(6, "queue_push", json!({ "queue": "q" }));
+    let text = tool_error_text(dispatch(&line, &step(Scope::Task), &READY));
+    assert!(text.contains("project writes are off"), "{text}");
+    assert!(matches!(
+        dispatch(&line, &step(Scope::Task), &WRITES_ON),
+        Dispatch::Call { tool, .. } if tool.name == "queue_push"
+    ));
 }

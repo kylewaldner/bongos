@@ -687,6 +687,11 @@ async fn run_checks_a_claimed_merge_is_progress_though_the_tree_is_unchanged(
     run.claims.prs = vec!["https://github.com/o/r/pull/2".to_string()];
     let step = cx.update(|cx| check.check(&run, &state, cx)).await;
     assert!(matches!(step, VerifyStep::Pass), "{step:?}");
+    // So is a document landed or an item pushed in the project, which no tree shows.
+    run.claims.prs.clear();
+    run.claims.project_writes = vec!["requests#1".to_string()];
+    let step = cx.update(|cx| check.check(&run, &state, cx)).await;
+    assert!(matches!(step, VerifyStep::Pass), "{step:?}");
 }
 
 #[test]

@@ -3040,6 +3040,9 @@
     // Days after which a polling node whose `polls` sets no `give_up_days` fails "wait
     // timed out".
     "wait_give_up_days": 7,
+    // Whether a workflow may write documents into the project repository and push queue
+    // items. While false, every such write is refused "project writes are off".
+    "project_writes": true,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
     "run_max_cost_usd": null,

@@ -11,10 +11,11 @@ use std::sync::Arc;
 
 use bongos_project_repo::{
     AmendOutcome, AmendingCheck, ApprovalHook as _, ApprovalHooks, ApprovalInput, ApprovalOpinion,
-    AutomaticRule, CheckInput, LandMode, LandRequest, LandingEvent, LandingResult, MAIN_BRANCH,
-    ProjectRepo,
+    AutomaticRule, CheckInput, CommitId, LandMode, LandRequest, LandingEvent, LandingResult,
+    MAIN_BRANCH, ProjectRepo,
 };
 use bongos_project_repo_model::checks::LiveFacts;
+use bongos_project_repo_model::documents::TaskFolder;
 use bongos_project_repo_model::{
     Author, ChangeMeta, ChangeSummary, DefinitionTree, EdgeChange, EdgeKind, FileChange, RelPath,
 };
@@ -630,6 +631,83 @@ fn a_submitted_row_approves_only_its_own_run_project_and_hash() {
             &[]
         ),
         ApprovalOpinion::NoOpinion
+    );
+}
+
+// A change the engine recorded as a document write is approved when every path it changes is a
+// document of the run's task folder (or the group folder of a leaf's run, its parent's); a path
+// outside that `documents/`, another task's folder or an ended run is judged as a graph edit,
+// which this change was never submitted as, so it waits.
+#[gpui::test]
+async fn a_document_write_is_approved_only_inside_its_documents_folder(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let judged = judged();
+    let main = CommitId(
+        git(&judged.repo, &["rev-parse", MAIN_BRANCH])
+            .trim()
+            .to_string(),
+    );
+    let author = author_of(RUN);
+    let change_id = change(&judged.repo, "doc", &author, &[]).await;
+    let record = |folder: &str| {
+        judged
+            .repo
+            .record_document_write(&change_id, &TaskFolder::new(folder).unwrap(), &main)
+            .unwrap()
+    };
+    let opinion = |author: &Author, files: &[&str]| {
+        judged.opinion_on(&change_id, author.clone(), &summary(files, &[]), &[])
+    };
+    let not_submitted = ApprovalOpinion::NeedsPerson(NOT_SUBMITTED.to_string());
+    let notes = "tasks/run/documents/notes.md";
+
+    // No record: not a document write.
+    assert_eq!(opinion(&author, &[notes]), not_submitted);
+    record("tasks/run");
+    assert_eq!(
+        opinion(&author, &[notes, "tasks/run/documents/deep/more.md"]),
+        ApprovalOpinion::Approve(
+            "document write of planner inside definitions/tasks/run/documents/".to_string()
+        )
+    );
+    for outside in [
+        "tasks/run/notes.md",
+        "tasks/run/task.toml",
+        "tasks/run/tasks/a/documents/notes.md",
+        "tasks/other/documents/notes.md",
+        "tasks/run/documents/.git/config",
+        "project.toml",
+    ] {
+        assert_eq!(
+            opinion(&author, &[notes, outside]),
+            not_submitted,
+            "{outside}"
+        );
+    }
+    assert_eq!(opinion(&author, &[]), not_submitted, "an empty change");
+
+    // A leaf's run writes its group folder, its parent's; never another task's.
+    let leaf = "01900000-0000-7000-8000-000000000503";
+    judged.runs.add(
+        leaf,
+        profile_run(&definition("own-subtree"), &judged.repo, "a"),
+    );
+    assert!(matches!(
+        opinion(&author_of(leaf), &[notes]),
+        ApprovalOpinion::Approve(_)
+    ));
+    record("tasks/other");
+    assert_eq!(
+        opinion(&author, &["tasks/other/documents/notes.md"]),
+        not_submitted
+    );
+
+    // A run that ended approves nothing.
+    record("tasks/run");
+    judged.runs.update(RUN, |run| run.ended = true);
+    assert_eq!(
+        opinion(&author, &[notes]),
+        ApprovalOpinion::NeedsPerson(UNKNOWN_RUN.to_string())
     );
 }
 

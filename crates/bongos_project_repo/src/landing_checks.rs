@@ -33,6 +33,13 @@ pub struct CheckInput<'a> {
     pub live: &'a bongos_project_repo_model::checks::LiveFacts,
     /// What a check that bounds its own run (a `script` check) waits on.
     pub(crate) timer: crate::landing_queue::Timer,
+    /// Every path the change touches, from the repository root.
+    pub(crate) changed: &'a [crate::builtin_checks::ChangedFile],
+    /// The document write recorded for the change, when it is one.
+    pub(crate) document: Option<&'a crate::document_checks::DocumentWrite>,
+    /// The git and repository a check that reads commits (a document check) reads.
+    pub(crate) git: &'a crate::git::Git,
+    pub(crate) repository: &'a Path,
 }
 
 /// A check a landing runs on the change's tree.

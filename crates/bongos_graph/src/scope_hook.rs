@@ -20,6 +20,13 @@
 //!   and every endpoint of an edge it adds or removes, is in the declared scope in master and in
 //!   the change, and every changed path is a task file of such a task, a file of such a task's
 //!   folder that the change adds, removes or moves, or a path an amending check stamps.
+//!
+//! A document write (`documents.rs`) is judged first, whether graph edits are on or not: it is
+//! approved when the author's run is live, the engine recorded a document write for the change
+//! in the run's own project, the recorded folder is the run's task folder in master (or that
+//! task's group folder), and every changed path is a document path in that folder's
+//! `documents/`. Any other change, a document write that fails one of these included, is judged
+//! as above.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -30,13 +37,15 @@ use bongos_graph_model::{ApplyCtx, StartedFacts};
 use bongos_project_repo::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AutomaticRule, ProjectRepo,
 };
-use bongos_project_repo_model::layout::{TASK_FILE, TASKS_DIR};
+use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath, TaskFolder};
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, TASK_FILE, TASKS_DIR};
 use bongos_project_repo_model::{AuthorKind, DefinitionNode, DefinitionTree, EdgeChange, EdgeKind};
 use bongos_workflow::definitions::shipped_definition_text;
 use bongos_workflow_model::definition::Scope;
 use bongos_workflow_model::layers::{self, DEFINITION_FILE, Entry};
 use bongos_workflow_model::{Definition, Layer, parse};
 
+use crate::documents::writable_folder;
 use crate::edits::{GRAPH_NAMESPACE, submitted_key};
 
 /// Why the change of a run this process's engine does not hold (or that ended) waits.
@@ -400,6 +409,56 @@ fn submitted_matches(row: &toml::Value, run: &str, project: &str, hash: &str) ->
         && field("definition_hash") == Some(hash)
 }
 
+impl GraphEditsScope {
+    /// The approval of a document write (`documents.rs`), when the change is one: the engine
+    /// recorded a document write for it in the project of its author's live run, the recorded
+    /// folder is that run's task folder in master or the task's group folder, and every changed
+    /// path is a document path inside that folder's `documents/`. `None` for any other change,
+    /// which is judged as a graph edit.
+    fn document_write(&self, input: &ApprovalInput) -> Option<ApprovalOpinion> {
+        let run_id = input.meta.author.run.as_deref()?;
+        let run = self.runs.run(run_id).filter(|run| !run.ended)?;
+        let run_repo = run.project.as_ref()?;
+        if run_repo.location().id != input.project_id {
+            return None;
+        }
+        let write = run_repo.document_write(input.change_id).ok().flatten()?;
+        let task = input.master.node(run.run_task.as_deref()?)?;
+        let task_folder = TaskFolder::new(&task.folder)?;
+        let below = format!("{task_folder}/{TASKS_DIR}/");
+        let has_children = input
+            .master
+            .nodes()
+            .iter()
+            .any(|node| node.folder.starts_with(&below));
+        let allowed = [DocumentFolder::Task, DocumentFolder::Group]
+            .into_iter()
+            .filter_map(|folder| writable_folder(&task_folder, folder, has_children))
+            .any(|folder| folder == write.folder);
+        let summary = input.summary;
+        let no_task = summary.touches_no_task()
+            && summary.edges_added.is_empty()
+            && summary.edges_removed.is_empty()
+            && summary.retagged.is_empty()
+            && summary.reparented.is_empty()
+            && summary.todos_changed.is_empty();
+        let prefix = write.documents_prefix();
+        let inside = |path: &str| {
+            format!("{DEFINITIONS_DIR}/{path}")
+                .strip_prefix(&prefix)
+                .is_some_and(|rel| DocumentPath::parse(&write.folder, rel).is_ok())
+        };
+        let confined =
+            !summary.files.is_empty() && summary.files.iter().all(|(path, _)| inside(path));
+        (allowed && no_task && confined).then(|| {
+            ApprovalOpinion::Approve(format!(
+                "document write of {} inside {prefix}",
+                run.workflow
+            ))
+        })
+    }
+}
+
 impl ApprovalHook for GraphEditsScope {
     fn name(&self) -> &str {
         Self::NAME
@@ -411,7 +470,14 @@ impl ApprovalHook for GraphEditsScope {
 
     fn judge(&self, input: &ApprovalInput) -> ApprovalOpinion {
         let author = &input.meta.author;
-        if author.kind() != AuthorKind::Workflow || !(self.on)() {
+        if author.kind() != AuthorKind::Workflow {
+            return ApprovalOpinion::NoOpinion;
+        }
+        // A document write is no graph edit: it is judged whether graph edits are on or not.
+        if let Some(approved) = self.document_write(input) {
+            return approved;
+        }
+        if !(self.on)() {
             return ApprovalOpinion::NoOpinion;
         }
         // A change no run made by a writer named to the hook is not a graph edit: another hook

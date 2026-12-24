@@ -72,6 +72,19 @@ pub fn project_in(
     title: &str,
     extra: &[(&str, &str)],
 ) -> ProjectRepo {
+    project_with_links(root, name, id, title, extra, &[])
+}
+
+/// [`project_in`] with the symlinks `links` (a path under `definitions/` and the link's target)
+/// in its first commit, after the files of `extra`.
+pub fn project_with_links(
+    root: &TempDir,
+    name: &str,
+    id: &str,
+    title: &str,
+    extra: &[(&str, &str)],
+    links: &[(&str, &str)],
+) -> ProjectRepo {
     let folder = root.path().join(name);
     let state = folder.join("state");
     std::fs::create_dir_all(&state).unwrap();
@@ -130,6 +143,11 @@ pub fn project_in(
         let path = definitions.join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, text).unwrap();
+    }
+    for (path, target) in links {
+        let path = definitions.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink(target, path).unwrap();
     }
     std::fs::create_dir_all(&location.files).unwrap();
     let git = Git::locate().expect("git is installed").isolated();

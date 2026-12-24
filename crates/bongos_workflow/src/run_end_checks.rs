@@ -169,6 +169,10 @@ pub struct RunClaims {
     pub prs: Vec<String>,
     /// Each `document` outcome.
     pub documents: Vec<DocumentClaim>,
+    /// What the run wrote to its project: the commit of each document a `document-write` step
+    /// landed and the item of each push a `queue-push` step made (a fold included). The writes
+    /// land outside the run's trees, so they are progress the trees do not show.
+    pub project_writes: Vec<String>,
 }
 
 /// The run a check looks at, and the way it runs a process.
@@ -649,7 +653,38 @@ fn claims(
             RunOutcome::Pr { .. } | RunOutcome::Tasks { .. } => {}
         }
     }
+    claims.project_writes = project_writes(definition, state);
     claims
+}
+
+/// The commit of each document a `document-write` step of `state` landed and the item of each
+/// push a `queue-push` step added, in the order they finished. A push that folded into an item
+/// already queued (`duplicate`) changed nothing, so it is not a write.
+pub(crate) fn project_writes(
+    definition: &bongos_workflow_model::Definition,
+    state: &RunState,
+) -> Vec<String> {
+    use bongos_workflow_model::validate::{DOCUMENT_WRITE, QUEUE_PUSH};
+    state
+        .finished
+        .iter()
+        .filter(|finished| finished.succeeded())
+        .filter_map(|finished| {
+            let program = definition.node(&finished.key.node)?.program()?;
+            let result = finished.result.as_ref()?;
+            let written = match program {
+                DOCUMENT_WRITE => result.pointer("/document/commit"),
+                QUEUE_PUSH if !folded(result) => result.get("item"),
+                _ => None,
+            }?;
+            written.as_str().map(str::to_string)
+        })
+        .collect()
+}
+
+/// Whether the result of a `queue-push` step says its push folded into a queued item.
+fn folded(result: &serde_json::Value) -> bool {
+    result.get("duplicate").and_then(serde_json::Value::as_bool) == Some(true)
 }
 
 /// The stream of the last try of each step that finished in `state`, where it exists.

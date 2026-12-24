@@ -161,6 +161,7 @@ async fn closed(gate: &SnapshotGate, repo: &Repo) -> bool {
         &repo.target(),
         "a",
         &repo.work(),
+        bongos_work_engine::branch_sync::SnapshotGuard::default,
         |_| taken += 1,
     )
     .await;

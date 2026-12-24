@@ -589,6 +589,29 @@ stops every request. The keys are for the Emacs keymap; every command is also in
 - **Not there yet.** Todos are not synced, a ticket's status is not mirrored back, and there are no
   webhooks.
 
+## Workflow documents and queue pushes
+
+A workflow may write documents into the project repository and push items onto a queue of the
+project. It is on by default: `workflows.project_writes` (default `true`) set to `false` turns
+every such write off, and a write then fails "project writes are off".
+
+- **`document-write`** is a built-in step that lands one document in the run's task folder or its
+  group folder. Its `with` keys are `path` (relative to the folder's `documents/`), `folder`
+  (`task`, the default, or `group`) and exactly one of `text` or `from` (a file of the run's
+  tree). It answers `document.path`, `document.commit` and `document.replaced`. A write to
+  `definitions/` is refused.
+- **`queue-push`** is a built-in step that pushes one item onto a queue of the project. Its `with`
+  keys are `queue`, `fields` and the optional lists `before` and `after`. It answers `item` and
+  `duplicate`, which is true when the push folded into an item already queued.
+- **`documents.task`** is a read source: the path of the task's documents folder, readable in a
+  step's templates as `{{documents.task}}` (with `documents.group`, `documents.task_path` and
+  `documents.group_path`).
+- **Agent tools.** A workflow agent step is offered the `document_write` and `queue_push` tools,
+  and only while `workflows.project_writes` is on.
+- **Failing trigger runs.** A trigger run that ends failed files one fix item, and repeat
+  failures of the same cause fold into it. It needs `workflows.project_writes` on and the
+  project's self-healing on.
+
 ## Slack
 
 Read Slack conversations in a buffer, post from the editor, and let workflows and chat agents read
