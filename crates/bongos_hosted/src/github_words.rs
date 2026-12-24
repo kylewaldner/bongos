@@ -6,15 +6,20 @@
 //! Every verb first checks the project's authority and refuses under local authority, where the
 //! shared state is written in the project's own transaction.
 
+use std::collections::BTreeMap;
+
 use bongos_forge::Forge;
-use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::budget::{Derived, Source, Value, derive};
+use bongos_hosted_model::dispatch::fair_rule;
+use bongos_hosted_model::generate::{GenerateOptions, fan_file, generate, header_hash};
 use bongos_hosted_model::healing::Ending;
 use bongos_hosted_model::note::HostedNote;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement, mark_gate_rules};
+use bongos_hosted_model::{HostedSettings, KindShare, WaitPolicy};
 use bongos_project_repo_model::authority::RecordKey;
 
-use crate::dispatch::{PASS_RECORD, Records, VERIFY_RECORD, lane_key};
+use crate::dispatch::{PASS_RECORD, PassRecord, Records, VERIFY_RECORD, high_water, lane_key};
 use crate::fan_pass::{listed_fans, live as fan_live};
 use crate::requirements::PresenceOptions;
 use crate::requirements_api::{ApiLimits, checked_list};
@@ -107,6 +112,104 @@ pub struct Loaded {
     pub live: Option<LiveCounts>,
     /// How often and how long one forge call is tried (`github_lanes.setup`).
     pub limits: ApiLimits,
+    /// What the job budget block of `status` shows; off by default.
+    pub budget: BudgetStatus,
+}
+
+/// The name prefix of a released-hold decision record (`hosted/released-...`).
+pub const RELEASED_PREFIX: &str = "released-";
+
+/// The text of the one line `status` shows with the job budget off.
+pub const BUDGET_OFF: &str = "budget: not in effect: github_lanes.job_budget is off";
+
+/// A hold the pass released, as its decision record says.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ReleasedRecord {
+    pub pool: String,
+    pub engine: String,
+    pub ticket: String,
+    pub since: String,
+    pub reason: String,
+    /// `run <id> (<status>)` or `no run`.
+    pub run: String,
+    pub at: String,
+}
+
+impl ReleasedRecord {
+    /// The record in `body`; a field that is a number reads as its text.
+    pub fn parse(body: &str) -> Option<Self> {
+        let table: toml::Table = body.parse().ok()?;
+        let text = |key: &str| match table.get(key) {
+            Some(toml::Value::String(text)) => text.clone(),
+            Some(other) => other.to_string(),
+            None => String::new(),
+        };
+        Some(Self {
+            pool: text("pool"),
+            engine: text("engine"),
+            ticket: text("ticket"),
+            since: text("since"),
+            reason: text("reason"),
+            run: text("run"),
+            at: text("at"),
+        })
+    }
+}
+
+/// The released-hold records in `records`, in the order of their names.
+pub fn released_records(records: &Records) -> Vec<ReleasedRecord> {
+    let mut named: Vec<(&String, ReleasedRecord)> = records
+        .iter()
+        .filter_map(|(key, stored)| match key {
+            RecordKey::Hosted(name) if name.starts_with(RELEASED_PREFIX) => {
+                Some((name, ReleasedRecord::parse(&stored.body)?))
+            }
+            _ => None,
+        })
+        .collect();
+    named.sort_by(|a, b| a.0.cmp(b.0));
+    named.into_iter().map(|(_, record)| record).collect()
+}
+
+/// What the job budget block of `status` reads besides the settings: the flag, the time, the
+/// last pass, the released holds and whether the fan file waits for a regeneration.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BudgetStatus {
+    /// `github_lanes.job_budget`.
+    pub on: bool,
+    /// Unix seconds, for the age of a wait.
+    pub now: u64,
+    pub pass: Option<PassRecord>,
+    pub released: Vec<ReleasedRecord>,
+    /// The fan file on disk is not the generated one (see [`fan_file_pending`]).
+    pub fan_file_pending: bool,
+}
+
+impl BudgetStatus {
+    /// The status inputs from one read of `records`.
+    pub fn read(on: bool, now: u64, records: &Records, fan_file_pending: bool) -> Self {
+        Self {
+            on,
+            now,
+            pass: records
+                .get(&RecordKey::Hosted(PASS_RECORD.to_string()))
+                .and_then(|stored| PassRecord::parse(&stored.body)),
+            released: released_records(records),
+            fan_file_pending,
+        }
+    }
+}
+
+/// Whether the fan file `on_disk` still has `max-parallel` or is not the file the plan generates.
+pub fn fan_file_pending(plan: &HostedPlan, on_disk: &str) -> bool {
+    if on_disk.contains("max-parallel") {
+        return true;
+    }
+    let path = fan_file();
+    let generated = generate(plan, &GenerateOptions::default())
+        .into_iter()
+        .find(|file| file.path == path);
+    generated.is_some_and(|file| header_hash(&file.content) != header_hash(on_disk))
 }
 
 /// One hosted kind with its cap and how many of its slots hold a task now.
@@ -144,14 +247,15 @@ pub fn note_ending(note: &HostedNote) -> Option<Ending> {
 }
 
 /// The records `status` reads besides the fan records: the last pass, the last verify and every
-/// lane slot of `planned` (kind and cap).
-pub fn status_keys(planned: &[(String, u32)]) -> Vec<RecordKey> {
+/// lane slot of `planned` (kind and cap), up to the higher of the cap and the kind's `high` water.
+pub fn status_keys(planned: &[(String, u32)], high: &BTreeMap<String, u32>) -> Vec<RecordKey> {
     let mut keys = vec![
         RecordKey::Hosted(PASS_RECORD.to_string()),
         RecordKey::Hosted(VERIFY_RECORD.to_string()),
     ];
     for (kind, cap) in planned {
-        keys.extend((1..=*cap).filter_map(|slot| lane_key(kind, slot)));
+        let slots = (*cap).max(high.get(kind).copied().unwrap_or(0));
+        keys.extend((1..=slots).filter_map(|slot| lane_key(kind, slot)));
     }
     keys
 }
@@ -161,10 +265,13 @@ impl LiveCounts {
     /// when its index is `dispatched` with no result ([`crate::fan_pass::live`]). The fan is
     /// counted only with a `fan_cap` above 0.
     pub fn from_records(planned: &[(String, u32)], fan_cap: u32, records: &Records) -> Self {
+        let names: Vec<String> = planned.iter().map(|(name, _)| name.clone()).collect();
+        let high = high_water(records, &[], &names);
         let kinds = planned
             .iter()
             .map(|(name, cap)| {
-                let live = (1..=*cap)
+                let slots = (*cap).max(high.get(name).copied().unwrap_or(0));
+                let live = (1..=slots)
                     .filter(|slot| {
                         lane_key(name, *slot)
                             .and_then(|key| records.get(&key))
@@ -325,6 +432,7 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
     let hosted = &loaded.hosted;
     let switches = hosted.switches;
     let kinds: std::collections::BTreeMap<_, _> = hosted.caps.kinds.iter().collect();
+    let derived = derived_of(loaded);
     if json {
         let mut doc = serde_json::json!({
             "enabled": loaded.enabled,
@@ -355,6 +463,20 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         if hosted.caps.fan_out > 0 {
             doc["caps"]["fan_out"] = hosted.caps.fan_out.into();
         }
+        if let Some(derived) = &derived {
+            doc["caps"]["reserve_jobs"] = derived.reserve.number.into();
+            doc["caps"]["total"] = derived.total.number.into();
+            doc["caps"]["kind"] = derived
+                .shares
+                .iter()
+                .map(|(kind, _, cap)| (kind.clone(), serde_json::json!(cap)))
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            if derived.fan_out.number > 0 {
+                doc["caps"]["fan_out"] = derived.fan_out.number.into();
+            }
+        }
+        doc["budget"] = budget_json(loaded, derived.as_ref());
         if let Some(live) = &loaded.live {
             let mut value = serde_json::json!({
                 "total": live.total(),
@@ -390,26 +512,46 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         on(switches.stacking),
         on(switches.cancel),
     ));
-    out.push_str(&format!(
-        "caps: account_jobs {}, reserve_jobs {}, total {}\n",
-        hosted.caps.account_jobs, hosted.caps.reserve_jobs, hosted.caps.total
-    ));
-    for (kind, cap) in kinds {
-        out.push_str(&format!("cap of {kind}: {cap}\n"));
-    }
-    if hosted.caps.fan_out > 0 {
-        out.push_str(&format!("cap of fan_out: {}\n", hosted.caps.fan_out));
+    match &derived {
+        Some(derived) => {
+            out.push_str(&budget_text(loaded, derived));
+            for (kind, _, cap) in &derived.shares {
+                out.push_str(&format!("cap of {kind}: {cap}\n"));
+            }
+            if derived.fan_out.number > 0 {
+                out.push_str(&format!("cap of fan_out: {}\n", derived.fan_out.number));
+            }
+        }
+        None => {
+            out.push_str(&format!("{BUDGET_OFF}\n"));
+            out.push_str(&format!(
+                "caps: account_jobs {}, reserve_jobs {}, total {}\n",
+                hosted.caps.account_jobs, hosted.caps.reserve_jobs, hosted.caps.total
+            ));
+            for (kind, cap) in kinds {
+                out.push_str(&format!("cap of {kind}: {cap}\n"));
+            }
+            if hosted.caps.fan_out > 0 {
+                out.push_str(&format!("cap of fan_out: {}\n", hosted.caps.fan_out));
+            }
+        }
     }
     if let Some(live) = &loaded.live {
         out.push_str(&format!(
             "live: total {} of {} live\n",
             live.total(),
-            hosted.caps.total
+            derived
+                .as_ref()
+                .map_or(hosted.caps.total, |derived| derived.total.number)
         ));
         for kind in &live.kinds {
+            let cap = derived
+                .as_ref()
+                .and_then(|derived| derived.shares.iter().find(|share| share.0 == kind.name))
+                .map_or(kind.cap, |share| share.2);
             out.push_str(&format!(
                 "live: {}: {} of {} live\n",
-                kind.name, kind.live, kind.cap
+                kind.name, kind.live, cap
             ));
         }
         if let Some(fan) = live.fan {
@@ -431,6 +573,265 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         hosted.timing.stop_new_work_minutes
     ));
     out
+}
+
+/// The derived caps of the plan's kinds, when the job budget is on.
+fn derived_of(loaded: &Loaded) -> Option<Derived> {
+    if !loaded.budget.on {
+        return None;
+    }
+    let kinds: Vec<String> = loaded
+        .plan
+        .kinds
+        .iter()
+        .map(|kind| kind.name.clone())
+        .collect();
+    Some(derive(&loaded.hosted, &kinds))
+}
+
+fn source_text(source: Source) -> String {
+    match source {
+        Source::Written => "written".to_string(),
+        Source::Derived => "derived".to_string(),
+        Source::Default => "default".to_string(),
+        Source::Clamped { from } => format!("clamped from {from}"),
+    }
+}
+
+fn value_text(name: &str, value: Value) -> String {
+    format!("{name} {} ({})", value.number, source_text(value.source))
+}
+
+fn share_form(share: KindShare) -> String {
+    match share {
+        KindShare::Rest => "rest".to_string(),
+        KindShare::Min(count) => format!("min {count}"),
+        KindShare::Fixed(count) => count.to_string(),
+    }
+}
+
+/// The setting that limits the spread of a fan: the one whose number is the smallest.
+fn spread_setting(derived: &Derived) -> &'static str {
+    let spread = derived.spread_limit.number;
+    if derived.fan_out.number == spread {
+        "caps.fan_out"
+    } else if derived.max_branches.number == spread {
+        "fan.max_branches"
+    } else {
+        "caps.total"
+    }
+}
+
+fn wait_policy_text(hosted: &HostedSettings) -> String {
+    let minutes = hosted.fan.wait_minutes;
+    match hosted.fan.wait_policy {
+        WaitPolicy::Wait => format!("keep waiting after {minutes} minutes (fan.wait_policy)"),
+        WaitPolicy::GiveBack => {
+            format!("give the jobs back after {minutes} minutes (fan.wait_policy)")
+        }
+        WaitPolicy::Local => {
+            format!("run the branches on this machine after {minutes} minutes (fan.wait_policy)")
+        }
+    }
+}
+
+/// The jobs live as the last pass counted them, else as this read counted them.
+fn budget_live(loaded: &Loaded) -> Option<u32> {
+    loaded
+        .budget
+        .pass
+        .as_ref()
+        .and_then(|pass| pass.live)
+        .or_else(|| loaded.live.as_ref().map(LiveCounts::total))
+}
+
+fn hosted_jobs_path(settings: &HostedSettings) -> &'static str {
+    if settings.written("caps.hosted_jobs") {
+        "caps.hosted_jobs"
+    } else {
+        "caps.account_jobs"
+    }
+}
+
+fn budget_line(loaded: &Loaded, derived: &Derived) -> String {
+    let n = derived.account.number;
+    let head = format!(
+        "budget: {n} hosted jobs ({})",
+        hosted_jobs_path(&loaded.hosted)
+    );
+    match budget_live(loaded) {
+        None => format!("{head}, running count not read"),
+        Some(live) if live > n => {
+            format!("{head}, {live} running: {} over, no new starts", live - n)
+        }
+        Some(live) => format!("{head}, {live} running: {} left", n - live),
+    }
+}
+
+/// The age in whole minutes of a wait that began at `since`.
+fn wait_minutes(since: Option<u64>, now: u64) -> Option<u64> {
+    since.map(|since| now.saturating_sub(since) / 60)
+}
+
+fn wait_label(wait: &crate::dispatch::Waiting) -> String {
+    if wait.kind.is_some() {
+        format!("{} {}", wait.class, wait.id)
+    } else {
+        format!("fan {}", wait.id)
+    }
+}
+
+fn released_text(record: &ReleasedRecord) -> String {
+    format!(
+        "hold of pool {} ticket {} ({}): {}",
+        record.pool, record.ticket, record.engine, record.reason
+    )
+}
+
+/// The budget block of the text answer, one line after another.
+fn budget_text(loaded: &Loaded, derived: &Derived) -> String {
+    let hosted = &loaded.hosted;
+    let mut out = format!("{}\n", budget_line(loaded, derived));
+    out.push_str(&format!(
+        "caps: {}, {}, {}, {}, {}, spread limit {} ({})\n",
+        value_text("reserve", derived.reserve),
+        value_text("total", derived.total),
+        value_text("fan room", derived.fan_room),
+        value_text("fan_out", derived.fan_out),
+        value_text("max_branches", derived.max_branches),
+        derived.spread_limit.number,
+        spread_setting(derived),
+    ));
+    for (kind, share, cap) in &derived.shares {
+        let written = hosted.caps.shares.contains_key(kind);
+        let source = if written { "written" } else { "default" };
+        let form = share_form(*share);
+        match share {
+            KindShare::Fixed(_) => out.push_str(&format!("share {kind}: {form} ({source})\n")),
+            _ if written => out.push_str(&format!("share {kind}: {form} ({source}), {cap} now\n")),
+            _ => out.push_str(&format!("share {kind}: {form}, {cap} now\n")),
+        }
+    }
+    out.push_str(&format!(
+        "order: {}\n",
+        fair_rule(hosted.caps.aging_minutes)
+    ));
+    out.push_str(&format!("fan wait: {}\n", wait_policy_text(hosted)));
+    if let Some(pass) = &loaded.budget.pass {
+        for wait in &pass.waiting {
+            let age = wait_minutes(wait.since, loaded.budget.now)
+                .map(|minutes| format!(", {minutes} min"))
+                .unwrap_or_default();
+            out.push_str(&format!(
+                "waits: {} ({}{age}): {}\n",
+                wait_label(wait),
+                wait.class,
+                wait.reason
+            ));
+        }
+    }
+    for record in &loaded.budget.released {
+        out.push_str(&format!("released: {}\n", released_text(record)));
+    }
+    for warning in &derived.warnings {
+        out.push_str(&format!("warning: {warning}\n"));
+    }
+    if loaded.budget.fan_file_pending {
+        out.push_str("fan file: regeneration pending (github: regenerate workflows)\n");
+    }
+    out
+}
+
+fn value_json(value: Value) -> serde_json::Value {
+    serde_json::json!({ "number": value.number, "source": source_text(value.source) })
+}
+
+/// The budget block as JSON: the facts of [`budget_text`].
+fn budget_json(loaded: &Loaded, derived: Option<&Derived>) -> serde_json::Value {
+    let Some(derived) = derived else {
+        return serde_json::json!({
+            "in_effect": false,
+            "reason": "github_lanes.job_budget is off",
+        });
+    };
+    let hosted = &loaded.hosted;
+    let live = budget_live(loaded);
+    let n = derived.account.number;
+    let shares: Vec<serde_json::Value> = derived
+        .shares
+        .iter()
+        .map(|(kind, share, cap)| {
+            let written = hosted.caps.shares.contains_key(kind);
+            serde_json::json!({
+                "kind": kind,
+                "form": share_form(*share),
+                "source": if written { "written" } else { "default" },
+                "now": cap,
+            })
+        })
+        .collect();
+    let waits: Vec<serde_json::Value> = loaded
+        .budget
+        .pass
+        .iter()
+        .flat_map(|pass| pass.waiting.iter())
+        .map(|wait| {
+            serde_json::json!({
+                "unit": wait_label(wait),
+                "class": wait.class,
+                "minutes": wait_minutes(wait.since, loaded.budget.now),
+                "reason": wait.reason,
+            })
+        })
+        .collect();
+    let released: Vec<serde_json::Value> = loaded
+        .budget
+        .released
+        .iter()
+        .map(|record| {
+            serde_json::json!({
+                "pool": record.pool,
+                "engine": record.engine,
+                "ticket": record.ticket,
+                "since": record.since,
+                "reason": record.reason,
+                "run": record.run,
+                "at": record.at,
+                "text": released_text(record),
+            })
+        })
+        .collect();
+    serde_json::json!({
+        "in_effect": true,
+        "hosted_jobs": { "number": n, "setting": hosted_jobs_path(hosted) },
+        "live": live,
+        "over": live.map(|live| live.saturating_sub(n)),
+        "left": live.map(|live| n.saturating_sub(live)),
+        "no_new_starts": live.is_some_and(|live| live > n),
+        "caps": {
+            "reserve": value_json(derived.reserve),
+            "total": value_json(derived.total),
+            "fan_room": value_json(derived.fan_room),
+            "fan_out": value_json(derived.fan_out),
+            "max_branches": value_json(derived.max_branches),
+            "spread_limit": {
+                "number": derived.spread_limit.number,
+                "setting": spread_setting(derived),
+            },
+        },
+        "shares": shares,
+        "order": fair_rule(hosted.caps.aging_minutes),
+        "fan_wait": {
+            "setting": "fan.wait_policy",
+            "policy": hosted.fan.wait_policy.as_str(),
+            "minutes": hosted.fan.wait_minutes,
+            "text": wait_policy_text(hosted),
+        },
+        "waits": waits,
+        "released": released,
+        "warnings": derived.warnings,
+        "fan_file": if loaded.budget.fan_file_pending { "regeneration pending" } else { "current" },
+    })
 }
 
 /// The requirements as JSON: the plain JSON list with a `by_hand` flag on each item.
