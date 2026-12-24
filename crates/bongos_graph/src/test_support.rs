@@ -4,15 +4,20 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use bongos_project_repo::{
-    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, Git, Identity, LandingEvent,
-    Location, MAIN_BRANCH, ProjectRepo, StateApplyHooks, StateHandle, StateStore,
+    ApprovalHook, ApprovalHooks, ApprovalInput, ApprovalOpinion, AuthoritySystem,
+    EngineEnvironment, FetchedMain, Git, HandoffSide, Identity, LandingEvent, LandingRoute,
+    LocalAuthority, Location, MAIN_BRANCH, Missing, ProjectRepo, RefreshReport, RemoteLanding,
+    RemoteLock, RemoteLockGuard, RemoteMain, SharedLocks, SharedWrites, StateApplyHooks,
+    StateError, StateHandle, StateStore,
 };
+use bongos_project_repo_model::authority::{AuthorityRecord, EngineId, Provenance, RetryPolicy};
+use bongos_project_repo_model::checks::LiveSource;
 use bongos_project_repo_model::{TaskStateRecord, TodoStateRecord};
 use bongos_workflow::graph_edits::{
     GraphEditReceipt, GraphEditRequest, GraphEditSink as _, RunEndRequest, SubmittedChange,
@@ -25,7 +30,7 @@ use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
 use futures::channel::mpsc::UnboundedReceiver;
 use futures::executor::block_on;
-use gpui::TestAppContext;
+use gpui::{Task, TestAppContext};
 use serde_json::Value;
 use tempfile::TempDir;
 
@@ -823,5 +828,205 @@ pub fn created(receipt: &GraphEditReceipt) -> BTreeMap<String, String> {
             created.clone()
         }
         GraphEditReceipt::Refused { .. } => BTreeMap::new(),
+    }
+}
+
+/// A remote main kept in a bare repository: the landing takes the lock at once, fetches the
+/// remote main into the project's repository, and pushes under a lease on what it fetched. The
+/// next `failing_pushes` pushes fail as an unreachable remote would.
+pub struct BareRemote {
+    pub git: Git,
+    pub repository: PathBuf,
+    pub bare: PathBuf,
+    pub failing_pushes: AtomicUsize,
+}
+
+impl BareRemote {
+    pub fn run(&self, directory: &Path, args: &[&str]) -> Result<String, StateError> {
+        block_on(self.git.run(directory, args))
+            .map_err(|error| StateError::RemoteUnreachable(error.to_string()))
+    }
+
+    /// The remote main, `None` while it has none.
+    pub fn main(&self) -> Option<String> {
+        self.run(
+            &self.bare,
+            &["rev-parse", "--verify", "-q", "refs/heads/main"],
+        )
+        .ok()
+        .map(|text| text.trim().to_string())
+    }
+
+    /// A bare remote at `bare` holding `repo`'s main, which `repo` lands on from now on as the
+    /// engine `engine`.
+    pub fn serve(repo: &ProjectRepo, bare: PathBuf, engine: &str) -> Arc<BareRemote> {
+        std::fs::create_dir(&bare).unwrap();
+        let remote = Arc::new(BareRemote {
+            git: repo.git().clone(),
+            repository: repo.location().repository.clone(),
+            bare,
+            failing_pushes: AtomicUsize::new(0),
+        });
+        remote
+            .run(&remote.bare, &["init", "--bare", "-q", "."])
+            .unwrap();
+        let url = remote.bare.to_string_lossy().to_string();
+        remote
+            .run(
+                &remote.repository,
+                &["push", "-q", &url, "main:refs/heads/main"],
+            )
+            .unwrap();
+        repo.use_authority(Arc::new(RemoteMainAuthority {
+            local: LocalAuthority::new(EngineId::new(engine).unwrap(), AuthorityRecord::default()),
+            remote: remote.clone(),
+        }));
+        remote
+    }
+}
+
+/// What the remote's task refs say is started: nothing.
+struct NothingStarted;
+
+impl LiveSource for NothingStarted {
+    fn name(&self) -> &str {
+        "none"
+    }
+
+    fn started(&self, _task_id: &str) -> bool {
+        false
+    }
+}
+
+impl RemoteLanding for BareRemote {
+    fn lock(
+        &self,
+        _main: &RemoteMain,
+        _limit: std::time::Duration,
+    ) -> Task<Result<RemoteLock, StateError>> {
+        Task::ready(Ok(RemoteLock::Taken(RemoteLockGuard::new(|| {
+            Task::ready(())
+        }))))
+    }
+
+    fn fetch(&self, _main: &RemoteMain) -> Task<Result<FetchedMain, StateError>> {
+        let bare = self.bare.to_string_lossy().to_string();
+        let fetched = self
+            .run(
+                &self.repository,
+                &[
+                    "fetch",
+                    "-q",
+                    &bare,
+                    "+refs/heads/main:refs/bongos-test/remote-main",
+                ],
+            )
+            .and_then(|_| {
+                self.run(
+                    &self.repository,
+                    &["rev-parse", "refs/bongos-test/remote-main"],
+                )
+            });
+        Task::ready(fetched.map(|main| FetchedMain {
+            main: Some(main.trim().to_string()),
+            live: Arc::new(NothingStarted),
+        }))
+    }
+
+    fn push(
+        &self,
+        _main: &RemoteMain,
+        commit: &str,
+        expected: Option<&str>,
+    ) -> Task<Result<(), StateError>> {
+        let failing = self
+            .failing_pushes
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        if failing {
+            return Task::ready(Err(StateError::RemoteUnreachable(
+                "the remote is unreachable".to_string(),
+            )));
+        }
+        let bare = self.bare.to_string_lossy().to_string();
+        let lease = format!(
+            "--force-with-lease=refs/heads/main:{}",
+            expected.unwrap_or_default()
+        );
+        let pushed = self
+            .run(
+                &self.repository,
+                &[
+                    "push",
+                    "-q",
+                    &lease,
+                    &bare,
+                    &format!("{commit}:refs/heads/main"),
+                ],
+            )
+            .map(|_| ());
+        Task::ready(pushed)
+    }
+
+    fn retry(&self) -> RetryPolicy {
+        RetryPolicy::default()
+    }
+
+    fn pause(&self, _retries: u32) -> Task<()> {
+        Task::ready(())
+    }
+}
+
+/// An authority whose main lives on a [`BareRemote`], the rest the local authority's.
+pub struct RemoteMainAuthority {
+    pub local: LocalAuthority,
+    pub remote: Arc<BareRemote>,
+}
+
+impl AuthoritySystem for RemoteMainAuthority {
+    fn engine_id(&self) -> &EngineId {
+        self.local.engine_id()
+    }
+
+    fn record(&self) -> &AuthorityRecord {
+        self.local.record()
+    }
+
+    fn sentence(&self) -> String {
+        "main kept on a remote".to_string()
+    }
+
+    fn shared(&self) -> SharedWrites {
+        self.local.shared()
+    }
+
+    fn landing(&self) -> LandingRoute {
+        LandingRoute::Remote(self.remote.clone())
+    }
+
+    fn locks(&self) -> Option<Arc<dyn SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, namespace: &str) -> Provenance {
+        self.local.provenance(namespace)
+    }
+
+    fn approvals_here(&self) -> bool {
+        self.local.approvals_here()
+    }
+
+    fn readiness(&self, env: &EngineEnvironment) -> Task<Vec<Missing>> {
+        self.local.readiness(env)
+    }
+
+    fn refresh(&self) -> Task<anyhow::Result<RefreshReport>> {
+        self.local.refresh()
+    }
+
+    fn handoff(&self) -> Arc<dyn HandoffSide> {
+        self.local.handoff()
     }
 }
