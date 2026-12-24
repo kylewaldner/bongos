@@ -126,6 +126,8 @@ pub enum Refusal {
     NoChecks { task: String },
     #[error("{task} has no check named {check}")]
     UnknownCheck { task: String, check: String },
+    #[error("check set '{set}' does not exist")]
+    UnknownSet { set: String },
     #[error("{task} already has checks running")]
     Running { task: String },
     #[error("{task} belongs to a project with no state store; checks need one")]
@@ -467,7 +469,7 @@ impl Global for GlobalChecksEngine {}
 /// The global engine of task checks.
 pub struct ChecksEngine {
     pub(crate) source: Rc<dyn TaskSource>,
-    runs: Rc<dyn RunWorktrees>,
+    pub(crate) runs: Rc<dyn RunWorktrees>,
     pub(crate) clock: Rc<dyn CheckClock>,
     pub(crate) now: Now,
     active: BTreeMap<String, ActiveRun>,
@@ -730,11 +732,33 @@ impl ChecksEngine {
         if self.node_live(run, key).is_some() {
             return Task::ready(Vec::new());
         }
-        let Some(task) = self.task(task_id, cx) else {
+        let Some((task, writer)) = self
+            .task(task_id, cx)
+            .and_then(|task| task.writer().map(|writer| (task, writer)))
+        else {
             return Task::ready(Vec::new());
         };
+        self.kill_node_orphans_in(&writer, &task.task_id, run, key, cx)
+    }
+
+    /// [`Self::kill_node_orphans`] over the records of `subject` (a task, or a project run's
+    /// subject) in the store of `writer`.
+    pub fn kill_node_orphans_in(
+        &self,
+        writer: &StateWriter,
+        subject: &str,
+        run: &str,
+        key: &NodeKey,
+        cx: &App,
+    ) -> Task<Vec<bongos_workflow::process::OrphanOutcome>> {
+        if self.node_live(run, key).is_some() {
+            return Task::ready(Vec::new());
+        }
         let node_key = key.to_string();
-        let parts: Vec<_> = task_records(&task)
+        let records = writer
+            .read(|read| scan_task_records(read, subject))
+            .unwrap_or_default();
+        let parts: Vec<_> = records
             .into_iter()
             .filter(|record| {
                 !record.is_finished()
