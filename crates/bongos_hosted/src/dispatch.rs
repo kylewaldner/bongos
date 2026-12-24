@@ -847,6 +847,7 @@ pub fn run_pass(
         fans: fan_pass::demands(&fans),
         fan_live: fan_pass::live(&fans),
         fan_cap: settings.caps.fan_out,
+        fair: None,
     };
     let mut planned = if rate_limited {
         Plan::default()
