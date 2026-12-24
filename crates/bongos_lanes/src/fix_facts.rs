@@ -12,6 +12,9 @@ pub struct GraphFacts<'a> {
     graph: &'a PickGraph,
     /// Leaves whose run is parked, besides those the graph marks parked.
     parked: BTreeSet<TaskId>,
+    /// Tasks a lane of another engine owns now (a claim with a lane on the remote), which the
+    /// graph of this engine does not see moving: a hosted job's leaf, say.
+    moving: BTreeSet<TaskId>,
 }
 
 impl<'a> GraphFacts<'a> {
@@ -19,7 +22,14 @@ impl<'a> GraphFacts<'a> {
         Self {
             graph,
             parked: BTreeSet::new(),
+            moving: BTreeSet::new(),
         }
+    }
+
+    /// The same facts with `moving` counted as started: tasks owned by a lane elsewhere.
+    pub fn with_moving(mut self, moving: BTreeSet<TaskId>) -> Self {
+        self.moving = moving;
+        self
     }
 
     /// The same facts with `parked` counted as parked leaves (a halted claim, say).
@@ -50,7 +60,7 @@ impl TaskFacts for GraphFacts<'_> {
             return false;
         };
         let moved = |t: &bongos_lanes_model::PickTask| {
-            t.started || t.active_run.is_some() || t.is_finished()
+            t.started || t.active_run.is_some() || t.is_finished() || self.moving.contains(&t.id)
         };
         moved(found) || self.graph.leaves_under(&id).into_iter().any(moved)
     }
@@ -132,7 +142,22 @@ pub fn queue_plan(graph: &PickGraph, items: &[Item]) -> FixPlan {
 
 /// [`queue_plan`] with `parked` leaves counted as parked besides those the graph marks.
 pub fn queue_plan_parked(graph: &PickGraph, items: &[Item], parked: BTreeSet<TaskId>) -> FixPlan {
-    bongos_pools_model::links::plan(items, &GraphFacts::new(graph).with_parked(parked))
+    queue_plan_claimed(graph, items, parked, BTreeSet::new())
+}
+
+/// [`queue_plan_parked`] with `moving` tasks (owned by a lane elsewhere) counted as started.
+pub fn queue_plan_claimed(
+    graph: &PickGraph,
+    items: &[Item],
+    parked: BTreeSet<TaskId>,
+    moving: BTreeSet<TaskId>,
+) -> FixPlan {
+    bongos_pools_model::links::plan(
+        items,
+        &GraphFacts::new(graph)
+            .with_parked(parked)
+            .with_moving(moving),
+    )
 }
 
 /// The wait reason of each task a live fix holds: the first fix, but an exhausted one is

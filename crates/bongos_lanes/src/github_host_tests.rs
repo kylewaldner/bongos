@@ -3443,7 +3443,14 @@ fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
     without_paths.areas = vec!["ui".to_string()];
     let records = fixes_records(&[(None, with_paths), (None, without_paths)]);
 
-    let lines = queue_fixes(&queues, &records, &graph, Default::default()).lines;
+    let lines = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    )
+    .lines;
 
     assert_eq!(
         lines,
@@ -3453,7 +3460,7 @@ fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
         ]
     );
     let parked = std::iter::once(TaskId::new("g1")).collect();
-    let lines = queue_fixes(&queues, &records, &graph, parked).lines;
+    let lines = queue_fixes(&queues, &records, &graph, parked, Default::default()).lines;
     assert_eq!(
         lines,
         [
@@ -3461,4 +3468,44 @@ fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
             "fixes#2 is free for build",
         ]
     );
+}
+
+// A leaf a hosted job owns (its claim names a lane on the remote) moves, though the dispatcher's
+// own graph sees no run of it: its group is in flight and a fix sharing its area waits for it,
+// until the leaf parks.
+#[test]
+fn a_hosted_fix_waits_for_a_group_whose_leaf_a_lane_elsewhere_owns() {
+    use bongos_lanes_model::{PickGraph, PickTask, TaskId};
+    let mut claimed = PickTask::leaf("g1");
+    claimed.areas = vec!["billing".to_string()];
+    let mut group = PickTask::group("g", &["g1"]);
+    group.name = "Invoice export".to_string();
+    let graph = PickGraph::new(vec![TaskId::new("g")], vec![group, claimed]);
+    let (loaded, _) = links_project(false);
+    let queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string()],
+    );
+    let mut item = fix(1, &[], &[]);
+    item.areas = vec!["billing".to_string()];
+    let records = fixes_records(&[(None, item)]);
+    let moving = || std::iter::once(TaskId::new("g1")).collect();
+
+    let unseen = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(unseen.lines, ["fixes#1 is free for build"]);
+    let owned = queue_fixes(&queues, &records, &graph, Default::default(), moving());
+    assert_eq!(
+        owned.lines,
+        ["fixes#1 waits: waits for task Invoice export (area billing)"]
+    );
+    let parked = std::iter::once(TaskId::new("g1")).collect();
+    let parked = queue_fixes(&queues, &records, &graph, parked, moving());
+    assert_eq!(parked.lines, ["fixes#1 is free for build"]);
 }

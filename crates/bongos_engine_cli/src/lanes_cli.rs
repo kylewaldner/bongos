@@ -63,6 +63,9 @@ pub const GITHUB_OFF: &str = "GitHub-hosted lanes are off (github_lanes.enabled)
 /// `github_lanes.enabled` when the settings do not name it: the value of `default.json`.
 pub const GITHUB_LANES_DEFAULT: bool = true;
 
+/// `github_lanes.job_budget` when the settings do not name it: the value of `default.json`.
+pub const JOB_BUDGET_DEFAULT: bool = true;
+
 /// The text of the refusal when `work.enabled` is off.
 pub const WORK_OFF: &str = "work is off (work.enabled)";
 
@@ -252,7 +255,7 @@ enum GithubWord {
     Prepare,
     /// Write the workflow files set up proposes for the private project repository `owner/name`
     /// of an example project whose workflows another repository hosts (no project is read) into
-    /// a directory, one written path per line.
+    /// a directory, one written path per line. Its caps follow `github_lanes.job_budget`.
     GenerateFiles {
         /// The project repository, `owner/name`.
         repository: String,
@@ -781,6 +784,11 @@ pub trait Env {
     fn github_setup_headless(&self) -> bool {
         hosted_setup_cli::HEADLESS_DEFAULT
     }
+    /// `github_lanes.job_budget` of the user settings; on unless the settings turn it off, as
+    /// `default.json` has it.
+    fn github_job_budget(&self) -> bool {
+        JOB_BUDGET_DEFAULT
+    }
     /// Asks the person `question` and returns the line answered; `None` when nobody can answer.
     fn ask(&self, question: &str) -> Option<String> {
         let _ = question;
@@ -913,7 +921,9 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     if let Err(text) = check_lanes(&parsed.word).and_then(|()| check_fields(&parsed.word, env)) {
         return Outcome::fail(EXIT_USAGE, text);
     }
-    // Writes files and needs no project, host or setting.
+    // Writes files and needs no project or host. Its plan is built under the machine's
+    // `github_lanes.job_budget`, as set up builds it: it names no project, so no runner's
+    // settings stand in for the machine's.
     if let Word::Github {
         verb:
             GithubWord::GenerateFiles {
@@ -927,6 +937,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             repository,
             std::path::Path::new(directory),
             definitions_commit.as_deref(),
+            env.github_job_budget(),
         ) {
             Ok(paths) => Outcome::done(
                 paths
@@ -2694,6 +2705,12 @@ pub(crate) mod real {
             user_settings()["github_lanes"]["setup"]["headless"]
                 .as_bool()
                 .unwrap_or(super::hosted_setup_cli::HEADLESS_DEFAULT)
+        }
+
+        fn github_job_budget(&self) -> bool {
+            user_settings()["github_lanes"]["job_budget"]
+                .as_bool()
+                .unwrap_or(super::JOB_BUDGET_DEFAULT)
         }
 
         fn show(&self, text: &str) -> bool {
