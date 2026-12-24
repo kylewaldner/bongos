@@ -58,6 +58,8 @@ struct Inner {
     hosts: BTreeMap<String, IssueHost>,
     /// Failures for the next issue calls (any issue method, label or probe call), oldest first.
     issue_failures: VecDeque<ForgeError>,
+    /// Failures for the next calls of one issue-host method, by method, oldest first.
+    method_failures: BTreeMap<&'static str, VecDeque<ForgeError>>,
     token_scopes: BTreeMap<String, TokenScope>,
     calls: Vec<ForgeCall>,
     pr_open: Script<PrInfo>,
@@ -276,6 +278,17 @@ impl FakeForge {
         self.lock().issue_failures.push_back(error);
     }
 
+    /// Makes the next call of the issue-host method `method` (for example `issue_open`) fail
+    /// with `error`, after any failure queued by [`Self::inject_issue_failure`]. Failures queue
+    /// per method and are used one per call, oldest first.
+    pub fn inject_method_failure(&self, method: &'static str, error: ForgeError) {
+        self.lock()
+            .method_failures
+            .entry(method)
+            .or_default()
+            .push_back(error);
+    }
+
     /// Makes opening an issue that assigns `user` fail, as a host does for a user who cannot be
     /// assigned.
     pub fn refuse_assignee(&self, repo: &RepoRef, user: &str) {
@@ -328,7 +341,14 @@ impl FakeForge {
     ) -> Result<std::sync::MutexGuard<'_, Inner>, ForgeError> {
         let mut inner = self.lock();
         Self::record(&mut inner, method, opts, args);
-        match inner.issue_failures.pop_front() {
+        if let Some(error) = inner.issue_failures.pop_front() {
+            return Err(error);
+        }
+        match inner
+            .method_failures
+            .get_mut(method)
+            .and_then(VecDeque::pop_front)
+        {
             Some(error) => Err(error),
             None => Ok(inner),
         }
