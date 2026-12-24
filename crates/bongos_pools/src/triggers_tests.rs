@@ -1039,6 +1039,7 @@ mod stop_triggers {
             class: "task".to_string(),
             source,
             evidence: None,
+            extra: bongos_hosted_model::healing::StopExtra::default(),
         }
     }
 

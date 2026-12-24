@@ -77,6 +77,7 @@ pub fn stop_facts(failed: &FailedRun) -> Option<StopFacts> {
             trigger: failed.trigger.clone(),
         },
         evidence: None,
+        extra: bongos_hosted_model::healing::StopExtra::default(),
     })
 }
 

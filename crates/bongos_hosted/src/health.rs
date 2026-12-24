@@ -225,6 +225,7 @@ pub fn health_facts(task: &str, run: Option<&str>, stop: HealthStop, class: &str
         class: class.to_string(),
         source: StopSource::Health(stop),
         evidence: None,
+        extra: bongos_hosted_model::healing::StopExtra::default(),
     }
 }
 

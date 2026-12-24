@@ -783,6 +783,7 @@ fn halt_facts() -> StopFacts {
         class: "task".to_string(),
         source: StopSource::Halt,
         evidence: Some("hosted/evidence-7".to_string()),
+        extra: bongos_hosted_model::healing::StopExtra::default(),
     }
 }
 

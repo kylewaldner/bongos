@@ -1033,6 +1033,7 @@ fn a_halt_alert_files_the_stop_the_give_back_files_for_the_same_run() {
         class: "task".to_string(),
         source: StopSource::Halt,
         evidence: Some(format!("hosted/evidence-{run_id}")),
+        extra: bongos_hosted_model::healing::StopExtra::default(),
     };
     crate::notices::record_run_stop(run_id, give_back.clone());
     let row = AlertRow {

@@ -9,6 +9,7 @@ fn facts(workflow: &str, task: &str, reason: &str, class: &str) -> StopFacts {
         class: class.into(),
         source: StopSource::Halt,
         evidence: None,
+        extra: StopExtra::default(),
     }
 }
 
@@ -39,6 +40,7 @@ fn the_signature_follows_the_four_facts_only() {
         run: Some("7".into()),
         evidence: Some("hosted/evidence-7".into()),
         source: StopSource::Watcher("seen".into()),
+        extra: StopExtra::default(),
     };
     assert_eq!(base.signature(), rebuilt.signature());
     assert_eq!(base.signature().len(), 16);
@@ -242,4 +244,72 @@ fn a_trigger_stop_source_round_trips() {
     let json = serde_json::to_string(&source).unwrap();
     assert_eq!(json, r#"{"trigger":{"trigger":"nightly"}}"#);
     assert_eq!(serde_json::from_str::<StopSource>(&json).unwrap(), source);
+}
+
+#[test]
+fn the_signature_without_a_subject_is_pinned() {
+    // Computed before the subject existed; it must never change.
+    assert_eq!(plain().signature(), "f3f23436382dff20");
+}
+
+#[test]
+fn a_subject_changes_the_signature() {
+    let mut with = plain();
+    with.extra.subject = Some("run:1".into());
+    assert_ne!(with.signature(), plain().signature());
+    // With a subject the workflow and task do not count.
+    let mut other = facts("other", "test", "stalled", "task");
+    other.extra.subject = Some("run:1".into());
+    assert_eq!(with.signature(), other.signature());
+}
+
+#[test]
+fn one_run_from_three_sources_gives_one_signature() {
+    let job = StopFacts::time_limit("9", true, Some("n"), None, StopSource::Halt);
+    let pass = StopFacts::time_limit("9", true, None, None, StopSource::Watcher("w".into()));
+    let health = StopFacts::time_limit(
+        "9",
+        true,
+        Some("n"),
+        Some("build"),
+        StopSource::Health(HealthStop::AttemptsReached),
+    );
+    assert_eq!(job.signature(), pass.signature());
+    assert_eq!(job.signature(), health.signature());
+    assert_eq!(health.task.as_deref(), Some("build"));
+    let plain_run = StopFacts::time_limit("9", false, None, None, StopSource::Halt);
+    assert_ne!(job.signature(), plain_run.signature());
+    assert!(is_time_limit(" Job Time Limit "));
+    assert!(is_time_limit(TIME_LIMIT_REASON));
+    assert!(is_time_limit("job-time-limit"));
+    assert!(is_time_limit("Job_Time_Limit_Reached"));
+    assert!(is_time_limit("job  time   limit"));
+    assert!(!is_time_limit("stalled"));
+}
+
+#[test]
+fn facts_without_extra_deserialize() {
+    let text = "reason = \"stalled\"\nclass = \"task\"\nsource = \"halt\"\n";
+    let parsed: StopFacts = toml::from_str(text).unwrap();
+    assert!(parsed.extra.is_empty());
+    assert!(!toml::to_string(&parsed).unwrap().contains("extra"));
+}
+
+#[test]
+fn sixty_test_lines_cap_to_fifty_and_ten_more() {
+    let lines: Vec<String> = (0..60).map(|n| format!("t{n}")).collect();
+    let (kept, more) = cap_tests(&lines);
+    assert_eq!(kept.len(), ITEM_TESTS_CAP);
+    assert_eq!(more, 10);
+    assert_eq!(kept[0], "t0");
+    assert_eq!(kept[49], "t49");
+}
+
+#[test]
+fn a_long_test_line_is_cut() {
+    let (kept, more) = cap_tests(["x".repeat(300)]);
+    assert_eq!(more, 0);
+    assert_eq!(kept[0], format!("{}...", "x".repeat(TEST_LINE_CHARS)));
+    let (short, _) = cap_tests(["x".repeat(TEST_LINE_CHARS)]);
+    assert_eq!(short[0].len(), TEST_LINE_CHARS);
 }
