@@ -1515,6 +1515,10 @@ pub struct ScratchBuffersSettingsContent {
     ///
     /// Default: 200
     pub quit_notice_chars: Option<usize>,
+    /// Whether saving a scratch buffer asks for a name and keeps it as a note.
+    ///
+    /// Default: true
+    pub save_flow: Option<bool>,
 }
 
 /// Settings for the inbox.
@@ -2855,6 +2859,10 @@ pub struct WorkflowsSettingsContent {
     ///
     /// Default: 7
     pub wait_give_up_days: Option<u32>,
+    /// Whether a workflow may write documents into the project repository and push queue items.
+    ///
+    /// Default: true
+    pub project_writes: Option<bool>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.
     ///

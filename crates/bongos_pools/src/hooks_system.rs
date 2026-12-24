@@ -356,6 +356,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
             max_output_bytes: 10 * 1024 * 1024,
         },
         polls: None,
+        read_roots: Vec::new(),
         state,
         worktree: launch.cwd.clone(),
         // A work directory beside the records is kept from them only by the OS sandbox.

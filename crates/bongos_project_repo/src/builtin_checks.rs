@@ -164,6 +164,8 @@ pub(crate) struct ChangedFile {
     /// From the repository root.
     pub(crate) path: String,
     pub(crate) change: FileChange,
+    /// Its mode in the change (`100644`, `120000` for a symlink, ...); `None` once removed.
+    pub(crate) mode: Option<String>,
     pub(crate) bytes: Option<Vec<u8>>,
 }
 
@@ -190,22 +192,32 @@ impl ChangeFacts {
     ) -> Result<Self> {
         let master = tree_facts(git, repository, master_commit, folders).await?;
         let new = tree_facts(git, repository, treeish, folders).await?;
-        let before: BTreeMap<&str, &str> = master
+        // A file whose mode alone changed (made executable, or a symlink to the same text) is
+        // modified too.
+        let before: BTreeMap<&str, (&str, &str)> = master
             .entries
             .iter()
-            .map(|entry| (entry.path.as_str(), entry.object.as_str()))
+            .map(|entry| {
+                (
+                    entry.path.as_str(),
+                    (entry.mode.as_str(), entry.object.as_str()),
+                )
+            })
             .collect();
         let mut changed: Vec<ChangedFile> = Vec::new();
         let mut objects = Vec::new();
         for entry in &new.entries {
             let change = match before.get(entry.path.as_str()) {
                 None => FileChange::Added,
-                Some(object) if *object != entry.object => FileChange::Modified,
+                Some(&(mode, object)) if mode != entry.mode || object != entry.object => {
+                    FileChange::Modified
+                }
                 Some(_) => continue,
             };
             changed.push(ChangedFile {
                 path: entry.path.clone(),
                 change,
+                mode: Some(entry.mode.clone()),
                 bytes: None,
             });
             objects.push(entry.object.clone());
@@ -224,6 +236,7 @@ impl ChangeFacts {
                 changed.push(ChangedFile {
                     path: entry.path.clone(),
                     change: FileChange::Removed,
+                    mode: None,
                     bytes: None,
                 });
             }

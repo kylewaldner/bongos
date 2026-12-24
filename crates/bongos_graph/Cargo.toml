@@ -46,6 +46,7 @@ tempfile = { workspace = true, optional = true }
 toml.workspace = true
 toml_edit.workspace = true
 util.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
 bongos_project_repo = { workspace = true, features = ["test-support"] }

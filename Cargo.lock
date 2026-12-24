@@ -2026,6 +2026,7 @@ dependencies = [
  "bongos_prompts",
  "bongos_query_replace",
  "bongos_review",
+ "bongos_save_flow",
  "bongos_scratch",
  "bongos_server",
  "bongos_server_model",
@@ -2855,6 +2856,7 @@ dependencies = [
  "toml 0.8.23",
  "toml_edit 0.22.27",
  "util",
+ "uuid",
 ]
 
 [[package]]
@@ -3407,6 +3409,7 @@ dependencies = [
  "bongos_graph_model",
  "bongos_mcp_model",
  "bongos_notes_model",
+ "bongos_project_repo_model",
  "bongos_work_engine",
  "bongos_work_model",
  "bongos_workflow",
@@ -3585,9 +3588,11 @@ dependencies = [
 name = "bongos_notes_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_scratch_model",
  "bongos_work_model",
  "chrono",
  "serde",
+ "sha2",
  "tempfile",
  "toml 0.8.23",
  "url",
@@ -4000,6 +4005,47 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.17",
+]
+
+[[package]]
+name = "bongos_save_flow"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_buffers",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_notes",
+ "bongos_notes_model",
+ "bongos_save_flow_model",
+ "bongos_scratch",
+ "bongos_scratch_model",
+ "bongos_work",
+ "chrono",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "language",
+ "log",
+ "parking_lot",
+ "project",
+ "settings",
+ "tempfile",
+ "text",
+ "theme",
+ "theme_settings",
+ "workspace",
+ "zed_actions",
+]
+
+[[package]]
+name = "bongos_save_flow_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_scratch_model",
 ]
 
 [[package]]
@@ -4752,6 +4798,7 @@ dependencies = [
  "serde",
  "serde_json",
  "settings",
+ "sha2",
  "smol",
  "sysinfo 0.37.2",
  "tempfile",

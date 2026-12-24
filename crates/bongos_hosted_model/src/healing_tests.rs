@@ -233,3 +233,13 @@ fn a_sink_files_a_stop() {
     assert!(first.new && !again.new && !first.person);
     assert_eq!((first.id.as_str(), again.stops), ("f3f23436382dff20", 2));
 }
+
+#[test]
+fn a_trigger_stop_source_round_trips() {
+    let source = StopSource::Trigger {
+        trigger: "nightly".into(),
+    };
+    let json = serde_json::to_string(&source).unwrap();
+    assert_eq!(json, r#"{"trigger":{"trigger":"nightly"}}"#);
+    assert_eq!(serde_json::from_str::<StopSource>(&json).unwrap(), source);
+}

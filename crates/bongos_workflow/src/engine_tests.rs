@@ -474,3 +474,26 @@ fn a_hand_start_with_the_unattended_toggle_off_records_the_start_choice(cx: &mut
         })
     );
 }
+
+#[gpui::test]
+async fn push_queue_item_on_a_run_that_is_not_loaded_is_refused(cx: &mut TestAppContext) {
+    let engine = WorkflowEngine::new(Default::default());
+    let node = NodeKey::new("work", 1);
+    let refusal = cx
+        .update(|cx| {
+            engine.push_queue_item(
+                "run-missing",
+                &node,
+                "work".to_string(),
+                Default::default(),
+                Vec::new(),
+                Vec::new(),
+                cx,
+            )
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(refusal.reason, FailureReason::QueuePushRefused);
+    assert_eq!(refusal.node, Some(node));
+    assert!(refusal.detail.contains("run-missing is not a loaded run"));
+}

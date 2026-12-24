@@ -59,6 +59,7 @@ pub mod run_release;
 pub mod self_healing;
 mod settings;
 mod shows;
+pub mod step_push;
 mod store;
 #[cfg(any(test, feature = "test-support"))]
 pub mod store_test_support;
@@ -68,6 +69,7 @@ pub mod trigger_conditions;
 pub mod trigger_items;
 pub mod trigger_push;
 pub mod trigger_scheduler;
+pub mod trigger_stops;
 pub mod triggers;
 mod triggers_exporter;
 pub mod wait_graph_source;
@@ -249,6 +251,11 @@ fn sync_registration(cx: &mut App) {
     let enabled = PoolsSettings::get_global(cx).enabled;
     ENABLED.store(enabled, Ordering::SeqCst);
     lanes::sync_keys(enabled);
+    if enabled {
+        step_push::follow_project_writes(cx);
+    } else if bongos_workflow::project_writes::queue_push_sink(cx).is_some() {
+        bongos_workflow::project_writes::clear_queue_push_sink(cx);
+    }
     if !enabled || is_registered(cx) {
         return;
     }
@@ -695,6 +702,8 @@ mod self_healing_tests;
 #[cfg(test)]
 mod settings_tests;
 #[cfg(test)]
+mod step_push_tests;
+#[cfg(test)]
 mod trigger_actions_tests;
 #[cfg(test)]
 mod trigger_conditions_tests;
@@ -712,6 +721,8 @@ mod trigger_push_tests;
 mod trigger_scheduler_tests;
 #[cfg(test)]
 mod trigger_settle_tests;
+#[cfg(test)]
+mod trigger_stops_tests;
 #[cfg(test)]
 mod triggers_tests;
 #[cfg(test)]

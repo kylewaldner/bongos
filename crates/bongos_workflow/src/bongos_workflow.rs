@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod admission;
 pub mod agent_confinement;
+pub mod builtin_document_write;
 pub mod builtin_group_give_back;
 pub mod builtin_group_guard;
 pub mod builtin_group_update;
@@ -15,6 +16,7 @@ pub mod builtin_land_group;
 pub mod builtin_merge;
 pub mod builtin_nodes;
 pub mod builtin_publish;
+pub mod builtin_queue_push;
 pub mod builtin_run;
 pub mod builtin_wait;
 pub mod commands;
@@ -26,6 +28,8 @@ pub mod detached;
 pub mod dispatch;
 mod dispatch_agent;
 mod dispatch_program;
+pub mod documents_source;
+pub mod documents_view;
 pub mod engine;
 pub mod env_waits;
 pub mod fan_placement;
@@ -44,6 +48,7 @@ pub mod prereq_waits;
 pub mod process;
 pub mod project_sources;
 mod project_unattended;
+pub mod project_writes;
 pub mod remote;
 pub mod repo_access;
 pub mod repo_trees;
@@ -161,6 +166,8 @@ fn init_test_job_roots() {
 #[cfg(test)]
 mod admission_tests;
 #[cfg(test)]
+mod builtin_document_write_tests;
+#[cfg(test)]
 mod builtin_group_give_back_tests;
 #[cfg(test)]
 mod builtin_group_guard_tests;
@@ -171,6 +178,8 @@ mod builtin_land_group_tests;
 #[cfg(test)]
 mod builtin_publish_tests;
 #[cfg(test)]
+mod builtin_queue_push_tests;
+#[cfg(test)]
 mod builtin_run_tests;
 #[cfg(test)]
 mod builtin_wait_tests;
@@ -180,6 +189,8 @@ mod definitions_tests;
 mod dispatch_flow_tests;
 #[cfg(test)]
 mod dispatch_tests;
+#[cfg(test)]
+mod documents_view_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
@@ -194,6 +205,8 @@ mod gate_policy_tests;
 mod graph_edits_tests;
 #[cfg(test)]
 mod handover_tests;
+#[cfg(test)]
+mod hosted_documents_source_tests;
 #[cfg(test)]
 mod instances_tests;
 #[cfg(test)]
@@ -210,6 +223,10 @@ mod policy_runtime_tests;
 mod prereq_waits_tests;
 #[cfg(test)]
 mod program_tests;
+#[cfg(test)]
+mod project_writes_tests;
+#[cfg(test)]
+mod readme_tests;
 #[cfg(test)]
 mod repo_access_tests;
 #[cfg(test)]

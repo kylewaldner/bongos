@@ -26,7 +26,7 @@ fn later(hours: i64) -> DateTime<Utc> {
 /// The other process's store over the same folder, with its own clock at `now`.
 fn other_process(env: &Env, now: DateTime<Utc>) -> NoteStore {
     let clock: Arc<dyn ScratchClock> = Arc::new(TestClock(Mutex::new(now)));
-    let (store, _) = NoteStore::open(env.dirs.clone(), clock).expect("the other store opens");
+    let (store, _) = NoteStore::open(env.dirs.clone(), clock, &[]).expect("the other store opens");
     store
 }
 
@@ -35,7 +35,7 @@ fn write_from_other_process(env: &Env, id: &NoteId, text: &str, now: DateTime<Ut
     let mut store = other_process(env, now);
     let (_, print) = store.read_note(id).expect("the note has a file");
     let outcome = store
-        .write_note(id, text, now, Some(&print))
+        .write_note(id, text, now, Some(&print), None)
         .expect("the other process writes");
     assert!(matches!(outcome, WriteOutcome::Written(_)), "{outcome:?}");
 }
@@ -124,6 +124,34 @@ async fn a_refused_write_keeps_both_texts_as_two_notes(cx: &mut gpui::TestAppCon
 }
 
 #[gpui::test]
+async fn a_conflict_copy_gets_the_next_free_name(cx: &mut gpui::TestAppContext) {
+    let mut env = setup(cx).await;
+    let (view, id) = written_note(&mut env, "shopping\nmilk");
+    assert_eq!(
+        env.entry(&id).and_then(|entry| entry.name).as_deref(),
+        Some("scratch-1")
+    );
+    let held = env.new_note();
+    assert_eq!(env.tab_text(&held), "scratch-2", "held, not written");
+    write_from_other_process(&env, &id, "shopping\neggs", later(1));
+
+    env.type_text(&view, " and bread");
+    env.advance(DELAY);
+
+    let copy = env.id(&view);
+    assert_ne!(copy, id);
+    assert_eq!(env.tab_text(&view), "scratch-3");
+    assert_eq!(
+        env.entry(&copy).and_then(|entry| entry.name).as_deref(),
+        Some("scratch-3")
+    );
+    assert_eq!(
+        env.entry(&id).and_then(|entry| entry.name).as_deref(),
+        Some("scratch-1")
+    );
+}
+
+#[gpui::test]
 async fn the_conflict_copy_keeps_its_tab_title_and_focus(cx: &mut gpui::TestAppContext) {
     let mut env = setup(cx).await;
     let (view, id) = written_note(&mut env, "plans\nmonday");
@@ -141,7 +169,11 @@ async fn the_conflict_copy_keeps_its_tab_title_and_focus(cx: &mut gpui::TestAppC
         Some(view.clone()),
         "the same tab is active"
     );
-    assert_eq!(env.tab_text(&view), "plans");
+    assert_eq!(
+        env.tab_text(&view),
+        "scratch-2",
+        "the copy has the next free name"
+    );
     assert_eq!(env.buffer(&view), buffer, "the same buffer");
     let editor = env.editor(&view);
     assert!(

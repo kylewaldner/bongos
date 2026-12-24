@@ -804,7 +804,7 @@ fn a_cleared_parameterized_node_passes_with_the_note_and_the_cleared_tests() {
     let record = cleared_record("1", Some("7"));
     let cleared = crate::workflow_node::cleared_verdict(&record).expect("cleared");
     assert_eq!(cleared.tests, ["tests: t::a (7)"]);
-    let result = crate::workflow_node::node_result(&[failed_result("1")], &[record]);
+    let result = crate::workflow_node::node_result(&[failed_result("1")], &[record], &[]);
     assert_eq!(result["verdict"], "pass", "{result}");
     assert_eq!(result["failing"], serde_json::json!([]), "{result}");
     assert_eq!(
@@ -819,12 +819,13 @@ fn a_cleared_parameterized_node_passes_with_the_note_and_the_cleared_tests() {
 }
 
 #[test]
-fn an_uncleared_or_whole_run_record_routes_as_before() {
+fn an_uncleared_record_or_a_whole_run_without_its_decl_routes_as_before() {
     use bongos_checks_model::flaky::TestVerdict;
-    // A whole run cleared by its reruns: its row decides, the node's route is unchanged.
+    // A whole run is no parameterized clearing, and without its decl the node cannot judge it
+    // cleared: the route is unchanged.
     let whole = cleared_record("1", None);
     assert_eq!(crate::workflow_node::cleared_verdict(&whole), None);
-    let result = crate::workflow_node::node_result(&[failed_result("1")], &[whole]);
+    let result = crate::workflow_node::node_result(&[failed_result("1")], &[whole], &[]);
     assert_eq!(result["verdict"], "fail", "{result}");
     assert_eq!(result["failing"], serde_json::json!(["tests"]), "{result}");
     assert_eq!(result["summary"], "0 of 1 checks passed", "{result}");
@@ -834,7 +835,100 @@ fn an_uncleared_or_whole_run_record_routes_as_before() {
     regressed.flaky.as_mut().unwrap().tests[0].verdict =
         TestVerdict::Regression { rerun: "r2".into() };
     assert_eq!(crate::workflow_node::cleared_verdict(&regressed), None);
-    let result = crate::workflow_node::node_result(&[failed_result("2")], &[regressed]);
+    let result = crate::workflow_node::node_result(&[failed_result("2")], &[regressed], &[]);
     assert_eq!(result["verdict"], "fail", "{result}");
     assert!(result.get("cleared").is_none(), "{result}");
+}
+
+fn failed_run(
+    id: &str,
+    verdicts: Vec<(&str, bongos_checks_model::flaky::TestVerdict)>,
+) -> (
+    Vec<crate::engine::CheckResult>,
+    Vec<bongos_checks_model::evidence::EvidenceRecord>,
+) {
+    let mut record = flaky_record(id, verdicts);
+    record.variant.scope = bongos_checks_model::evidence::Scope::Unscoped;
+    record.failing = vec!["t::a".into()];
+    let results = vec![crate::engine::CheckResult {
+        check: "tests".into(),
+        verdict: bongos_checks_model::verdict::Verdict::Fail,
+        record_id: Some(id.into()),
+    }];
+    (results, vec![record])
+}
+
+#[test]
+fn a_node_whose_only_failure_was_cleared_as_a_flaky_passes() {
+    use bongos_checks_model::flaky::TestVerdict;
+    // The decl the fixed `node_result` will take is `tests`, unscoped, so the record is whole.
+    let decl = toml::from_str::<bongos_checks_model::decl::CheckDecl>(
+        "name = \"tests\"\ncommand = [\"t\"]\n",
+    )
+    .unwrap();
+    let (results, records) = failed_run(
+        "1",
+        vec![(
+            "t::a",
+            TestVerdict::Known {
+                reruns: vec!["r1".into()],
+            },
+        )],
+    );
+    let out = crate::workflow_node::node_result(&results, &records, std::slice::from_ref(&decl));
+    assert_eq!(out["verdict"], "pass", "{out}");
+    assert!(out["summary"].as_str().unwrap().contains("flaky"), "{out}");
+}
+
+#[test]
+fn a_node_still_fails_when_the_flaky_clearing_is_blocked() {
+    let decl = toml::from_str::<bongos_checks_model::decl::CheckDecl>(
+        "name = \"tests\"\ncommand = [\"t\"]\n",
+    )
+    .unwrap();
+    use bongos_checks_model::flaky::TestVerdict;
+    // A regression blocks accepting.
+    let (results, records) = failed_run(
+        "2",
+        vec![("t::a", TestVerdict::Regression { rerun: "r2".into() })],
+    );
+    let out = crate::workflow_node::node_result(&results, &records, std::slice::from_ref(&decl));
+    assert_eq!(out["verdict"], "fail", "{out}");
+    // A partly cleared record (a second failing test is not cleared) stays a fail.
+    let (results, mut records) = failed_run(
+        "3",
+        vec![(
+            "t::a",
+            TestVerdict::Known {
+                reruns: vec!["r1".into()],
+            },
+        )],
+    );
+    records[0].failing = vec!["t::a".into(), "t::b".into()];
+    let out = crate::workflow_node::node_result(&results, &records, std::slice::from_ref(&decl));
+    assert_eq!(out["verdict"], "fail", "{out}");
+    // A first-time flaky past the cap (not accepted) blocks too.
+    let (results, records) = failed_run(
+        "4",
+        vec![(
+            "t::a",
+            TestVerdict::NotAccepted {
+                why: "past the first-time cap".into(),
+            },
+        )],
+    );
+    let out = crate::workflow_node::node_result(&results, &records, std::slice::from_ref(&decl));
+    assert_eq!(out["verdict"], "fail", "{out}");
+}
+
+#[test]
+fn a_node_with_a_plain_failure_fails() {
+    let decl = toml::from_str::<bongos_checks_model::decl::CheckDecl>(
+        "name = \"tests\"\ncommand = [\"t\"]\n",
+    )
+    .unwrap();
+    let (results, mut records) = failed_run("5", vec![]);
+    records[0].flaky = None;
+    let out = crate::workflow_node::node_result(&results, &records, std::slice::from_ref(&decl));
+    assert_eq!(out["verdict"], "fail", "{out}");
 }

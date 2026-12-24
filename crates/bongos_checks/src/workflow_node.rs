@@ -38,9 +38,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use bongos_checks_model::bundle::{BundleOutput, EvidenceBundle, Fit};
-use bongos_checks_model::decl::FlakyPolicy;
+use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{
-    EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind,
+    EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind, cleared_fail,
 };
 use bongos_checks_model::flaky::{self, FlakeHistory, Registry};
 use bongos_checks_model::section::Live;
@@ -586,6 +586,13 @@ impl DetachedBuiltin for ChecksNode {
             )));
         };
         let clock = engine.read(cx).clock.clone();
+        let decls: Vec<CheckDecl> = prepared
+            .task
+            .set
+            .judged()
+            .iter()
+            .map(|row| row.decl.clone())
+            .collect();
         let evidence_bytes = self.evidence_bytes.load(Ordering::Relaxed);
         cx.spawn(async move |cx| {
             let mut timer = clock.sleep(limit).fuse();
@@ -645,7 +652,7 @@ impl DetachedBuiltin for ChecksNode {
                 }
             };
             let result = match ended {
-                None => node_result(&results, &records),
+                None => node_result(&results, &records, &decls),
                 Some(Outcome::NoVerdict(summary)) => no_verdict_output(&summary),
                 Some(Outcome::Failed(detail)) => return failed(detail),
             };
@@ -1204,7 +1211,24 @@ impl Worker {
                     .ok()
             })
             .unwrap_or_default();
-        let result = node_result(&job.results, &records);
+        let decls: Vec<CheckDecl> = job
+            .task_id
+            .as_deref()
+            .and_then(|task_id| {
+                self.engine
+                    .read_with(cx, |engine, cx| engine.task(task_id, cx))
+                    .ok()
+                    .flatten()
+            })
+            .map(|task| {
+                task.set
+                    .judged()
+                    .iter()
+                    .map(|row| row.decl.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let result = node_result(&job.results, &records, &decls);
         self.report(&job, Ok(result));
     }
 
@@ -1255,13 +1279,16 @@ fn no_verdict(summary: &str) -> Outcome {
 /// `failing` names the checks that did not pass, `evidence` the records, and `summary` says why
 /// there was no verdict, or how many checks passed.
 ///
-/// A parameterized fail whose flaky reruns cleared it ([`cleared_verdict`]) counts as a pass: the
-/// flaky note goes in `summary` and each cleared test in the optional `cleared` list.
-pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value {
-    let record_of = |result: &CheckResult| {
-        let id = result.record_id.as_deref()?;
-        records.iter().find(|record| record.id == id)
-    };
+/// A fail whose flaky reruns cleared it counts as a pass: a parameterized one ([`cleared_verdict`])
+/// and a whole run whose record clears (`cleared_fail`, with the check's decl in `decls`). The
+/// flaky note goes in `summary` and each cleared parameterized test in the optional `cleared`
+/// list.
+pub fn node_result(
+    results: &[CheckResult],
+    records: &[EvidenceRecord],
+    decls: &[CheckDecl],
+) -> Value {
+    let record_of = |result: &CheckResult| results_record(records, result);
     let cleared_of: Vec<Option<Cleared>> = results
         .iter()
         .map(|result| {
@@ -1270,11 +1297,23 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
                 .flatten()
         })
         .collect();
-    let owned: Vec<CheckResult> = results
+    // A failed result whose record's failures were all cleared as registered flakes is satisfied.
+    let whole_cleared = |result: &CheckResult| {
+        result.verdict == Verdict::Fail
+            && record_of(result)
+                .zip(decls.iter().find(|decl| decl.name == result.check))
+                .is_some_and(|(record, decl)| cleared_fail(decl, record))
+    };
+    let cleared_flags: Vec<bool> = results
         .iter()
         .zip(&cleared_of)
+        .map(|(result, cleared)| cleared.is_some() || whole_cleared(result))
+        .collect();
+    let owned: Vec<CheckResult> = results
+        .iter()
+        .zip(&cleared_flags)
         .map(|(result, cleared)| CheckResult {
-            verdict: if cleared.is_some() {
+            verdict: if *cleared {
                 Verdict::Pass
             } else {
                 result.verdict.clone()
@@ -1330,9 +1369,17 @@ pub fn node_result(results: &[CheckResult], records: &[EvidenceRecord]) -> Value
                 .count();
             let mut summary = format!("{passed} of {} checks passed", results.len());
             let mut notes: Vec<String> = Vec::new();
-            for cleared in cleared_of.iter().flatten() {
-                let note = format!("{}: {}", cleared.check, cleared.note);
-                if !notes.contains(&note) {
+            for (result, _) in results
+                .iter()
+                .zip(&cleared_flags)
+                .filter(|(_, cleared)| **cleared)
+            {
+                let note = record_of(result)
+                    .and_then(|record| record.flaky.as_ref().map(|outcome| outcome.note()))
+                    .filter(|note| !note.is_empty())
+                    .map(|note| format!("{}: {note}", result.check))
+                    .unwrap_or_default();
+                if !note.is_empty() && !notes.contains(&note) {
                     notes.push(note);
                 }
             }
@@ -1376,7 +1423,8 @@ pub struct Cleared {
 }
 
 /// The cleared flakes of `record` when it is a parameterized fail whose flaky outcome clears every
-/// failing test; `None` for anything else, a whole run included (its row decides, not its node).
+/// failing test; `None` for anything else, a whole run included (`node_result` clears a whole run
+/// itself through `cleared_fail`).
 pub fn cleared_verdict(record: &EvidenceRecord) -> Option<Cleared> {
     let params = record.variant.params.as_ref()?;
     let outcome = record.flaky.as_ref()?;
@@ -1403,6 +1451,14 @@ pub fn cleared_verdict(record: &EvidenceRecord) -> Option<Cleared> {
         note: outcome.note(),
         tests,
     })
+}
+
+fn results_record<'a>(
+    records: &'a [EvidenceRecord],
+    result: &CheckResult,
+) -> Option<&'a EvidenceRecord> {
+    let id = result.record_id.as_deref()?;
+    records.iter().find(|record| record.id == id)
 }
 
 /// The flaky note of `check`: that of its latest record whose reruns cleared its failing tests.

@@ -60,6 +60,9 @@ pub struct WorkflowsSettings {
     /// `github_lanes.fan_out_checks`: while on, validation lets a program node spread (the
     /// spread kinds and their limits are checked).
     pub fan_out_checks: bool,
+    /// `workflows.project_writes`: whether workflows may write documents and push queue items
+    /// (default true).
+    pub project_writes: bool,
 }
 
 impl WorkflowsSettings {
@@ -104,6 +107,7 @@ impl Default for WorkflowsSettings {
                 codex_state_paths: vec!["~/.codex".to_string()],
             },
             env_waits: true,
+            project_writes: true,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
@@ -154,6 +158,7 @@ impl Settings for WorkflowsSettings {
                 .as_ref()
                 .and_then(|lanes| lanes.fan_out_checks)
                 .unwrap_or(true),
+            project_writes: workflows.project_writes.unwrap_or(true),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),
                 PatternList::new(secrets::UNATTENDED_LIST, &unattended_patterns),

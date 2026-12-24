@@ -228,7 +228,7 @@ fn as_time(seconds: u64) -> Option<DateTime<Utc>> {
 
 /// The result a run's conclusion gives: `None` for one that neither succeeded nor failed (a
 /// cancel, a skip).
-fn run_result(run: &RunInfo) -> Option<RunResult> {
+pub(crate) fn run_result(run: &RunInfo) -> Option<RunResult> {
     match run.conclusion.as_deref()? {
         "success" => Some(RunResult::Succeeded),
         "failure" | "timed_out" => Some(RunResult::Failed),
@@ -250,6 +250,8 @@ pub struct PassSweep {
     pub tasks: Arc<Vec<TaskFacts>>,
     pub tolerance_minutes: u32,
     pub zone: Zone,
+    /// Where the pass's own trigger runs that read failed are filed as stops.
+    pub stops: crate::trigger_stops::PassStops,
 }
 
 impl PassSweep {
@@ -499,10 +501,19 @@ impl PassSweep {
 
 impl TriggerSweep for PassSweep {
     fn due(&mut self, now: u64) -> Result<Vec<DueTrigger>, String> {
-        self.due_in(&SweepInput { now, runs: None })
+        self.due_in(&SweepInput {
+            now,
+            runs: None,
+            own_runs: &BTreeMap::new(),
+        })
     }
 
     fn due_in(&mut self, input: &SweepInput) -> Result<Vec<DueTrigger>, String> {
+        // The pass's own trigger runs that read failed are filed as stops; a listing cut short
+        // judges nothing.
+        if let Some(runs) = input.runs {
+            self.stops.file(runs, input.own_runs);
+        }
         let now = input.now;
         let at = i64::try_from(now)
             .ok()
@@ -669,12 +680,13 @@ impl TriggerEffects for PassEffects {
 
 /// What the pass sweeps over: the declarations in `request`, the remote marks and queues over its
 /// authority, the remotes of its declared repositories and the secret patterns a pushed item must
-/// not match.
+/// not match; its own trigger runs that read failed are filed through `stops`.
 pub fn pass_triggers(
     request: PassTriggersRequest,
     limits: TriggerLimits,
     remotes: BTreeMap<String, PushRemote>,
     secret_patterns: Vec<String>,
+    stops: crate::trigger_stops::StopGate,
     background: &gpui::BackgroundExecutor,
 ) -> PassTriggers {
     let decls = bongos_pools_model::parse_triggers(&request.triggers_text)
@@ -722,12 +734,38 @@ pub fn pass_triggers(
             tasks: Arc::new(request.tasks),
             tolerance_minutes: limits.tolerance_minutes,
             zone: Zone::Local,
+            stops: crate::trigger_stops::PassStops::new(stops),
         }),
         effects: Box::new(PassEffects {
             marks,
             queues,
             checks,
         }),
+    }
+}
+
+/// The gate the pass of `request` files its own failed trigger runs through:
+/// `workflows.project_writes`, and the stop sink under the project's `[self_healing]` table (none
+/// while either is off, so the queues are not even asked for).
+pub fn pass_stop_gate(
+    request: &PassTriggersRequest,
+    cx: &mut App,
+) -> crate::trigger_stops::StopGate {
+    let project_writes = bongos_workflow::WorkflowsSettings::try_get(cx)
+        .is_some_and(|settings| settings.project_writes);
+    let sink = if project_writes && request.self_healing.enabled {
+        bongos_lanes::github_host::stop_sink(
+            &request.project,
+            &request.self_healing,
+            request.unattended_approvals,
+            cx,
+        )
+    } else {
+        None
+    };
+    crate::trigger_stops::StopGate {
+        sink,
+        project_writes,
     }
 }
 
@@ -758,11 +796,13 @@ pub fn install(cx: &mut App) {
                     )
                 })
                 .collect();
+            let stops = pass_stop_gate(&request, cx);
             Some(pass_triggers(
                 request,
                 limits,
                 remotes,
                 secret_patterns,
+                stops,
                 cx.background_executor(),
             ))
         }),

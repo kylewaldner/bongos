@@ -328,6 +328,8 @@ pub struct ProgramNode {
     pub scratch: PathBuf,
     /// Directories the node declared it writes, besides its worktree and scratch.
     pub declared_dirs: Vec<PathBuf>,
+    /// Read-only directories the script is pointed at (the run's documents view); never writable.
+    pub read_roots: Vec<PathBuf>,
     /// Whether the script may write its worktree.
     pub tree_access: TreeAccess,
     /// What git the script gets in its worktree.
@@ -987,6 +989,12 @@ impl ProgramRunner {
             .map_err(|detail| refuse(FailureReason::PermissionDenied, detail))?;
         let confinement = Confinement::build(&node.declaration(), &node.host_git)
             .map_err(|error| refuse(FailureReason::PermissionDenied, error.to_string()))?;
+        if let Err(detail) =
+            crate::documents_view::check_read_roots(&node.read_roots, confinement.writable_roots())
+        {
+            finish_confinement(&confinement);
+            return Err(refuse(FailureReason::PermissionDenied, detail));
+        }
         let spawned = match self.spawn(run, key, &node, &dir, number, &confinement) {
             Ok(spawned) => spawned,
             Err(failure) => {
@@ -1090,13 +1098,16 @@ impl ProgramRunner {
             .map_err(|error| io(&state_file, error))?;
         // The shim refuses writes outside the writable roots and to the read-only masks; the OS
         // sandbox enforces both.
-        let policy = json!({
+        let mut policy = json!({
             "commands": node.permissions.commands,
             "network": node.permissions.network,
             "writable": confinement.writable_roots(),
             "masks": confinement.masks(),
             "denials_fd": DENIALS_FD,
         });
+        if !node.read_roots.is_empty() {
+            policy["readable"] = json!(node.read_roots);
+        }
         fs::write(
             &policy_file,
             serde_json::to_string_pretty(&policy).unwrap_or_default(),

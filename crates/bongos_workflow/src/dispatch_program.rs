@@ -75,8 +75,22 @@ pub(crate) fn program_settings(
     inputs: &[bongos_workflow_model::inputs::Input],
     state: &bongos_workflow_model::RunState,
 ) -> toml::Table {
+    program_settings_in(with, inputs, state, None)
+}
+
+/// [`program_settings`] of a run whose directory is `run_dir`: with a documents view there, the
+/// `documents.*` names are filled too.
+pub(crate) fn program_settings_in(
+    with: &toml::Table,
+    inputs: &[bongos_workflow_model::inputs::Input],
+    state: &bongos_workflow_model::RunState,
+    run_dir: Option<&std::path::Path>,
+) -> toml::Table {
     let mut scope = crate::task_link::prompt_scope(inputs);
     crate::dispatch_agent::add_results(&mut scope, state);
+    if let Some(run_dir) = run_dir {
+        crate::documents_view::add_run_view_to_scope(&mut scope, run_dir);
+    }
     expand_with(with, &scope, false).unwrap_or_else(|_| with.clone())
 }
 
@@ -211,7 +225,12 @@ impl NodeKind for ProgramNodes {
                 (tree.repo.clone(), path)
             })
             .collect();
-        let settings = program_settings(&definition_node.with, &binding.inputs, node.state);
+        let settings = program_settings_in(
+            &definition_node.with,
+            &binding.inputs,
+            node.state,
+            Some(&binding.run_dir),
+        );
         let paths = Paths {
             worktree: worktree.clone(),
             scratch: scratch.clone(),
@@ -279,6 +298,7 @@ impl NodeKind for ProgramNodes {
             // The lane's named directories are the only ones a program writes besides its tree and
             // scratch.
             declared_dirs: binding.setup.writable_dirs(),
+            read_roots: crate::documents_view::run_read_roots(&binding.run_dir),
             tree_access: tree_access(binding),
             tree_git,
             host_git,

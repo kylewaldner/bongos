@@ -710,6 +710,7 @@ fn a_confined_try_gets_the_confinement_line_and_its_scratch() {
         tree_git: TreeGit::None,
         host_git: HostGit::default(),
         state_paths: vec!["~/.codex".to_string()],
+        read_roots: Vec::new(),
     });
     runner.start("run-1", &key(), 1, codex_node).unwrap();
     let deadline = Instant::now() + Duration::from_secs(20);

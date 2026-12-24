@@ -167,12 +167,29 @@ pub fn slack_post_output(line: usize) -> Vec<OutputField> {
     ]
 }
 
+/// The fixed output of a `document-write` node, on `line`: `document`, the table of the landed
+/// document's `path`, `commit` and `replaced`, as data.
+pub fn document_write_output(line: usize) -> Vec<OutputField> {
+    vec![fixed_field(line, "document", FieldType::Data)]
+}
+
+/// The fixed output of a `queue-push` node, every field on `line`: the pushed `item`'s reference
+/// and `duplicate` (whether the push folded into an item already queued), as data.
+pub fn queue_push_output(line: usize) -> Vec<OutputField> {
+    vec![
+        fixed_field(line, "item", FieldType::Text),
+        fixed_field(line, "duplicate", FieldType::Data),
+    ]
+}
+
 /// The fixed output of the shipped program `program`, when it has one.
 pub fn fixed_output(program: &str, line: usize) -> Option<Vec<OutputField>> {
     match program {
         CHECKS_PROGRAM => Some(checks_output(line)),
         SLACK_READ_PROGRAM => Some(slack_read_output(line)),
         SLACK_POST_PROGRAM => Some(slack_post_output(line)),
+        crate::validate::DOCUMENT_WRITE => Some(document_write_output(line)),
+        crate::validate::QUEUE_PUSH => Some(queue_push_output(line)),
         _ => None,
     }
 }

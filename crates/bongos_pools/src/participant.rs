@@ -349,8 +349,18 @@ impl WriterParticipant for PoolsParticipant {
         if let Some(remotes) = cx.try_global::<crate::queues::RemoteQueues>().cloned() {
             remotes.set(&project, remote_queues.clone());
         }
-        let triggers =
-            self.triggers_of(&project, writer.as_ref(), remote.clone(), remote_queues, cx);
+        // The hosted settings of the verified commit, which the triggers' stop gate reads when
+        // this process never loaded them otherwise (a window or host that ran no `github`
+        // verb), so a failed trigger run is filed under the project's own `[self_healing]`.
+        let commit_hosted: CommitHosted = Rc::default();
+        let triggers = self.triggers_of(
+            &project,
+            writer.as_ref(),
+            remote.clone(),
+            remote_queues,
+            commit_hosted.clone(),
+            cx,
+        );
         let start_cx = cx.to_async();
         cx.foreground_executor()
             .spawn(async move {
@@ -374,6 +384,8 @@ impl WriterParticipant for PoolsParticipant {
                                 let changed = changed.clone();
                                 Rc::new(move |texts: &CommitTexts| {
                                     changed(texts);
+                                    *commit_hosted.borrow_mut() =
+                                        hosted_settings_of(texts.hosted.as_deref());
                                     triggers.set_text(&texts.triggers);
                                     // A newly declared condition stores its value now, without
                                     // firing.
@@ -461,6 +473,7 @@ impl PoolsParticipant {
         writer: Option<&Arc<StateWriter>>,
         remote: Option<RemoteAuthority>,
         remote_queues: Option<Arc<RemoteQueueStore>>,
+        commit_hosted: CommitHosted,
         cx: &App,
     ) -> Option<(TriggerBook, MakeTriggers)> {
         let wiring = self.triggers.clone()?;
@@ -509,6 +522,16 @@ impl PoolsParticipant {
             }
         });
         let make: MakeTriggers = Box::new(move |starts| {
+            // A failed trigger run is filed as a stop under the project's hosted settings as last
+            // read here, as the app's other stops are; where no `github` verb read them, under
+            // those of the verified commit the triggers were read from.
+            let stop_gate = crate::trigger_stops::app_stop_gate(
+                project.clone(),
+                Rc::new(move |project, cx| {
+                    bongos_lanes::github_host::last_hosted_settings(project, cx)
+                        .or_else(|| commit_hosted.borrow().clone())
+                }),
+            );
             let triggers = Triggers::new(TriggersParts {
                 project,
                 writer,
@@ -539,6 +562,7 @@ impl PoolsParticipant {
                 )));
             }
             triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
+            triggers.set_stop_gate(stop_gate);
             // Under a hosted job only the dispatcher pass sweeps the timers.
             triggers.set_hosted_role(crate::HostedRole::from_value(
                 std::env::var(crate::HOSTED_ROLE_VARIABLE).ok().as_deref(),
@@ -715,6 +739,18 @@ impl PartialEq for CommitPin {
     fn eq(&self, other: &CommitPin) -> bool {
         self.path == other.path
     }
+}
+
+/// The hosted settings of the last commit the triggers were read from; `None` when it has no
+/// `github/github.toml` or the file does not parse.
+type CommitHosted = Rc<std::cell::RefCell<Option<bongos_hosted_model::HostedSettings>>>;
+
+/// The hosted settings of a commit's `github/github.toml` text; `None` for no file or one that
+/// does not parse.
+pub(crate) fn hosted_settings_of(
+    text: Option<&str>,
+) -> Option<bongos_hosted_model::HostedSettings> {
+    bongos_hosted_model::HostedSettings::parse(text?).ok()
 }
 
 /// Reads [`CommitTexts`] of a commit.

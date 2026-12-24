@@ -692,6 +692,9 @@ pub fn is_retried(reason: FailureReason) -> bool {
             | FailureReason::GraphEditRefused
             | FailureReason::PartlyMerged
             | FailureReason::PoolRefused
+            | FailureReason::DocumentRefused
+            | FailureReason::DocumentConflict
+            | FailureReason::QueuePushRefused
     )
 }
 
