@@ -908,6 +908,7 @@ impl CheckRun {
             parts: Vec::new(),
             flaky: None,
             origin: None,
+            project_run: None,
             output: Output::Path(folder.to_string_lossy().into_owned()),
             cut: 0,
         }

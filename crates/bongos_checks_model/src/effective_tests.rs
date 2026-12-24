@@ -1,7 +1,9 @@
 use bongos_project_repo_model::{DefinitionTree, RelPath};
 
 use crate::decl::Inherit;
-use crate::effective::{Applicability, EffectiveSet, NamedSets, Row, Source, effective_set};
+use crate::effective::{
+    Applicability, EffectiveSet, NamedSets, Row, Source, effective_set, run_set,
+};
 
 const RUST_SET: &str = include_str!("../test-fixtures/rust.toml");
 
@@ -546,4 +548,38 @@ fn named_sets_are_named_by_file_and_report_broken_files() {
     assert_eq!(sets.findings[0].line, Some(2));
     assert!(sets.findings[1].message.contains("also defined by"));
     assert_eq!(sets.get("rust").unwrap().closing[0].name, "tests-full");
+}
+
+#[test]
+fn run_set_dedupes_check_and_closing_by_name() {
+    let sets = NamedSets::parse([(
+        "checks/sets/merge.toml",
+        "[[check]]\nname = \"a\"\ncommand = [\"x\"]\n\n\
+         [[check]]\nname = \"b\"\ncommand = [\"x\"]\n\n\
+         [[closing]]\nname = \"a\"\ncommand = [\"y\"]\n\n\
+         [[closing]]\nname = \"c\"\ncommand = [\"x\"]\n",
+    )]);
+    let set = run_set(&sets, "merge").unwrap();
+    assert_eq!(set.applicability, Applicability::Checks);
+    assert!(!set.is_group);
+    assert!(set.closing.is_empty());
+    let names: Vec<_> = set.rows.iter().map(|row| row.decl.name.as_str()).collect();
+    assert_eq!(names, ["a", "b", "c"]);
+    for row in &set.rows {
+        assert_eq!(
+            row.source,
+            Source::Set {
+                set: "merge".to_string()
+            }
+        );
+    }
+}
+
+#[test]
+fn run_set_of_an_empty_set_has_no_checks_and_an_unknown_name_is_none() {
+    let sets = NamedSets::parse([("checks/sets/empty.toml", "")]);
+    let set = run_set(&sets, "empty").unwrap();
+    assert_eq!(set.applicability, Applicability::NoChecks);
+    assert!(set.rows.is_empty());
+    assert!(run_set(&sets, "nope").is_none());
 }

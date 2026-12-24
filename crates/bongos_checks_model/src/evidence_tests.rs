@@ -64,6 +64,7 @@ pub(crate) fn record(check: &str, id: &str, scope: Scope) -> EvidenceRecord {
         parts: Vec::new(),
         flaky: None,
         origin: None,
+        project_run: None,
         output: Output::Path("/o".to_string()),
         cut: 0,
     }
@@ -1045,4 +1046,39 @@ fn flaky_a_newer_narrow_pass_does_not_hide_a_regression_from_the_accepting_check
         row_status(&rows[0], &records, &cur, &rows, "t1"),
         RowStatus::Failing
     );
+}
+
+#[test]
+fn a_record_of_a_project_run_satisfies_no_row() {
+    let row = row("");
+    let mut project = record("tests", "1", Scope::Unscoped);
+    project.project_run = Some("run-1".to_string());
+    assert!(!project.counts_for_rows());
+    assert_eq!(
+        status(&row, std::slice::from_ref(&project)),
+        RowStatus::Missing
+    );
+    let plain = record("tests", "2", Scope::Unscoped);
+    assert!(plain.counts_for_rows());
+    assert!(matches!(
+        status(&row, &[project, plain]),
+        RowStatus::Satisfied { .. }
+    ));
+}
+
+#[test]
+fn project_run_round_trips_and_an_old_record_parses_without_it() {
+    let plain = record("tests", "1", Scope::Unscoped);
+    let json = serde_json::to_value(&plain).unwrap();
+    assert!(json.get("project_run").is_none());
+    let back: EvidenceRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(back, plain);
+    assert_eq!(back.project_run, None);
+
+    let mut project = plain.clone();
+    project.project_run = Some("run-1".to_string());
+    let json = serde_json::to_string(&project).unwrap();
+    let back: EvidenceRecord = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, project);
+    assert_eq!(back.digest, plain.digest);
 }

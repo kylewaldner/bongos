@@ -163,6 +163,10 @@ pub struct EvidenceRecord {
     /// `Some` for a run made on another host's request, which never satisfies a row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// `Some(run id)` for a run made for a project run rather than a task, which never satisfies
+    /// a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_run: Option<String>,
     pub output: Output,
     /// Bytes cut from the middle of the output.
     #[serde(default)]
@@ -174,10 +178,10 @@ impl EvidenceRecord {
         self.ended.is_some()
     }
 
-    /// Whether the record can count for or against a task row: neither parameterized nor run
-    /// on another host's request.
+    /// Whether the record can count for or against a task row: neither parameterized, nor run
+    /// on another host's request, nor made for a project run.
     pub fn counts_for_rows(&self) -> bool {
-        self.variant.params.is_none() && self.origin.is_none()
+        self.variant.params.is_none() && self.origin.is_none() && self.project_run.is_none()
     }
 }
 
