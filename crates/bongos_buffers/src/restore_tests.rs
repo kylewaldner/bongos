@@ -392,7 +392,10 @@ async fn a_record_written_with_restore_unsaved_buffers_off_holds_no_text(cx: &mu
     world.restore().await;
     let rows = world.cx.update(|_, cx| crate::restore::hidden_rows(cx));
     assert_eq!(rows.len(), 1);
-    assert!(rows[0].record.contains("edited a"), "the text is kept while on");
+    assert!(
+        rows[0].record.contains("edited a"),
+        "the text is kept while on"
+    );
 
     set_restore_unsaved(&mut world.cx, false);
     let rows = world.cx.update(|_, cx| crate::restore::hidden_rows(cx));
