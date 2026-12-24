@@ -355,7 +355,7 @@ async fn test_handle_successful_run_in_terminal_reverse_request(
         .fake_reverse_request::<RunInTerminal>(RunInTerminalRequestArguments {
             kind: None,
             title: None,
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            cwd: path!("/project").to_string(),
             args: vec![],
             env: None,
             args_can_be_interpreted_by_shell: None,
@@ -391,11 +391,10 @@ async fn test_run_in_terminal_makes_a_terminal_buffer_while_buffers_are_enabled(
     executor: BackgroundExecutor,
     cx: &mut TestAppContext,
 ) {
-    // The debugger launches a terminal, which starts a background PTY.
-    cx.executor().allow_parking();
     init_test(cx);
     cx.update(|cx| {
         bongos_buffers_core::init(cx);
+        terminals::use_display_only_terminals(cx);
     });
 
     let fs = FakeFs::new(executor.clone());
@@ -422,7 +421,7 @@ async fn test_run_in_terminal_makes_a_terminal_buffer_while_buffers_are_enabled(
         .fake_reverse_request::<RunInTerminal>(RunInTerminalRequestArguments {
             kind: None,
             title: None,
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            cwd: path!("/project").to_string(),
             args: vec![],
             env: None,
             args_can_be_interpreted_by_shell: None,

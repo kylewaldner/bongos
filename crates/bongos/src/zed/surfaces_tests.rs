@@ -447,7 +447,7 @@ async fn debugger_opens_at_its_side(cx: &mut TestAppContext) {
     dispatch(ShowDebugger, cx);
 
     let (axis, panes, flexes) = root(&workspace, cx);
-    assert_eq!(axis, Axis::Horizontal);
+    assert_eq!(axis, Axis::Vertical);
     assert_eq!(panes.len(), 2);
     assert_eq!(panes[0].as_ref(), Some(&main));
     let side = panes[1].clone().expect("the side pane");
@@ -459,8 +459,8 @@ async fn debugger_opens_at_its_side(cx: &mut TestAppContext) {
             .map(|item| item.read(cx).view().clone())
     });
     assert_eq!(shown, Some(hidden));
-    let width = cx.update(|window, _| f32::from(window.viewport_size().width));
-    let share = DEBUGGER_SIZE / width;
+    let height = cx.update(|window, _| f32::from(window.viewport_size().height));
+    let share = DEBUGGER_SIZE / height;
     assert_eq!(flexes.len(), 2);
     assert!((flexes[0] - (1. - share) * 2.).abs() < 0.001, "{flexes:?}");
     assert!((flexes[1] - share * 2.).abs() < 0.001, "{flexes:?}");
