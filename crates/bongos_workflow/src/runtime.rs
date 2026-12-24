@@ -3449,10 +3449,12 @@ impl<R: Runner> Runtime<R> {
                     });
                     return true;
                 }
-                builtin.start(start).map(|()| ProcessRecord {
-                    pid: 0,
-                    start_time: 0,
-                })
+                checks_branch_tree(&run.definition, run.binding.as_ref(), &key)
+                    .and_then(|()| builtin.start(start))
+                    .map(|()| ProcessRecord {
+                        pid: 0,
+                        start_time: 0,
+                    })
             }
             None => {
                 let state = run.state();
@@ -4957,6 +4959,35 @@ fn local_running(state: &RunState) -> Vec<NodeKey> {
         .filter(|key| !state.placed.contains_key(*key))
         .cloned()
         .collect()
+}
+
+/// For a checks key inside a fan-out branch of a run with a worktree: makes the branch's worktree
+/// when it is not there yet, as a program or agent key's start does, since the checks run there
+/// and never in the run's own worktree. Any other key needs nothing.
+pub(crate) fn checks_branch_tree(
+    definition: &Definition,
+    binding: Option<&RunBinding>,
+    key: &NodeKey,
+) -> Result<(), Failure> {
+    let Some(binding) = binding else {
+        return Ok(());
+    };
+    if key.branch.is_empty()
+        || !definition
+            .node(&key.node)
+            .is_some_and(|node| node.is_checks())
+    {
+        return Ok(());
+    }
+    crate::dispatch_agent::node_worktree(key, binding)
+        .map(drop)
+        .map_err(|detail| {
+            Failure::new(
+                FailureReason::WorktreeUnavailable,
+                Some(key.clone()),
+                detail,
+            )
+        })
 }
 
 fn process_record(running: &RunningNode) -> ProcessRecord {
