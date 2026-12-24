@@ -27,7 +27,12 @@
 //! [`FanNews::WaitedLong`] and its give-back [`FanNews::GiveBack`] (the request is gone by then
 //! and the worker stops following it). A placement that fails for now follows the policy too
 //! ([`SeamConfig::not_placed`]); one the run's own record rules out is still kept inside the run.
-//! With the budget off everything is as without it.
+//! Under `wait` the seam tries such a fan again once per `fan.poll_seconds` of its clock
+//! ([`FanSeam::with_clock`]): between tries it answers [`Placed::Wait`] without asking the worker,
+//! and once the fan has waited `fan.wait_minutes` the run gives its task back (`fan-waited`). A
+//! worker that stopped or did not answer is no failure for now: the fan is kept inside the run
+//! (under `give_back` the run gives its task back). With the budget off everything is as without
+//! it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -211,10 +216,10 @@ pub struct SeamConfig {
 
 impl SeamConfig {
     /// What a placement that failed for now (the run branch's tip unread, the head not pushed,
-    /// the request not written, the worker gone) answers, for `reason`: off the budget, or under
-    /// the `local` wait policy, the fan is kept inside the run; under `wait` it waits for the
-    /// runtime's next tick; under `give_back` the run gives its task back (`fan-waited`, which
-    /// does not count).
+    /// the request not written) answers, for `reason`: off the budget, or under the `local` wait
+    /// policy, the fan is kept inside the run; under `wait` it waits (the seam tries it again
+    /// once per `fan.poll_seconds`); under `give_back` the run gives its task back
+    /// (`fan-waited`, which does not count).
     pub fn not_placed(&self, reason: String) -> Placed {
         if !self.budget {
             return Placed::Kept(reason);
@@ -230,6 +235,30 @@ impl SeamConfig {
             },
         }
     }
+
+    /// What a placement whose worker stopped or did not answer in time answers, for `reason`:
+    /// the fan is kept inside the run, as off the budget, except under the `give_back` wait
+    /// policy, where the run gives its task back (`fan-waited`). It never waits: a hung worker
+    /// would hold the runtime's thread at every try.
+    pub fn worker_failed(&self, reason: String) -> Placed {
+        if self.budget && self.settings.fan.wait_policy == WaitPolicy::GiveBack {
+            return Placed::GiveBack {
+                class: class_word(EndClass::FanWaited).to_string(),
+                reason: format!("the fan was not placed: {reason}"),
+            };
+        }
+        Placed::Kept(reason)
+    }
+}
+
+/// A spread whose placement failed for now under the `wait` policy.
+struct FanWait {
+    /// When it first failed, in the seam clock's seconds.
+    since: u64,
+    /// When it is tried again.
+    next: u64,
+    /// Why it last failed.
+    reason: String,
 }
 
 /// The class of a job's subject in the fair order: a fix job is `Fix`, every other job `Step`.
@@ -251,9 +280,14 @@ struct Inner {
     parts: PartsFactory,
     workers: Mutex<BTreeMap<String, Worker>>,
     outbox: Arc<Mutex<Outbox>>,
+    /// What the waits of [`FanWait`] are timed by.
+    clock: Arc<dyn FanClock + Send + Sync>,
+    /// The spreads waiting to be tried again, by run and fan.
+    waits: Mutex<BTreeMap<(String, NodeKey), FanWait>>,
 }
 
 /// A run's worker as the seam holds it.
+#[derive(Clone)]
 struct Worker {
     commands: Sender<Command>,
     stopped: Arc<Stopped>,
@@ -263,9 +297,22 @@ impl Worker {
     fn is_stopped(&self) -> bool {
         *lock(&self.stopped.done)
     }
+
+    /// Hands `command` to the worker, unless it takes no more commands: then the command comes
+    /// back. The worker stops taking them under the same lock ([`work`]), so a command it took
+    /// is never left unread.
+    fn send(&self, command: Command) -> Result<(), Command> {
+        let done = lock(&self.stopped.done);
+        if *done {
+            return Err(command);
+        }
+        self.commands
+            .send(command)
+            .map_err(|mpsc::SendError(command)| command)
+    }
 }
 
-/// Set once a worker's thread has ended, however it ended.
+/// Set once a worker takes no more commands (its thread is ending), however it ended.
 #[derive(Default)]
 struct Stopped {
     done: Mutex<bool>,
@@ -302,6 +349,23 @@ struct Outbox {
     fans: BTreeMap<String, Vec<FanProgress>>,
 }
 
+/// Why a command did not reach a run's worker.
+enum Undelivered {
+    /// No worker could be started: this is why.
+    NoWorker(String),
+    /// The worker stopped taking commands again and again.
+    Stopped,
+}
+
+impl std::fmt::Display for Undelivered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Undelivered::NoWorker(why) => f.write_str(why),
+            Undelivered::Stopped => f.write_str("the placement worker stopped"),
+        }
+    }
+}
+
 enum Command {
     Place(Box<FanSpec>, Sender<Placed>),
     /// Takes up a request an earlier engine placed.
@@ -319,13 +383,25 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl FanSeam {
+    /// The seam, its waits timed by the system clock.
     pub fn new(config: SeamConfig, parts: PartsFactory) -> Self {
+        Self::with_clock(config, parts, Arc::new(SystemClock))
+    }
+
+    /// The seam, its waits timed by `clock`.
+    pub fn with_clock(
+        config: SeamConfig,
+        parts: PartsFactory,
+        clock: Arc<dyn FanClock + Send + Sync>,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 config,
                 parts,
                 workers: Mutex::new(BTreeMap::new()),
                 outbox: Arc::default(),
+                clock,
+                waits: Mutex::new(BTreeMap::new()),
             }),
         }
     }
@@ -393,16 +469,35 @@ impl FanSeam {
         let workers = lock(&self.inner.workers);
         workers
             .get(run)
-            .filter(|worker| !worker.is_stopped())
-            .is_some_and(|worker| worker.commands.send(command).is_ok())
+            .is_some_and(|worker| worker.send(command).is_ok())
+    }
+
+    /// Hands `command` to the live worker of `run`, started for `repository` when it has none or
+    /// its worker stopped taking commands just now.
+    fn deliver(
+        &self,
+        run: &str,
+        repository: &str,
+        mut command: Command,
+    ) -> Result<(), Undelivered> {
+        for _ in 0..2 {
+            let worker = self
+                .worker(run, repository)
+                .map_err(Undelivered::NoWorker)?;
+            match worker.send(command) {
+                Ok(()) => return Ok(()),
+                Err(back) => command = back,
+            }
+        }
+        Err(Undelivered::Stopped)
     }
 
     /// The live worker of `run`, started for `repository` when it has none.
-    fn worker(&self, run: &str, repository: &str) -> Result<Sender<Command>, String> {
+    fn worker(&self, run: &str, repository: &str) -> Result<Worker, String> {
         let mut workers = lock(&self.inner.workers);
         workers.retain(|_, worker| !worker.is_stopped());
         if let Some(worker) = workers.get(run) {
-            return Ok(worker.commands.clone());
+            return Ok(worker.clone());
         }
         let parts = (self.inner.parts)(repository)?;
         let (commands, receive) = mpsc::channel();
@@ -411,43 +506,32 @@ impl FanSeam {
         let config = self.inner.config.clone();
         let outbox = self.inner.outbox.clone();
         let owner = run.to_string();
+        let thread_stopped = stopped.clone();
         std::thread::Builder::new()
             .name("fan placement".to_string())
             .spawn(move || {
                 let _done = done;
-                work(&owner, &config, parts, &receive, &outbox);
+                work(&owner, &config, parts, &receive, &outbox, &thread_stopped);
             })
             .map_err(|error| format!("the placement worker did not start: {error}"))?;
-        workers.insert(
-            run.to_string(),
-            Worker {
-                commands: commands.clone(),
-                stopped,
-            },
-        );
-        Ok(commands)
+        let worker = Worker { commands, stopped };
+        workers.insert(run.to_string(), worker.clone());
+        Ok(worker)
     }
-}
 
-impl FanPlacement for FanSeam {
-    /// A worker whose parts cannot be built (a code repository not declared) keeps the fan
-    /// inside the run; one that stops or does not answer failed for now
-    /// ([`SeamConfig::not_placed`]).
-    fn place(&mut self, spec: FanSpec) -> Placed {
+    /// Places `spec` through its run's worker now. A worker whose parts cannot be built (a code
+    /// repository not declared) keeps the fan inside the run; one that stops or does not answer
+    /// answers [`SeamConfig::worker_failed`].
+    fn place_now(&self, spec: FanSpec) -> Placed {
         let run = spec.run.clone();
-        let commands = match self.worker(&run, &spec.repository) {
-            Ok(commands) => commands,
-            Err(why) => return Placed::Kept(why),
-        };
+        let repository = spec.repository.clone();
         let (reply, answer) = mpsc::channel();
-        if commands
-            .send(Command::Place(Box::new(spec), reply))
-            .is_err()
-        {
-            return self
-                .inner
-                .config
-                .not_placed("the placement worker stopped".to_string());
+        match self.deliver(&run, &repository, Command::Place(Box::new(spec), reply)) {
+            Ok(()) => {}
+            Err(Undelivered::NoWorker(why)) => return Placed::Kept(why),
+            Err(stopped @ Undelivered::Stopped) => {
+                return self.inner.config.worker_failed(stopped.to_string());
+            }
         }
         // An answer sent just as the wait ran out is taken: once `answer` drops, a later one
         // fails to send and the worker ends that request.
@@ -457,8 +541,57 @@ impl FanPlacement for FanSeam {
             .unwrap_or_else(|_| {
                 self.inner
                     .config
-                    .not_placed("the placement worker did not answer".to_string())
+                    .worker_failed("the placement worker did not answer".to_string())
             })
+    }
+
+    /// Follows the wait of the spread `key` with the answer `placed` got at `now`: a wait is
+    /// tried again after `fan.poll_seconds`, and gives the run's task back once it has lasted
+    /// `fan.wait_minutes`; any other answer ends the wait.
+    fn follow_wait(&self, key: (String, NodeKey), now: u64, placed: Placed) -> Placed {
+        let mut waits = lock(&self.inner.waits);
+        let Placed::Wait(reason) = placed else {
+            waits.remove(&key);
+            return placed;
+        };
+        let fan = &self.inner.config.settings.fan;
+        let since = waits.get(&key).map_or(now, |wait| wait.since);
+        if now.saturating_sub(since) >= u64::from(fan.wait_minutes) * 60 {
+            waits.remove(&key);
+            return Placed::GiveBack {
+                class: class_word(EndClass::FanWaited).to_string(),
+                reason: format!(
+                    "the fan was not placed within {} minutes: {reason}",
+                    fan.wait_minutes
+                ),
+            };
+        }
+        let next = now + u64::from(fan.poll_seconds).max(1);
+        waits.insert(
+            key,
+            FanWait {
+                since,
+                next,
+                reason: reason.clone(),
+            },
+        );
+        Placed::Wait(reason)
+    }
+}
+
+impl FanPlacement for FanSeam {
+    /// [`Self::place_now`], except that a spread waiting under the `wait` policy is answered
+    /// [`Placed::Wait`] without asking its worker until its next try is due.
+    fn place(&mut self, spec: FanSpec) -> Placed {
+        let key = (spec.run.clone(), spec.fan.clone());
+        let now = self.inner.clock.now();
+        if let Some(wait) = lock(&self.inner.waits).get(&key)
+            && now < wait.next
+        {
+            return Placed::Wait(wait.reason.clone());
+        }
+        let placed = self.place_now(spec);
+        self.follow_wait(key, now, placed)
     }
 
     fn news(&mut self) -> Vec<FanNews> {
@@ -466,19 +599,19 @@ impl FanPlacement for FanSeam {
     }
 
     fn cancel(&mut self, run: &str) {
+        lock(&self.inner.waits).retain(|(waiting, _), _| waiting != run);
         self.send(run, Command::Cancel(None));
     }
 
     /// Hands the fan to the run's worker without waiting; a fan whose worker does not start has
     /// its keys returned to the run.
     fn adopt(&mut self, fan: Adopt) {
-        let worker = self.worker(&fan.run, &fan.repository);
-        let sent = worker.and_then(|commands| {
-            commands
-                .send(Command::Adopt(Box::new(fan.clone())))
-                .map_err(|_| "the placement worker stopped".to_string())
-        });
-        if let Err(why) = sent {
+        let sent = self.deliver(
+            &fan.run,
+            &fan.repository,
+            Command::Adopt(Box::new(fan.clone())),
+        );
+        if let Err(why) = sent.map_err(|undelivered| undelivered.to_string()) {
             log::warn!(
                 "fan placement: run {}: request {} not taken up: {why}",
                 fan.run,
@@ -541,6 +674,7 @@ fn work(
     parts: SeamParts,
     commands: &Receiver<Command>,
     outbox: &Mutex<Outbox>,
+    stopped: &Stopped,
 ) {
     let SeamParts {
         store,
@@ -573,8 +707,14 @@ fn work(
         stopping: false,
         last_end: None,
     };
+    // A command that came just as the worker was to stop.
+    let mut pending = None;
     loop {
-        match commands.recv_timeout(config.tick) {
+        let next = match pending.take() {
+            Some(command) => Ok(command),
+            None => commands.recv_timeout(config.tick),
+        };
+        match next {
             Ok(Command::Place(spec, reply)) => {
                 let placed = worker.place(*spec);
                 // `place` gave up waiting and the run keeps the fan: the request is ended.
@@ -618,7 +758,18 @@ fn work(
             Err(RecvTimeoutError::Disconnected) => break,
         }
         if worker.stopping && worker.ending.is_empty() && worker.fans.is_empty() {
-            break;
+            // The worker takes no more commands from here, under the lock the seam sends them
+            // under ([`Worker::send`]): one sent before is taken first, one sent after goes to a
+            // new worker.
+            let mut done = lock(&stopped.done);
+            match commands.try_recv() {
+                Ok(command) => pending = Some(command),
+                Err(_) => {
+                    lock(outbox).fans.remove(run);
+                    *done = true;
+                    break;
+                }
+            }
         }
     }
     lock(outbox).fans.remove(run);

@@ -15,11 +15,12 @@
 //! same way with `UsageLimit`, and its reset time goes to the give-back, which pauses lane starts
 //! until then. A run the status shows giving its task back ([`GIVE_BACK_KEY`], under the hosted
 //! job budget) is ended the same way with the class it names: `FanWaited`, which does not count,
-//! or a lost branch's own class, which does. At each tick the driver also asks the host to publish the live run's progress
-//! ([`crate::progress`]) and its evidence record ([`crate::evidence`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
+//! or a lost branch's own class, which does. At each tick the driver also asks the host to
+//! publish the live run's progress ([`crate::progress`]) and its evidence record
+//! ([`crate::evidence`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
 //! `hosted/cancel-<run id>`; when it is there the run is ended the same way with `Cancelled`, and
-//! the give-back that honors it deletes the record. When the lane is at rest it runs the give-back of [`crate::finish`] (the job's end)
-//! in the host, stops the host and exits.
+//! the give-back that honors it deletes the record. When the lane is at rest it runs the
+//! give-back of [`crate::finish`] (the job's end) in the host, stops the host and exits.
 //!
 //! Idleness is judged from the lane's status alone: a lane that waits with no job (for a task
 //! held elsewhere, or one that waits on a dependency) counts as idle, so such a task does not keep

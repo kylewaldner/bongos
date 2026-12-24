@@ -79,6 +79,12 @@ struct World {
     forge: Arc<FakeForge>,
     /// A push of a head ref fails while set.
     push_fails: Arc<AtomicBool>,
+    /// How many head pushes were tried.
+    pushes: Arc<AtomicU64>,
+    /// The seam's parts factory fails while set.
+    parts_fail: Arc<AtomicBool>,
+    /// The seam runs outside a hosted job (no driver) while set.
+    no_driver: Arc<AtomicBool>,
     /// The seam's `github_lanes.job_budget` and its hosted settings; off and the defaults when
     /// `None`.
     budget: Arc<Mutex<Option<(bool, HostedSettings)>>>,
@@ -186,29 +192,40 @@ impl World {
 
     fn seam(&self) -> FanSeam {
         let world = self.clone();
-        let parts: PartsFactory = Arc::new(move |_repository: &str| Ok(world.parts()));
+        let parts: PartsFactory = Arc::new(move |repository: &str| {
+            if world.parts_fail.load(Ordering::SeqCst) {
+                return Err(format!("no code repository {repository} is declared"));
+            }
+            Ok(world.parts())
+        });
+        let driver = (!self.no_driver.load(Ordering::SeqCst)).then(driver_run);
         let (budget, settings) = self
             .budget
             .lock()
             .unwrap()
             .clone()
             .unwrap_or((false, HostedSettings::default()));
-        FanSeam::new(
+        FanSeam::with_clock(
             SeamConfig {
                 settings,
                 budget,
                 label: "ubuntu-24.04".to_string(),
-                driver: Some(HostedRun {
-                    run_id: "4242".to_string(),
-                    attempt: 1,
-                    url: "https://example.invalid/runs/4242".to_string(),
-                }),
+                driver,
                 class: WorkClass::Step,
                 // Only the tests' calls drive the worker.
                 tick: Duration::from_secs(3600),
             },
             parts,
+            Arc::new(self.clone()),
         )
+    }
+}
+
+fn driver_run() -> HostedRun {
+    HostedRun {
+        run_id: "4242".to_string(),
+        attempt: 1,
+        url: "https://example.invalid/runs/4242".to_string(),
     }
 }
 
@@ -261,6 +278,7 @@ impl FanStore for World {
 
 impl FanGit for World {
     fn push_create(&self, ref_name: &str, commit: &str) -> Result<(), String> {
+        self.pushes.fetch_add(1, Ordering::SeqCst);
         if self.push_fails.load(Ordering::SeqCst) {
             return Err("the remote hung up".into());
         }
@@ -954,8 +972,16 @@ fn under_the_local_policy_a_failed_placement_keeps_the_fan() {
     assert!(succeeded(&runtime));
 }
 
+fn poll_seconds() -> u64 {
+    u64::from(budget_settings(WaitPolicy::Wait).fan.poll_seconds)
+}
+
+fn pushes(world: &World) -> u64 {
+    world.pushes.load(Ordering::SeqCst)
+}
+
 #[test]
-fn under_wait_a_failed_placement_is_tried_again_at_the_next_tick() {
+fn under_wait_a_failed_placement_is_tried_again_once_per_poll_interval() {
     let root = TempDir::new().unwrap();
     let world = budget_world(true, WaitPolicy::Wait);
     let (mut runtime, slot) = failing_push(&root, &world);
@@ -966,9 +992,19 @@ fn under_wait_a_failed_placement_is_tried_again_at_the_next_tick() {
     assert!(placed_requests(&events_now).is_empty());
     assert!(started_each(&runtime).is_empty(), "no branch runs here");
     assert!(world.requests().is_empty());
+    // Every tick offered the spread, but the worker tried it once: its next try is not due.
+    let tried = pushes(&world);
+    assert!(tried >= 1);
 
-    // The remote takes the push again: the next tick places the fan.
+    // The remote takes the push again, but nothing is tried before the poll interval is up.
     world.push_fails.store(false, Ordering::SeqCst);
+    world.advance(poll_seconds() - 1);
+    settle(&mut runtime);
+    assert_eq!(pushes(&world), tried);
+    assert!(placed_requests(&events(&runtime)).is_empty());
+
+    // Once it is up, the next tick places the fan.
+    world.advance(1);
     runtime.tick();
     let requests = placed_requests(&events(&runtime));
     assert_eq!(requests.len(), 1, "{:?}", events(&runtime));
@@ -977,6 +1013,140 @@ fn under_wait_a_failed_placement_is_tried_again_at_the_next_tick() {
     assert!(started_each(&runtime).is_empty());
     runtime.cancel(RUN).unwrap();
     assert!(slot.seam().unwrap().wait_stopped(RUN, HANG_GUARD));
+}
+
+#[test]
+fn under_wait_a_placement_failing_for_wait_minutes_gives_the_run_back_uncounted() {
+    let root = TempDir::new().unwrap();
+    let world = budget_world(true, WaitPolicy::Wait);
+    let (mut runtime, slot) = failing_push(&root, &world);
+    settle(&mut runtime);
+    let wait = u64::from(budget_settings(WaitPolicy::Wait).fan.wait_minutes) * 60;
+
+    // Tried once per interval, still waiting just before `fan.wait_minutes`.
+    let mut waited = 0;
+    while waited + poll_seconds() < wait {
+        world.advance(poll_seconds());
+        waited += poll_seconds();
+        runtime.tick();
+        assert_eq!(runtime.given_back(RUN), None, "after {waited} s");
+    }
+    world.advance(wait - waited);
+    runtime.tick();
+
+    let given = runtime.given_back(RUN).cloned().unwrap();
+    assert_eq!(given.class, "fan-waited");
+    assert!(
+        given.reason.contains("was not placed within"),
+        "{}",
+        given.reason
+    );
+    assert!(
+        given.reason.contains("the head was not pushed"),
+        "{}",
+        given.reason
+    );
+    assert!(kept_reasons(&events(&runtime)).is_empty());
+    assert!(started_each(&runtime).is_empty(), "no branch runs here");
+    runtime.cancel(RUN).unwrap();
+    assert!(slot.seam().unwrap().wait_stopped(RUN, HANG_GUARD));
+}
+
+#[test]
+fn a_worker_that_stopped_or_did_not_answer_keeps_the_fan_unless_the_policy_gives_back() {
+    let config = |budget: bool, policy: WaitPolicy| SeamConfig {
+        settings: budget_settings(policy),
+        budget,
+        label: "ubuntu-24.04".to_string(),
+        driver: Some(driver_run()),
+        class: WorkClass::Step,
+        tick: Duration::from_secs(3600),
+    };
+    let why = || "the placement worker did not answer".to_string();
+    for (budget, policy) in [
+        (false, WaitPolicy::GiveBack),
+        (true, WaitPolicy::Local),
+        (true, WaitPolicy::Wait),
+    ] {
+        assert_eq!(
+            config(budget, policy).worker_failed(why()),
+            Placed::Kept(why()),
+            "{budget} {policy:?}"
+        );
+    }
+    match config(true, WaitPolicy::GiveBack).worker_failed(why()) {
+        Placed::GiveBack { class, reason } => {
+            assert_eq!(class, "fan-waited");
+            assert!(reason.contains(&why()), "{reason}");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The spec of [`SPREAD`]'s spread as the runtime offers it, with `items`.
+fn spread_spec(items: Vec<serde_json::Value>) -> FanSpec {
+    FanSpec {
+        run: RUN.to_string(),
+        attempt: 1,
+        workflow: "spread".to_string(),
+        layer: "shipped".to_string(),
+        definition_commit: None,
+        fan: NodeKey::new("split", 1),
+        node: "each".to_string(),
+        keys: (0..items.len() as u32).map(each).collect(),
+        items,
+        inputs: BTreeMap::new(),
+        upstream: BTreeMap::new(),
+        branch: "run-branch".to_string(),
+        repository: "acme/app".to_string(),
+        started_by: None,
+    }
+}
+
+#[test]
+fn under_the_budget_the_other_static_keeps_still_keep_the_fan() {
+    for policy in [WaitPolicy::Wait, WaitPolicy::GiveBack] {
+        // The parts of the run's worker are not built: the code repository is not declared.
+        let world = budget_world(true, policy);
+        world.parts_fail.store(true, Ordering::SeqCst);
+        match world.seam().place(spread_spec(vec![json!("a")])) {
+            Placed::Kept(reason) => assert!(reason.contains("is declared"), "{reason}"),
+            other => panic!("{policy:?}: {other:?}"),
+        }
+
+        // The engine does not run in a hosted job.
+        let world = budget_world(true, policy);
+        world.no_driver.store(true, Ordering::SeqCst);
+        match world.seam().place(spread_spec(vec![json!("a")])) {
+            Placed::Kept(reason) => assert!(reason.contains("hosted job"), "{reason}"),
+            other => panic!("{policy:?}: {other:?}"),
+        }
+
+        // No items.
+        let world = budget_world(true, policy);
+        let seam = world.seam();
+        match seam.clone().place(spread_spec(Vec::new())) {
+            Placed::Kept(reason) => assert_eq!(reason, "no items"),
+            other => panic!("{policy:?}: {other:?}"),
+        }
+        assert!(seam.wait_stopped(RUN, HANG_GUARD));
+        assert!(world.requests().is_empty());
+    }
+}
+
+#[test]
+fn under_the_budget_a_run_kept_for_its_parts_runs_inside() {
+    let root = TempDir::new().unwrap();
+    let world = budget_world(true, WaitPolicy::GiveBack);
+    world.parts_fail.store(true, Ordering::SeqCst);
+    let mut slot = SeamSlot::default();
+    let (mut runtime, _) = runtime(&root, &mut slot, &world, &all_present());
+    settle(&mut runtime);
+
+    assert_eq!(kept_reasons(&events(&runtime)).len(), 1);
+    assert_eq!(started_each(&runtime), (0..3).map(each).collect::<Vec<_>>());
+    assert!(succeeded(&runtime));
+    assert_eq!(runtime.given_back(RUN), None);
 }
 
 #[test]

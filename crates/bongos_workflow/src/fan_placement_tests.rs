@@ -806,12 +806,56 @@ fn a_placement_that_waits_records_nothing_and_is_offered_again_at_the_next_tick(
     // Once per tick, not once per round: the next tick offers it once more.
     runtime.tick();
     assert_eq!(placement.seam().specs.len(), asked + 1);
+    // The wait is logged once, on the change into waiting, however often it is offered.
+    assert_eq!(runtime.waits_logged(), 1);
     placement.seam().answer = None;
     runtime.tick();
     let placed = events(&runtime);
     assert_eq!(placed_count(&placed), 1);
     assert_eq!(kept_reason(&placed), None);
     assert!(started_each(&runtime).is_empty());
+    assert_eq!(runtime.waits_logged(), 1);
+}
+
+#[test]
+fn a_run_given_back_starts_nothing_more_even_when_its_keys_finish() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "no hosted job took a branch in time".to_string(),
+    });
+    settle(&mut runtime);
+    for index in 0..3 {
+        placement.tell(finished(each(index), "did it"));
+    }
+    settle(&mut runtime);
+
+    let held = events(&runtime);
+    assert!(
+        !held
+            .iter()
+            .any(|event| matches!(event, Event::BranchMerged { .. })),
+        "{held:?}"
+    );
+    assert!(
+        !runtime
+            .runner()
+            .started
+            .iter()
+            .any(|(_, key)| key.node == "gather"),
+        "the join does not start"
+    );
+    assert!(runtime.given_back(RUN).is_some());
+    runtime.cancel(RUN).unwrap();
+    let (state, note) = given_back_end(&events(&runtime)).unwrap();
+    assert_eq!(state, EndState::Failed);
+    assert!(note.starts_with("given back (fan-waited): "), "{note}");
 }
 
 /// The run's `Ended` before its `Cancelled`, with its note.

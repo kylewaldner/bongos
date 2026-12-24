@@ -100,7 +100,9 @@ pub enum Placed {
     /// It stays here, for this reason.
     Kept(String),
     /// It could not be placed now, for this reason, and waits: nothing is recorded and the
-    /// spread is offered again at the next tick of the runtime.
+    /// spread is offered again at the next tick of the runtime. The placement answers it at once
+    /// until its own next try is due, so the runtime's thread is not held at every tick, and
+    /// bounds the wait itself.
     Wait(String),
     /// It could not be placed now and the run gives its task back instead of running the fan
     /// here, as [`FanNews::GiveBack`] does.
