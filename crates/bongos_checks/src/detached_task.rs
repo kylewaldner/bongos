@@ -56,6 +56,9 @@ pub struct EphemeralTask {
     /// The frozen flake-rate history, as [`history_toml`] writes it; `None` or empty seeds
     /// nothing.
     pub history: Option<String>,
+    /// The complete environment the checks' processes start from ([`PreparedRun::env`]); `None`
+    /// is bongos's own.
+    pub env: Option<Vec<(String, String)>>,
 }
 
 /// The TOML form of a frozen flake-rate history.
@@ -130,6 +133,7 @@ pub fn open(spec: EphemeralTask, cx: &App) -> Result<PreparedRun, Refusal> {
             run: None,
         },
         file_flaky: false,
+        env: spec.env,
     })
 }
 

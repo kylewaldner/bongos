@@ -593,6 +593,7 @@ fn run_through_host(
             .iter()
             .find(|node| node.name == request.node)
             .and_then(|node| node.settings.max_minutes),
+        env: request.env.clone(),
     };
     let outcome = host.run(program, job);
     let elapsed = clock.now().saturating_duration_since(started_at);

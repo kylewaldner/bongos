@@ -147,6 +147,10 @@ pub struct PreparedRun {
     /// Whether flaky tests are filed (and earlier filings retried) from this run. Off, the run
     /// still classifies and reruns its failures but leaves filing to whoever adopts its records.
     pub file_flaky: bool,
+    /// The complete environment every check process of the run starts from, in place of the
+    /// tree's (a lane's, else bongos's own): a branch job's, which holds none of the job's
+    /// withheld secrets. `None` keeps the tree's.
+    pub env: Option<Vec<(String, String)>>,
 }
 
 impl Refusal {
@@ -277,6 +281,8 @@ struct Plan {
     recorded: Option<RecordedTrees>,
     /// [`PreparedRun::file_flaky`].
     file_flaky: bool,
+    /// [`PreparedRun::env`].
+    env: Option<Vec<(String, String)>>,
 }
 
 impl Plan {
@@ -309,6 +315,7 @@ impl Plan {
             leases: self.leases.clone(),
             recorded: self.recorded.clone(),
             file_flaky: self.file_flaky,
+            env: self.env.clone(),
         }
     }
 }
@@ -875,6 +882,7 @@ impl ChecksEngine {
             leases,
             recorded: Some(recorded),
             file_flaky: true,
+            env: None,
         };
         Ok(self.launch(plan, cx))
     }
@@ -1136,6 +1144,7 @@ impl ChecksEngine {
             task,
             tree,
             file_flaky: true,
+            env: None,
         })
     }
 
@@ -1149,6 +1158,7 @@ impl ChecksEngine {
             task,
             tree,
             file_flaky,
+            env,
         } = prepared;
         let rows = plan_rows(&task, request.checks.as_deref())?;
         let writer = writer_of(&task)?;
@@ -1173,6 +1183,7 @@ impl ChecksEngine {
             leases: Rc::default(),
             recorded: None,
             file_flaky,
+            env,
         })
     }
 
@@ -1965,6 +1976,26 @@ async fn prepare(
     ))
 }
 
+/// The base a check process of `plan` starts from on a tree whose own is `tree`: the plan's
+/// environment ([`PreparedRun::env`]) when it has one, keeping the tree's declared directories,
+/// else the tree's own.
+fn run_env(plan: &Plan, tree: EnvBase) -> EnvBase {
+    env_over(plan.env.as_ref(), tree)
+}
+
+/// [`run_env`] with the plan's environment `env`. An empty `env` is an empty environment,
+/// never bongos's own.
+pub(crate) fn env_over(env: Option<&Vec<(String, String)>>, tree: EnvBase) -> EnvBase {
+    match (env, tree) {
+        (None, tree) => tree,
+        (Some(env), EnvBase::Declared { dirs, .. }) if !env.is_empty() => EnvBase::Declared {
+            env: env.clone(),
+            dirs,
+        },
+        (Some(env), _) => EnvBase::Lane(env.clone()),
+    }
+}
+
 /// The run of one check on `trees` (the first is where it runs), keyed `key`.
 #[allow(clippy::too_many_arguments)]
 fn check_run(
@@ -1991,7 +2022,7 @@ fn check_run(
     let other_trees = trees
         .map(|tree| RunTree {
             path: tree.path,
-            env: tree.env,
+            env: run_env(plan, tree.env),
         })
         .collect();
     let changed = sender.clone();
@@ -2009,7 +2040,7 @@ fn check_run(
         key_inputs,
         git: TaskGit::of_task(&task),
         base_branch: task.base_branch.clone(),
-        env: first.env,
+        env: run_env(plan, first.env),
         output_dir: task.output_dir.clone(),
         evidence: leftovers.evidence.clone(),
         params: plan.request.params.clone(),

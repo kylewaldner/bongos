@@ -5,7 +5,7 @@
 //! request to a worker on the app's main thread; the worker runs the [`ChecksEngine`] with the
 //! node's parameters (`with`: `checks`, `items` or `items_from`, `item`, `repeat`, `tree`) and
 //! reports the fixed output (`verdict`, `failing`, `scope`, `evidence`, `summary`, and the
-//! optional `cleared` when flaky reruns cleared a parameterized run), on which the workflow
+//! optional `cleared` when flaky reruns cleared a failed run), on which the workflow
 //! routes. The node has no process of its own (pid 0 in the run's log); the processes are
 //! the check's parts, which the engine records and stops.
 //!
@@ -508,6 +508,19 @@ impl BuiltinNode for ChecksNode {
     }
 }
 
+/// The complete environment a detached branch's check processes start from: `base` (the job
+/// process's own) cut to the passed variables, with the job's edits applied
+/// ([`DetachedBuiltinJob::process_env`]). A variable that is not unicode is left out.
+pub(crate) fn branch_check_env(
+    job: &DetachedBuiltinJob,
+    base: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(String, String)> {
+    let base = base.into_iter().filter_map(|(name, value)| {
+        Some((name.into_string().ok()?, value.into_string().ok()?))
+    });
+    job.process_env(base)
+}
+
 /// A branch of a spread fan-out runs its checks detached, in a branch job: on the branch's own
 /// tree, with an ephemeral task whose records go to a throwaway store
 /// ([`crate::detached_task`]), filing nothing. The engine that started the run then adopts the
@@ -561,7 +574,11 @@ impl DetachedBuiltin for ChecksNode {
         } else {
             "deadline"
         };
+        // The checks' processes start from the job's edited environment over the passed
+        // variables, never from this process's own, which holds the job's withheld secrets.
+        let env = branch_check_env(&job, std::env::vars_os());
         let spec = EphemeralTask {
+            env: Some(env),
             task: job.task,
             repo: job.repo,
             base_branch: job.base_branch,
@@ -1281,8 +1298,8 @@ fn no_verdict(summary: &str) -> Outcome {
 ///
 /// A fail whose flaky reruns cleared it counts as a pass: a parameterized one ([`cleared_verdict`])
 /// and a whole run whose record clears (`cleared_fail`, with the check's decl in `decls`). The
-/// flaky note goes in `summary` and each cleared parameterized test in the optional `cleared`
-/// list.
+/// flaky note goes in `summary` and each cleared test in the optional `cleared` list, as
+/// `<check>: <key> (<items>)` for a parameterized run and `<check>: <key>` for a whole one.
 pub fn node_result(
     results: &[CheckResult],
     records: &[EvidenceRecord],
@@ -1396,14 +1413,26 @@ pub fn node_result(
         "evidence": evidence,
         "summary": summary,
     });
+    // Each cleared test: a parameterized record's with its items, a whole run's as its key.
     let mut cleared: Vec<String> = Vec::new();
-    for test in cleared_of
-        .iter()
-        .flatten()
-        .flat_map(|cleared| &cleared.tests)
-    {
-        if !cleared.contains(test) {
-            cleared.push(test.clone());
+    for ((result, parameterized), whole) in results.iter().zip(&cleared_of).zip(&cleared_flags) {
+        let tests: Vec<String> = match parameterized {
+            Some(parameterized) => parameterized.tests.clone(),
+            None if *whole => record_of(result)
+                .map(|record| {
+                    record
+                        .failing
+                        .iter()
+                        .map(|key| format!("{}: {key}", record.check))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        for test in tests {
+            if !cleared.contains(&test) {
+                cleared.push(test);
+            }
         }
     }
     if !cleared.is_empty() {

@@ -65,6 +65,7 @@ fn spec(world: &World, tree: &Path, scratch: &Path) -> EphemeralTask {
         code_repository: world.tree.clone(),
         scratch: scratch.to_path_buf(),
         history: None,
+        env: None,
     }
 }
 

@@ -878,6 +878,8 @@ fn a_node_whose_only_failure_was_cleared_as_a_flaky_passes() {
     let out = crate::workflow_node::node_result(&results, &records, std::slice::from_ref(&decl));
     assert_eq!(out["verdict"], "pass", "{out}");
     assert!(out["summary"].as_str().unwrap().contains("flaky"), "{out}");
+    // The whole run's cleared test is listed by its key, as a parameterized run's is.
+    assert_eq!(out["cleared"], serde_json::json!(["tests: t::a"]), "{out}");
 }
 
 #[test]
@@ -894,6 +896,7 @@ fn a_node_still_fails_when_the_flaky_clearing_is_blocked() {
     );
     let out = crate::workflow_node::node_result(&results, &records, std::slice::from_ref(&decl));
     assert_eq!(out["verdict"], "fail", "{out}");
+    assert!(out.get("cleared").is_none(), "{out}");
     // A partly cleared record (a second failing test is not cleared) stays a fail.
     let (results, mut records) = failed_run(
         "3",

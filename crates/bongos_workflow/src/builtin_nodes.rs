@@ -175,6 +175,26 @@ pub struct DetachedBuiltinJob {
     pub deadline: std::time::Duration,
     /// The node's own `max_minutes`, when it sets one; else `deadline` is the caller's default.
     pub max_minutes: Option<u32>,
+    /// The run's edits to the node's environment: what a process the built-in starts gets over
+    /// the passed variables alone ([`DetachedBuiltinJob::process_env`]), as a program node does.
+    pub env: Vec<bongos_workflow_model::EnvEdit>,
+}
+
+impl DetachedBuiltinJob {
+    /// The complete environment of a process the built-in starts, from `base` (the app's own):
+    /// only its [`crate::runner_claude::PASSED_ENV`] variables, with [`Self::env`] applied, so no
+    /// other variable of the job's own environment (its tokens, its credentials) reaches it.
+    pub fn process_env(
+        &self,
+        base: impl IntoIterator<Item = (String, String)>,
+    ) -> Vec<(String, String)> {
+        let mut env: BTreeMap<String, String> = base
+            .into_iter()
+            .filter(|(name, _)| crate::runner_claude::PASSED_ENV.contains(&name.as_str()))
+            .collect();
+        crate::runner_claude::apply_env_edits(&mut env, &self.env);
+        env.into_iter().collect()
+    }
 }
 
 /// What a detached try of a built-in ended in: exactly one of `result` and `failure`, and the

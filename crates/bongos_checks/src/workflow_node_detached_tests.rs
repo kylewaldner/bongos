@@ -170,6 +170,7 @@ pub(crate) fn job(world: &World, tree: &Path, checks: &[&str]) -> DetachedBuilti
         frozen: None,
         deadline: Duration::from_secs(150 * 60) + DEADLINE_GRACE,
         max_minutes: Some(150),
+        env: Vec::new(),
     }
 }
 
@@ -502,6 +503,7 @@ async fn a_detached_run_while_the_engine_is_drained_is_refused(cx: &mut TestAppC
                     code_repository: world.tree.clone(),
                     scratch: world.root().join("prepared"),
                     history: None,
+                    env: None,
                 },
                 cx,
             )
@@ -815,4 +817,72 @@ async fn adopted_records_satisfy_no_task_row(cx: &mut TestAppContext) {
         .transact(|tx| store_record(tx, &passed).map(|_| ()))
         .unwrap();
     assert_eq!(shard_tone(&world, cx), Tone::Success);
+}
+
+#[test]
+fn a_checks_branch_command_never_gets_the_job_processs_withheld_secrets() {
+    use std::ffi::{OsStr, OsString};
+
+    use bongos_workflow_model::EnvEdit;
+
+    use crate::engine::env_over;
+    use crate::process::part_env;
+    use crate::trees::EnvBase;
+
+    // The job process holds the project token and the agent credential; the branch's edits
+    // (the profile's, less what a checks branch drops) hold neither.
+    let base: Vec<(OsString, OsString)> = [
+        ("PATH", "/usr/bin"),
+        ("HOME", "/home/job"),
+        ("BONGOS_PROJECT_TOKEN", "project-secret"),
+        ("ANTHROPIC_API_KEY", "agent-secret"),
+    ]
+    .into_iter()
+    .map(|(name, value)| (OsString::from(name), OsString::from(value)))
+    .collect();
+    let root = Path::new("/nowhere");
+    let job = DetachedBuiltinJob {
+        node: "verify".to_string(),
+        label: LABEL.to_string(),
+        item: None,
+        with: toml::Table::new(),
+        tree: root.join("tree"),
+        scratch: root.join("scratch"),
+        task: Some(TASK.to_string()),
+        repo: Some("app".to_string()),
+        base_branch: Some("main".to_string()),
+        project: None,
+        code_repository: root.join("clone"),
+        frozen: None,
+        deadline: DEADLINE_GRACE,
+        max_minutes: None,
+        env: vec![EnvEdit::Set {
+            name: "CARGO_HOME".to_string(),
+            value: "/cargo".to_string(),
+        }],
+    };
+
+    let env = crate::workflow_node::branch_check_env(&job, base);
+    let dirs = vec![root.join("target")];
+    for tree in [
+        EnvBase::Own,
+        EnvBase::Lane(vec![("BONGOS_PROJECT_TOKEN".into(), "lane".into())]),
+        EnvBase::Declared {
+            env: Vec::new(),
+            dirs: dirs.clone(),
+        },
+    ] {
+        let declared = matches!(tree, EnvBase::Declared { .. });
+        let over = env_over(Some(&env), tree);
+        if declared {
+            assert_eq!(over.declared_dirs(), dirs.as_slice());
+        }
+        let command = part_env(&over, &[], &[]);
+        for withheld in ["BONGOS_PROJECT_TOKEN", "ANTHROPIC_API_KEY"] {
+            assert!(!command.contains_key(OsStr::new(withheld)), "{command:?}");
+        }
+        assert_eq!(command[OsStr::new("PATH")], "/usr/bin");
+        assert_eq!(command[OsStr::new("HOME")], "/home/job");
+        assert_eq!(command[OsStr::new("CARGO_HOME")], "/cargo");
+    }
 }

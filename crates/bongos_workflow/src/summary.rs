@@ -338,7 +338,8 @@ impl Summary {
 }
 
 /// `flaky tests cleared: N (a; b)` from the `cleared` lists of the outputs of checks nodes (each
-/// entry reads `<check>: <key> (<item>)`), a test cleared in more than one branch counted once;
+/// entry reads `<check>: <key> (<item>)`, or `<check>: <key>` for a whole run), a test cleared
+/// in more than one branch counted once;
 /// `None` when no output cleared a test.
 pub fn cleared_flakes_line<'a>(
     outputs: impl IntoIterator<Item = &'a serde_json::Value>,

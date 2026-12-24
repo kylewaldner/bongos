@@ -615,6 +615,7 @@ fn builtin_job(root: &Path, deadline: std::time::Duration) -> DetachedBuiltinJob
         frozen: None,
         deadline,
         max_minutes: Some(150),
+        env: Vec::new(),
     }
 }
 

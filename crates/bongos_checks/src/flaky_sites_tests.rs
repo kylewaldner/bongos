@@ -1,17 +1,16 @@
 //! A registered flaky failure sent through each site that finishes a check gets an outcome on its
 //! record: the sites are a local run of a check, a detached `checks` node (whole, and with an
-//! `item`), and the adoption of a fan's bundle. The runs use real check scripts in the test
-//! world; the clock is the world's manual fake and the fix queue a fake in memory.
-//!
-//! Landing is a fourth site and has no row here: its checks ignore the flaky registry until the
-//! fix `landing-checks-ignore-flaky-registry` is on this branch. The finale re-checks that fix and
-//! adds the landing row then.
+//! `item`), the adoption of a fan's bundle, and a landing's check. The runs use real check
+//! scripts in the test worlds; the clock is the world's fake and the fix queue a fake in memory.
+//! The landing row runs in a world of its own (a landing's engine and project), so it is a test
+//! of its own checked by the same table assertion.
 
 use bongos_checks_model::evidence::EvidenceRecord;
 use bongos_checks_model::verdict::Verdict;
 use gpui::TestAppContext;
 
 use crate::detached_task_tests::linked_tree;
+use crate::landing_tests::landed_flaky_record;
 use crate::workflow_node_detached_tests::{
     adopt, branch_record, bundle, bundle_of, job, node, run, world,
 };
@@ -105,7 +104,18 @@ async fn a_registered_flake_gets_an_outcome_at_every_check_site(cx: &mut TestApp
     ));
 
     assert_eq!(sites.len(), 4);
-    for (site, record) in &sites {
+    assert_every_site_has_an_outcome(&sites);
+}
+
+#[gpui::test]
+fn a_registered_flake_gets_an_outcome_at_the_landing_site(cx: &mut TestAppContext) {
+    let sites = vec![("landing check", landed_flaky_record(cx))];
+    assert_every_site_has_an_outcome(&sites);
+}
+
+/// Each site's record failed and carries a flaky outcome that clears its failure.
+fn assert_every_site_has_an_outcome(sites: &[(&str, EvidenceRecord)]) {
+    for (site, record) in sites {
         assert_eq!(record.verdict, Verdict::Fail, "{site}: {record:?}");
         assert!(!record.failing.is_empty(), "{site}: {record:?}");
         let outcome = record
