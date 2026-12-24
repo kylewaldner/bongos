@@ -234,7 +234,8 @@ for line in open(sys.argv[1]):
     except ValueError:
         continue
     if found is not None:
-        json.dump(found, open(sys.argv[2], "w"))
+        # Compact, as `records list --json` prints, so a stage greps both alike.
+        json.dump(found, open(sys.argv[2], "w"), separators=(",", ":"))
         sys.exit(0)
 sys.exit(1)
 PY
@@ -321,10 +322,11 @@ created = $(iso_now)
 TOML
   write_task timings "Timings" one two three four five six seven eight nine ten
   TIMINGS_ID=$LAST_ID
-  # A task runs one workflow at a time, so the five runs at once are on five tasks.
+  # A task runs one workflow at a time, so the five runs at once are on five tasks; the second todo
+  # is for the read of stage 6.
   BURST_IDS=()
   for word in one two three four five; do
-    write_task "burst-$word" "Burst $word" run
+    write_task "burst-$word" "Burst $word" run read
     BURST_IDS+=("$LAST_ID")
   done
   big=$(python3 -I -c 'print("x" * 4086)')
@@ -444,7 +446,8 @@ say "smoke: aged lists nothing; kept lists $(cat "$RUN/kept-109.json")"
 
 # ---------------------------------------------------------------------------------------------
 step "Records 6: records list matches what record-read returns"
-finish_run "read timings" "$TIMINGS_ID"
+# The refused big record run of stage 4 stays live on its task, so the read runs on a task of stage 3.
+finish_run "read timings" "${BURST_IDS[0]}"
 read_result "$RUN_ID" "$RUN/read-109.json" || fail "the read run answered no records: $(run_tail "$RUN_ID")"
 records_json "$LOG" "$RUN/log-109.json" || fail "records list failed: $(cat "$CLI_ERR")"
 python3 -I - "$RUN/log-109.json" "$RUN/read-109.json" <<'PY' || fail "records list and record-read differ: $(cat "$RUN/log-109.json") / $(cat "$RUN/read-109.json")"
