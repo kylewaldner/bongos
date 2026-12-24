@@ -222,20 +222,22 @@ pub fn select(
 }
 
 /// The position of the next record: seq one past the newest (1 for an empty log) and `at` the
-/// later of `now` and the newest `at`, so `at` never goes back when the clock does.
+/// later of `now` and the newest `at`, so `at` never goes back when the clock does. Returns
+/// `None` when the newest seq is `u64::MAX`, because no seq follows it.
 pub fn next_position(
     newest: Option<(u64, DateTime<Utc>)>,
     now: DateTime<Utc>,
-) -> (u64, DateTime<Utc>) {
+) -> Option<(u64, DateTime<Utc>)> {
     match newest {
-        None => (1, now),
-        Some((seq, at)) => (seq + 1, now.max(at)),
+        None => Some((1, now)),
+        Some((seq, at)) => Some((seq.checked_add(1)?, now.max(at))),
     }
 }
 
 /// The segments of one log to delete. A segment of day D holds records up to the end of D, so it
-/// has expired when `D + 1 day + retention_days <= now`. The log's newest segment (its latest
-/// day) is always kept. `days` may come in any order; the paths come back oldest day first.
+/// has expired when `now` is strictly after `D + 1 day + retention_days + 1 day` (one day of
+/// slack): kept at exactly that instant, pruned one second later. The log's newest segment (its
+/// latest day) is always kept. `days` may come in any order; the paths come back oldest day first.
 pub fn expired_segments(
     name: &LogName,
     days: &[NaiveDate],
@@ -252,7 +254,7 @@ pub fn expired_segments(
         .filter(|day| {
             let end =
                 Utc.from_utc_datetime(&day.succ_opt().unwrap_or(*day).and_time(Default::default()));
-            is_expired(end, retention_days, now)
+            end + Duration::days(i64::from(retention_days) + 1) < now
         })
         .collect();
     expired.sort();

@@ -140,8 +140,17 @@ fn retention_drops_a_record_at_exactly_its_age() {
 #[test]
 fn an_empty_log_selects_nothing_and_starts_at_seq_one() {
     assert!(select(&[], Query::default(), 90, at(1, 0)).is_empty());
-    assert_eq!(next_position(None, at(1, 5)), (1, at(1, 5)));
+    assert_eq!(next_position(None, at(1, 5)), Some((1, at(1, 5))));
     assert!(expired_segments(&name("runs"), &[], 1, at(1, 0)).is_empty());
+}
+
+#[test]
+fn the_last_seq_has_no_successor() {
+    assert_eq!(
+        next_position(Some((u64::MAX - 1, at(1, 0))), at(2, 0)),
+        Some((u64::MAX, at(2, 0)))
+    );
+    assert_eq!(next_position(Some((u64::MAX, at(1, 0))), at(2, 0)), None);
 }
 
 fn day(d: u32) -> NaiveDate {
@@ -152,10 +161,11 @@ fn day(d: u32) -> NaiveDate {
 fn expired_segments_keep_the_newest() {
     let log = name("runs");
     let days = [day(3), day(1), day(2)];
-    // Day 1 ends at day 2 00:00; with 5 days it expires at day 7 00:00.
-    assert!(expired_segments(&log, &days, 5, at(7, 0) - chrono::Duration::seconds(1)).is_empty());
+    // Day 1 ends at day 2 00:00; with 5 days and one day of slack it is kept through day 8 00:00
+    // exactly and pruned one second later.
+    assert!(expired_segments(&log, &days, 5, at(8, 0)).is_empty());
     assert_eq!(
-        expired_segments(&log, &days, 5, at(7, 0)),
+        expired_segments(&log, &days, 5, at(8, 0) + chrono::Duration::seconds(1)),
         ["definitions/records/runs/2026-03-01.jsonl"]
     );
     // Far in the future, the newest segment (day 3) still stays.
@@ -214,7 +224,7 @@ proptest! {
         let mut previous: Option<(u64, DateTime<Utc>)> = None;
         for secs in nows {
             let now = Utc.timestamp_opt(secs, 0).unwrap();
-            let (seq, when) = next_position(newest, now);
+            let (seq, when) = next_position(newest, now).unwrap();
             if let Some((old_seq, old_at)) = previous {
                 prop_assert!(seq > old_seq);
                 prop_assert!(when >= old_at);
