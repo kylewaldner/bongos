@@ -547,8 +547,11 @@ pub(crate) fn branch_check_env(
 /// evidence the branch brought back and files its flaky tests.
 impl DetachedBuiltin for ChecksNode {
     /// Runs the job's checks with `file_flaky` off, cut at the node's `max_minutes` (the job's
-    /// deadline less the detached grace) on the engine's clock. A job that names no task or no
-    /// project fails, and never runs against the detached run's constant task. A finished run
+    /// deadline less the detached grace) on the engine's clock. A job of a run without a task
+    /// that names its run and `with.set` runs that set as the run's subject ([`run_subject`])
+    /// while `task_checks.project_runs` is on. A job that names no task (and is no such
+    /// subject) or no project fails, and never runs against the detached run's constant task.
+    /// A finished run
     /// reports the node's fixed output with a bundle of every record it wrote and the
     /// rate-history entries it appended, fitted to the evidence byte limit.
     fn run(&self, job: DetachedBuiltinJob, cx: &mut App) -> Task<DetachedBuiltinOutcome> {
@@ -562,7 +565,17 @@ impl DetachedBuiltin for ChecksNode {
             )),
             ..DetachedBuiltinOutcome::default()
         };
-        let Some(task_id) = job.task.clone().filter(|task| !task.is_empty()) else {
+        let task = job.task.clone().filter(|task| !task.is_empty());
+        // A branch of a project run runs its set as the run's subject, while the setting is on.
+        let subject = match (&task, &job.run, job.with.get("set")) {
+            (None, Some(run), Some(_))
+                if !run.is_empty() && TaskChecksSettings::get_global(cx).project_runs =>
+            {
+                Some(run_subject(run))
+            }
+            _ => None,
+        };
+        let Some(task_id) = task.or_else(|| subject.clone()) else {
             return Task::ready(failed(format!(
                 "{label} cannot run checks: the request names no task"
             )));
@@ -600,6 +613,8 @@ impl DetachedBuiltin for ChecksNode {
         let spec = EphemeralTask {
             env: Some(env),
             task: job.task,
+            subject,
+            set: node_job.set.clone(),
             repo: job.repo,
             base_branch: job.base_branch,
             tree: job.tree,
@@ -707,8 +722,9 @@ impl DetachedBuiltin for ChecksNode {
     /// The last `rate_window` rate-history entries, in the project's checks state, of every
     /// test the registry at master lists for the node's checks (`with.checks`, else the task's
     /// whole set), as [`detached_task::history_toml`] writes them; `None` when there are none
-    /// or the request names no task. An unknown task, or one with no state store, cannot be
-    /// placed. The registry is read at the project's master pin (its master checkout's
+    /// or the request names no task. A project run's branch (no task, `with.set`, the setting
+    /// on) reads its subject's history in the project's state, from the set's checks. An unknown
+    /// task or set, or one with no state store, cannot be placed. The registry is read at the project's master pin (its master checkout's
     /// `definitions/`), not from the branch's tree.
     fn freeze(
         &self,
@@ -717,9 +733,16 @@ impl DetachedBuiltin for ChecksNode {
         with: &toml::Table,
         cx: &mut App,
     ) -> Result<Option<String>, String> {
-        let Some(task_id) = subject.task.as_deref().filter(|task| !task.is_empty()) else {
+        let task_id = subject.task.as_deref().filter(|task| !task.is_empty());
+        // A project run's branch freezes its subject's history, from its set's checks.
+        let set = with.get("set").and_then(toml::Value::as_str);
+        let project_run = task_id.is_none()
+            && set.is_some()
+            && !subject.run.is_empty()
+            && TaskChecksSettings::get_global(cx).project_runs;
+        if task_id.is_none() && !project_run {
             return Ok(None);
-        };
+        }
         let engine = self
             .engine
             .upgrade()
@@ -729,10 +752,11 @@ impl DetachedBuiltin for ChecksNode {
             .map(text_list)
             .transpose()
             .map_err(|()| "`with.checks` must be a list of check names".to_string())?;
-        let (task, writer) = engine
-            .read(cx)
-            .task_and_writer(task_id, cx)
-            .map_err(|refusal| refusal.to_string())?;
+        let (task, writer) = match task_id {
+            Some(task_id) => engine.read(cx).task_and_writer(task_id, cx),
+            None => engine.read(cx).run_task_and_writer(&subject.run, set, cx),
+        }
+        .map_err(|refusal| refusal.to_string())?;
         let rows = plan_rows(&task, checks.as_deref()).map_err(|refusal| refusal.to_string())?;
         let Some(registry) = registry_in(&master_definitions(&task.project)) else {
             return Ok(None);
@@ -764,7 +788,10 @@ impl DetachedBuiltin for ChecksNode {
     /// Needs the task and its state, not its tree, which may be gone. A record already present
     /// is kept as it is, and a bundle with one present appends no history: adopting a bundle
     /// again changes nothing. Each record is marked with the branch it came from, so it
-    /// satisfies no task row. Resolves with the result the branch reported.
+    /// satisfies no task row. A run without a task (a project run) takes the bundle into its
+    /// subject's records in the project's state, and refuses a bundle holding any record that
+    /// is not of its subject or does not name the run. Resolves with the result the branch
+    /// reported.
     fn adopt(
         &self,
         key: &NodeKey,
@@ -800,17 +827,47 @@ impl DetachedBuiltin for ChecksNode {
                 "the evidence bundle holds records of more than one task".to_string(),
             ));
         }
-        if let Some(run_task) = subject.task.as_deref()
-            && run_task != task_id
-        {
-            return Task::ready(Err(format!(
-                "the evidence bundle is of task {task_id}, not of the run's task {run_task}"
-            )));
+        let run_task = subject.task.as_deref().filter(|task| !task.is_empty());
+        match run_task {
+            Some(run_task) if run_task != task_id => {
+                return Task::ready(Err(format!(
+                    "the evidence bundle is of task {task_id}, not of the run's task {run_task}"
+                )));
+            }
+            Some(_) => {}
+            // A project run takes only records of its own subject, each naming the run.
+            None => {
+                let run_subject = run_subject(&subject.run);
+                if let Some(bad) = bundle.records.iter().find(|record| {
+                    record.task_id != run_subject
+                        || record.project_run.as_deref() != Some(subject.run.as_str())
+                }) {
+                    return Task::ready(Err(format!(
+                        "the evidence bundle holds record {} of {}, not of the run {}",
+                        bad.id,
+                        bad.project_run
+                            .as_deref()
+                            .map_or_else(|| format!("task {}", bad.task_id), |run| {
+                                format!("run {run}")
+                            }),
+                        subject.run
+                    )));
+                }
+                if !TaskChecksSettings::get_global(cx).project_runs {
+                    return Task::ready(Err(
+                        "the run has no task and project runs' checks are off".to_string(),
+                    ));
+                }
+            }
         }
         let Some(engine) = self.engine.upgrade() else {
             return Task::ready(Err("the checks engine is not running".to_string()));
         };
-        let (task, writer) = match engine.read(cx).task_and_writer(&task_id, cx) {
+        let found = match run_task {
+            Some(_) => engine.read(cx).task_and_writer(&task_id, cx),
+            None => engine.read(cx).run_task_and_writer(&subject.run, None, cx),
+        };
+        let (task, writer) = match found {
             Ok(found) => found,
             Err(refusal) => return Task::ready(Err(refusal.to_string())),
         };
