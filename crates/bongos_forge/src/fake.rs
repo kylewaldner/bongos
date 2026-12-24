@@ -6,9 +6,10 @@ use std::{
 };
 
 use crate::{
-    ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
-    IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef, RunInfo,
-    SecretScope, SelectedActions, TokenScope, WorkflowInfo,
+    ActionsPermissions, BranchRule, CacheEntry, CacheUsage, CallOptions, EnvironmentInfo,
+    FileContent, Forge, ForgeError, IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo,
+    PrRequest, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions, TokenScope, TreeBlob,
+    WorkflowInfo, truncated_tree_error,
 };
 
 /// One recorded call. Tokens and secret values are never recorded: only `had_token` and the
@@ -87,6 +88,14 @@ struct Inner {
     branch_rules: Script<Vec<BranchRule>>,
     actions_permissions: Script<ActionsPermissions>,
     selected_actions: Script<SelectedActions>,
+    caches: Vec<CacheEntry>,
+    tree: Script<Vec<TreeBlob>>,
+    /// Whether `tree` answers as the provider does for a tree too large to list.
+    tree_truncated: bool,
+    /// Entries per page of `caches_list`; `None` means 100, like the provider.
+    cache_page_size: Option<usize>,
+    /// Calls (by method name) that fail once with the given error, then succeed.
+    fail_once: BTreeMap<&'static str, ForgeError>,
 }
 
 /// Answers each method from its own queue, then from its default, then with
@@ -207,6 +216,7 @@ scripting!(
         default_selected_actions,
         SelectedActions
     ),
+    (tree, push_tree, default_tree, Vec<TreeBlob>),
 );
 
 /// `set_*` answers every later call of the method with the given value (the method's default
@@ -255,6 +265,7 @@ setters!(
         default_selected_actions,
         SelectedActions
     ),
+    (set_tree, default_tree, Vec<TreeBlob>),
 );
 
 impl FakeForge {
@@ -270,6 +281,27 @@ impl FakeForge {
     /// answer set are answered from the `run_jobs` script.
     pub fn set_run_jobs(&self, run_id: u64, answer: Result<Vec<JobInfo>, ForgeError>) {
         self.lock().jobs_by_run.insert(run_id, answer);
+    }
+
+    /// Adds one cache entry; entries list in the order they were seeded.
+    pub fn seed_cache(&self, entry: CacheEntry) {
+        self.lock().caches.push(entry);
+    }
+
+    /// Entries per `caches_list` page, so tests exercise paging (at least 1).
+    pub fn set_cache_page_size(&self, size: usize) {
+        self.lock().cache_page_size = Some(size.max(1));
+    }
+
+    /// Makes every later `tree` call fail as a truncated tree does ([`truncated_tree_error`]).
+    pub fn set_tree_truncated(&self, truncated: bool) {
+        self.lock().tree_truncated = truncated;
+    }
+
+    /// The next call of `method` (`caches_list`, `cache_delete`, `cache_usage` or `tree`) fails
+    /// with `error`; later calls succeed again.
+    pub fn fail_once(&self, method: &'static str, error: ForgeError) {
+        self.lock().fail_once.insert(method, error);
     }
 
     /// Makes the next issue-host call (any issue method, `label_ensure` or `token_probe`) fail
@@ -728,6 +760,71 @@ impl Forge for FakeForge {
         )
     }
 
+    fn caches_list(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        key_prefix: &str,
+    ) -> Result<Vec<CacheEntry>, ForgeError> {
+        let mut inner = self.lock();
+        if let Some(error) = inner.fail_once.remove("caches_list") {
+            Self::record(
+                &mut inner,
+                "caches_list",
+                opts,
+                v([repo.to_string(), key_prefix.into(), "1".into()]),
+            );
+            return Err(error);
+        }
+        let page_size = inner.cache_page_size.unwrap_or(100);
+        let matching: Vec<CacheEntry> = inner
+            .caches
+            .iter()
+            .filter(|entry| entry.key.starts_with(key_prefix))
+            .cloned()
+            .collect();
+        // Walk page by page, as a caller of the provider would; each page is one logged call. A
+        // full last page is followed by an empty one, like the real loop.
+        let mut out = Vec::new();
+        let mut page = 1;
+        loop {
+            Self::record(
+                &mut inner,
+                "caches_list",
+                opts,
+                v([repo.to_string(), key_prefix.into(), page.to_string()]),
+            );
+            let start = (page - 1) * page_size;
+            let slice = matching.get(start..).unwrap_or_default();
+            let slice = &slice[..slice.len().min(page_size)];
+            out.extend_from_slice(slice);
+            if slice.len() < page_size {
+                break;
+            }
+            page += 1;
+        }
+        Ok(out)
+    }
+
+    fn cache_delete(&self, opts: &CallOptions, repo: &RepoRef, id: u64) -> Result<(), ForgeError> {
+        let mut inner = self.lock();
+        Self::record(
+            &mut inner,
+            "cache_delete",
+            opts,
+            v([repo.to_string(), id.to_string()]),
+        );
+        if let Some(error) = inner.fail_once.remove("cache_delete") {
+            return Err(error);
+        }
+        let before = inner.caches.len();
+        inner.caches.retain(|entry| entry.id != id);
+        if inner.caches.len() == before {
+            return Err(ForgeError::NotFound);
+        }
+        Ok(())
+    }
+
     fn issue_list(
         &self,
         opts: &CallOptions,
@@ -868,6 +965,40 @@ impl Forge for FakeForge {
                 .push(comment.to_string());
         }
         Ok(())
+    }
+
+    fn cache_usage(&self, opts: &CallOptions, repo: &RepoRef) -> Result<CacheUsage, ForgeError> {
+        let mut inner = self.lock();
+        Self::record(&mut inner, "cache_usage", opts, v([repo.to_string()]));
+        if let Some(error) = inner.fail_once.remove("cache_usage") {
+            return Err(error);
+        }
+        Ok(CacheUsage {
+            active_caches_count: inner.caches.len() as u64,
+            active_caches_size_in_bytes: inner.caches.iter().map(|e| e.size_in_bytes).sum(),
+        })
+    }
+
+    fn tree(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        git_ref: &str,
+    ) -> Result<Vec<TreeBlob>, ForgeError> {
+        let mut inner = self.lock();
+        Self::record(
+            &mut inner,
+            "tree",
+            opts,
+            v([repo.to_string(), git_ref.into()]),
+        );
+        if let Some(error) = inner.fail_once.remove("tree") {
+            return Err(error);
+        }
+        if inner.tree_truncated {
+            return Err(truncated_tree_error(repo, git_ref));
+        }
+        inner.tree.next("tree")
     }
 
     fn label_ensure(

@@ -619,6 +619,84 @@ fn cache_declarations_parse() {
 }
 
 #[test]
+fn an_old_profile_round_trips_byte_identical() {
+    let text = parsed(&with(
+        "[[cache]]\nname = \"cargo\"\npaths = [\"{home}/.cargo\"]\nkey_files = [\"Cargo.lock\"]",
+    ))
+    .to_toml()
+    .unwrap();
+    for key in [
+        "key_files_in",
+        "restore_prefixes",
+        "writer",
+        "keep",
+        "budget",
+        "warm",
+        "secret_paths",
+    ] {
+        assert!(!text.contains(key), "{key} in\n{text}");
+    }
+    let again = parsed(&text);
+    assert_eq!(again.cache[0].budget, None);
+    assert_eq!(
+        again.cache[0].effective_budget(),
+        crate::format::CacheBudget::First
+    );
+    assert_eq!(again.to_toml().unwrap(), text);
+}
+
+#[test]
+fn the_new_cache_warm_and_secret_path_fields_parse() {
+    let example = EXAMPLE.replacen(
+        "name = \"Example desktop\"\n",
+        "name = \"Example desktop\"\nsecret_paths = [\"{home}/.ssh\"]\n",
+        1,
+    );
+    let text = format!(
+        "{}\n[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a\"]\n\
+         key_files_in = [\"crates\"]\nrestore_prefixes = [\"a-\", \"b-\"]\nwriter = \"build\"\n\
+         keep = 3\nbudget = \"last\"\n[warm]\nrun = \"build\"\nrepository = \"owner/repo\"\n\
+         every_hours = 6\nminutes = 20\n[warm.env]\nFLAVOR = \"fast\"\n",
+        example
+    );
+    let profile = parsed(&text);
+    let cache = &profile.cache[0];
+    assert_eq!(cache.key_files_in, ["crates"]);
+    assert_eq!(cache.restore_prefixes, ["a-", "b-"]);
+    assert_eq!(cache.writer.as_deref(), Some("build"));
+    assert_eq!(cache.keep, Some(3));
+    assert_eq!(cache.budget, Some(crate::format::CacheBudget::Last));
+    let warm = profile.warm.as_ref().unwrap();
+    assert_eq!(warm.run, "build");
+    assert_eq!(warm.repository, "owner/repo");
+    assert_eq!(warm.every_hours, Some(6));
+    assert_eq!(warm.minutes, Some(20));
+    assert_eq!(warm.env["FLAVOR"], "fast");
+    assert_eq!(profile.secret_paths, ["{home}/.ssh"]);
+    let again = parsed(&profile.to_toml().unwrap());
+    assert_eq!(again, profile);
+    let first = parsed(&with(
+        "[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nbudget = \"first\"",
+    ));
+    assert_eq!(
+        first.cache[0].budget,
+        Some(crate::format::CacheBudget::First)
+    );
+}
+
+#[test]
+fn a_wrong_typed_writer_or_budget_is_a_parse_error_naming_its_line() {
+    for (field, value) in [("writer", "3"), ("budget", "3"), ("budget", "\"middle\"")] {
+        let text = with(&format!(
+            "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a\"]\n{field} = {value}"
+        ));
+        let error = parse_profile(FILE, &text).unwrap_err();
+        assert_eq!(error.line, line_of(&text, &format!("{field} = {value}")));
+        assert!(!error.warning);
+    }
+}
+
+#[test]
 fn each_bad_cache_form_is_refused_with_a_message_naming_it() {
     let one = |body: &str, part: &str| {
         let text = with(&format!("[[cache]]\n{body}"));
@@ -669,4 +747,211 @@ fn each_bad_cache_form_is_refused_with_a_message_naming_it() {
     assert_eq!(error.line, line_of(&text, "save = \"always\""));
     let text = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nextra = 1");
     assert!(parse_profile(FILE, &text).is_err());
+}
+
+const KEYED: &str = "[[cache]]\nname = \"c\"\npaths = [\"{home}/c\"]\nkey_files_in = [\"crates\"]\nwriter = \"warm\"\n";
+const WARM: &str = "[warm]\nrun = \"build\"\nrepository = \"o/r\"\nevery_hours = 6\n";
+
+fn keyed_errors(name: &str, body: &str) -> (String, Vec<ProfileProblem>) {
+    let text = format!("schema = 1\nname = \"{name}\"\n{body}");
+    let found = problems(&text).into_iter().filter(|p| !p.warning).collect();
+    (text, found)
+}
+
+#[test]
+fn a_well_formed_keyed_cache_with_a_warm_table_is_valid() {
+    let body = format!(
+        "{KEYED}restore_prefixes = [\"{{cache}}-a.b_c\", \"x\"]\nkeep = 10\nbudget = \"last\"\n{WARM}"
+    );
+    let (_, found) = keyed_errors("my-profile", &body);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn a_warm_table_without_every_hours_or_repository_is_valid() {
+    let warm = WARM
+        .replace("every_hours = 6\n", "")
+        .replace("repository = \"o/r\"\n", "");
+    let (text, found) = keyed_errors("my-profile", &format!("{KEYED}{warm}"));
+    assert!(found.is_empty(), "{found:?}");
+    let profile = parsed(&text);
+    let warm = profile.warm.as_ref().unwrap();
+    assert_eq!(warm.every_hours, None);
+    assert_eq!(warm.repository, "");
+    assert_eq!(parsed(&profile.to_toml().unwrap()), profile);
+}
+
+#[test]
+fn the_prd_example_keyed_by_root_files_is_valid() {
+    let cache = KEYED.replace("[\"crates\"]", "[\"Cargo.lock\", \"rust-toolchain.toml\"]");
+    let (_, found) = keyed_errors("my-profile", &format!("{cache}{WARM}"));
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn each_bad_keyed_cache_form_is_refused_with_a_message_and_line() {
+    let cases: [(&str, String, &str, &str); 14] = [
+        (
+            "no writer",
+            KEYED.replace("writer = \"warm\"\n", ""),
+            "key_files_in",
+            "has key_files_in but no writer; set writer = \"warm\"",
+        ),
+        (
+            "other writer",
+            KEYED.replace("warm\"", "build\""),
+            "writer = \"build\"",
+            "only the warm job may write a keyed cache",
+        ),
+        (
+            "writer and save",
+            format!("{KEYED}save = [\"build\"]\n"),
+            "writer = \"warm\"",
+            "both writer and save",
+        ),
+        (
+            "key_files",
+            format!("{KEYED}key_files = [\"a\"]\n"),
+            "key_files = ",
+            "key_files",
+        ),
+        (
+            "key_env",
+            format!("{KEYED}key_env = [\"X\"]\n"),
+            "key_env = ",
+            "cache `c` is keyed by key_files_in; key_env would give the dispatcher, lane and warm jobs different keys",
+        ),
+        (
+            "leaving path",
+            KEYED.replace("\"crates\"", "\"../x\""),
+            "key_files_in",
+            "has `..`",
+        ),
+        (
+            "duplicate",
+            KEYED.replace("[\"crates\"]", "[\"a\", \"a\"]"),
+            "key_files_in",
+            "lists `a` twice",
+        ),
+        (
+            "bad prefix",
+            format!("{KEYED}restore_prefixes = [\"a b\"]\n"),
+            "restore_prefixes",
+            "restore prefix `a b`",
+        ),
+        (
+            "cache token inside",
+            format!("{KEYED}restore_prefixes = [\"a{{cache}}\"]\n"),
+            "restore_prefixes",
+            "restore prefix",
+        ),
+        (
+            "long prefix",
+            format!("{KEYED}restore_prefixes = [\"{}\"]\n", "a".repeat(201)),
+            "restore_prefixes",
+            "1 to 200",
+        ),
+        (
+            "keep zero",
+            format!("{KEYED}keep = 0\n"),
+            "keep = 0",
+            "keep 0 is not 1 to 10",
+        ),
+        (
+            "keep eleven",
+            format!("{KEYED}keep = 11\n"),
+            "keep = 11",
+            "keep 11 is not 1 to 10",
+        ),
+        (
+            "writer unkeyed",
+            "[[cache]]\nname = \"c\"\npaths = [\"{home}/c\"]\nwriter = \"warm\"\n".to_string(),
+            "writer",
+            "cache `c` has writer but no key_files_in",
+        ),
+        (
+            "empty key_files_in entry",
+            KEYED.replace("\"crates\"", "\"\""),
+            "key_files_in",
+            "is empty",
+        ),
+    ];
+    for (label, cache, line_needle, reason) in cases {
+        let body = format!("{cache}{WARM}");
+        let (text, found) = keyed_errors("ok", &body);
+        let hit = found.iter().find(|p| p.reason.contains(reason));
+        let hit = hit.unwrap_or_else(|| panic!("{label}: {found:?}"));
+        assert_eq!(hit.line, line_of(&text, line_needle), "{label}: {hit}");
+    }
+}
+
+#[test]
+fn keyed_only_fields_on_an_unkeyed_cache_and_warm_pairing_are_refused() {
+    let unkeyed = "[[cache]]\nname = \"c\"\npaths = [\"{home}/c\"]\n";
+    for (field, line) in [
+        ("restore_prefixes", "restore_prefixes = [\"a\"]"),
+        ("keep", "keep = 3"),
+        ("budget", "budget = \"last\""),
+    ] {
+        let (text, found) = keyed_errors("x", &format!("{unkeyed}{line}\n"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(
+            found[0].reason.contains(&format!(
+                "cache `c` sets `{field}`, which only a cache with key_files_in uses"
+            )),
+            "{}",
+            found[0]
+        );
+        assert_eq!(found[0].line, line_of(&text, line));
+    }
+    let (_, found) = keyed_errors("x", KEYED);
+    assert!(
+        found.iter().any(|p| p.reason.contains("no [warm] table")),
+        "{found:?}"
+    );
+    let (text, found) = keyed_errors("x", &format!("{unkeyed}{WARM}"));
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert!(found[0].reason.contains("[warm] is unused"));
+    assert_eq!(found[0].line, line_of(&text, "[warm]"));
+}
+
+#[test]
+fn warm_table_fields_and_keyed_profile_names_are_checked() {
+    for (label, warm, reason) in [
+        (
+            "zero hours",
+            WARM.replace("6", "0"),
+            "every_hours is not 1 to 144",
+        ),
+        (
+            "many hours",
+            WARM.replace("6", "145"),
+            "every_hours is not 1 to 144",
+        ),
+        (
+            "empty run",
+            WARM.replace("\"build\"", "\"\""),
+            "warm run is empty",
+        ),
+        (
+            "secret env",
+            format!("{WARM}[warm.env]\nAPI_TOKEN = \"x\"\n"),
+            "looks like a secret",
+        ),
+    ] {
+        let (_, found) = keyed_errors("ok", &format!("{KEYED}{warm}"));
+        assert!(
+            found.iter().any(|p| p.reason.contains(reason)),
+            "{label}: {found:?}"
+        );
+    }
+    for name in ["My Profile", &"a".repeat(65)] {
+        let (text, found) = keyed_errors(name, &format!("{KEYED}{WARM}"));
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].reason.contains("is not 1 to 64 of [a-z0-9-]"));
+        assert_eq!(found[0].line, line_of(&text, "name = "));
+    }
+    let old = "[[cache]]\nname = \"c\"\npaths = [\"{home}/c\"]\nkey_env = [\"X\"]\nsave = [\"a\", \"b\"]\n";
+    let (_, found) = keyed_errors("My Old Profile", old);
+    assert!(found.is_empty(), "{found:?}");
 }

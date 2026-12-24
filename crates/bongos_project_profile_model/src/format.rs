@@ -120,6 +120,10 @@ pub struct Profile {
     pub runner: Runner,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cache: Vec<Cache>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warm: Option<Warm>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_paths: Vec<String>,
     #[serde(skip)]
     pub lines: Lines,
 }
@@ -173,6 +177,62 @@ pub struct Cache {
     pub key_env: Vec<String>,
     #[serde(default)]
     pub save: CacheSave,
+    /// Paths relative to the root of the warm repository that enter the key: an entry naming a
+    /// file (such as `Cargo.lock`) is that file, and an entry naming a folder is every file under it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_files_in: Vec<String>,
+    /// Key prefixes tried, in order, when the exact key is missing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub restore_prefixes: Vec<String>,
+    /// The lane kind or job that writes this cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer: Option<String>,
+    /// How many saved versions to keep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep: Option<u32>,
+    /// Which of the run's cache budget this cache takes; absent means `first`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub budget: Option<CacheBudget>,
+}
+
+impl Cache {
+    /// The budget in force: the explicit one, or `first`.
+    pub fn effective_budget(&self) -> CacheBudget {
+        self.budget.unwrap_or_default()
+    }
+}
+
+/// `budget` of a cache: `"first"` or `"last"`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CacheBudget {
+    #[default]
+    First,
+    Last,
+}
+
+impl CacheBudget {
+    pub fn effective(budget: Option<Self>) -> Self {
+        budget.unwrap_or_default()
+    }
+}
+
+/// `[warm]`: a scheduled run that keeps the caches warm.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Warm {
+    pub run: String,
+    /// The code repository the warm run builds and whose files key the caches. Empty (absent)
+    /// means the project's only code repository; it must be named when the project declares
+    /// several.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub repository: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_hours: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minutes: Option<u32>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub env: BTreeMap<String, String>,
 }
 
 /// When a lane saves a cache: `"never"` or the lane kinds that do.

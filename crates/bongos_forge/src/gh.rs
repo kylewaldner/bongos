@@ -13,9 +13,10 @@ use base64::Engine as _;
 use serde::Deserialize;
 
 use crate::{
-    ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
-    IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo, PrRequest, PrState, RepoInfo, RepoRef,
-    RunInfo, SecretScope, SelectedActions, TokenScope, WorkflowInfo, WorkflowState, classify,
+    ActionsPermissions, BranchRule, CacheEntry, CacheUsage, CallOptions, EnvironmentInfo,
+    FileContent, Forge, ForgeError, IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo,
+    PrRequest, PrState, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions, TokenScope,
+    TreeBlob, WorkflowInfo, WorkflowState, classify, truncated_tree_error,
 };
 
 const PR_FIELDS: &str = "number,url,state,headRefName,baseRefName,mergeCommit";
@@ -218,6 +219,14 @@ pub fn file_view_args(repo: &RepoRef, path: &str, git_ref: &str) -> Vec<String> 
     ]
 }
 
+/// The whole tree at `git_ref` in one call (`recursive=1`).
+pub fn tree_args(repo: &RepoRef, git_ref: &str) -> Vec<String> {
+    vec![
+        s("api"),
+        format!("repos/{repo}/git/trees/{}?recursive=1", encode(git_ref)),
+    ]
+}
+
 pub fn environment_view_args(repo: &RepoRef, environment: &str) -> Vec<String> {
     vec![
         s("api"),
@@ -259,6 +268,32 @@ pub fn selected_actions_args(repo: &RepoRef) -> Vec<String> {
         s("api"),
         format!("repos/{repo}/actions/permissions/selected-actions"),
     ]
+}
+
+/// Entries per page of the cache list; a shorter page is the last one.
+pub(crate) const CACHE_PAGE_SIZE: usize = 100;
+
+/// One page of the cache list. `key` is the API's prefix filter.
+pub fn caches_list_args(repo: &RepoRef, key_prefix: &str, page: u32) -> Vec<String> {
+    let mut url = format!("repos/{repo}/actions/caches?per_page={CACHE_PAGE_SIZE}&page={page}");
+    if !key_prefix.is_empty() {
+        url.push_str("&key=");
+        url.push_str(&encode(key_prefix));
+    }
+    vec![s("api"), url]
+}
+
+pub fn cache_delete_args(repo: &RepoRef, id: u64) -> Vec<String> {
+    vec![
+        s("api"),
+        s("-X"),
+        s("DELETE"),
+        format!("repos/{repo}/actions/caches/{id}"),
+    ]
+}
+
+pub fn cache_usage_args(repo: &RepoRef) -> Vec<String> {
+    vec![s("api"), format!("repos/{repo}/actions/cache/usage")]
 }
 
 pub fn issue_list_args(repo: &RepoRef, label: Option<&str>, limit: u32) -> Vec<String> {
@@ -741,8 +776,49 @@ struct RawRepo {
 
 #[derive(Deserialize)]
 struct RawFile {
+    /// Empty (with encoding `none`) for a file over 1 MB; the `sha` is still there.
+    #[serde(default)]
     content: String,
     sha: String,
+}
+
+#[derive(Deserialize)]
+struct RawTree {
+    #[serde(default)]
+    tree: Vec<RawTreeEntry>,
+    #[serde(default)]
+    truncated: bool,
+}
+
+#[derive(Deserialize)]
+struct RawTreeEntry {
+    path: String,
+    #[serde(rename = "type")]
+    kind: String,
+    sha: String,
+}
+
+/// The blobs of `gh api repos/{repo}/git/trees/{ref}?recursive=1`; folders and submodules are
+/// left out, and a truncated answer is an error.
+pub(crate) fn tree_from_json(
+    out: &str,
+    repo: &RepoRef,
+    git_ref: &str,
+) -> Result<Vec<TreeBlob>, ForgeError> {
+    let raw: RawTree = serde_json::from_str(out)
+        .map_err(|error| ForgeError::Other(format!("unexpected gh output: {error}")))?;
+    if raw.truncated {
+        return Err(truncated_tree_error(repo, git_ref));
+    }
+    Ok(raw
+        .tree
+        .into_iter()
+        .filter(|entry| entry.kind == "blob")
+        .map(|entry| TreeBlob {
+            path: entry.path,
+            sha: entry.sha,
+        })
+        .collect())
 }
 
 #[derive(Deserialize)]
@@ -895,6 +971,29 @@ pub(crate) fn issue_from_request(number: u64, output: &str, request: &IssueReque
         created_at: String::new(),
     }
 }
+
+#[derive(Deserialize)]
+struct RawCaches {
+    #[serde(default)]
+    actions_caches: Vec<RawCache>,
+}
+
+#[derive(Deserialize)]
+struct RawCache {
+    id: u64,
+    #[serde(rename = "ref", default)]
+    git_ref: String,
+    key: String,
+    #[serde(default)]
+    last_accessed_at: String,
+    #[serde(default)]
+    created_at: String,
+    #[serde(default)]
+    size_in_bytes: u64,
+}
+
+/// The pages of the cache list are bounded so a misbehaving answer cannot loop forever.
+const MAX_CACHE_PAGES: u32 = 1000;
 
 /// The number at the end of a pull request URL, as `gh pr create` prints it.
 fn pr_number_from_output(output: &str) -> Option<u64> {
@@ -1226,6 +1325,54 @@ impl Forge for GhForge {
             verified_allowed: raw.verified_allowed,
             patterns_allowed: raw.patterns_allowed,
         })
+    }
+
+    fn caches_list(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        key_prefix: &str,
+    ) -> Result<Vec<CacheEntry>, ForgeError> {
+        let mut out = Vec::new();
+        for page in 1..=MAX_CACHE_PAGES {
+            let raw: RawCaches = self.json(opts, &caches_list_args(repo, key_prefix, page))?;
+            let short = raw.actions_caches.len() < CACHE_PAGE_SIZE;
+            out.extend(
+                raw.actions_caches
+                    .into_iter()
+                    .filter(|cache| cache.key.starts_with(key_prefix))
+                    .map(|cache| CacheEntry {
+                        id: cache.id,
+                        key: cache.key,
+                        git_ref: cache.git_ref,
+                        size_in_bytes: cache.size_in_bytes,
+                        created_at: cache.created_at,
+                        last_accessed_at: cache.last_accessed_at,
+                    }),
+            );
+            if short {
+                break;
+            }
+        }
+        Ok(out)
+    }
+
+    fn cache_delete(&self, opts: &CallOptions, repo: &RepoRef, id: u64) -> Result<(), ForgeError> {
+        self.run(opts, &cache_delete_args(repo, id), None).map(drop)
+    }
+
+    fn cache_usage(&self, opts: &CallOptions, repo: &RepoRef) -> Result<CacheUsage, ForgeError> {
+        self.json(opts, &cache_usage_args(repo))
+    }
+
+    fn tree(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        git_ref: &str,
+    ) -> Result<Vec<TreeBlob>, ForgeError> {
+        let out = self.run(opts, &tree_args(repo, git_ref), None)?;
+        tree_from_json(&out, repo, git_ref)
     }
 
     fn issue_list(

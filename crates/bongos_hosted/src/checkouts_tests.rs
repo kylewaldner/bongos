@@ -418,3 +418,20 @@ fn a_ref_is_fetched_when_there_and_pushed_create_only() {
     let bare = fixture.base.join("app.git");
     assert_eq!(fixture.git(&bare, &["rev-parse", branch]), second);
 }
+
+#[test]
+fn clone_path_under_the_default_state_dir_is_where_the_generated_files_look() {
+    // A runner with no `XDG_STATE_HOME` has `~/.local/state/bongos` as its state directory; the
+    // generated warm, lane and fan files place a keyed cache's relative paths in the clone there.
+    let repository = Repository {
+        name: "app".into(),
+        url: "https://example.com/app.git".into(),
+        token_variable: SECRET.into(),
+    };
+    let clone = crate::checkouts::clone_path(Path::new("{home}/.local/state/bongos"), &repository);
+    assert_eq!(
+        clone,
+        PathBuf::from(format!("{}/app", bongos_hosted_model::generate::CLONES_DIR))
+    );
+    assert!(bongos_hosted_model::generate::CLONES_DIR.ends_with(&format!("/{REPOSITORIES_DIR}")));
+}

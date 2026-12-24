@@ -576,6 +576,36 @@ fn render_grouped_puts_the_by_hand_items_under_their_heading() {
 }
 
 #[test]
+fn keyed_cache_row_says_the_warm_job_writes_it_and_how_many_it_keeps() {
+    use crate::plan::KeyedCache;
+    let mut plan = host_is_project().build().unwrap();
+    let keyed = |keep| KeyedCache {
+        namespace: "bongos.ci.cargo.".into(),
+        key_files: Vec::new(),
+        key_files_in: vec!["crates".into()],
+        restore: Vec::new(),
+        writer: Some("warm".into()),
+        keep,
+        budget: Default::default(),
+    };
+    plan.caches[0].keyed = Some(keyed(Some(2)));
+    let list = requirements(&plan);
+    assert_eq!(
+        find(&list, Kind::Cache, "ci/cargo").notes,
+        ["written by the warm job, keeps 2"]
+    );
+    plan.caches[0].keyed = Some(keyed(None));
+    let list = requirements(&plan);
+    assert_eq!(
+        find(&list, Kind::Cache, "ci/cargo").notes,
+        [format!(
+            "written by the warm job, keeps {}",
+            crate::prune::DEFAULT_KEEP
+        )]
+    );
+}
+
+#[test]
 fn list_holds_the_alert_token_only_with_alerts_on() {
     for (fixture, host) in [
         (host_is_project(), "the project repository"),
