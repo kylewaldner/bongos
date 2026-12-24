@@ -13,7 +13,7 @@ use std::path::{Component, Path};
 use crate::definition::{
     AgentKind, CHECKS_PROGRAM, Definition, EndKind, FanOut, FieldType, NO_VERDICT, Node, NodeKind,
     Outcome, OutputField, OverLimit, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Scope, Target,
-    checks_output, slack_post_output, slack_read_output,
+    Width, checks_output, slack_post_output, slack_read_output,
 };
 use crate::failure::{FailureClass, FailureReason};
 use crate::template;
@@ -1197,6 +1197,41 @@ impl<'a> Validator<'a> {
         }
     }
 
+    fn check_auto_width(&mut self, name: &str, line: usize, fan_out: &FanOut) {
+        if !fan_out.spread {
+            self.error(Some(name), line, "width = \"auto\" needs spread = true");
+        }
+        let min = fan_out.min_width.unwrap_or(1);
+        if min == 0 {
+            self.error(Some(name), line, "fan_out.min_width must be at least 1");
+        }
+        let Some(max) = fan_out.max_width else {
+            self.error(Some(name), line, "width = \"auto\" needs fan_out.max_width");
+            return;
+        };
+        if max == 0 {
+            self.error(Some(name), line, "fan_out.max_width must be at least 1");
+        } else if min > max {
+            self.error(
+                Some(name),
+                line,
+                format!("fan_out.min_width {min} is above fan_out.max_width {max}"),
+            );
+        }
+        if fan_out.spread
+            && let Some(limit) = &self.context.spread_limit
+            && max > limit.max_branches
+            && fan_out.over_limit != OverLimit::Inside
+        {
+            let (limit_max, setting) = (limit.max_branches, limit.setting.clone());
+            self.error(
+                Some(name),
+                line,
+                format!("spread: max_width {max} is above the limit {limit_max} ({setting})"),
+            );
+        }
+    }
+
     fn check_branch_target(&mut self, node: &str, line: usize, what: &str, target: &str) {
         if self.is_node(target) {
             return;
@@ -1261,7 +1296,7 @@ impl<'a> Validator<'a> {
                 ),
                 Some(_) => {}
             }
-            if let Some(width) = fan_out.width {
+            if let Some(width) = fan_out.width.and_then(Width::fixed) {
                 let limit = self.context.fan_out_width;
                 if width == 0 {
                     self.error(Some(name), line, "fan_out.width must be at least 1");
@@ -1276,11 +1311,20 @@ impl<'a> Validator<'a> {
                     );
                 }
             }
+            if fan_out.width == Some(Width::Auto) {
+                self.check_auto_width(name, line, fan_out);
+            } else if fan_out.min_width.is_some() || fan_out.max_width.is_some() {
+                self.error(
+                    Some(name),
+                    line,
+                    "fan_out.min_width and fan_out.max_width mean nothing without width = \"auto\"",
+                );
+            }
             if fan_out.over_limit == OverLimit::Inside && !fan_out.spread {
                 self.error(Some(name), line, "over_limit needs spread = true");
             }
             if fan_out.spread
-                && let Some(width) = fan_out.width
+                && let Some(width) = fan_out.width.and_then(Width::fixed)
                 && let Some(limit) = &self.context.spread_limit
                 && width > limit.max_branches
                 && fan_out.over_limit != OverLimit::Inside
