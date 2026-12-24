@@ -6,6 +6,8 @@
 
 use anyhow::{Context as _, Result};
 use bongos_project_repo::{StateRead, StateTx};
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 /// The recent outcomes of a test signature, by signature.
@@ -75,6 +77,14 @@ pub struct ProofRow {
     pub item: Option<String>,
 }
 
+/// The task and run of a sighting folded into a later row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EarlierLabel {
+    pub task: String,
+    pub run: Option<String>,
+    pub run_name: Option<String>,
+}
+
 /// A sighting or a registry change that has not reached the fix queue yet.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingRow {
@@ -94,6 +104,10 @@ pub struct PendingRow {
     /// own were filed, oldest first; each is filed before `evidence`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub earlier: Vec<String>,
+    /// How each sighting of `earlier` names its task or run, by evidence id, so it is filed with
+    /// its own label and not this row's.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub earlier_labels: BTreeMap<String, EarlierLabel>,
     pub first_time: bool,
     pub note: Option<String>,
     pub queue: Option<String>,

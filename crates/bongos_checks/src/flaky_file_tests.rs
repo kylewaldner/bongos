@@ -1441,6 +1441,7 @@ async fn a_fold_whose_earlier_sighting_was_filed_files_only_the_new_one(cx: &mut
         run_name: None,
         evidence: "fail-a".to_string(),
         earlier: Vec::new(),
+        earlier_labels: Default::default(),
         first_time: false,
         note: None,
         queue: Some(QUEUE.to_string()),
@@ -1694,5 +1695,51 @@ async fn a_failed_filing_of_a_subject_run_keeps_its_subject_and_names_the_run_al
     fixture.retry(&mut cx.to_async()).await;
     assert_eq!(fixture.queue.sightings("fixes#1")[0].task, "run r1");
     assert_eq!(fixture.repo.landed(), 1);
+    assert!(fixture.pending().is_empty());
+}
+
+#[gpui::test]
+async fn folded_sightings_of_a_task_and_a_subject_run_each_keep_their_own_label(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let queue = FakeQueue::default().with_item(&signature(RETRY), FlakyItemState::Open);
+    let fixture = fixture(Some(&master), queue);
+    fixture.queue.down(true);
+    let mut acx = cx.to_async();
+    let known_outcome = outcome(&[(RETRY, known())]);
+
+    // A task's sighting, a run's, then a task's again, folded while the queue is down.
+    let task_a = failed("fail-a", &known_outcome);
+    let run_b = failed_in_run("fail-b", &known_outcome);
+    let task_c = failed("fail-c", &known_outcome);
+    fixture.file(&master, &task_a, &mut acx).await;
+    fixture
+        .file_in_run(&master, &run_b, Some("verify"), &mut acx)
+        .await;
+    fixture.file(&master, &task_c, &mut acx).await;
+    assert_eq!(fixture.pending().len(), 1);
+
+    fixture.queue.down(false);
+    fixture.retry(&mut acx).await;
+
+    let labels: Vec<(String, String, Option<String>)> = fixture
+        .queue
+        .sightings("fixes#1")
+        .into_iter()
+        .map(|sighting| (sighting.evidence, sighting.task, sighting.run))
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("fail-a".to_string(), task_a.task_id.clone(), Some("run-7".to_string())),
+            (
+                "fail-b".to_string(),
+                "run r1 of workflow verify".to_string(),
+                Some("r1".to_string())
+            ),
+            ("fail-c".to_string(), task_c.task_id.clone(), Some("run-7".to_string())),
+        ]
+    );
     assert!(fixture.pending().is_empty());
 }

@@ -1725,6 +1725,7 @@ pub(crate) fn owed_in(cx: &mut TestAppContext, writer: &StateWriter) -> Recordin
         run_name: None,
         evidence: "earlier".to_string(),
         earlier: Vec::new(),
+        earlier_labels: Default::default(),
         first_time: false,
         note: None,
         queue: Some("fixes".to_string()),

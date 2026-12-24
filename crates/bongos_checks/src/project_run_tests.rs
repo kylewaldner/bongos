@@ -601,5 +601,8 @@ async fn removing_the_entry_makes_the_same_failure_count_against_the_next_subjec
     let (tests, clears) = outcome_of(&removed);
     assert!(!clears, "{tests:?}");
     assert_eq!(tests.len(), 1);
-    assert_ne!(tests[0].1, "known", "{tests:?}");
+    assert_eq!(
+        tests,
+        [("billing::retry".to_string(), "unclassified: the base tree could not be built".to_string())]
+    );
 }
