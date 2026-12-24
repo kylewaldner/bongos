@@ -1203,7 +1203,6 @@ max_attempts = 3
     }
 
     #[test]
-    #[test]
     fn hosted_an_empty_file_with_the_schema_has_the_defaults_and_no_names() {
         let parsed = HostedSettings::parse("schema = 1\n").unwrap();
         assert_eq!(parsed, HostedSettings::default());
