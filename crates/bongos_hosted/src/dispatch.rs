@@ -34,6 +34,7 @@ use crate::triggers::finished_firings;
 use crate::warm_pass::{self, WARM_WORKFLOW, WarmPass, WarmSeam};
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::alerts::ALERTS_RECORD;
 use bongos_hosted_model::dispatch::{
     Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput, RecentStart,
     RunState, VerifyState, WorkItem, plan, workflow_file,
@@ -53,6 +54,9 @@ pub const PASS_RECORD: &str = "pass";
 pub const VERIFY_RECORD: &str = "verify";
 /// The `hosted/` record of a recorded pause.
 pub const PAUSE_RECORD: &str = "pause";
+/// The `hosted/` records every pass reads by name: the pass, verify and pause records and the
+/// alert record ([`ALERTS_RECORD`]), which the alert sync after the pass swaps at the version read.
+const KNOWN_RECORDS: [&str; 4] = [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD, ALERTS_RECORD];
 /// The prefix of a firing record's name.
 pub const FIRING_PREFIX: &str = "firing-";
 /// The timer workflow file the chain starts.
@@ -136,6 +140,41 @@ pub struct SeamReport {
     pub lanes_seen: Option<Vec<LaneSeen>>,
     /// The ids of the fan requests the fans step removed ([`crate::fan_pass::clean_up`]).
     pub fans_deleted: Vec<String>,
+    /// Every line the watchers raised this pass ([`crate::watch`]).
+    pub watch_alerts: Vec<WatchAlert>,
+    /// The keys of the watcher lines whose stop the project's triggers have fired: those fired
+    /// this pass and those fired by an earlier pass whose line is still raised. The pass record
+    /// keeps them, so a line fires once while it lasts.
+    pub stops_fired: Vec<String>,
+    /// Whether the watchers step ended having judged nothing (its declarations could not be
+    /// read): what it says of the lanes is then not the whole story. See
+    /// [`SeamReport::watch_complete`].
+    pub watch_incomplete: bool,
+}
+
+impl SeamReport {
+    /// Whether the watchers judged every lane they should have this pass: true unless the step
+    /// ended early on declarations it could not read. A pass whose watchers did not run at all is
+    /// complete (there was nothing to judge).
+    pub fn watch_complete(&self) -> bool {
+        !self.watch_incomplete
+    }
+}
+
+/// One line the watchers raised.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WatchAlert {
+    /// The watcher that raised it (`stall`, `overrun`).
+    pub watcher: String,
+    /// The hosted run it is about.
+    pub run: String,
+    /// The task that run works, when its lane names one.
+    pub task: Option<String>,
+    /// The line's key: the same for every pass that raises it.
+    pub key: String,
+    pub text: String,
+    /// Whether it is one of the overrun watcher's hard tests (the wait or the silence).
+    pub hard: bool,
 }
 
 /// The steps of a pass before the plan. Each does nothing until it is built.
@@ -294,6 +333,10 @@ pub struct PassRecord {
     /// fully evaluated it ([`crate::warm_pass`]).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub warm_tips: BTreeMap<String, String>,
+    /// The keys of the watcher lines whose stop the project's triggers fired, while the line is
+    /// still raised ([`SeamReport::stops_fired`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stops_fired: Vec<String>,
 }
 
 impl PassRecord {
@@ -468,10 +511,7 @@ fn key_set(options: &PassOptions, listed: &[String]) -> Vec<RecordKey> {
         let cap = options.settings.caps.kind_cap(kind);
         keys.extend((1..=cap).filter_map(|slot| lane_key(kind, slot)));
     }
-    let mut names: BTreeSet<String> = [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD]
-        .iter()
-        .map(|name| name.to_string())
-        .collect();
+    let mut names: BTreeSet<String> = KNOWN_RECORDS.iter().map(|name| name.to_string()).collect();
     names.extend(listed.iter().cloned());
     keys.extend(names.iter().map(|name| hosted(name)));
     keys.extend(
@@ -675,6 +715,19 @@ fn occupied_lane_jobs(
     u32::try_from(occupied.len()).unwrap_or(u32::MAX)
 }
 
+/// The recorded pause as the plan sees it: the pause record of `records`, first seen as `seen`
+/// says (the pass record's `pause_seen`); `None` with no pause record, or one that does not parse.
+pub fn pause_input(records: &Records, seen: Option<&PauseSeen>, now: u64) -> Option<PauseInput> {
+    records
+        .get(&hosted(PAUSE_RECORD))
+        .and_then(|stored| toml::from_str::<PauseRecord>(&stored.body).ok())
+        .zip(seen)
+        .map(|(record, seen)| PauseInput {
+            ends_in_minutes: (record.until as i64 - now as i64 + 59).div_euclid(60),
+            first_seen_age_minutes: minutes_between(seen.at, now),
+        })
+}
+
 /// Runs one pass.
 pub fn run_pass(
     store: &dyn PassStore,
@@ -698,7 +751,7 @@ pub fn run_pass(
     let listed = store.list_hosted().map_err(PassError::State)?;
     let records = if listed
         .iter()
-        .all(|name| [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD].contains(&name.as_str()))
+        .all(|name| KNOWN_RECORDS.contains(&name.as_str()))
     {
         first
     } else {
@@ -802,6 +855,9 @@ pub fn run_pass(
             seam.lanes_seen = report.lanes_seen;
         }
         seam.fans_deleted.extend(report.fans_deleted);
+        seam.watch_alerts.extend(report.watch_alerts);
+        seam.stops_fired.extend(report.stops_fired);
+        seam.watch_incomplete |= report.watch_incomplete;
     }
 
     // A claim the health step gave back is free now: the plan reads the records again.
@@ -868,13 +924,7 @@ pub fn run_pass(
             at: now,
         },
     });
-    let pause = pause_stored
-        .and_then(|stored| toml::from_str::<PauseRecord>(&stored.body).ok())
-        .zip(pause_seen.as_ref())
-        .map(|(record, seen)| PauseInput {
-            ends_in_minutes: (record.until as i64 - now as i64 + 59).div_euclid(60),
-            first_seen_age_minutes: minutes_between(seen.at, now),
-        });
+    let pause = pause_input(&records, pause_seen.as_ref(), now);
 
     let kinds: Vec<KindInput> = options
         .kinds
@@ -1124,6 +1174,7 @@ pub fn run_pass(
         fan_started: fan_started.clone(),
         fan_waiting,
         warm_tips,
+        stops_fired: report.seams.stops_fired.clone(),
     };
     store
         .swap(vec![PassWrite {

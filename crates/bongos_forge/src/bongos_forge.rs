@@ -15,11 +15,14 @@ pub use fake::{FakeForge, ForgeCall};
 pub use gh::{
     GhForge, actions_permissions_args, branch_required_checks_args, branch_rules_args,
     cache_delete_args, cache_usage_args, caches_list_args, environment_create_args,
-    environment_secret_names_args, environment_view_args, file_view_args, owner_view_args,
-    pr_find_args, pr_open_args, pr_view_args, repo_organization_secret_names_args, repo_view_args,
-    run_cancel_args, run_jobs_args, run_view_args, runs_list_args, secret_names_args,
-    secret_set_args, selected_actions_args, tree_args, workflow_disable_args,
-    workflow_dispatch_args, workflow_enable_args, workflow_view_args,
+    environment_secret_names_args, environment_view_args, file_view_args, issue_close_args,
+    issue_comment_args, issue_edit_body_args, issue_list_args, issue_open_args, issue_view_args,
+    label_ensure_args, owner_view_args, pr_find_args, pr_open_args, pr_view_args, probe_hooks_args,
+    probe_issues_args, probe_ref_create_args, probe_ref_create_body, probe_scopes_args,
+    probe_secrets_key_args, repo_organization_secret_names_args, repo_view_args, run_cancel_args,
+    run_jobs_args, run_view_args, runs_list_args, secret_names_args, secret_set_args,
+    selected_actions_args, tree_args, workflow_disable_args, workflow_dispatch_args,
+    workflow_enable_args, workflow_view_args,
 };
 pub use types::*;
 
@@ -213,6 +216,65 @@ pub trait Forge: Send + Sync {
         _repo: &RepoRef,
         _git_ref: &str,
     ) -> Result<Vec<TreeBlob>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// The open issues of a repository, newest first, optionally only those with `label`.
+    fn issue_list(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _label: Option<&str>,
+        _limit: u32,
+    ) -> Result<Vec<IssueInfo>, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    fn issue_open(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _request: &IssueRequest,
+    ) -> Result<IssueInfo, ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    fn issue_edit_body(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _number: u64,
+        _body: &str,
+    ) -> Result<(), ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    fn issue_comment(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _number: u64,
+        _body: &str,
+    ) -> Result<(), ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Closes an issue, first adding `comment` when given.
+    fn issue_close(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _number: u64,
+        _comment: Option<&str>,
+    ) -> Result<(), ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Creates the label if it does not exist.
+    fn label_ensure(
+        &self,
+        _opts: &CallOptions,
+        _repo: &RepoRef,
+        _label: &str,
+    ) -> Result<(), ForgeError> {
+        Err(ForgeError::Unsupported)
+    }
+    /// Finds what the call's token can do on one repository, with requests that change nothing.
+    fn token_probe(&self, _opts: &CallOptions, _repo: &RepoRef) -> Result<TokenScope, ForgeError> {
         Err(ForgeError::Unsupported)
     }
 }

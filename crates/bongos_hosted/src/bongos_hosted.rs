@@ -1,6 +1,8 @@
 //! What a hosted run does on the machine it runs on before its workflow starts. UI-free, so the
 //! headless binary can carry it.
 //!
+//! - [`alert_needs`]: the needs of a pass that only a person can answer, for the person alerts.
+//! - [`alert_sync`]: the sync of person alerts with the issues of the alert repository.
 //! - [`cache_words`]: the keys of a profile's keyed caches, for `github cache-key`.
 //! - [`checkouts`]: clones (or fetches) the code repositories a project declares, with a git
 //!   credential helper that reads each repository's token from the environment, never from a
@@ -31,6 +33,8 @@
 //! - [`warm_pass`]: the dispatcher pass's warm step, which starts the warm job when a profile's
 //!   keys have no entry or its timer is due.
 
+pub mod alert_needs;
+pub mod alert_sync;
 pub mod cache_facts;
 pub mod cache_words;
 pub mod checkouts;
@@ -59,6 +63,10 @@ pub mod warm_job;
 pub mod warm_pass;
 pub mod watch;
 
+#[cfg(test)]
+mod alert_needs_tests;
+#[cfg(test)]
+mod alert_sync_tests;
 #[cfg(test)]
 mod cache_facts_tests;
 #[cfg(test)]

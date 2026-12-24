@@ -382,6 +382,35 @@ fn a_persons_change_to_the_approvals_table_is_allowed() {
     assert_eq!(approvals_outcome(&person()), CheckOutcome::Pass);
 }
 
+/// The outcome of `hosted-protected` for `author` adding an `[alerts]` table to the hosted
+/// settings file.
+fn alerts_outcome(author: &Author) -> CheckOutcome {
+    let root = TempDir::new().unwrap();
+    let repo = project_with(&root, GITHUB_AT_1, true);
+    let copy = new_copy(&repo, "amber-otter-0001", author);
+    write_definition(
+        &copy,
+        "github/github.toml",
+        "schema = 1\n\n[alerts]\nassignees = [\"octocat\"]\n",
+    );
+    commit_in(&repo, &copy, "tune alerts");
+    checked_check(&repo, &copy, author, HOSTED_PROTECTED_CHECK)
+}
+
+#[test]
+fn a_job_changing_the_alerts_table_is_refused_by_hosted_protected() {
+    let message = refusal(alerts_outcome(&Author::workflow("ship")));
+    assert!(
+        message.contains("definitions/github/github.toml"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_persons_change_to_the_alerts_table_is_allowed() {
+    assert_eq!(alerts_outcome(&person()), CheckOutcome::Pass);
+}
+
 #[test]
 fn a_job_changing_the_release_pin_is_refused_under_github() {
     let job = Author::agent("chat 1");
