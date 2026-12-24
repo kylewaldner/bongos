@@ -13,7 +13,8 @@
 //! [`CallBudget`] of [`ALERT_PROBE_CALLS_PER_PASS`]. A token that can do more than manage issues
 //! anywhere, or cannot list issues on the alert repository, refuses the sync (fail closed): it
 //! writes nothing, and the verdict, kept in the returned record only, refuses again until a day
-//! passed. A record without a token check probes first. The probes change nothing. The same
+//! passed. A record without a token check probes first, and an ok verdict about another set of
+//! repositories probes again. The probes change nothing. The same
 //! daily check reads who can see the alert repository.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -42,6 +43,9 @@ pub const ALERT_CHECK_EVERY: u64 = 24 * 3600;
 
 /// The reason of a sync whose probe would not fit its budget.
 const TOO_MANY: &str = "too many repositories";
+
+/// The reason of a sync whose probe or visibility read failed with a text of the host's own.
+const PROBE_FAILED: &str = "the probe failed";
 
 /// Why an issue of a gone need is closed.
 const GONE_REASON: &str = "the last pass no longer found this need";
@@ -541,6 +545,14 @@ fn probed_repos(input: &SyncInput<'_>) -> Vec<RepoRef> {
     repos
 }
 
+/// A hash of the set of probed repositories, in any order; the record keeps it so that a
+/// changed set is probed again, and never names them.
+fn probed_hash(repos: &[RepoRef]) -> String {
+    let names: BTreeSet<String> = repos.iter().map(RepoRef::to_string).collect();
+    let names: Vec<String> = names.into_iter().collect();
+    evidence_hash(&names)
+}
+
 /// Checks the alert token's reach and reads the visibility when they are due, and refuses
 /// again within a day of a refusal. Returns the facts of a sync this ends, which then writes
 /// nothing.
@@ -557,7 +569,11 @@ fn check_reach(
             reason,
         })
     };
-    let token_due = check_due(record.token.checked_at, input.now);
+    let probed = probed_repos(input);
+    let probed_hash = probed_hash(&probed);
+    // An ok verdict holds only for the repositories it probed; a changed set probes again.
+    let token_due = check_due(record.token.checked_at, input.now)
+        || (record.token.ok && record.token.probed != probed_hash);
     if !token_due && !record.token.ok {
         notes.push(format!(
             "alerts: the alert token was refused within the last day ({}); nothing is written",
@@ -566,11 +582,7 @@ fn check_reach(
         return end(Outcome::Refused, record.token.reason.clone());
     }
     let visibility_due = check_due(record.visibility.checked_at, input.now);
-    let repos = if token_due {
-        probed_repos(input)
-    } else {
-        Vec::new()
-    };
+    let repos = if token_due { probed } else { Vec::new() };
     let needed = repos.len() + usize::from(visibility_due);
     if needed > probe.left() as usize {
         notes.push(format!(
@@ -580,8 +592,12 @@ fn check_reach(
         return end(Outcome::Refused, TOO_MANY.to_string());
     }
 
+    // A probe's own failure text may name a repository, so it is recorded as a fixed word.
     let unreachable = |error: ForgeError, notes: &mut Vec<String>| {
-        let word = error_word(&error, input.scrub);
+        let word = match error {
+            ForgeError::Other(_) => PROBE_FAILED.to_string(),
+            error => error_word(&error, input.scrub),
+        };
         notes.push(format!(
             "alerts: the token check is unreachable: {word}; nothing is written"
         ));
@@ -608,6 +624,7 @@ fn check_reach(
                 checked_at: input.now,
                 ok: false,
                 reason: reason.clone(),
+                probed: probed_hash,
             };
             notes.push(format!(
                 "alerts: the alert token is refused: {reason}; nothing is written"
@@ -618,6 +635,7 @@ fn check_reach(
             checked_at: input.now,
             ok: true,
             reason: String::new(),
+            probed: probed_hash,
         };
     }
 
@@ -677,9 +695,10 @@ fn refused_permission(scope: &TokenScope, alert_repo: bool) -> Option<String> {
     None
 }
 
-/// Whether an open's failure is the host refusing an assignee.
+/// Whether an open's failure is the host refusing an assignee (`gh issue create` says
+/// "could not assign user: 'x' not found").
 fn refuses_assignee(text: &str) -> bool {
-    text.to_ascii_lowercase().contains("assign")
+    text.to_ascii_lowercase().contains("could not assign")
 }
 
 /// The hash of a need's evidence after the scrub.

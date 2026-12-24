@@ -407,6 +407,9 @@ pub struct TokenCheck {
     pub ok: bool,
     /// Scrubbed; empty when the token is fine.
     pub reason: String,
+    /// A hash of the set of repositories the check probed (never their names); a verdict about
+    /// another set does not hold.
+    pub probed: String,
 }
 
 /// An open alert issue and its counters.

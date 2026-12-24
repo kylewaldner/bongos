@@ -825,7 +825,7 @@ fn a_broader_permission_on_a_code_repository_only_refuses_and_writes_no_issue() 
         ),
         (
             TokenScope {
-                classic_scopes: vec!["gist".to_string(), "workflow".to_string()],
+                classic_scopes: vec!["read:user".to_string(), "workflow".to_string()],
                 ..issues_only()
             },
             "the classic scope workflow on <repository 3>".to_string(),
@@ -1250,4 +1250,155 @@ fn a_failed_visibility_read_is_unreachable() {
     assert_eq!(outcome.record.sync.outcome, Outcome::Unreachable);
     assert_eq!(outcome.record.visibility.checked_at, 0);
     assert!(forge.issues(&repo()).is_empty());
+}
+
+#[test]
+fn a_visibility_read_failing_with_host_text_records_a_fixed_word() {
+    let forge = host();
+    forge.push_repo_view(Err(ForgeError::Other(format!(
+        "could not read {REPO}: {SECRET}"
+    ))));
+    let outcome = pass(
+        &forge,
+        &collected(vec![need("t-1", &["a"])]),
+        None,
+        &settings(),
+        T0,
+    );
+    assert_eq!(outcome.record.sync.outcome, Outcome::Unreachable);
+    assert_eq!(outcome.record.sync.reason, "the probe failed");
+    let body = outcome.record.to_toml().expect("a body");
+    assert!(!body.contains(SECRET) && !body.contains("could not read"));
+    for note in &outcome.notes {
+        assert!(!note.contains(REPO) && !note.contains(SECRET), "{note}");
+    }
+    assert!(forge.issues(&repo()).is_empty());
+}
+
+#[test]
+fn a_repository_added_within_the_day_is_probed_again() {
+    let forge = host();
+    let needs = collected(vec![need("t-1", &["a"])]);
+    let record = pass_with_repos(&forge, &needs, None, vec![slug(PROJECT_REPO)], T0).record;
+    assert!(record.token.ok);
+    assert!(!record.token.probed.is_empty());
+    assert!(!record.to_toml().expect("a body").contains(CODE_REPO));
+
+    // The same set in another order holds the verdict.
+    let mark = forge.calls().len();
+    let record = pass_with_repos(
+        &forge,
+        &needs,
+        Some(&record),
+        vec![slug(PROJECT_REPO), repo()],
+        T0 + HOUR,
+    )
+    .record;
+    assert!(probes_since(&forge, mark).is_empty());
+    assert_eq!(record.token.checked_at, T0);
+
+    // A code repository is added within the day, where the token reaches further.
+    forge.set_token_scope(
+        &slug(CODE_REPO),
+        TokenScope {
+            classic_scopes: vec!["repo".to_string()],
+            ..issues_only()
+        },
+    );
+    let mark = forge.calls().len();
+    let outcome = pass_with_repos(
+        &forge,
+        &needs,
+        Some(&record),
+        vec![slug(PROJECT_REPO), slug(CODE_REPO)],
+        T0 + 2 * HOUR,
+    );
+    assert_eq!(probes_since(&forge, mark), [REPO, PROJECT_REPO, CODE_REPO]);
+    assert_eq!(outcome.record.sync.outcome, Outcome::Refused);
+    assert_eq!(
+        outcome.record.sync.reason,
+        "the classic scope repo on <repository 3>"
+    );
+    assert!(!outcome.record.token.ok);
+    assert_eq!(budget_calls_since(&forge, mark), 0, "nothing is written");
+    assert_eq!(open_issues(&forge).len(), 1, "only the first pass's issue");
+}
+
+#[test]
+fn a_broad_classic_scope_on_the_alert_repository_refuses_despite_issue_access() {
+    for name in ["public_repo", "repo", "gist", "delete_repo"] {
+        let forge = bare_host();
+        forge.set_token_scope(
+            &repo(),
+            TokenScope {
+                classic_scopes: vec![name.to_string()],
+                ..issues_only()
+            },
+        );
+        let outcome = pass(
+            &forge,
+            &collected(vec![need("t-1", &["a"])]),
+            None,
+            &settings(),
+            T0,
+        );
+        assert_refused(
+            &forge,
+            &outcome,
+            &format!("the classic scope {name} on <repository 1>"),
+            T0,
+        );
+        assert_eq!(probes_since(&forge, 0), [REPO]);
+    }
+}
+
+#[test]
+fn a_check_from_after_now_is_due_again() {
+    let forge = host();
+    let needs = collected(vec![need("t-1", &["a"])]);
+    let record = pass(&forge, &needs, None, &settings(), T0).record;
+
+    // The clock went back an hour: the ok verdict and the visibility are checked again.
+    let earlier = T0 - HOUR;
+    let mark = forge.calls().len();
+    let outcome = pass(&forge, &needs, Some(&record), &settings(), earlier);
+    assert_eq!(probes_since(&forge, mark).len(), 3);
+    assert_eq!(calls_since(&forge, mark, "repo_view"), 1);
+    assert_eq!(outcome.record.token.checked_at, earlier);
+    assert_eq!(outcome.record.visibility.checked_at, earlier);
+    assert_eq!(outcome.record.sync.outcome, Outcome::Ok);
+
+    // A refusal from the future is probed again too, and the narrowed token passes.
+    let mut refused = record;
+    refused.token.ok = false;
+    refused.token.reason = "administration on <repository 3>".to_string();
+    let mark = forge.calls().len();
+    let outcome = pass(&forge, &needs, Some(&refused), &settings(), earlier);
+    assert_eq!(probes_since(&forge, mark).len(), 3);
+    assert!(outcome.record.token.ok);
+}
+
+#[test]
+fn a_probe_failing_after_one_repository_passed_writes_nothing() {
+    let forge = host();
+    let needs = collected(vec![need("t-1", &["a"])]);
+    let hidden = "owner/hidden-name";
+    let mark = forge.calls().len();
+    let outcome = pass_with_repos(
+        &forge,
+        &needs,
+        None,
+        vec![slug(PROJECT_REPO), slug(hidden)],
+        T0,
+    );
+    assert_eq!(probes_since(&forge, mark), [REPO, PROJECT_REPO, hidden]);
+    assert_eq!(outcome.record.sync.outcome, Outcome::Unreachable);
+    assert_eq!(outcome.record.sync.reason, "the probe failed");
+    assert_eq!(outcome.record.token.checked_at, 0, "no verdict");
+    assert!(!outcome.record.token.ok);
+    assert!(outcome.record.open.is_empty());
+    assert_eq!(budget_calls_since(&forge, mark), 0);
+    assert_eq!(calls_since(&forge, mark, "repo_view"), 0);
+    assert!(forge.issues(&repo()).is_empty());
+    assert!(!outcome.record.to_toml().expect("a body").contains(hidden));
 }
