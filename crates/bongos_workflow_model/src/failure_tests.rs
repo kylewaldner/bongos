@@ -7,7 +7,7 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 56] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 59] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
@@ -80,6 +80,9 @@ const EXPECTED: [(FailureReason, &str, FailureClass); 56] = [
     (ProtectedPath, "protected path touched", Task),
     (GroupBranchMissing, "group branch missing", Task),
     (LandingContended, "landing contended", Task),
+    (DocumentRefused, "document refused", Task),
+    (DocumentConflict, "document conflict", Task),
+    (QueuePushRefused, "queue push refused", Task),
 ];
 
 /// Fails to compile when a reason is missing from [`FailureReason`]'s list of variants here.
@@ -141,7 +144,10 @@ fn every_variant_is_named(reason: FailureReason) {
         | PushRejected
         | ProtectedPath
         | GroupBranchMissing
-        | LandingContended => {}
+        | LandingContended
+        | DocumentRefused
+        | DocumentConflict
+        | QueuePushRefused => {}
     }
 }
 
@@ -196,7 +202,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 56);
+    assert_eq!(FailureReason::ALL.len(), 59);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
@@ -235,8 +241,13 @@ fn serde_names_are_stable_and_distinct() {
         (ProtectedPath, "protected_path"),
         (GroupBranchMissing, "group_branch_missing"),
         (LandingContended, "landing_contended"),
+        (DocumentRefused, "document_refused"),
+        (DocumentConflict, "document_conflict"),
+        (QueuePushRefused, "queue_push_refused"),
     ] {
         assert_eq!(serde_json::to_value(reason).unwrap(), name);
+        let back: FailureReason = serde_json::from_value(serde_json::json!(name)).unwrap();
+        assert_eq!(back, reason);
     }
 }
 

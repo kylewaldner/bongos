@@ -1,0 +1,45 @@
+use std::collections::BTreeMap;
+
+use bongos_project_repo_model::documents::{DocumentFolder, DocumentPath, TaskFolder};
+use bongos_workflow_model::NodeKey;
+use gpui::TestAppContext;
+
+use crate::project_writes::*;
+
+#[gpui::test]
+async fn with_no_sink_set_writes_say_project_writes_are_off(cx: &mut TestAppContext) {
+    let folder = TaskFolder::new("tasks/one").expect("a task folder");
+    let path = DocumentPath::parse(&folder, "notes.md").expect("a document path");
+    let node = NodeKey::new("build", 1);
+    let write = DocumentWrite {
+        run: "run-1".into(),
+        node,
+        attempt: 1,
+        path,
+        folder: DocumentFolder::Task,
+        task_folder: folder,
+        content: "text".into(),
+        base_commit: None,
+    };
+    let refusal = cx
+        .update(|cx| write_document(write, cx))
+        .await
+        .expect_err("refused");
+    assert_eq!(refusal, DocumentRefusal::Off);
+    assert_eq!(refusal.to_string(), "project writes are off");
+
+    let push = StepPush {
+        queue: "fixes".into(),
+        fields: BTreeMap::new(),
+        before: Vec::new(),
+        after: Vec::new(),
+        unattended: true,
+        by: "run-1".into(),
+    };
+    let refusal = cx
+        .update(|cx| push_queue_item(push, cx))
+        .await
+        .expect_err("refused");
+    assert_eq!(refusal, StepPushRefusal::Off);
+    assert_eq!(refusal.to_string(), "project writes are off");
+}

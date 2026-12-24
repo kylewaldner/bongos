@@ -43,6 +43,7 @@ pub mod group_jobs;
 mod hooks;
 mod host;
 mod hosted_progress;
+pub mod hosted_write_filter;
 mod job_trees;
 mod lane_control;
 mod lane_git;
@@ -268,6 +269,8 @@ mod github_host_tests;
 mod host_tests;
 #[cfg(test)]
 mod hosted_progress_tests;
+#[cfg(test)]
+mod hosted_write_filter_tests;
 #[cfg(test)]
 mod job_trees_tests;
 #[cfg(test)]

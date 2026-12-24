@@ -194,6 +194,7 @@ pub fn script_node(job: &ScriptJob) -> Result<ProgramNode, String> {
             max_output_bytes: 1024 * 1024,
         },
         polls: None,
+        read_roots: Vec::new(),
         state: StateDoc {
             inputs,
             results: BTreeMap::new(),

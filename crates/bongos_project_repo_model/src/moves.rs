@@ -193,7 +193,7 @@ fn check_name(name: &str) -> Result<(), String> {
 }
 
 /// Whether `folder` is the top group (`""`) or `tasks/<slug>` at any depth, every part plain.
-fn is_task_folder(folder: &str) -> bool {
+pub(crate) fn is_task_folder(folder: &str) -> bool {
     if folder.is_empty() {
         return true;
     }

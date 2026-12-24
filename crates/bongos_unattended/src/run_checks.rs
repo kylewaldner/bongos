@@ -540,6 +540,11 @@ impl RunEndCheck for ProgressCheck {
         if !run.claims.merged_prs.is_empty() {
             return Task::ready(VerifyStep::Pass);
         }
+        // So did a run that wrote a document or pushed an item to its project: the write lands
+        // in the project repository or its queues, outside the task's trees and records.
+        if !run.claims.project_writes.is_empty() {
+            return Task::ready(VerifyStep::Pass);
+        }
         let start = state.start_fingerprint.clone();
         let end = self.fingerprints.parts(run, cx);
         let prs = run.claims.prs.clone();

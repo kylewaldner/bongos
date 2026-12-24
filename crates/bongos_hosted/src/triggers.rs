@@ -17,7 +17,8 @@
 //!    condition fires once it is true again.
 //!
 //! The sweep is shown the pass's time and the lane runs it listed ([`SweepInput`]), for the
-//! triggers on a run's end.
+//! triggers on a run's end, and the pass's own trigger runs (those that claimed a firing record),
+//! for a failed one to be filed as a stop.
 //!
 //! The firing record is written in the same swap that claims the mark, so a crash or a failed
 //! write leaves both or neither: a swap that fails moves no mark, and the next pass fires the due
@@ -75,6 +76,29 @@ pub struct SweepInput<'a> {
     pub now: u64,
     /// The runs of the lane workflows the pass listed; `None` when a listing was cut short.
     pub runs: Option<&'a [bongos_forge::RunInfo]>,
+    /// The pass's own trigger runs, by run id with the trigger each ran for: the runs that claimed
+    /// a firing record, less those a task claim names (the give-back files their stops).
+    pub own_runs: &'a BTreeMap<u64, String>,
+}
+
+/// The pass's own trigger runs of `records` ([`SweepInput::own_runs`]).
+pub fn own_trigger_runs(records: &Records) -> BTreeMap<u64, String> {
+    let claimed = crate::health::claimed_run_ids(records);
+    records
+        .iter()
+        .filter_map(|(key, stored)| {
+            let RecordKey::Hosted(name) = key else {
+                return None;
+            };
+            name.strip_prefix(FIRING_PREFIX)?;
+            let record = FiringRecord::parse(&stored.body)?;
+            let claim = record.claimed?;
+            if claimed.contains(&claim.run_id) {
+                return None;
+            }
+            Some((claim.run_id.parse::<u64>().ok()?, record.trigger))
+        })
+        .collect()
 }
 
 /// The sweep: which triggers are due at `now`, over the project's declarations at the fetched
@@ -178,9 +202,11 @@ impl PassSeams for HostedTriggers<'_> {
                 .push("triggers: not swept with --report".to_string());
             return report;
         }
+        let own_runs = own_trigger_runs(input.records);
         let due = match self.sweep.due_in(&SweepInput {
             now: input.now,
             runs: input.runs,
+            own_runs: &own_runs,
         }) {
             Ok(due) => due,
             Err(error) => {

@@ -25,7 +25,7 @@ use crate::self_healing::{
 };
 
 /// A fix queue de-duplicating on `signature`, with the fields a stop is filed with.
-const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { run = { type = \"text\", optional = true }, workflow = { type = \"text\", optional = true }, task = { type = \"text\", optional = true }, reason = { type = \"text\" }, class = { type = \"text\" }, signature = { type = \"text\" }, evidence = { type = \"text\", optional = true } }\ndedupe = \"signature\"\n";
+pub(crate) const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { run = { type = \"text\", optional = true }, workflow = { type = \"text\", optional = true }, task = { type = \"text\", optional = true }, reason = { type = \"text\" }, class = { type = \"text\" }, signature = { type = \"text\" }, evidence = { type = \"text\", optional = true } }\ndedupe = \"signature\"\n";
 
 /// The same queue without `dedupe`.
 const PLAIN_FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { reason = { type = \"text\" }, class = { type = \"text\" }, signature = { type = \"text\" } }\n";
@@ -42,7 +42,7 @@ fn stop(run: &str, task: Option<&str>, reason: &str) -> StopFacts {
     }
 }
 
-fn local_queues(writer: &Arc<StateWriter>, text: &str) -> Queues {
+pub(crate) fn local_queues(writer: &Arc<StateWriter>, text: &str) -> Queues {
     Queues::new(QueuesParts {
         project: "p".to_string(),
         writer: writer.clone(),
