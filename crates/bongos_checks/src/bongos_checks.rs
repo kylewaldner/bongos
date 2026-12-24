@@ -206,4 +206,6 @@ mod tree_key_tests;
 #[cfg(test)]
 mod workflow_node_detached_tests;
 #[cfg(test)]
+mod flaky_sites_tests;
+#[cfg(test)]
 mod workflow_node_tests;
