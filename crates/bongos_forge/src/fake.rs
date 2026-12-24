@@ -1,14 +1,14 @@
 //! [`FakeForge`]: an in-memory [`Forge`] with scripted answers and a call log.
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex},
 };
 
 use crate::{
     ActionsPermissions, BranchRule, CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError,
-    JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef, RunInfo, SecretScope, SelectedActions,
-    WorkflowInfo,
+    IssueInfo, IssueRequest, IssueState, JobInfo, PrInfo, PrRequest, RepoInfo, RepoRef, RunInfo,
+    SecretScope, SelectedActions, TokenScope, WorkflowInfo,
 };
 
 /// One recorded call. Tokens and secret values are never recorded: only `had_token` and the
@@ -43,8 +43,22 @@ impl<T: Clone> Script<T> {
     }
 }
 
+/// The issues, labels and comments of one repository on the in-memory issue host.
+#[derive(Default)]
+struct IssueHost {
+    issues: Vec<IssueInfo>,
+    comments: BTreeMap<u64, Vec<String>>,
+    labels: BTreeSet<String>,
+    refused_assignees: BTreeSet<String>,
+}
+
 #[derive(Default)]
 struct Inner {
+    /// The in-memory issue host, by repository.
+    hosts: BTreeMap<String, IssueHost>,
+    /// Failures for the next issue calls (any issue method, label or probe call), oldest first.
+    issue_failures: VecDeque<ForgeError>,
+    token_scopes: BTreeMap<String, TokenScope>,
     calls: Vec<ForgeCall>,
     pr_open: Script<PrInfo>,
     pr_find: Script<Option<PrInfo>>,
@@ -254,6 +268,70 @@ impl FakeForge {
     /// answer set are answered from the `run_jobs` script.
     pub fn set_run_jobs(&self, run_id: u64, answer: Result<Vec<JobInfo>, ForgeError>) {
         self.lock().jobs_by_run.insert(run_id, answer);
+    }
+
+    /// Makes the next issue-host call (any issue method, `label_ensure` or `token_probe`) fail
+    /// with `error`. Failures queue and are used one per call, oldest first.
+    pub fn inject_issue_failure(&self, error: ForgeError) {
+        self.lock().issue_failures.push_back(error);
+    }
+
+    /// Makes opening an issue that assigns `user` fail, as a host does for a user who cannot be
+    /// assigned.
+    pub fn refuse_assignee(&self, repo: &RepoRef, user: &str) {
+        self.lock()
+            .hosts
+            .entry(repo.to_string())
+            .or_default()
+            .refused_assignees
+            .insert(user.to_string());
+    }
+
+    /// Sets what `token_probe` finds for `repo`.
+    pub fn set_token_scope(&self, repo: &RepoRef, scope: TokenScope) {
+        self.lock().token_scopes.insert(repo.to_string(), scope);
+    }
+
+    /// Every issue of the repository, open and closed, oldest first.
+    pub fn issues(&self, repo: &RepoRef) -> Vec<IssueInfo> {
+        self.lock()
+            .hosts
+            .get(repo.as_str())
+            .map(|host| host.issues.clone())
+            .unwrap_or_default()
+    }
+
+    /// The comments of one issue, oldest first.
+    pub fn issue_comments(&self, repo: &RepoRef, number: u64) -> Vec<String> {
+        self.lock()
+            .hosts
+            .get(repo.as_str())
+            .and_then(|host| host.comments.get(&number).cloned())
+            .unwrap_or_default()
+    }
+
+    /// The labels that exist on the repository.
+    pub fn labels(&self, repo: &RepoRef) -> Vec<String> {
+        self.lock()
+            .hosts
+            .get(repo.as_str())
+            .map(|host| host.labels.iter().cloned().collect())
+            .unwrap_or_default()
+    }
+
+    /// Records an issue-host call and takes the next injected failure, if any.
+    fn issue_call(
+        &self,
+        method: &'static str,
+        opts: &CallOptions,
+        args: Vec<String>,
+    ) -> Result<std::sync::MutexGuard<'_, Inner>, ForgeError> {
+        let mut inner = self.lock();
+        Self::record(&mut inner, method, opts, args);
+        match inner.issue_failures.pop_front() {
+            Some(error) => Err(error),
+            None => Ok(inner),
+        }
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -629,4 +707,180 @@ impl Forge for FakeForge {
             v([repo.to_string()])
         )
     }
+
+    fn issue_list(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        label: Option<&str>,
+        limit: u32,
+    ) -> Result<Vec<IssueInfo>, ForgeError> {
+        let args = v([
+            repo.to_string(),
+            label.unwrap_or_default().into(),
+            limit.to_string(),
+        ]);
+        let inner = self.issue_call("issue_list", opts, args)?;
+        let mut open: Vec<IssueInfo> = inner
+            .hosts
+            .get(repo.as_str())
+            .map(|host| host.issues.clone())
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|issue| issue.state == IssueState::Open)
+            .filter(|issue| label.is_none_or(|label| issue.labels.iter().any(|l| l == label)))
+            .collect();
+        open.reverse();
+        open.truncate(limit as usize);
+        Ok(open)
+    }
+
+    fn issue_open(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        request: &IssueRequest,
+    ) -> Result<IssueInfo, ForgeError> {
+        let mut inner = self.issue_call(
+            "issue_open",
+            opts,
+            v([repo.to_string(), request.title.clone()]),
+        )?;
+        let host = inner.hosts.entry(repo.to_string()).or_default();
+        if request
+            .labels
+            .iter()
+            .any(|label| !host.labels.contains(label))
+        {
+            return Err(ForgeError::NotFound);
+        }
+        if let Some(user) = request
+            .assignees
+            .iter()
+            .find(|user| host.refused_assignees.contains(*user))
+        {
+            return Err(ForgeError::Other(format!("assignee refused: {user}")));
+        }
+        let number = host.issues.len() as u64 + 1;
+        let info = IssueInfo {
+            number,
+            url: format!("https://github.com/{repo}/issues/{number}"),
+            title: request.title.clone(),
+            body: request.body.clone(),
+            state: IssueState::Open,
+            labels: request.labels.clone(),
+            assignees: request.assignees.clone(),
+            created_at: format!("2026-01-01T00:00:{:02}Z", number % 60),
+        };
+        host.issues.push(info.clone());
+        Ok(info)
+    }
+
+    fn issue_edit_body(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<(), ForgeError> {
+        let mut inner = self.issue_call(
+            "issue_edit_body",
+            opts,
+            v([repo.to_string(), number.to_string(), "<body>".into()]),
+        )?;
+        let issue = find_issue(&mut inner, repo, number)?;
+        issue.body = body.to_string();
+        Ok(())
+    }
+
+    fn issue_comment(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        body: &str,
+    ) -> Result<(), ForgeError> {
+        let mut inner = self.issue_call(
+            "issue_comment",
+            opts,
+            v([repo.to_string(), number.to_string(), "<body>".into()]),
+        )?;
+        find_issue(&mut inner, repo, number)?;
+        inner
+            .hosts
+            .entry(repo.to_string())
+            .or_default()
+            .comments
+            .entry(number)
+            .or_default()
+            .push(body.to_string());
+        Ok(())
+    }
+
+    fn issue_close(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        number: u64,
+        comment: Option<&str>,
+    ) -> Result<(), ForgeError> {
+        let mut inner = self.issue_call(
+            "issue_close",
+            opts,
+            v([repo.to_string(), number.to_string()]),
+        )?;
+        find_issue(&mut inner, repo, number)?.state = IssueState::Closed;
+        if let Some(comment) = comment {
+            inner
+                .hosts
+                .entry(repo.to_string())
+                .or_default()
+                .comments
+                .entry(number)
+                .or_default()
+                .push(comment.to_string());
+        }
+        Ok(())
+    }
+
+    fn label_ensure(
+        &self,
+        opts: &CallOptions,
+        repo: &RepoRef,
+        label: &str,
+    ) -> Result<(), ForgeError> {
+        let mut inner = self.issue_call(
+            "label_ensure",
+            opts,
+            v([repo.to_string(), label.to_string()]),
+        )?;
+        inner
+            .hosts
+            .entry(repo.to_string())
+            .or_default()
+            .labels
+            .insert(label.to_string());
+        Ok(())
+    }
+
+    fn token_probe(&self, opts: &CallOptions, repo: &RepoRef) -> Result<TokenScope, ForgeError> {
+        let inner = self.issue_call("token_probe", opts, v([repo.to_string()]))?;
+        inner
+            .token_scopes
+            .get(repo.as_str())
+            .cloned()
+            .ok_or_else(|| ForgeError::Other("unscripted token_probe".into()))
+    }
+}
+
+fn find_issue<'a>(
+    inner: &'a mut Inner,
+    repo: &RepoRef,
+    number: u64,
+) -> Result<&'a mut IssueInfo, ForgeError> {
+    inner
+        .hosts
+        .get_mut(repo.as_str())
+        .and_then(|host| host.issues.iter_mut().find(|issue| issue.number == number))
+        .ok_or(ForgeError::NotFound)
 }
