@@ -232,7 +232,9 @@ fn write_files(
 
 /// Builds the view of `task_folder` (and its group folder) in `run_dir` from `source`, at the
 /// source's current main commit. `trees` are the run's code worktrees: the view is refused
-/// inside any of them. A failed read fails the start with its message and leaves nothing.
+/// inside any of them. A tree not made yet (a run whose start waits for its preflight has an
+/// empty path, which every path starts with) is not one: it is made later in the worktrees' own
+/// folder. A failed read fails the start with its message and leaves nothing.
 pub fn materialize(
     run_dir: &Path,
     trees: &[PathBuf],
@@ -240,7 +242,11 @@ pub fn materialize(
     task_folder: &TaskFolder,
     has_children: bool,
 ) -> Result<MaterializedView, Failure> {
-    if let Some(tree) = trees.iter().find(|tree| run_dir.starts_with(tree)) {
+    if let Some(tree) = trees
+        .iter()
+        .filter(|tree| !tree.as_os_str().is_empty())
+        .find(|tree| run_dir.starts_with(tree))
+    {
         return Err(failure(format!(
             "the documents view of {} would be inside the worktree {}",
             run_dir.display(),

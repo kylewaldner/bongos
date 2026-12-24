@@ -1705,3 +1705,42 @@ fn a_fan_out_without_spread_keys_validates_as_before() {
     let found = diagnostics_with(VALID, &spread_context(1));
     assert!(!has_errors(&found), "{}", render(&found));
 }
+
+// A `document-write` or `queue-push` node that declares no output gets its fixed one, so the
+// result the built-in answers validates.
+#[test]
+fn project_write_nodes_get_their_fixed_output() {
+    let text = r#"
+schema = 1
+name = "writes"
+start = "doc"
+
+[nodes.doc]
+kind = "program"
+use = "document-write"
+with = { path = "requirements.md", text = "the requirements" }
+routes = [{ to = "push" }]
+
+[nodes.push]
+kind = "program"
+use = "queue-push"
+with = { queue = "requests", fields = { key = "k" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+    assert_no_errors(text);
+    let definition = parse(text).unwrap();
+    let names = |node: &str| {
+        definition
+            .node(node)
+            .unwrap()
+            .output
+            .iter()
+            .map(|field| field.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names("doc"), ["document"]);
+    assert_eq!(names("push"), ["item", "duplicate"]);
+}

@@ -226,6 +226,8 @@ mod program_tests;
 #[cfg(test)]
 mod project_writes_tests;
 #[cfg(test)]
+mod readme_tests;
+#[cfg(test)]
 mod repo_access_tests;
 #[cfg(test)]
 mod reports_tests;
