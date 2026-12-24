@@ -638,7 +638,8 @@ pub struct OpenRecent {
 pub enum RevealTarget {
     /// In the central pane group, "main" editor area.
     Center,
-    /// In the terminal dock, "regular" terminal items' place.
+    /// Where regular terminal buffers go. There is no terminal dock any more: the serialized name
+    /// "dock" is kept so existing tasks.json files keep working.
     #[default]
     Dock,
 }

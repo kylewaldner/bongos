@@ -10,7 +10,13 @@ use super::tests::init_keymap_test;
 
 const KILL_BUFFER: &str = "buffer::KillBuffer";
 const DESCRIBE_MODE: &str = "help::DescribeMode";
-const CHAT_TERMINAL: [&str; 5] = ["Workspace", "Pane", "ChatPanel", "ChatSession", "Terminal"];
+/// The contexts of a chat buffer's terminal, as `ChatBufferView` and its terminal view set them.
+const CHAT_TERMINAL: [&str; 4] = [
+    "Workspace",
+    "Pane",
+    "ChatBuffer major_mode=chat-mode",
+    "Terminal",
+];
 const WORK_PANEL: [&str; 2] = ["Workspace", "major_mode=work-mode"];
 const HELIX_NORMAL: [&str; 3] = [
     "Workspace",

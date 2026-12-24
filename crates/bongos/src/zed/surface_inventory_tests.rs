@@ -28,8 +28,8 @@ const SURFACES: &[(&str, &str, &str)] = &[
     ("LedgerView", "ledger-mode", "item-default"),
     ("SupervisionView", "supervision-mode", "item-default"),
     ("McpLogView", "mcp-log-mode", "item-default"),
-    // Not on this branch yet: listed so the guard holds them when they land.
     ("SetupFlowView", "derived", "item-default"),
+    // Not in the sources yet: listed so the guard holds it when it lands.
     ("GeneralSettingsView", "derived", "item-default"),
     ("SettingsEditorView", "derived", "item-default"),
     ("FlakyTestsView", "derived", "item-default"),
@@ -67,7 +67,6 @@ const SURFACES: &[(&str, &str, &str)] = &[
     ("InvalidItemView", "derived", "item-default"),
     ("DebugSession", "derived", "item-default"),
     ("SubView", "derived", "item-default"),
-    ("ComponentPreview", "derived", "item-default"),
     ("EditPredictionContextView", "derived", "item-default"),
     ("KeyContextView", "derived", "item-default"),
     ("SyntaxTreeView", "derived", "item-default"),
@@ -76,7 +75,6 @@ const SURFACES: &[(&str, &str, &str)] = &[
     ("DapLogView", "derived", "item-default"),
     ("ImageView", "derived", "item-default"),
     ("ExtensionsPage", "derived", "item-default"),
-    ("FailedToSpawnTerminal", "derived", "item-default"),
     ("SvgPreviewView", "derived", "item-default"),
     ("MarkdownPreviewView", "derived", "item-default"),
     ("MultiDiffView", "derived", "item-default"),
@@ -88,8 +86,6 @@ const SURFACES: &[(&str, &str, &str)] = &[
     ("GitGraph", "derived", "item-default"),
     ("BufferDiagnosticsEditor", "derived", "item-default"),
     ("ProjectDiagnosticsEditor", "derived", "item-default"),
-    ("ReplSessionsPage", "derived", "item-default"),
-    ("NotebookEditor", "derived", "item-default"),
 ];
 
 /// `(type, reason)`: item types that are not surfaces. Test items are skipped by the scan, so this

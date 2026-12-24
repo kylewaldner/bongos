@@ -1,5 +1,6 @@
 //! `buffer: kill` is `buffer::KillBuffer`, and a buffer killed through the live buffer registry
-//! leaves the session: its retention, its place in the recency order and its recovery file.
+//! leaves the session: its retention, its place in the recency order and its recovery file, and
+//! releases a client waiting on it.
 
 use std::cell::{Cell, RefCell};
 use std::path::Path;
@@ -8,6 +9,7 @@ use std::sync::Arc;
 
 use bongos_buffers::actions::KillBuffer;
 use bongos_minibuffer::ReadKeyView;
+use bongos_server_model::WaitOutcome;
 use editor::Editor;
 use gpui::{App, Entity, Subscription, TestAppContext, VisualTestContext};
 use language::Buffer;
@@ -16,7 +18,7 @@ use workspace::pane::Event as PaneEvent;
 use workspace::{AppState, MinibufferRouting, OpenResult};
 
 use crate::session_tests::{Harness, init_harness, open_editor, open_window, set_server_enabled};
-use crate::{Kill, RECOVERY_DEBOUNCE};
+use crate::{Kill, RECOVERY_DEBOUNCE, WaitRegistry};
 
 type Echoes = Rc<RefCell<Vec<String>>>;
 
@@ -195,6 +197,24 @@ async fn test_killed_buffer_leaves_retention_recency_and_session_buffers(cx: &mu
     let by_recency = cx.update(|cx| workspace::session_buffers_by_recency(cx));
     assert!(!by_recency.contains(&a));
     assert!(by_recency.contains(&b));
+}
+
+#[gpui::test]
+async fn test_killing_a_waited_buffer_releases_its_waiter(cx: &mut TestAppContext) {
+    let (app_state, _harness, _) = init_test(cx).await;
+    let window = open_window(&app_state, cx).await;
+    let (_, buffer) = open_editor(&window, "a.txt", cx).await;
+    let (_, outcome) = cx.update(|cx| WaitRegistry::register(vec![buffer.clone()], cx));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| WaitRegistry::waiter_count(cx)), 1);
+
+    // A clean buffer: `buffer::KillBuffer` kills it through the registry without asking.
+    kill(&window, cx);
+
+    assert_eq!(outcome.await, Ok(WaitOutcome::Completed));
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| WaitRegistry::waiter_count(cx)), 0);
+    assert_eq!(tabs_showing(&window, &buffer, cx), 0);
 }
 
 #[gpui::test]
