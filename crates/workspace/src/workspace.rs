@@ -57,6 +57,7 @@ use client::{
     proto::{self, ErrorCode, PeerId},
 };
 use collections::{HashMap, HashSet, TypeIdHashMap, hash_map};
+use dap::debugger_settings::DebuggerSettings;
 use futures::{
     Future, FutureExt, StreamExt,
     channel::{
@@ -7001,12 +7002,16 @@ impl Workspace {
                         .all_serialized_bookmarks(cx)
                 });
 
-                let breakpoints = self.project.update(cx, |project, cx| {
-                    project
-                        .breakpoint_store()
-                        .read(cx)
-                        .all_source_breakpoints(cx)
-                });
+                let breakpoints = if DebuggerSettings::get_global(cx).save_breakpoints {
+                    self.project.update(cx, |project, cx| {
+                        project
+                            .breakpoint_store()
+                            .read(cx)
+                            .all_source_breakpoints(cx)
+                    })
+                } else {
+                    Default::default()
+                };
                 let user_toolchains = self
                     .project
                     .read(cx)
@@ -7226,16 +7231,20 @@ impl Workspace {
                 .await
                 .log_err();
 
-            let _ = project
-                .update(cx, |project, cx| {
-                    project
-                        .breakpoint_store()
-                        .update(cx, |breakpoint_store, cx| {
-                            breakpoint_store
-                                .with_serialized_breakpoints(serialized_workspace.breakpoints, cx)
-                        })
-                })
-                .await;
+            if cx.update(|_, cx| DebuggerSettings::get_global(cx).save_breakpoints)? {
+                let _ = project
+                    .update(cx, |project, cx| {
+                        project
+                            .breakpoint_store()
+                            .update(cx, |breakpoint_store, cx| {
+                                breakpoint_store.with_serialized_breakpoints(
+                                    serialized_workspace.breakpoints,
+                                    cx,
+                                )
+                            })
+                    })
+                    .await;
+            }
 
             // Clean up all the items that have _not_ been loaded. Our ItemIds aren't stable. That means
             // after loading the items, we might have different items and in order to avoid

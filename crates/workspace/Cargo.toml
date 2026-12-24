@@ -36,6 +36,7 @@ chrono.workspace = true
 clock.workspace = true
 collections.workspace = true
 component.workspace = true
+dap.workspace = true
 db.workspace = true
 dirs.workspace = true
 futures-lite.workspace = true
