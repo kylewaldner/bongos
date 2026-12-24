@@ -903,6 +903,7 @@ fn install_fan_seam(repo: &ProjectRepo, loaded: &Loaded, cx: &mut App) {
                     settings,
                     label: label.to_string(),
                     driver: HostedRun::from_env(),
+                    class: bongos_hosted_model::dispatch::WorkClass::Step,
                     tick: crate::fan_seam::DEFAULT_TICK,
                 },
                 parts,

@@ -33,6 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_forge::{CallOptions, Forge, JobInfo, RepoRef, RunInfo};
+use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{
     self, FAN_FILE, Failure, FanRequest, FanResult, IndexState, Requested, branch_job_name,
     branch_ref, head_ref, ref_prefix, request_record, result_record, round_run_name,
@@ -98,6 +99,8 @@ pub struct FanSpec {
     pub head: String,
     pub repository: String,
     pub label: String,
+    /// The class of the job placing the fan ([`FanRequest::class`]).
+    pub class: WorkClass,
     pub items: Vec<Value>,
     pub inputs: BTreeMap<String, Value>,
     pub upstream: BTreeMap<String, Value>,
@@ -347,6 +350,7 @@ impl<'a> Driver<'a> {
             repository: spec.repository,
             label: spec.label,
             created_at: self.clock.now(),
+            class: spec.class,
             branch_list: fan::branch_list(&spec.items),
             indexes: vec![IndexState::Requested; spec.items.len()],
             items: spec.items,
