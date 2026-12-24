@@ -66,8 +66,8 @@ fn record_contracts_round_trip_through_json() {
 
     for refusal in [
         RecordRefusal::Off,
-        RecordRefusal::Name,
-        RecordRefusal::TooLarge,
+        RecordRefusal::Name("a log name starts with a letter".into()),
+        RecordRefusal::TooLarge("5000 bytes, limit 4096".into()),
         RecordRefusal::NotObject,
         RecordRefusal::TooManyLogs,
         RecordRefusal::Contended,

@@ -430,7 +430,7 @@ start_run "big record" "$TIMINGS_ID"
 BIG_RUN=$RUN_ID
 poll 120 "the big record run $BIG_RUN to end" run_ended "$BIG_RUN" || fail "the big record run did not end: $(run_tail "$BIG_RUN")"
 ! run_succeeded "$BIG_RUN" || fail "the big record run succeeded: $(run_tail "$BIG_RUN")"
-run_said "$BIG_RUN" "$LOG: record too large" || fail "the refusal does not name $LOG: $(run_tail "$BIG_RUN")"
+run_said "$BIG_RUN" "$LOG: record too large: " || fail "the refusal does not name $LOG: $(run_tail "$BIG_RUN")"
 records_json "$LOG" "$RUN/log-109.json" || fail "records list failed: $(cat "$CLI_ERR")"
 [ "$(json_count "$RUN/log-109.json")" = 6 ] || fail "the refused record landed: $(cat "$RUN/log-109.json")"
 say "smoke: the run $BIG_RUN was refused and $LOG still holds six records"

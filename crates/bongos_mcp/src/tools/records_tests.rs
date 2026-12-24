@@ -137,7 +137,10 @@ async fn record_append_lands_through_the_engine_method(cx: &mut TestAppContext) 
 
 #[gpui::test]
 async fn a_refused_append_reads_as_the_built_in_refusal(cx: &mut TestAppContext) {
-    for refusal in [RecordRefusal::Off, RecordRefusal::TooLarge] {
+    for refusal in [
+        RecordRefusal::Off,
+        RecordRefusal::TooLarge("5000 bytes, limit 4096".into()),
+    ] {
         let keeper = fake(refusal.clone());
         let h = host_with(cx, &keeper).await;
         let args = json!({ "name": "refused", "fields": {} });

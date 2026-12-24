@@ -28,7 +28,9 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bongos_project_repo_model::records::{LogName, Query, RecordLine};
+use bongos_project_repo_model::records::{
+    FIELDS_LIMIT, LogName, Query, RecordLine, fields_size,
+};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
@@ -91,6 +93,13 @@ pub fn append(
     };
     if !fields.is_object() {
         return Task::ready(Err(RecordRefusal::NotObject));
+    }
+    // Measured on the fields as given, before any scrubbing, so a local and a hosted job refuse alike.
+    let size = fields_size(&fields);
+    if size > FIELDS_LIMIT {
+        return Task::ready(Err(RecordRefusal::TooLarge(format!(
+            "{size} bytes, limit {FIELDS_LIMIT}"
+        ))));
     }
     let fields = match write_filter(cx) {
         Some(filter) => filter.record_fields(fields),
@@ -417,8 +426,15 @@ impl RecordNode {
         let name = Self::name(key, &with)?;
         let last = match with.get("last") {
             None => None,
-            Some(toml::Value::Integer(n)) => Some(usize::try_from(*n).unwrap_or(0)),
-            Some(toml::Value::String(text)) => Some(text.trim().parse::<usize>().unwrap_or(0)),
+            Some(toml::Value::Integer(n)) => Some(
+                usize::try_from(*n)
+                    .map_err(|_| invalid(key, "`with.last` must be a whole number"))?,
+            ),
+            Some(toml::Value::String(text)) => Some(
+                text.trim()
+                    .parse::<usize>()
+                    .map_err(|_| invalid(key, "`with.last` must be a whole number"))?,
+            ),
             Some(_) => return Err(invalid(key, "`with.last` must be a whole number")),
         };
         let since = match with.get("since") {

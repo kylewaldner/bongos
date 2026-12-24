@@ -233,10 +233,11 @@ pub struct RecordReceipt {
 pub enum RecordRefusal {
     /// `workflows.records` is off, or no record sink is set.
     Off,
-    /// The log name is not valid.
-    Name,
-    /// The fields or the whole line are over their size limits.
-    TooLarge,
+    /// The log name is not valid; the text is the rule it broke.
+    Name(String),
+    /// The fields, the whole line or the log's day segment are over their size limits; the text
+    /// says how far over (`<n> bytes, limit <limit>`).
+    TooLarge(String),
     /// The fields are not a JSON object.
     NotObject,
     /// The project already has the most logs it may have.
@@ -252,10 +253,10 @@ impl std::fmt::Display for RecordRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Off => f.write_str(RECORDS_OFF),
-            Self::Name => f.write_str("invalid record log name"),
-            Self::TooLarge => f.write_str("record too large"),
+            Self::Name(rule) => f.write_str(rule),
+            Self::TooLarge(detail) => write!(f, "record too large: {detail}"),
             Self::NotObject => f.write_str("record fields are not an object"),
-            Self::TooManyLogs => f.write_str("too many record logs"),
+            Self::TooManyLogs => write!(f, "too many record logs (at most 100)"),
             Self::Contended => f.write_str("record log is contended, nothing was appended"),
             Self::Unreachable(cause) => write!(f, "project repository unreachable: {cause}"),
             Self::Other(reason) => f.write_str(reason),

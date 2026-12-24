@@ -909,7 +909,7 @@ async fn a_segment_past_the_text_limit_is_refused_as_too_large(cx: &mut TestAppC
         .await
         .unwrap_err();
 
-    assert_eq!(refused, RecordRefusal::TooLarge);
+    assert!(matches!(refused, RecordRefusal::TooLarge(_)), "{refused:?}");
     assert_eq!(world.backoffs.get(), 0);
     assert_eq!(world.main(), main);
     assert_eq!(world.open_changes(), 0);
@@ -919,13 +919,29 @@ async fn a_segment_past_the_text_limit_is_refused_as_too_large(cx: &mut TestAppC
 async fn a_bad_request_is_refused_before_anything_is_made(cx: &mut TestAppContext) {
     let world = World::new(cx, true, &[]);
     let too_large = json!({ "pad": "x".repeat(FIELDS_LIMIT) });
-    for (request, refusal) in [
-        (append("Builds", "r1", json!({})), RecordRefusal::Name),
-        (append(LOG, "r1", json!([1, 2])), RecordRefusal::NotObject),
-        (append(LOG, "r1", too_large), RecordRefusal::TooLarge),
-    ] {
-        assert_eq!(world.append(request, cx).await.unwrap_err(), refusal);
-    }
+    let refused = world
+        .append(append("Builds", "r1", json!({})), cx)
+        .await
+        .unwrap_err();
+    let RecordRefusal::Name(rule) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(rule.contains(&LogName::parse("Builds").unwrap_err()), "{rule}");
+    assert_eq!(
+        world
+            .append(append(LOG, "r1", json!([1, 2])), cx)
+            .await
+            .unwrap_err(),
+        RecordRefusal::NotObject
+    );
+    let refused = world
+        .append(append(LOG, "r1", too_large), cx)
+        .await
+        .unwrap_err();
+    let RecordRefusal::TooLarge(detail) = refused else {
+        panic!("{refused:?}");
+    };
+    assert!(detail.ends_with(&format!("bytes, limit {FIELDS_LIMIT}")), "{detail}");
     assert!(world.all_changes().is_empty());
 }
 

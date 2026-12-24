@@ -35,8 +35,8 @@ use bongos_project_repo::{
 use bongos_project_repo_model::checks::SIZE_AND_KIND_CHECK;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_project_repo_model::records::{
-    DEFAULT_RETENTION_DAYS, LINE_LIMIT, LogName, MAX_LOGS, RECORD_DIR, RecordLine, RecordsConfig,
-    check_size, expired_segments, next_position, segment_path,
+    DEFAULT_RETENTION_DAYS, FIELDS_LIMIT, LINE_LIMIT, LogName, MAX_LOGS, RECORD_DIR, RecordLine, RecordsConfig,
+    check_size, expired_segments, fields_size, next_position, segment_path,
 };
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_work_model::ProjectFile;
@@ -277,7 +277,7 @@ struct Prepared {
 /// Refuses an invalid name, fields that are not an object or are too large, and an empty id; the
 /// fields scrubbed by the hosted write filter when one is set.
 fn prepare(request: RecordAppend, cx: &App) -> Result<Prepared, RecordRefusal> {
-    let name = LogName::parse(&request.log).map_err(|_| RecordRefusal::Name)?;
+    let name = LogName::parse(&request.log).map_err(|error| RecordRefusal::Name(error.to_string()))?;
     if !request.fields.is_object() {
         return Err(RecordRefusal::NotObject);
     }
@@ -289,17 +289,21 @@ fn prepare(request: RecordAppend, cx: &App) -> Result<Prepared, RecordRefusal> {
         Some(_) => HOSTED_LOG.to_string(),
         None => name.to_string(),
     };
-    let fields = match &hosted {
-        Some(filter) => filter.record_fields(request.fields),
-        None => request.fields,
-    };
-    if let Err(reason) = check_size(&name, &fields) {
+    // Measured on the fields as given, before any scrubbing, so a local and a hosted job refuse alike.
+    if let Err(reason) = check_size(&name, &request.fields) {
         match hosted {
             Some(_) => log::warn!("records: a record of {label} is over its size limit"),
             None => log::warn!("records: {reason}"),
         }
-        return Err(RecordRefusal::TooLarge);
+        return Err(RecordRefusal::TooLarge(format!(
+            "{} bytes, limit {FIELDS_LIMIT}",
+            fields_size(&request.fields)
+        )));
     }
+    let fields = match &hosted {
+        Some(filter) => filter.record_fields(request.fields),
+        None => request.fields,
+    };
     let Value::Object(fields) = fields else {
         return Err(RecordRefusal::NotObject);
     };
@@ -590,7 +594,10 @@ async fn write_line(
             append.label,
             line.len()
         );
-        return Err(RecordRefusal::TooLarge);
+        return Err(RecordRefusal::TooLarge(format!(
+            "line of {} bytes, limit {LINE_LIMIT}",
+            line.len()
+        )));
     }
     let path = segment_path(&append.name, at);
     let mut text = log
@@ -688,7 +695,7 @@ fn refusal_of(reasons: &[String], label: &str) -> RecordRefusal {
         } else {
             log::warn!("records: {}", reasons.join("; "));
         }
-        return RecordRefusal::TooLarge;
+        return RecordRefusal::TooLarge("the log's segment for the day is over its size limit".to_string());
     }
     if prefixed(RECORD_CONFINED_CHECK)
         && reasons
