@@ -1729,3 +1729,19 @@ async fn test_a_refused_launch_removes_the_record_only_when_sure_nothing_was_sai
     assert_eq!(kept.len(), 1);
     assert!(!kept[0].prompted);
 }
+
+#[gpui::test]
+async fn test_handoff_start_shows_the_new_chat_in_the_panel(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let (workspace, cx) = command_window(&h, cx).await;
+    assert_eq!(shown(&workspace, cx), None);
+    let start = workspace.update(cx, |workspace, cx| {
+        crate::commands::start_chat_for_handoff("t1", Agent::Claude, "plan", workspace, cx)
+    });
+    let id = start.await.unwrap();
+    wait_for(cx, "the handed-off chat shown", STARTUP, |cx| {
+        shown(&workspace, cx).is_some()
+    })
+    .await;
+    assert_eq!(shown(&workspace, cx), Some(id));
+}
