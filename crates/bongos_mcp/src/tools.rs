@@ -9,6 +9,7 @@ mod children;
 mod diagrams;
 mod notes;
 mod outcome;
+mod project_writes;
 mod proposals;
 mod tasks_read;
 mod tasks_write;
@@ -29,6 +30,7 @@ pub use chats::ChatLiveness;
 pub use children::{ChildrenRun, ChildrenRunSource};
 pub use diagrams::{DiagramSource, DiagramSourceGlobal, NO_DIAGRAMS_TEXT};
 pub use outcome::OutcomeReporter;
+pub use project_writes::ProjectWriter;
 pub use proposals::{ProposalSink, ProposalSinkGlobal};
 pub use tasks_write::BatchHook;
 
@@ -147,6 +149,14 @@ pub fn writes() -> Vec<WriteToolHandler> {
             name: "create_children",
             run: children::create_children,
         },
+        WriteToolHandler {
+            name: "document_write",
+            run: project_writes::document_write,
+        },
+        WriteToolHandler {
+            name: "queue_push",
+            run: project_writes::queue_push,
+        },
     ]
 }
 
@@ -195,6 +205,8 @@ pub struct ToolHost {
     reporter: Option<std::rc::Rc<dyn OutcomeReporter>>,
     /// Where `create_children` reads the facts of a run; the workflow engine's live runs when unset.
     children_runs: Option<std::rc::Rc<dyn ChildrenRunSource>>,
+    /// Where `document_write` and `queue_push` go; the app's workflow engine when unset.
+    project_writer: Option<std::rc::Rc<dyn ProjectWriter>>,
     /// The last `create_children` call of each step, which the step's next call waits for.
     children_calls: children::ChildrenCalls,
 }
@@ -209,6 +221,7 @@ impl ToolHost {
             liveness: None,
             reporter: None,
             children_runs: None,
+            project_writer: None,
             children_calls: Default::default(),
         }
     }
@@ -221,6 +234,15 @@ impl ToolHost {
     /// Sets where `report_outcome` records reports, instead of the app's workflow engine.
     pub fn set_outcome_reporter(&mut self, reporter: Option<std::rc::Rc<dyn OutcomeReporter>>) {
         self.reporter = reporter;
+    }
+
+    /// Sets where `document_write` and `queue_push` go, instead of the workflow engine.
+    pub fn set_project_writer(&mut self, writer: Option<std::rc::Rc<dyn ProjectWriter>>) {
+        self.project_writer = writer;
+    }
+
+    pub(crate) fn project_writer(&self) -> Option<std::rc::Rc<dyn ProjectWriter>> {
+        self.project_writer.clone()
     }
 
     /// Sets where `create_children` reads the facts of a run, instead of the workflow engine.
@@ -367,6 +389,8 @@ mod children_tests;
 mod notes_tests;
 #[cfg(all(test, unix))]
 mod outcome_tests;
+#[cfg(all(test, unix))]
+mod project_writes_tests;
 #[cfg(all(test, unix))]
 mod proposals_tests;
 #[cfg(test)]

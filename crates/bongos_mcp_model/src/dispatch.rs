@@ -24,6 +24,8 @@ pub const NOT_INITIALIZED: i64 = -32002;
 pub struct DispatchFlags {
     /// The write toggle: when true every write tool is refused.
     pub writes_disabled: bool,
+    /// `workflows.project_writes` is on: the project write tools are offered to steps.
+    pub project_writes: bool,
     /// The connection already answered `initialize`, or it was resumed.
     pub initialized: bool,
 }
@@ -105,7 +107,7 @@ pub fn dispatch(line: &str, identity: &SessionIdentity, flags: &DispatchFlags) -
             NOT_INITIALIZED,
             "the connection is not initialized; call initialize first",
         )),
-        "tools/list" => Dispatch::Reply(result_reply(&id, tools_list_result(identity))),
+        "tools/list" => Dispatch::Reply(result_reply(&id, tools_list_result(identity, flags))),
         "tools/call" => tools_call(id, params, identity, flags),
         _ => Dispatch::Reply(error_reply(
             &id,
@@ -129,11 +131,16 @@ fn initialize_result(params: Option<&Value>) -> Value {
     })
 }
 
-fn tools_list_result(identity: &SessionIdentity) -> Value {
+fn tools_list_result(identity: &SessionIdentity, flags: &DispatchFlags) -> Value {
     let tools: Vec<Value> = TOOLS
         .iter()
-        // A step-only tool stays listed for every session; only the group tool is held back.
-        .filter(|tool| tool.callers != Callers::GroupStep || tool.callers.allows(identity))
+        // A step-only tool stays listed for every session; the group tool and the project write
+        // tools are held back from sessions that may not call them.
+        .filter(|tool| match tool.callers {
+            Callers::GroupStep => tool.callers.allows(identity),
+            Callers::ProjectStep => flags.project_writes && tool.callers.allows(identity),
+            Callers::Any | Callers::Step => true,
+        })
         .map(|tool| {
             json!({
                 "name": tool.name,
@@ -183,6 +190,12 @@ fn tools_call(
         return Dispatch::Reply(tool_error_reply(
             &id,
             "writes are disabled (mcp: toggle write tools)",
+        ));
+    }
+    if tool.callers == Callers::ProjectStep && !flags.project_writes {
+        return Dispatch::Reply(tool_error_reply(
+            &id,
+            "project writes are off (workflows.project_writes)",
         ));
     }
     if !tool.callers.allows(identity) {

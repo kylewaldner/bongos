@@ -278,6 +278,10 @@ pub struct PassTriggersRequest {
     /// The tasks of the graph at that commit, for the `task_done` and `all_done` conditions.
     pub tasks: Vec<bongos_pools_model::TaskFacts>,
     pub repositories: Vec<Repository>,
+    /// The `[self_healing]` table and `approvals.unattended`, for the sink a failed trigger run of
+    /// the pass's own is filed through.
+    pub self_healing: bongos_hosted_model::SelfHealing,
+    pub unattended_approvals: bool,
 }
 
 /// What the conditions of the triggers read of each task of `graph`: its work kind, its
@@ -3500,6 +3504,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                     token_variable: repository.token.clone(),
                 })
                 .collect(),
+            self_healing: loaded.hosted.self_healing.clone(),
+            unattended_approvals: loaded.hosted.approvals.unattended,
         };
         let code = CodeRefs {
             repositories: request.repositories.clone(),

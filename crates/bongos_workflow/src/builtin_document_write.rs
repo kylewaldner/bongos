@@ -452,7 +452,7 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
 }
 
 /// The file `from` of `tree`, which must be a file inside it: no `..`, no symlink out.
-fn read_from(tree: &Path, from: &str) -> Result<String, String> {
+pub fn read_from(tree: &Path, from: &str) -> Result<String, String> {
     let relative = Path::new(from);
     if from.is_empty()
         || relative.is_absolute()
