@@ -21,6 +21,13 @@
 //! once per `fan.poll_seconds`, and at every later cancel (the lane job's cancel check asks again).
 //! The worker stops once its run's fans are all ended, so nothing of the run outlives it. A seam
 //! dropped while fans are placed (the engine quits) leaves them for the dispatcher pass's cleanup.
+//!
+//! Under the hosted job budget ([`SeamConfig::budget`], the user setting
+//! `github_lanes.job_budget`) the driver follows `fan.wait_policy`: its long wait becomes
+//! [`FanNews::WaitedLong`] and its give-back [`FanNews::GiveBack`] (the request is gone by then
+//! and the worker stops following it). A placement that fails for now follows the policy too
+//! ([`SeamConfig::not_placed`]); one the run's own record rules out is still kept inside the run.
+//! With the budget off everything is as without it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -35,10 +42,12 @@ use bongos_hosted::fan::{
     self as driver_fan, BranchProgress, CANCELLED, Driver, FanClock, FanGit, FanHost, FanStore,
     News,
 };
-use bongos_hosted_model::HostedSettings;
+use bongos_hosted::finish::class_word;
 use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{IndexState, request_id};
+use bongos_hosted_model::note::EndClass;
 use bongos_hosted_model::note::HostedRun;
+use bongos_hosted_model::{HostedSettings, WaitPolicy};
 use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, RunSubject};
 use bongos_workflow::fan_placement::{Adopt, FanNews, FanPlacement, FanSpec, Placed};
 use bongos_workflow::runtime::{Runner, Runtime};
@@ -194,6 +203,33 @@ pub struct SeamConfig {
     pub class: WorkClass,
     /// How often an idle worker wakes to poll.
     pub tick: Duration,
+    /// The user setting `github_lanes.job_budget`: on, the driver follows `fan.wait_policy`
+    /// ([`Driver::with_budget`]) and so does a placement that fails for now
+    /// ([`SeamConfig::not_placed`]); off, both fall back to running the fan inside the run.
+    pub budget: bool,
+}
+
+impl SeamConfig {
+    /// What a placement that failed for now (the run branch's tip unread, the head not pushed,
+    /// the request not written, the worker gone) answers, for `reason`: off the budget, or under
+    /// the `local` wait policy, the fan is kept inside the run; under `wait` it waits for the
+    /// runtime's next tick; under `give_back` the run gives its task back (`fan-waited`, which
+    /// does not count).
+    pub fn not_placed(&self, reason: String) -> Placed {
+        if !self.budget {
+            return Placed::Kept(reason);
+        }
+        let fan = &self.settings.fan;
+        match fan.wait_policy {
+            WaitPolicy::Local if fan.allow_local => Placed::Kept(reason),
+            // `local` without `allow_local` never falls back silently, as in the driver.
+            WaitPolicy::Local | WaitPolicy::Wait => Placed::Wait(reason),
+            WaitPolicy::GiveBack => Placed::GiveBack {
+                class: class_word(EndClass::FanWaited).to_string(),
+                reason: format!("the fan was not placed: {reason}"),
+            },
+        }
+    }
 }
 
 /// The class of a job's subject in the fair order: a fix job is `Fix`, every other job `Step`.
@@ -394,6 +430,9 @@ impl FanSeam {
 }
 
 impl FanPlacement for FanSeam {
+    /// A worker whose parts cannot be built (a code repository not declared) keeps the fan
+    /// inside the run; one that stops or does not answer failed for now
+    /// ([`SeamConfig::not_placed`]).
     fn place(&mut self, spec: FanSpec) -> Placed {
         let run = spec.run.clone();
         let commands = match self.worker(&run, &spec.repository) {
@@ -405,14 +444,21 @@ impl FanPlacement for FanSeam {
             .send(Command::Place(Box::new(spec), reply))
             .is_err()
         {
-            return Placed::Kept("the placement worker stopped".to_string());
+            return self
+                .inner
+                .config
+                .not_placed("the placement worker stopped".to_string());
         }
         // An answer sent just as the wait ran out is taken: once `answer` drops, a later one
         // fails to send and the worker ends that request.
         answer
             .recv_timeout(PLACE_LIMIT)
             .or_else(|_| answer.try_recv())
-            .unwrap_or_else(|_| Placed::Kept("the placement worker did not answer".to_string()))
+            .unwrap_or_else(|_| {
+                self.inner
+                    .config
+                    .not_placed("the placement worker did not answer".to_string())
+            })
     }
 
     fn news(&mut self) -> Vec<FanNews> {
@@ -515,7 +561,8 @@ fn work(
         config,
         git: &*git,
         clock: &*clock,
-        driver: Driver::new(&*store, fan_git, &*clock, host, &config.settings),
+        driver: Driver::new(&*store, fan_git, &*clock, host, &config.settings)
+            .with_budget(config.budget),
         outbox,
         fans: BTreeMap::new(),
         order: Vec::new(),
@@ -585,7 +632,7 @@ impl RunWorker<'_> {
         let head = match self.git.tip(&spec.branch) {
             Ok(head) => head,
             Err(error) => {
-                return Placed::Kept(format!(
+                return self.config.not_placed(format!(
                     "the tip of the run branch '{}' was not read: {error}",
                     spec.branch
                 ));
@@ -617,9 +664,12 @@ impl RunWorker<'_> {
             &head,
         );
         if self.ending.contains(&id) {
-            return Placed::Kept(format!(
+            return self.config.not_placed(format!(
                 "request {id} of an earlier placement is still being ended"
             ));
+        }
+        if spec.items.is_empty() {
+            return Placed::Kept("no items".to_string());
         }
         let run_branch = spec.branch.clone();
         // A fan-out branch is named for the fan's node, as the run names the branches it runs
@@ -649,7 +699,8 @@ impl RunWorker<'_> {
             local_branch: Box::new(move |index| fan_out_branch_name(&run_branch, &fan_node, index)),
         };
         match self.driver.place(hosted) {
-            driver_fan::Placed::Kept(reason) => Placed::Kept(reason),
+            // With items, the driver keeps a fan only when a push or a write failed: for now.
+            driver_fan::Placed::Kept(reason) => self.config.not_placed(reason),
             driver_fan::Placed::Request(id) => {
                 self.track(
                     id.clone(),
@@ -788,29 +839,52 @@ impl RunWorker<'_> {
 
     /// The runtime's news of one of the driver's, once per branch.
     fn tell(&mut self, news: News) -> Vec<FanNews> {
-        // The driver gives this news only under the hosted job budget, which this seam does
-        // not turn on yet: it is logged, and no branch is marked told by it.
+        // The driver gives these only under the hosted job budget, once per request: they mark
+        // no branch told.
         match &news {
             News::WaitedLong {
                 key,
                 minutes,
                 policy,
             } => {
+                if !self.fans.contains_key(&key.request) {
+                    return Vec::new();
+                }
                 log::info!(
                     "fan placement: run {}: request {} waited {minutes} minutes for a hosted job ({})",
                     self.run,
                     key.request,
                     policy.as_str()
                 );
-                return Vec::new();
+                return vec![FanNews::WaitedLong {
+                    run: self.run.to_string(),
+                    request: key.request.clone(),
+                    minutes: u64::from(*minutes),
+                    policy: policy.as_str().to_string(),
+                }];
             }
-            News::GiveBack { key, reason, .. } => {
+            // The request is gone already (the driver ended it before telling): the worker no
+            // longer follows it, and the run gives its task back.
+            News::GiveBack { key, class, reason } => {
+                if self.fans.remove(&key.request).is_none() {
+                    return Vec::new();
+                }
+                self.order.retain(|placed| *placed != key.request);
+                if self.fans.is_empty() {
+                    self.stopping = true;
+                }
                 log::warn!(
-                    "fan placement: run {}: request {} gives back: {reason}",
+                    "fan placement: run {}: request {} gives back ({}): {reason}",
                     self.run,
-                    key.request
+                    key.request,
+                    class_word(*class)
                 );
-                return Vec::new();
+                return vec![FanNews::GiveBack {
+                    run: self.run.to_string(),
+                    request: key.request.clone(),
+                    class: class_word(*class).to_string(),
+                    reason: reason.clone(),
+                }];
             }
             _ => {}
         }
