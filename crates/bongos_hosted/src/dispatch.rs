@@ -17,6 +17,11 @@
 //! generated workflow's concurrency group runs one pass at a time, and a job's claim that races
 //! the plan costs at most one idle job.
 //!
+//! A seam that gives [`PassSeams::warm`] profiles adds the warm step ([`crate::warm_pass`]): one
+//! more run listing (of `bongos-warm.yml`), the live warm runs taken off the total the plan may
+//! fill, and after the lane starts the warm runs the step dispatches into the jobs left free. A
+//! pass without that seam makes no warm call. A failed warm call never fails the pass.
+//!
 //! A pass starts nothing on a guess: a failed fresh read or a failed run listing ends it before
 //! any start. A rate limit of the provider before the record ends the pass with
 //! [`HOSTING_RATE_LIMIT`] in the record; one met by a dispatch call stops the dispatch calls after
@@ -26,6 +31,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use crate::fan_pass::{self, FanStarted, FanWaiting};
 use crate::triggers::finished_firings;
+use crate::warm_pass::{self, WARM_WORKFLOW, WarmPass, WarmSeam};
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::alerts::ALERTS_RECORD;
@@ -35,7 +41,7 @@ use bongos_hosted_model::dispatch::{
 };
 use bongos_hosted_model::fan::FAN_FILE;
 use bongos_hosted_model::generate::{
-    DISPATCH_FILE, TIMER_FILE, content_hash, fan_file, header_hash, lane_file,
+    DISPATCH_FILE, TIMER_FILE, WARM_FILE, content_hash, fan_file, header_hash, lane_file,
 };
 use bongos_project_repo_model::authority::{EngineId, RecordKey};
 use serde::{Deserialize, Serialize};
@@ -193,6 +199,11 @@ pub trait PassSeams {
     fn merged(&mut self, _input: &SeamInput) -> SeamReport {
         SeamReport::default()
     }
+    /// The warm step's view of the code repositories ([`crate::warm_pass`]); `None` when the
+    /// plan has no warm profile, and the pass then makes no warm call.
+    fn warm(&mut self) -> Option<&mut dyn WarmSeam> {
+        None
+    }
 }
 
 /// The seams as they are until each is built: all empty.
@@ -318,6 +329,10 @@ pub struct PassRecord {
     /// The fan requests the plan held back, with the cap that held each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub fan_waiting: Vec<FanWaiting>,
+    /// Warm profile to the tip of its warm repository's default branch at the last pass that
+    /// fully evaluated it ([`crate::warm_pass`]).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub warm_tips: BTreeMap<String, String>,
     /// The keys of the watcher lines whose stop the project's triggers fired, while the line is
     /// still raised ([`SeamReport::stops_fired`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -469,10 +484,18 @@ fn hosted(name: &str) -> RecordKey {
 /// The workflow files whose verify a pass checks: the dispatcher, the timer, each kind's lane and,
 /// with a hosted kind and a `caps.fan_out` above 0, the fan file.
 pub fn verify_paths(kinds: &[String], fan_out: u32) -> Vec<String> {
+    verify_paths_for(kinds, fan_out, false)
+}
+
+/// [`verify_paths`], with the warm file too when `warm` (the plan has a `[warm]` run).
+pub fn verify_paths_for(kinds: &[String], fan_out: u32, warm: bool) -> Vec<String> {
     let mut paths = vec![DISPATCH_FILE.to_string(), TIMER_FILE.to_string()];
     paths.extend(kinds.iter().map(|kind| lane_file(kind)));
     if !kinds.is_empty() && fan_out > 0 {
         paths.push(fan_file());
+    }
+    if warm {
+        paths.push(WARM_FILE.to_string());
     }
     paths
 }
@@ -504,7 +527,7 @@ fn minutes_between(earlier: u64, later: u64) -> u32 {
     u32::try_from(later.saturating_sub(earlier) / 60).unwrap_or(u32::MAX)
 }
 
-fn run_state(status: &str) -> RunState {
+pub(crate) fn run_state(status: &str) -> RunState {
     match status {
         "queued" | "requested" | "pending" => RunState::Queued,
         "waiting" => RunState::Waiting,
@@ -515,7 +538,7 @@ fn run_state(status: &str) -> RunState {
 }
 
 /// When a run was created, in unix seconds; `None` when its time cannot be read.
-fn run_created(run: &RunInfo) -> Option<u64> {
+pub(crate) fn run_created(run: &RunInfo) -> Option<u64> {
     chrono::DateTime::parse_from_rfc3339(&run.created_at)
         .ok()
         .and_then(|time| u64::try_from(time.timestamp()).ok())
@@ -575,6 +598,16 @@ pub fn verify_state(
     options: &PassOptions,
     forge: &dyn Forge,
 ) -> Result<(VerifyState, Option<String>), ForgeError> {
+    verify_state_for(records, options, forge, false)
+}
+
+/// [`verify_state`], with the warm file among the verified files when `warm`.
+fn verify_state_for(
+    records: &Records,
+    options: &PassOptions,
+    forge: &dyn Forge,
+    warm: bool,
+) -> Result<(VerifyState, Option<String>), ForgeError> {
     let Some(record) = records
         .get(&hosted(VERIFY_RECORD))
         .and_then(|stored| toml::from_str::<VerifyRecord>(&stored.body).ok())
@@ -587,7 +620,7 @@ pub fn verify_state(
             Some("the last verify failed".into()),
         ));
     }
-    for path in verify_paths(&options.kinds, options.settings.caps.fan_out) {
+    for path in verify_paths_for(&options.kinds, options.settings.caps.fan_out, warm) {
         let (Some(verified), Some(verified_content)) =
             (record.hashes.get(&path), record.contents.get(&path))
         else {
@@ -640,6 +673,46 @@ fn holds_task(records: &Records, kind: &str, slot: u32) -> bool {
         .and_then(|key| records.get(&key))
         .and_then(|stored| stored.body.parse::<toml::Table>().ok())
         .is_some_and(|table| table.get("task").and_then(|v| v.as_str()).is_some())
+}
+
+/// The lane jobs the plan counts as holding a job before it starts any: the listed runs not
+/// completed (a ghost excepted) and the pending starts no listed run shows yet.
+fn occupied_lane_jobs(
+    options: &PassOptions,
+    runs: &[ListedRun],
+    carried: &[StartEntry],
+    ghosts: &[bongos_hosted_model::dispatch::Ghost],
+) -> u32 {
+    let slot_of = |name: &str| -> Option<(String, u32)> {
+        let (kind, slot) = name.strip_prefix("bongos ")?.rsplit_once('-')?;
+        let slot = slot.parse().ok()?;
+        options
+            .kinds
+            .iter()
+            .any(|known| known == kind)
+            .then(|| (kind.to_string(), slot))
+    };
+    let mut occupied: BTreeSet<(String, u32)> = BTreeSet::new();
+    let mut listed: BTreeSet<(String, u32)> = BTreeSet::new();
+    for run in runs.iter().filter(|run| run.state != RunState::Completed) {
+        let Some(slot) = slot_of(&run.name) else {
+            continue;
+        };
+        listed.insert(slot.clone());
+        if !ghosts
+            .iter()
+            .any(|ghost| ghost.kind == slot.0 && ghost.slot == slot.1)
+        {
+            occupied.insert(slot);
+        }
+    }
+    for start in carried {
+        let slot = (start.kind.clone(), start.slot);
+        if !listed.contains(&slot) && options.kinds.contains(&start.kind) {
+            occupied.insert(slot);
+        }
+    }
+    u32::try_from(occupied.len()).unwrap_or(u32::MAX)
 }
 
 /// The recorded pause as the plan sees it: the pause record of `records`, first seen as `seen`
@@ -737,6 +810,20 @@ pub fn run_pass(
         }
     }
 
+    // The warm runs, listed once beside the lane lists when the plan has a warm profile. A failed
+    // or rate-limited listing means no warm decision and the unmodified total cap.
+    let warm_on = seams.warm().is_some_and(|warm| !warm.profiles().is_empty());
+    let mut warm_runs: Option<Vec<RunInfo>> = None;
+    let mut warm_problems: Vec<String> = Vec::new();
+    if warm_on && !rate_limited {
+        match forge.runs_list(&options.call, &options.repo, WARM_WORKFLOW, RUNS_LIMIT) {
+            Ok(list) => warm_runs = Some(list),
+            Err(error) => warm_problems.push(format!(
+                "warm: listing the runs of {WARM_WORKFLOW} failed: {error}; no warm start this pass"
+            )),
+        }
+    }
+
     let seam_input = SeamInput {
         records: &records,
         settings,
@@ -795,7 +882,7 @@ pub fn run_pass(
     };
 
     let verify = if !rate_limited && settings.switches.dispatch {
-        match verify_state(&records, options, forge) {
+        match verify_state_for(&records, options, forge, warm_on) {
             Ok((state, note)) => {
                 report.verify_note = note;
                 state
@@ -884,7 +971,11 @@ pub fn run_pass(
             firings.sort_by(|a, b| a.id.cmp(&b.id));
             firings
         },
-        total_cap: settings.caps.total,
+        // A live warm run holds a job: lanes never take its slot.
+        total_cap: settings
+            .caps
+            .total
+            .saturating_sub(warm_runs.as_deref().map_or(0, warm_pass::live_runs)),
         trigger_kind: settings.trigger_kind.clone(),
         switches: settings.switches,
         start_grace_minutes: timing.start_grace_minutes,
@@ -967,6 +1058,50 @@ pub fn run_pass(
         })
         .collect();
 
+    // The warm step, after the lane starts: it takes a job only when one is left free. It
+    // dispatches before the record (which keeps its tips), so a crash in between costs one extra
+    // warm run, which hits exactly and stops. Nothing is held back on a held pass.
+    skipped.extend(warm_problems.iter().cloned());
+    report.seams.notes.extend(warm_problems);
+    let mut warm_tips = previous.warm_tips.clone();
+    if let Some(runs) = &warm_runs
+        && planned.held.is_none()
+        && !rate_limited
+        && let Some(seam) = seams.warm()
+    {
+        let fan_jobs = input.fan_live
+            + input
+                .fans
+                .iter()
+                .filter(|demand| planned.fan_starts.contains(&demand.id))
+                .map(|demand| demand.wanted)
+                .sum::<u32>();
+        let used = occupied_lane_jobs(options, &input.runs, &carried, &planned.ghosts)
+            + u32::try_from(planned.starts.len()).unwrap_or(u32::MAX)
+            + fan_jobs;
+        let outcome = warm_pass::run(
+            seam,
+            &WarmPass {
+                forge,
+                repo: &options.repo,
+                call: &options.call,
+                git_ref: &options.git_ref,
+                now,
+                runs,
+                recorded_tips: &previous.warm_tips,
+                free_jobs: settings
+                    .caps
+                    .total
+                    .saturating_sub(warm_pass::live_runs(runs))
+                    .saturating_sub(used),
+                report_only: options.report_only,
+            },
+        );
+        skipped.extend(outcome.problems);
+        report.seams.notes.extend(outcome.notes);
+        warm_tips = outcome.tips;
+    }
+
     if options.report_only {
         if planned.held.is_none() {
             planned.held = Some(Hold::ReportOnly);
@@ -1038,6 +1173,7 @@ pub fn run_pass(
         firings_deleted: deleted,
         fan_started: fan_started.clone(),
         fan_waiting,
+        warm_tips,
         stops_fired: report.seams.stops_fired.clone(),
     };
     store
