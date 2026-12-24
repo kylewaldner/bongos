@@ -10,6 +10,13 @@
 //! and the reason are in the detail. With no sink set (`workflows.project_writes` off) the try
 //! fails "project writes are off".
 //!
+//! On a hosted job (a write filter is set, [`crate::project_writes::write_filter`]) a push while
+//! project writes are on but no sink is set is refused [`POOLS_OFF`], naming `pools.enabled`; and
+//! a refusal names the queue's fields by name only: each field's value reads `<field NAME>`, each
+//! `before`/`after` link reads `<link N>`, and the detail is scrubbed through the filter's `text`.
+//! When a link was given the sink's reason is dropped for "a link was refused", since it can name
+//! a task a link resolved to.
+//!
 //! [`push`] is the one path the built-in and the engine's [`WorkflowEngine::push_queue_item`]
 //! share: it names who pushed ([`pushed_by`]), hands the request to the sink and maps the receipt.
 //!
@@ -23,11 +30,15 @@ use futures::StreamExt as _;
 use futures::channel::oneshot;
 use gpui::{App, Task};
 use serde_json::{Value, json};
+use settings::Settings as _;
 
 use crate::builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 use crate::builtin_run::{Tries, binding, failure, invalid, node_with};
 use crate::dispatch_program::expand_with;
-use crate::project_writes::{StepPush, StepPushReceipt, push_queue_item};
+use crate::project_writes::{
+    POOLS_OFF, StepPush, StepPushReceipt, push_queue_item, queue_push_sink, replace_names,
+    write_filter,
+};
 use crate::runtime::Finish;
 
 /// The `use` name of the node.
@@ -79,6 +90,38 @@ pub fn push(request: PushRequest, cx: &mut App) -> Task<Result<PushOutcome, Fail
         after,
     } = request;
     let by = pushed_by(&workflow, &run, &key);
+    let filter = write_filter(cx);
+    // What a refusal shows of the fields and links on a hosted job: the fields' names and the
+    // links' places (`<link N>`, `before` then `after`, from 1), never their values.
+    let labels: Vec<(String, String)> = fields
+        .iter()
+        .map(|(name, value)| (value.clone(), format!("<field {name}>")))
+        .chain(
+            before
+                .iter()
+                .chain(after.iter())
+                .enumerate()
+                .flat_map(|(index, link)| {
+                    let label = format!("<link {}>", index + 1);
+                    [
+                        (link.clone(), label.clone()),
+                        (link.trim().to_string(), label),
+                    ]
+                }),
+        )
+        .collect();
+    let hosted_links = filter.is_some() && !(before.is_empty() && after.is_empty());
+    let shown = move |detail: String| match &filter {
+        Some(filter) => filter.text(&replace_names(&detail, &labels)),
+        None => detail,
+    };
+    if shown_pools_off(cx) {
+        return Task::ready(Err(failure(
+            FailureReason::QueuePushRefused,
+            &key,
+            shown(format!("{queue}: {POOLS_OFF}")),
+        )));
+    }
     let pushing = push_queue_item(
         StepPush {
             queue: queue.clone(),
@@ -99,12 +142,30 @@ pub fn push(request: PushRequest, cx: &mut App) -> Task<Result<PushOutcome, Fail
             item,
             duplicate: true,
         }),
-        Err(refusal) => Err(failure(
-            FailureReason::QueuePushRefused,
-            &key,
-            format!("{queue}: {}", refusal.reason()),
-        )),
+        Err(refusal) => {
+            // The sink's text can name a task a link resolved to by its graph name, which no
+            // relabeling of the link as written catches: with links on a hosted job it is dropped.
+            let detail = if hosted_links {
+                format!("{queue}: a link was refused")
+            } else {
+                format!("{queue}: {}", refusal.reason())
+            };
+            Err(failure(
+                FailureReason::QueuePushRefused,
+                &key,
+                shown(detail),
+            ))
+        }
     })
+}
+
+/// Whether a push is refused [`POOLS_OFF`]: on a hosted job (a write filter is set) with project
+/// writes on and no queue sink, which the pools set only while `pools.enabled` is on. A desktop
+/// push with no sink keeps the refusal "project writes are off".
+fn shown_pools_off(cx: &App) -> bool {
+    write_filter(cx).is_some()
+        && queue_push_sink(cx).is_none()
+        && crate::WorkflowsSettings::try_get(cx).is_some_and(|settings| settings.project_writes)
 }
 
 /// One push the built-in asks the app to make.

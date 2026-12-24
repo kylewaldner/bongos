@@ -8,7 +8,10 @@ use bongos_project_repo_model::documents::TaskFolder;
 use bongos_workflow_model::FailureReason;
 
 use crate::checkouts::REPOSITORIES_DIR;
-use crate::documents_view::{DOCUMENTS_SOURCE_DIR, ProjectDocuments, refuse_inside};
+use crate::documents_view::{
+    DOCUMENTS_SOURCE_DIR, LOW_SPEED_LIMIT, LOW_SPEED_TIME, ProjectDocuments, refuse_inside,
+};
+use crate::scrub::Scrub;
 
 const TOKEN: &str = "tok-5d0c4a-documents-secret";
 const SECRET: &str = "HOSTED_PROJECT_TOKEN";
@@ -223,4 +226,51 @@ fn hosted_documents_are_never_fetched_inside_a_code_worktree() {
     smol::block_on(documents.fetch_main()).unwrap();
     assert!(refuse_inside(documents.git_dir(), &[worktree, clones]).is_ok());
     assert!(refuse_inside(&fixture.base.join("code/sub"), &[fixture.base.join("code")]).is_err());
+}
+
+#[test]
+fn a_failed_hosted_documents_fetch_is_scrubbed_of_the_project_url() {
+    let fixture = Fixture::new();
+    // A private project repository whose URL git's error names.
+    let path = fixture.base.join("acme-private-plans.git");
+    let missing = format!("file://{}", path.display());
+    // git names a `file://` remote by its path, so the scrub holds both forms.
+    let path = path.display().to_string();
+    let scrub = Scrub::new(
+        [TOKEN],
+        [missing.as_str(), path.as_str()],
+        Some("https://github.com/acme/public-host"),
+    );
+    let documents = fixture.documents(&missing, &[]).scrubbed(scrub);
+
+    let error = smol::block_on(documents.fetch_main()).unwrap_err();
+
+    let shown = error.to_string();
+    assert!(!shown.contains("acme-private-plans"), "{shown}");
+    assert!(!shown.contains(TOKEN), "{shown}");
+    assert!(shown.contains("<repository "), "{shown}");
+    assert!(
+        shown.contains(SECRET),
+        "the token's secret is named: {shown}"
+    );
+}
+
+#[test]
+fn hosted_documents_fetches_give_up_a_stalled_transfer() {
+    let fixture = Fixture::new();
+    let (url, _) = fixture.project(&[]);
+    let documents = fixture.documents(&url, &[]);
+    smol::block_on(documents.ensure_git_dir()).unwrap();
+
+    for (key, value) in [
+        ("http.lowSpeedLimit", LOW_SPEED_LIMIT),
+        ("http.lowSpeedTime", LOW_SPEED_TIME),
+    ] {
+        let output = smol::block_on(documents.run(&["config", "--get", key])).unwrap();
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            value,
+            "{key}"
+        );
+    }
 }

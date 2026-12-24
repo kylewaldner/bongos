@@ -394,6 +394,54 @@ fn a_source_listing_a_name_outside_the_folder_is_refused() {
     }
 }
 
+// What a hosted job shows of a view that could not be built names no document, task folder, run
+// directory or worktree; the desktop text keeps them.
+#[test]
+fn a_hosted_view_failure_names_no_document_or_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("runs").join("r1");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let mut source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    source.folders.insert(
+        "tasks/billing".into(),
+        vec![("../billing-secret-plan.md".into(), "x".into())],
+    );
+    let unreadable = materialize(&run_dir, &[], &source, &folder("tasks/billing"), false)
+        .expect_err("a name outside the folder");
+    assert!(
+        unreadable.detail.contains("billing-secret-plan"),
+        "{unreadable}"
+    );
+    let inside = materialize(
+        &run_dir,
+        &[dir.path().to_path_buf()],
+        &source,
+        &folder("tasks/billing"),
+        false,
+    )
+    .expect_err("inside a worktree");
+    assert!(
+        inside.detail.contains(&dir.path().display().to_string()),
+        "{inside}"
+    );
+    for (failure, said) in [
+        (&unreadable, "the documents view could not be read"),
+        (
+            &inside,
+            "the documents view would be inside a worktree of the run",
+        ),
+    ] {
+        let shown = hosted_failure_text(failure);
+        assert_eq!(shown, format!("{}: {said}", failure.reason));
+        for private in ["billing", &dir.path().display().to_string()] {
+            assert!(!shown.contains(private), "{private}: {shown}");
+        }
+    }
+}
+
 #[test]
 fn removing_a_run_directory_removes_its_read_only_view_and_record() {
     let dir = tempfile::tempdir().unwrap();
@@ -452,4 +500,85 @@ fn locking_and_unlocking_never_follow_a_symlink() {
             .permissions()
             .readonly()
     );
+}
+
+fn written_receipt(commit: &str) -> DocumentReceipt {
+    DocumentReceipt {
+        path: "x".into(),
+        commit: commit.into(),
+        replaced: false,
+    }
+}
+
+#[test]
+fn a_restarted_attempt_keeps_the_documents_earlier_attempts_wrote() {
+    let root = tempfile::tempdir().unwrap();
+    let run_dir = root.path().join("runs/run-1");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    let task = folder("tasks/a/tasks/b");
+    let _unlock = Unlock(run_dir.clone());
+    let plan = DocumentPath::parse(&task, "plan.md").unwrap();
+    let mut first = materialize(&run_dir, &[], &source, &task, false).unwrap();
+    first
+        .apply_write(DocumentFolder::Task, &plan, &written_receipt("c2"), "one")
+        .unwrap();
+
+    // The next attempt builds its view again: the first attempt's document is still guarded.
+    let mut second = materialize(&run_dir, &[], &source, &task, false).unwrap();
+    assert_eq!(second.view().commit, "c1");
+    assert_eq!(second.written(), [plan.repo_path()]);
+    let notes = DocumentPath::parse(&task, "notes.md").unwrap();
+    second
+        .apply_write(DocumentFolder::Task, &notes, &written_receipt("c3"), "two")
+        .unwrap();
+    assert_eq!(
+        snapshot_guard(&run_dir).written,
+        vec![notes.repo_path(), plan.repo_path()]
+    );
+
+    // Even with the view removed (project writes turned off at a restart) the guard holds them.
+    remove_view(&run_dir);
+    assert_eq!(
+        snapshot_guard(&run_dir).written,
+        vec![notes.repo_path(), plan.repo_path()]
+    );
+    let third = materialize(&run_dir, &[], &source, &task, false).unwrap();
+    assert_eq!(third.written(), [plan.repo_path(), notes.repo_path()]);
+}
+
+#[test]
+fn a_write_replaces_the_view_record_whole() {
+    let root = tempfile::tempdir().unwrap();
+    let run_dir = root.path().join("run");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    let task = folder("tasks/a");
+    let _unlock = Unlock(run_dir.clone());
+    let mut view = materialize(&run_dir, &[], &source, &task, false).unwrap();
+    // A temporary record left by a crash mid-write is replaced, never read.
+    std::fs::write(run_dir.join("documents.json.tmp"), "{ half").unwrap();
+    let plan = DocumentPath::parse(&task, "plan.md").unwrap();
+    view.apply_write(DocumentFolder::Task, &plan, &written_receipt("c2"), "x")
+        .unwrap();
+
+    let names: Vec<String> = std::fs::read_dir(&run_dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(names.is_empty(), "no temporary file is left: {names:?}");
+    let loaded = MaterializedView::load(&run_dir).expect("a whole record");
+    assert_eq!(loaded.view().commit, "c2");
+    assert_eq!(loaded.written(), [plan.repo_path()]);
+    let all: Vec<String> =
+        serde_json::from_str(&std::fs::read_to_string(run_dir.join(WRITTEN_RECORD)).unwrap())
+            .unwrap();
+    assert_eq!(all, [plan.repo_path()]);
 }

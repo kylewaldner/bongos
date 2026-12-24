@@ -280,3 +280,174 @@ async fn a_refusal_fails_the_try_with_the_queue_and_the_reason(cx: &mut TestAppC
     assert!(off.detail.contains("work"), "{off:?}");
     assert!(off.detail.contains("project writes are off"), "{off:?}");
 }
+
+/// A hosted job's filter: `<secret>` for `TOKEN`, `<repository 1>` for a private repository.
+struct HostedFilter;
+
+const TOKEN: &str = "tok-91c2-queue-secret";
+const PRIVATE: &str = "acme/private-plans";
+
+impl crate::project_writes::HostedWriteFilter for HostedFilter {
+    fn document_content(&self, content: String) -> String {
+        content.replace(TOKEN, "<secret>")
+    }
+
+    fn text(&self, text: &str) -> String {
+        text.replace(TOKEN, "<secret>")
+            .replace(PRIVATE, "<repository 1>")
+    }
+}
+
+fn set_hosted(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::project_writes::set_write_filter(Arc::new(HostedFilter), cx));
+}
+
+fn set_project_writes(on: bool, cx: &mut TestAppContext) {
+    use gpui::BorrowAppContext as _;
+    use settings::SettingsStore;
+    cx.update(|cx| {
+        if !cx.has_global::<SettingsStore>() {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            <crate::WorkflowsSettings as settings::Settings>::register(cx);
+        }
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.workflows.get_or_insert_default().project_writes = Some(on);
+            });
+        });
+    });
+}
+
+// On a hosted job a refusal names the queue's fields by name only: no field's value, no secret
+// and no private repository reaches the try's failure, which the run's evidence is built from.
+#[gpui::test]
+async fn a_hosted_refusal_names_the_fields_but_never_their_values(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    set_hosted(cx);
+    world.answer(Err(StepPushRefusal::Refused {
+        reason: format!(
+            "field `title` holds a secret: fix the bell with {TOKEN}; field `file` value \
+             src/bell.rs is not in {PRIVATE}"
+        ),
+    }));
+    world
+        .start(
+            &format!(
+                r#"queue = "work", fields = {{ title = "fix the bell with {TOKEN}", file = "{{{{nodes.scan.ref}}}}" }}"#
+            ),
+            false,
+        )
+        .unwrap();
+    let failure = world.push(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::QueuePushRefused);
+    for value in ["fix the bell", "src/bell.rs", TOKEN, PRIVATE] {
+        assert!(!failure.detail.contains(value), "{value}: {failure:?}");
+    }
+    assert!(failure.detail.contains("<field title>"), "{failure:?}");
+    assert!(failure.detail.contains("<field file>"), "{failure:?}");
+    assert!(failure.detail.starts_with("work: "), "{failure:?}");
+    // The sink still got the values as written.
+    assert_eq!(world.only_request().fields["file"], "src/bell.rs");
+}
+
+// On a hosted job a refusal names a link by its place only: a link naming a missing task never
+// reaches the try's failure.
+#[gpui::test]
+async fn a_hosted_refusal_names_a_link_by_its_place_only(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    set_hosted(cx);
+    world.answer(Err(StepPushRefusal::Refused {
+        reason: "`fix-the-secret-bell` names no task or item".to_string(),
+    }));
+    world
+        .start(
+            r#"queue = "work", before = ["work#2"], after = ["fix-the-secret-bell"]"#,
+            false,
+        )
+        .unwrap();
+    let failure = world.push(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::QueuePushRefused);
+    assert!(
+        !failure.detail.contains("fix-the-secret-bell"),
+        "{failure:?}"
+    );
+    assert_eq!(failure.detail, "work: a link was refused");
+    // The sink still got the links as written.
+    assert_eq!(world.only_request().after, vec!["fix-the-secret-bell"]);
+}
+
+// A link that resolves to a real task can make the sink's refusal (a cycle, or both before and
+// after) name the task by its graph name; on a hosted job that name never reaches the failure.
+#[gpui::test]
+async fn a_hosted_refusal_never_names_a_task_a_link_resolved_to(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    set_hosted(cx);
+    world.answer(Err(StepPushRefusal::Refused {
+        reason: "this would make a cycle: work#3 -> zebra-quartz-task -> work#3; fix cannot come \
+                 both before and after zebra-quartz-task"
+            .to_string(),
+    }));
+    world
+        .start(
+            r#"queue = "work", before = ["task-9"], after = ["task-9"]"#,
+            false,
+        )
+        .unwrap();
+    let failure = world.push(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::QueuePushRefused);
+    assert!(!failure.detail.contains("zebra-quartz-task"), "{failure:?}");
+    assert!(!failure.detail.contains("task-9"), "{failure:?}");
+}
+
+// A hosted job with project writes on but no queue sink has its pools off: the refusal names
+// `pools.enabled`, not a generic "project writes are off".
+#[gpui::test]
+async fn a_hosted_push_with_the_pools_off_is_refused_naming_pools_enabled(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    set_project_writes(true, cx);
+    set_hosted(cx);
+    cx.update(|cx| clear_queue_push_sink(cx));
+    world.start(r#"queue = "work""#, false).unwrap();
+    let failure = world.push(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::QueuePushRefused);
+    assert!(failure.detail.contains("pools.enabled"), "{failure:?}");
+    assert!(
+        !failure.detail.contains("project writes are off"),
+        "{failure:?}"
+    );
+
+    // With project writes off the push is off, as on the desktop.
+    set_project_writes(false, cx);
+    world.start(r#"queue = "work""#, false).unwrap();
+    let off = world.push(cx).expect_err("off");
+    assert!(off.detail.contains("project writes are off"), "{off:?}");
+}
+
+// On the desktop (no filter) a push with no sink stays "project writes are off" and a refusal
+// keeps its values as the sink gave them.
+#[gpui::test]
+async fn a_desktop_push_keeps_its_refusal_text(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    set_project_writes(true, cx);
+    world.answer(Err(StepPushRefusal::Refused {
+        reason: "field `title` value fix the bell is too long".to_string(),
+    }));
+    world
+        .start(
+            r#"queue = "work", fields = { title = "fix the bell" }"#,
+            false,
+        )
+        .unwrap();
+    let refused = world.push(cx).expect_err("refused");
+    assert_eq!(
+        refused.detail,
+        "work: field `title` value fix the bell is too long"
+    );
+
+    cx.update(|cx| clear_queue_push_sink(cx));
+    world.start(r#"queue = "work""#, false).unwrap();
+    let off = world.push(cx).expect_err("off");
+    assert!(off.detail.contains("project writes are off"), "{off:?}");
+    assert!(!off.detail.contains("pools.enabled"), "{off:?}");
+}

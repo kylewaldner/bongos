@@ -16,6 +16,11 @@ use serde::{Deserialize, Serialize};
 /// Why a write is refused while no sink is set.
 pub const PROJECT_WRITES_OFF: &str = "project writes are off";
 
+/// Why a queue push is refused on a hosted job whose project writes are on but whose pools are
+/// off: the queues are served by the pools, which register nothing while `pools.enabled` is off.
+pub const POOLS_OFF: &str =
+    "queue pushes need the pools, which are off on this job (pools.enabled)";
+
 /// One document a node writes.
 #[derive(Debug, Clone, PartialEq)]
 pub struct DocumentWrite {
@@ -203,6 +208,38 @@ pub trait HostedWriteFilter {
     fn document_label(&self, index: usize) -> String {
         format!("<document {index}>")
     }
+}
+
+/// `text` with every whole occurrence of each name of `names` (`(name, label)`) replaced by its
+/// label, longest name first, left to right; a replacement is never matched again. An occurrence
+/// counts only where the characters on either side are not ASCII letters, digits, `-` or `_`,
+/// so the task folder `a` never touches "abandoned". Empty names are skipped.
+pub fn replace_names(text: &str, names: &[(String, String)]) -> String {
+    let mut names: Vec<&(String, String)> =
+        names.iter().filter(|(name, _)| !name.is_empty()).collect();
+    names.sort_by(|a, b| b.0.len().cmp(&a.0.len()).then(a.0.cmp(&b.0)));
+    let word = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    while at < text.len() {
+        let found = names.iter().find(|(name, _)| {
+            text[at..].starts_with(name.as_str())
+                && !text[..at].chars().next_back().is_some_and(word)
+                && !text[at + name.len()..].chars().next().is_some_and(word)
+        });
+        match found {
+            Some((name, label)) => {
+                out.push_str(label);
+                at += name.len();
+            }
+            None => {
+                let next = text[at..].chars().next().map_or(1, char::len_utf8);
+                out.push_str(&text[at..at + next]);
+                at += next;
+            }
+        }
+    }
+    out
 }
 
 #[derive(Default)]

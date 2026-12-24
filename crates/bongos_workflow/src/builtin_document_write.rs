@@ -18,6 +18,16 @@
 //! which the sink uses to land a document once. After a crash [`BuiltinNode::recover`] asks the
 //! sink where that change stands; the next try then finishes a landed or open change through the
 //! same write, or fails when the change was abandoned.
+//!
+//! On a hosted job (a write filter is set, [`crate::project_writes::write_filter`]) the content is
+//! scrubbed of its secrets before it lands, and every failure detail and the result's
+//! `document.path` name the document as `<document N>` (N counts the run's documents in the order
+//! first written, the next one for a new document) and its folders as `<task>` and `<group>`; the
+//! detail is then scrubbed through the filter's `text`. A landing that failed for a passing
+//! reason is a refusal like any other, scrubbed the same. A `with` the try cannot plan (no
+//! `path`, an unknown `folder`, a `from` outside the run's tree) fails through the app's thread
+//! too ([`LandJob::Refuse`]), where `from` reads `<from>`, the folder asked for `<folder>` and the
+//! run's directories `<run>` and `<tree>`.
 
 use std::path::{Component, Path};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -34,8 +44,8 @@ use crate::builtin_run::{Tries, binding, failure, invalid, node_with};
 use crate::dispatch_program::expand_with;
 use crate::documents_view::MaterializedView;
 use crate::project_writes::{
-    DocumentReceipt, DocumentRefusal, DocumentWrite, DocumentWriteState, change_id, document_sink,
-    write_document, write_filter,
+    DocumentReceipt, DocumentRefusal, DocumentWrite, DocumentWriteState, HostedWriteFilter,
+    change_id, document_sink, replace_names, write_document, write_filter,
 };
 use crate::runtime::Finish;
 
@@ -64,6 +74,8 @@ pub struct Landing {
 /// What the built-in asks the app to do, in order.
 pub enum LandJob {
     Land(Landing),
+    /// Show the refusal of a `with` the try could not plan.
+    Refuse(PlanRefusal),
     /// Ask the sink where the change of `key` stands after a relaunch. The `attempt` is filled in
     /// by whoever knows the run's records.
     Recover {
@@ -150,6 +162,10 @@ pub(crate) fn fill_attempt(job: &mut LandJob, attempt_of: impl FnOnce(&str) -> O
 /// stands.
 pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
     match job {
+        LandJob::Refuse(refusal) => {
+            refuse_plan(refusal, cx);
+            Task::ready(())
+        }
         LandJob::Recover { run, key, attempt } => {
             // Fail closed: a change whose attempt or sink is unknown might have landed, so the
             // node's next try is refused rather than written again.
@@ -191,16 +207,19 @@ pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
                 other => other,
             };
             let abandoned = recovered.is_abandoned(&change_id(&run, &key, attempt));
+            let shown = Shown::of(write_filter(cx), &run_dir, &path, folder);
             match verdict {
                 Some(Err(reason)) => {
                     reply
-                        .send(Err(refused(&key, format!("{path}: {reason}"))))
+                        .send(Err(
+                            shown.failure(refused(&key, format!("{path}: {reason}")))
+                        ))
                         .ok();
                     return Task::ready(());
                 }
                 _ if abandoned => {
                     reply
-                        .send(Err(failure(
+                        .send(Err(shown.failure(failure(
                             FailureReason::DocumentConflict,
                             &key,
                             format!(
@@ -208,7 +227,7 @@ pub fn handle(job: LandJob, recovered: &Recovered, cx: &mut App) -> Task<()> {
                              the change {} is not retried",
                                 change_id(&run, &key, attempt)
                             ),
-                        )))
+                        ))))
                         .ok();
                     return Task::ready(());
                 }
@@ -248,6 +267,110 @@ fn refused(key: &NodeKey, detail: impl Into<String>) -> Failure {
     failure(FailureReason::DocumentRefused, key, detail)
 }
 
+/// What a person reads of one write: with a write filter set (a hosted job), the document's
+/// label in place of its path and the folders' labels in place of their names, scrubbed; with
+/// none, the text as it is.
+pub(crate) struct Shown {
+    filter: Option<Arc<dyn HostedWriteFilter>>,
+    label: String,
+    names: Vec<(String, String)>,
+}
+
+impl Shown {
+    /// The labels of the write of `path` into `folder` of the run whose view is in `run_dir`:
+    /// the document is the N-th the run wrote, or the next one when it wrote it not yet.
+    pub(crate) fn of(
+        filter: Option<Arc<dyn HostedWriteFilter>>,
+        run_dir: &Path,
+        path: &str,
+        folder: DocumentFolder,
+    ) -> Self {
+        let Some(filter) = filter else {
+            return Self {
+                filter: None,
+                label: String::new(),
+                names: Vec::new(),
+            };
+        };
+        let view = MaterializedView::load(run_dir);
+        let written = view
+            .as_ref()
+            .map(|view| view.written().to_vec())
+            .unwrap_or_default();
+        let task_folder = view.as_ref().and_then(MaterializedView::task_folder);
+        let group_folder = view.as_ref().and_then(MaterializedView::group_folder);
+        let target = match folder {
+            DocumentFolder::Task => task_folder.clone(),
+            DocumentFolder::Group => group_folder.clone(),
+        };
+        let document = target
+            .as_ref()
+            .and_then(|target| DocumentPath::parse(target, path).ok());
+        let index = document
+            .as_ref()
+            .and_then(|document| {
+                let repo_path = document.repo_path();
+                written.iter().position(|written| *written == repo_path)
+            })
+            .unwrap_or(written.len())
+            + 1;
+        let label = filter.document_label(index);
+        let mut names = vec![(path.trim().to_string(), label.clone())];
+        if let Some(document) = &document {
+            names.push((document.repo_path(), label.clone()));
+            names.push((document.rel().to_string(), label.clone()));
+            names.push((document.as_str().to_string(), label.clone()));
+        }
+        for (folder, folder_label) in [(task_folder, "<task>"), (group_folder, "<group>")] {
+            if let Some(folder) = folder {
+                let name = folder.to_string();
+                names.push((
+                    format!(
+                        "{}/{name}/{}",
+                        bongos_project_repo_model::layout::DEFINITIONS_DIR,
+                        bongos_project_repo_model::layout::DOCUMENTS_DIR
+                    ),
+                    format!("{folder_label} documents"),
+                ));
+                // The task's own name, the last part of its folder, when it is long enough not
+                // to read as a plain word of the text.
+                if let Some(last) = name.rsplit('/').next().filter(|last| last.len() >= 3) {
+                    names.push((last.to_string(), folder_label.to_string()));
+                }
+                names.push((name, folder_label.to_string()));
+            }
+        }
+        Self {
+            filter: Some(filter),
+            label,
+            names,
+        }
+    }
+
+    /// `detail` as a person may read it.
+    pub(crate) fn text(&self, detail: &str) -> String {
+        match &self.filter {
+            Some(filter) => filter.text(&replace_names(detail, &self.names)),
+            None => detail.to_string(),
+        }
+    }
+
+    pub(crate) fn failure(&self, mut failure: Failure) -> Failure {
+        if self.filter.is_some() {
+            failure.detail = self.text(&failure.detail);
+        }
+        failure
+    }
+
+    /// The receipt the run records: its path is the document's label on a hosted job.
+    pub(crate) fn receipt(&self, mut receipt: DocumentReceipt) -> DocumentReceipt {
+        if self.filter.is_some() {
+            receipt.path = self.label.clone();
+        }
+        receipt
+    }
+}
+
 /// Validates the write against the run's documents view, lands it through the sink with the
 /// view's commit as its base and brings the view up to the receipt.
 pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentReceipt, Failure>> {
@@ -260,6 +383,7 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
         folder,
         content,
     } = write;
+    let shown = Shown::of(write_filter(cx), &run_dir, &path, folder);
     let prepared = (|| {
         let view = MaterializedView::load(&run_dir).ok_or_else(|| refused(&key, NO_VIEW))?;
         let task_folder = view.task_folder().ok_or_else(|| refused(&key, NO_VIEW))?;
@@ -279,7 +403,7 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
     })();
     let (view, task_folder, document, content) = match prepared {
         Ok(prepared) => prepared,
-        Err(failure) => return Task::ready(Err(failure)),
+        Err(failure) => return Task::ready(Err(shown.failure(failure))),
     };
     let request = DocumentWrite {
         run,
@@ -293,6 +417,7 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
     };
     let landing = write_document(request, cx);
     cx.spawn(async move |_| {
+        let landed = async {
         let receipt = landing.await.map_err(|refusal| match refusal {
             DocumentRefusal::Off => refused(&key, refusal.to_string()),
             DocumentRefusal::Conflict { .. } => {
@@ -318,6 +443,11 @@ pub fn write_in_view(write: ViewWrite, cx: &mut App) -> Task<Result<DocumentRece
             ));
         }
         Ok(receipt)
+        };
+        landed
+            .await
+            .map(|receipt| shown.receipt(receipt))
+            .map_err(|failure| shown.failure(failure))
     })
 }
 
@@ -385,15 +515,105 @@ struct Plan {
     content: String,
 }
 
+/// A try whose `with` was refused before it could land: the failure goes through the app's
+/// thread, where a hosted job's filter names the document, its folders, `from`, the folder asked
+/// for and the run's directories by label ([`refuse_plan`]).
+pub struct PlanRefusal {
+    pub run_dir: std::path::PathBuf,
+    pub tree: std::path::PathBuf,
+    /// The `with.path`, `with.folder` and `with.from` the node asked for, as expanded.
+    pub path: Option<String>,
+    pub folder: Option<String>,
+    pub from: Option<String>,
+    pub failure: Failure,
+    pub reply: oneshot::Sender<Result<DocumentReceipt, Failure>>,
+}
+
+/// The failure of a refused `with` as a person may read it: on a hosted job every name the
+/// `with` gave, and the run's directories, read by label.
+fn refuse_plan(refusal: PlanRefusal, cx: &App) {
+    let PlanRefusal {
+        run_dir,
+        tree,
+        path,
+        folder,
+        from,
+        failure,
+        reply,
+    } = refusal;
+    let filter = write_filter(cx);
+    if filter.is_none() {
+        reply.send(Err(failure)).ok();
+        return;
+    }
+    let target = match folder.as_deref().map(str::trim) {
+        Some("group") => DocumentFolder::Group,
+        _ => DocumentFolder::Task,
+    };
+    let mut shown = Shown::of(filter, &run_dir, path.as_deref().unwrap_or(""), target);
+    for (name, label) in [(from, "<from>"), (folder, "<folder>")] {
+        if let Some(name) = name {
+            let trimmed = name.trim();
+            // As written, trimmed, and quoted as the refusal of an unknown folder echoes it.
+            shown
+                .names
+                .push((format!("{trimmed:?}"), format!("\"{label}\"")));
+            shown.names.push((trimmed.to_string(), label.to_string()));
+            shown.names.push((name, label.to_string()));
+        }
+    }
+    for (dir, label) in [(tree, "<tree>"), (run_dir, "<run>")] {
+        if let Ok(real) = dir.canonicalize() {
+            shown
+                .names
+                .push((real.display().to_string(), label.to_string()));
+        }
+        shown
+            .names
+            .push((dir.display().to_string(), label.to_string()));
+    }
+    reply.send(Err(shown.failure(failure))).ok();
+}
+
+/// What a refused `with` asked for.
+#[derive(Default)]
+struct Asked {
+    path: Option<String>,
+    folder: Option<String>,
+    from: Option<String>,
+}
+
 impl DocumentWriteNode {
-    fn plan(start: &BuiltinStart<'_>) -> Result<Plan, Failure> {
+    fn plan(start: &BuiltinStart<'_>) -> Result<Plan, Box<(Failure, Asked)>> {
         let key = start.key;
-        let binding = binding(start)?;
+        let binding = binding(start).map_err(|failure| Box::new((failure, Asked::default())))?;
         let mut scope = crate::task_link::prompt_scope(&binding.inputs);
         crate::dispatch_agent::add_results(&mut scope, start.state);
         crate::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
-        let with = expand_with(node_with(start)?, &scope, true)
-            .map_err(|error| invalid(key, format!("`with` cannot be expanded: {error}")))?;
+        let with = node_with(start)
+            .and_then(|with| {
+                expand_with(with, &scope, true)
+                    .map_err(|error| invalid(key, format!("`with` cannot be expanded: {error}")))
+            })
+            .map_err(|failure| Box::new((failure, Asked::default())))?;
+        let field = |name: &str| {
+            with.get(name)
+                .and_then(|value| value.as_str())
+                .map(str::to_string)
+        };
+        let asked = || Asked {
+            path: field("path"),
+            folder: field("folder"),
+            from: field("from"),
+        };
+        Self::plan_with(key, binding, &with).map_err(|failure| Box::new((failure, asked())))
+    }
+
+    fn plan_with(
+        key: &NodeKey,
+        binding: &crate::runtime::RunBinding,
+        with: &toml::Table,
+    ) -> Result<Plan, Failure> {
         let text = |name: &str| -> Result<Option<String>, Failure> {
             match with.get(name) {
                 None => Ok(None),
@@ -437,13 +657,40 @@ impl DocumentWriteNode {
 
 impl BuiltinNode for DocumentWriteNode {
     fn start(&self, start: BuiltinStart<'_>) -> Result<(), Failure> {
-        let plan = Self::plan(&start)?;
         let binding = binding(&start)?;
         let (run, key) = (start.run.to_string(), start.key.clone());
         let attempt = attempt_of_dir(&binding.attempt_dir);
         let run_dir = binding.run_dir.clone();
         let submit = self.submit.clone();
         let id = (run.clone(), key.clone(), start.try_number);
+        let plan = match Self::plan(&start) {
+            Ok(plan) => plan,
+            Err(refused_with) => {
+                let (refusal, asked) = *refused_with;
+                // The try fails with the refusal as the app's thread shows it.
+                let tree = binding.worktree.path.clone();
+                return self.tries.spawn(id, move |_, _| {
+                    let (reply, answer) = oneshot::channel();
+                    submit(LandJob::Refuse(PlanRefusal {
+                        run_dir,
+                        tree,
+                        path: asked.path,
+                        folder: asked.folder,
+                        from: asked.from,
+                        failure: refusal,
+                        reply,
+                    }));
+                    let _receipt = futures::executor::block_on(answer).map_err(|_| {
+                        failure(
+                            FailureReason::ServiceUnavailable,
+                            &key,
+                            "the document could not be handed to the app",
+                        )
+                    })??;
+                    Ok::<Value, Failure>(Value::Null)
+                });
+            }
+        };
         self.tries.spawn(id, move |_, _| {
             let (reply, answer) = oneshot::channel();
             submit(LandJob::Land(Landing {

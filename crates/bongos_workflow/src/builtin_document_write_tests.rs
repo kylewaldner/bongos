@@ -49,6 +49,7 @@ struct FakeSink {
     states: Mutex<BTreeMap<String, DocumentWriteState>>,
     paths: Mutex<Vec<String>>,
     conflict: Mutex<bool>,
+    refusal: Mutex<Option<DocumentRefusal>>,
 }
 
 impl DocumentSink for FakeSink {
@@ -59,6 +60,9 @@ impl DocumentSink for FakeSink {
     ) -> Task<Result<DocumentReceipt, DocumentRefusal>> {
         let id = request.change_id();
         self.requests.lock().unwrap().push(request.clone());
+        if let Some(refusal) = self.refusal.lock().unwrap().clone() {
+            return Task::ready(Err(refusal));
+        }
         if *self.conflict.lock().unwrap() {
             return Task::ready(Err(DocumentRefusal::Conflict {
                 path: request.path.repo_path(),
@@ -282,18 +286,26 @@ async fn writes_a_file_of_the_run_tree(cx: &mut TestAppContext) {
 async fn refuses_a_from_outside_the_run_tree_naming_it(cx: &mut TestAppContext) {
     let world = World::new(cx, "tasks/a/tasks/b");
     std::fs::write(world.outside().join("secret.md"), "secret").unwrap();
-    let dotdot = world
+    world
         .start(r#"path = "x.md", from = "../outside/secret.md""#)
-        .expect_err("refused");
+        .unwrap();
+    let dotdot = world.land(cx).expect_err("refused");
     assert_eq!(dotdot.reason, FailureReason::DocumentRefused);
     assert!(dotdot.detail.contains("../outside/secret.md"), "{dotdot:?}");
-    let absolute = world
+    world
         .start(&format!(
             r#"path = "x.md", from = "{}""#,
             world.outside().join("secret.md").display()
         ))
-        .expect_err("refused");
+        .unwrap();
+    let absolute = world.land(cx).expect_err("refused");
     assert_eq!(absolute.reason, FailureReason::DocumentRefused);
+    assert!(
+        absolute
+            .detail
+            .contains(&world.outside().display().to_string()),
+        "{absolute:?}"
+    );
     #[cfg(unix)]
     {
         std::os::unix::fs::symlink(
@@ -301,9 +313,8 @@ async fn refuses_a_from_outside_the_run_tree_naming_it(cx: &mut TestAppContext) 
             world.tree.join("link.md"),
         )
         .unwrap();
-        let link = world
-            .start(r#"path = "x.md", from = "link.md""#)
-            .expect_err("refused");
+        world.start(r#"path = "x.md", from = "link.md""#).unwrap();
+        let link = world.land(cx).expect_err("refused");
         assert_eq!(link.reason, FailureReason::DocumentRefused);
         assert!(link.detail.contains("link.md"), "{link:?}");
     }
@@ -631,4 +642,175 @@ fn the_change_id_is_valid_and_stable_per_run_node_and_attempt() {
     // A long or odd run id and node name still give a valid id.
     let odd = change_id(&"x/../ ".repeat(40), &NodeKey::new("a b/c", 9), u32::MAX);
     assert!(is_valid_change_id(&odd), "{odd}");
+}
+
+const TOKEN: &str = "tok-7f3e-document-secret";
+const PRIVATE: &str = "acme/private-plans";
+
+/// A hosted job's filter: `<secret>` for `TOKEN` in content and text, `<repository 1>` for a
+/// private repository in text only.
+struct HostedFilter;
+
+impl crate::project_writes::HostedWriteFilter for HostedFilter {
+    fn document_content(&self, content: String) -> String {
+        content.replace(TOKEN, "<secret>")
+    }
+
+    fn text(&self, text: &str) -> String {
+        text.replace(TOKEN, "<secret>")
+            .replace(PRIVATE, "<repository 1>")
+    }
+}
+
+fn set_hosted(cx: &mut TestAppContext) {
+    cx.update(|cx| crate::project_writes::set_write_filter(Arc::new(HostedFilter), cx));
+}
+
+#[gpui::test]
+async fn a_hosted_document_lands_with_its_secrets_scrubbed(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/plans/tasks/billing");
+    set_hosted(cx);
+    world
+        .start(&format!(
+            r#"path = "notes.md", text = "deploy with {TOKEN} to {PRIVATE}""#
+        ))
+        .unwrap();
+    world.land(cx).expect("lands");
+    let landed = world.sink.requests.lock().unwrap()[0].content.clone();
+    assert_eq!(landed, format!("deploy with <secret> to {PRIVATE}"));
+    // The run's view holds what landed, never the secret.
+    let view = world.view();
+    assert_eq!(text_of(&view.task_dir().join("notes.md")), landed);
+}
+
+#[gpui::test]
+async fn a_hosted_result_names_each_document_by_its_number(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/plans/tasks/billing");
+    set_hosted(cx);
+    let mut paths = Vec::new();
+    for path in ["notes/plan.md", "summary.md", "notes/plan.md"] {
+        world
+            .start(&format!(r#"path = "{path}", text = "{path}""#))
+            .unwrap();
+        let result = world.land(cx).expect("lands");
+        let shown = result.to_string();
+        for private in ["plan.md", "summary.md", "billing", "tasks/plans"] {
+            assert!(!shown.contains(private), "{private}: {shown}");
+        }
+        paths.push(result["document"]["path"].as_str().unwrap().to_string());
+    }
+    assert_eq!(paths, ["<document 1>", "<document 2>", "<document 1>"]);
+    // The view records the real paths, for the snapshot guard.
+    assert_eq!(
+        world.view().written(),
+        [
+            "definitions/tasks/plans/tasks/billing/documents/notes/plan.md",
+            "definitions/tasks/plans/tasks/billing/documents/summary.md",
+        ]
+    );
+}
+
+#[gpui::test]
+async fn a_hosted_landing_that_fails_is_a_scrubbed_refusal(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/plans/tasks/billing");
+    set_hosted(cx);
+    *world.sink.refusal.lock().unwrap() = Some(DocumentRefusal::Other(format!(
+        "landing definitions/tasks/plans/tasks/billing/documents/notes.md for the task billing \
+         had no verdict 3 times: git push to https://x:{TOKEN}@github.com/{PRIVATE} timed out"
+    )));
+    world.start(r#"path = "notes.md", text = "x""#).unwrap();
+    let failure = world.land(cx).expect_err("refused");
+    assert_eq!(failure.reason, FailureReason::DocumentRefused);
+    for private in ["notes.md", "billing", "tasks/plans", TOKEN, PRIVATE] {
+        assert!(!failure.detail.contains(private), "{private}: {failure:?}");
+    }
+    assert!(failure.detail.contains("<document 1>"), "{failure:?}");
+    assert!(failure.detail.contains("had no verdict"), "{failure:?}");
+
+    // A conflict and an invalid path read the same way.
+    *world.sink.refusal.lock().unwrap() = None;
+    *world.sink.conflict.lock().unwrap() = true;
+    world.start(r#"path = "notes.md", text = "x""#).unwrap();
+    let conflict = world.land(cx).expect_err("conflict");
+    assert_eq!(conflict.reason, FailureReason::DocumentConflict);
+    assert!(!conflict.detail.contains("notes.md"), "{conflict:?}");
+    assert!(conflict.detail.contains("<document 1>"), "{conflict:?}");
+    world
+        .start(r#"path = "../billing-secrets.md", text = "x""#)
+        .unwrap();
+    let invalid = world.land(cx).expect_err("invalid");
+    assert!(!invalid.detail.contains("billing"), "{invalid:?}");
+}
+
+// On a hosted job a `with` the try cannot plan names no path: not `from` (here an absolute path
+// into the run's view), not the folder asked for, not the run's directories.
+#[gpui::test]
+async fn a_hosted_refused_with_names_no_path(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/plans/tasks/billing");
+    set_hosted(cx);
+    let task_dir = world.view().task_dir();
+    let base = world.run_dir.parent().unwrap().display().to_string();
+    let private = [
+        base.as_str(),
+        "plan.md",
+        "billing",
+        "tasks/plans",
+        "documents/task",
+    ];
+    world
+        .start(r#"path = "x.md", from = "{{documents.task}}/plan.md""#)
+        .unwrap();
+    let from = world.land(cx).expect_err("refused");
+    assert_eq!(from.reason, FailureReason::DocumentRefused);
+    assert!(
+        from.detail
+            .contains("<from>: `from` must be a path inside the run's tree"),
+        "{from:?}"
+    );
+    for private in private {
+        assert!(!from.detail.contains(private), "{private}: {from:?}");
+    }
+    assert!(task_dir.starts_with(&base));
+
+    world
+        .start(r#"path = "x.md", folder = "{{documents.task_path}}", text = "x""#)
+        .unwrap();
+    let folder = world.land(cx).expect_err("an unknown folder");
+    assert!(folder.detail.contains("not \"<folder>\""), "{folder:?}");
+    for private in private {
+        assert!(!folder.detail.contains(private), "{private}: {folder:?}");
+    }
+    assert!(world.sink.requests.lock().unwrap().is_empty());
+
+    // On the desktop the same refusal names `from` as written.
+    cx.update(|cx| crate::project_writes::clear_write_filter(cx));
+    world
+        .start(r#"path = "x.md", from = "{{documents.task}}/plan.md""#)
+        .unwrap();
+    let desktop = world.land(cx).expect_err("refused");
+    assert!(
+        desktop
+            .detail
+            .contains(&task_dir.join("plan.md").display().to_string()),
+        "{desktop:?}"
+    );
+}
+
+#[gpui::test]
+async fn with_no_filter_a_document_lands_and_reads_as_written(cx: &mut TestAppContext) {
+    let world = World::new(cx, "tasks/plans/tasks/billing");
+    world
+        .start(&format!(
+            r#"path = "notes.md", text = "deploy with {TOKEN}""#
+        ))
+        .unwrap();
+    let result = world.land(cx).expect("lands");
+    assert_eq!(
+        world.sink.requests.lock().unwrap()[0].content,
+        format!("deploy with {TOKEN}")
+    );
+    assert_eq!(
+        result["document"]["path"],
+        "definitions/tasks/plans/tasks/billing/documents/notes.md"
+    );
 }
