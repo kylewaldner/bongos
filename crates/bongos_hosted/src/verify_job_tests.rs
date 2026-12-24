@@ -787,3 +787,53 @@ fn verify_a_failed_record_means_dispatch_cannot_be_turned_on() {
     let refused = may_turn_on_dispatch(&records, &options, &*forge).unwrap_err();
     assert!(refused.contains("failed"), "{refused}");
 }
+
+/// A `github.toml` whose caps come only from `caps.hosted_jobs`: no `caps.fan_out` is written,
+/// so only the job budget gives the plan a fan file.
+const BUDGET_HOSTED: &str = r#"
+schema = 1
+release_source = "https://example.com/owner/repo/releases"
+trigger_kind = "implement"
+[switches]
+dispatch = true
+[caps]
+hosted_jobs = 20
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "job"
+agent = "AGENT_TOKEN"
+"#;
+
+#[test]
+fn verify_under_the_job_budget_checks_every_file_set_up_writes_and_the_pass_expects() {
+    let fixture = host_is_project().with_hosted(BUDGET_HOSTED);
+    let plan = fixture.build_with_budget().unwrap();
+    let kinds: Vec<String> = plan.kinds.iter().map(|k| k.name.clone()).collect();
+    // The fan cap the pass reads under the budget.
+    let fan_out = bongos_hosted_model::budget::derive(&fixture.hosted, &kinds)
+        .fan_out
+        .number;
+    assert!(fan_out > 0);
+    assert_eq!(plan.caps.fan_out, fan_out);
+    // The generator writes the fan file from the same plan.
+    let files = host_files(&plan);
+    let fan = bongos_hosted_model::generate::fan_file();
+    assert!(files.contains_key(&fan));
+    let record = run_checks(
+        &input(plan.clone(), "n"),
+        &mut Checks::default(),
+        &reader(files.clone()),
+    );
+    assert!(record.passed, "{:?}", record.checks);
+    for path in verify_paths(&kinds, fan_out) {
+        assert!(record.hashes.contains_key(&path), "{path} not verified");
+        assert!(record.contents.contains_key(&path), "{path} not hashed");
+    }
+    assert!(!files[&fan].contains("max-parallel"));
+    assert!(!crate::github_words::fan_file_pending(&plan, &files[&fan]));
+    // Without the budget the same settings give another fan file (one with `max-parallel`):
+    // both sides take the setting.
+    let unbudgeted = fixture.build().unwrap();
+    assert_ne!(host_files(&unbudgeted)[&fan], files[&fan]);
+}

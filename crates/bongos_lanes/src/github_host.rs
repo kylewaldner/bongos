@@ -647,7 +647,7 @@ pub fn job_budget(cx: &App) -> bool {
     GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.job_budget)
 }
 
-fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
+pub(crate) fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
     cx.update(|cx| job_budget(cx))
 }
 
@@ -824,7 +824,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             hosted_settings_read_kept(&project, read, cx);
             watch_hosted_settings(&repo, cx);
         });
-        let loaded = load(&repo, true).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
         cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
         // What the evidence of this job's runs is scrubbed of: the job's secrets and the
         // private repositories' names.
@@ -3642,7 +3642,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             hosted_settings_read(&project, settings, cx);
             watch_hosted_settings(&repo, cx);
         });
-        let loaded = load(&repo, true).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
         let (mut lanes, mut tree) =
             crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
         // The results live in the engines' work stores, not in the definitions: the tasks' remote
@@ -4034,8 +4034,8 @@ pub(crate) fn desktop_hosted_view<'a>(
 /// project's tasks, of every planned lane slot (whose progress carries the fan branches the Lanes
 /// view and the Runs panel show) and of the fans, and the runs of the lane workflows. Its forge
 /// calls block, so it runs on a background thread.
-pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
-    let loaded = load(repo, true).await?;
+pub async fn read_hosted_view(repo: &ProjectRepo, budget: bool) -> Result<HostedView> {
+    let loaded = load(repo, true, budget).await?;
     let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
     let keys: Vec<RecordKey> = lanes
         .graph
@@ -4376,7 +4376,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             system.settled().await;
         }
         let project = repo.location().id.clone();
-        let loaded = load(&repo, true).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
 
         let sandbox = cx
             .background_spawn(async {
@@ -4602,7 +4602,7 @@ async fn run(
 ) -> Result<String, Refusal> {
     let local = in_transaction(repo).await;
     let mut loaded = if !local && matches!(verb, "requirements" | "status") {
-        let mut loaded = load(repo, enabled).await.map_err(|error| Refusal {
+        let mut loaded = load(repo, enabled, budget).await.map_err(|error| Refusal {
             code: 1,
             message: format!("{error:#}"),
             report: false,
@@ -4763,8 +4763,9 @@ impl std::error::Error for PlanBuildError {}
 /// The project's definitions at the commit it shows, as the answers read them, with the
 /// project's profiles and the current hash of each workflow of the project and shipped layers.
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
-/// stays `unknown`.
-pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
+/// stays `unknown`. With `budget` (`github_lanes.job_budget`) the plan's caps are the derived
+/// ones, so the files set up writes and the ones verify expects agree under the budget.
+pub async fn load(repo: &ProjectRepo, enabled: bool, budget: bool) -> Result<Loaded> {
     let commit = repo.shown_commit().await?.0;
     let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let hosted = match file_at(repo, &commit, &hosted_path).await? {
@@ -4793,7 +4794,7 @@ pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
     let lanes = bongos_lanes_model::parse(&lanes_text)
         .map_err(|error| anyhow!("{lanes_path}: line {}: {}", error.line, error.message))?;
     let profiles = profiles_at(repo, &commit).await?;
-    let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles)
+    let plan = HostedPlan::build_with_budget(&project, &hosted, &lanes, &profiles, budget)
         .map_err(PlanBuildError)?
         .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await));
     // The project repository is the project's own `origin`; its owner is not known to be a person,
