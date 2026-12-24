@@ -787,6 +787,158 @@ fn a_placement_that_fails_keeps_the_fan_and_its_keys_start_here() {
 }
 
 #[test]
+fn a_placement_that_waits_records_nothing_and_is_offered_again_at_the_next_tick() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::Wait("the head was not pushed".to_string()));
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    runtime.tick();
+    runtime.tick();
+    let asked = placement.seam().specs.len();
+    assert!(asked >= 1, "the spread was offered");
+
+    let waiting = events(&runtime);
+    assert_eq!(kept_reason(&waiting), None, "a wait is not a keep");
+    assert_eq!(placed_count(&waiting), 0);
+    assert!(started_each(&runtime).is_empty(), "no key starts here");
+
+    // Once per tick, not once per round: the next tick offers it once more.
+    runtime.tick();
+    assert_eq!(placement.seam().specs.len(), asked + 1);
+    placement.seam().answer = None;
+    runtime.tick();
+    let placed = events(&runtime);
+    assert_eq!(placed_count(&placed), 1);
+    assert_eq!(kept_reason(&placed), None);
+    assert!(started_each(&runtime).is_empty());
+}
+
+/// The run's `Ended` before its `Cancelled`, with its note.
+fn given_back_end(events: &[Event]) -> Option<(EndState, String)> {
+    let at = events
+        .iter()
+        .position(|event| matches!(event, Event::Cancelled))?;
+    match events.get(at.checked_sub(1)?)? {
+        Event::Ended {
+            state,
+            note: Some(note),
+            ..
+        } => Some((*state, note.clone())),
+        _ => None,
+    }
+}
+
+#[test]
+fn give_back_news_holds_the_run_until_its_cancel_ends_it_as_given_back() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN), None);
+    placement.tell(FanNews::WaitedLong {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        minutes: 30,
+        policy: "wait".to_string(),
+    });
+    let before = events(&runtime);
+    settle(&mut runtime);
+    assert_eq!(events(&runtime), before, "a long wait changes nothing");
+
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "no hosted job took a branch in time".to_string(),
+    });
+    settle(&mut runtime);
+    let given = runtime.given_back(RUN).cloned().unwrap();
+    assert_eq!(given.class, "fan-waited");
+    assert!(given.reason.contains("req-1"), "{}", given.reason);
+    assert_eq!(
+        events(&runtime),
+        before,
+        "nothing is written before the cancel"
+    );
+    assert!(started_each(&runtime).is_empty(), "no branch ran here");
+
+    runtime.cancel(RUN).unwrap();
+    let events = events(&runtime);
+    let (state, note) = given_back_end(&events).unwrap();
+    assert_eq!(state, EndState::Failed);
+    assert!(note.starts_with("given back (fan-waited): "), "{note}");
+    assert!(
+        !replay(&events)
+            .finished
+            .iter()
+            .any(|finished| finished.key.node == "each"),
+        "no branch finished"
+    );
+    assert_eq!(runtime.given_back(RUN), None);
+    assert_eq!(placement.seam().cancelled, vec![RUN.to_string()]);
+}
+
+#[test]
+fn a_give_back_for_a_lost_branch_keeps_the_loss_class() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "runner-lost".to_string(),
+        reason: "branch 1 was lost past its retries".to_string(),
+    });
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN).unwrap().class, "runner-lost");
+    runtime.cancel(RUN).unwrap();
+    let (_, note) = given_back_end(&events(&runtime)).unwrap();
+    assert!(note.starts_with("given back (runner-lost): "), "{note}");
+}
+
+#[test]
+fn a_placement_that_gives_back_starts_no_key_and_offers_the_spread_once() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::GiveBack {
+        class: "fan-waited".to_string(),
+        reason: "the fan was not placed: the head was not pushed".to_string(),
+    });
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+
+    assert_eq!(placement.seam().specs.len(), 1);
+    let events = events(&runtime);
+    assert_eq!(kept_reason(&events), None);
+    assert_eq!(placed_count(&events), 0);
+    assert!(started_each(&runtime).is_empty());
+    assert_eq!(runtime.given_back(RUN).unwrap().class, "fan-waited");
+}
+
+#[test]
+fn give_back_news_of_a_run_not_live_is_dropped() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    runtime.cancel(RUN).unwrap();
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "late".to_string(),
+    });
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN), None);
+}
+
+#[test]
 fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();

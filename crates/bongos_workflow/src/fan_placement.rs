@@ -99,6 +99,12 @@ pub enum Placed {
     Request(String),
     /// It stays here, for this reason.
     Kept(String),
+    /// It could not be placed now, for this reason, and waits: nothing is recorded and the
+    /// spread is offered again at the next tick of the runtime.
+    Wait(String),
+    /// It could not be placed now and the run gives its task back instead of running the fan
+    /// here, as [`FanNews::GiveBack`] does.
+    GiveBack { class: String, reason: String },
 }
 
 /// What a placement heard of the branches it placed.
@@ -126,6 +132,26 @@ pub enum FanNews {
         run: String,
         fan: NodeKey,
         minutes: u64,
+    },
+    /// The request `request` of `run` has waited `minutes` for a hosted job and still waits,
+    /// under the wait policy `policy`; nothing changes for its keys.
+    WaitedLong {
+        run: String,
+        request: String,
+        minutes: u64,
+        policy: String,
+    },
+    /// The request `request` of `run` is gone, and none of its branches ran there: the run
+    /// gives its task back with `class` (the word of the hosted end class, such as `fan-waited`
+    /// for a wait that does not count, or the class of a loss past its retries, which counts)
+    /// for `reason`. The runtime holds the give-back ([`crate::runtime::Runtime::given_back`])
+    /// until the run is cancelled by the job that gives it back, whose cancel ends the run as
+    /// given back.
+    GiveBack {
+        run: String,
+        request: String,
+        class: String,
+        reason: String,
     },
 }
 
