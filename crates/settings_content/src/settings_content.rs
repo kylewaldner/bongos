@@ -1660,6 +1660,10 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub fan_out: Option<bool>,
+    /// Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
+    ///
+    /// Default: false
+    pub job_budget: Option<bool>,
     /// The headless setup of a hosted project.
     pub setup: Option<GithubLanesSetupSettingsContent>,
 }

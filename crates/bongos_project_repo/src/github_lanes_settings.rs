@@ -11,6 +11,8 @@ pub struct GithubLanesSettings {
     pub status_refresh_seconds: u32,
     /// Whether a hosted lane may fan its work out over several hosted jobs.
     pub fan_out: bool,
+    /// Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
+    pub job_budget: bool,
     /// The headless setup of a hosted project.
     pub setup: GithubLanesSetup,
 }
@@ -77,6 +79,7 @@ impl Settings for GithubLanesSettings {
                 .unwrap_or(DEFAULT_STATUS_REFRESH_SECONDS)
                 .max(1),
             fan_out: settings.fan_out.unwrap_or(true),
+            job_budget: settings.job_budget.unwrap_or(false),
             setup: {
                 let setup = settings.setup.unwrap_or_default();
                 GithubLanesSetup {
@@ -118,6 +121,12 @@ mod tests {
         let settings = GithubLanesSettings::from_settings(&content);
         assert!(settings.enabled);
         assert!(settings.fan_out);
+        assert!(!settings.job_budget);
+        assert!(!settings_from(r#"{ "github_lanes": { "enabled": true } }"#).job_budget);
+        assert!(
+            settings_from(r#"{ "github_lanes": { "enabled": true, "job_budget": true } }"#)
+                .job_budget
+        );
         assert_eq!(settings.pr_poll_seconds, DEFAULT_PR_POLL_SECONDS);
         assert_eq!(
             settings.status_refresh_seconds,
