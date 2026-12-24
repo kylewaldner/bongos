@@ -104,14 +104,9 @@ pub fn sync_within(input: &SyncInput<'_>, budget: &mut CallBudget) -> SyncOutcom
         open: BTreeMap::new(),
         budget_noted: false,
     };
-    let listed = match run.call(|forge| {
-        forge.issue_list(
-            input.call,
-            input.repo,
-            Some(ALERT_LABEL),
-            ALERT_LIST_LIMIT,
-        )
-    }) {
+    let listed = match run
+        .call(|forge| forge.issue_list(input.call, input.repo, Some(ALERT_LABEL), ALERT_LIST_LIMIT))
+    {
         Ok(listed) => listed,
         Err(stop) => {
             record.sync = run.facts(Some(stop));
@@ -140,11 +135,28 @@ enum Stop {
 /// One write to the alert repository.
 enum Work {
     /// Close a second issue of one marker in favor of `keep`.
-    Fold { number: u64, keep: u64 },
-    Open { need: Need },
-    Close { key: String, number: u64 },
-    Comment { key: String, number: u64, text: String, hash: String },
-    Edit { key: String, number: u64, body: String },
+    Fold {
+        number: u64,
+        keep: u64,
+    },
+    Open {
+        need: Need,
+    },
+    Close {
+        key: String,
+        number: u64,
+    },
+    Comment {
+        key: String,
+        number: u64,
+        text: String,
+        hash: String,
+    },
+    Edit {
+        key: String,
+        number: u64,
+        body: String,
+    },
 }
 
 impl Work {
@@ -193,8 +205,9 @@ impl Run<'_, '_> {
             None | Some(Stop::Budget) => (Outcome::Ok, String::new()),
             Some(Stop::Error(error)) => {
                 let word = error_word(&error, self.input.scrub);
-                self.notes
-                    .push(format!("alerts: the alert repository is unreachable: {word}"));
+                self.notes.push(format!(
+                    "alerts: the alert repository is unreachable: {word}"
+                ));
                 (Outcome::Unreachable, word)
             }
         };
@@ -243,7 +256,9 @@ impl Run<'_, '_> {
                         ));
                         continue;
                     }
-                    self.call(|forge| forge.issue_edit_body(input.call, input.repo, number, &body))?;
+                    self.call(|forge| {
+                        forge.issue_edit_body(input.call, input.repo, number, &body)
+                    })?;
                 }
             }
         }
