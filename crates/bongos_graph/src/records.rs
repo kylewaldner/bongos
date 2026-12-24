@@ -39,6 +39,7 @@ use bongos_project_repo_model::records::{
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_work_model::ProjectFile;
 use bongos_workflow::WorkflowsSettings;
+use bongos_workflow::builtin_records::HOSTED_LOG;
 use bongos_workflow::project_writes::{RecordAppend, RecordReceipt, RecordRefusal, RecordSink};
 use chrono::{DateTime, NaiveDate, SubsecRound as _, Utc};
 use gpui::{App, AsyncApp, Task};
@@ -215,6 +216,9 @@ struct Prepared {
     name: LogName,
     fields: serde_json::Map<String, Value>,
     id: String,
+    /// What a log line calls the log: its name, or on a hosted job (a write filter is set) the
+    /// label [`HOSTED_LOG`], and then no log line carries a field or a reason either.
+    label: String,
 }
 
 /// Refuses an invalid name, fields that are not an object or are too large, and an empty id; the
@@ -227,12 +231,20 @@ fn prepare(request: RecordAppend, cx: &App) -> Result<Prepared, RecordRefusal> {
     if request.id.is_empty() {
         return Err(other("a record append needs a request id"));
     }
-    let fields = match bongos_workflow::project_writes::write_filter(cx) {
+    let hosted = bongos_workflow::project_writes::write_filter(cx);
+    let label = match &hosted {
+        Some(_) => HOSTED_LOG.to_string(),
+        None => name.to_string(),
+    };
+    let fields = match &hosted {
         Some(filter) => filter.record_fields(request.fields),
         None => request.fields,
     };
     if let Err(reason) = check_size(&name, &fields) {
-        log::warn!("records: {reason}");
+        match hosted {
+            Some(_) => log::warn!("records: a record of {label} is over its size limit"),
+            None => log::warn!("records: {reason}"),
+        }
         return Err(RecordRefusal::TooLarge);
     }
     let Value::Object(fields) = fields else {
@@ -242,6 +254,7 @@ fn prepare(request: RecordAppend, cx: &App) -> Result<Prepared, RecordRefusal> {
         name,
         fields,
         id: request.id,
+        label,
     })
 }
 
@@ -398,7 +411,7 @@ async fn try_append(
             change_id,
             receipt,
             subject,
-        }) => land(repo, &change_id, receipt, subject, cx).await,
+        }) => land(repo, &change_id, receipt, subject, &append.label, cx).await,
         Err(refusal) => Try::Done(Err(refusal)),
     }
 }
@@ -521,7 +534,7 @@ async fn write_line(
     if line.len() > LINE_LIMIT {
         log::warn!(
             "records: a record line of {} is {} bytes, limit {LINE_LIMIT}",
-            append.name,
+            append.label,
             line.len()
         );
         return Err(RecordRefusal::TooLarge);
@@ -573,6 +586,7 @@ async fn land(
     change_id: &str,
     receipt: RecordReceipt,
     subject: String,
+    label: &str,
     cx: &mut AsyncApp,
 ) -> Try {
     let meta = ChangeMeta::new(subject, Author::workflow(RECORDS_WRITER));
@@ -596,7 +610,7 @@ async fn land(
         {
             Try::Lost
         }
-        Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(reasons))),
+        Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(reasons, label))),
         Ok(LandingResult::NoVerdict { reason }) => {
             Try::Done(Err(RecordRefusal::Unreachable(reason.clone())))
         }
@@ -609,13 +623,18 @@ async fn land(
 /// The refusal of a landing refused for anything but a lost race: the size limit of the segment
 /// is [`RecordRefusal::TooLarge`], the cap on logs [`RecordRefusal::TooManyLogs`], and anything
 /// else (the secrets check, a landing by pull request or without squashing) its own text.
-fn refusal_of(reasons: &[String]) -> RecordRefusal {
+fn refusal_of(reasons: &[String], label: &str) -> RecordRefusal {
     let prefixed = |check: &str| {
         let check = format!("{check}: ");
         reasons.iter().any(|reason| reason.starts_with(&check))
     };
     if prefixed(SIZE_AND_KIND_CHECK) {
-        log::warn!("records: {}", reasons.join("; "));
+        if label == HOSTED_LOG {
+            // The reasons name the log's path and its size, and may carry fields.
+            log::warn!("records: the segment of {label} is over its size limit");
+        } else {
+            log::warn!("records: {}", reasons.join("; "));
+        }
         return RecordRefusal::TooLarge;
     }
     if prefixed(RECORD_CONFINED_CHECK)

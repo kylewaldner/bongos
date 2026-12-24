@@ -851,3 +851,76 @@ async fn a_record_lands_on_the_approval_of_the_graph_edits_scope_hook(cx: &mut T
         "approved automatically: record append inside definitions/records/"
     );
 }
+
+/// A hosted write filter that replaces one secret.
+struct HidesSecret;
+
+const SECRET: &str = "ghp_hidden-record-secret";
+
+impl bongos_workflow::project_writes::HostedWriteFilter for HidesSecret {
+    fn document_content(&self, content: String) -> String {
+        content.replace(SECRET, "<secret>")
+    }
+
+    fn text(&self, text: &str) -> String {
+        text.replace(SECRET, "<secret>")
+    }
+}
+
+#[gpui::test]
+async fn a_hosted_filter_scrubs_the_fields_that_land(cx: &mut TestAppContext) {
+    let world = World::new(cx, true, &[]);
+    cx.update(|cx| {
+        bongos_workflow::project_writes::set_write_filter(Arc::new(HidesSecret), cx);
+    });
+
+    world
+        .append(
+            append(
+                LOG,
+                "r1",
+                json!({"note": format!("a {SECRET} b"), SECRET: [{"deep": SECRET}]}),
+            ),
+            cx,
+        )
+        .await
+        .unwrap();
+
+    let text = world.segment(LOG, now()).unwrap();
+    assert!(!text.contains(SECRET), "{text}");
+    let lines = records_of(&text);
+    assert_eq!(
+        Value::Object(lines[0].fields.clone()),
+        json!({"note": "a <secret> b", "<secret>": [{"deep": "<secret>"}]})
+    );
+}
+
+#[gpui::test]
+async fn an_unreachable_landing_on_a_hosted_job_reads_without_the_log_name(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, true, &[]);
+    let remote = BareRemote::serve(&world.repo, world.root.path().join("remote.git"), "laptop");
+    remote
+        .failing_pushes
+        .store(RECORD_LANDINGS, std::sync::atomic::Ordering::SeqCst);
+    cx.update(|cx| {
+        bongos_workflow::project_writes::set_write_filter(Arc::new(HidesSecret), cx);
+    });
+
+    let refused = world
+        .append(append(LOG, "r1", json!({"k": "v"})), cx)
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(refused, RecordRefusal::Unreachable(_)),
+        "{refused:?}"
+    );
+    let shown = cx.update(|cx| bongos_workflow::builtin_records::refusal_text(LOG, &refused, cx));
+    assert!(
+        shown.starts_with("<record log>: project repository unreachable: "),
+        "{shown}"
+    );
+    assert!(!shown.contains(LOG), "{shown}");
+}
