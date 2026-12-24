@@ -31,7 +31,8 @@ use std::time::{Duration, Instant};
 use anyhow::{Result, anyhow};
 use bongos_scratch_model::autosave::Autosave;
 use bongos_scratch_model::{
-    Fingerprint, NoteId, NoteMeta, NoteStore, ScratchClock, ScratchDirs, SortChoice, WriteOutcome,
+    DEFAULT_NAME_PREFIX, Fingerprint, NoteId, NoteMeta, NoteNameError, NoteStore, ScratchClock,
+    ScratchDirs, SortChoice, WriteOutcome, next_numbered, same_name, validate_note_name,
 };
 use chrono::{DateTime, Utc};
 use futures::FutureExt as _;
@@ -91,6 +92,21 @@ pub struct NoteList {
     /// The time by the injected clock when the notes were read.
     pub now: DateTime<Utc>,
 }
+
+/// A note as its file holds it, read by [`ScratchNotes::flush_and_read`] once its edits are
+/// written.
+#[derive(Clone, Debug)]
+pub struct SavedNote {
+    pub name: String,
+    pub text: String,
+    /// The fingerprint of the file holding `text`.
+    pub fingerprint: Fingerprint,
+    /// The note's modified date in the index.
+    pub modified: DateTime<Utc>,
+}
+
+/// Waits for a flushed note's edits to be on disk: answered with the reason when its write fails.
+type FlushWaiter = futures::channel::oneshot::Sender<Result<(), SharedString>>;
 
 struct GlobalScratchNotes(Entity<ScratchNotes>);
 
@@ -192,6 +208,150 @@ impl Tombstones {
     }
 }
 
+#[derive(Default)]
+struct NameState {
+    /// The name of every note in the index, `None` until the store has opened.
+    known: Option<HashMap<NoteId, String>>,
+    /// Names held for notes that have no entry yet, in the order they were asked for. A name is
+    /// `None` while the store has not opened, and is chosen when it does.
+    reserved: Vec<(NoteId, Option<String>)>,
+}
+
+impl NameState {
+    fn taken(&self) -> Vec<String> {
+        let mut taken: Vec<String> = self
+            .known
+            .iter()
+            .flat_map(|known| known.values().cloned())
+            .collect();
+        taken.extend(self.reserved.iter().filter_map(|(_, name)| name.clone()));
+        taken
+    }
+
+    /// Gives every reservation without a name the lowest free `scratch-<n>`.
+    fn assign_pending(&mut self) {
+        if self.known.is_none() {
+            return;
+        }
+        for index in 0..self.reserved.len() {
+            if self.reserved[index].1.is_none() {
+                let name = next_numbered(DEFAULT_NAME_PREFIX, &self.taken());
+                self.reserved[index].1 = Some(name);
+            }
+        }
+    }
+}
+
+/// The note names this process holds before their notes have entries, and the names of the
+/// notes in the index, shared between the main thread and the background writes. The store
+/// mutex is taken before this one, never after, and this one is never held while taking it.
+#[derive(Clone, Default)]
+struct Names(Arc<Mutex<NameState>>);
+
+impl Names {
+    /// Holds a name for the new note `id`: the lowest free `scratch-<n>`, or one chosen when
+    /// the store opens. Does nothing when `id` already holds one.
+    fn reserve(&self, id: &NoteId) {
+        let mut state = self.0.lock();
+        if !state.reserved.iter().any(|(held, _)| held == id) {
+            state.reserved.push((id.clone(), None));
+        }
+        state.assign_pending();
+    }
+
+    fn release(&self, id: &NoteId) {
+        self.0.lock().reserved.retain(|(held, _)| held != id);
+    }
+
+    /// The name of the note `id`: the one held for it, or the one in the index.
+    fn name(&self, id: &NoteId) -> Option<String> {
+        let state = self.0.lock();
+        state
+            .reserved
+            .iter()
+            .find(|(held, _)| held == id)
+            .and_then(|(_, name)| name.clone())
+            .or_else(|| state.known.as_ref()?.get(id).cloned())
+    }
+
+    /// Why `name` cannot be given to note `id` (`None` for a note with no id yet): it is not a
+    /// valid name, or another note has it in the index or holds it in memory (ignoring case).
+    /// The note's own name never clashes, so its case can change.
+    fn check_free(&self, id: Option<&NoteId>, name: &str) -> Result<(), NoteNameError> {
+        validate_note_name(name).map_err(NoteNameError::Invalid)?;
+        let state = self.0.lock();
+        let other = |held: &NoteId| id != Some(held);
+        let in_index = state
+            .known
+            .iter()
+            .flatten()
+            .any(|(held, known)| other(held) && same_name(known, name));
+        let in_memory = state.reserved.iter().any(|(held, reserved)| {
+            other(held)
+                && reserved
+                    .as_ref()
+                    .is_some_and(|reserved| same_name(reserved, name))
+        });
+        if in_index || in_memory {
+            return Err(NoteNameError::Taken(name.to_string()));
+        }
+        Ok(())
+    }
+
+    /// Changes the name held for the note `id`, if it holds one.
+    fn rename_reserved(&self, id: &NoteId, name: &str) -> bool {
+        let mut state = self.0.lock();
+        match state.reserved.iter_mut().find(|(held, _)| held == id) {
+            Some((_, held)) => {
+                *held = Some(name.to_string());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The names held, for the store to treat as taken.
+    fn reserved_names(&self) -> Vec<String> {
+        let state = self.0.lock();
+        state
+            .reserved
+            .iter()
+            .filter_map(|(_, name)| name.clone())
+            .collect()
+    }
+
+    /// Reads the names of the index. A held name that another note now has in the index is
+    /// dropped and chosen again; names still waiting for the store are chosen.
+    fn sync(&self, store: &NoteStore) {
+        let known: HashMap<NoteId, String> = store
+            .notes()
+            .into_iter()
+            .filter(|note| !note.name.is_empty())
+            .map(|note| (note.id, note.name))
+            .collect();
+        let mut state = self.0.lock();
+        for (id, name) in &mut state.reserved {
+            let clash = name.as_ref().is_some_and(|held| {
+                known
+                    .iter()
+                    .any(|(other, name)| other != id && same_name(name, held))
+            });
+            if clash {
+                *name = None;
+            }
+        }
+        state.known = Some(known);
+        state.assign_pending();
+    }
+
+    /// The name to give note `id` when it gets its entry, held for it until the write is done.
+    fn name_for_new(&self, id: &NoteId, store: &NoteStore) -> Option<String> {
+        self.sync(store);
+        self.reserve(id);
+        self.name(id)
+    }
+}
+
 /// Which deletions refuse a write.
 #[derive(Clone, Copy)]
 enum WriteGate<'a> {
@@ -228,9 +388,11 @@ struct Disk {
     /// `None` until the store is opened; a failed open is tried again by the next call.
     store: Option<NoteStore>,
     notes: HashMap<NoteId, DiskNote>,
+    /// The names of new notes and of the index; see [`Names`].
+    names: Names,
     #[cfg(test)]
     fail_writes: Option<String>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     fail_deletes: Option<String>,
 }
 
@@ -252,7 +414,10 @@ impl Disk {
     /// before the load waits for the load.
     fn ensure_open(&mut self) -> io::Result<()> {
         if self.store.is_none() {
-            let (store, report) = NoteStore::open(self.dirs.clone(), self.clock.clone())?;
+            let reserved = self.names.reserved_names();
+            let (store, report) =
+                NoteStore::open(self.dirs.clone(), self.clock.clone(), &reserved)?;
+            self.names.sync(&store);
             if let Some(error) = &report.index_error {
                 log::warn!("scratch notes: saving the index failed: {error}");
             }
@@ -342,7 +507,17 @@ fn write_text(
     let now = disk.clock.now();
     let store = disk.store.as_mut().ok_or_else(not_open)?;
     let first = note.print.is_none();
-    match store.write_note(id, &text, edited_at, note.print.as_ref())? {
+    // A note that gets its entry now gets the name held for it.
+    let name = (first && store.fingerprint(id).is_none())
+        .then(|| disk.names.name_for_new(id, store))
+        .flatten();
+    let outcome = store.write_note(id, &text, edited_at, note.print.as_ref(), name.as_deref())?;
+    if name.is_some() && !matches!(outcome, WriteOutcome::Conflict) {
+        // The entry holds the name now.
+        disk.names.release(id);
+        disk.names.sync(store);
+    }
+    match outcome {
         WriteOutcome::Written(print) => {
             note.print = Some(print.clone());
             note.written = version;
@@ -378,7 +553,13 @@ fn write_copy(
     disk.ensure_open()?;
     let now = disk.clock.now();
     let store = disk.store.as_mut().ok_or_else(not_open)?;
-    match store.write_note(copy, &text, now, None)? {
+    let name = disk.names.name_for_new(copy, store);
+    let outcome = store.write_note(copy, &text, now, None, name.as_deref())?;
+    if name.is_some() && !matches!(outcome, WriteOutcome::Conflict) {
+        disk.names.release(copy);
+        disk.names.sync(store);
+    }
+    match outcome {
         WriteOutcome::Conflict => Err(io::Error::other(format!(
             "a note with the copy's id {copy} already exists"
         ))),
@@ -468,7 +649,7 @@ fn delete_text(disk: &Mutex<Disk>, tombstones: &Tombstones, id: &NoteId) -> io::
     let mut guard = disk.lock();
     let disk = &mut *guard;
     disk.ensure_open()?;
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     if let Some(error) = &disk.fail_deletes {
         return Err(io::Error::other(error.clone()));
     }
@@ -496,6 +677,29 @@ fn delete_text(disk: &Mutex<Disk>, tombstones: &Tombstones, id: &NoteId) -> io::
         tombstones.finish(id);
     }
     result
+}
+
+/// The note's file as [`ScratchNotes::flush_and_read`] gives it, `None` when it has no file or
+/// no entry. Runs on a background task.
+fn read_saved(disk: &Mutex<Disk>, id: &NoteId) -> io::Result<Option<SavedNote>> {
+    let mut guard = disk.lock();
+    guard.ensure_open()?;
+    let store = guard.store.as_ref().ok_or_else(not_open)?;
+    let (text, fingerprint) = match store.read_note(id) {
+        Ok(read) => read,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    Ok(store
+        .notes()
+        .into_iter()
+        .find(|note| note.id == *id)
+        .map(|note| SavedNote {
+            name: note.name,
+            text,
+            fingerprint,
+            modified: note.modified,
+        }))
 }
 
 /// Sets the opened date of a note that has an entry. Returns false when it has none. Runs on a
@@ -565,6 +769,7 @@ pub struct ScratchNotes {
     disk: Arc<Mutex<Disk>>,
     /// Notes deleted by this process, until the store closes.
     tombstones: Tombstones,
+    names: Names,
     clock: Arc<dyn ScratchClock>,
     languages: Arc<LanguageRegistry>,
     /// The background task that opens the store, started once.
@@ -576,6 +781,8 @@ pub struct ScratchNotes {
     fresh: HashSet<NoteId>,
     /// Ids of notes moved to a new id after a refused write, to the id they moved to.
     moved: HashMap<NoteId, NoteId>,
+    /// Callers of [`ScratchNotes::flush_and_read`] waiting for a note's edits to be on disk.
+    flush_waiters: HashMap<NoteId, Vec<FlushWaiter>>,
     windows: HashMap<WindowId, Subscription>,
     _subscriptions: Vec<Subscription>,
 }
@@ -589,14 +796,16 @@ impl ScratchNotes {
         languages: Arc<LanguageRegistry>,
         cx: &mut Context<Self>,
     ) -> Self {
+        let names = Names::default();
         let disk = Arc::new(Mutex::new(Disk {
             dirs,
             clock: clock.clone(),
             store: None,
             notes: HashMap::new(),
+            names: names.clone(),
             #[cfg(test)]
             fail_writes: None,
-            #[cfg(test)]
+            #[cfg(any(test, feature = "test-support"))]
             fail_deletes: None,
         }));
         let subscriptions = vec![
@@ -610,6 +819,7 @@ impl ScratchNotes {
         let mut this = Self {
             disk,
             tombstones: Tombstones::default(),
+            names,
             clock,
             languages,
             load: None,
@@ -617,6 +827,7 @@ impl ScratchNotes {
             open: HashMap::new(),
             fresh: HashSet::new(),
             moved: HashMap::new(),
+            flush_waiters: HashMap::new(),
             windows: HashMap::new(),
             _subscriptions: subscriptions,
         };
@@ -655,7 +866,16 @@ impl ScratchNotes {
         self.ensure_loading(cx);
         let id = self.unused_id();
         self.fresh.insert(id.clone());
+        self.names.reserve(&id);
         id
+    }
+
+    /// The name of note `id`: the one reserved for a new note, or the one in the index. `None`
+    /// until the store has opened.
+    pub fn note_name(&self, id: &NoteId) -> Option<SharedString> {
+        self.names
+            .name(&self.current_id(id))
+            .map(SharedString::from)
     }
 
     /// A new id that no open or loading note has.
@@ -958,8 +1178,12 @@ impl ScratchNotes {
         let reading = cx.background_spawn(async move {
             let mut guard = disk.lock();
             guard.ensure_open()?;
+            let guard = &mut *guard;
             let store = guard.store.as_mut().ok_or_else(not_open)?;
-            store.reconcile().map(|_| ())
+            let reserved = guard.names.reserved_names();
+            let result = store.reconcile(&reserved).map(|_| ());
+            guard.names.sync(store);
+            result
         });
         cx.spawn(async move |this, cx| {
             let result = reading.await;
@@ -997,6 +1221,148 @@ impl ScratchNotes {
                 .await;
             this.update(cx, |this, cx| this.delete_finished(&id, result, cx))
                 .ok();
+        })
+    }
+
+    /// Why `name` cannot be given to note `id`, as a message: the check of the rename prompt.
+    /// Reads the names held in memory, so it needs no lock of the store.
+    pub fn name_check(&self, id: &NoteId) -> impl Fn(&str) -> Result<(), SharedString> + use<> {
+        let names = self.names.clone();
+        let id = self.current_id(id);
+        move |name| {
+            names
+                .check_free(Some(&id), name)
+                .map_err(|error| SharedString::from(error.to_string()))
+        }
+    }
+
+    /// Renames note `id` to `name`: the name is checked as [`ScratchNotes::name_check`] does, then
+    /// saved in the index (a note with no entry yet keeps it in memory until its first write),
+    /// then the notes are reported as changed so tabs and lists show it. An open note is not
+    /// touched: its buffer, views and autosave go on as they were.
+    pub fn rename_note(
+        &mut self,
+        id: &NoteId,
+        name: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<(), NoteNameError>> {
+        self.ensure_loading(cx);
+        let id = self.current_id(id);
+        let disk = self.disk.clone();
+        let renaming = cx.background_spawn(async move {
+            let mut guard = disk.lock();
+            guard.ensure_open().map_err(NoteNameError::Io)?;
+            let guard = &mut *guard;
+            let store = guard
+                .store
+                .as_mut()
+                .ok_or_else(|| NoteNameError::Io(not_open()))?;
+            guard.names.sync(store);
+            guard.names.check_free(Some(&id), &name)?;
+            if store.fingerprint(&id).is_some() {
+                store.rename(&id, &name)?;
+                guard.names.rename_reserved(&id, &name);
+            } else if !guard.names.rename_reserved(&id, &name) {
+                return Err(NoteNameError::NotFound(id));
+            }
+            guard.names.sync(store);
+            Ok(())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = renaming.await;
+            if result.is_ok() {
+                this.update(cx, |_, cx| cx.emit(ScratchNotesEvent::NotesChanged))
+                    .ok();
+            }
+            result
+        })
+    }
+
+    /// Creates a note named `name` holding `text`, written once (file, then entry), and reports
+    /// the notes as changed. Refuses an invalid name and one that another note has in the index
+    /// or holds in memory; nothing is written then.
+    pub fn create_with_text(
+        &mut self,
+        name: String,
+        text: String,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<NoteId, NoteNameError>> {
+        self.ensure_loading(cx);
+        let id = self.unused_id();
+        let disk = self.disk.clone();
+        let creating = cx.background_spawn(async move {
+            let mut guard = disk.lock();
+            guard.ensure_open().map_err(NoteNameError::Io)?;
+            let now = guard.clock.now();
+            let guard = &mut *guard;
+            let store = guard
+                .store
+                .as_mut()
+                .ok_or_else(|| NoteNameError::Io(not_open()))?;
+            guard.names.sync(store);
+            guard.names.check_free(None, &name)?;
+            store.create_named(&id, &name, &text, now)?;
+            guard.names.sync(store);
+            Ok(id)
+        });
+        cx.spawn(async move |this, cx| {
+            let result = creating.await;
+            if result.is_ok() {
+                this.update(cx, |_, cx| cx.emit(ScratchNotesEvent::NotesChanged))
+                    .ok();
+            }
+            result
+        })
+    }
+
+    /// The fingerprint of note `id`'s file as it is now. `None` while the store is not open or
+    /// the note has no file.
+    pub fn note_fingerprint(
+        &self,
+        id: &NoteId,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<Fingerprint>> {
+        let disk = self.disk.clone();
+        let id = self.current_id(id);
+        cx.background_spawn(async move {
+            let guard = disk.lock();
+            let (_, print) = guard.store.as_ref()?.read_note(&id).ok()?;
+            Some(print)
+        })
+    }
+
+    /// Deletes note `id` as [`ScratchNotes::delete_note`] does, but only if its file still has
+    /// the content of `fingerprint` (its digest; the time is ignored) and no typed text is
+    /// waiting to be saved. Gives whether the deletion was started; a note that changed is kept.
+    pub fn delete_if_unchanged(
+        &mut self,
+        id: NoteId,
+        fingerprint: Fingerprint,
+        cx: &mut Context<Self>,
+    ) -> Task<bool> {
+        let current = self.note_fingerprint(&id, cx);
+        cx.spawn(async move |this, cx| {
+            let Some(current) = current.await else {
+                return false;
+            };
+            if current.digest != fingerprint.digest {
+                return false;
+            }
+            let Ok(deleting) = this.update(cx, |this, cx| {
+                if this.pending(&this.current_id(&id)) {
+                    return None;
+                }
+                Some(this.delete_note(this.current_id(&id), cx))
+            }) else {
+                return false;
+            };
+            match deleting {
+                Some(deleting) => {
+                    deleting.await;
+                    true
+                }
+                None => false,
+            }
         })
     }
 
@@ -1052,6 +1418,58 @@ impl ScratchNotes {
         if let Some(note) = self.open.get_mut(id) {
             note.autosave.flush();
             self.schedule(id, cx);
+        }
+    }
+
+    /// Writes the note's pending edits now, as [`ScratchNotes::flush`] does, and once they are on
+    /// disk reads its file: its name, text, fingerprint and modified date. `None` when the note
+    /// has no file or no entry (a new note that was never written). Fails with the reason when
+    /// the write fails, the note is being deleted, or it is closed before its edits are written.
+    pub fn flush_and_read(
+        &mut self,
+        id: &NoteId,
+        cx: &mut Context<Self>,
+    ) -> Task<Result<Option<SavedNote>, SharedString>> {
+        self.ensure_loading(cx);
+        let id = self.current_id(id);
+        if self.tombstones.contains(&id) {
+            return Task::ready(Err(SharedString::new_static(BEING_DELETED_MESSAGE)));
+        }
+        self.flush(&id, cx);
+        let flushed = self.pending(&id).then(|| {
+            let (sender, receiver) = futures::channel::oneshot::channel();
+            self.flush_waiters
+                .entry(id.clone())
+                .or_default()
+                .push(sender);
+            receiver
+        });
+        let disk = self.disk.clone();
+        cx.spawn(async move |_, cx| {
+            if let Some(flushed) = flushed {
+                flushed.await.map_err(|_| {
+                    SharedString::new_static("the note was closed before its edits were saved")
+                })??;
+            }
+            cx.background_spawn(async move { read_saved(&disk, &id) })
+                .await
+                .map_err(|error| SharedString::from(error.to_string()))
+        })
+    }
+
+    /// Answers the callers waiting for note `id`'s edits to be on disk: with `failure` when a
+    /// write failed, else once nothing of it is pending.
+    fn settle_flush(&mut self, id: &NoteId, failure: Option<SharedString>) {
+        if !self.flush_waiters.contains_key(id) {
+            return;
+        }
+        let answer = match failure {
+            Some(reason) => Err(reason),
+            None if !self.pending(id) => Ok(()),
+            None => return,
+        };
+        for waiter in self.flush_waiters.remove(id).unwrap_or_default() {
+            waiter.send(answer.clone()).ok();
         }
     }
 
@@ -1281,6 +1699,14 @@ impl ScratchNotes {
             return;
         };
         note.write = None;
+        let failure = match &result {
+            Ok(Saved::Written(_) | Saved::Unchanged) => None,
+            Ok(Saved::Deleted) => Some(SharedString::new_static(BEING_DELETED_MESSAGE)),
+            Ok(Saved::Conflict) => Some(SharedString::new_static(
+                "the note changed in another window",
+            )),
+            Err(error) => Some(SharedString::from(error.to_string())),
+        };
         let mut event = None;
         match result {
             Ok(Saved::Written(print)) => {
@@ -1306,6 +1732,7 @@ impl ScratchNotes {
                 note.autosave.write_finished(false, now);
                 if !note.removing {
                     log::warn!("scratch notes: note {id} changed on disk; keeping it separately");
+                    self.settle_flush(id, failure);
                     let copy = self.move_to_copy(id, cx);
                     self.schedule(&copy, cx);
                     self.close_if_done(&copy);
@@ -1335,6 +1762,7 @@ impl ScratchNotes {
             }
             cx.emit(event);
         }
+        self.settle_flush(id, failure);
         if self.open.get(id).is_some_and(|note| note.removing) {
             self.start_removal(id, cx);
         } else {
@@ -1364,7 +1792,10 @@ impl ScratchNotes {
         self.open.insert(copy.clone(), note);
         // The copy is open in its views: its first write sets its opened date.
         self.fresh.remove(id);
+        self.names.release(id);
         self.fresh.insert(copy.clone());
+        // The copy is named after the notes in the index and the names held.
+        self.names.reserve(&copy);
         self.moved.insert(id.clone(), copy.clone());
         echo(SharedString::new_static(CONFLICT_COPY_MESSAGE), cx);
         cx.emit(ScratchNotesEvent::Moved {
@@ -1390,7 +1821,12 @@ impl ScratchNotes {
         });
         if done {
             self.open.remove(id);
-            self.fresh.remove(id);
+            // Nothing of the note is written any more: a waiter left is told it was closed.
+            self.flush_waiters.remove(id);
+            if self.fresh.remove(id) {
+                // The note never got its file: its name is free again.
+                self.names.release(id);
+            }
         }
     }
 
@@ -1464,8 +1900,8 @@ impl ScratchNotes {
     }
 
     /// Makes every deletion fail with `error` (or succeed again with `None`).
-    #[cfg(test)]
-    pub(crate) fn fail_deletes(&self, error: Option<&str>) {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn fail_deletes(&self, error: Option<&str>) {
         self.disk.lock().fail_deletes = error.map(str::to_string);
     }
 

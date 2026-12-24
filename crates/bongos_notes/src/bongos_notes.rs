@@ -26,10 +26,12 @@ pub use rewriters::{ReferenceRewriter, add_reference_rewriter, rewrite_reference
 
 pub use actions::{OFF_MESSAGE, action_types, init_palette, notes, register};
 pub use counts::{Count, NoteCounts, ScopeNotes};
+pub use edit_commands::{OpenNoteTab, clean_tabs_of, reopen_editors, reopen_tabs};
 pub use list::{
     HOST as LIST_HOST, ListAction, add_list_action, docs_home_is_git, list_actions, open_entry,
     set_docs_home_probe,
 };
+pub use move_commands::record_move;
 pub use scope::{NO_PROJECT_MESSAGE, Scope, ScopeKind, Scopes, resolve, scope_of};
 pub use settings::NotesSettings;
 
