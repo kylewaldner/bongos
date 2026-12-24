@@ -265,7 +265,9 @@ TOML
   done
 }
 
-# write_records_flow <folder> <name> <use> <with>: a workflow of one built-in records step.
+# write_records_flow <folder> <name> <use> <with> <note>: a workflow of one built-in records step,
+# then a `document-write` of <note> (a template naming the step's answer), so that a run that
+# succeeds has made progress on its task.
 write_records_flow() {
   mkdir -p "$SEED/definitions/workflows/$1"
   cat >"$SEED/definitions/workflows/$1/workflow.toml" <<TOML
@@ -279,6 +281,13 @@ kind = "program"
 purpose = "One records step"
 use = "$3"
 with = $4
+routes = [{ to = "note" }]
+
+[nodes.note]
+kind = "program"
+purpose = "Note what the step answered"
+use = "document-write"
+with = { path = "$5", text = "$2 answered $5" }
 routes = [{ to = "done" }]
 
 [ends.done]
@@ -313,9 +322,9 @@ TOML
   write_task timings "Timings" one two three four five six seven eight nine ten
   TIMINGS_ID=$LAST_ID
   big=$(python3 -I -c 'print("x" * 4086)')
-  write_records_flow time-suite "time suite" record-append "{ name = \"$LOG\", fields = { suite = \"unit\", seconds = 12 } }"
-  write_records_flow read-timings "read timings" record-read "{ name = \"$LOG\", last = 200 }"
-  write_records_flow big-record "big record" record-append "{ name = \"$LOG\", fields = { text = \"$big\" } }"
+  write_records_flow time-suite "time suite" record-append "{ name = \"$LOG\", fields = { suite = \"unit\", seconds = 12 } }" "append-{{nodes.step.record.seq}}.md"
+  write_records_flow read-timings "read timings" record-read "{ name = \"$LOG\", last = 200 }" "read-{{nodes.step.count}}.md"
+  write_records_flow big-record "big record" record-append "{ name = \"$LOG\", fields = { text = \"$big\" } }" "big.md"
   old=$(date -u -d '2 days ago' +%Y-%m-%dT%H:%M:%SZ)
   seed_log aged "$old"
   seed_log kept "$old"
