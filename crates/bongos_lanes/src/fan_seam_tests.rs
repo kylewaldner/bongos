@@ -1122,7 +1122,7 @@ fn under_wait_a_failed_placement_is_tried_again_once_per_poll_interval() {
     assert!(world.requests().is_empty());
     // Every tick offered the spread, but the worker tried it once: its next try is not due.
     let tried = pushes(&world);
-    assert!(tried >= 1);
+    assert_eq!(tried, 1);
 
     // The remote takes the push again, but nothing is tried before the poll interval is up.
     world.push_fails.store(false, Ordering::SeqCst);
@@ -1181,7 +1181,7 @@ fn under_wait_a_placement_failing_for_wait_minutes_gives_the_run_back_uncounted(
 }
 
 #[test]
-fn a_worker_that_stopped_or_did_not_answer_keeps_the_fan_unless_the_policy_gives_back() {
+fn a_worker_that_stopped_or_did_not_answer_follows_the_wait_policy() {
     let config = |budget: bool, policy: WaitPolicy| SeamConfig {
         settings: budget_settings(policy),
         budget,
@@ -1191,17 +1191,23 @@ fn a_worker_that_stopped_or_did_not_answer_keeps_the_fan_unless_the_policy_gives
         tick: Duration::from_secs(3600),
     };
     let why = || "the placement worker did not answer".to_string();
-    for (budget, policy) in [
-        (false, WaitPolicy::GiveBack),
-        (true, WaitPolicy::Local),
-        (true, WaitPolicy::Wait),
-    ] {
+    // Off the budget, and under `local` with `allow_local`, the fan runs inside the run.
+    for (budget, policy) in [(false, WaitPolicy::GiveBack), (true, WaitPolicy::Local)] {
         assert_eq!(
             config(budget, policy).worker_failed(why()),
             Placed::Kept(why()),
             "{budget} {policy:?}"
         );
     }
+    // Under `wait` it waits, to be tried again.
+    assert_eq!(
+        config(true, WaitPolicy::Wait).worker_failed(why()),
+        Placed::Wait(why())
+    );
+    // Under `local` without `allow_local` it never falls back inside the run.
+    let mut strict = config(true, WaitPolicy::Local);
+    strict.settings.fan.allow_local = false;
+    assert_eq!(strict.worker_failed(why()), Placed::Wait(why()));
     match config(true, WaitPolicy::GiveBack).worker_failed(why()) {
         Placed::GiveBack { class, reason } => {
             assert_eq!(class, "fan-waited");

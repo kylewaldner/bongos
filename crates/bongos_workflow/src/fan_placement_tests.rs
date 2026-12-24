@@ -810,7 +810,8 @@ fn a_placement_that_waits_records_nothing_and_is_offered_again_at_the_next_tick(
     runtime.tick();
     runtime.tick();
     let asked = placement.seam().specs.len();
-    assert!(asked >= 1, "the spread was offered");
+    // Over these two ticks the run reaches the spread and offers it once.
+    assert_eq!(asked, 1, "the spread was offered once");
 
     let waiting = events(&runtime);
     assert_eq!(kept_reason(&waiting), None, "a wait is not a keep");

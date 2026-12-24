@@ -30,9 +30,8 @@
 //! Under `wait` the seam tries such a fan again once per `fan.poll_seconds` of its clock
 //! ([`FanSeam::with_clock`]): between tries it answers [`Placed::Wait`] without asking the worker,
 //! and once the fan has waited `fan.wait_minutes` the run gives its task back (`fan-waited`). A
-//! worker that stopped or did not answer is no failure for now: the fan is kept inside the run
-//! (under `give_back` the run gives its task back). With the budget off everything is as without
-//! it.
+//! worker that stopped or did not answer is a failure for now as well and follows the same policy
+//! ([`SeamConfig::worker_failed`]). With the budget off everything is as without it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -241,18 +240,13 @@ impl SeamConfig {
         }
     }
 
-    /// What a placement whose worker stopped or did not answer in time answers, for `reason`:
-    /// the fan is kept inside the run, as off the budget, except under the `give_back` wait
-    /// policy, where the run gives its task back (`fan-waited`). It never waits: a hung worker
-    /// would hold the runtime's thread at every try.
+    /// What a placement whose worker stopped or did not answer in time answers, for `reason`: a
+    /// transient failure like any other, so it follows the policy as [`Self::not_placed`] does.
+    /// Under `wait` the seam tries it again only once per `fan.poll_seconds`
+    /// ([`FanPlacement::place`]), so a hung worker holds the runtime's thread once per interval,
+    /// not at every tick.
     pub fn worker_failed(&self, reason: String) -> Placed {
-        if self.budget && self.settings.fan.wait_policy == WaitPolicy::GiveBack {
-            return Placed::GiveBack {
-                class: class_word(EndClass::FanWaited).to_string(),
-                reason: format!("the fan was not placed: {reason}"),
-            };
-        }
-        Placed::Kept(reason)
+        self.not_placed(reason)
     }
 }
 

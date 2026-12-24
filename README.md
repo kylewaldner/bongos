@@ -2072,8 +2072,9 @@ start all at once or not at all, as before.
   fix starts. A hosted pass does not check paths and says `paths not checked here`.
 - **Dead holds.** A pool hold of a hosted job that died (no live or queued run of its slot and no
   start within `timing.start_grace_minutes`, or a newer run in that slot) is released by the
-  dispatcher's health step with `health_actions` on, in one swap with a record
-  `hosted/released-<pool>-<ticket>` naming the engine, the reason and the run evidence. The newest
+  dispatcher's health step with `health_actions` and `github_lanes.job_budget` on, in one swap with a record
+  `hosted/released-<pool>-<engine>-<ticket>-<since>` (`<since>` is when the hold was granted, in
+  unix milliseconds) naming the reason and the run evidence. The newest
   50 records are kept. `github dispatch --report` only says what it would release.
 - **Status.** `github status` (and `--json`, under `"budget"`) shows the budget and how many jobs
   run, every cap with its source, each kind's share, the order, the wait policy, what waits and

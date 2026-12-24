@@ -3282,6 +3282,8 @@ struct HostSeams {
     triggers: Option<PassTriggers>,
     /// The dead-hold step, when the pools crate gave one.
     holds: Option<Box<dyn PassHolds>>,
+    /// The job budget (`github_lanes.job_budget`): off, the dead-hold step never runs.
+    budget: bool,
     /// The warm step's view of the code repositories; `None` when the plan has no warm profile.
     warm: Option<HostWarm>,
 }
@@ -3427,7 +3429,13 @@ impl bongos_hosted::warm_pass::WarmSeam for HostWarm {
 impl PassSeams for HostSeams {
     fn health(&mut self, input: &SeamInput) -> SeamReport {
         let report = bongos_hosted::health::give_back(&mut self.health, input);
-        health_step(report, self.holds.as_deref_mut(), &self.fans, input)
+        health_step(
+            report,
+            self.holds.as_deref_mut(),
+            self.budget,
+            &self.fans,
+            input,
+        )
     }
 
     fn fans(&mut self, input: &SeamInput) -> SeamReport {
@@ -3461,14 +3469,17 @@ impl PassSeams for HostSeams {
 }
 
 /// The health step's report `given` with the dead-hold step's, which runs after the give-backs
-/// over `store`; with no dead-hold step (the pools crate not installed or off) `given` alone.
+/// over `store`; with no dead-hold step (the pools crate not installed or off), or with the job
+/// budget (`budget`, `github_lanes.job_budget`) off, `given` alone: the step reads and writes
+/// nothing then.
 pub(crate) fn health_step(
     mut given: SeamReport,
     holds: Option<&mut (dyn PassHolds + 'static)>,
+    budget: bool,
     store: &dyn PassStore,
     input: &SeamInput,
 ) -> SeamReport {
-    if let Some(holds) = holds {
+    if let Some(holds) = holds.filter(|_| budget) {
         let released = holds.release(store, input);
         given.holds_released.extend(released.holds_released);
         given.notes.extend(released.notes);
@@ -4075,8 +4086,13 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             let factory = cx.try_global::<HostedHooks>()?.pass_triggers.clone()?;
             factory(request, cx)
         });
-        // The health step also releases the pool holds of hosted jobs that died.
+        // The health step also releases the pool holds of hosted jobs that died, only with the job
+        // budget on.
+        let budget = job_budget_async(&cx);
         let holds = cx.update(|cx| {
+            if !budget {
+                return None;
+            }
             let factory = cx.try_global::<HostedHooks>()?.pass_holds.clone()?;
             factory(
                 PassHoldsRequest {
@@ -4107,6 +4123,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             },
             triggers,
             holds,
+            budget,
             watch,
             warm,
             health: HostHealth {
@@ -4154,7 +4171,6 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             loaded.hosted.switches,
             queues.clone(),
         );
-        let budget = job_budget_async(&cx);
         let options = PassOptions {
             engine: remote.engine.as_str().to_string(),
             report_only,
