@@ -2892,8 +2892,46 @@ impl<R: Runner> Runtime<R> {
                 });
             }
             Command::Spread { fan, keys } => self.spread(index, fan, keys),
+            Command::ChooseWidth {
+                fan,
+                min,
+                max,
+                local,
+                spread,
+            } => self.choose_width(index, fan, (min, max, local), spread),
         }
         (true, true)
+    }
+
+    /// Chooses the width of the auto fan `fan` of run `index` once and records it
+    /// (`FanWidthChosen`): the placement's answer when the fan spreads and a placement is set,
+    /// else `local` (`min(max_width, workflows.fan_out_width)`). `bounds` is `(min, max, local)`.
+    fn choose_width(&mut self, index: usize, fan: NodeKey, bounds: (u32, u32, u32), spread: bool) {
+        let (min, max, local) = bounds;
+        let asked = if spread && !self.draining && self.fan_placement.is_some() {
+            let run = &self.runs[index];
+            let id = run.id.clone();
+            let repository = run
+                .binding
+                .as_ref()
+                .map(fan_placement::repository_of)
+                .unwrap_or_default();
+            self.fan_placement.as_mut().and_then(|placement| {
+                // A placement that fails leaves the fan at its local width.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    placement.auto_width(&id, &repository, min, max)
+                }))
+                .ok()
+                .flatten()
+            })
+        } else {
+            None
+        };
+        let width = match asked {
+            Some(width) => fan_placement::clamp_width(width, min, max),
+            None => local,
+        };
+        self.runs[index].append(Event::FanWidthChosen { fan, width });
     }
 
     /// Offers the spread `fan` of run `index` (branch keys `keys`) to the placement: placed, its

@@ -31,16 +31,19 @@ use std::time::Duration;
 
 use bongos_confine::safe_git::SafeGit;
 use bongos_forge::{CallOptions, Forge, RepoRef};
+use bongos_hosted::dispatch::{PASS_RECORD, PassRecord};
 use bongos_hosted::fan::{
     self as driver_fan, BranchProgress, CANCELLED, Driver, FanClock, FanGit, FanHost, FanStore,
     News,
 };
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::budget::derive;
 use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{IndexState, request_id};
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes_model::{BranchState, FanProgress, IndexProgress, RunSubject};
-use bongos_workflow::fan_placement::{Adopt, FanNews, FanPlacement, FanSpec, Placed};
+use bongos_project_repo_model::authority::RecordKey;
+use bongos_workflow::fan_placement::{Adopt, FanNews, FanPlacement, FanSpec, Placed, clamp_width};
 use bongos_workflow::runtime::{Runner, Runtime};
 use bongos_workflow::worktrees::fan_out_branch_name;
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
@@ -194,6 +197,9 @@ pub struct SeamConfig {
     pub class: WorkClass,
     /// How often an idle worker wakes to poll.
     pub tick: Duration,
+    /// Whether `github_lanes.job_budget` is on: only then the seam chooses the width of an auto
+    /// fan from the caps and the last pass record; off, an auto fan runs at its local width.
+    pub budget: bool,
 }
 
 /// The class of a job's subject in the fair order: a fix job is `Fix`, every other job `Step`.
@@ -421,6 +427,46 @@ impl FanPlacement for FanSeam {
 
     fn cancel(&mut self, run: &str) {
         self.send(run, Command::Cancel(None));
+    }
+
+    /// The width of an auto fan: the jobs free under the derived caps at the last pass (the fan
+    /// cap less `fan_live`, and the total less `live`), between `min_width` and `max_width`. A
+    /// pass record that is missing or cannot be read leaves no free job: the minimum. With the
+    /// job budget off the seam does not choose.
+    fn auto_width(
+        &mut self,
+        _run: &str,
+        repository: &str,
+        min_width: u32,
+        max_width: u32,
+    ) -> Option<u32> {
+        let config = &self.inner.config;
+        if !config.budget {
+            return None;
+        }
+        let derived = derive(&config.settings, &[]);
+        let free = (self.inner.parts)(repository)
+            .ok()
+            .and_then(|parts| {
+                parts
+                    .store
+                    .read_fresh(&[RecordKey::Hosted(PASS_RECORD.to_string())])
+                    .ok()
+            })
+            .and_then(|records| {
+                records
+                    .get(&RecordKey::Hosted(PASS_RECORD.to_string()))
+                    .and_then(|stored| PassRecord::parse(&stored.body))
+            })
+            .and_then(|record| Some((record.live?, record.fan_live?)))
+            .map_or(0, |(live, fan_live)| {
+                derived
+                    .fan_out
+                    .number
+                    .saturating_sub(fan_live)
+                    .min(derived.total.number.saturating_sub(live))
+            });
+        Some(clamp_width(free, min_width, max_width))
     }
 
     /// Hands the fan to the run's worker without waiting; a fan whose worker does not start has

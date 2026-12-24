@@ -612,6 +612,12 @@ pub enum Event {
         fan: NodeKey,
         reason: String,
     },
+    /// The width of the auto fan-out instance `fan` was chosen once: `width` branches. A resumed
+    /// run replays it and never asks again.
+    FanWidthChosen {
+        fan: NodeKey,
+        width: u32,
+    },
     /// The placed `key` came back unfinished, for `reason` (`lost` when its placement was lost
     /// rather than given back): it no longer runs, and its next start is a first try again,
     /// spending no retry.
@@ -1764,6 +1770,8 @@ pub struct RunState {
     /// The spreading fan-out instances the log placed or kept (`FanPlaced`, `FanKept`): never
     /// offered for placement again.
     pub fans_handled: BTreeSet<NodeKey>,
+    /// The width chosen for each auto fan-out instance (`FanWidthChosen`).
+    pub fan_widths: BTreeMap<NodeKey, u32>,
 }
 
 /// One refusal of a test-mode run (`TestModeRefused`).
@@ -2441,6 +2449,9 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         Event::FanKept { fan, .. } => {
             state.fans_handled.insert(fan.clone());
+        }
+        Event::FanWidthChosen { fan, width } => {
+            state.fan_widths.insert(fan.clone(), *width);
         }
         // No finished try: the key's next start is its first, and no retry is spent.
         Event::FanReturned { key, .. } => {
