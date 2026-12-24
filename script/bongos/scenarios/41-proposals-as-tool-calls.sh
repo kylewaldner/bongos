@@ -7,9 +7,9 @@
 # --mcp-bridge` and the manual token, through a small JSON-RPC driver whose source is read out of
 # scenario 21 (the two stay one copy). The caller is the manual session, which names its task with
 # `task`; a manual session's proposal always waits for Kyle. The fake Claude of the chat scenarios
-# (crates/bongos_chat/test-fixtures/fake-claude) lists no `--mcp-config` in its `--help`, so the
-# launch finds no such flag and passes none: no chat gets the MCP seam in a smoke run (the engine logs
-# a warning for it). The stages that need a chat as the caller (a proposal inside the chat's own
+# (crates/bongos_chat/test-fixtures/fake-claude) reports a version that has the `--mcp-config` flag, and
+# chat capabilities come from the version, so a chat started here gets the MCP server attached; this
+# scenario starts no chat. The stages that need a chat as the caller (a proposal inside the chat's own
 # subtree that applies at once, a second chat that names the first's id) are not here, and the unit
 # tests of bongos_builder cover them.
 #   1. `tools/list` through the bridge has `propose_tasks` as its last entry, with an input schema
