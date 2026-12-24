@@ -3336,6 +3336,16 @@ pub(crate) struct QueueFixes {
     pub(crate) lines: Vec<String>,
 }
 
+/// What a hosted line adds for an item with paths: the hosted pass knows no files a group
+/// changed, so a path never made it wait.
+fn paths_note(item: &bongos_pools_model::Item) -> &'static str {
+    if item.paths.is_empty() {
+        ""
+    } else {
+        "; paths not checked here"
+    }
+}
+
 /// Plans the links of the queue records of `queues` in `records` over `graph`. A record that
 /// cannot be parsed is skipped and named; a fix is free when the links let it go, nothing holds
 /// it and no `after` item of it is outside what was read (as a remote take judges it).
@@ -3343,6 +3353,7 @@ pub(crate) fn queue_fixes(
     queues: &HostedQueues,
     records: &Records,
     graph: &bongos_lanes_model::PickGraph,
+    parked: BTreeSet<bongos_lanes_model::TaskId>,
 ) -> QueueFixes {
     use bongos_pools_model::links::item_name;
     use bongos_pools_model::{ItemStanding, LinkKind};
@@ -3365,7 +3376,7 @@ pub(crate) fn queue_fixes(
     }
     let items: Vec<bongos_pools_model::Item> =
         read.iter().map(|(_, entry)| entry.item.clone()).collect();
-    let plan = crate::fix_facts::queue_plan(graph, &items);
+    let plan = crate::fix_facts::queue_plan_parked(graph, &items, parked);
     fixes.holds = crate::fix_facts::fix_holds(&plan);
     let known: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     for (queue, entry) in &read {
@@ -3374,9 +3385,11 @@ pub(crate) fn queue_fixes(
         match plan.items.get(&item.id) {
             Some(ItemStanding::Waits(waits)) => {
                 let reasons: Vec<String> = waits.iter().map(ToString::to_string).collect();
-                fixes
-                    .lines
-                    .push(format!("{name} waits: {}", reasons.join(", ")));
+                fixes.lines.push(format!(
+                    "{name} waits: {}{}",
+                    reasons.join(", "),
+                    paths_note(item)
+                ));
             }
             Some(ItemStanding::Pickable) if entry.holder.is_none() && item.is_takeable() => {
                 if item
@@ -3409,9 +3422,11 @@ pub(crate) fn queue_fixes(
                         });
                 }
                 if !kinds.is_empty() {
-                    fixes
-                        .lines
-                        .push(format!("{name} is free for {}", kinds.join(", ")));
+                    fixes.lines.push(format!(
+                        "{name} is free for {}{}",
+                        kinds.join(", "),
+                        paths_note(item)
+                    ));
                 }
             }
             _ => {}
@@ -3494,6 +3509,7 @@ pub(crate) fn hosted_explain(
         let graph = rebuilt.as_ref().unwrap_or(&lanes.graph);
         let mut claimed = BTreeMap::new();
         let mut holders = BTreeMap::new();
+        let mut parked = BTreeSet::new();
         for (key, stored) in records {
             let RecordKey::Task(id) = key else {
                 continue;
@@ -3516,6 +3532,12 @@ pub(crate) fn hosted_explain(
                     },
                 );
             } else if claim.state == Some(OwnerState::Halted) {
+                parked.extend(
+                    graph
+                        .leaves_under(&task)
+                        .into_iter()
+                        .map(|leaf| leaf.id.clone()),
+                );
                 claimed.insert(task, WaitReason::Other(format!("{id} is halted")));
             } else if claim.released_done(crate::remote_claims::leaves_now(graph, &task).as_ref()) {
                 claimed.insert(
@@ -3524,7 +3546,7 @@ pub(crate) fn hosted_explain(
                 );
             }
         }
-        let fixes = queue_fixes(&queues, records, graph);
+        let fixes = queue_fixes(&queues, records, graph, parked);
         *queues
             .lines
             .lock()

@@ -111,6 +111,7 @@ impl PoolsStopSink {
             before: stop.task.iter().cloned().collect(),
             after: Vec::new(),
             stopped: true,
+            ..Links::default()
         };
         let seed = HealSeed {
             depth: STOP_DEPTH,

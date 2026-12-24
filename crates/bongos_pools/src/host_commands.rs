@@ -89,6 +89,14 @@ pub enum QueueCommand {
         /// What the item comes after.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         after: Vec<String>,
+        /// Area tags the item touches: it waits on a started task group with a leaf in one of
+        /// them (`--areas a,b`).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        areas: Vec<String>,
+        /// Path globs the item touches (`--paths 'crates/foo/**'`, comma separated): it waits on
+        /// a started task group that changed a file one matches. Hosted passes do not check them.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        paths: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         person: Option<String>,
     },
@@ -414,6 +422,8 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
             unattended,
             before,
             after,
+            areas,
+            paths,
             person,
         } => {
             let by = by_of(person.as_deref(), may_attest);
@@ -426,6 +436,8 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
                         before,
                         after,
                         stopped: false,
+                        areas,
+                        paths,
                     },
                     &by,
                 )
@@ -444,6 +456,7 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
                 before,
                 after,
                 stopped: false,
+                ..Links::default()
             };
             let item = match link_target(reference, own)? {
                 LinkTarget::Reference(reference) => queues.link(&reference, links, &by),
@@ -902,6 +915,8 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
             unattended,
             before,
             after,
+            areas,
+            paths,
             person,
         } if remote.is_some() => {
             let by = by_of(person.as_deref(), may_attest);
@@ -915,6 +930,8 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                             before,
                             after,
                             stopped: false,
+                            areas,
+                            paths,
                         },
                         &by,
                     )
@@ -937,6 +954,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                     before,
                     after,
                     stopped: false,
+                    ..Links::default()
                 };
                 let item = match target {
                     LinkTarget::Reference(reference) => {

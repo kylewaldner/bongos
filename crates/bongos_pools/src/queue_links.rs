@@ -46,9 +46,29 @@ pub struct Links {
     /// Marks every task in `before` as stopped: the item is the fix of that task's stop, so the
     /// task is held by it whether or not it has started. Set only by the fix-queue sink.
     pub stopped: bool,
+    /// Area tags the item touches (`--areas`): it waits on a started task group with a leaf in
+    /// one of them.
+    pub areas: Vec<String>,
+    /// Path globs the item touches (`--paths`): it waits on a started task group that changed a
+    /// file one matches (checked only where the files are known).
+    pub paths: Vec<String>,
 }
 
 impl Links {
+    /// Adds `areas` and `paths` of these links to `item`, each once.
+    pub fn scope_onto(&self, item: &mut bongos_pools_model::Item) {
+        for area in &self.areas {
+            if !item.areas.contains(area) {
+                item.areas.push(area.clone());
+            }
+        }
+        for path in &self.paths {
+            if !item.paths.contains(path) {
+                item.paths.push(path.clone());
+            }
+        }
+    }
+
     /// No link at all.
     pub fn is_empty(&self) -> bool {
         self.before.is_empty() && self.after.is_empty()

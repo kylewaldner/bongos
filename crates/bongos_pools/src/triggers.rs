@@ -2776,6 +2776,7 @@ pub async fn fire_stop(
             before: links(before)?,
             after: links(after)?,
             stopped: false,
+            ..Default::default()
         };
         let by = format!("trigger {}", decl.name);
         let pushed = queues

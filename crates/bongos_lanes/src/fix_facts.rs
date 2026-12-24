@@ -1,20 +1,35 @@
 //! The facts about tasks that the links of queue items read, taken from a pick graph, and the
 //! holds a plan puts on tasks as wait reasons.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use bongos_lanes_model::{PickGraph, TaskId, WaitReason};
-use bongos_pools_model::links::TaskFacts;
+use bongos_lanes_model::{PickGraph, Shape, TaskId, WaitReason};
+use bongos_pools_model::links::{GroupInFlight, TaskFacts};
 use bongos_pools_model::{FixPlan, Item};
 
 /// Task facts read from a pick graph.
 pub struct GraphFacts<'a> {
     graph: &'a PickGraph,
+    /// Leaves whose run is parked, besides those the graph marks parked.
+    parked: BTreeSet<TaskId>,
 }
 
 impl<'a> GraphFacts<'a> {
     pub fn new(graph: &'a PickGraph) -> Self {
-        Self { graph }
+        Self {
+            graph,
+            parked: BTreeSet::new(),
+        }
+    }
+
+    /// The same facts with `parked` counted as parked leaves (a halted claim, say).
+    pub fn with_parked(mut self, parked: BTreeSet<TaskId>) -> Self {
+        self.parked = parked;
+        self
+    }
+
+    fn leaf_parked(&self, leaf: &bongos_lanes_model::PickTask) -> bool {
+        leaf.parked || self.parked.contains(&leaf.id)
     }
 }
 
@@ -72,11 +87,52 @@ impl TaskFacts for GraphFacts<'_> {
             .map(|leaf| leaf.id.to_string())
             .collect()
     }
+
+    /// The highest started, unfinished group of each branch, in walk order. The files each
+    /// changed are not known here, so `changed` is `None` and paths are never matched.
+    fn groups_in_flight(&self) -> Vec<GroupInFlight> {
+        let mut out: Vec<GroupInFlight> = Vec::new();
+        for group in self.graph.walk().filter(|task| task.shape != Shape::Leaf) {
+            if group.is_finished() || !self.started(group.id.as_str()) {
+                continue;
+            }
+            let above = self.graph.path(&group.id);
+            if out
+                .iter()
+                .any(|seen| above.iter().any(|id| id.as_str() == seen.task))
+            {
+                continue;
+            }
+            let open: Vec<_> = self
+                .graph
+                .leaves_under(&group.id)
+                .into_iter()
+                .filter(|leaf| !leaf.is_finished())
+                .collect();
+            out.push(GroupInFlight {
+                task: group.id.to_string(),
+                name: if group.name.is_empty() {
+                    group.id.to_string()
+                } else {
+                    group.name.clone()
+                },
+                areas: self.graph.subtree_areas(&group.id),
+                changed: None,
+                parked: open.iter().all(|leaf| self.leaf_parked(leaf)),
+            });
+        }
+        out
+    }
 }
 
 /// What the links of `items` say about every item and task of `graph`.
 pub fn queue_plan(graph: &PickGraph, items: &[Item]) -> FixPlan {
-    bongos_pools_model::links::plan(items, &GraphFacts::new(graph))
+    queue_plan_parked(graph, items, BTreeSet::new())
+}
+
+/// [`queue_plan`] with `parked` leaves counted as parked besides those the graph marks.
+pub fn queue_plan_parked(graph: &PickGraph, items: &[Item], parked: BTreeSet<TaskId>) -> FixPlan {
+    bongos_pools_model::links::plan(items, &GraphFacts::new(graph).with_parked(parked))
 }
 
 /// The wait reason of each task a live fix holds: the first fix, but an exhausted one is
