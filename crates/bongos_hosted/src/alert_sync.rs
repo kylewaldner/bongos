@@ -137,7 +137,8 @@ enum Work {
         need: Need,
     },
     Close {
-        key: String,
+        /// The need key the record holds it under; `None` for an issue the record never knew.
+        key: Option<String>,
         number: u64,
     },
     Comment {
@@ -229,7 +230,9 @@ impl Run<'_, '_> {
                     self.call(|forge| {
                         forge.issue_close(input.call, input.repo, number, Some(&note))
                     })?;
-                    self.open.remove(&key);
+                    if let Some(key) = key {
+                        self.open.remove(&key);
+                    }
                 }
                 Work::Comment {
                     key,
@@ -344,12 +347,9 @@ fn plan(
         let hash = need_hash(&key);
         let recorded = record.open_issue(&key);
         let Some(issue) = groups.get(&hash).map(|issues| issues[0]) else {
-            if at_limit {
-                // Its issue may be past the listing's end; keep what the record knew.
-                if let Some(recorded) = recorded {
-                    run.open.insert(key, recorded.clone());
-                }
-            } else {
+            // At the limit its issue may be past the listing's end; the record's entry is kept
+            // below.
+            if !at_limit {
                 work.push(Work::Open { need: need.clone() });
             }
             continue;
@@ -369,7 +369,7 @@ fn plan(
         };
         entry.number = issue.number;
         entry.url = issue.url.clone();
-        entry.title = issue.title.clone();
+        entry.title = render_title(need, input.scrub);
         entry.clear = (input.scrub)(&need.clear);
         entry.seen += 1;
         let evidence = scrubbed_hash(need, input.scrub);
@@ -402,22 +402,45 @@ fn plan(
         run.open.insert(key, entry);
     }
 
+    // A recorded issue past the listing's end may still be open: keep it, so that a later pass
+    // whose listing reaches it can still close it.
+    if at_limit {
+        for recorded in &record.open {
+            if !groups.contains_key(&need_hash(&recorded.key)) {
+                run.open
+                    .entry(recorded.key.clone())
+                    .or_insert_with(|| recorded.clone());
+            }
+        }
+    }
+
     // The listed issues of this project that no need of this pass has.
     let known: BTreeMap<String, &OpenIssue> = record
         .open
         .iter()
         .map(|issue| (need_hash(&issue.key), issue))
         .collect();
+    let all_complete = NeedKind::ALL
+        .iter()
+        .all(|kind| input.collected.complete.contains(kind));
     for (hash, issues) in &groups {
         if handled.contains(hash) {
             continue;
         }
         let issue = issues[0];
         let Some(recorded) = known.get(hash) else {
-            run.notes.push(format!(
-                "alerts: issue #{} names a need the record does not know; it is left open",
-                issue.number
-            ));
+            if all_complete {
+                // Every kind was read and no need has this hash, so its need is gone.
+                work.push(Work::Close {
+                    key: None,
+                    number: issue.number,
+                });
+            } else {
+                run.notes.push(format!(
+                    "alerts: issue #{} names a need the record does not know; it is left open",
+                    issue.number
+                ));
+            }
             continue;
         };
         let kind = recorded
@@ -430,7 +453,7 @@ fn plan(
         run.open.insert(kept.key.clone(), kept);
         if kind.is_some_and(|kind| input.collected.complete.contains(&kind)) {
             work.push(Work::Close {
-                key: recorded.key.clone(),
+                key: Some(recorded.key.clone()),
                 number: issue.number,
             });
         }

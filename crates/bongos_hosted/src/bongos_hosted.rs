@@ -53,6 +53,7 @@ pub mod watch;
 
 #[cfg(test)]
 mod alert_needs_tests;
+#[cfg(test)]
 mod alert_sync_tests;
 #[cfg(test)]
 mod checkouts_tests;

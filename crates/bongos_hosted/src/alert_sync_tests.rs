@@ -8,7 +8,8 @@ use bongos_forge::{
 };
 use bongos_hosted_model::Alerts;
 use bongos_hosted_model::alerts::{
-    ALERT_LABEL, AlertsRecord, Need, NeedKind, SyncOutcome as Outcome, marker, render_body,
+    ALERT_LABEL, AlertsRecord, Need, NeedKind, SyncOutcome as Outcome, evidence_hash, marker,
+    render_body,
 };
 
 use crate::alert_sync::{
@@ -308,6 +309,92 @@ fn an_issue_opened_before_the_record_was_saved_is_adopted() {
     assert_eq!(outcome.record.open.len(), 1);
     assert_eq!(outcome.record.open[0].number, 1);
     assert_eq!(outcome.record.open[0].key, "needs-you/t-1");
+    assert_eq!(outcome.record.open[0].seen, 1);
+    assert_eq!(
+        outcome.record.open[0].evidence_hash,
+        evidence_hash(&["a".to_string()])
+    );
+}
+
+#[test]
+fn an_unknown_issue_is_closed_only_when_every_kind_was_read() {
+    let forge = host();
+    let settings = settings();
+    let body = render_body(PROJECT, &need("t-9", &["a"]), 1, T0, &scrub).expect("a body");
+    let number = seed(&forge, "Needs you: task t-9", &body);
+
+    // A kind left unread may still hold its need: the issue is left open with a note.
+    let mut partial = collected(Vec::new());
+    partial.complete.remove(&NeedKind::VerifyFailed);
+    let mark = forge.calls().len();
+    let outcome = pass(&forge, &partial, None, &settings, T0 + HOUR);
+    assert_eq!(calls_since(&forge, mark, "issue_close"), 0);
+    assert_eq!(open_issues(&forge).len(), 1);
+    assert!(forge.issue_comments(&repo(), number).is_empty());
+    assert!(outcome.notes.iter().any(|note| note.contains("left open")));
+
+    // With every kind read and no need of its hash, it is closed with the closing note.
+    let outcome = pass(
+        &forge,
+        &collected(Vec::new()),
+        None,
+        &settings,
+        T0 + 2 * HOUR,
+    );
+    assert!(open_issues(&forge).is_empty());
+    let note = forge.issue_comments(&repo(), number);
+    assert_eq!(note.len(), 1);
+    assert!(note[0].starts_with("Cleared: "), "{}", note[0]);
+    assert!(outcome.record.open.is_empty());
+    assert!(!outcome.notes.iter().any(|note| note.contains("left open")));
+}
+
+#[test]
+fn a_recorded_issue_past_a_full_listing_is_kept_and_closed_later() {
+    let forge = host();
+    let settings = settings();
+    let record = pass(
+        &forge,
+        &collected(vec![need("t-1", &["a"]), need("t-2", &["b"])]),
+        None,
+        &settings,
+        T0,
+    )
+    .record;
+    let notes: Vec<u64> = (0..ALERT_LIST_LIMIT)
+        .map(|index| seed(&forge, &format!("Note {index}"), "No marker here."))
+        .collect();
+
+    // Both issues are past the listing's end and both needs are gone: nothing is closed and
+    // the record still holds both.
+    let mark = forge.calls().len();
+    let outcome = pass(
+        &forge,
+        &collected(Vec::new()),
+        Some(&record),
+        &settings,
+        T0 + HOUR,
+    );
+    assert_eq!(calls_since(&forge, mark, "issue_close"), 0);
+    assert_eq!(outcome.record.open, record.open);
+
+    // Once the listing reaches them, they are closed.
+    for number in &notes[..3] {
+        forge
+            .issue_close(&CallOptions::default(), &repo(), *number, None)
+            .expect("closed");
+    }
+    let outcome = pass(
+        &forge,
+        &collected(Vec::new()),
+        Some(&outcome.record),
+        &settings,
+        T0 + 2 * HOUR,
+    );
+    let issues = forge.issues(&repo());
+    assert_eq!(issues[0].state, IssueState::Closed);
+    assert_eq!(issues[1].state, IssueState::Closed);
+    assert!(outcome.record.open.is_empty());
 }
 
 #[test]
@@ -415,7 +502,12 @@ fn each_forge_error_ends_the_sync_as_unreachable() {
         (ForgeError::Offline, "offline"),
         (ForgeError::NotFound, "not found"),
         (ForgeError::Denied, "denied"),
+        (ForgeError::Forbidden, "denied"),
         (ForgeError::RateLimited { resets_at: None }, "rate limited"),
+        (
+            ForgeError::Other(format!("the host said {SECRET}")),
+            "the host said <secret>",
+        ),
     ];
     for (error, word) in cases {
         let forge = host();
