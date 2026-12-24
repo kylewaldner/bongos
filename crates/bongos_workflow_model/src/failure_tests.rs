@@ -206,7 +206,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 59);
+    assert_eq!(FailureReason::ALL.len(), 61);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();
