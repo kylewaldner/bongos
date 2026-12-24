@@ -179,13 +179,14 @@ impl DocumentSink for Documents {
         };
         let pending = self.pending.clone();
         let now = (self.now)();
+        let hosted = bongos_workflow::project_writes::write_filter(cx).is_some();
         cx.spawn(async move |cx| {
             let key = (
                 request.run.clone(),
                 request.node.clone(),
                 request.path.as_str().to_string(),
             );
-            let result = submit(&request, &target, &pending, now, cx).await;
+            let result = submit(&request, &target, &pending, now, hosted, cx).await;
             pending.borrow_mut().remove(&key);
             cx.update(|cx| {
                 bongos_work_engine::registry_engine::NeedsYouRegistry::changed(cx);
@@ -340,8 +341,18 @@ fn write_file(root: &Path, request: &DocumentWrite) -> Result<(), DocumentRefusa
         .map_err(|error| other(format!("writing {}: {error}", path.display())))
 }
 
+/// The warning of a failed read of what `commit` replaced. On a hosted job (`hosted`, a write
+/// filter is set) it leaves out the git error, which may name the repository's path.
+pub(crate) fn replaced_warning(commit: &str, error: &dyn std::fmt::Display, hosted: bool) -> String {
+    if hosted {
+        format!("documents: what {commit} replaced could not be read")
+    } else {
+        format!("documents: reading what {commit} replaced: {error}")
+    }
+}
+
 /// Whether `repo_path` existed in the parent of `commit`: whether the commit replaced it.
-async fn existed_before(repo: &ProjectRepo, commit: &str, repo_path: &str) -> bool {
+async fn existed_before(repo: &ProjectRepo, commit: &str, repo_path: &str, hosted: bool) -> bool {
     let listing = repo
         .git()
         .run(
@@ -358,14 +369,19 @@ async fn existed_before(repo: &ProjectRepo, commit: &str, repo_path: &str) -> bo
     match listing {
         Ok(listing) => !listing.trim().is_empty(),
         Err(error) => {
-            log::warn!("documents: reading what {commit} replaced: {error}");
+            log::warn!("{}", replaced_warning(commit, &error, hosted));
             false
         }
     }
 }
 
-async fn receipt(repo: &ProjectRepo, request: &DocumentWrite, commit: String) -> DocumentReceipt {
-    let replaced = existed_before(repo, &commit, &request.path.repo_path()).await;
+async fn receipt(
+    repo: &ProjectRepo,
+    request: &DocumentWrite,
+    commit: String,
+    hosted: bool,
+) -> DocumentReceipt {
+    let replaced = existed_before(repo, &commit, &request.path.repo_path(), hosted).await;
     DocumentReceipt {
         path: request.path.as_str().to_string(),
         commit,
@@ -553,6 +569,7 @@ async fn submit(
     target: &Target,
     pending: &PendingLandings,
     now: DateTime<Utc>,
+    hosted: bool,
     cx: &mut AsyncApp,
 ) -> Result<DocumentReceipt, DocumentRefusal> {
     let repo = target.project.repo.clone();
@@ -564,7 +581,7 @@ async fn submit(
         .map_err(|error| other(format!("reading main: {error:#}")))?;
     confine(&repo, request, run, &main).await?;
     let (change_id, path, inherited) = match change_of(&repo, request, &author, now, cx).await? {
-        Change::Landed(commit) => return Ok(receipt(&repo, request, commit).await),
+        Change::Landed(commit) => return Ok(receipt(&repo, request, commit, hosted).await),
         Change::New {
             change_id,
             path,
@@ -617,7 +634,7 @@ async fn submit(
     )
     .await;
     match landed {
-        Ok(LandingResult::Landed { commit }) => Ok(receipt(&repo, request, commit).await),
+        Ok(LandingResult::Landed { commit }) => Ok(receipt(&repo, request, commit, hosted).await),
         // Abandoned by a person: whoever abandoned it removes what is left of it.
         Ok(LandingResult::Abandoned) => Err(other(LANDING_ABANDONED)),
         other_result => {

@@ -1483,7 +1483,13 @@ impl WorkflowEngine {
             !node.children.is_empty(),
         ) {
             crate::documents_view::remove_view(&binding.run_dir);
-            return Err(failure.to_string());
+            // A hosted job's refusal names no document, task, run directory or worktree.
+            return Err(match crate::project_writes::write_filter(cx) {
+                Some(filter) => {
+                    filter.text(&crate::documents_view::hosted_failure_text(&failure))
+                }
+                None => failure.to_string(),
+            });
         }
         Ok(())
     }

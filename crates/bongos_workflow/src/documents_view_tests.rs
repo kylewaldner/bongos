@@ -394,6 +394,51 @@ fn a_source_listing_a_name_outside_the_folder_is_refused() {
     }
 }
 
+// What a hosted job shows of a view that could not be built names no document, task folder, run
+// directory or worktree; the desktop text keeps them.
+#[test]
+fn a_hosted_view_failure_names_no_document_or_directory() {
+    let dir = tempfile::tempdir().unwrap();
+    let run_dir = dir.path().join("runs").join("r1");
+    std::fs::create_dir_all(&run_dir).unwrap();
+    let mut source = FakeSource {
+        commit: "c1".into(),
+        ..Default::default()
+    };
+    source.folders.insert(
+        "tasks/billing".into(),
+        vec![("../billing-secret-plan.md".into(), "x".into())],
+    );
+    let unreadable = materialize(&run_dir, &[], &source, &folder("tasks/billing"), false)
+        .expect_err("a name outside the folder");
+    assert!(
+        unreadable.detail.contains("billing-secret-plan"),
+        "{unreadable}"
+    );
+    let inside = materialize(
+        &run_dir,
+        &[dir.path().to_path_buf()],
+        &source,
+        &folder("tasks/billing"),
+        false,
+    )
+    .expect_err("inside a worktree");
+    assert!(
+        inside.detail.contains(&dir.path().display().to_string()),
+        "{inside}"
+    );
+    for (failure, said) in [
+        (&unreadable, "the documents view could not be read"),
+        (&inside, "the documents view would be inside a worktree of the run"),
+    ] {
+        let shown = hosted_failure_text(failure);
+        assert_eq!(shown, format!("{}: {said}", failure.reason));
+        for private in ["billing", &dir.path().display().to_string()] {
+            assert!(!shown.contains(private), "{private}: {shown}");
+        }
+    }
+}
+
 #[test]
 fn removing_a_run_directory_removes_its_read_only_view_and_record() {
     let dir = tempfile::tempdir().unwrap();
