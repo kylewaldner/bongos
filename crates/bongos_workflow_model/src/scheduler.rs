@@ -58,7 +58,7 @@ use serde_json::Value;
 
 use crate::definition::{
     Definition, EndKind, FanOut, FieldType, GateWhen, JoinWait, NO_VERDICT, Node, Outcome, Route,
-    Target,
+    Target, Width,
 };
 use crate::failure::{Failure, FailureReason};
 use crate::record::{EndState, NodeKey, RunState};
@@ -1221,11 +1221,18 @@ impl<'a> Walk<'a> {
     }
 
     fn fan_out_items(&mut self, chain: &Chain, typed: &TypedResult, fan_out: &FanOut, time: usize) {
+        let auto = fan_out.width == Some(Width::Auto);
         let count = match typed.get(&fan_out.over) {
+            // The width of an auto fan is chosen later; until then it runs at its minimum.
+            _ if auto => auto_fan_items(fan_out.min_width.unwrap_or(1)).len(),
             Some(TypedValue::List(items)) => items.len(),
             _ => 0,
         };
-        let width = fan_out.width.unwrap_or(self.limits.fan_out_width) as usize;
+        let width = match fan_out.width {
+            Some(Width::Fixed(width)) => width,
+            Some(Width::Auto) => fan_out.max_width.unwrap_or(self.limits.fan_out_width),
+            None => self.limits.fan_out_width,
+        } as usize;
         if count > width {
             let detail = format!(
                 "{count} items in '{}' are over the fan-out width of {width}",
@@ -1618,4 +1625,12 @@ fn static_join(definition: &Definition, from: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The items of an auto fan-out of width `width`: `{ shard = i, of = width }` for `i` in
+/// `1..=width`, written under the fan's `over` name.
+pub fn auto_fan_items(width: u32) -> Vec<TypedValue> {
+    (1..=width)
+        .map(|shard| TypedValue::Data(serde_json::json!({ "shard": shard, "of": width })))
+        .collect()
 }
