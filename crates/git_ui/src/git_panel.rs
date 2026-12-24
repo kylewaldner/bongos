@@ -8779,6 +8779,62 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn test_commit_modal_does_not_show_the_git_surface(cx: &mut TestAppContext) {
+        use std::{cell::Cell, rc::Rc};
+
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(
+            "/root",
+            json!({ "project": { ".git": {}, "src": { "main.rs": "fn main() {}" } } }),
+        )
+        .await;
+        let project = Project::test(fs.clone(), [Path::new(path!("/root/project"))], cx).await;
+        let window_handle =
+            cx.add_window(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = window_handle
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        let cx = &mut VisualTestContext::from_window(window_handle.into(), cx);
+        cx.executor().run_until_parked();
+
+        let panel = workspace.update_in(cx, GitPanel::new);
+        let shows = Rc::new(Cell::new(0));
+        cx.update(|_, cx| {
+            let found = panel.clone();
+            let shown = panel.clone();
+            let counter = shows.clone();
+            workspace::buffers::set_surface_hook::<GitPanel>(
+                workspace::buffers::SurfaceHook {
+                    find: Rc::new(move |_, _| Some(found.clone().into())),
+                    show: Rc::new(move |_, _, _, _| {
+                        counter.set(counter.get() + 1);
+                        Some(shown.clone().into())
+                    }),
+                    close: Rc::new(|_, _, _| {}),
+                },
+                cx,
+            );
+        });
+
+        workspace.update_in(cx, |workspace, window, cx| {
+            CommitModal::toggle(
+                workspace,
+                Some(crate::commit_modal::ForceMode::Commit),
+                window,
+                cx,
+            );
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            shows.get(),
+            0,
+            "opening the commit modal must not show the git surface"
+        );
+    }
+
+    #[gpui::test]
     async fn test_open_diff(cx: &mut TestAppContext) {
         init_test(cx);
 

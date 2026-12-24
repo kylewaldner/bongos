@@ -135,7 +135,8 @@ impl CommitModal {
             git_panel.set_modal_open(true, cx);
         });
 
-        workspace::buffers::show_surface::<GitPanel>(workspace, false, window, cx);
+        // The modal edits the panel's commit message without showing the panel: showing it
+        // here would open the git window on every commit and leave it open after the modal.
         workspace.toggle_modal(window, cx, move |window, cx| {
             CommitModal::new(git_panel, window, cx)
         })
