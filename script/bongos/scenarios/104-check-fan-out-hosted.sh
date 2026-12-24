@@ -34,6 +34,10 @@
 #   5. unregistered: the third task's shard 5 fails `ledger::sum`, which is not registered; the
 #      run fails, and that shard's verdict names its evidence, which the lane job adopted with the
 #      failing test, the branch origin and the shard's output; nothing is filed for it.
+#   6. programs: the lane rule switches to the workflow "shard programs", whose spread branch is a
+#      script program node; the fourth task's eight shards run in eight `github branch` jobs, each
+#      branch's state document names the run's task and branch (as the run's own join reads them,
+#      never `detached`), and no hosted record or branch result holds a private name.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -102,7 +106,8 @@ choose() {
 focus_center() {
   local WINDOW X Y WIDTH HEIGHT SCREEN
   eval "$(xdo getwindowgeometry --shell "$WIN")"
-  xdo mousemove --window "$WIN" $((WIDTH * 3 / 4)) $((HEIGHT / 3)) click 1
+  # The left half: the restored session's right pane may be the base flow's terminal.
+  xdo mousemove --window "$WIN" $((WIDTH / 4)) $((HEIGHT / 3)) click 1
   wait_for_settled
 }
 
@@ -686,7 +691,8 @@ branch_job() {
   local checkout="$RUN/checkout-104-branch-$BRANCH_N" run_id
   run_id=$(fan_run_id "$1" "$2")
   git clone -q "$BARE" "$checkout"
-  runner_env HOME="$HOME_BRANCH" BONGOS_ENGINE_ID="hosted-branch-$1-$3" BONGOS_HOSTED_ROLE=branch \
+  # BRANCH_PATH, when set, is the branch job's PATH (the program stage gives it the real bwrap).
+  runner_env ${BRANCH_PATH:+PATH="$BRANCH_PATH"} HOME="$HOME_BRANCH" BONGOS_ENGINE_ID="hosted-branch-$1-$3" BONGOS_HOSTED_ROLE=branch \
     BONGOS_HOSTED_RUN_ID="$run_id" BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL="https://example.invalid/runs/$run_id" \
     timeout 300 "$HEADLESS" github branch --project "$checkout" --request "$1" --round "$2" --index "$3" </dev/null
 }
@@ -957,5 +963,87 @@ grep -qx 'failing = \["ledger::sum"\]' "$RUN/evidence-104-broken.txt" && grep -q
 [ "$(queue_items_of "$(signature ledger::sum)")" = 0 ] || fail "the unregistered failure filed an item"
 poll 60 "the fan's records and refs to be deleted" records_gone || fail "the fan left records or refs: $(fan_records) $(fan_refs)"
 say "smoke: the run failed; shard 5 failed ledger::sum with its adopted evidence $EVIDENCE_ID; nothing filed for it"
+
+# ---------------------------------------------------------------------------------------------
+step "programs: eight script program shards in eight branch jobs read the run's task and branch"
+EDIT="$RUN/edit-104-programs"
+git clone -q "$BARE" "$EDIT"
+PROGRAM_ID=$(new_id)
+write_task "$EDIT" run-shards-programs "$PROGRAM_ID" "Run the program shards"
+FLOW="$EDIT/definitions/workflows/shard-programs"
+mkdir -p "$FLOW"
+cp "$EDIT/definitions/workflows/shard-checks/list.py" "$FLOW/list.py"
+sed -e 's/^name = "shard checks"$/name = "shard programs"/' -e '/^\[nodes.suite\]$/,/^routes/d' \
+  "$EDIT/definitions/workflows/shard-checks/workflow.toml" >"$FLOW/workflow.toml"
+cat >>"$FLOW/workflow.toml" <<'TOML'
+
+[nodes.suite]
+kind = "program"
+purpose = "Read one shard's branch document"
+script = "probe.py"
+language = "python"
+with = { shard = "{{item}}" }
+max_minutes = 30
+permissions = { commands = [], network = [], mcp = [] }
+output = { verdict = { type = "choice", values = ["pass"] }, shard = { type = "text" }, task = { type = "text" }, branch = { type = "text" }, run = { type = "text" } }
+routes = [{ to = "collect" }]
+TOML
+cat >"$FLOW/probe.py" <<'PY'
+import json
+import os
+
+state = json.load(open(os.environ["BONGOS_STATE"]))
+run = state["run"]
+with open(os.environ["BONGOS_RESULT"], "w") as out:
+    json.dump({"verdict": "pass", "shard": state["settings"]["shard"], "task": run["task_id"],
+               "branch": run["branch"], "run": run["id"]}, out)
+PY
+# The join of the checks workflow, plus the run's own task and branch from its state document.
+sed -e 's/^output = { result = \(.*\), verdicts = { type = "text" } }$/output = { result = \1, verdicts = { type = "text" }, task = { type = "text" }, branch = { type = "text" } }/' \
+  -i "$FLOW/workflow.toml"
+sed -e 's/^               "verdicts": text}, out)$/               "verdicts": text, "task": state["run"]["task_id"], "branch": state["run"]["branch"]}, out)/' \
+  "$EDIT/definitions/workflows/shard-checks/collect.py" >"$FLOW/collect.py"
+grep -q 'task = { type = "text" }, branch' "$FLOW/workflow.toml" && grep -q '"task": state' "$FLOW/collect.py" &&
+  [ "$(grep -c '^\[nodes.suite\]$' "$FLOW/workflow.toml")" = 1 ] || fail "the program workflow edit did not apply: $(cat "$FLOW/workflow.toml")"
+sed -i 's/^workflow = "shard checks"$/workflow = "shard programs"/' "$EDIT/definitions/lanes/lanes.toml"
+grep -qx 'workflow = "shard programs"' "$EDIT/definitions/lanes/lanes.toml" || fail "the lane rule edit did not apply"
+git -C "$EDIT" add -A
+git -C "$EDIT" "${GIT_ID[@]}" commit -qm "a fourth task and a fan of program shards"
+git -C "$EDIT" push -q origin HEAD:refs/heads/main
+: >"$RUNS_LOG"
+: >"$RUN/hosted-records-104.txt"
+start_job programs 6603
+wait_placed
+# A branch job's run is unattended, so its program runs only in the OS sandbox: the branch jobs
+# get the real bwrap (the lane job keeps the stub).
+BRANCH_PATH="$FAKE_NODE_DIR:$FAKE_GH_DIR:$PATH"
+run_spread
+unset BRANCH_PATH
+end_job
+! grep -q '^unavailable = ' "$RUN/hosted-records-104.txt" ||
+  fail "a program branch did not run in its branch job: $(grep '^unavailable = ' "$RUN/hosted-records-104.txt" | sort -u)"
+[ "$JOB_CODE" = 0 ] || fail "the program job exited $JOB_CODE: $(job_said)"
+PROGRAM_REPORT="$RUN/report-104-programs.json"
+report "$RUN_LOG" >"$PROGRAM_REPORT"
+[ "$(ended_as "$PROGRAM_REPORT")" = succeeded ] || fail "the program run did not succeed: $(cat "$PROGRAM_REPORT")"
+rq_true "$PROGRAM_REPORT" 'sorted(r["shards"]) == sorted(A) and all(s.get("shard") == k for k, s in r["shards"].items())' "${SHARDS[@]}" ||
+  fail "the run does not hold the eight program shards: $(cat "$PROGRAM_REPORT")"
+# Each branch read the run's task and branch, the same the run's own join read, never `detached`.
+rq_true "$PROGRAM_REPORT" 'r["collect"]["task"] == A[0] and r["collect"]["branch"] not in ("", "detached")' "$PROGRAM_ID" ||
+  fail "the run's join did not read the fourth task and a branch: $(rq "$PROGRAM_REPORT" 'r["collect"]')"
+rq_true "$PROGRAM_REPORT" 'all(s.get("task") == r["collect"]["task"] and s.get("branch") == r["collect"]["branch"] and s.get("run") not in ("", "detached") for s in r["shards"].values())' ||
+  fail "a branch document does not name the run's task and branch: $(cat "$PROGRAM_REPORT")"
+[ ! -s "$RUNS_LOG" ] || fail "a program shard ran the checks: $(cat "$RUNS_LOG")"
+rq_true "$PROGRAM_REPORT" 'r["cost"] == 0 and r["sessions"] == 0' || fail "the program run cost something or ran an agent: $(cat "$PROGRAM_REPORT")"
+[ ! -e "$AGENT_LOG" ] || fail "an agent was started: $(cat "$AGENT_LOG")"
+grep -q 'fan-' "$RUN/hosted-records-104.txt" || fail "no fan record of the program shards was kept for the scan"
+rq "$PROGRAM_REPORT" 'json.dumps(r["shards"])' >"$RUN/results-104-programs.txt"
+for name in "${PRIVATE[@]}"; do
+  for file in "$RUN/hosted-records-104.txt" "$RUN/results-104-programs.txt"; do
+    ! grep -qF -- "$name" "$file" || fail "$(basename "$file") holds the private name $name: $(grep -F -- "$name" "$file" | head -n 3)"
+  done
+done
+poll 60 "the fan's records and refs to be deleted" records_gone || fail "the fan left records or refs: $(fan_records) $(fan_refs)"
+say "smoke: eight program shards read task $PROGRAM_ID on branch $(rq "$PROGRAM_REPORT" 'r["collect"]["branch"]'); no private name in their records"
 
 cp "$RUN/config-backup/settings-104.json" "$SETTINGS_FILE"
