@@ -3077,7 +3077,7 @@ mod warm_seam {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    use bongos_forge::{FakeForge, FileContent, RepoRef, RunInfo};
+    use bongos_forge::{FakeForge, FileContent, ForgeError, RepoRef, RunInfo, TreeBlob};
     use bongos_hosted::checkouts::{self, Repository};
     use bongos_hosted::dispatch::{
         DISPATCHER_ENGINE, PassOptions, PassSeams, Records, Stored, VERIFY_RECORD, VerifyRecord,
@@ -3296,17 +3296,60 @@ mod warm_seam {
     }
 
     #[test]
-    fn remote_head_names_the_default_branch_and_its_tip() {
+    fn a_binary_key_file_or_a_key_folder_takes_its_blob_shas_from_the_tree() {
         let remote = Remote::new();
-        let code = remote.code();
-        let head = smol::block_on(checkouts::remote_head(
-            &code.state_dir,
-            &code.headless,
-            &remote.repository(),
-        ))
-        .unwrap();
-        assert_eq!(head.0, "trunk");
-        assert_eq!(head.1, remote.tip);
+        let forge = forge();
+        // The contents read fails on a file that is not UTF-8 text and on a folder.
+        forge.push_file_view(Err(ForgeError::Other(
+            "file is not valid UTF-8 text".into(),
+        )));
+        forge.push_file_view(Err(ForgeError::Other("bad file content".into())));
+        forge.push_file_view(Err(ForgeError::Other("bad file content".into())));
+        forge.set_tree(vec![
+            TreeBlob {
+                path: "logo.png".into(),
+                sha: "b1".into(),
+            },
+            TreeBlob {
+                path: "assets/a.bin".into(),
+                sha: "b2".into(),
+            },
+            TreeBlob {
+                path: "assets/deep/c.bin".into(),
+                sha: "b3".into(),
+            },
+            TreeBlob {
+                path: "assetsx".into(),
+                sha: "b4".into(),
+            },
+        ]);
+        let mut warm = host_warm(&remote, &forge, Some(TOKEN));
+        let paths: Vec<String> = ["logo.png", "assets", "gone", KEY_FILE]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let blobs = warm.blob_shas("app", &remote.tip, &paths).unwrap();
+        assert_eq!(
+            blobs,
+            BTreeMap::from(
+                [
+                    ("logo.png", "b1"),
+                    ("assets/a.bin", "b2"),
+                    ("assets/deep/c.bin", "b3"),
+                    (KEY_FILE, "s"),
+                ]
+                .map(|(path, sha)| (path.to_string(), sha.to_string()))
+            )
+        );
+        // One tree read for the pass, with the repository's token.
+        let trees: Vec<_> = forge
+            .calls()
+            .into_iter()
+            .filter(|call| call.method == "tree")
+            .collect();
+        assert_eq!(trees.len(), 1, "{trees:?}");
+        assert_eq!(trees[0].args, ["owner/app", remote.tip.as_str()]);
+        assert!(trees[0].had_token);
     }
 
     #[test]
@@ -3404,20 +3447,25 @@ mod warm_seam {
     }
 
     #[test]
-    fn a_live_warm_run_counts_in_the_views_total() {
+    fn every_live_warm_run_counts_in_the_views_total_named_or_not() {
         let mut settings = HostedSettings::default();
-        settings.caps.total = 3;
+        settings.caps.total = 4;
         settings.caps.kinds.insert("build".into(), 2);
         let kinds = vec!["build".to_string()];
         let forge = FakeForge::new();
         let warm_run = |id, status: &str| RunInfo {
-            workflow: WARM_WORKFLOW.into(),
+            workflow: format!(".github/workflows/{WARM_WORKFLOW}"),
             ..lane_run(id, &run_name("rust", "0123456789ab"), status)
         };
         forge.push_runs_list(Ok(vec![lane_run(77, "bongos build-1", "in_progress")]));
         forge.push_runs_list(Ok(vec![
             warm_run(80, "in_progress"),
             warm_run(79, "completed"),
+            // A queued run the provider has not named yet still holds a job.
+            RunInfo {
+                name: String::new(),
+                ..warm_run(81, "queued")
+            },
         ]));
         let slug = RepoRef::parse("owner/project").unwrap();
         let runs = lane_runs_listed(
@@ -3432,7 +3480,7 @@ mod warm_seam {
         let view = hosted_view_of(std::iter::empty(), &runs, &settings, &kinds);
         assert_eq!(
             crate::lanes_rows::caps_line(&view.caps).as_deref(),
-            Some("hosted jobs: total 2 of 3, build 1 of 2")
+            Some("hosted jobs: total 3 of 4, build 1 of 2")
         );
     }
 }

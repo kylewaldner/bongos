@@ -3019,30 +3019,39 @@ impl bongos_hosted::warm_pass::WarmSeam for HostWarm {
             .ok_or_else(|| format!("`{}` is not a GitHub repository", found.name))?;
         let call = CallOptions::with_token(bongos_forge::Token::new(token));
         let mut blobs = BTreeMap::new();
+        // The tree of `commit`, read at most once a pass, the first time a path needs it.
         let mut tree: Option<Vec<bongos_forge::TreeBlob>> = None;
+        let forge = self.forge.clone();
+        let mut from_tree = |path: &str, blobs: &mut BTreeMap<String, String>| {
+            if tree.is_none() {
+                tree = Some(
+                    forge
+                        .tree(&call, &slug, commit)
+                        .map_err(|error| format!("reading the tree of {slug}: {error}"))?,
+                );
+            }
+            // The path's own blob, or every blob under it when it is a folder; none when absent.
+            let inside = format!("{}/", path.trim_end_matches('/'));
+            for blob in tree.iter().flatten() {
+                if blob.path == path || blob.path.starts_with(&inside) {
+                    blobs.insert(blob.path.clone(), blob.sha.clone());
+                }
+            }
+            Ok::<(), String>(())
+        };
         for path in paths {
             if self.is_key_folder(path) {
-                if tree.is_none() {
-                    tree = Some(
-                        self.forge
-                            .tree(&call, &slug, commit)
-                            .map_err(|error| format!("reading the tree of {slug}: {error}"))?,
-                    );
-                }
-                let inside = format!("{}/", path.trim_end_matches('/'));
-                for blob in tree.iter().flatten() {
-                    if blob.path == *path || blob.path.starts_with(&inside) {
-                        blobs.insert(blob.path.clone(), blob.sha.clone());
-                    }
-                }
+                from_tree(path, &mut blobs)?;
                 continue;
             }
+            // The contents read wants UTF-8 text: a binary file, or a folder named as a key
+            // file, fails it and is looked up in the tree instead.
             match self.forge.file_view(&call, &slug, path, commit) {
                 Ok(file) => {
                     blobs.insert(path.clone(), file.sha);
                 }
                 Err(bongos_forge::ForgeError::NotFound) => {}
-                Err(error) => return Err(format!("reading {path} of {slug}: {error}")),
+                Err(_) => from_tree(path, &mut blobs)?,
             }
         }
         Ok(blobs)
@@ -3782,19 +3791,25 @@ pub(crate) fn hosted_view(
 /// How many runs of one lane workflow a desktop read lists.
 const DESKTOP_RUNS_LIMIT: u32 = 50;
 
-/// The runs of the warm workflow on `slug`; a failed listing is logged and counts none.
+/// The runs of the warm workflow on `slug`, each with its `workflow` set to
+/// [`bongos_hosted::warm_pass::WARM_WORKFLOW`] so the view tells them from the lane runs; a
+/// failed listing is logged and counts none.
 fn warm_runs_listed(
     forge: &dyn bongos_forge::Forge,
     call: &CallOptions,
     slug: &RepoRef,
 ) -> Vec<bongos_forge::RunInfo> {
     let workflow = bongos_hosted::warm_pass::WARM_WORKFLOW;
-    forge
+    let mut runs = forge
         .runs_list(call, slug, workflow, DESKTOP_RUNS_LIMIT)
         .unwrap_or_else(|error| {
             log::warn!("github: listing the runs of {workflow}: {error}");
             Vec::new()
-        })
+        });
+    for run in &mut runs {
+        run.workflow = workflow.to_string();
+    }
+    runs
 }
 
 /// The runs of every hosted kind's lane workflow on `slug`, and of the warm workflow when `warm`
@@ -3893,16 +3908,21 @@ pub async fn read_hosted_view(repo: &ProjectRepo) -> Result<HostedView> {
     ))
 }
 
-/// The view of `records` (each key with its body) and the lane runs `lane_runs`.
+/// The view of `records` (each key with its body) and the runs `runs`: the lane runs, and the
+/// warm runs as [`warm_runs_listed`] gives them (their `workflow` the warm workflow's file).
 pub(crate) fn hosted_view_of<'a>(
     records: impl IntoIterator<Item = (&'a RecordKey, &'a str)>,
-    lane_runs: &[bongos_forge::RunInfo],
+    runs: &[bongos_forge::RunInfo],
     settings: &HostedSettings,
     kinds: &[String],
 ) -> HostedView {
     use crate::dry_run::HostedWait;
     use crate::lanes_rows::{CapUsage, HOSTED_PLACE};
 
+    let (warm_runs, lane_runs): (Vec<bongos_forge::RunInfo>, Vec<bongos_forge::RunInfo>) = runs
+        .iter()
+        .cloned()
+        .partition(|run| run.workflow == bongos_hosted::warm_pass::WARM_WORKFLOW);
     let live: Vec<&bongos_forge::RunInfo> = lane_runs
         .iter()
         .filter(|run| run.status != "completed")
@@ -3932,11 +3952,8 @@ pub(crate) fn hosted_view_of<'a>(
         .collect();
     let fans = bongos_hosted::fan_pass::listed_fans(&stored).0;
     let fan_jobs = bongos_hosted::fan_pass::live(&fans);
-    // A live warm run holds a job of the total cap, as the plan counts it.
-    let warm_jobs = live
-        .iter()
-        .filter(|run| bongos_hosted_model::warm::parse_run_name(&run.name).is_some())
-        .count() as u32;
+    // Every live warm run, named yet or not, holds a job of the total cap, as the plan counts it.
+    let warm_jobs = bongos_hosted::warm_pass::live_runs(&warm_runs);
     let mut caps = Vec::new();
     let mut waits = Vec::new();
     let total = CapUsage {
