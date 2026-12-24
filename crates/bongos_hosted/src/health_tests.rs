@@ -1143,6 +1143,7 @@ fn pass_options(actions: bool) -> PassOptions {
         git_ref: "main".into(),
         call: CallOptions::default(),
         queues: Vec::new(),
+        budget: false,
     }
 }
 

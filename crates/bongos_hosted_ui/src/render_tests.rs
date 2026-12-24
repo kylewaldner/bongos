@@ -77,6 +77,7 @@ fn status_fixture() -> StatusData {
         slot: 2,
         at: NOW - 100,
         firing: None,
+        pick: None,
     };
     StatusData {
         settings,
