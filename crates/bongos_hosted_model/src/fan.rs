@@ -143,7 +143,16 @@ pub fn result_record(id: &str, index: u32) -> RecordKey {
 /// The key of the evidence record the branch job of `index` writes in `round`:
 /// `hosted/fan-<id>-<index>-r<round>-evidence`.
 pub fn evidence_key(id: &str, index: u32, round: u32) -> String {
-    format!("hosted/{FAN_RECORD_PREFIX}{id}-{index}-r{round}-evidence")
+    format!("hosted/{}", evidence_name(id, index, round))
+}
+
+fn evidence_name(id: &str, index: u32, round: u32) -> String {
+    format!("{FAN_RECORD_PREFIX}{id}-{index}-r{round}-evidence")
+}
+
+/// The record [`evidence_key`] names.
+pub fn evidence_record(id: &str, index: u32, round: u32) -> RecordKey {
+    RecordKey::Hosted(evidence_name(id, index, round))
 }
 
 /// What a fan record's name under `hosted/` stands for.
