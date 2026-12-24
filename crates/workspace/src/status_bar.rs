@@ -1,4 +1,4 @@
-use crate::{ItemHandle, Pane};
+use crate::{ItemHandle, Pane, STATUS_ITEM_HEIGHT};
 use gpui::{
     AnyElement, AnyView, App, Context, Decorations, Entity, IntoElement, ParentElement, Pixels,
     Render, SharedString, Styled, Subscription, Window, px,
@@ -346,10 +346,13 @@ impl StatusBar {
         shown: &[(StatusSlot, usize)],
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        // The row keeps an item's height with nothing shown, so the bar does not collapse and
+        // the panes above it do not jump when the first item appears.
         h_flex()
             .flex_1()
             .gap_1()
             .min_w_0()
+            .min_h(STATUS_ITEM_HEIGHT)
             .overflow_x_hidden()
             .children(self.render_groups(shown, |group| !group.is_after_gap(), cx))
             .children(self.left_items.iter().enumerate().map(|(index, item)| {

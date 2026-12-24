@@ -3,7 +3,7 @@
 
 use std::rc::Rc;
 
-use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{AppContext as _, Entity, Styled as _, TestAppContext, VisualTestContext, WindowHandle};
 use workspace::{MultiWorkspace, StatusGroup, StatusSlot, Workspace};
 
 use crate::attention::NeedsYouPill;
@@ -20,6 +20,33 @@ fn place(cx: &mut VisualTestContext, workspace: &Entity<Workspace>) -> Entity<Ne
     });
     cx.run_until_parked();
     pill
+}
+
+/// A plain item for the task slot.
+struct TaskStub;
+
+impl gpui::Render for TaskStub {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::div().w(gpui::px(40.)).h(gpui::px(16.))
+    }
+}
+
+impl workspace::StatusItemView for TaskStub {
+    fn set_active_pane_item(
+        &mut self,
+        _: Option<&dyn workspace::ItemHandle>,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) {
+    }
+
+    fn hide_setting(&self, _: &gpui::App) -> Option<workspace::HideStatusItem> {
+        None
+    }
 }
 
 fn label(pill: &Entity<NeedsYouPill>, cx: &VisualTestContext) -> Option<String> {
@@ -78,20 +105,27 @@ async fn the_pill_is_hidden_at_zero_and_counts_two_sources_after_they_report(
 async fn the_attention_group_and_its_divider_follow_the_count(cx: &mut TestAppContext) {
     let (harness, cx) = harness(cx, true, true).await;
     let _pill = place(cx, &harness.workspace);
+    // A task item after the group, so a shown pill has a neighbor to divide from.
+    let task = cx.update(|_, cx| cx.new(|_| TaskStub));
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        workspace.status_bar().update(cx, |bar, cx| {
+            bar.add_item(StatusSlot::Task, task, window, cx);
+        });
+    });
     let source = Rc::new(FakeGates::default());
     cx.update(|_, cx| NeedsYouRegistry::add_source("gates", source.clone(), cx));
     cx.run_until_parked();
 
     // Nothing reported: no box and no divider for the group.
     assert!(cx.debug_bounds("status-slot-needs-you").is_none());
-    assert!(!divider(cx, StatusGroup::Docks, StatusGroup::Attention));
+    assert!(!divider(cx, StatusGroup::Attention, StatusGroup::Task));
 
     set_gates(&source, &["l1"], cx);
-    assert!(divider(cx, StatusGroup::Docks, StatusGroup::Attention));
+    assert!(divider(cx, StatusGroup::Attention, StatusGroup::Task));
     assert!(cx.debug_bounds("needs-you-pill").is_some());
 
     set_gates(&source, &[], cx);
-    assert!(!divider(cx, StatusGroup::Docks, StatusGroup::Attention));
+    assert!(!divider(cx, StatusGroup::Attention, StatusGroup::Task));
     assert!(cx.debug_bounds("needs-you-pill").is_none());
 }
 
