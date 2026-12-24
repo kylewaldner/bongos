@@ -79,6 +79,8 @@ fn only_report_outcome_is_for_steps() {
             Callers::GroupStep
         } else if ["document_write", "queue_push"].contains(&tool.name) {
             Callers::ProjectStep
+        } else if ["record_append", "record_read"].contains(&tool.name) {
+            Callers::RecordsStep
         } else {
             Callers::Any
         };
@@ -98,6 +100,7 @@ fn write_flags_match_the_catalog() {
         "create_children",
         "document_write",
         "queue_push",
+        "record_append",
     ];
     for tool in &TOOLS {
         assert_eq!(tool.write, writes.contains(&tool.name), "{}", tool.name);
@@ -197,7 +200,7 @@ fn write_toggle_refuses_writes_before_parsing() {
         writes_disabled: true,
         initialized: true,
         project_writes: false,
-        records: false,
+        records: true,
     };
     let identity = step(Scope::Task);
     for tool in TOOLS.iter().filter(|tool| tool.write) {
@@ -210,7 +213,13 @@ fn write_toggle_refuses_writes_before_parsing() {
         );
     }
     for tool in TOOLS.iter().filter(|tool| !tool.write) {
-        let line = call_line(7, tool.name, json!({}));
+        // A read tool with a required field gets one; the rest take an empty object.
+        let arguments = if tool.name == "record_read" {
+            json!({ "name": "log" })
+        } else {
+            json!({})
+        };
+        let line = call_line(7, tool.name, arguments.clone());
         match dispatch(&line, &identity, &flags) {
             Dispatch::Call {
                 id,
@@ -219,7 +228,7 @@ fn write_toggle_refuses_writes_before_parsing() {
             } => {
                 assert_eq!(id, json!(7));
                 assert_eq!(called.name, tool.name);
-                assert_eq!(input, json!({}));
+                assert_eq!(input, arguments);
             }
             other => panic!("{} was not served: {other:?}", tool.name),
         }
