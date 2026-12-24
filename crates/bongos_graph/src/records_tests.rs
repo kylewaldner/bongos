@@ -13,11 +13,12 @@ use bongos_project_repo::{
     CheckInput, LandOptions, LandingCheck, LandingEvent, MAIN_BRANCH, ProjectRepo,
 };
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase};
-use bongos_project_repo_model::records::{FIELDS_LIMIT, MAX_LOGS, RecordLine};
+use bongos_project_repo_model::records::{FIELDS_LIMIT, LogName, MAX_LOGS, Query, RecordLine};
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::project_writes::{
-    RECORDS_OFF, RecordAppend, RecordReceipt, RecordRefusal, RecordSink as _, append_record,
-    clear_record_sink, record_sink,
+    RECORDS_OFF, RecordAppend, RecordReceipt, RecordRefusal, RecordSink as _, RecordsSource,
+    append_record, clear_record_sink, clear_records_source, record_sink, records_source,
+    set_records_source,
 };
 use chrono::{DateTime, Duration, Utc};
 use futures::FutureExt as _;
@@ -29,7 +30,7 @@ use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::edits::OpenProject;
-use crate::records::{RECORD_LANDINGS, RECORD_TRIES, Records};
+use crate::records::{LocalRecordsSource, RECORD_LANDINGS, RECORD_TRIES, Records};
 use crate::test_support::{
     BareRemote, FakeRuns, PROJECT_ID, PROJECT_TITLE, file_at_main, git, now, project_in,
     wait_for_event,
@@ -615,6 +616,77 @@ async fn the_sink_is_set_while_records_are_on_and_cleared_when_they_go_off(
     assert!(world.all_changes().is_empty());
 }
 
+/// The local records source over `projects`, as the global holds it.
+fn local_source(projects: Vec<OpenProject>) -> Arc<dyn RecordsSource> {
+    // As the app's own: the global holds sources as `Arc`s, used from the app's thread only.
+    #[allow(clippy::arc_with_non_send_sync)]
+    Arc::new(LocalRecordsSource::new(Rc::new(move |_| projects.clone())))
+}
+
+#[gpui::test]
+async fn the_local_source_reads_back_what_the_sink_appended(cx: &mut TestAppContext) {
+    let world = World::new(cx, true, &[]);
+    world
+        .append(append(LOG, "r1", json!({"status": "green"})), cx)
+        .await
+        .unwrap();
+    let source = local_source(vec![OpenProject {
+        repo: world.repo.clone(),
+        title: PROJECT_TITLE.to_string(),
+    }]);
+    cx.update(|cx| set_records_source(source, cx));
+
+    let name = LogName::parse(LOG).unwrap();
+    let read = cx
+        .update(|cx| {
+            cx.spawn(async move |cx| {
+                bongos_workflow::builtin_records::read(&name, Query::default(), now(), cx).await
+            })
+        })
+        .await
+        .unwrap();
+
+    assert_eq!(read.len(), 1);
+    assert_eq!(read[0].seq, 1);
+    assert_eq!(read[0].id, "r1");
+    assert_eq!(read[0].fields.get("status"), Some(&json!("green")));
+}
+
+#[gpui::test]
+async fn the_local_source_needs_one_open_project(cx: &mut TestAppContext) {
+    let _world = World::new(cx, true, &[]);
+    cx.update(|cx| set_records_source(local_source(Vec::new()), cx));
+
+    let name = LogName::parse(LOG).unwrap();
+    let error = cx
+        .update(|cx| {
+            cx.spawn(async move |cx| {
+                bongos_workflow::builtin_records::read(&name, Query::default(), now(), cx).await
+            })
+        })
+        .await
+        .unwrap_err();
+
+    assert!(
+        error.contains("records need an open project repository, and none is open"),
+        "{error}"
+    );
+}
+
+#[gpui::test]
+fn the_source_is_set_while_records_are_on_and_cleared_when_they_go_off(cx: &mut TestAppContext) {
+    let _world = World::new(cx, true, &[]);
+    cx.update(clear_records_source);
+
+    records(cx, true);
+    cx.update(crate::follow_records);
+    assert!(cx.update(|cx| records_source(cx).is_some()));
+
+    records(cx, false);
+    cx.update(crate::follow_records);
+    assert!(cx.update(|cx| records_source(cx).is_none()));
+}
+
 /// A sink that refuses every append, as a hosted job without a project token has.
 struct RefusesAll;
 
@@ -651,11 +723,19 @@ fn a_hosted_sink_survives_the_setting_going_off_and_on(cx: &mut TestAppContext) 
         bongos_workflow::project_writes::set_write_filter(Arc::new(RefusesAll), cx);
     });
 
+    let hosted_source = local_source(Vec::new());
+    cx.update(|cx| set_records_source(hosted_source.clone(), cx));
+
     for on in [true, false, true] {
         records(cx, on);
         cx.update(crate::follow_records);
         let kept = cx.update(|cx| record_sink(cx)).unwrap();
         assert!(Arc::ptr_eq(&kept, &hosted), "the hosted sink was replaced");
+        let kept = cx.update(|cx| records_source(cx)).unwrap();
+        assert!(
+            Arc::ptr_eq(&kept, &hosted_source),
+            "the hosted source was replaced"
+        );
     }
 }
 
