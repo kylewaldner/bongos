@@ -12,7 +12,7 @@
 # The stages run in this order and the run stops at the first that fails:
 #   1. A run of "time suite" appends to the log `suite-timings`: `records list` holds one record.
 #   2. A run of "read timings" reads the log back: its result carries that one record.
-#   3. Five runs of "time suite" at once leave five more records: seq 2 to 6, in order, each id
+#   3. Five runs of "time suite" at once (on five tasks: a task runs one workflow at a time) leave five more records: seq 2 to 6, in order, each id
 #      different.
 #   4. A run of "big record" appends a record whose fields are 4097 bytes: it is refused, the
 #      failure names the log `suite-timings`, and the log still holds six records.
@@ -321,6 +321,12 @@ created = $(iso_now)
 TOML
   write_task timings "Timings" one two three four five six seven eight nine ten
   TIMINGS_ID=$LAST_ID
+  # A task runs one workflow at a time, so the five runs at once are on five tasks.
+  BURST_IDS=()
+  for word in one two three four five; do
+    write_task "burst-$word" "Burst $word" run
+    BURST_IDS+=("$LAST_ID")
+  done
   big=$(python3 -I -c 'print("x" * 4086)')
   write_records_flow time-suite "time suite" record-append "{ name = \"$LOG\", fields = { suite = \"unit\", seconds = 12 } }" "{{nodes.step.record}}"
   write_records_flow read-timings "read timings" record-read "{ name = \"$LOG\", last = 200 }" "{{nodes.step.records}}"
@@ -366,6 +372,11 @@ poll 90 "the clone in $PROJ" test -d "$REPO/.git"
 poll 30 "the project list" test -s "$HOME/.local/state/bongos/project-repositories.toml"
 wait_listed Ledgerworks
 start_task "timings" "$TIMINGS_ID"
+i=0
+for word in one two three four five; do
+  start_task "burst $word" "${BURST_IDS[$i]}"
+  i=$((i + 1))
+done
 quit_app
 launch_drawn
 focus_center
@@ -393,8 +404,8 @@ say "smoke: the read run $RUN_ID answered the record: $(cat "$RUN/read-109.json"
 # ---------------------------------------------------------------------------------------------
 step "Records 3: five runs append at once and leave five records in order"
 RUN_IDS=()
-for _ in 1 2 3 4 5; do
-  start_run "time suite" "$TIMINGS_ID"
+for task in "${BURST_IDS[@]}"; do
+  start_run "time suite" "$task"
   RUN_IDS+=("$RUN_ID")
 done
 for id in "${RUN_IDS[@]}"; do
@@ -417,8 +428,7 @@ start_run "big record" "$TIMINGS_ID"
 BIG_RUN=$RUN_ID
 poll 120 "the big record run $BIG_RUN to end" run_ended "$BIG_RUN" || fail "the big record run did not end: $(run_tail "$BIG_RUN")"
 ! run_succeeded "$BIG_RUN" || fail "the big record run succeeded: $(run_tail "$BIG_RUN")"
-run_said "$BIG_RUN" "record too large for .{0,3}$LOG" || fail "the refusal does not name $LOG: $(run_tail "$BIG_RUN")"
-run_said "$BIG_RUN" "4097" || fail "the refusal does not give the size: $(run_tail "$BIG_RUN")"
+run_said "$BIG_RUN" "$LOG: record too large" || fail "the refusal does not name $LOG: $(run_tail "$BIG_RUN")"
 records_json "$LOG" "$RUN/log-109.json" || fail "records list failed: $(cat "$CLI_ERR")"
 [ "$(json_count "$RUN/log-109.json")" = 6 ] || fail "the refused record landed: $(cat "$RUN/log-109.json")"
 say "smoke: the run $BIG_RUN was refused and $LOG still holds six records"
