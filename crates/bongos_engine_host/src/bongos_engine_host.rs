@@ -19,6 +19,7 @@ mod host_process;
 mod participants;
 pub mod protocol;
 mod read_modes;
+mod records_mode;
 pub mod server;
 mod socket;
 mod window;
@@ -80,6 +81,7 @@ pub fn init(cx: &mut gpui::App) {
     register_checks(cx);
     register_groups(cx);
     register_authority_handoff(cx);
+    records_mode::register(cx);
     register_workflow(cx);
     install_workflow_remote(cx);
 }

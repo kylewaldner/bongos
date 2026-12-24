@@ -2181,8 +2181,8 @@ fn the_github_verbs_of_the_word_are_the_hosted_verbs() {
 }
 
 #[test]
-fn there_are_thirteen_words_and_the_usage_lists_each() {
-    assert_eq!(WORDS.len(), 13);
+fn there_are_fourteen_words_and_the_usage_lists_each() {
+    assert_eq!(WORDS.len(), 14);
     let usage = usage();
     for word in WORDS {
         assert!(is_lanes_word(Some(word)), "{word}");
