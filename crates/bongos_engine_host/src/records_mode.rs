@@ -48,6 +48,39 @@ fn records_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Re
         let records = read(&source, &name, query, now, cx)
             .await
             .map_err(|error| anyhow!(error))?;
-        Ok(render(&records, json))
+        answer(render(&records, json))
     })
+}
+
+/// The mode's result for rendered text. An empty text (an unknown or empty log, as text) ends as
+/// a `ReadExit` with code 0 and nothing to print, because the app writes a line for any text a
+/// mode returns, even an empty one.
+fn answer(rendered: String) -> Result<String> {
+    if rendered.is_empty() {
+        return Err(anyhow::Error::new(ReadExit {
+            code: 0,
+            stdout: String::new(),
+            stderr: String::new(),
+        }));
+    }
+    Ok(rendered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_text_exits_zero_with_nothing_to_print() {
+        let error = answer(String::new()).unwrap_err();
+        let exit = error.downcast_ref::<ReadExit>().unwrap();
+        assert_eq!(exit.code, 0);
+        assert!(exit.stdout.is_empty());
+        assert!(exit.stderr.is_empty());
+    }
+
+    #[test]
+    fn text_passes_through() {
+        assert_eq!(answer("a\nb".to_string()).unwrap(), "a\nb");
+    }
 }
