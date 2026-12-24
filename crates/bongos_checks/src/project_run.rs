@@ -96,7 +96,7 @@ pub fn open(
         repo,
         worktree: Some(tree.path.clone()),
         set: rows,
-        base_branch: facts.base.clone().filter(|base| !base.is_empty()),
+        base_branch: facts.base.filter(|base| !base.is_empty()),
         output_dir: settings.output_folder(&project.location().files, &subject),
         index_dir: settings.scratch_folder().join(TREE_KEYS_FOLDER),
         code_repositories,

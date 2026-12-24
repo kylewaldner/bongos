@@ -100,11 +100,11 @@ pub use pools::{
     PoolRequest, PoolWait, WaitStatus,
 };
 pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, StopHandle, run_part};
+pub use project_run::{NO_CODE_TREE, TREE_NOT_MADE};
 pub use run::{CheckRun, LiveState, RunTree};
 pub use settings::TaskChecksSettings;
-pub use task_source::{TaskChecks, TaskSource, WorkTaskSource};
-pub use project_run::{NO_CODE_TREE, TREE_NOT_MADE};
 pub use subject::{RUN_SUBJECT_PREFIX, run_of_subject, run_subject};
+pub use task_source::{TaskChecks, TaskSource, WorkTaskSource};
 pub use task_tree::{ProjectRunTree, RunWorktrees, TaskTree, WorkflowRunWorktrees};
 pub use tree_key::{TreeError, TreeKey, combine_trees, key_inputs_digest, tree_key};
 pub use trees::{EnvBase, SecondTree, SecondTreeLease, TaskTrees, TaskTreesRegistry};
