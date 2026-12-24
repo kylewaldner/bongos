@@ -920,6 +920,8 @@ pub(crate) struct Inner {
     pub(crate) conditions: RefCell<Option<crate::trigger_conditions::ConditionDecls>>,
     /// A drain moves the writer away: no firing claims anything until a take-back.
     drained: Cell<bool>,
+    /// Where a failed trigger run is filed as a stop; none: never filed.
+    pub(crate) stop_gate: RefCell<Option<crate::trigger_stops::StopGateSource>>,
     /// Which part of a hosted project's engines this process is; decides whether the timers are
     /// swept here.
     role: Cell<HostedRole>,
@@ -1602,8 +1604,14 @@ impl Triggers {
             remote_queues: RefCell::new(None),
             conditions: RefCell::new(None),
             drained: Cell::new(false),
+            stop_gate: RefCell::new(None),
             role: Cell::new(HostedRole::default()),
         }))
+    }
+
+    /// Files a trigger run that ends failed as a stop through the gate `source` gives.
+    pub fn set_stop_gate(&self, source: crate::trigger_stops::StopGateSource) {
+        *self.0.stop_gate.borrow_mut() = Some(source);
     }
 
     /// Pushes and takes items of `queues` from now on.

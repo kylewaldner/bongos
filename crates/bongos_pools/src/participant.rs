@@ -509,6 +509,12 @@ impl PoolsParticipant {
             }
         });
         let make: MakeTriggers = Box::new(move |starts| {
+            // A failed trigger run is filed as a stop under the project's hosted settings as last
+            // read here, as the app's other stops are.
+            let stop_gate = crate::trigger_stops::app_stop_gate(
+                project.clone(),
+                Rc::new(bongos_lanes::github_host::last_hosted_settings),
+            );
             let triggers = Triggers::new(TriggersParts {
                 project,
                 writer,
@@ -539,6 +545,7 @@ impl PoolsParticipant {
                 )));
             }
             triggers.set_conditions(crate::trigger_conditions::ConditionDecls::global());
+            triggers.set_stop_gate(stop_gate);
             // Under a hosted job only the dispatcher pass sweeps the timers.
             triggers.set_hosted_role(crate::HostedRole::from_value(
                 std::env::var(crate::HOSTED_ROLE_VARIABLE).ok().as_deref(),
