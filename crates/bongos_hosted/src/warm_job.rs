@@ -21,7 +21,10 @@
 //! built from nothing ([`build_env`]): a fixed list of the runner's base variables, never a
 //! secret of the plan nor a git credential or configuration variable, then the `[warm] env`
 //! entries. A command that does not exit 0 fails the phase with its exit status and the tail of
-//! its output. The phase sets no timeout of its own; the workflow's step timeout bounds it.
+//! its output. The phase sets no timeout of its own, and the word does not enforce
+//! [`WarmRun::minutes`]: the workflow generator emits it as the step's `timeout-minutes`, and that
+//! timeout bounds the phase. Before the command runs, the clone's `credential.helper` (written by
+//! the checkout phase) is removed, so the build has no git credential.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
@@ -101,6 +104,8 @@ impl Phase {
 pub struct WarmRun {
     pub run: String,
     pub env: BTreeMap<String, String>,
+    /// Carried for the workflow generator to emit as `timeout-minutes`; the word does not
+    /// enforce it.
     pub minutes: Option<u32>,
 }
 
@@ -421,6 +426,31 @@ fn tail(text: &str, lines: usize) -> String {
     all[all.len().saturating_sub(lines)..].join("\n")
 }
 
+/// Removes every `credential.helper` from the clone's own configuration, so the build command
+/// has none. Git exits 5 when no such key is set, which is fine.
+async fn remove_credential_helper(clone: &Path) -> Result<(), String> {
+    let git = SafeGit::new(&clone.join(".git"), clone);
+    let mut command = git
+        .command(&["config", "--local", "--unset-all", "credential.helper"])
+        .await
+        .map_err(|error| error.to_string())?;
+    let output = command
+        .stdin(util::command::Stdio::null())
+        .stdout(util::command::Stdio::piped())
+        .stderr(util::command::Stdio::piped())
+        .output()
+        .await
+        .map_err(|error| format!("cannot run git: {error}"))?;
+    match output.status.code() {
+        Some(0) | Some(5) => Ok(()),
+        _ => Err(format!(
+            "removing the credential helper of {}: {}",
+            clone.display(),
+            String::from_utf8_lossy(&output.stderr).trim()
+        )),
+    }
+}
+
 /// The build phase: the `[warm] run` command with `sh -c` in the clone under `state_dir`, with
 /// [`build_env`] of `base`, its output in [`build_log_path`]. The tail of the output on success,
 /// or why it failed.
@@ -431,6 +461,7 @@ pub(crate) async fn build_with(
 ) -> Result<String, String> {
     let run = run_of(request)?;
     let repository = repository_of(request)?;
+    checkouts::check_name(&repository.name)?;
     let clone = checkouts::clone_path(state_dir, &repository);
     if !std::fs::symlink_metadata(clone.join(".git")).is_ok_and(|metadata| metadata.is_dir()) {
         return Err(format!(
@@ -449,6 +480,7 @@ pub(crate) async fn build_with(
     let log_err = log
         .try_clone()
         .map_err(|error| format!("opening {}: {error}", log_path.display()))?;
+    remove_credential_helper(&clone).await?;
     let env = build_env(base, &run.env, &request.secrets);
     let mut command = util::command::new_command("/bin/sh");
     command

@@ -554,7 +554,7 @@ pub async fn delete_remote_ref(
 }
 
 /// Refuses a repository name that is not one plain folder name.
-fn check_name(name: &str) -> Result<(), String> {
+pub(crate) fn check_name(name: &str) -> Result<(), String> {
     let mut components = Path::new(name).components();
     let plain = matches!(components.next(), Some(Component::Normal(_)))
         && components.next().is_none()

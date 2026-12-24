@@ -508,6 +508,39 @@ fn a_failing_build_fails_the_phase_with_its_status_and_output_tail() {
 }
 
 #[test]
+fn the_build_runs_with_no_credential_helper_in_the_clone() {
+    let fixture = Fixture::new(FILES);
+    let request = request(
+        &fixture.url(),
+        two_caches(),
+        "git config --local --get-all credential.helper > helper-seen; true",
+    );
+    let vars = fixture.env(&[]);
+    let (code, log) = fixture.run(Phase::Checkout, &request, &vars);
+    assert_eq!(code, 0, "{log}");
+    let config = fixture.clone_dir().join(".git").join("config");
+    assert!(
+        fs::read_to_string(&config).unwrap().contains("helper"),
+        "checkout wrote no helper"
+    );
+    let (code, log) = fixture.run(Phase::Build, &request, &vars);
+    assert_eq!(code, 0, "{log}");
+    let seen = fs::read_to_string(fixture.clone_dir().join("helper-seen")).unwrap();
+    assert_eq!(seen, "");
+    assert!(!fs::read_to_string(&config).unwrap().contains("helper"));
+}
+
+#[test]
+fn a_repository_name_that_is_not_a_plain_folder_name_fails_the_build() {
+    let fixture = Fixture::new(FILES);
+    let mut request = request(&fixture.url(), two_caches(), "touch ran");
+    request.keys.warm.as_mut().unwrap().name = "../x".to_string();
+    let (code, log) = fixture.run(Phase::Build, &request, &fixture.env(&[]));
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("not a plain folder name"), "{log}");
+}
+
+#[test]
 fn a_build_with_no_clone_fails_and_runs_nothing() {
     let fixture = Fixture::new(FILES);
     let request = request(&fixture.url(), two_caches(), "true");
