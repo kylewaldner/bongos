@@ -1211,6 +1211,54 @@ fn a_kept_spread_program_fan_starts_its_branches_with_frozen_documents() {
 }
 
 #[test]
+fn with_no_placement_seam_a_spread_program_branch_reads_the_frozen_document() {
+    use bongos_workflow_model::state_doc::{build_branch, input_values};
+
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let mut runtime = runtime(temp.path(), &program_spread(), None);
+    runtime.set_fan_out_checks(true);
+    let binding = frozen_binding(temp.path());
+    runtime.bind(RUN, binding.clone());
+    settle(&mut runtime);
+
+    assert_eq!(
+        kept_reason(&events(&runtime)).as_deref(),
+        Some(crate::runtime::NO_PLACEMENT_SEAM)
+    );
+    assert_eq!(started_each(&runtime), keys());
+    let starts = runtime.runner().frozen_starts.clone();
+    let branches: Vec<_> = starts
+        .iter()
+        .filter(|(key, _)| key.node == "each")
+        .collect();
+    assert_eq!(branches.len(), keys().len());
+    for (key, frozen) in branches {
+        let frozen = frozen
+            .as_ref()
+            .expect("a spread program branch run here is frozen");
+        assert_eq!(
+            frozen.label,
+            format!("branch {} of 'split'", key.branch[0].1)
+        );
+        let doc = build_branch(
+            &input_values(&binding.inputs),
+            frozen,
+            &settings(),
+            branch_paths(),
+        );
+        let value: Value = serde_json::from_str(&doc.to_json()).unwrap();
+        assert_eq!(value["run"]["task_id"], json!("task"));
+        assert_eq!(value["run"]["branch"], json!("feature/parser"));
+        assert_ne!(value["run"]["branch"], json!("detached"));
+        assert_eq!(
+            value["results"],
+            json!({ "split": { "items": ["a", "b", "c"] } })
+        );
+    }
+}
+
+#[test]
 fn with_fan_out_checks_off_a_program_fan_is_kept_and_reads_the_run_state() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
@@ -1651,6 +1699,7 @@ impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
     fn adopt(
         &self,
         _key: &NodeKey,
+        _task: Option<&str>,
         _bundle: &str,
         _cx: &mut gpui::App,
     ) -> gpui::Task<Result<Value, String>> {

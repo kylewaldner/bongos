@@ -435,11 +435,11 @@ fn assert_runs_inside(conditions: Conditions, unmet: &str) {
     assert!(slot.seam().is_none());
     settle(&mut runtime);
 
-    // With no seam the runtime offers no spread for placement: the fan is a plain one.
+    // With no seam the runtime places nothing: it keeps the fan here, naming why.
     let events = events(&runtime);
     assert!(placed_requests(&events).is_empty());
     assert!(
-        !events
+        events
             .iter()
             .any(|event| matches!(event, Event::FanKept { .. }))
     );

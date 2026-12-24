@@ -1818,10 +1818,16 @@ impl<'a> Validator<'a> {
         }
         if self.context.spread_kinds {
             if node.use_node.is_some() && !node.is_checks() {
+                let builtin = node
+                    .use_node
+                    .as_ref()
+                    .map_or("", |used| used.value.as_str());
                 refuse(
                     self,
-                    "is a builtin that writes to the project or reads the engine; spreading it \
-                     needs workflow project writes",
+                    &format!(
+                        "is the builtin '{builtin}', which cannot write to the project in a \
+                         spread branch"
+                    ),
                 );
             }
         } else if node.is_checks() {
