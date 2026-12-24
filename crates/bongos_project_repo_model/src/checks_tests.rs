@@ -76,3 +76,23 @@ fn the_schema_check_reports_unparsable_definitions() {
     assert_eq!(problems.len(), 1);
     assert_eq!(problems[0].path, "task.toml");
 }
+
+#[test]
+fn the_schema_check_accepts_record_segments() {
+    let files = vec![
+        (
+            RelPath::new("project.toml").unwrap(),
+            PROJECT.as_bytes().to_vec(),
+        ),
+        (RelPath::new("task.toml").unwrap(), TOP.as_bytes().to_vec()),
+        (
+            RelPath::new("records/runs/2026-01-02.jsonl").unwrap(),
+            b"{\"seq\":1}\n".to_vec(),
+        ),
+    ];
+    let paths = [
+        "definitions/task.toml",
+        "definitions/records/runs/2026-01-02.jsonl",
+    ];
+    assert!(schema_problems(paths, files, &[]).is_empty());
+}

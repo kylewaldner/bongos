@@ -3869,8 +3869,11 @@ name = "bongos_project_repo_model"
 version = "0.1.0"
 dependencies = [
  "bongos_work_model",
+ "chrono",
+ "proptest",
  "regex",
  "serde",
+ "serde_json",
  "tempfile",
  "toml 0.8.23",
 ]
