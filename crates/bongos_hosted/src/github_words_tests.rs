@@ -143,6 +143,8 @@ fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
         "evidence-write",
         "cancel-check",
         "firing",
+        "release",
+        "clear-pause",
     ] {
         let refusal = answer(verb, &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
         assert_eq!(refusal.code, 1, "{verb}");
@@ -150,6 +152,21 @@ fn the_host_verbs_and_job_say_where_they_run_without_a_host() {
     }
     let refusal = answer("job", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
     assert_eq!(refusal.message, format!("github job {JOB_PROCESS}"));
+}
+
+#[test]
+fn release_and_clear_pause_are_verbs_the_unknown_verb_message_lists() {
+    assert!(VERBS.contains(&"release"));
+    assert!(VERBS.contains(&"clear-pause"));
+    let forge = FakeForge::new();
+    let refusal = answer("nope", &no_args(), false, || Ok(loaded()), forge.as_ref()).unwrap_err();
+    assert_eq!(refusal.code, 2);
+    assert!(refusal.message.contains("release"), "{}", refusal.message);
+    assert!(
+        refusal.message.contains("clear-pause"),
+        "{}",
+        refusal.message
+    );
 }
 
 #[test]

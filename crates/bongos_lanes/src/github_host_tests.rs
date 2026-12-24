@@ -3187,3 +3187,76 @@ mod setup_api_limits {
         });
     }
 }
+
+// A person clearing the recorded pause, and releasing a task kept halted, from a PC.
+mod person_writes {
+    use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
+    use bongos_project_repo_model::authority::RecordKey;
+
+    use crate::github_host::{clear_pause_on, release_halted_on};
+    use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
+
+    fn pause_key() -> RecordKey {
+        RecordKey::Hosted(PAUSE_RECORD.to_string())
+    }
+
+    #[test]
+    fn clear_pause_deletes_the_pause_at_the_version_read() {
+        let remote = FakeRemote::default();
+        remote.put(
+            pause_key(),
+            toml::to_string(&PauseRecord {
+                until: 1_700_000_000,
+            })
+            .unwrap(),
+        );
+        let answer = smol::block_on(clear_pause_on(&remote));
+        assert_eq!(answer, Ok("the recorded pause is cleared\n".to_string()));
+        assert_eq!(remote.body(&pause_key()), None);
+        let swaps = remote.swaps.lock().clone();
+        assert_eq!(swaps.len(), 1);
+        assert_eq!(swaps[0].len(), 1);
+        assert_eq!(swaps[0][0].key, pause_key());
+        assert_eq!(swaps[0][0].body, None);
+        assert!(swaps[0][0].expected.is_some(), "at the version read");
+    }
+
+    #[test]
+    fn clear_pause_with_no_pause_says_so_and_writes_nothing() {
+        let remote = FakeRemote::default();
+        let answer = smol::block_on(clear_pause_on(&remote));
+        assert_eq!(answer, Ok("no pause recorded\n".to_string()));
+        assert!(remote.swaps.lock().is_empty());
+    }
+
+    #[test]
+    fn clear_pause_the_remote_does_not_answer_writes_nothing_and_says_why() {
+        let remote = FakeRemote::default();
+        let body = toml::to_string(&PauseRecord { until: 5 }).unwrap();
+        remote.put(pause_key(), body.clone());
+        *remote.unreachable.lock() = true;
+        let answer = smol::block_on(clear_pause_on(&remote));
+        let why = answer.unwrap_err();
+        assert!(why.starts_with("the pause was not cleared"), "{why}");
+        assert_eq!(remote.body(&pause_key()), Some(body));
+    }
+
+    #[test]
+    fn release_answers_its_text_or_the_refusal() {
+        let remote = FakeRemote::default();
+        held_halted(&remote, "t1", None);
+        held_halted(&remote, "t2", Some("fixes#3"));
+        assert_eq!(
+            smol::block_on(release_halted_on(&remote, "t1")),
+            Ok("task t1 is released; a lane takes it as any released task\n".to_string())
+        );
+        assert_eq!(task_claim(&remote, "t1").unwrap().note, None);
+        let why = smol::block_on(release_halted_on(&remote, "t2")).unwrap_err();
+        assert!(why.contains("bongos queue close fixes#3 --reason"), "{why}");
+        *remote.unreachable.lock() = true;
+        held_halted(&remote, "t3", None);
+        let why = smol::block_on(release_halted_on(&remote, "t3")).unwrap_err();
+        assert!(why.starts_with("task t3 was not released"), "{why}");
+        assert!(task_claim(&remote, "t3").unwrap().note.is_some());
+    }
+}

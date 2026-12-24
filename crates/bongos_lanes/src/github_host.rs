@@ -2376,6 +2376,97 @@ fn evidence_read(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
     })
 }
 
+/// Deletes `hosted/pause` at the version read, in one swap: the answer's text, or why nothing
+/// was written. No pause is a no-op that says so.
+pub(crate) async fn clear_pause_on(
+    state: &dyn bongos_project_repo::SharedState,
+) -> Result<String, String> {
+    let key = RecordKey::Hosted(bongos_hosted::dispatch::PAUSE_RECORD.to_string());
+    let fresh = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(|error| format!("the pause cannot be read: {error}"))?;
+    let Some(record) = fresh.get(&key) else {
+        return Ok("no pause recorded\n".to_string());
+    };
+    state
+        .swap(vec![bongos_project_repo::RecordWrite {
+            key: key.clone(),
+            expected: Some(record.version.clone()),
+            body: None,
+        }])
+        .await
+        .map_err(|error| match error {
+            bongos_project_repo::StateError::Contention { .. } => {
+                "the pause changed on the remote before it was cleared; nothing was written"
+                    .to_string()
+            }
+            error => format!("the pause was not cleared: {error}"),
+        })?;
+    log::info!("github: the recorded pause was cleared by a person");
+    Ok("the recorded pause is cleared\n".to_string())
+}
+
+/// Releases `task`, kept halted, on `state` ([`crate::remote_claims::release_halted`]): the
+/// answer's text, or why nothing was written.
+pub(crate) async fn release_halted_on(
+    state: &dyn bongos_project_repo::SharedState,
+    task: &str,
+) -> Result<String, String> {
+    let task = bongos_lanes_model::TaskId::new(task.to_string());
+    match crate::remote_claims::release_halted(state, &task).await {
+        Ok(crate::remote_claims::HaltedRelease::Released) => Ok(format!(
+            "task {task} is released; a lane takes it as any released task\n"
+        )),
+        Ok(crate::remote_claims::HaltedRelease::Refused(why)) => Err(why),
+        Err(error) => Err(format!("task {task} was not released: {error}")),
+    }
+}
+
+/// Runs `write` against the remote authority of `repo` on a thread of its own, refusing under
+/// local authority first: the `github release` and `github clear-pause` commands.
+fn remote_write(
+    repo: ProjectRepo,
+    cx: &mut App,
+    write: impl FnOnce(Arc<dyn bongos_project_repo::SharedState>) -> Result<String, String>
+    + Send
+    + 'static,
+) -> Task<Result<Value>> {
+    let remote = crate::host::remote_authority(&repo, cx);
+    cx.spawn(async move |_| {
+        if in_transaction(&repo).await {
+            bail!(AUTHORITY_REFUSAL);
+        }
+        let remote = remote?.ok_or_else(|| anyhow!(AUTHORITY_REFUSAL))?;
+        let (tx, rx) = futures::channel::oneshot::channel();
+        std::thread::spawn(move || {
+            tx.send(write(remote.state)).ok();
+        });
+        let message = rx
+            .await
+            .map_err(|_| anyhow!("the remote write ended without an answer"))?
+            .map_err(|error| anyhow!(error))?;
+        Ok(json!({ "message": message }))
+    })
+}
+
+/// `github release`: releases the payload's `task`, kept halted, for a lane to take.
+fn release_task(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    let Some(task) = payload["task"].as_str().map(str::to_string) else {
+        return Task::ready(Err(anyhow!("github release names no task")));
+    };
+    remote_write(repo, cx, move |state| {
+        smol::block_on(release_halted_on(state.as_ref(), &task))
+    })
+}
+
+/// `github clear-pause`: deletes the recorded pause of the hosted lanes.
+fn clear_pause(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
+    remote_write(repo, cx, |state| {
+        smol::block_on(clear_pause_on(state.as_ref()))
+    })
+}
+
 /// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
 /// fresh from the remote. The answer's message is `{"cancel": <bool>}`. When it exists, the fans
 /// this job placed are ended too ([`crate::fan_seam::FanSeam::cancel_all_now`]); what of that
@@ -4182,6 +4273,8 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "evidence" => return evidence_read(repo, payload, cx),
         "healing" => return healing(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
+        "release" => return release_task(repo, payload, cx),
+        "clear-pause" => return clear_pause(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),
         _ => {}
@@ -4208,7 +4301,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job or branch",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, release or clear-pause",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;
