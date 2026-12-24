@@ -2898,6 +2898,8 @@
     "status_refresh_seconds": 60,
     // Whether a hosted lane may fan its work out over several hosted jobs.
     "fan_out": true,
+    // Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
+    "job_budget": false,
     // The headless setup of a hosted project. It names no repository or owner.
     "setup": {
       // Whether the setup runs without a window.

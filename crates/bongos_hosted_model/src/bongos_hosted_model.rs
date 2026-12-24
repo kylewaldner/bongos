@@ -59,7 +59,16 @@ const SWITCH_KEYS: &[&str] = &[
     "stacking",
     "cancel",
 ];
-const CAPS_KEYS: &[&str] = &["account_jobs", "reserve_jobs", "total", "fan_out", "kind"];
+const CAPS_KEYS: &[&str] = &[
+    "account_jobs",
+    "reserve_jobs",
+    "total",
+    "fan_out",
+    "kind",
+    "hosted_jobs",
+    "fan_room",
+    "aging_minutes",
+];
 const FAN_KEYS: &[&str] = &[
     "max_branches",
     "wait_minutes",
@@ -67,6 +76,8 @@ const FAN_KEYS: &[&str] = &[
     "job_minutes",
     "poll_seconds",
     "cache",
+    "wait_policy",
+    "allow_local",
 ];
 const SELF_HEALING_KEYS: &[&str] = &[
     "enabled",
@@ -128,8 +139,29 @@ pub struct Caps {
     pub total: u32,
     /// The most jobs one fan-out may run at once.
     pub fan_out: u32,
-    /// The cap of each hosted kind, by kind name.
+    /// The cap of each hosted kind, by kind name. A kind written `{ min = N }` holds N here (its
+    /// guaranteed share); a kind written `"rest"` has no entry, so it reads as the default cap.
+    /// `shares` keeps the form as written.
     pub kinds: BTreeMap<String, u32>,
+    /// The form each written kind took, by kind name; unwritten kinds have no entry.
+    pub shares: BTreeMap<String, KindShare>,
+    /// The hosted jobs of the whole account at once; absent when the file does not write it.
+    pub hosted_jobs: Option<u32>,
+    /// The jobs kept free for fan-out branches; absent when the file does not write it.
+    pub fan_room: Option<u32>,
+    /// Minutes after which a waiting job ranks higher.
+    pub aging_minutes: u32,
+}
+
+/// How a kind takes its share of the hosted jobs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KindShare {
+    /// A fixed count of jobs.
+    Fixed(u32),
+    /// A minimum that may grow into the rest.
+    Min(u32),
+    /// Whatever the other kinds leave.
+    Rest,
 }
 
 impl Caps {
@@ -138,6 +170,7 @@ impl Caps {
     pub const DEFAULT_TOTAL: u32 = 16;
     pub const DEFAULT_FAN_OUT: u32 = 8;
     pub const DEFAULT_KIND_CAP: u32 = 1;
+    pub const DEFAULT_AGING_MINUTES: u32 = 60;
 
     /// The cap of a hosted kind: its entry, else 1.
     pub fn kind_cap(&self, name: &str) -> u32 {
@@ -156,6 +189,10 @@ impl Default for Caps {
             total: Self::DEFAULT_TOTAL,
             fan_out: Self::DEFAULT_FAN_OUT,
             kinds: BTreeMap::new(),
+            shares: BTreeMap::new(),
+            hosted_jobs: None,
+            fan_room: None,
+            aging_minutes: Self::DEFAULT_AGING_MINUTES,
         }
     }
 }
@@ -231,6 +268,28 @@ impl FanCache {
     }
 }
 
+/// What a fan-out does when no hosted job is free.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WaitPolicy {
+    /// Wait for a free job.
+    #[default]
+    Wait,
+    /// Give the jobs back and try later.
+    GiveBack,
+    /// Run the branches on the machine of the parent; needs `allow_local`.
+    Local,
+}
+
+impl WaitPolicy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WaitPolicy::Wait => "wait",
+            WaitPolicy::GiveBack => "give_back",
+            WaitPolicy::Local => "local",
+        }
+    }
+}
+
 /// The `[fan]` table: how a job fans out over hosted jobs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FanSettings {
@@ -245,6 +304,10 @@ pub struct FanSettings {
     /// How often the parent looks at its branches.
     pub poll_seconds: u32,
     pub cache: FanCache,
+    /// What happens when no hosted job is free.
+    pub wait_policy: WaitPolicy,
+    /// Whether `wait_policy = "local"` is allowed.
+    pub allow_local: bool,
 }
 
 impl Default for FanSettings {
@@ -256,6 +319,8 @@ impl Default for FanSettings {
             job_minutes: 60,
             poll_seconds: 60,
             cache: FanCache::Restore,
+            wait_policy: WaitPolicy::Wait,
+            allow_local: false,
         }
     }
 }
@@ -454,6 +519,39 @@ impl Reader<'_> {
         }
     }
 
+    /// A kind's share: a number, `{ min = N }` (N at least 1) or the string "rest".
+    fn kind_share(&mut self, path: &str, key: &str, item: &Item) -> Option<KindShare> {
+        if let Some(text) = item.as_str() {
+            let line = self.index.of(item.span());
+            self.positions.insert(path.to_string(), line);
+            if text == "rest" {
+                return Some(KindShare::Rest);
+            }
+            self.report(
+                line,
+                format!("{key} must be a number, {{ min = N }} or \"rest\", not \"{text}\""),
+            );
+            return None;
+        }
+        if let Some(table) = item.as_table_like() {
+            let line = self.index.of(item.span());
+            self.positions.insert(path.to_string(), line);
+            self.check_keys(table, &["min"], &format!("the share of {key}"));
+            let Some(min) = table.get("min") else {
+                self.report(line, format!("the share of {key} needs a \"min\""));
+                return None;
+            };
+            let value = self.number(path, "min", min)?;
+            if value == 0 {
+                let line = self.index.of(min.span());
+                self.report(line, format!("min of {key} is out of range: it must be at least 1"));
+                return None;
+            }
+            return Some(KindShare::Min(value));
+        }
+        self.number(path, key, item).map(KindShare::Fixed)
+    }
+
     fn boolean(&mut self, path: &str, key: &str, item: &Item) -> Option<bool> {
         let line = self.index.of(item.span());
         self.positions.insert(path.to_string(), line);
@@ -548,11 +646,33 @@ impl HostedSettings {
                     }
                 }
             }
+            for (key, slot) in [
+                ("hosted_jobs", &mut caps.hosted_jobs),
+                ("fan_room", &mut caps.fan_room),
+            ] {
+                if let Some(item) = table.get(key) {
+                    let path = format!("caps.{key}");
+                    if let Some(value) = reader.number(&path, key, item) {
+                        *slot = Some(value);
+                    }
+                }
+            }
+            if let Some(item) = table.get("aging_minutes") {
+                if let Some(value) = reader.number("caps.aging_minutes", "aging_minutes", item) {
+                    caps.aging_minutes = value;
+                }
+            }
             if let Some(kinds) = reader.section(table, "kind") {
                 for (name, item) in kinds.iter() {
                     let path = format!("caps.kind.{name}");
-                    if let Some(value) = reader.number(&path, name, item) {
-                        caps.kinds.insert(name.to_string(), value);
+                    if let Some(share) = reader.kind_share(&path, name, item) {
+                        match share {
+                            KindShare::Fixed(count) | KindShare::Min(count) => {
+                                caps.kinds.insert(name.to_string(), count);
+                            }
+                            KindShare::Rest => {}
+                        }
+                        caps.shares.insert(name.to_string(), share);
                     }
                 }
             }
@@ -638,6 +758,29 @@ impl HostedSettings {
                     }
                 }
             }
+            if let Some(item) = table.get("wait_policy") {
+                if let Some(text) = reader.string("fan.wait_policy", "wait_policy", item) {
+                    match text.as_str() {
+                        "wait" => fan.wait_policy = WaitPolicy::Wait,
+                        "give_back" => fan.wait_policy = WaitPolicy::GiveBack,
+                        "local" => fan.wait_policy = WaitPolicy::Local,
+                        other => {
+                            let line = index.of(item.span());
+                            reader.report(
+                                line,
+                                format!(
+                                    "wait_policy must be \"wait\", \"give_back\" or \"local\", not \"{other}\""
+                                ),
+                            );
+                        }
+                    }
+                }
+            }
+            if let Some(item) = table.get("allow_local") {
+                if let Some(value) = reader.boolean("fan.allow_local", "allow_local", item) {
+                    fan.allow_local = value;
+                }
+            }
         }
 
         if let Some(table) = reader.section(root, "self_healing") {
@@ -693,6 +836,11 @@ impl HostedSettings {
             diagnostics.sort_by_key(|diagnostic| diagnostic.line);
             Err(diagnostics)
         }
+    }
+
+    /// Whether the file wrote the key at `path` (`caps.hosted_jobs`, `fan.wait_policy`).
+    pub fn written(&self, path: &str) -> bool {
+        self.lines.0.contains_key(path)
     }
 
     /// Checks the values against each other and their ranges: positive durations and counts,
@@ -791,7 +939,37 @@ impl HostedSettings {
                 format!("fan_out ({}) is above total ({})", caps.fan_out, caps.total),
             );
         }
+        if caps.hosted_jobs == Some(0) {
+            problem(
+                &["caps.hosted_jobs"],
+                "hosted_jobs is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if caps.aging_minutes == 0 {
+            problem(
+                &["caps.aging_minutes"],
+                "aging_minutes is out of range: it must be at least 1".to_string(),
+            );
+        }
+        if let Some(hosted) = caps.hosted_jobs
+            && self.lines.0.contains_key("caps.account_jobs")
+            && hosted > caps.account_jobs
+        {
+            problem(
+                &["caps.hosted_jobs", "caps.account_jobs"],
+                format!(
+                    "hosted_jobs ({hosted}) is above account_jobs ({})",
+                    caps.account_jobs
+                ),
+            );
+        }
         let fan = &self.fan;
+        if fan.wait_policy == WaitPolicy::Local && !fan.allow_local {
+            problem(
+                &["fan.wait_policy"],
+                "wait_policy \"local\" needs allow_local = true".to_string(),
+            );
+        }
         if fan.max_branches == 0 {
             problem(
                 &["fan.max_branches"],
@@ -926,6 +1104,11 @@ max_attempts = 3
                 total: 16,
                 fan_out: 8,
                 kinds: BTreeMap::from([("implement".to_string(), 8), ("finish".to_string(), 2)]),
+                shares: BTreeMap::from([
+                    ("implement".to_string(), KindShare::Fixed(8)),
+                    ("finish".to_string(), KindShare::Fixed(2)),
+                ]),
+                ..Caps::default()
             },
             tokens: Tokens {
                 project: Some("PROJECT_TOKEN".into()),
@@ -946,6 +1129,75 @@ max_attempts = 3
         assert_eq!(parsed.caps.kind_cap("finish"), 2);
         assert_eq!(parsed.caps.kind_cap("anything"), 1);
         assert!(parsed.validate().is_empty());
+    }
+
+    #[test]
+    #[test]
+    fn hosted_budget_keys_absent_keep_today_s_values() {
+        let parsed = HostedSettings::parse("schema = 1\n").unwrap();
+        assert_eq!(parsed.caps.hosted_jobs, None);
+        assert_eq!(parsed.caps.fan_room, None);
+        assert_eq!(parsed.caps.aging_minutes, 60);
+        assert!(parsed.caps.shares.is_empty());
+        assert_eq!(parsed.fan.wait_policy, WaitPolicy::Wait);
+        assert!(!parsed.fan.allow_local);
+        assert!(!parsed.written("caps.hosted_jobs"));
+    }
+
+    #[test]
+    fn hosted_each_form_of_kind_parses() {
+        let text = "schema = 1\n[caps]\nhosted_jobs = 10\nfan_room = 2\naging_minutes = 5\n[caps.kind]\na = 3\nb = { min = 2 }\nc = \"rest\"\n";
+        let parsed = HostedSettings::parse(text).unwrap();
+        assert_eq!(parsed.caps.shares["a"], KindShare::Fixed(3));
+        assert_eq!(parsed.caps.shares["b"], KindShare::Min(2));
+        assert_eq!(parsed.caps.shares["c"], KindShare::Rest);
+        assert_eq!(parsed.caps.kind_cap("a"), 3);
+        assert_eq!(parsed.caps.kind_cap("b"), 2);
+        assert_eq!(parsed.caps.kind_cap("c"), 1);
+        assert_eq!(parsed.caps.hosted_jobs, Some(10));
+        assert_eq!(parsed.caps.fan_room, Some(2));
+        assert_eq!(parsed.caps.aging_minutes, 5);
+        assert!(parsed.written("caps.hosted_jobs"));
+        assert!(parsed.written("caps.kind.b"));
+        assert!(!parsed.written("caps.fan_room_x"));
+    }
+
+    #[test]
+    fn hosted_bad_budget_values_are_refused_at_their_line() {
+        assert_error_at(
+            "schema = 1\n[caps.kind]\nb = { min = 0 }\n",
+            3,
+            "at least 1",
+        );
+        assert_error_at("schema = 1\n[caps.kind]\nb = \"half\"\n", 3, "\"half\"");
+        assert_error_at("schema = 1\n[caps]\nhosted_jobs = 0\n", 3, "hosted_jobs");
+        assert_error_at(
+            "schema = 1\n[fan]\nwait_policy = \"sometimes\"\n",
+            3,
+            "wait_policy",
+        );
+    }
+
+    #[test]
+    fn hosted_local_wait_policy_needs_allow_local() {
+        assert_error_at(
+            "schema = 1\n[fan]\nwait_policy = \"local\"\n",
+            3,
+            "allow_local",
+        );
+        let ok = "schema = 1\n[fan]\nwait_policy = \"local\"\nallow_local = true\n";
+        assert_eq!(
+            HostedSettings::parse(ok).unwrap().fan.wait_policy,
+            WaitPolicy::Local
+        );
+    }
+
+    #[test]
+    fn hosted_jobs_above_a_written_account_jobs_is_refused() {
+        let over = "schema = 1\n[caps]\naccount_jobs = 40\nreserve_jobs = 0\nhosted_jobs = 60\n";
+        assert_error_at(over, 5, "hosted_jobs (60) is above account_jobs (40)");
+        let unwritten = "schema = 1\n[caps]\nhosted_jobs = 60\n";
+        assert!(HostedSettings::parse(unwritten).is_ok());
     }
 
     #[test]
