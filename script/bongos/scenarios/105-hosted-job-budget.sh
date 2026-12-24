@@ -27,13 +27,14 @@
 #      and the small fan's wait.
 #   5. wait policy: a `github job` whose run spreads four pages, with no dispatcher, waits past
 #      fan.wait_minutes under `wait`, says so, and no page runs on the job's own runner.
-#   6. a fix wins its start: a fix pushed by `queue push fixes` in a checkout; the pass's start carries it as its pick and the
-#      job started for that slot pulls that item, holding the pool `db`.
+#   6. a fix wins its start: a fix pushed by `queue push fixes` in a checkout; the pass's start
+#      carries it as its pick and the job started for that slot pulls that item, holding the
+#      pool `db`.
 #   7. dead hold: that job is killed; once its run is gone the pass releases its hold of `db` with
 #      a record hosted/released-db-<engine>-...
-#   8. areas: a fix pushed with `--areas billing` reaches the remote with its area, and waits for the group Invoice export, whose leaf has the area
-#      and is worked by a live hosted job (its claim active); once the leaf's claim is halted (the
-#      group parks), a pass starts the fix.
+#   8. areas: a fix pushed with `--areas billing` reaches the remote with its area, and waits for
+#      the group Invoice export, whose leaf has the area and is worked by a live hosted job (its
+#      claim active); once the leaf's claim is halted (the group parks), a pass starts the fix.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
