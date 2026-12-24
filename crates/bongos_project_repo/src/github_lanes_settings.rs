@@ -14,6 +14,10 @@ pub struct GithubLanesSettings {
     /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
     /// several hosted jobs.
     pub fan_out_checks: bool,
+    /// Whether hosted runs report their progress.
+    pub run_reporting: bool,
+    /// Whether a hosted project keeps a warm setup.
+    pub warm_setup: bool,
     /// The headless setup of a hosted project.
     pub setup: GithubLanesSetup,
 }
@@ -81,6 +85,8 @@ impl Settings for GithubLanesSettings {
                 .max(1),
             fan_out: settings.fan_out.unwrap_or(true),
             fan_out_checks: settings.fan_out_checks.unwrap_or(true),
+            run_reporting: settings.run_reporting.unwrap_or(false),
+            warm_setup: settings.warm_setup.unwrap_or(false),
             setup: {
                 let setup = settings.setup.unwrap_or_default();
                 GithubLanesSetup {
@@ -198,6 +204,28 @@ mod tests {
             !settings_from(r#"{ "github_lanes": { "enabled": true, "fan_out_checks": false } }"#)
                 .fan_out_checks
         );
+    }
+
+    #[test]
+    fn run_reporting_and_warm_setup_are_off_by_default() {
+        let content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let from_default_json = GithubLanesSettings::from_settings(&content);
+        assert!(!from_default_json.run_reporting);
+        assert!(!from_default_json.warm_setup);
+        let from_empty = settings_from(r#"{ "github_lanes": { "enabled": true } }"#);
+        assert!(!from_empty.run_reporting);
+        assert!(!from_empty.warm_setup);
+    }
+
+    #[test]
+    fn run_reporting_and_warm_setup_overrides_apply() {
+        let settings = settings_from(
+            r#"{ "github_lanes": { "enabled": true, "run_reporting": true,
+                 "warm_setup": true } }"#,
+        );
+        assert!(settings.run_reporting);
+        assert!(settings.warm_setup);
     }
 
     #[test]

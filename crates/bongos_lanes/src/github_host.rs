@@ -5170,13 +5170,20 @@ impl std::error::Error for PlanBuildError {}
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
 /// stays `unknown`.
 pub async fn load(repo: &ProjectRepo, enabled: bool) -> Result<Loaded> {
-    load_at(repo, enabled, unix_now(), None).await
+    load_warm(repo, enabled, false).await
 }
 
-/// [`load`] with the caller's clock and the alerts record read from the shared state, if any.
+/// [`load`] with the plan's `warm_setup` set from `github_lanes.warm_setup`, which the caller
+/// reads from the settings.
+pub async fn load_warm(repo: &ProjectRepo, enabled: bool, warm_setup: bool) -> Result<Loaded> {
+    load_at(repo, enabled, warm_setup, unix_now(), None).await
+}
+
+/// [`load_warm`] with the caller's clock and the alerts record read from the shared state, if any.
 pub async fn load_at(
     repo: &ProjectRepo,
     enabled: bool,
+    warm_setup: bool,
     now: u64,
     alerts_record: Option<&bongos_hosted_model::alerts::AlertsRecord>,
 ) -> Result<Loaded> {
@@ -5210,7 +5217,8 @@ pub async fn load_at(
     let profiles = profiles_at(repo, &commit).await?;
     let plan = HostedPlan::build(&project, &hosted, &lanes, &profiles)
         .map_err(PlanBuildError)?
-        .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await));
+        .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await))
+        .with_warm_setup(warm_setup);
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo

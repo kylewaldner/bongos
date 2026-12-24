@@ -239,6 +239,9 @@ pub struct HostedPlan {
     /// The branches the project's `push` triggers watch; [`HostedPlan::build`] leaves it empty,
     /// since the triggers are read from the definitions ([`HostedPlan::with_push_branches`]).
     pub push_branches: Vec<PushBranch>,
+    /// Whether the hosted setup is kept warm (`github_lanes.warm_setup`); [`HostedPlan::build`]
+    /// leaves it off, since the setting is read by the caller.
+    pub warm_setup: bool,
 }
 
 /// A reason a plan cannot be built.
@@ -606,7 +609,14 @@ impl HostedPlan {
                 .filter(|rule| !rule.ask)
                 .collect(),
             push_branches: Vec::new(),
+            warm_setup: false,
         })
+    }
+
+    /// This plan with the warm setup switch set (`github_lanes.warm_setup`).
+    pub fn with_warm_setup(mut self, warm_setup: bool) -> Self {
+        self.warm_setup = warm_setup;
+        self
     }
 
     /// This plan with the branches the project's `push` triggers watch, sorted and without
@@ -1194,6 +1204,14 @@ mod tests {
         let errors = fixture.build().unwrap_err();
         assert_eq!(errors.len(), 1, "{errors:?}");
         errors.into_iter().next().unwrap()
+    }
+
+    #[test]
+    fn warm_setup_is_off_in_a_built_plan_and_follows_the_setting() {
+        let plan = host_is_project().build().unwrap();
+        assert!(!plan.warm_setup);
+        assert!(plan.clone().with_warm_setup(true).warm_setup);
+        assert!(!plan.with_warm_setup(true).with_warm_setup(false).warm_setup);
     }
 
     #[test]
