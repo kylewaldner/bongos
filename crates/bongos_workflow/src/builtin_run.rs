@@ -136,21 +136,7 @@ pub fn register(cx: &mut gpui::App) {
 /// The primary checkout of each repository of `work.repositories` by name, kept current with the
 /// settings: where the merge reads a further repository's trusted git directory.
 fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
-    use ::settings::Settings as _;
-    fn read(cx: &gpui::App) -> BTreeMap<String, PathBuf> {
-        if bongos_work::WorkSettings::try_get(cx).is_none() {
-            return BTreeMap::new();
-        }
-        bongos_work::repositories_engine::RepositorySource::checked_out(cx)
-            .iter()
-            .map(|repository| {
-                (
-                    repository.name.clone(),
-                    bongos_work::worktrees_engine::expand_home(&repository.path),
-                )
-            })
-            .collect()
-    }
+    let read = work_checkouts;
     if cx.has_global::<::settings::SettingsStore>() {
         *checkouts.lock().unwrap_or_else(PoisonError::into_inner) = read(cx);
         let open = bongos_work::OpenProjectRepos::global(cx);
@@ -166,6 +152,24 @@ fn follow_checkouts(checkouts: Checkouts, cx: &mut gpui::App) {
         })
         .detach();
     }
+}
+
+/// The primary checkout of each repository of `work.repositories` that has one, by name, its
+/// path expanded; empty with no work settings.
+pub(crate) fn work_checkouts(cx: &gpui::App) -> BTreeMap<String, PathBuf> {
+    use ::settings::Settings as _;
+    if bongos_work::WorkSettings::try_get(cx).is_none() {
+        return BTreeMap::new();
+    }
+    bongos_work::repositories_engine::RepositorySource::checked_out(cx)
+        .iter()
+        .map(|repository| {
+            (
+                repository.name.clone(),
+                bongos_work::worktrees_engine::expand_home(&repository.path),
+            )
+        })
+        .collect()
 }
 
 /// The declared repositories that have a URL and a token, for [`crate::repo_access`].
