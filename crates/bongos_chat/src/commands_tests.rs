@@ -1736,7 +1736,7 @@ async fn test_handoff_start_shows_the_new_chat_in_the_panel(cx: &mut TestAppCont
     let (workspace, cx) = command_window(&h, cx).await;
     assert_eq!(shown(&workspace, cx), None);
     let start = workspace.update(cx, |workspace, cx| {
-        crate::commands::start_chat_for_handoff("t1", Agent::Claude, "plan", workspace, cx)
+        crate::commands::start_chat_for_handoff_shown("t1", Agent::Claude, "plan", workspace, cx)
     });
     let id = start.await.unwrap();
     wait_for(cx, "the handed-off chat shown", STARTUP, |cx| {

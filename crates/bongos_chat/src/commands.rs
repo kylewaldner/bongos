@@ -666,7 +666,19 @@ pub fn start_chat_for_handoff(
         model: None,
         layout: None,
     };
-    let start = start_chat(plan, projects, cx);
+    start_chat(plan, projects, cx)
+}
+
+/// Like `start_chat_for_handoff`, and also shows the chat in the Chats panel as `chat: new`
+/// does, before the caller sends.
+pub fn start_chat_for_handoff_shown(
+    task_id: &str,
+    agent: Agent,
+    chat_type: &str,
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> Task<Result<String, String>> {
+    let start = start_chat_for_handoff(task_id, agent, chat_type, workspace, cx);
     let this = cx.weak_entity();
     let entity_id = cx.entity_id();
     cx.spawn(async move |_, cx| {
