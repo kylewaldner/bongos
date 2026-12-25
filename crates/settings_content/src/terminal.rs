@@ -148,6 +148,54 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: off
     pub bell: Option<TerminalBell>,
+    /// Whether to inject shell integration into the shells that bongos starts, so the terminal
+    /// learns each prompt, command and working directory.
+    /// A change applies to terminals opened afterwards, not to terminals already open.
+    ///
+    /// Default: false
+    pub shell_integration: Option<bool>,
+    /// The directory a terminal starts in when no project or file decides it.
+    /// Leave it unset to use this platform's home directory.
+    ///
+    /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
+    pub home_directory: Option<String>,
+    /// Where a new terminal opens.
+    ///
+    /// Default: right_side_column
+    pub default_position: Option<TerminalPosition>,
+}
+
+/// Where a terminal opens in the window.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalPosition {
+    /// Along the bottom of the window.
+    Bottom,
+    /// A column on the right side, beside the editor.
+    #[default]
+    RightSideColumn,
+    /// A column on the left side, beside the editor.
+    LeftSideColumn,
+    /// The full height of the right side.
+    RightSideFull,
+    /// The full height of the left side.
+    LeftSideFull,
+    /// The whole window.
+    FullScreen,
 }
 
 /// Shell configuration to open the terminal with.

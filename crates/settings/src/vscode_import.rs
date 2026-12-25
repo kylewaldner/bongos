@@ -940,6 +940,9 @@ impl VsCodeSettings {
             scrollbar: None,
             scroll_multiplier: None,
             toolbar: None,
+            shell_integration: None,
+            home_directory: None,
+            default_position: None,
         })
     }
 
