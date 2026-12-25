@@ -1008,6 +1008,7 @@ struct PushTarget {
 }
 
 /// The last run of a task as the give-back read it: what its stop facts are made of.
+#[derive(Clone)]
 pub(crate) struct LastRunRead {
     pub run: String,
     pub workflow: String,
@@ -1017,12 +1018,15 @@ pub(crate) struct LastRunRead {
 /// The facts of the stop a run ended on, from its replayed state: the failure of its end (or
 /// of a step it is held on), and the stop-list item of a blocked step. `None` when the run did
 /// not stop, or its end heals by itself (a lost runner, the job time limit, a cancel, a usage
-/// limit, a stall, an overrun).
+/// limit, a stall, an overrun). With `tests` (the job's scrub, given with
+/// `github_lanes.run_reporting` on) the facts list the failing tests of the run's checks nodes,
+/// each line scrubbed; without it they list none, so a name is never filed unscrubbed.
 pub(crate) fn stop_facts_of(
     task: &str,
     last: &LastRunRead,
+    tests: Option<&Scrub>,
 ) -> Option<bongos_hosted_model::healing::StopFacts> {
-    use bongos_hosted_model::healing::{StopFacts, StopSource};
+    use bongos_hosted_model::healing::{StopExtra, StopFacts, StopSource, cap_tests};
     let state = &last.state;
     if state.cancelled {
         return None;
@@ -1044,6 +1048,13 @@ pub(crate) fn stop_facts_of(
     if StopFacts::is_automatic(&reason) {
         return None;
     }
+    let mut extra = StopExtra::default();
+    if let Some(scrub) = tests {
+        let lines = bongos_workflow_model::failing_tests::of(state);
+        if !lines.is_empty() {
+            (extra.tests, extra.tests_more) = cap_tests(lines.iter().map(|line| scrub.text(line)));
+        }
+    }
     Some(StopFacts {
         run: Some(last.run.clone()),
         workflow: Some(last.workflow.clone()),
@@ -1060,7 +1071,7 @@ pub(crate) fn stop_facts_of(
             "hosted/{}",
             bongos_hosted::evidence::evidence_name(&last.run)
         )),
-        extra: bongos_hosted_model::healing::StopExtra::default(),
+        extra,
     })
 }
 
@@ -1076,7 +1087,22 @@ pub fn run_stop_facts(run: &str, cx: &App) -> Option<bongos_hosted_model::healin
         workflow: record.workflow.clone(),
         state: lifecycle.state(run)?,
     };
-    stop_facts_of(&task, &last)
+    stop_facts_of(&task, &last, tests_scrub(cx).as_ref())
+}
+
+/// The scrub the failing tests of a stop are filed through: the job's, with
+/// `github_lanes.run_reporting` on; `None` while it is off or before `github prepare` set the
+/// scrub source, and then no test is filed.
+fn tests_scrub(cx: &App) -> Option<Scrub> {
+    tests_scrub_of(run_reporting(cx), process_scrub)
+}
+
+/// [`tests_scrub`] with the setting `reporting` and the job's `scrub`, asked for only when on.
+pub(crate) fn tests_scrub_of(
+    reporting: bool,
+    scrub: impl FnOnce() -> Result<Scrub, String>,
+) -> Option<Scrub> {
+    reporting.then(|| scrub().ok()).flatten()
 }
 
 /// The newest run of each of `tasks` in the engine's lifecycle, read for the stop facts.
@@ -1150,6 +1176,9 @@ struct HostGiveBack {
     run_id: Option<String>,
     /// The last run of each task, for [`GiveBackSeams::stop_facts`].
     last_runs: BTreeMap<String, LastRunRead>,
+    /// The scrub the stop facts' failing tests go through ([`stop_facts_of`]); `None` with
+    /// `github_lanes.run_reporting` off or no scrub source, and then no test is listed.
+    tests_scrub: Option<Scrub>,
     /// The sink a halted or deferred job's stop is filed through; `None` while self-healing is
     /// off or no sink can be made, and then no stop is filed.
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
@@ -1187,7 +1216,7 @@ impl GiveBackSeams for HostGiveBack {
     }
 
     fn stop_facts(&mut self, task: &str) -> Option<bongos_hosted_model::healing::StopFacts> {
-        stop_facts_of(task, self.last_runs.get(task)?)
+        stop_facts_of(task, self.last_runs.get(task)?, self.tests_scrub.as_ref())
     }
 
     fn files_stops(&self) -> bool {
@@ -1412,6 +1441,7 @@ pub(crate) fn give_back_over(
     held: Result<Option<Held>, String>,
     kept: BTreeMap<String, crate::remote_claims::KeptState>,
     last_runs: BTreeMap<String, LastRunRead>,
+    tests_scrub: Option<Scrub>,
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
     triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
     evidence: Option<GiveBackEvidence>,
@@ -1434,6 +1464,7 @@ pub(crate) fn give_back_over(
         wants_dispatch: false,
         run_id: None,
         last_runs,
+        tests_scrub,
         sink,
         triggers,
         evidence,
@@ -1585,6 +1616,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             (targets, kept)
         });
         let last_runs = cx.update(|cx| last_runs_of(&tasks, cx));
+        let tests_scrub = cx.update(|cx| tests_scrub(cx));
         // Stops are filed only with self-healing on; off, no sink is even asked for.
         let sink = if settings.self_healing.enabled {
             cx.update(|cx| {
@@ -1627,6 +1659,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         let mut seams = HostGiveBack {
             evidence,
             last_runs,
+            tests_scrub,
             remote,
             lane,
             held,
@@ -2018,6 +2051,8 @@ pub(crate) struct EvidenceSource {
     pub last: LastRunRead,
     pub run_toml: Option<std::path::PathBuf>,
     pub events: Option<std::path::PathBuf>,
+    /// Whether the record lists the run's failing tests (`github_lanes.run_reporting`).
+    pub run_reporting: bool,
 }
 
 /// The source of the run `run` in the engine's lifecycle; `None` when the engine does not know it.
@@ -2039,12 +2074,14 @@ fn evidence_source_of(run: &str, cx: &App) -> Option<EvidenceSource> {
         events: lifecycle
             .current_attempt_dir(run)
             .map(|dir| dir.join(bongos_workflow::runtime::EVENTS_FILE)),
+        run_reporting: run_reporting(cx),
     })
 }
 
 /// The plain facts of `source`'s run, read now: its failure (of its end, or of a step it is held
-/// on) and blocked stop item, the text of its `run.toml` and the lines of its events. A file
-/// that cannot be read is empty.
+/// on) and blocked stop item, the text of its `run.toml`, the lines of its events and, with
+/// `github_lanes.run_reporting` on, the failing tests of its checks nodes. A file that cannot be
+/// read is empty.
 pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
     let state = &source.last.state;
     let failure = match &state.ended {
@@ -2077,6 +2114,11 @@ pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
             .filter(|line| !line.trim().is_empty())
             .map(str::to_string)
             .collect(),
+        failing_tests: if source.run_reporting {
+            bongos_workflow_model::failing_tests::of(state)
+        } else {
+            Vec::new()
+        },
     }
 }
 
