@@ -841,7 +841,19 @@ impl ChecksEngine {
         request: RunChecksRequest,
         cx: &mut Context<Self>,
     ) -> Result<Task<RunReport>, Refusal> {
-        let prepared = self.prepare_run(&request, cx)?;
+        self.start_by(request, None, cx)
+    }
+
+    /// [`Self::start`] with the run's slice reruns fitting before `rerun_by`
+    /// ([`PreparedRun::rerun_by`]): a local checks node's `max_minutes` from its try's start.
+    pub fn start_by(
+        &mut self,
+        request: RunChecksRequest,
+        rerun_by: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<RunReport>, Refusal> {
+        let mut prepared = self.prepare_run(&request, cx)?;
+        prepared.rerun_by = rerun_by;
         let plan = self.plan(request, prepared, cx)?;
         Ok(self.launch(plan, cx))
     }

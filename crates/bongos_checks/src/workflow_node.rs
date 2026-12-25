@@ -39,7 +39,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bongos_checks_model::bundle::{BundleOutput, EvidenceBundle, Fit};
 use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
@@ -100,6 +100,9 @@ pub struct NodeJob {
     pub tree: TreeKind,
     /// The check set a run without a task runs, from `with.set`.
     pub set: Option<String>,
+    /// The node's own `max_minutes`, when it sets one: a local try's slice reruns must fit
+    /// before that long after the try starts ([`PreparedRun::rerun_by`]).
+    pub max_minutes: Option<u32>,
 }
 
 impl NodeJob {
@@ -141,6 +144,7 @@ impl NodeJob {
             repeat: with.repeat,
             tree: with.tree,
             set: with.set,
+            max_minutes: node.settings.max_minutes,
         })
     }
 
@@ -167,7 +171,15 @@ impl NodeJob {
             repeat: with.repeat,
             tree: with.tree,
             set: with.set,
+            max_minutes: job.max_minutes,
         })
+    }
+
+    /// The time the slice reruns of a try started at `now` must fit before: `now` plus the
+    /// node's `max_minutes`, or `None` when it sets none (or the sum overflows the clock).
+    pub fn rerun_by(&self, now: Instant) -> Option<Instant> {
+        let minutes = self.max_minutes?;
+        now.checked_add(Duration::from_secs(u64::from(minutes) * 60))
     }
 
     /// Whether the run has parameters, so its records satisfy nothing.
@@ -667,7 +679,7 @@ impl DetachedBuiltin for ChecksNode {
         cx.spawn(async move |cx| {
             // The cut, on the engine's clock: a slice's new tests are rerun only when their
             // reruns fit before it.
-            prepared.rerun_by = Some(clock.now() + limit);
+            prepared.rerun_by = clock.now().checked_add(limit);
             let mut timer = clock.sleep(limit).fuse();
             let mut cut = false;
             let mut results: Vec<CheckResult> = Vec::new();
@@ -1148,6 +1160,9 @@ struct Job {
     repeat_index: u32,
     /// The results of the repeats that ended.
     results: Vec<CheckResult>,
+    /// When the try's slice reruns must have ended: its `max_minutes` from its start, on the
+    /// engine's clock ([`NodeJob::rerun_by`]).
+    rerun_by: Option<Instant>,
 }
 
 /// The main-thread side of [`ChecksNode`].
@@ -1176,12 +1191,19 @@ impl Worker {
         match message {
             Message::Start(job) => {
                 if !self.is_stopped(&job.try_id()) {
+                    // The try's time limit starts now, however long it waits to launch.
+                    let rerun_by = self
+                        .engine
+                        .read_with(cx, |engine, _| job.rerun_by(engine.clock.now()))
+                        .ok()
+                        .flatten();
                     self.pending.push(Job {
                         job,
                         task_id: None,
                         prepared: None,
                         repeat_index: 1,
                         results: Vec::new(),
+                        rerun_by,
                     });
                 }
                 self.pump(cx);
@@ -1317,8 +1339,12 @@ impl Worker {
             let request = job.job.request(&task_id, job.repeat_index);
             let report = match &job.prepared {
                 // A refusal of a prepared run comes in its report, which `ended` reads.
-                Some(prepared) => engine.run_prepared(request, prepared.clone(), cx),
-                None => match engine.start(request, cx) {
+                Some(prepared) => {
+                    let mut prepared = prepared.clone();
+                    prepared.rerun_by = prepared.rerun_by.or(job.rerun_by);
+                    engine.run_prepared(request, prepared, cx)
+                }
+                None => match engine.start_by(request, job.rerun_by, cx) {
                     Ok(report) => report,
                     Err(refusal) => return refused(&refusal, job.job.set.as_deref()),
                 },
