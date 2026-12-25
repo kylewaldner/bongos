@@ -72,6 +72,7 @@ use crate::queue_links::{
     LINKS_OFF, LinkRefusal, LinkTasks, Links, TasksSource, add_links, link_refusal,
 };
 use crate::remote_queues::{QueueRecord, RemoteQueueStore};
+use crate::scope_facts::{GraphScopeFacts, ScopeFacts};
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
 pub const QUEUE_WORK: &str = "queue";
@@ -1629,6 +1630,8 @@ pub struct Queues {
     fix_scope_on: bool,
     /// The pick graph task links resolve against; with none only items can be linked.
     tasks: Option<TasksSource>,
+    /// The facts system filers place a fix by; `None` is the graph of `tasks`.
+    scope_facts: Option<Arc<dyn ScopeFacts>>,
     /// The stops an item folded into by a dedupe push keeps.
     stops_kept: usize,
     /// The attempts at an item of a queue that sets no `max_attempts`, and the failures kept.
@@ -1643,6 +1646,7 @@ impl Queues {
             links_on: false,
             fix_scope_on: false,
             tasks: None,
+            scope_facts: None,
             stops_kept: bongos_pools_model::STOPS_KEPT,
             limits: QueueLimits::default(),
         }
@@ -2465,6 +2469,20 @@ impl Queues {
     /// Whether the setting `queues.fix_scope` was on when these queues were made.
     pub fn fix_scope_on(&self) -> bool {
         self.fix_scope_on
+    }
+
+    /// The facts system filers place a fix by: those set with [`Queues::set_scope_facts`], else
+    /// the pick graph of these queues' task source.
+    pub fn scope_facts(&self) -> Arc<dyn ScopeFacts> {
+        match &self.scope_facts {
+            Some(facts) => facts.clone(),
+            None => Arc::new(GraphScopeFacts::new(self.tasks.clone())),
+        }
+    }
+
+    /// Replaces the scope facts of these queues with `facts`; `None` restores the default.
+    pub fn set_scope_facts(&mut self, facts: Option<Arc<dyn ScopeFacts>>) {
+        self.scope_facts = facts;
     }
 
     /// The pick graph the task source gives now, if there is a source and it has a graph.
