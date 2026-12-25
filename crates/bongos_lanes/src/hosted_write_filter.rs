@@ -16,15 +16,17 @@
 //! A hosted job with no project token has nothing to land records in or read them from:
 //! [`install_without_token`] sets a sink and a source that refuse [`RECORDS_NEED_TOKEN`].
 
-use std::sync::Arc;
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 
 use bongos_hosted::scrub::Scrub;
+use bongos_pools_model::ItemScrub;
 use bongos_project_repo_model::records::LogName;
 use bongos_workflow::project_writes::{
     HostedWriteFilter, RecordAppend, RecordReceipt, RecordRefusal, RecordSink, RecordsSource,
     set_record_sink, set_records_source, set_write_filter,
 };
-use gpui::{App, Task};
+use gpui::{App, Global, Task};
 use serde_json::Value;
 
 /// Why a record append or read is refused on a hosted job with no project token.
@@ -104,7 +106,82 @@ pub fn install_without_token(cx: &mut App) {
     set_records_source(Arc::new(NoTokenRecords), cx);
 }
 
-/// Scrubs this process's writes with `scrub` from now on.
+/// Scrubs this process's writes with `scrub` from now on. The text of a queue item is scrubbed
+/// of secrets too (through [`item_scrub`]); each observer of [`on_item_scrub`] is told after the
+/// slot holds it.
 pub fn install(scrub: Scrub, cx: &mut App) {
+    let item_scrub: Arc<dyn ItemScrub> = Arc::new(SecretsItemScrub(scrub.clone()));
     set_write_filter(Arc::new(ScrubWriteFilter::new(scrub)), cx);
+    let slot = item_scrub_slot(cx);
+    slot.set(Some(item_scrub.clone()));
+    let observers = std::mem::take(&mut cx.default_global::<ItemScrubObservers>().0);
+    let mut kept = Vec::with_capacity(observers.len());
+    for observer in observers {
+        if observer(&item_scrub, cx) {
+            kept.push(observer);
+        }
+    }
+    // Observers added while these ran follow the kept ones; the ones that answered false go.
+    let added = std::mem::take(&mut cx.default_global::<ItemScrubObservers>().0);
+    kept.extend(added);
+    cx.default_global::<ItemScrubObservers>().0 = kept;
+}
+
+/// Scrubs the text of a queue item of the hosted job of secrets only: a repository name in a
+/// field stays as written, as in a record's fields.
+struct SecretsItemScrub(Scrub);
+
+impl ItemScrub for SecretsItemScrub {
+    fn text(&self, s: &str) -> String {
+        self.0.secrets(s)
+    }
+}
+
+/// Where this process keeps the scrub of queue items: empty until [`install`], and on the desktop
+/// always. Clones share the one slot, so a reader made before `install` sees what it sets.
+#[derive(Clone, Default)]
+pub struct ItemScrubSlot(Arc<Mutex<Option<Arc<dyn ItemScrub>>>>);
+
+impl Global for ItemScrubSlot {}
+
+impl ItemScrubSlot {
+    fn set(&self, scrub: Option<Arc<dyn ItemScrub>>) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = scrub;
+    }
+
+    /// The scrub now, if one is set.
+    pub fn get(&self) -> Option<Arc<dyn ItemScrub>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+/// The slot of this process, made when first asked for.
+pub fn item_scrub_slot(cx: &mut App) -> ItemScrubSlot {
+    cx.default_global::<ItemScrubSlot>().clone()
+}
+
+/// The scrub of queue items now: `None` on the desktop, and on a hosted job before [`install`].
+pub fn item_scrub(cx: &App) -> Option<Arc<dyn ItemScrub>> {
+    cx.try_global::<ItemScrubSlot>()?.get()
+}
+
+/// What is told the item scrub when [`install`] sets it; answers whether to be told again (a
+/// `false` drops it, for an observer whose store is gone).
+pub type ItemScrubObserver = Rc<dyn Fn(&Arc<dyn ItemScrub>, &mut App) -> bool>;
+
+#[derive(Default)]
+struct ItemScrubObservers(Vec<ItemScrubObserver>);
+
+impl Global for ItemScrubObservers {}
+
+/// Tells `observer` the item scrub each time [`install`] sets it (not the scrub already set: read
+/// that with [`item_scrub`]).
+pub fn on_item_scrub(observer: ItemScrubObserver, cx: &mut App) {
+    cx.default_global::<ItemScrubObservers>().0.push(observer);
 }

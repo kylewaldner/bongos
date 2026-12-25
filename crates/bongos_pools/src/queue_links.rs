@@ -24,7 +24,10 @@ use std::sync::Arc;
 use bongos_lanes::GraphFacts;
 use bongos_lanes_model::{LiveFacts, PickGraph, from_work_tree};
 use bongos_pools_model::links::{TaskFacts, item_name};
-use bongos_pools_model::{Item, ItemState, Link, LinkKind, QUEUES_NAMESPACE, Stamp, check_links};
+use bongos_pools_model::{
+    Item, ItemParts, ItemScrub, ItemState, Link, LinkKind, QUEUES_NAMESPACE, Stamp, check_links,
+    scrub_item_parts,
+};
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::DefinitionTree;
 use bongos_work_model::store::WorkTree;
@@ -90,6 +93,26 @@ impl Links {
         }
         if item.scope.is_none() {
             item.scope = self.scope.clone();
+        }
+    }
+
+    /// These links with `scrub` applied to the texts they give an item: its areas, paths and
+    /// scope note. What the links name (`before`, `after`) is a reference, not text.
+    pub fn scrubbed(&self, scrub: &dyn ItemScrub) -> Links {
+        let parts = scrub_item_parts(
+            scrub,
+            ItemParts {
+                fields: BTreeMap::new(),
+                areas: self.areas.clone(),
+                paths: self.paths.clone(),
+                scope: self.scope.clone(),
+            },
+        );
+        Links {
+            areas: parts.areas,
+            paths: parts.paths,
+            scope: parts.scope,
+            ..self.clone()
         }
     }
 
