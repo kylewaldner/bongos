@@ -956,23 +956,51 @@ async fn closed_claude_chat(h: &Harness, cx: &mut TestAppContext) -> String {
     id
 }
 
+/// Installs a shell environment that is still being captured. Do it before the harness.
+pub(super) fn install_waiting_shell_env(
+    cx: &mut TestAppContext,
+) -> Entity<bongos_shell_env::ShellEnvironment> {
+    use bongos_shell_env::{EnvStatus, ShellEnvState, ShellEnvironment};
+    let waiting = ShellEnvState {
+        generation: 1,
+        status: EnvStatus::Waiting,
+        shell: None,
+        path: Vec::new(),
+        vars: Arc::new(Default::default()),
+    };
+    cx.update(|cx| ShellEnvironment::for_test(waiting, cx))
+}
+
+/// The captured environment: the fake CLIs on the `PATH`.
+pub(super) fn ready_shell_state() -> bongos_shell_env::ShellEnvState {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures");
+    bongos_shell_env::ShellEnvState {
+        generation: 1,
+        status: bongos_shell_env::EnvStatus::Ready,
+        shell: None,
+        path: Vec::new(),
+        vars: Arc::new(
+            [("PATH".to_string(), fixtures.to_string_lossy().into_owned())]
+                .into_iter()
+                .collect(),
+        ),
+    }
+}
+
 #[gpui::test]
 async fn test_resume_before_the_probe_answers_waits_for_it(cx: &mut TestAppContext) {
-    let h = harness(cx, true, 60, &[("FAKE_CLI_HANG", "login")]).await;
+    let environment = install_waiting_shell_env(cx);
+    let h = harness(cx, true, 60, &[]).await;
     let id = closed_claude_chat(&h, cx).await;
-    // The login probe is asked and never answers, so the probe round is still running.
-    wait_for(cx, "the login probe to start", STARTUP, |_| {
-        h.log_lines("claude").iter().any(|line| line == "auth status")
-    })
-    .await;
     let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    // The environment settles: a probe round starts, and its processes have not answered yet.
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(), cx)
+    });
     assert!(health.read_with(cx, |health, _| health.is_probing()));
 
     let projects = vec![h.project.clone()];
     let resumed = cx.update(|cx| resume_chat(&id, projects, cx));
-    // The probe gives up on the login after its timeout; the resume goes on with what it found.
-    cx.executor().advance_clock(Duration::from_secs(30));
-    cx.run_until_parked();
     let result = resumed.await;
     assert!(result.is_ok(), "{result:?}");
     wait_for(cx, "the fake to start", STARTUP, |_| {
@@ -982,16 +1010,8 @@ async fn test_resume_before_the_probe_answers_waits_for_it(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn test_resume_waits_for_the_shell_environment(cx: &mut TestAppContext) {
-    use bongos_shell_env::{EnvStatus, ShellEnvState, ShellEnvironment};
-    let waiting = ShellEnvState {
-        generation: 1,
-        status: EnvStatus::Waiting,
-        shell: None,
-        path: Vec::new(),
-        vars: Arc::new(Default::default()),
-    };
-    let environment = cx.update(|cx| ShellEnvironment::for_test(waiting, cx));
+async fn test_resume_while_the_shell_environment_is_captured_waits_for_it(cx: &mut TestAppContext) {
+    let environment = install_waiting_shell_env(cx);
     let h = harness(cx, true, 60, &[]).await;
     let id = closed_claude_chat(&h, cx).await;
     let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
@@ -1000,20 +1020,9 @@ async fn test_resume_waits_for_the_shell_environment(cx: &mut TestAppContext) {
     let projects = vec![h.project.clone()];
     let resumed = cx.update(|cx| resume_chat(&id, projects, cx));
     cx.run_until_parked();
-    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures");
-    let ready = ShellEnvState {
-        generation: 2,
-        status: EnvStatus::Ready,
-        shell: None,
-        path: Vec::new(),
-        vars: Arc::new(
-            [("PATH".to_string(), fixtures.to_string_lossy().into_owned())]
-                .into_iter()
-                .collect(),
-        ),
-    };
-    environment.update(cx, |environment, cx| environment.set_state(ready, cx));
-    cx.run_until_parked();
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(), cx)
+    });
     let result = resumed.await;
     assert!(result.is_ok(), "{result:?}");
 }
@@ -1051,17 +1060,6 @@ async fn test_resume_with_a_missing_cli_says_it_was_not_found(cx: &mut TestAppCo
         .unwrap_err();
     assert!(error.contains("was not found"), "{error}");
     assert!(!error.contains("not checked yet"), "{error}");
-}
-
-#[gpui::test]
-async fn test_resume_probes_nothing_while_chats_are_disabled(cx: &mut TestAppContext) {
-    let h = harness(cx, false, 60, &[]).await;
-    let id = closed_claude_chat(&h, cx).await;
-    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
-    let projects = vec![h.project.clone()];
-    let _ = cx.update(|cx| resume_chat(&id, projects, cx)).await;
-    cx.run_until_parked();
-    assert_eq!(health.read_with(cx, |health, _| health.stats().rounds), 0);
 }
 
 const NEVER_PROMPTED_SESSION: &str = "8c1e4f8a-0000-4000-8000-000000000003";

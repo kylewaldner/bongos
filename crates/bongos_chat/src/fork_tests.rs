@@ -14,8 +14,8 @@ use bongos_chat_model::{
 use gpui::TestAppContext;
 
 use crate::commands_tests::{
-    add_tasks, answer, command_window, dispatch, has_modal, records_in, show_chat, shown,
-    toast_shown,
+    add_tasks, answer, command_window, dispatch, has_modal, install_waiting_shell_env,
+    ready_shell_state, records_in, show_chat, shown, toast_shown,
 };
 use crate::fork::{ForkRequest, ForkTarget, Forked, fork_chat, fork_label};
 use crate::runtime_tests::{Harness, STARTUP, claude_caps, codex_caps, harness, wait_for, write};
@@ -128,28 +128,23 @@ fn spec_scope(h: &Harness) -> PathBuf {
 
 #[gpui::test]
 async fn test_a_fork_before_the_probe_answers_waits_for_it(cx: &mut TestAppContext) {
-    let h = harness(cx, true, 60, &[("FAKE_CLI_HANG", "login")]).await;
-    cx.update(|cx| ChatRuntime::set_global(h.runtime.clone(), cx));
-    wait_for(cx, "the task in the tree", STARTUP, |cx| {
-        h.work.read_with(cx, |work, _| {
-            work.snapshot()
-                .is_some_and(|tree| tree.task_by_id("t1").is_some())
-        })
-    })
-    .await;
+    let environment = install_waiting_shell_env(cx);
+    let h = ready(cx).await;
     let source = source(&h, Agent::Claude, cx, |_| {}).await;
-    // The login probe is asked and never answers, so the probe round is still running.
-    wait_for(cx, "the login probe to start", STARTUP, |_| {
-        h.log_lines("claude").iter().any(|line| line == "auth status")
-    })
-    .await;
-    let projects = vec![h.project.clone()];
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    // The environment settles: a probe round starts, and its processes have not answered yet.
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(), cx)
+    });
+    assert!(health.read_with(cx, |health, _| health.is_probing()));
+
     let mut asked = request(&source, ForkTarget::SameScope);
     asked.caps = None;
-    let forked = cx.update(|cx| fork_chat(asked, projects, cx));
-    cx.executor().advance_clock(std::time::Duration::from_secs(30));
-    cx.run_until_parked();
-    let result = forked.await.map(|forked| forked.chat_id);
+    let projects = vec![h.project.clone()];
+    let result = cx
+        .update(|cx| fork_chat(asked, projects, cx))
+        .await
+        .map(|forked| forked.chat_id);
     assert!(result.is_ok(), "{result:?}");
 }
 
