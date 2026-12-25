@@ -305,9 +305,10 @@ on_landing = false
 url = "$CODE_B_URL"
 token = "DEMO_TOKEN"
 TOML
+  # The top task has an id of its own, as in a project the product made.
   cat >"$SEED_B/definitions/task.toml" <<TOML
 schema = 1
-id = "$project_id"
+id = "$(new_id)"
 goal = "Ledger Sweep"
 kind = "other"
 created = $(iso_now)
@@ -843,7 +844,7 @@ build_seed_a() {
   project_id=$(new_id)
   TASK_A_ID=$(new_id)
   printf 'schema = 1\nid = "%s"\ntitle = "Greenhouse"\nrepositories = ["greenhouse"]\n\n[rebalance]\non_landing = false\n' "$project_id" >"$SEED_A/definitions/project.toml"
-  printf 'schema = 1\nid = "%s"\ngoal = "Greenhouse"\nkind = "other"\ncreated = %s\n' "$project_id" "$(iso_now)" >"$SEED_A/definitions/task.toml"
+  printf 'schema = 1\nid = "%s"\ngoal = "Greenhouse"\nkind = "other"\ncreated = %s\n' "$(new_id)" "$(iso_now)" >"$SEED_A/definitions/task.toml"
   mkdir -p "$SEED_A/definitions/tasks/potting-bench"
   cat >"$SEED_A/definitions/tasks/potting-bench/task.toml" <<TOML
 schema = 1
@@ -1073,6 +1074,18 @@ for row in sorted(db.execute("select * from tasks").fetchall(), key=repr):
 PY
 }
 
+# seed_task_row: gives Potting bench a state row (open, a branch named, never started), so the
+# runs have a task row they could change.
+seed_task_row() {
+  python3 -I - "$STATE_DB" "$TASK_A_ID" <<'PY'
+import sqlite3, sys
+db = sqlite3.connect(sys.argv[1], timeout=30)
+state = 'status = "open"\nbranch = "potting-bench"\nbase = "main"\n'
+db.execute("insert or replace into tasks (id, state_toml) values (?, ?)", (sys.argv[2], state))
+db.commit()
+PY
+}
+
 # no_filing_pending: the project state holds no pending flaky filing (see scenario 101).
 no_filing_pending() {
   python3 -I - "$STATE_DB" <<'PY'
@@ -1130,7 +1143,9 @@ poll 90 "the clone in $PROJ_A" test -d "$REPO_A/.git"
 poll 60 "the state store of $PROJ_A" test -f "$STATE_DB"
 cli_ok "$PROJ_A" queue list --json
 jq_true 'd["schema"] == "queue-items 1" and I == []' || fail "the queues are not empty at the start: $(cat "$CLI_OUT")"
+seed_task_row
 TASK_ROWS_BEFORE=$(task_rows)
+grep -qF "$TASK_A_ID" <<<"$TASK_ROWS_BEFORE" || fail "Potting bench has no task row before the runs: $TASK_ROWS_BEFORE"
 TASKS_TREE_BEFORE=$(git -C "$REPO_A" rev-parse main:definitions/tasks)
 say "smoke: Greenhouse added in $PROJ_A; $(printf '%s' "$TASK_ROWS_BEFORE" | grep -c . || true) task rows in its state"
 

@@ -609,3 +609,33 @@ async fn removing_the_entry_makes_the_same_failure_count_against_the_next_subjec
         )]
     );
 }
+
+#[gpui::test]
+async fn a_run_s_task_and_writer_come_from_the_repository_it_was_placed_in(
+    cx: &mut TestAppContext,
+) {
+    // As in a project the product made: the run's subject (its top task `p1`) has another id
+    // than the repository, and no lookup by the task finds the repository.
+    let world = World::new(cx, true);
+    add_sets(&world, &SETS);
+    *world.runs.project_run.borrow_mut() =
+        Some(facts(Some(world.tree.clone()), Some(world.tree.clone())));
+    assert_ne!(world.repo.location().id, PROJECT);
+    let task_and_writer = |world: &World, cx: &mut TestAppContext| {
+        world.engine.read_with(cx, |engine, cx| {
+            engine
+                .run_task_and_writer(RUN, Some("docs"), cx)
+                .map(|(task, _)| task.project.location().id.clone())
+        })
+    };
+    assert!(matches!(
+        task_and_writer(&world, cx),
+        Err(Refusal::NotPrepared { .. })
+    ));
+
+    *world.runs.placed.borrow_mut() = Some(world.repo.clone());
+    assert_eq!(
+        task_and_writer(&world, cx),
+        Ok(world.repo.location().id.clone())
+    );
+}

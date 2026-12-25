@@ -111,6 +111,8 @@ pub(crate) struct FakeRuns {
     pub(crate) branch: RefCell<Option<PathBuf>>,
     /// What every project run works on.
     pub(crate) project_run: RefCell<Option<ProjectRunTree>>,
+    /// The project repository the engine placed every run in.
+    pub(crate) placed: RefCell<Option<ProjectRepo>>,
     /// The task every run works on when set, in place of `l1`: `Some(None)` is no task.
     pub(crate) task: RefCell<Option<Option<String>>>,
     /// The workflow every run runs, when set.
@@ -141,6 +143,10 @@ impl RunWorktrees for FakeRuns {
 
     fn project_run(&self, _: &str, _: &gpui::App) -> Option<ProjectRunTree> {
         self.project_run.borrow().clone()
+    }
+
+    fn project_of_run(&self, _: &str, _: &gpui::App) -> Option<ProjectRepo> {
+        self.placed.borrow().clone()
     }
 
     fn workflow_of(&self, _: &str, _: &gpui::App) -> Option<String> {
@@ -356,12 +362,14 @@ impl World {
         self.source.open.set(true);
     }
 
-    /// Opens the world's project as the repository of project task `task_id`.
+    /// Opens the world's project as the repository of project task `task_id`, and the one the
+    /// engine placed every run in.
     pub(crate) fn open_project_task(&self, task_id: &str) {
         self.source
             .project_tasks
             .borrow_mut()
             .insert(task_id.to_string(), self.repo.clone());
+        *self.runs.placed.borrow_mut() = Some(self.repo.clone());
     }
 
     /// Changes what the engine knows of task `l1`.
