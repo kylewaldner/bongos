@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_engine_host::{EngineAccess, HostCommands};
+use bongos_pools_model::scope::ScopeSource;
 use bongos_pools_model::{ItemState, PoolKind};
 use bongos_project_repo::StateWriter;
 use bongos_workflow::RunStatus;
@@ -124,6 +125,18 @@ fn a_push_stores_its_areas_and_its_paths() {
     let stored = items(&writer);
     assert_eq!(stored[0].areas, ["editor", "ui"]);
     assert_eq!(stored[0].paths, ["crates/foo/**"]);
+    assert_eq!(stored[0].scope, Some(ScopeSource::Given));
+    assert_eq!(stored[0].scope.as_ref().unwrap().to_string(), "areas given");
+    // A push that names neither list notes that none were given.
+    push(&queues, "y", None, false);
+    let stored = items(&writer);
+    assert!(stored[1].areas.is_empty() && stored[1].paths.is_empty());
+    assert_eq!(
+        stored[1].scope,
+        Some(ScopeSource::Unknown {
+            why: "none were given".to_string()
+        })
+    );
     let sent: QueueCommand = serde_json::from_value(json!({
         "verb": "push", "queue": "fixes", "areas": ["a"], "paths": ["p/**"],
     }))

@@ -1444,10 +1444,7 @@ impl WorkflowEngine {
         &self,
         run: &str,
         node: &NodeKey,
-        queue: String,
-        fields: std::collections::BTreeMap<String, String>,
-        before: Vec<String>,
-        after: Vec<String>,
+        args: crate::project_writes::QueuePushArgs,
         cx: &mut App,
     ) -> gpui::Task<Result<crate::builtin_queue_push::PushOutcome, bongos_workflow_model::Failure>>
     {
@@ -1464,10 +1461,12 @@ impl WorkflowEngine {
                 workflow: binding.workflow.clone(),
                 key: node.clone(),
                 unattended: binding.setup.facts.unattended,
-                queue,
-                fields,
-                before,
-                after,
+                queue: args.queue,
+                fields: args.fields,
+                before: args.before,
+                after: args.after,
+                areas: args.areas,
+                paths: args.paths,
             },
             cx,
         )
