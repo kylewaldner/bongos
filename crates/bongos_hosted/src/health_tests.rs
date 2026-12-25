@@ -2312,6 +2312,47 @@ fn the_firing_record_stays_while_the_claim_does_so_a_later_pass_folds_into_the_i
 }
 
 #[test]
+fn an_unknown_answer_keeps_the_firing_record_so_the_next_pass_ends_with_one_item() {
+    let read = Read::default()
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0;
+    let mut fake = limit_fake(&read);
+
+    // The provider cannot say how run 6502 ended: the claim is held, and so is its firing record.
+    let unknown = healing_pass();
+    unknown.forge.push_run_view(Err(ForgeError::Offline));
+    let first = unknown.run(&mut fake, &read);
+    assert!(first.gave_back.is_empty());
+    assert!(fake.filed.is_empty());
+    assert_eq!(
+        first.keep_firings.iter().copied().collect::<Vec<_>>(),
+        [6502]
+    );
+    assert!(
+        finished_firings(&read, &[], &first.keep_firings).is_empty(),
+        "the record of the held claim is not deleted"
+    );
+
+    // The next pass learns the run was cut at the limit: the time limit's facts, one item, a cede.
+    let second = timed_out_pass().run(&mut fake, &read);
+    assert_eq!(fake.writes(), vec!["file t1", "cede"]);
+    assert_eq!(
+        fake.filed[0].0.signature(),
+        trigger_stop(Some("t1")).signature()
+    );
+    assert!(second.keep_firings.is_empty());
+    let folded = fake
+        .queue
+        .as_mut()
+        .unwrap()
+        .file(&trigger_stop(Some("t1")))
+        .unwrap();
+    assert_eq!((folded.item.as_str(), folded.new), ("fixes#1", false));
+    assert_eq!(queue_items(&fake), 1);
+}
+
+#[test]
 fn the_firing_record_is_released_with_the_claim() {
     let read = Read::default()
         .claimed("t1", "6502", Some(&prev_note(2)))
