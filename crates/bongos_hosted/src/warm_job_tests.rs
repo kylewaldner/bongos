@@ -684,6 +684,8 @@ impl Runner {
     fn new(profile: &str, files: &[(&str, &str)]) -> Self {
         let temp = tempfile::tempdir().unwrap();
         let base = fs::canonicalize(temp.path()).unwrap();
+        // `{base}` in the profile text is the temporary folder that holds `HOME` and the state.
+        let profile = profile.replace("{base}", &base.display().to_string());
         let home = base.join("home");
         let project = base.join("project");
         let folder = project.join("definitions/profiles/ci");
@@ -821,26 +823,36 @@ fn a_planted_secret_and_a_git_variable_are_absent_from_a_steps_environment() {
 #[test]
 fn a_secret_bound_step_is_refused_and_nothing_runs() {
     let profile = format!(
-        "{SCHEMA_LINE}[[variable]]\nname = \"API_KEY\"\nscope = \"env\"\nsecret = \"API_SECRET\"\n\
+        "{SCHEMA_LINE}[warm]\nrun = \"true\"\ninstall = [\"before\", \"vars\"]\n\
+[[variable]]\nname = \"API_KEY\"\nscope = \"env\"\nsecret = \"API_SECRET\"\n\
 [[install]]\nid = \"before\"\nrun_command = {{ script = \"before.sh\" }}\n\
 [[install]]\nid = \"vars\"\nset_variable = \"env\"\n"
     );
     let runner = Runner::new(&profile, &[("before.sh", "echo ran > \"$HOME/ran\"\n")]);
     let (code, log) = runner.run(&[]);
     assert_eq!(code, 1, "{log}");
-    assert!(log.contains("vars"), "{log}");
+    assert!(log.contains("bound to secret API_SECRET"), "{log}");
+    assert!(!log.contains("install step `before`: run"), "{log}");
     assert!(!runner.home.join("ran").exists());
+}
+
+#[test]
+fn a_make_directory_outside_home_is_refused_and_not_made() {
+    let profile = format!(
+        "{SCHEMA_LINE}[[install]]\nid = \"dir\"\nmake_directory = [\"{{base}}/outside-dir\"]\n"
+    );
+    let runner = Runner::new(&profile, &[]);
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("install step `dir`"), "{log}");
+    assert!(!runner.base.join("outside-dir").exists());
 }
 
 #[test]
 fn a_write_outside_home_is_refused_by_path_dotdot_and_symlink() {
     let outside = |name: &str| format!("{{home}}/../{name}");
     for (case, path, link) in [
-        (
-            "absolute",
-            "/tmp/bongos-warm-install-never".to_string(),
-            false,
-        ),
+        ("absolute", "{base}/absolute-never".to_string(), false),
         ("dotdot", outside("escaped"), false),
         ("symlink", "{home}/link/file".to_string(), true),
     ] {
@@ -859,6 +871,7 @@ fn a_write_outside_home_is_refused_by_path_dotdot_and_symlink() {
         assert!(log.contains("install step"), "{case}: {log}");
         assert!(fs::read_dir(&elsewhere).unwrap().next().is_none(), "{case}");
         assert!(!runner.base.join("escaped").exists(), "{case}");
+        assert!(!runner.base.join("absolute-never").exists(), "{case}");
     }
 }
 

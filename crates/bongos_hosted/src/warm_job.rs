@@ -634,6 +634,9 @@ fn confine(home: &Path, path: &str) -> Result<PathBuf, String> {
     }
     let real_home = std::fs::canonicalize(home)
         .map_err(|error| format!("resolving {}: {error}", home.display()))?;
+    if real_home == Path::new("/") || home == Path::new("/") {
+        return Err("HOME is `/`, which confines nothing".to_string());
+    }
     if !(target.starts_with(home) || target.starts_with(&real_home)) {
         return Err(format!("{path} is outside {}", home.display()));
     }
@@ -721,6 +724,9 @@ async fn perform(
             let cwd = cwd
                 .as_deref()
                 .map_or_else(|| clone.to_path_buf(), PathBuf::from);
+            if !cwd.is_absolute() {
+                return Err(format!("{} is not an absolute path", cwd.display()));
+            }
             if !cwd.is_dir() {
                 return Err(format!("{} is not a folder", cwd.display()));
             }
@@ -876,6 +882,9 @@ pub(crate) async fn install_with(
     ));
     let env = build_env(base, &env_extra, &request.secrets);
 
+    if std::fs::symlink_metadata(clone.join(".git")).is_ok_and(|metadata| metadata.is_dir()) {
+        blank_credential_helper(&clone).await?;
+    }
     for line in lines {
         say(format!(
             "{LOG_PREFIX}: profile `{slug}`: install step `{}`: {}",
