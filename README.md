@@ -1112,9 +1112,11 @@ reason = "checks failed"
   its node passed.
 - **Flakes.** The rate history is the one task runs use, so a test that flakes in project runs
   counts toward the same `rate_percent` threshold. A sighting from a run names the run (`run <id>
-  of workflow fix-run`) where a task's names the task. The closer skips such sightings: a project
-  run's sighting never verifies a task's fix, and an item with only project-run sightings is left
-  `Done` with a note that this engine holds no evidence of one.
+  of workflow fix-run`) where a task's names the task. A project run's sighting never verifies a
+  task's fix: the closer cannot rerun it on a task's tree. An item whose latest sighting is a
+  project run's closes by watching later project runs instead (see Closing a flake seen only in
+  project runs); with `task_checks.flaky_project_close` off it is left `Done` with a note that this
+  engine holds no evidence of a sighting.
 - **Spread branches.** A taskless fan that spreads its checks runs in hosted jobs as a task's
   does. The branch clones the project's declared code repository whose path is the run's tree (the
   only one when the project declares one), with that repository's token and the same reach as a
@@ -1125,6 +1127,48 @@ reason = "checks failed"
 - **Setting.** `task_checks.project_runs` is on by default. Set it to `false` to restore the old
   behavior: a checks node of a run with no task gives no verdict ("the run's task is not known"),
   and the run page shows no Checks section.
+
+### Flakes in slices
+
+A slice is one branch of a fan that runs a check on its own items, such as `with = { set =
+"slices", item = "{{item}}" }` over a list of shards. A test that fails in a slice is judged like
+one that fails in a whole run, so a slice can pass with a flake note instead of failing its fan.
+`task_checks.flaky_slices` is on by default.
+
+- **Test keys as items.** A first-time flake (a test not in the registry) is rerun alone at the tip
+  and at the base commit, as `items: [<test key>]`. That rerun only counts when the slice's own
+  items name the key: a record lists no tests that ran, so a check whose items are shard names
+  could run nothing for `items: [<key>]` and still pass. **Check authors: accept test keys as
+  items.** Make the key one of the slice's items (the fan lists test keys, or a slice's items are
+  test keys), and have the check run just the keys in `BONGOS_CHECK_ITEMS`. Then the rerun can
+  pass, and the slice ends green with one flaky entry and one item in the fix queue. If the slice
+  does not name the key, the rerun is inconclusive, the test is unclassified and the slice keeps
+  failing.
+- **Registered tests.** A registered test that fails in a slice reruns the whole slice (its items
+  unchanged), and only the registered test is judged, as before.
+- **The cap and the clock.** The first-time cap (`first_time_cap`, 2) counts per slice. A slice
+  that has a time limit (a branch job's cut) reruns its first-time flakes only when every rerun
+  fits before the limit with a grace to spare, each taken to last as long as the failed run;
+  otherwise none is rerun and each is not accepted ("the slice's time limit is near; the rerun was
+  skipped").
+- **Setting.** With `task_checks.flaky_slices` off, a slice judges only registered tests; an
+  unregistered failing test is not accepted ("not in the registry; a parameterized run accepts
+  only registered tests") and the slice fails. `task_checks.flaky_parameterized` must be on too,
+  as it classifies parameterized runs at all.
+
+### Closing a flake seen only in project runs
+
+A flaky test whose latest sighting was in a project run (a run with no task) has no task tree to
+rerun on. With `task_checks.flaky_project_close` on (the default), its item is closed by watching
+instead: when the item is `Done`, the closer starts a watch row for it, notes the item "waiting
+for N passing project runs of <check> (<key>)", and counts the project runs of the same check on
+the tip tree that pass the test after the watch began, each record once. For a test seen in a
+slice, only a later slice of the same fan whose items hold the test counts (its other items are
+free); for a test seen in a whole run, a whole run counts. A watched run that fails the test
+restarts the count. At `close_repeats` passes (the check's flaky policy, 10) the closing record
+names them, the registry entry is removed and the item closes, "flaky test passed N repeat runs in
+project runs". With the setting off, such an item stays `Done` with a note that this engine holds
+no evidence of a sighting.
 
 ## Lanes
 
@@ -2142,6 +2186,57 @@ run.
 - **Kept local.** A checks branch whose `with.items_from` names an earlier node's list keeps its
   whole fan inside the run, as the branch job cannot read the run's state.
 
+#### Side nodes beside a fan
+
+`fan_out.beside` names nodes that run once beside the items of a spread fan, such as a lint or a
+perf check next to the shards of a test suite. `workflows.fan_beside` is on by default; with it off
+a definition that names `beside` is refused ("fan_out.beside is not turned on").
+
+```toml
+[nodes.list]
+kind = "program"
+script = "list.py"
+language = "python"
+output = { slices = { type = "list", of = "text" } }
+routes = [{ fan_out = { over = "slices", to = "slice", spread = true, beside = ["side"] } }]
+
+[nodes.slice]
+kind = "program"
+use = "checks"
+with = { set = "slices", item = "{{item}}" }
+max_minutes = 30
+routes = [{ to = "gather" }]
+
+[nodes.side]
+kind = "program"
+use = "checks"
+with = { set = "side" }
+max_minutes = 30
+routes = [{ to = "gather" }]
+
+[nodes.gather]
+kind = "program"
+join = { wait = "all" }
+script = "gather.py"
+language = "python"
+output = { verdicts = { type = "text" } }
+routes = [{ to = "done" }]
+```
+
+- **What runs.** The fan starts one branch of `to` per item and one branch of each side node after
+  them (indexes `n` to `n + s` for `n` items and `s` sides). A side carries no item, never counts
+  toward `width`, and joins like an item branch: the join waits for all of them and reads the
+  side's result under its node name, as it reads the items' under `to`.
+- **The rules.** `workflow: validate` refuses a `beside` on a fan that is not `spread = true`, a
+  side listed twice, a side that is the fan's own `to`, a side that is a join, and a side that is
+  not a spread branch as a spread `to` must be (exactly one node, every route to the join). A side
+  must reach the same join as the fan's `to`. Each side is a spread branch with its own
+  `max_minutes` and the same ceiling.
+- **Placement.** Where the fan is placed in hosted jobs, a side is one more branch job after the
+  item branches, and the width is chosen from the jobs the sides leave free. Where it is not
+  (your own machine, `caps.fan_out` 0, or a fan wider than the limit), the sides run inside the run
+  beside the items.
+
 ### Hosted job budget
 
 One number says how many hosted jobs a project may run at once, and every cap, share and fan
@@ -2253,7 +2348,8 @@ are all outside the repository clone. Keyed caches are on by default.
   before the job goes on cold).
 - **A keyed cache** in the profile's `[[cache]]` list takes `name`, `paths`, `key_files_in`,
   `restore_prefixes` (prefixes tried in order when the exact key is missing), `writer` (must be
-  `"warm"`), `keep` and `budget`. It sets neither `save`, `key_files` nor `key_env`.
+  `"warm"`), `keep`, `budget`, `max_bytes` and `key_toolchain` (see Cache limits). It sets neither
+  `save`, `key_files` nor `key_env`.
 - **`[warm]`.** `run` (what the warm job runs), `repository` (the declared code repository whose
   tree gives the keys), and optionally `every_hours` (default 24), `minutes` and `env`.
 - **When the warm job starts.** The dispatcher checks each warm profile and starts a run when the
@@ -2270,6 +2366,46 @@ are all outside the repository clone. Keyed caches are on by default.
   unknown, so at a short quota the `last` caches are skipped first.
 - **Secrets.** A cache path that reaches a secrets path, such as `{home}/.ssh`, is refused when
   the profile loads, because a cache is not scrubbed.
+
+#### Cache limits
+
+`github_lanes.cache_limits` is on by default. It turns on three things for the caches of a hosted
+project, each below; with it off, `max_bytes`, `key_toolchain` and `write_roots` are ignored and
+the generated files have no `cache-place` or `cache-fit` step.
+
+- **`max_bytes`.** An entry of the profile's `[[cache]]` list, at least 1, the most bytes the cache
+  may take. The cap is the smaller of `max_bytes` and half of `quota_gb`; without it the cap is half
+  the quota. Before the warm job saves a cache that missed, a `cache-fit` step walks its paths (a
+  symlink counts nothing) and a cache over the cap is not saved: the step says `cache `<name>`: over
+  max_bytes (<cap> bytes); not saved`. A cache under it evicts the oldest entries of the profile's
+  declared caches (never a current key) until the usage and the cache fit under 90% of the quota;
+  one that still does not fit is skipped when its `budget` is `"last"` and saved when it is
+  `"first"`. A fit step that fails leaves the cache to save: the cap and the eviction are an aid,
+  not a gate on the warm job.
+- **`key_toolchain`.** An entry of the profile's `[[cache]]` list, a list of commands (each
+  non-empty) whose output enters the key, such as `["rustc --version", "cc --version"]`. Each runs
+  without a shell in the warm repository's clone, with only `PATH` and `HOME`, for a short time,
+  and the key and every restore prefix name the toolchain. A change in the output gives another
+  key and a miss, so a lane never restores a build made by another toolchain. A command that fails,
+  times out or prints nothing leaves the key empty (`cache `<name>`: toolchain `<command>` failed;
+  no key`), and the job builds cold.
+- **`write_roots`.** In the `[cache]` table of `github.toml`: absolute folders, outside the system
+  folders (`/bin`, `/boot`, `/dev`, `/etc`, `/lib`, `/lib64`, `/proc`, `/root`, `/run`, `/sbin`,
+  `/sys`, `/usr`, `/var`) and without `.` or `..` segments, that a cache path may lie under besides
+  the runner's home, its workspace and `RUNNER_TEMP`. A `cache-place` step runs before each
+  restore: a cache path under a write root or `RUNNER_TEMP` is claimed as a cache, so the folder
+  must be empty or already hold the marker `.bongos-cache` (the step puts it there), and the root
+  itself must exist; nothing above a root is made. A path that is refused, or a folder that holds
+  something else, is not placed and the restore is skipped, so the job builds cold and never
+  deletes a folder that was not a cache. An absolute path under none of the roots is refused.
+- **What a lane does.** Lanes and fan branches restore a keyed cache and never save one; a lane
+  saves only plain caches (those with no `key_files_in`), and its `Save cache` step has no fit
+  condition. A plain cache's `max_bytes` is therefore not enforced in a lane: only the warm job
+  measures a keyed cache.
+- **No globs.** A path with `*`, `?` or `[` is refused in a cache the limits measure, which is a
+  keyed cache or one with `max_bytes` or `key_toolchain` ("the cache limits measure plain folders
+  and files, so name them"), since the size walk does not expand a glob and would count it as 0
+  bytes.
 
 ### Run reporting
 
