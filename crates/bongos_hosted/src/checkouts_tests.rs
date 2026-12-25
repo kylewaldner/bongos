@@ -126,6 +126,7 @@ impl Fixture {
             name: name.to_string(),
             url: url.to_string(),
             token_variable: SECRET.to_string(),
+            keep: Vec::new(),
         }
     }
 
@@ -427,6 +428,7 @@ fn clone_path_under_the_default_state_dir_is_where_the_generated_files_look() {
         name: "app".into(),
         url: "https://example.com/app.git".into(),
         token_variable: SECRET.into(),
+        keep: Vec::new(),
     };
     let clone = crate::checkouts::clone_path(Path::new("{home}/.local/state/bongos"), &repository);
     assert_eq!(
@@ -434,4 +436,113 @@ fn clone_path_under_the_default_state_dir_is_where_the_generated_files_look() {
         PathBuf::from(format!("{}/app", bongos_hosted_model::generate::CLONES_DIR))
     );
     assert!(bongos_hosted_model::generate::CLONES_DIR.ends_with(&format!("/{REPOSITORIES_DIR}")));
+}
+
+/// A folder at the clone path of `name` that holds no clone, only `relative/file` with `text`.
+fn restored_into_a_missing_clone(fixture: &Fixture, name: &str, relative: &str, text: &str) {
+    let folder = fixture
+        .state_dir()
+        .join(REPOSITORIES_DIR)
+        .join(name)
+        .join(relative);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("file"), text).unwrap();
+}
+
+#[test]
+fn prepare_keep_holds_a_restored_path_of_one_repository_and_not_of_another() {
+    let fixture = Fixture::new();
+    let (app_url, _) = fixture.bare("app");
+    let (lib_url, _) = fixture.bare("lib");
+    restored_into_a_missing_clone(&fixture, "app", "target/debug", "app build");
+    restored_into_a_missing_clone(&fixture, "lib", "target/debug", "lib build");
+    let mut app = fixture.repository("app", &app_url);
+    app.keep = vec!["target".to_string()];
+    let lib = fixture.repository("lib", &lib_url);
+    fixture.prepare(&[app, lib]).unwrap();
+
+    let clones = fixture.state_dir().join(REPOSITORIES_DIR);
+    assert_eq!(
+        fs::read_to_string(clones.join("app/target/debug/file")).unwrap(),
+        "app build"
+    );
+    assert_eq!(
+        fs::read_to_string(clones.join("app/README")).unwrap(),
+        "one\n"
+    );
+    assert!(!clones.join("lib/target").exists());
+    assert!(clones.join("lib/README").exists());
+    assert!(!fixture.state_dir().join("cache-hold/app").exists());
+    assert!(!fixture.state_dir().join("cache-hold/lib").exists());
+}
+
+#[test]
+fn prepare_keep_lets_a_tracked_path_win_over_the_held_copy() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    fs::create_dir_all(source.join("target")).unwrap();
+    fs::write(source.join("target/tracked"), "tracked\n").unwrap();
+    fixture.git(&source, &["add", "target/tracked"]);
+    fixture.git(&source, &["commit", "-q", "-m", "track target"]);
+    let bare = fixture.base.join("app.git");
+    fixture.git(&source, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    restored_into_a_missing_clone(&fixture, "app", "target", "held");
+    restored_into_a_missing_clone(&fixture, "app", "other", "held other");
+    let mut app = fixture.repository("app", &url);
+    app.keep = vec!["target".to_string(), "other".to_string()];
+    fixture.prepare(&[app]).unwrap();
+
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    assert_eq!(
+        fs::read_to_string(clone.join("target/tracked")).unwrap(),
+        "tracked\n"
+    );
+    assert!(!clone.join("target/file").exists());
+    // A path the clone has nothing at is restored beside it.
+    assert_eq!(
+        fs::read_to_string(clone.join("other/file")).unwrap(),
+        "held other"
+    );
+    assert!(!fixture.state_dir().join("cache-hold/app").exists());
+}
+
+#[test]
+fn prepare_keep_removes_a_leftover_hold_and_never_restores_from_it() {
+    let fixture = Fixture::new();
+    let (url, _) = fixture.bare("app");
+    let hold = fixture.state_dir().join("cache-hold/app/0");
+    fs::create_dir_all(&hold).unwrap();
+    fs::write(hold.join("file"), "stale").unwrap();
+    let mut app = fixture.repository("app", &url);
+    app.keep = vec!["target".to_string()];
+    fixture.prepare(&[app]).unwrap();
+
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    assert!(clone.join("README").exists());
+    assert!(!clone.join("target").exists());
+    assert!(!fixture.state_dir().join("cache-hold/app").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn prepare_keep_removes_a_symlink_without_following_it() {
+    let fixture = Fixture::new();
+    let (url, _) = fixture.bare("app");
+    let outside = fixture.base.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("file"), "precious").unwrap();
+    let folder = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    fs::create_dir_all(&folder).unwrap();
+    std::os::unix::fs::symlink(&outside, folder.join("target")).unwrap();
+    let mut app = fixture.repository("app", &url);
+    app.keep = vec!["target".to_string()];
+    fixture.prepare(&[app]).unwrap();
+
+    assert!(fs::symlink_metadata(folder.join("target")).is_err());
+    assert_eq!(
+        fs::read_to_string(outside.join("file")).unwrap(),
+        "precious"
+    );
+    assert!(folder.join("README").exists());
+    assert!(!fixture.state_dir().join("cache-hold/app").exists());
 }

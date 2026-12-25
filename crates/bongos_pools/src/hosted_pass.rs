@@ -217,6 +217,7 @@ pub(crate) fn declared_repository_of(file: &ProjectFile, repository: &str) -> Op
         name: declared.name,
         url: declared.url,
         token_variable: declared.token.unwrap_or_default(),
+        keep: Vec::new(),
     })
 }
 

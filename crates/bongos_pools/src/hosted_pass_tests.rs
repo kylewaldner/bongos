@@ -668,6 +668,7 @@ fn a_declared_repository_gives_its_remote() {
             name: "app".to_string(),
             url: "https://example.com/o/app.git".to_string(),
             token_variable: "APP_TOKEN".to_string(),
+            keep: Vec::new(),
         }
     );
 
