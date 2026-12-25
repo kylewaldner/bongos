@@ -1991,6 +1991,68 @@ fn generate_warm_job_has_no_secret_in_its_env_and_none_on_the_build_step() {
     }
 }
 
+#[test]
+fn generate_warm_install_step_is_absent_when_the_flag_is_off_and_the_file_is_unchanged() {
+    for (plan, files) in [keyed(), keyed_two()] {
+        assert!(!plan.warm_setup);
+        let off = get(&files, WARM_FILE).content.clone();
+        assert!(!off.contains("bongos-warm-install"), "{off}");
+        assert!(!off.contains("--phase install"));
+        // Generating again, and with the flag set back to off, gives the same bytes.
+        let again = generate(
+            &plan.clone().with_warm_setup(true).with_warm_setup(false),
+            &options(),
+        );
+        assert_eq!(get(&again, WARM_FILE).content, off);
+        // The on file is the off file with the one install step added before the build step.
+        let on_plan = plan.with_warm_setup(true);
+        let on = generate(&on_plan, &options());
+        let on = &get(&on, WARM_FILE).content;
+        assert_ne!(on, &off);
+        let blocks = step_blocks(on);
+        let install = blocks
+            .iter()
+            .position(|block| block.contains("id: bongos-warm-install\n"))
+            .unwrap();
+        assert!(blocks[install + 1].contains("id: bongos-warm-build\n"));
+        // The header's hash covers the body, so the comparison starts below it.
+        let body = |text: &str| -> String {
+            text.lines()
+                .filter(|line| !line.starts_with("# bongos-generated:"))
+                .map(|line| format!("{line}\n"))
+                .collect()
+        };
+        let removed = on.replacen(&blocks[install], "", 1);
+        assert_eq!(body(&removed), body(&off));
+    }
+    // The golden warm file of the keyed fixture is the flag-off file.
+    let (_, files) = keyed();
+    let golden = GOLDEN_KEYED
+        .iter()
+        .find(|(path, _)| *path == WARM_FILE)
+        .unwrap();
+    assert_eq!(get(&files, WARM_FILE).content, golden.1);
+}
+
+#[test]
+fn generate_warm_install_step_carries_no_secret_env() {
+    for (plan, _) in [keyed(), keyed_two()] {
+        let files = generate(&plan.with_warm_setup(true), &options());
+        let warm = &get(&files, WARM_FILE).content;
+        let blocks = step_blocks(warm);
+        let install = blocks
+            .iter()
+            .find(|block| block.contains("id: bongos-warm-install\n"))
+            .unwrap();
+        assert!(install.contains("Warm install ci"), "{install}");
+        assert!(install.contains("--phase install"), "{install}");
+        assert!(!install.contains("secrets."), "{install}");
+        assert!(!install.contains("TOKEN"), "{install}");
+        assert!(install.contains("PROJECT_DIR:"), "{install}");
+        assert_env_keys_unique(get(&files, WARM_FILE));
+    }
+}
+
 /// Whether the job-level `env` of `content` maps `name` to a secret.
 fn is_secret_name_of(content: &str, name: &str) -> bool {
     content.contains(&format!("      {name}: ${{{{ secrets."))
