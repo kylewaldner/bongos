@@ -2711,6 +2711,7 @@ dependencies = [
  "bongos_authority",
  "bongos_checks",
  "bongos_engine_cli",
+ "bongos_notify_model",
  "bongos_project_profile_model",
  "bongos_project_repo",
  "bongos_project_repo_model",

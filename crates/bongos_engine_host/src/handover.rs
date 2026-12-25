@@ -781,7 +781,7 @@ impl Move {
             .and_then(|state| state.opened_writer())
             .cloned()
         {
-            match client.subscribe(Some(vec![HostTopic::State])) {
+            match client.subscribe(Some(vec![HostTopic::State, HostTopic::Notifications])) {
                 Ok(mut events) => cx
                     .background_spawn(async move {
                         while let Some(event) = events.next().await {

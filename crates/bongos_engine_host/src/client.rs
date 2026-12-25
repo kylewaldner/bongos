@@ -154,7 +154,8 @@ struct Connection {
     writer: Mutex<UnixStream>,
     next_id: AtomicU64,
     state: Arc<ConnectionState>,
-    subscribed: AtomicBool,
+    /// The topics the last `Subscribe` on this connection carried; `None` before the first.
+    subscribed: Mutex<Option<Vec<HostTopic>>>,
     welcomed: Welcomed,
 }
 
@@ -285,7 +286,7 @@ impl HostClient {
         let (sender, receiver) = mpsc::unbounded();
         self.inner.shared.subscribers.lock().push((topics, sender));
         let connection = self.inner.connection.lock().clone();
-        subscribe_once(&connection)?;
+        send_subscription(&connection, &self.inner.shared)?;
         Ok(receiver)
     }
 
@@ -317,7 +318,7 @@ fn current_connection(inner: &Inner) -> Result<Arc<Connection>> {
         &inner.shared,
     )?);
     if !inner.shared.subscribers.lock().is_empty() {
-        subscribe_once(&connection)?;
+        send_subscription(&connection, &inner.shared)?;
     }
     inner.shared.moving.store(false, Ordering::SeqCst);
     *current = connection.clone();
@@ -426,13 +427,57 @@ fn send_request(
     Ok((id, receiver))
 }
 
-fn subscribe_once(connection: &Connection) -> Result<()> {
-    if !connection.subscribed.swap(true, Ordering::SeqCst) {
-        let line = encode_line(&ClientMessage::Subscribe { topics: Vec::new() })?;
+/// Every topic a client with no list (`None`) hears, which leaves out `Notifications`: that one is
+/// only ever named.
+const ALL_BUT_NOTIFICATIONS: [HostTopic; 5] = [
+    HostTopic::State,
+    HostTopic::Runs,
+    HostTopic::Lanes,
+    HostTopic::Notices,
+    HostTopic::Writer,
+];
+
+/// What the wire `Subscribe` carries for `subscribers`: the union of their topics and `Writer`
+/// always (so the client hears of a move whatever it follows), in a fixed order.
+pub(crate) fn wire_topics(
+    subscribers: &[(Option<Vec<HostTopic>>, mpsc::UnboundedSender<HostEvent>)],
+) -> Vec<HostTopic> {
+    let mut topics = vec![HostTopic::Writer];
+    for (wanted, _) in subscribers {
+        match wanted {
+            Some(wanted) => topics.extend(wanted.iter().copied()),
+            None => topics.extend(ALL_BUT_NOTIFICATIONS),
+        }
+    }
+    let mut union = Vec::new();
+    for topic in ALL_BUT_NOTIFICATIONS
+        .into_iter()
+        .chain([HostTopic::Notifications])
+    {
+        if topics.contains(&topic) {
+            union.push(topic);
+        }
+    }
+    union
+}
+
+/// Sends `Subscribe` on `connection` when the union of the local subscribers' topics is not what
+/// it last carried: each time a subscriber adds a topic, and once on each new connection.
+fn send_subscription(connection: &Connection, shared: &ClientShared) -> Result<()> {
+    let mut sent = connection.subscribed.lock();
+    let topics = wire_topics(&shared.subscribers.lock());
+    if sent.as_ref() == Some(&topics) {
+        return Ok(());
+    }
+    let line = encode_line(&ClientMessage::Subscribe {
+        topics: topics.clone(),
+    })?;
+    {
         let mut writer = connection.writer.lock();
         writer.write_all(&line)?;
         writer.flush()?;
     }
+    *sent = Some(topics);
     Ok(())
 }
 
@@ -489,7 +534,7 @@ fn open_connection(
         writer: Mutex::new(writer),
         next_id: AtomicU64::new(1),
         state,
-        subscribed: AtomicBool::new(false),
+        subscribed: Mutex::new(None),
         welcomed,
     })
 }

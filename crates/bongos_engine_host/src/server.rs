@@ -95,9 +95,20 @@ impl Connection {
 
     fn wants(&self, topic: HostTopic) -> bool {
         match &*self.topics.lock() {
-            Some(topics) => topics.is_empty() || topics.contains(&topic),
+            // An empty list is every topic but `Notifications`, which is only ever named.
+            Some(topics) => {
+                topics.contains(&topic) || (topics.is_empty() && topic != HostTopic::Notifications)
+            }
             None => false,
         }
+    }
+
+    /// Whether the client named `Notifications` itself.
+    fn names_notifications(&self) -> bool {
+        self.topics
+            .lock()
+            .as_ref()
+            .is_some_and(|topics| topics.contains(&HostTopic::Notifications))
     }
 }
 
@@ -107,9 +118,21 @@ struct Shared {
     connections: Mutex<Vec<Arc<Connection>>>,
     /// Told each time a client connects or goes.
     watchers: Mutex<Vec<mpsc::UnboundedSender<()>>>,
+    /// Hooks told of every notification event handed to [`HostNotifications::broadcast`].
+    observers: Mutex<Vec<NotifyObserver>>,
 }
 
+type NotifyObserver = Arc<dyn Fn(&bongos_notify_model::Event) + Send + Sync>;
+
 impl Shared {
+    fn notification_clients(&self) -> usize {
+        self.connections
+            .lock()
+            .iter()
+            .filter(|connection| connection.names_notifications())
+            .count()
+    }
+
     fn broadcast(&self, event: &HostEvent) {
         let message = ServerMessage::Event {
             event: event.clone(),
@@ -179,6 +202,7 @@ impl EngineServer {
             stopping: AtomicBool::new(false),
             connections: Mutex::new(Vec::new()),
             watchers: Mutex::new(Vec::new()),
+            observers: Mutex::new(Vec::new()),
         });
         let (incoming, mut requests) = mpsc::unbounded::<Incoming>();
 
@@ -283,6 +307,19 @@ impl EngineServer {
         self.shared.connections.lock().len()
     }
 
+    /// How many connected clients subscribed to `Notifications` by name. A client that
+    /// subscribed to every topic (an empty list) is not counted.
+    pub fn notification_clients(&self) -> usize {
+        self.shared.notification_clients()
+    }
+
+    /// The notification side of this server.
+    pub fn notifications(&self) -> HostNotifications {
+        HostNotifications {
+            shared: Some(self.shared.clone()),
+        }
+    }
+
     /// Stops taking new connections and removes the socket file, so the next writer can bind
     /// the same path; the connections already made go on (a reply in flight still reaches its
     /// client) until the server is dropped. Dropping it afterwards leaves the path alone.
@@ -300,6 +337,48 @@ impl EngineServer {
         let (sender, receiver) = mpsc::unbounded();
         self.shared.watchers.lock().push(sender);
         receiver
+    }
+}
+
+/// What the app needs of a project's server to deliver notifications: how many windows could show
+/// one, a way to send one to them, and a hook that sees every one sent.
+#[derive(Clone, Default)]
+pub struct HostNotifications {
+    /// `None` when this process serves no socket.
+    shared: Option<Arc<Shared>>,
+}
+
+impl HostNotifications {
+    /// The notification side of no server: no clients, and sending reaches only observers.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// How many clients named `Notifications` (zero without a server).
+    pub fn window_clients(&self) -> usize {
+        self.shared
+            .as_ref()
+            .map_or(0, |shared| shared.notification_clients())
+    }
+
+    /// Tells the observers once, then sends `event` to the clients that named `Notifications`.
+    pub fn broadcast(&self, event: bongos_notify_model::Event) {
+        let Some(shared) = &self.shared else {
+            return;
+        };
+        let observers: Vec<_> = shared.observers.lock().clone();
+        for observer in observers {
+            observer(&event);
+        }
+        shared.broadcast(&HostEvent::Notify { event });
+    }
+
+    /// Calls `hook` once for every event passed to `broadcast` from now on, whether or not any
+    /// client listens.
+    pub fn observe(&self, hook: impl Fn(&bongos_notify_model::Event) + Send + Sync + 'static) {
+        if let Some(shared) = &self.shared {
+            shared.observers.lock().push(Arc::new(hook));
+        }
     }
 }
 
