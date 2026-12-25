@@ -51,10 +51,12 @@ use bongos_lanes_model::{
     AssignedWork, Assignment, ExtensionTree, JobRecord, LaneId, LaneState, LaneTable, LanesState,
     PickGraph, RankKey, RunSubject, TaskId, short_run,
 };
+use bongos_pools_model::scope::{UNPLACED_GRACE_MINUTES, pull_rank};
 use bongos_pools_model::{
     Claim, ClaimBy, Ended, ExhaustedAction, Failure, FixWait, Item, ItemRefusal, ItemStanding,
     ItemState, LinkKind, Priority, PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom,
-    check_fields, item_inputs, item_prefix, lane_fields, oldest_takeable, parse_pulls,
+    check_fields, item_inputs, item_prefix, lane_fields, oldest_takeable,
+    parse_pulls,
     parse_pulls_entry, parse_queues, queue_unattended, secret_field, seq_key,
 };
 use bongos_project_repo::{
@@ -2639,6 +2641,8 @@ pub struct QueuePulls {
     remotes: RemoteQueues,
     /// `queues.links`: pulls follow the items' links (see [`QueuePulls::set_links`]).
     links: Arc<AtomicBool>,
+    /// `queues.fix_scope`: pulls rank placed items first ([`QueuePulls::set_fix_scope`]).
+    fix_scope: AtomicBool,
     /// The remote queues as the last refresh or take read them, which the holds of a remote
     /// project plan over ([`QueuePulls::refresh`]).
     views: RemoteViews,
@@ -2686,6 +2690,7 @@ impl QueuePulls {
             graphs: Mutex::new(BTreeMap::new()),
             remotes: RemoteQueues::default(),
             links: Arc::new(AtomicBool::new(false)),
+            fix_scope: AtomicBool::new(false),
             views: RemoteViews::default(),
             waits: Mutex::new(BTreeMap::new()),
             repair: Mutex::new(None),
@@ -2723,6 +2728,12 @@ impl QueuePulls {
     /// Whether the queues of `project` live on the remote authority.
     fn is_remote(&self, project: Option<&str>) -> bool {
         project.is_some_and(|project| self.remotes.get(project).is_some())
+    }
+
+    /// Follows `queues.fix_scope`: with it on, a pull takes a placed item (or an unplaced one
+    /// pushed [`UNPLACED_GRACE_MINUTES`] ago) before a younger unplaced one. Off by default.
+    pub fn set_fix_scope(&self, on: bool) {
+        self.fix_scope.store(on, Ordering::SeqCst);
     }
 
     /// Follows `queues.links`: with it on, a free lane pulls every `pulls` entry before the
@@ -3008,6 +3019,17 @@ impl QueuePulls {
         Ok(None)
     }
 
+    /// The time a pull ranks items at, when `queues.fix_scope` is on and the clock reads as a
+    /// date; `None` ranks every item the same.
+    fn rank_now(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        if !self.fix_scope.load(Ordering::SeqCst) {
+            return None;
+        }
+        chrono::DateTime::parse_from_rfc3339(&(self.now)())
+            .ok()
+            .map(|at| at.with_timezone(&chrono::Utc))
+    }
+
     /// With links on: claims for `lane` the oldest item by its push stamp across every queue of
     /// `pulled` (ties by `pulls` order, then push order) that is takeable, that the links of the
     /// project's items let go (`Pickable` in the plan over the pick's graph, built here in the
@@ -3071,7 +3093,8 @@ impl QueuePulls {
         skip: &BTreeSet<String>,
     ) -> Result<Option<(usize, Item)>> {
         let plan = queue_plan(&context.graph, items);
-        let mut candidates: Vec<(&str, usize, u64, &Item)> = Vec::new();
+        let rank_at = self.rank_now();
+        let mut candidates: Vec<(u8, &str, usize, u64, &Item)> = Vec::new();
         for (index, (_, queue)) in pulled.iter().enumerate() {
             if only.is_some_and(|only| only != index) {
                 continue;
@@ -3081,7 +3104,13 @@ impl QueuePulls {
                     && !skip.contains(&item.id)
                     && plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
                 {
-                    candidates.push((item.pushed.at.as_str(), index, item.seq, item));
+                    candidates.push((
+                        rank_tier(item, rank_at),
+                        item.pushed.at.as_str(),
+                        index,
+                        item.seq,
+                        item,
+                    ));
                 }
             }
         }
@@ -3089,12 +3118,14 @@ impl QueuePulls {
             return Ok(None);
         }
         // RFC 3339 stamps of one clock order as text.
-        candidates.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        // With `queues.fix_scope` on, a placed item (or an unplaced one past the grace) comes
+        // before a younger unplaced one; the tier is 0 for every item otherwise.
+        candidates.sort_by(|a, b| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)));
         // The fix a hosted job was planned for is tried first, still subject to every check below.
         if let Some(pick) = self.pick_of_job()
             && let Some(at) = candidates
                 .iter()
-                .position(|candidate| is_planned_fix(candidate.3, &pick))
+                .position(|candidate| is_planned_fix(candidate.4, &pick))
         {
             let planned = candidates.remove(at);
             candidates.insert(0, planned);
@@ -3114,7 +3145,7 @@ impl QueuePulls {
             })
             .collect();
         let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
-        for (_, index, _, item) in candidates {
+        for (_, _, index, _, item) in candidates {
             let (entry, queue) = &pulled[index];
             let has_room =
                 *room
@@ -3184,6 +3215,7 @@ impl QueuePulls {
             .collect();
         let all_cached: Vec<Item> = cached.values().flatten().cloned().collect();
         let cached_plan = queue_plan(&context.graph, &all_cached);
+        let rank_at = self.rank_now();
         let oldest = |index: usize| {
             cached
                 .get(&pulled[index].1.name)
@@ -3195,10 +3227,10 @@ impl QueuePulls {
                                 && !refused.contains(&item.id)
                                 && cached_plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
                         })
-                        .map(|item| item.pushed.at.clone())
+                        .map(|item| (rank_tier(item, rank_at), item.pushed.at.clone()))
                         .min()
                 })
-                .map_or((true, String::new()), |at| (false, at))
+                .map_or((true, 0, String::new()), |(tier, at)| (false, tier, at))
         };
         // The queue holding the fix a hosted job was planned for goes first.
         let pick = self.pick_of_job();
@@ -4761,4 +4793,9 @@ impl LiveSource for QueueClaimsSource {
     fn started(&self, task_id: &str) -> bool {
         self.0.claim_on(task_id).is_some()
     }
+}
+
+/// The tier of `item` in a pull at `now`: [`pull_rank`]'s first part, or 0 when no rank is kept.
+fn rank_tier(item: &Item, now: Option<chrono::DateTime<chrono::Utc>>) -> u8 {
+    now.map_or(0, |now| pull_rank(item, now, UNPLACED_GRACE_MINUTES).0)
 }

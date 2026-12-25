@@ -59,6 +59,9 @@ pub struct WorkItem {
     pub class: WorkClass,
     /// Unix seconds the work was first seen waiting.
     pub since: Option<u64>,
+    /// A free fix that names no area and no path, under `queues.fix_scope`: while it is younger
+    /// than the aging time the fair walk puts it behind the other units of its class.
+    pub unplaced: bool,
 }
 
 impl WorkItem {
@@ -438,21 +441,26 @@ enum Unit<'a> {
     Fan { demand: usize },
 }
 
-/// The walk key of a unit: (effective class, since, id). A missing `since` counts as now.
+/// The walk key of a unit: (effective class, tier, since, id). A missing `since` counts as now.
+/// The tier is 1 for an `unplaced` fix that has waited less than `aging_minutes`, else 0.
 fn fair_key<'a>(
     fair: &FairInput,
     class: WorkClass,
+    unplaced: bool,
     since: Option<u64>,
     id: &'a str,
-) -> (WorkClass, u64, &'a str) {
+) -> (WorkClass, u8, u64, &'a str) {
+    let waited = fair.now.saturating_sub(since.unwrap_or(fair.now)) / 60;
+    let tier = u8::from(unplaced && class == WorkClass::Fix && waited < u64::from(fair.aging_minutes));
     (
         class.effective(since, fair.now, fair.aging_minutes),
+        tier,
         since.unwrap_or(fair.now),
         id,
     )
 }
 
-/// The fair plan: one walk of every ready unit in `(effective class, since, id)` order within
+/// The fair plan: one walk of every ready unit in `(effective class, tier, since, id)` order within
 /// the budget `lanes_room + fan_room` (which replaces `total_cap`). Room is the budget less
 /// what is live, never below 0, and the plan never cancels anything.
 fn plan_fair(
@@ -461,14 +469,14 @@ fn plan_fair(
     mut occupied: BTreeSet<(String, u32)>,
     out: &mut Plan,
 ) {
-    let mut units: Vec<((WorkClass, u64, &str), Unit)> = Vec::new();
+    let mut units: Vec<((WorkClass, u8, u64, &str), Unit)> = Vec::new();
     // The first pending firing is a finish of the trigger kind, as the plan without `fair`
     // starts one firing a pass.
     if let (Some(trigger), Some(firing)) = (&input.trigger_kind, input.firings.first())
         && let Some(index) = input.kinds.iter().position(|k| &k.name == trigger)
     {
         units.push((
-            fair_key(fair, WorkClass::Finish, None, &firing.id),
+            fair_key(fair, WorkClass::Finish, false, None, &firing.id),
             Unit::Lane {
                 kind: index,
                 id: &firing.id,
@@ -479,7 +487,7 @@ fn plan_fair(
     for (index, kind) in input.kinds.iter().enumerate() {
         for item in kind.explain.iter().filter(|w| w.ready()) {
             units.push((
-                fair_key(fair, item.class, item.since, &item.id),
+                fair_key(fair, item.class, item.unplaced, item.since, &item.id),
                 Unit::Lane {
                     kind: index,
                     id: &item.id,
@@ -491,7 +499,7 @@ fn plan_fair(
     for (index, demand) in input.fans.iter().enumerate() {
         if demand.wanted > 0 {
             units.push((
-                fair_key(fair, demand.class, demand.since, &demand.id),
+                fair_key(fair, demand.class, false, demand.since, &demand.id),
                 Unit::Fan { demand: index },
             ));
         }
