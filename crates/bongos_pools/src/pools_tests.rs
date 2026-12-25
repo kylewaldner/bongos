@@ -3,6 +3,7 @@ use std::time::Duration;
 
 use bongos_checks::CheckPoolsRegistry;
 use bongos_lanes::{LaneTableFields, validate_folder_accepting};
+use bongos_project_repo::{CheckSettings, DefinitionRuleSet};
 use gpui::{BorrowAppContext as _, TestAppContext};
 use settings::{Settings as _, SettingsStore};
 
@@ -109,6 +110,38 @@ fn nothing_is_registered_or_judged_while_disabled(cx: &mut TestAppContext) {
     assert!(validate_pools_folder(Path::new("pools/pools.toml"), BAD_POOLS).is_empty());
     let refused = bongos_lanes::validate_folder(Path::new("lanes/lanes.toml"), PULLS_TABLE);
     assert_eq!(refused.len(), 2, "{refused:?}");
+}
+
+// The rules are built from settings values alone: `ENABLED`, which the gated validators read, is
+// never set here.
+#[test]
+fn contributing_gives_the_pools_folders_only_while_pools_enabled_is_on_in_the_settings() {
+    assert!(!crate::enabled());
+    let contributed = |enabled: bool| {
+        let settings = CheckSettings::shipped().with("pools.enabled", enabled.into());
+        let mut set = DefinitionRuleSet::new();
+        crate::contribute(&mut set, &settings);
+        set
+    };
+    let off = contributed(false);
+    assert_eq!(off.folder_names().count(), 0);
+    let on = contributed(true);
+    assert_eq!(
+        on.folder_names().collect::<Vec<_>>(),
+        [
+            crate::POOLS_FOLDER,
+            crate::QUEUES_FOLDER,
+            crate::TRIGGERS_FOLDER
+        ]
+    );
+    let pools = on.folder_file_problems("pools/pools.toml", BAD_POOLS.as_bytes());
+    assert_eq!(pools.len(), 1, "{pools:?}");
+    assert_eq!(pools[0].path, "pools/pools.toml");
+    assert!(
+        on.folder_file_problems("pools/pools.toml", b"schema = 1\n")
+            .is_empty()
+    );
+    assert!(!crate::enabled());
 }
 
 #[gpui::test]
