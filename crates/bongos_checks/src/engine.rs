@@ -1513,6 +1513,7 @@ async fn classify_failed_row(
     let failed = FailedRow {
         enabled: plan.settings.flaky_registry,
         parameterized: plan.settings.flaky_parameterized,
+        slices: plan.settings.flaky_slices,
         decl: &row.decl,
         pin,
         writer: &plan.writer,

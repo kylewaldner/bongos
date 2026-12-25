@@ -7,7 +7,7 @@ use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
-use bongos_checks_model::evidence::{EvidenceRecord, StartedBy};
+use bongos_checks_model::evidence::{EvidenceRecord, Params, StartedBy};
 use bongos_checks_model::flaky::{self, FlakyOutcome, Registry, TestOutcome, TestVerdict};
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{RELEASED_MESSAGE, StateWriter};
@@ -1748,6 +1748,164 @@ async fn folded_sightings_of_a_task_and_a_subject_run_each_keep_their_own_label(
                 Some("run-7".to_string())
             ),
         ]
+    );
+    assert!(fixture.pending().is_empty());
+}
+
+// First-time flakes of the slices of a parameterized run (`task_checks.flaky_slices`).
+
+/// [`failed`], but a slice of a parameterized run, shard `shard`.
+fn failed_slice(id: &str, shard: usize, outcome: &FlakyOutcome) -> EvidenceRecord {
+    let mut failed = failed(id, outcome);
+    failed.variant.params = Some(Params {
+        items: vec![shard.to_string()],
+        repeat_index: None,
+        tree: None,
+        at: None,
+        flaky_rerun: false,
+    });
+    failed
+}
+
+#[gpui::test]
+async fn twelve_concurrent_adoptions_of_one_new_flake_file_one_entry_and_one_item_with_twelve_evidences(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let fixture = fixture(Some(&master), FakeQueue::default());
+    let registry = parse(&master);
+    // The first filing's landing waits until every slice has been adopted.
+    let (open_gate, gate) = oneshot::channel();
+    fixture.repo.script(Script::Gate(gate));
+    let ids: Vec<String> = (1..=12).map(|n| format!("slice-{n}")).collect();
+    let mut works = Vec::new();
+    for (shard, id) in ids.iter().enumerate() {
+        let record = failed_slice(id, shard + 1, &outcome(&[(INVOICE, first_time())]));
+        let outcome = record.flaky.clone().unwrap();
+        // As an adoption does: the record and its pending rows in one write, then the work runs
+        // on its own.
+        let mut rows = Vec::new();
+        fixture
+            .state
+            .transact(|tx| {
+                store_record(tx, &record)?;
+                rows = fixture.filer.owe_in(
+                    tx,
+                    &Filing {
+                        project: PROJECT,
+                        state: &fixture.state,
+                        registry: &registry,
+                        record: &record,
+                        outcome: &outcome,
+                        workflow: None,
+                    },
+                    &[],
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        fixture.filer.enter_rows(PROJECT, &rows);
+        let filer = fixture.filer.clone();
+        let state = fixture.state.clone();
+        let queue = fixture.queue.clone();
+        works.push(cx.spawn(move |mut cx| async move {
+            filer.work_owed(PROJECT, &state, rows, &queue, &mut cx).await
+        }));
+        cx.run_until_parked();
+    }
+    // One worker filed the item and waits in its landing; the other eleven folded into its row.
+    assert_eq!(fixture.repo.landed(), 0);
+    assert_eq!(
+        fixture.queue.items(),
+        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+    );
+    let pending = fixture.pending();
+    assert_eq!(pending.len(), 1, "{pending:?}");
+    assert_eq!(pending[0].1.earlier, ids[1..]);
+
+    open_gate.send(()).ok();
+    let mut results = Vec::new();
+    for work in works {
+        results.extend(work.await);
+    }
+
+    assert_eq!(results, [(signature(INVOICE), Ok(()))], "one worker");
+    assert_eq!(
+        fixture.queue.items(),
+        [("fixes#1".to_string(), FlakyItemState::Open, 12)]
+    );
+    let evidence: Vec<String> = fixture
+        .queue
+        .sightings("fixes#1")
+        .into_iter()
+        .map(|sighting| sighting.evidence)
+        .collect();
+    assert_eq!(evidence, ids);
+    assert_eq!(fixture.repo.landed(), 1);
+    let master = fixture.repo.master();
+    let entries: Vec<_> = master
+        .tests
+        .iter()
+        .filter(|entry| entry.key == INVOICE)
+        .collect();
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].item.as_deref(), Some("fixes#1"));
+    assert!(fixture.pending().is_empty());
+}
+
+#[gpui::test]
+async fn a_failed_queue_call_for_a_slice_leaves_a_pending_row_and_the_slice_result_unchanged(
+    cx: &mut TestAppContext,
+) {
+    let master = registered();
+    let fixture = fixture(Some(&master), FakeQueue::default());
+    fixture.queue.down(true);
+    let record = failed_slice(FAILED_ID, 3, &outcome(&[(INVOICE, first_time())]));
+    fixture
+        .state
+        .transact(|tx| store_record(tx, &record))
+        .unwrap();
+    let cleared = crate::workflow_node::cleared_verdict(&record).expect("the slice is cleared");
+    let mut acx = cx.to_async();
+
+    let results = fixture.file(&master, &record, &mut acx).await;
+
+    assert_eq!(results, [(signature(INVOICE), Err(NO_QUEUE.to_string()))]);
+    let pending = fixture.pending();
+    assert_eq!(pending.len(), 1);
+    assert_eq!(pending[0].1.kind, ADD);
+    assert_eq!(pending[0].1.evidence, FAILED_ID);
+    assert_eq!(pending[0].1.error.as_deref(), Some(NO_QUEUE));
+    // The record, its outcome and so the slice's result are as they were.
+    let stored = fixture
+        .state
+        .read(|read| scan_records(read, &task_prefix("l1")))
+        .unwrap();
+    assert_eq!(stored, std::slice::from_ref(&record));
+    assert_eq!(
+        crate::workflow_node::cleared_verdict(&stored[0]),
+        Some(cleared)
+    );
+    assert_eq!(fixture.repo.landed(), 0);
+
+    // The queue is back: the next engine start files the item from the row and lands the entry.
+    fixture.queue.down(false);
+    fixture
+        .filer
+        .start(PROJECT, &fixture.state, &fixture.queue, &mut acx)
+        .await;
+
+    assert_eq!(
+        fixture.queue.items(),
+        [("fixes#1".to_string(), FlakyItemState::Open, 1)]
+    );
+    assert_eq!(
+        fixture
+            .repo
+            .master()
+            .lookup(CHECK, INVOICE)
+            .and_then(|e| e.item.clone()),
+        Some("fixes#1".to_string())
     );
     assert!(fixture.pending().is_empty());
 }

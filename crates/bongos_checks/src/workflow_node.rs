@@ -1623,13 +1623,18 @@ pub fn node_result_in(
                 .count();
             let mut summary = format!("{passed} of {} checks passed", results.len());
             let mut notes: Vec<String> = Vec::new();
-            for (result, _) in results
+            for ((result, _), parameterized) in results
                 .iter()
                 .zip(&cleared_flags)
-                .filter(|(_, cleared)| **cleared)
+                .zip(&cleared_of)
+                .filter(|((_, cleared), _)| **cleared)
             {
-                let note = record_of(result)
-                    .and_then(|record| record.flaky.as_ref().map(|outcome| outcome.note()))
+                let note = match parameterized {
+                    Some(parameterized) => Some(parameterized.note.clone()),
+                    None => record_of(result)
+                        .and_then(|record| record.flaky.as_ref().map(|outcome| outcome.note())),
+                };
+                let note = note
                     .filter(|note| !note.is_empty())
                     .map(|note| format!("{}: {note}", result.check))
                     .unwrap_or_default();
@@ -1707,7 +1712,9 @@ pub fn node_result_in(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Cleared {
     pub check: String,
-    /// The outcome's note, such as `pass, 1 flaky (rerun and passed)`.
+    /// The outcome's note, such as `pass, 1 flaky (rerun and passed)`; a first-time flake (a
+    /// test not in the registry, judged with `task_checks.flaky_slices` on) is worded
+    /// `first-time flake, filed` ([`flaky::FlakyOutcome::slice_note`]).
     pub note: String,
     /// One `<check>: <key> (<item>)` per cleared test, the record's items joined.
     pub tests: Vec<String>,
@@ -1739,7 +1746,7 @@ pub fn cleared_verdict(record: &EvidenceRecord) -> Option<Cleared> {
         .collect();
     Some(Cleared {
         check: record.check.clone(),
-        note: outcome.note(),
+        note: outcome.slice_note(),
         tests,
     })
 }
