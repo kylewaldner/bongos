@@ -1,4 +1,4 @@
-use bongos_project_repo_model::records::{LogName, MAX_LOGS, RecordLine};
+use bongos_project_repo_model::records::{LogName, MAX_LINE_LIMIT, MAX_LOGS, RecordLine};
 use bongos_project_repo_model::{Author, AuthorKind};
 use chrono::Duration;
 use futures::executor::block_on;
@@ -520,6 +520,99 @@ fn the_second_of_two_appends_from_one_base_is_refused_after_its_rebase() {
     write_definition(&first, DAY, &lines([1, 2]));
     // Another segment, so the rebase onto the first is clean and only the checks judge it.
     write_definition(&second, TODAY, &line(2));
+    record(&repo, &first, &base, "r2", &[]);
+    record(&repo, &second, &base, "r2", &[]);
+
+    let first_commit = landed(land(&repo, &first, &workflow()));
+    let reasons = refusals(land(&repo, &second, &workflow()));
+    assert_eq!(
+        reasons,
+        vec![format!(
+            "{RECORD_UNCHANGED_CHECK}: RECORD_CHANGED: log {LOG} changed on main since this \
+             append read it; append again on the newer version"
+        )]
+    );
+    assert_eq!(main_commit(&repo), first_commit);
+}
+
+/// The line of record `seq` whose encoded form is `size` bytes (without its newline) or a little
+/// more, with a newline.
+fn big_line(seq: u64, size: usize) -> String {
+    let mut fields = serde_json::Map::new();
+    fields.insert("k".to_string(), serde_json::json!("x".repeat(size)));
+    let record = RecordLine {
+        seq,
+        at: start() + Duration::minutes(seq as i64),
+        id: format!("r{seq}"),
+        fields,
+    };
+    format!("{}\n", record.encode())
+}
+
+#[test]
+fn a_large_append_is_accepted_up_to_the_largest_line() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let base = land_by_hand(&repo, "amber-otter-0001", &[(DAY, &line(1))]);
+    let large = big_line(2, 100 * 1024);
+    assert!(large.len() > 100 * 1024);
+    let outcome = confined(
+        &repo,
+        &base,
+        append_at(&base, "r2", &[]),
+        vec![written(DAY, &(line(1) + &large))],
+    );
+    assert_eq!(outcome, CheckOutcome::Pass);
+    // A log with no segment yet takes a large first record of the day.
+    let outcome = confined(
+        &repo,
+        &base,
+        append_at(&base, "r2", &[]),
+        vec![written(TODAY, &big_line(2, 100 * 1024))],
+    );
+    assert_eq!(outcome, CheckOutcome::Pass);
+
+    let too_long = big_line(2, MAX_LINE_LIMIT);
+    assert!(too_long.len() - 1 > MAX_LINE_LIMIT);
+    let message = failure(confined(
+        &repo,
+        &base,
+        append_at(&base, "r2", &[]),
+        vec![written(DAY, &(line(1) + &too_long))],
+    ));
+    assert!(
+        message.contains(&format!("limit {MAX_LINE_LIMIT}")),
+        "{message}"
+    );
+}
+
+#[test]
+fn two_large_lines_added_at_once_are_still_refused() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let base = land_by_hand(&repo, "amber-otter-0001", &[(TODAY, &line(1))]);
+    let both = line(1) + &big_line(2, 50 * 1024) + &big_line(3, 50 * 1024);
+    let message = failure(confined(
+        &repo,
+        &base,
+        append_at(&base, "r3", &[]),
+        vec![written(TODAY, &both)],
+    ));
+    assert!(
+        message.contains("more than one line was added"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_second_of_two_large_appends_from_one_base_is_refused_as_record_changed() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let base = land_by_hand(&repo, "amber-otter-0001", &[(DAY, &line(1))]);
+    let first = new_copy(&repo, "calm-heron-0002", &workflow());
+    let second = new_copy(&repo, "quiet-finch-0003", &workflow());
+    write_definition(&first, DAY, &(line(1) + &big_line(2, 100 * 1024)));
+    write_definition(&second, TODAY, &big_line(2, 100 * 1024));
     record(&repo, &first, &base, "r2", &[]);
     record(&repo, &second, &base, "r2", &[]);
 
