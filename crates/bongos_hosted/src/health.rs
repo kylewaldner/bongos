@@ -250,6 +250,24 @@ fn firing_names_run(records: &Records, run_id: &str) -> bool {
     })
 }
 
+/// Whether the dead run `run_id` is a trigger run cut at the job time limit whose stop is filed as
+/// the trigger's own filing makes it: self-healing is on (`healing`), the run timed out, no cancel
+/// is recorded for it, and a firing record claimed by it is read.
+fn at_time_limit(
+    seams: &dyn HealthSeams,
+    input: &SeamInput,
+    (healing, timed_out): (bool, bool),
+    run_id: &str,
+) -> bool {
+    healing
+        && timed_out
+        && !input
+            .records
+            .contains_key(&RecordKey::Hosted(format!("{CANCEL_PREFIX}{run_id}")))
+        && seams.reports_time_limits()
+        && firing_names_run(input.records, run_id)
+}
+
 /// The facts of the health stop `stop` of `task` on the hosted run `run` at the job time limit:
 /// those the trigger run's own filing gives, so both fold into one item.
 fn time_limit_facts(task: &str, run: &str, stop: HealthStop) -> StopFacts {
@@ -767,6 +785,16 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         engine: claim.engine.clone(),
         lane: claim.lane.clone(),
     };
+    // The firing record of a run cut at the job time limit is what makes this pass file the facts
+    // of the trigger's own filing: it stays until its claim is given back, so a later pass files
+    // the same stop and folds into the same item.
+    for (_, run, timed_out) in &dead {
+        if at_time_limit(&*seams, input, (healing, *timed_out), &run.run_id)
+            && let Ok(id) = run.run_id.parse::<u64>()
+        {
+            report.keep_firings.insert(id);
+        }
+    }
     let missing: Vec<RecordKey> = dead
         .iter()
         .map(|(claim, _, _)| lane_key(claim))
@@ -794,11 +822,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
             .contains_key(&RecordKey::Hosted(format!("{CANCEL_PREFIX}{}", run.run_id)));
         // A trigger run cut at the job time limit is filed as the one stop the trigger's own
         // filing makes, whichever of the two comes first; the claim's task stays in the item.
-        let at_limit = healing
-            && timed_out
-            && !cancel_recorded
-            && seams.reports_time_limits()
-            && firing_names_run(input.records, &run.run_id);
+        let at_limit = at_time_limit(&*seams, input, (healing, timed_out), &run.run_id);
         let key = lane_key(&claim);
         let Some(lane) = input.records.get(&key).or_else(|| lanes.get(&key)) else {
             held_runs.insert(run.run_id.clone());
@@ -870,6 +894,12 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         } else {
             None
         };
+        if at_limit && halted && filed.is_none() {
+            // The stop is not filed: the claim stays, with the firing record, so the next pass
+            // files the same stop and folds into the item of the trigger's filing.
+            held_runs.insert(run.run_id.clone());
+            continue;
+        }
         let written = match &filed {
             Some(filed) => held_by_item(written, &filed.item),
             None => written,
@@ -921,6 +951,10 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         match seams.cede(writes) {
             Ok(()) => {
                 report.gave_back.push(line);
+                // The claim is released: its firing record has nothing left to fold into.
+                if let Ok(id) = run.run_id.parse::<u64>() {
+                    report.keep_firings.remove(&id);
+                }
                 // The cede that keeps the record halted is made once, so its halt fires the
                 // project's triggers once, self-healing on or off. A crash before this fires
                 // nothing for it; a failure is noted.

@@ -15,7 +15,7 @@ use crate::dispatch::{
 };
 use crate::finish::class_word;
 use crate::health::*;
-use crate::triggers::{FiringClaim, FiringRecord};
+use crate::triggers::{FiringClaim, FiringRecord, finished_firings};
 
 const NOW: u64 = 1_800_000_000;
 const ENGINE: &str = "hosted-build-1";
@@ -2276,9 +2276,99 @@ fn a_trigger_filing_first_is_folded_into_by_the_health_filing() {
     assert_eq!(fake.filed.len(), 1);
     let (facts, filed) = &fake.filed[0];
     assert_eq!(facts.source, StopSource::Health(HealthStop::LaneRefOther));
-    assert_eq!(facts.task.as_deref(), Some("t1"), "the task joins the item");
+    assert_eq!(
+        facts.task.as_deref(),
+        Some("t1"),
+        "the health filing carries the claim's task"
+    );
     assert_eq!((filed.item.as_str(), filed.new), ("fixes#1", false));
     assert_eq!(queue_items(&fake), 1, "one item whichever comes first");
+}
+
+#[test]
+fn the_firing_record_stays_while_the_claim_does_so_a_later_pass_folds_into_the_item() {
+    let read = gone_read();
+    let mut fake = limit_fake(&read);
+    let pass = timed_out_pass();
+
+    let first = pass.run(&mut fake, &read);
+    assert_eq!(
+        first.keep_firings.iter().copied().collect::<Vec<_>>(),
+        [6502]
+    );
+    assert!(
+        finished_firings(&read, &[], &first.keep_firings).is_empty(),
+        "the record of the claim that stays is not deleted"
+    );
+
+    // The next pass reads the record still, and files the same stop.
+    let second = pass.run(&mut fake, &read);
+    assert_eq!(second.keep_firings, first.keep_firings);
+    assert_eq!(fake.filed.len(), 2);
+    assert_eq!(fake.filed[0].0.signature(), fake.filed[1].0.signature());
+    assert_eq!(fake.filed[1].0, fake.filed[0].0);
+    assert!(!fake.filed[1].1.new);
+    assert_eq!(queue_items(&fake), 1, "one item over both passes");
+}
+
+#[test]
+fn the_firing_record_is_released_with_the_claim() {
+    let read = Read::default()
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0;
+    let mut fake = limit_fake(&read);
+
+    let report = timed_out_pass().run(&mut fake, &read);
+
+    assert_eq!(fake.writes(), vec!["file t1", "cede"]);
+    assert!(
+        report.keep_firings.is_empty(),
+        "nothing is kept for a given back claim"
+    );
+    assert_eq!(
+        finished_firings(&read, &[], &report.keep_firings),
+        vec![(
+            "firing-nightly-1".to_string(),
+            read[&hosted("firing-nightly-1")].version.clone()
+        )]
+    );
+}
+
+#[test]
+fn a_failed_filing_keeps_the_claim_and_its_firing_record_for_the_next_pass() {
+    let read = Read::default()
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0;
+    let mut fake = limit_fake(&read);
+    fake.queue.as_mut().unwrap().fails = true;
+    let pass = timed_out_pass();
+
+    let failed = pass.run(&mut fake, &read);
+
+    assert_eq!(
+        fake.writes(),
+        vec!["file t1"],
+        "no cede while the stop is unfiled"
+    );
+    assert_eq!(fake.records, read, "the claim stays");
+    assert_eq!(
+        failed.keep_firings.iter().copied().collect::<Vec<_>>(),
+        [6502]
+    );
+
+    // The queue answers again: the stop is filed with the time limit's facts, then the cede.
+    fake.queue.as_mut().unwrap().fails = false;
+    let second = pass.run(&mut fake, &read);
+
+    assert_eq!(fake.filed.len(), 1);
+    assert_eq!(
+        fake.filed[0].0.signature(),
+        trigger_stop(Some("t1")).signature()
+    );
+    assert_eq!(fake.note(&task("t1")).held_by.as_deref(), Some("fixes#1"));
+    assert!(second.keep_firings.is_empty());
 }
 
 #[test]
