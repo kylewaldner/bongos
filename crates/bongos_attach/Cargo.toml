@@ -1,0 +1,17 @@
+[package]
+name = "bongos_attach"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_attach.rs"
+doctest = false
+
+[dependencies]
+bongos_attach_model.workspace = true
+gpui.workspace = true
