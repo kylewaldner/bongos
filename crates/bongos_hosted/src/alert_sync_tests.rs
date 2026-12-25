@@ -7,16 +7,18 @@ use bongos_forge::{
     CallOptions, FakeForge, Forge, ForgeError, IssueInfo, IssueRequest, IssueState, RepoInfo,
     RepoRef, TokenScope,
 };
-use bongos_hosted_model::Alerts;
 use bongos_hosted_model::alerts::{
     ALERT_LABEL, AlertsRecord, Need, NeedKind, SyncOutcome as Outcome, evidence_hash, marker,
     render_body,
 };
+use bongos_hosted_model::{Alerts, HostedSettings, SelfHealing};
 
+use crate::alert_needs::{FixItem, FixState, NeedInputs, collect};
 use crate::alert_sync::{
     ALERT_CALLS_PER_PASS, ALERT_CHECK_EVERY, ALERT_LIST_LIMIT, ALERT_PROBE_CALLS_PER_PASS,
     CallBudget, Collected, SyncInput, SyncOutcome, sync,
 };
+use crate::dispatch::Records;
 
 const REPO: &str = "owner/alerts";
 const PROJECT_REPO: &str = "owner/project";
@@ -1401,4 +1403,113 @@ fn a_probe_failing_after_one_repository_passed_writes_nothing() {
     assert_eq!(calls_since(&forge, mark, "repo_view"), 0);
     assert!(forge.issues(&repo()).is_empty());
     assert!(!outcome.record.to_toml().expect("a body").contains(hidden));
+}
+
+/// A fix item whose stop is a run at the job time limit.
+fn time_limit_item(name: &str, state: FixState, run_name: &str) -> FixItem {
+    FixItem {
+        name: name.to_string(),
+        state,
+        depth: 1,
+        person: false,
+        before_tasks: Vec::new(),
+        reason: "job time limit reached".to_string(),
+        stops: 2,
+        run: Some("4242".to_string()),
+        run_name: Some(run_name.to_string()),
+    }
+}
+
+/// What the needs of one pass collect from the fix queue's `items` with run reporting on.
+fn collect_time_limits(items: Result<Vec<FixItem>, String>) -> Collected {
+    let mut settings = HostedSettings::default();
+    settings.self_healing = SelfHealing::on_for_tests("fixes");
+    let records = Records::new();
+    let collected = collect(&NeedInputs {
+        records: &records,
+        settings: &settings,
+        hold: None,
+        verify_failed: None,
+        pause_seen: None,
+        now: T0,
+        watch: &[],
+        fix_items: Some(items),
+        runs_complete: true,
+        watch_complete: true,
+        time_limits: true,
+    });
+    Collected {
+        needs: collected.needs,
+        complete: collected.complete,
+    }
+}
+
+#[test]
+fn a_time_limit_issue_closes_when_its_item_is_closed() {
+    let forge = host();
+    let settings = settings();
+    let open = collect_time_limits(Ok(vec![time_limit_item(
+        "fixes#7",
+        FixState::Open,
+        "nightly",
+    )]));
+    let record = pass(&forge, &open, None, &settings, T0).record;
+    let issues = open_issues(&forge);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].title, "Job time limit: fixes#7");
+
+    let closed = collect_time_limits(Ok(vec![time_limit_item(
+        "fixes#7",
+        FixState::Closed,
+        "nightly",
+    )]));
+    assert!(closed.needs.is_empty());
+    let outcome = pass(&forge, &closed, Some(&record), &settings, T0 + HOUR);
+    assert!(open_issues(&forge).is_empty());
+    assert!(outcome.record.open.is_empty());
+    let note = forge.issue_comments(&repo(), issues[0].number);
+    assert!(note[0].starts_with("Cleared: "), "{}", note[0]);
+}
+
+#[test]
+fn an_unreadable_fix_record_closes_no_time_limit_issue() {
+    let forge = host();
+    let settings = settings();
+    let open = collect_time_limits(Ok(vec![time_limit_item(
+        "fixes#7",
+        FixState::Open,
+        "nightly",
+    )]));
+    let record = pass(&forge, &open, None, &settings, T0).record;
+
+    let unread = collect_time_limits(Err("the queue record does not parse".to_string()));
+    assert!(unread.needs.is_empty());
+    assert!(!unread.complete.contains(&NeedKind::TimeLimit));
+    let mark = forge.calls().len();
+    let outcome = pass(&forge, &unread, Some(&record), &settings, T0 + HOUR);
+    assert_eq!(calls_since(&forge, mark, "issue_close"), 0);
+    assert_eq!(open_issues(&forge).len(), 1);
+    assert_eq!(outcome.record.open, record.open);
+}
+
+#[test]
+fn a_time_limit_issue_names_the_reason_and_the_run_and_is_scrubbed() {
+    let forge = host();
+    let settings = settings();
+    let planted = format!("nightly-{SECRET}");
+    let collected = collect_time_limits(Ok(vec![time_limit_item(
+        "fixes#7",
+        FixState::Claimed,
+        &planted,
+    )]));
+    pass(&forge, &collected, None, &settings, T0);
+    let issues = open_issues(&forge);
+    assert_eq!(issues.len(), 1);
+    let body = &issues[0].body;
+    assert!(
+        body.contains("job time limit reached: run nightly-<secret> (4242)"),
+        "{body}"
+    );
+    assert!(body.contains("bongos queue close fixes#7"), "{body}");
+    assert!(!body.contains(SECRET), "{body}");
 }

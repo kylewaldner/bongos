@@ -55,6 +55,19 @@ fn item(name: &str, state: FixState, depth: u32, person: bool) -> FixItem {
         before_tasks: vec!["t1".to_string()],
         reason: "attempts reached".to_string(),
         stops: 2,
+        run: None,
+        run_name: None,
+    }
+}
+
+/// A fix item whose stop is a run at the job time limit, with `stops` stops folded into it.
+fn time_limit_item(name: &str, state: FixState, stops: u32) -> FixItem {
+    FixItem {
+        reason: "job time limit reached".to_string(),
+        stops,
+        run: Some("4242".to_string()),
+        run_name: Some("nightly".to_string()),
+        ..item(name, state, 1, false)
     }
 }
 
@@ -100,6 +113,7 @@ fn inputs<'a>(records: &'a Records, settings: &'a HostedSettings) -> NeedInputs<
         fix_items: settings.self_healing.enabled.then(|| Ok(Vec::new())),
         runs_complete: true,
         watch_complete: true,
+        time_limits: false,
     }
 }
 
@@ -422,7 +436,11 @@ fn alert_needs_unreadable_fix_record_marks_its_kinds_incomplete_and_keeps_visibl
     assert_eq!(keys(&collected), ["needs-you/t1"]);
     assert_eq!(
         collected.complete,
-        all_but(&[NeedKind::NeedsYou, NeedKind::RepairExhausted])
+        all_but(&[
+            NeedKind::NeedsYou,
+            NeedKind::RepairExhausted,
+            NeedKind::TimeLimit
+        ])
     );
 }
 
@@ -540,4 +558,68 @@ fn alert_needs_unparsable_task_record_marks_needs_you_incomplete() {
     let collected = collect(&inputs(&records, &settings));
     assert_eq!(keys(&collected), ["needs-you/t2"]);
     assert_eq!(collected.complete, all_but(&[NeedKind::NeedsYou]));
+}
+
+#[test]
+fn alert_needs_one_open_time_limit_item_is_one_need() {
+    let records = Records::new();
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.time_limits = true;
+    input.fix_items = Some(Ok(vec![
+        time_limit_item("fixes#1", FixState::Open, 1),
+        time_limit_item("fixes#2", FixState::Claimed, 1),
+        time_limit_item("fixes#3", FixState::Done, 1),
+        time_limit_item("fixes#4", FixState::Closed, 1),
+        item("fixes#5", FixState::Open, 1, false),
+    ]));
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        ["time-limit/fixes#1", "time-limit/fixes#2"]
+    );
+    let need = &collected.needs[0];
+    assert_eq!(need.title(), "Job time limit: fixes#1");
+    assert_eq!(need.reason, "job time limit reached: run nightly (4242)");
+    assert_eq!(need.evidence, ["run: 4242", "stops: 1"]);
+    assert_eq!(
+        need.clear,
+        "bongos queue close fixes#1 --reason \"<what you did>\""
+    );
+    assert_eq!(collected.complete, all_kinds());
+}
+
+#[test]
+fn alert_needs_two_folded_stops_of_one_item_are_one_need() {
+    let records = Records::new();
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.time_limits = true;
+    input.fix_items = Some(Ok(vec![time_limit_item("fixes#1", FixState::Open, 2)]));
+    let collected = collect(&input);
+    assert_eq!(keys(&collected), ["time-limit/fixes#1"]);
+    assert_eq!(collected.needs[0].evidence, ["run: 4242", "stops: 2"]);
+}
+
+#[test]
+fn alert_needs_time_limits_off_gives_none_and_the_kind_stays_complete() {
+    let records = Records::new();
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.time_limits = false;
+    input.fix_items = Some(Ok(vec![time_limit_item("fixes#1", FixState::Open, 1)]));
+    let collected = collect(&input);
+    assert!(collected.needs.is_empty(), "{:?}", keys(&collected));
+    assert_eq!(collected.complete, all_kinds());
+}
+
+#[test]
+fn alert_needs_no_fix_queue_gives_no_time_limit_needs_and_the_kind_stays_complete() {
+    let records = Records::new();
+    let settings = settings(false);
+    let mut input = inputs(&records, &settings);
+    input.time_limits = true;
+    let collected = collect(&input);
+    assert!(collected.needs.is_empty());
+    assert_eq!(collected.complete, all_kinds());
 }

@@ -2918,6 +2918,8 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
                     .or_else(|| item.ended.as_ref().map(|ended| ended.why.clone()))
                     .unwrap_or_default(),
                 stops: healing.count.max(healing.stops.len() as u32),
+                run: item.fields.get("run").cloned(),
+                run_name: item.fields.get("run_name").cloned(),
             }
         })
         .collect())
@@ -3935,6 +3937,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let alert_call = options.call.clone();
         let alert_now = options.now;
         let alert_settings = loaded.hosted.clone();
+        let alert_time_limits = seams.health.run_reporting;
         let alert_plan = loaded.plan.clone();
         let alert_origin = loaded.options.project_repository.clone();
         let alert_project = project.clone();
@@ -3978,6 +3981,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                         project_repository: alert_origin.as_ref(),
                         report: &report,
                         read: &fix_items_of,
+                        time_limits: alert_time_limits,
                     })
                 };
                 (report, warm_runs, lines)
@@ -4070,6 +4074,8 @@ pub(crate) struct AfterPass<'a> {
     pub(crate) report: &'a bongos_hosted::dispatch::PassReport,
     /// Reads the items of the fix queue's record body ([`fix_items_of`]).
     pub(crate) read: &'a dyn Fn(&str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String>,
+    /// Whether a run at the job time limit is reported (`github_lanes.run_reporting`).
+    pub(crate) time_limits: bool,
 }
 
 /// The alert sync after a pass: with alerts on, the needs of the pass's read are collected, the
@@ -4287,6 +4293,7 @@ impl NeedInputsOwned<'_> {
             // A pass cut short (a rate limit) planned with a default plan over a partial listing.
             runs_complete: report.failure.is_none(),
             watch_complete: report.seams.watch_complete(),
+            time_limits: self.after.time_limits,
         }
     }
 }

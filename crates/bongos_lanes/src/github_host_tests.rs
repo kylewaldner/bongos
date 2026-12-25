@@ -3960,6 +3960,7 @@ mod alerts_after_pass {
             project_repository: Some(&origin),
             report,
             read: &fix_items_of,
+            time_limits: false,
         })
     }
 
@@ -3996,6 +3997,7 @@ mod alerts_after_pass {
             project_repository: None,
             report: &report,
             read: &fix_items_of,
+            time_limits: false,
         });
         assert!(lines.is_empty(), "{lines:?}");
         assert!(forge.calls().is_empty(), "{:?}", forge.calls());

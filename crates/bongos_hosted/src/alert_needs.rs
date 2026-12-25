@@ -1,7 +1,7 @@
 //! The needs of one pass: what only a person can answer, gathered from what the pass read.
 //!
 //! [`collect`] is pure: every input, the clock included, is passed in through [`NeedInputs`].
-//! It finds five kinds of need ([`NeedKind`]):
+//! It finds six kinds of need ([`NeedKind`]):
 //!
 //! - needs you: a task record kept halted whose note no fix item holds, or held by a fix item
 //!   only a person can answer;
@@ -11,7 +11,9 @@
 //! - dispatch held: the plan holds dispatch because the verify has not passed while the verify
 //!   record did not fail (no record, or a verified file changed), and a pause still running
 //!   past its limit;
-//! - watcher: a hard watcher line the pass may not cancel (`cancel` off), or a deadline overrun.
+//! - watcher: a hard watcher line the pass may not cancel (`cancel` off), or a deadline overrun;
+//! - job time limit: an open or claimed fix item whose stop is a run that hit the job time limit
+//!   (with `github_lanes.run_reporting` on); several stops folded into one item are one need.
 //!
 //! Automatic stops (a run the pass cancels), problems self-healing answers, killed jobs and
 //! stall retries are never needs.
@@ -24,6 +26,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::alerts::{Need, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT, format_utc};
 use bongos_hosted_model::dispatch::{Hold, PauseInput};
+use bongos_hosted_model::healing::is_time_limit;
 use bongos_hosted_model::note::{HostedNote, HostedRun};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_supervision_model::overrun;
@@ -69,6 +72,10 @@ pub struct FixItem {
     pub reason: String,
     /// How many stops the item gathered.
     pub stops: u32,
+    /// The id of the run the item's stop is about, when the item names one.
+    pub run: Option<String>,
+    /// The name of that run, when the item names it.
+    pub run_name: Option<String>,
 }
 
 /// One line a watcher said this pass.
@@ -120,6 +127,8 @@ pub struct NeedInputs<'a> {
     pub runs_complete: bool,
     /// Whether the watchers judged every run.
     pub watch_complete: bool,
+    /// Whether a run at the job time limit is reported (`github_lanes.run_reporting`).
+    pub time_limits: bool,
 }
 
 /// The needs of one pass, and the kinds the pass saw whole.
@@ -307,6 +316,27 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
     }
 }
 
+/// A need for each open or claimed fix item whose stop is a run at the job time limit.
+fn time_limits(items: &[FixItem], needs: &mut Vec<Need>) {
+    for item in items.iter().filter(|item| {
+        matches!(item.state, FixState::Open | FixState::Claimed) && is_time_limit(&item.reason)
+    }) {
+        let run = item.run.as_deref().unwrap_or("unknown");
+        let run_name = item.run_name.as_deref().filter(|name| !name.is_empty());
+        let reason = match run_name {
+            Some(name) => format!("job time limit reached: run {name} ({run})"),
+            None => format!("job time limit reached: run {run}"),
+        };
+        needs.push(Need::new(
+            NeedKind::TimeLimit,
+            item.name.clone(),
+            reason,
+            vec![format!("run: {run}"), format!("stops: {}", item.stops)],
+            queue_close(&item.name),
+        ));
+    }
+}
+
 fn verify(input: &NeedInputs, needs: &mut Vec<Need>) {
     let failed = input.verify_failed.filter(|record| !record.passed);
     if let Some(record) = failed {
@@ -423,6 +453,7 @@ pub fn collect(input: &NeedInputs) -> Collected {
         Some(Err(_)) => {
             complete.remove(&NeedKind::NeedsYou);
             complete.remove(&NeedKind::RepairExhausted);
+            complete.remove(&NeedKind::TimeLimit);
             None
         }
         None => None,
@@ -442,6 +473,9 @@ pub fn collect(input: &NeedInputs) -> Collected {
     }
     if let Some(items) = items {
         repair_exhausted(input, items, &mut needs);
+        if input.time_limits {
+            time_limits(items, &mut needs);
+        }
     }
     verify(input, &mut needs);
     pause(input, &mut needs);
