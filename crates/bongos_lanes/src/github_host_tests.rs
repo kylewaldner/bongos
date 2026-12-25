@@ -3960,6 +3960,7 @@ mod alerts_after_pass {
             project_repository: Some(&origin),
             report,
             read: &fix_items_of,
+            time_limits: false,
         })
     }
 
@@ -3996,6 +3997,7 @@ mod alerts_after_pass {
             project_repository: None,
             report: &report,
             read: &fix_items_of,
+            time_limits: false,
         });
         assert!(lines.is_empty(), "{lines:?}");
         assert!(forge.calls().is_empty(), "{:?}", forge.calls());
@@ -4258,6 +4260,172 @@ mod alerts_after_pass {
             "{lines:?}"
         );
         assert_eq!(store.get(&alerts_key()), None);
+    }
+
+    /// The fields of the item a stop is filed as, as `PoolsStopSink::fields` writes them (that
+    /// writer is private to `bongos_pools`, which this crate does not depend on).
+    fn stop_fields(stop: &bongos_hosted_model::healing::StopFacts) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::new();
+        for (name, value) in [
+            ("run", stop.run.as_deref()),
+            ("workflow", stop.workflow.as_deref()),
+            ("task", stop.task.as_deref()),
+            ("reason", Some(stop.reason.as_str())),
+            ("class", Some(stop.class.as_str())),
+            ("evidence", stop.evidence.as_deref()),
+            ("run_name", stop.extra.run_name.as_deref()),
+        ] {
+            if let Some(value) = value {
+                fields.insert(name.to_string(), value.to_string());
+            }
+        }
+        fields.insert("signature".to_string(), stop.signature());
+        fields
+    }
+
+    /// The record body of a fix queue holding one item filed for `stop`, with the failure reasons
+    /// of its repair attempts (none for an item just filed).
+    fn queue_body(
+        stop: &bongos_hosted_model::healing::StopFacts,
+        failures: &[&str],
+        state: bongos_pools_model::ItemState,
+    ) -> String {
+        use bongos_pools_model::{Failure, Healing, Item, Stamp, StopEntry};
+        #[derive(serde::Serialize)]
+        struct Entry {
+            item: Item,
+        }
+        #[derive(serde::Serialize)]
+        struct Body {
+            items: Vec<Entry>,
+        }
+        let stamp = Stamp {
+            by: "pass".to_string(),
+            at: "2026-12-25T00:00:00Z".to_string(),
+        };
+        let item = Item {
+            id: "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee".to_string(),
+            queue: "fixes".to_string(),
+            seq: 7,
+            fields: stop_fields(stop),
+            state,
+            attempts: failures.len() as u32,
+            claim: None,
+            failures: failures
+                .iter()
+                .enumerate()
+                .map(|(index, reason)| Failure {
+                    attempt: index as u32 + 1,
+                    run: format!("90{index}"),
+                    reason: reason.to_string(),
+                    at: "2026-12-25T01:00:00Z".to_string(),
+                })
+                .collect(),
+            pushed: stamp,
+            ended: None,
+            unattended: None,
+            refused: None,
+            before: Vec::new(),
+            after: Vec::new(),
+            link_notes: Vec::new(),
+            healing: Some(Healing {
+                stops: vec![StopEntry {
+                    run: stop.run.clone().unwrap_or_default(),
+                    task: "t1".to_string(),
+                    at: "2026-12-25T00:00:00Z".to_string(),
+                    evidence: None,
+                }],
+                count: 1,
+                depth: 1,
+                ..Healing::default()
+            }),
+        };
+        toml::to_string(&Body {
+            items: vec![Entry { item }],
+        })
+        .expect("a body")
+    }
+
+    /// The needs the alert sync collects from the fix queue `body` with run reporting on.
+    fn time_limit_needs(body: &str) -> Vec<bongos_hosted_model::alerts::Need> {
+        use bongos_hosted::alert_needs::{NeedInputs, collect};
+        let mut settings = HostedSettings::default();
+        settings.self_healing = bongos_hosted_model::SelfHealing::on_for_tests("fixes");
+        let records = Records::new();
+        collect(&NeedInputs {
+            records: &records,
+            settings: &settings,
+            hold: None,
+            verify_failed: None,
+            pause_seen: None,
+            now: NOW,
+            watch: &[],
+            fix_items: Some(fix_items_of(body)),
+            runs_complete: true,
+            watch_complete: true,
+            time_limits: true,
+        })
+        .needs
+    }
+
+    fn time_limit_stop() -> bongos_hosted_model::healing::StopFacts {
+        use bongos_hosted_model::healing::{StopFacts, StopSource};
+        StopFacts::time_limit(
+            "4242",
+            true,
+            Some("nightly"),
+            Some("t1"),
+            StopSource::Watcher("run 4242 hit the job time limit".to_string()),
+        )
+    }
+
+    #[test]
+    fn a_freshly_filed_time_limit_item_gives_one_time_limit_need() {
+        use bongos_hosted_model::alerts::NeedKind;
+        let body = queue_body(&time_limit_stop(), &[], bongos_pools_model::ItemState::Open);
+        let items = fix_items_of(&body).expect("items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].reason, "");
+        assert_eq!(items[0].stop_reason, "job time limit reached");
+        let needs = time_limit_needs(&body);
+        assert_eq!(needs.len(), 1, "{needs:?}");
+        assert_eq!(needs[0].kind, NeedKind::TimeLimit);
+    }
+
+    #[test]
+    fn a_time_limit_item_with_a_later_unrelated_failure_still_gives_its_need() {
+        use bongos_hosted_model::alerts::NeedKind;
+        let body = queue_body(
+            &time_limit_stop(),
+            &["the repair run was cancelled"],
+            bongos_pools_model::ItemState::Claimed,
+        );
+        let needs = time_limit_needs(&body);
+        assert_eq!(needs.len(), 1, "{needs:?}");
+        assert_eq!(needs[0].kind, NeedKind::TimeLimit);
+    }
+
+    #[test]
+    fn an_item_of_another_stop_whose_repair_failed_at_the_time_limit_gives_no_need() {
+        use bongos_hosted_model::healing::{StopFacts, StopSource};
+        let mut stop = StopFacts::time_limit(
+            "4242",
+            true,
+            None,
+            Some("t1"),
+            StopSource::Watcher(String::new()),
+        );
+        stop.reason = "stalled".to_string();
+        stop.class = "stall".to_string();
+        let body = queue_body(
+            &stop,
+            &["job time limit reached"],
+            bongos_pools_model::ItemState::Open,
+        );
+        let items = fix_items_of(&body).expect("items");
+        assert_eq!(items[0].reason, "job time limit reached");
+        assert_eq!(items[0].stop_reason, "stalled");
+        assert!(time_limit_needs(&body).is_empty());
     }
 }
 
