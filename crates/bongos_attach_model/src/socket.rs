@@ -3,6 +3,16 @@ use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
 use bongos_mcp_model::SocketDirInputs;
+use bongos_mcp_model::bridge::{Discovery, TokenSource};
+
+/// How the attach bridge finds the app: the single live `attach-<pid>.sock` and the
+/// `attach-<pid>.token` beside it. The MCP socket and token overrides are never read, so an agent
+/// whose environment points at the MCP server still reaches the attach socket.
+pub const ATTACH_DISCOVERY: Discovery = Discovery {
+    socket_prefix: "attach-",
+    token_source: TokenSource::BesideSocket("token"),
+    env_overrides: false,
+};
 
 /// The socket file name of process `pid`: `attach-<pid>.sock`.
 pub fn attach_socket_name(pid: i32) -> String {
