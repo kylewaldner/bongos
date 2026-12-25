@@ -13,12 +13,10 @@ path = "src/bongos_attach_model.rs"
 doctest = false
 
 [dependencies]
+bongos_mcp_model.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-
-[target.'cfg(unix)'.dependencies]
-bongos_mcp_model.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

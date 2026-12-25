@@ -1,8 +1,11 @@
 //! The status bar item of the MCP server: how many clients are connected, whether writes are
 //! refused, or that the server is down. It shows nothing while the server is off, and clicking it
-//! opens the call log.
+//! opens the call log. Another server can put a companion text in the same slot
+//! ([`McpSlotCompanion`]), shown after the MCP text or alone while the MCP server is off.
 
-use gpui::{App, Context, Entity, IntoElement, Render, Subscription, Window, div};
+use gpui::{
+    App, Context, Entity, Global, IntoElement, Render, SharedString, Subscription, Window, div,
+};
 use ui::{ButtonCommon as _, Clickable as _, Tooltip, prelude::*};
 use workspace::{ItemHandle, StatusItemView, StatusText, StatusTone, status_button};
 
@@ -40,10 +43,49 @@ pub fn item_text(status: &ServerStatus, writes_disabled: bool) -> Option<ItemTex
     }
 }
 
+/// A text another server shows in the MCP slot: after the MCP server's own text, separated by
+/// ` \u{b7} `, or alone while the MCP server is off. `None` shows nothing extra.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct McpSlotCompanion(pub Option<SharedString>);
+
+impl Global for McpSlotCompanion {}
+
+impl McpSlotCompanion {
+    /// Sets the companion text; every [`McpStatus`] redraws.
+    pub fn set(text: Option<SharedString>, cx: &mut App) {
+        cx.set_global(McpSlotCompanion(text));
+    }
+
+    /// The companion text now, if any.
+    pub fn text(cx: &App) -> Option<SharedString> {
+        cx.try_global::<McpSlotCompanion>()
+            .and_then(|companion| companion.0.clone())
+    }
+}
+
+/// What the slot shows: the MCP server's text `own` followed by the `companion` text, either one
+/// alone, or `None` when there is neither.
+pub fn slot_text(own: Option<ItemText>, companion: Option<&str>) -> Option<ItemText> {
+    match (own, companion) {
+        (Some(mut own), Some(companion)) => {
+            own.text = format!("{} \u{b7} {companion}", own.text);
+            Some(own)
+        }
+        (Some(own), None) => Some(own),
+        (None, Some(companion)) => Some(ItemText {
+            text: companion.to_string(),
+            tooltip: None,
+            is_error: false,
+        }),
+        (None, None) => None,
+    }
+}
+
 /// The status bar item. It follows the service entity's notifications, with no polling.
 pub struct McpStatus {
     service: Option<Entity<McpService>>,
     _subscription: Option<Subscription>,
+    _companion: Subscription,
 }
 
 impl McpStatus {
@@ -57,16 +99,21 @@ impl McpStatus {
         let subscription = service
             .as_ref()
             .map(|service| cx.observe(service, |_, _, cx| cx.notify()));
+        let companion = cx.observe_global::<McpSlotCompanion>(|_, cx| cx.notify());
         Self {
             service,
             _subscription: subscription,
+            _companion: companion,
         }
     }
 
     /// What the item shows now, or `None` while it is hidden.
     pub fn text(&self, cx: &App) -> Option<ItemText> {
-        let service = self.service.as_ref()?.read(cx);
-        item_text(service.status(), service.writes_disabled())
+        let own = self.service.as_ref().and_then(|service| {
+            let service = service.read(cx);
+            item_text(service.status(), service.writes_disabled())
+        });
+        slot_text(own, McpSlotCompanion::text(cx).as_deref())
     }
 }
 
@@ -145,6 +192,90 @@ pub(crate) mod tests {
         assert_eq!(shown.text, "MCP down");
         assert!(shown.is_error);
         assert_eq!(shown.tooltip.as_deref(), Some("cannot listen"));
+    }
+
+    #[test]
+    fn companion_text_follows_the_mcp_text() {
+        let up = item_text(&ServerStatus::Up { clients: 2 }, false);
+        let shown = slot_text(up.clone(), Some("attach ready")).unwrap();
+        assert_eq!(shown.text, "MCP 2 \u{b7} attach ready");
+        assert!(!shown.is_error && shown.tooltip.is_none());
+        assert_eq!(slot_text(up.clone(), None), up);
+        let read_only = item_text(&ServerStatus::Up { clients: 1 }, true);
+        assert_eq!(
+            slot_text(read_only, Some("agent attached (1)"))
+                .unwrap()
+                .text,
+            "MCP 1 \u{b7} read-only \u{b7} agent attached (1)"
+        );
+        // A down server keeps its error color and reason.
+        let down = item_text(
+            &ServerStatus::Down {
+                reason: "cannot listen".to_string(),
+            },
+            false,
+        );
+        let shown = slot_text(down, Some("attach ready")).unwrap();
+        assert_eq!(shown.text, "MCP down \u{b7} attach ready");
+        assert!(shown.is_error);
+        assert_eq!(shown.tooltip.as_deref(), Some("cannot listen"));
+    }
+
+    #[test]
+    fn companion_text_shows_alone_while_the_mcp_server_is_off() {
+        let off = item_text(&ServerStatus::Off, false);
+        let shown = slot_text(off.clone(), Some("attach ready")).unwrap();
+        assert_eq!(
+            shown,
+            ItemText {
+                text: "attach ready".to_string(),
+                tooltip: None,
+                is_error: false,
+            }
+        );
+        assert_eq!(slot_text(off, None), None);
+    }
+
+    #[gpui::test]
+    fn item_shows_the_companion_alone_and_follows_it(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let service = cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            McpSettings::register(cx);
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.mcp.get_or_insert_default().enabled = Some(false);
+                });
+            });
+            McpService::create(test_options(dir.path().join("data")), None, cx)
+        });
+        let item = cx.new(|cx| McpStatus::for_service(Some(service), cx));
+        let without_service = cx.new(|cx| McpStatus::for_service(None, cx));
+        let notified = Arc::new(AtomicUsize::new(0));
+        let counter = notified.clone();
+        let _observed = cx.update(|cx| {
+            cx.observe(&item, move |_, _| {
+                counter.fetch_add(1, Ordering::SeqCst);
+            })
+        });
+        assert!(!item.read_with(cx, |item, cx| item.is_shown(cx)));
+
+        cx.update(|cx| McpSlotCompanion::set(Some("attach ready".into()), cx));
+        cx.run_until_parked();
+        assert!(notified.load(Ordering::SeqCst) > 0);
+        for status in [&item, &without_service] {
+            let shown = status.read_with(cx, |item, cx| item.text(cx)).unwrap();
+            assert_eq!(shown.text, "attach ready");
+            assert!(!shown.is_error);
+        }
+
+        let before = notified.load(Ordering::SeqCst);
+        cx.update(|cx| McpSlotCompanion::set(None, cx));
+        cx.run_until_parked();
+        assert!(notified.load(Ordering::SeqCst) > before);
+        assert!(!item.read_with(cx, |item, cx| item.is_shown(cx)));
+        assert!(!without_service.read_with(cx, |item, cx| item.is_shown(cx)));
     }
 
     pub(crate) fn test_options(data_dir: PathBuf) -> ServerOptions {
