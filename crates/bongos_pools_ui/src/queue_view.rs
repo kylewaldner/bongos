@@ -203,6 +203,13 @@ pub fn item_text(
     if let Some(healing) = item.healing_text() {
         text.push_str(&format!("  {healing}"));
     }
+    if let Some(source) = item
+        .scope
+        .as_ref()
+        .filter(|_| !bongos_pools_model::scope::placed(item))
+    {
+        text.push_str(&format!("  scope: {source}"));
+    }
     text
 }
 
