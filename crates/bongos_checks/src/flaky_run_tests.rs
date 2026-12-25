@@ -1429,6 +1429,20 @@ fn alone(key: &str, n: u32, tree: TreeKind, at: Option<&str>) -> Params {
     }
 }
 
+/// The params of a slice whose items are the test keys `keys`.
+fn keys_params(keys: &[&str]) -> Params {
+    Params {
+        items: keys.iter().map(|key| key.to_string()).collect(),
+        ..shard_params("")
+    }
+}
+
+/// [`failed`], but a run of the slice whose items are the test keys `keys`, as stored in the
+/// fixture: the slice's items name its tests, so a pass of a rerun of one alone counts.
+fn failed_keys(fx: &Fixture, keys: &[&str], failing: &[&str]) -> EvidenceRecord {
+    failed_with(fx, Some(keys_params(keys)), failing)
+}
+
 /// The checks node's output for the stored failed record, as its only check's result.
 fn node_output(fx: &Fixture) -> serde_json::Value {
     let result = crate::engine::CheckResult {
@@ -1442,7 +1456,8 @@ fn node_output(fx: &Fixture) -> serde_json::Value {
 #[test]
 fn with_slices_on_a_new_flake_in_a_slice_passing_its_reruns_alone_clears_the_slice_with_the_note() {
     let fx = fixture(Some(REGISTRY));
-    let failed = failed_shard(&fx, "3", &[INVOICE]);
+    // The slice's items name the test, so a pass of its rerun alone speaks for it.
+    let failed = failed_keys(&fx, &[INVOICE, LEDGER], &[INVOICE]);
     let (classified, asked) = classify_slices(&fx, true, &decl(), &failed, |params| {
         if is_base(params) { base_pass() } else { pass() }
     });
@@ -1473,18 +1488,42 @@ fn with_slices_on_a_new_flake_in_a_slice_passing_its_reruns_alone_clears_the_sli
     );
     let cleared = crate::workflow_node::cleared_verdict(&stored).expect("the slice is cleared");
     assert_eq!(cleared.note, "pass, 1 flaky (first-time flake, filed)");
-    assert_eq!(cleared.tests, ["tests: billing::invoice (3)"]);
+    let line = "tests: billing::invoice (billing::invoice, billing::ledger)";
+    assert_eq!(cleared.tests, [line]);
     let output = node_output(&fx);
     assert_eq!(output["verdict"], "pass", "{output}");
     assert_eq!(
         output["summary"], "1 of 1 checks passed; tests: pass, 1 flaky (first-time flake, filed)",
         "{output}"
     );
+    assert_eq!(output["cleared"], serde_json::json!([line]), "{output}");
+}
+
+#[test]
+fn with_slices_on_a_pass_alone_of_a_key_the_slice_does_not_name_is_inconclusive_and_fails_the_slice()
+{
+    // A check whose items are shard names: `items: [key]` may run no test at all and exit 0, at
+    // the tip and at the base. Nothing in the record shows the key ran, so the pass is no
+    // evidence: the test is unclassified, nothing is filed and the slice keeps failing.
+    let fx = fixture(Some(REGISTRY));
+    let failed = failed_shard(&fx, "3", &[INVOICE]);
+    let (classified, asked) = classify_slices(&fx, true, &decl(), &failed, |params| {
+        if is_base(params) { base_pass() } else { pass() }
+    });
+    let outcome = written(classified);
     assert_eq!(
-        output["cleared"],
-        serde_json::json!(["tests: billing::invoice (3)"]),
-        "{output}"
+        *verdict_of(&outcome, INVOICE),
+        unclassified("tip rerun was inconclusive")
     );
+    assert_eq!(asked.len(), 1, "an inconclusive test is not rerun further");
+    assert_eq!(asked[0].0, alone(INVOICE, 1, TreeKind::Tip, None));
+    assert!(base_asked(&asked).is_empty());
+    let stored = stored_failed(&fx);
+    assert!(stored.flaky.as_ref().unwrap().blocks_accepting());
+    assert_eq!(crate::workflow_node::cleared_verdict(&stored), None);
+    let output = node_output(&fx);
+    assert_eq!(output["verdict"], "fail", "{output}");
+    assert!(output.get("cleared").is_none(), "{output}");
 }
 
 #[test]
@@ -1512,7 +1551,7 @@ fn with_slices_on_a_new_flake_failing_its_rerun_alone_fails_the_slice() {
 #[test]
 fn with_slices_on_a_registered_test_keeps_its_whole_slice_reruns() {
     let fx = fixture(Some(REGISTRY));
-    let failed = failed_shard(&fx, "7", &[RETRY, INVOICE]);
+    let failed = failed_keys(&fx, &[RETRY, INVOICE], &[RETRY, INVOICE]);
     let (classified, asked) = classify_slices(&fx, true, &decl(), &failed, |params| {
         if is_base(params) { base_pass() } else { pass() }
     });
@@ -1534,7 +1573,7 @@ fn with_slices_on_a_registered_test_keeps_its_whole_slice_reruns() {
             repeat_index: Some(n),
             tree: Some(TreeKind::Tip),
             flaky_rerun: true,
-            ..shard_params("7")
+            ..keys_params(&[RETRY, INVOICE])
         })
         .collect();
     assert_eq!(seen[..3], whole[..]);
@@ -1552,7 +1591,10 @@ fn with_slices_on_a_registered_test_keeps_its_whole_slice_reruns() {
     );
     assert_eq!(
         cleared.tests,
-        ["tests: billing::retry (7)", "tests: billing::invoice (7)"]
+        [
+            "tests: billing::retry (billing::retry, billing::invoice)",
+            "tests: billing::invoice (billing::retry, billing::invoice)"
+        ]
     );
 }
 
@@ -1627,7 +1669,7 @@ fn with_slices_on_the_first_time_cap_counts_per_slice_record() {
     // each slice's are within the cap and accepted.
     for (shard, failing) in [("1", [INVOICE, LEDGER]), ("2", [TAX, "billing::fees"])] {
         let fx = fixture(Some(REGISTRY));
-        let failed = failed_shard(&fx, shard, &failing);
+        let failed = failed_keys(&fx, &failing, &failing);
         let (classified, asked) = classify_slices(&fx, true, &decl(), &failed, |params| {
             if is_base(params) { base_pass() } else { pass() }
         });
@@ -1643,7 +1685,7 @@ fn with_slices_on_the_first_time_cap_counts_per_slice_record() {
     }
     // A slice failing three new tests is past the cap: no base rerun, none accepted.
     let fx = fixture(Some(REGISTRY));
-    let failed = failed_shard(&fx, "3", &[INVOICE, LEDGER, TAX]);
+    let failed = failed_keys(&fx, &[INVOICE, LEDGER, TAX], &[INVOICE, LEDGER, TAX]);
     let (classified, asked) = classify_slices(&fx, true, &decl(), &failed, |params| {
         if is_base(params) { base_pass() } else { pass() }
     });
