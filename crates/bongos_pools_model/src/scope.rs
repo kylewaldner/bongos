@@ -205,7 +205,7 @@ pub fn placed(item: &Item) -> bool {
 /// pushed at least `grace` minutes before `now`; tier 1 is any other unplaced item. Within a
 /// tier items go by push time, then sequence number. A push time that does not parse as RFC 3339
 /// counts as not past the grace. `now` is passed in; no clock is read.
-pub fn pull_rank<'a>(item: &'a Item, now: DateTime<Utc>, grace: u64) -> (u8, &'a str, u64) {
+pub fn pull_rank(item: &Item, now: DateTime<Utc>, grace: u64) -> (u8, &str, u64) {
     let past_grace = i64::try_from(grace)
         .ok()
         .and_then(Duration::try_minutes)
