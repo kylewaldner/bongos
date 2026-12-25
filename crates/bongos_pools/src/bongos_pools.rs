@@ -57,6 +57,7 @@ pub mod remote_queues;
 pub mod remote_triggers;
 pub mod run_release;
 pub mod self_healing;
+pub mod scope_facts;
 mod settings;
 mod shows;
 pub mod step_push;
@@ -162,6 +163,7 @@ pub use remote_queues::{
 pub use remote_triggers::{
     MarkOutcome, PendingTip, RemoteFire, RemoteTriggerMarks, TipOutcome, TriggerMark, trigger_key,
 };
+pub use scope_facts::{GraphScopeFacts, ScopeFacts};
 pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use shows::{
@@ -699,6 +701,8 @@ mod remote_queues_tests;
 mod remote_test_support;
 #[cfg(test)]
 mod remote_triggers_tests;
+#[cfg(test)]
+mod scope_facts_tests;
 #[cfg(test)]
 mod self_healing_tests;
 #[cfg(test)]
