@@ -576,11 +576,17 @@ fn modal_open(
 async fn modified_keys_run_no_landing_command(cx: &mut TestAppContext) {
     let (fixture, cx) = fixture(cx).await;
     let modal = open_landing_modal(&fixture, cx).await;
-    for keys in ["ctrl-a", "ctrl-k", "ctrl-l", "alt-l", "ctrl-q", "ctrl-d", "alt-a"] {
+    for keys in [
+        "ctrl-a", "ctrl-k", "ctrl-l", "alt-l", "ctrl-q", "ctrl-d", "alt-a",
+    ] {
         cx.simulate_keystrokes(keys);
         cx.run_until_parked();
         assert!(modal_open(&fixture, cx), "{keys} dismissed the modal");
-        assert_eq!(modal.read_with(cx, |modal, _| modal.selected()), 0, "{keys}");
+        assert_eq!(
+            modal.read_with(cx, |modal, _| modal.selected()),
+            0,
+            "{keys}"
+        );
     }
 }
 
