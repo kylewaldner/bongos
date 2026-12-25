@@ -7,7 +7,6 @@
 //! handler still refuses a session that is not a step. The engine is reached through a
 //! [`ProjectWriter`]: the app's [`WorkflowEngine`] global unless the host was given another.
 
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::rc::Rc;
 
@@ -18,7 +17,7 @@ use bongos_project_repo_model::documents::DocumentFolder;
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow::builtin_document_write::read_from;
 use bongos_workflow::builtin_queue_push::PushOutcome;
-use bongos_workflow::project_writes::DocumentReceipt;
+use bongos_workflow::project_writes::{DocumentReceipt, QueuePushArgs};
 use bongos_workflow::worktrees::branch_worktree_path;
 use bongos_workflow_model::{Failure, NodeKey};
 use gpui::{App, AppContext as _};
@@ -42,15 +41,11 @@ pub trait ProjectWriter {
         cx: &mut App,
     ) -> gpui::Task<Result<DocumentReceipt, Failure>>;
 
-    #[allow(clippy::too_many_arguments)]
     fn push_queue_item(
         &self,
         run: &str,
         node: &NodeKey,
-        queue: String,
-        fields: BTreeMap<String, String>,
-        before: Vec<String>,
-        after: Vec<String>,
+        args: QueuePushArgs,
         cx: &mut App,
     ) -> gpui::Task<Result<PushOutcome, Failure>>;
 }
@@ -91,13 +86,10 @@ impl ProjectWriter for WorkflowEngine {
         &self,
         run: &str,
         node: &NodeKey,
-        queue: String,
-        fields: BTreeMap<String, String>,
-        before: Vec<String>,
-        after: Vec<String>,
+        args: QueuePushArgs,
         cx: &mut App,
     ) -> gpui::Task<Result<PushOutcome, Failure>> {
-        WorkflowEngine::push_queue_item(self, run, node, queue, fields, before, after, cx)
+        WorkflowEngine::push_queue_item(self, run, node, args, cx)
     }
 }
 
@@ -200,10 +192,14 @@ pub fn queue_push(
     let pushing = writer.push_queue_item(
         &run,
         &key,
-        input.queue,
-        input.fields,
-        input.before,
-        input.after,
+        QueuePushArgs {
+            queue: input.queue,
+            fields: input.fields,
+            before: input.before,
+            after: input.after,
+            areas: input.areas,
+            paths: input.paths,
+        },
         cx,
     );
     finish(

@@ -484,10 +484,10 @@ async fn push_queue_item_on_a_run_that_is_not_loaded_is_refused(cx: &mut TestApp
             engine.push_queue_item(
                 "run-missing",
                 &node,
-                "work".to_string(),
-                Default::default(),
-                Vec::new(),
-                Vec::new(),
+                crate::project_writes::QueuePushArgs {
+                    queue: "work".to_string(),
+                    ..Default::default()
+                },
                 cx,
             )
         })

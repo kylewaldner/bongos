@@ -11,7 +11,7 @@ use bongos_mcp_model::{Scope, SessionIdentity, SessionKind};
 use bongos_project_repo_model::documents::DocumentFolder;
 use bongos_workflow::WorkflowEngine;
 use bongos_workflow::builtin_queue_push::PushOutcome;
-use bongos_workflow::project_writes::DocumentReceipt;
+use bongos_workflow::project_writes::{DocumentReceipt, QueuePushArgs};
 use bongos_workflow::worktrees::branch_worktree_path;
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use gpui::{App, TestAppContext};
@@ -36,10 +36,7 @@ struct DocumentCall {
 struct PushCall {
     run: String,
     node: NodeKey,
-    queue: String,
-    fields: BTreeMap<String, String>,
-    before: Vec<String>,
-    after: Vec<String>,
+    args: QueuePushArgs,
 }
 
 struct FakeEngine {
@@ -95,20 +92,15 @@ impl ProjectWriter for FakeEngine {
         &self,
         run: &str,
         node: &NodeKey,
-        queue: String,
-        fields: BTreeMap<String, String>,
-        before: Vec<String>,
-        after: Vec<String>,
+        args: QueuePushArgs,
         _cx: &mut App,
     ) -> gpui::Task<Result<PushOutcome, Failure>> {
+        let queue = args.queue.clone();
         let refused = queue == "nope";
         self.pushes.borrow_mut().push(PushCall {
             run: run.to_string(),
             node: node.clone(),
-            queue: queue.clone(),
-            fields,
-            before,
-            after,
+            args,
         });
         gpui::Task::ready(if refused {
             Err(Failure::new(
@@ -396,12 +388,60 @@ async fn queue_push_surfaces_a_folded_duplicate(cx: &mut TestAppContext) {
         vec![PushCall {
             run: RUN.into(),
             node: NodeKey::new("work", 1),
-            queue: "work".into(),
-            fields: BTreeMap::from([("goal".to_string(), "g".to_string())]),
-            before: vec!["work#1".into()],
-            after: vec!["work#2".into()],
+            args: QueuePushArgs {
+                queue: "work".into(),
+                fields: BTreeMap::from([("goal".to_string(), "g".to_string())]),
+                before: vec!["work#1".into()],
+                after: vec!["work#2".into()],
+                ..Default::default()
+            },
         }]
     );
+}
+
+#[gpui::test]
+async fn queue_push_takes_areas_and_paths_and_still_refuses_an_unknown_key(
+    cx: &mut TestAppContext,
+) {
+    let h = harness(cx, |root| {
+        project(root);
+    })
+    .await;
+    let (_temp, engine) = fake(false);
+    h.host
+        .update(cx, |host, _| host.set_project_writer(Some(engine.clone())));
+    let (result, _) = call(
+        cx,
+        &h.host,
+        &step_session(),
+        "queue_push",
+        json!({
+            "queue": "work",
+            "areas": ["editor", "pools"],
+            "paths": ["crates/a/**"],
+        }),
+    )
+    .await;
+    assert_eq!(result.unwrap()["added"], true);
+    assert_eq!(
+        engine.pushes.borrow()[0].args,
+        QueuePushArgs {
+            queue: "work".into(),
+            areas: vec!["editor".into(), "pools".into()],
+            paths: vec!["crates/a/**".into()],
+            ..Default::default()
+        }
+    );
+    let (result, _) = call(
+        cx,
+        &h.host,
+        &step_session(),
+        "queue_push",
+        json!({ "queue": "work", "areaz": ["x"] }),
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(engine.pushes.borrow().len(), 1);
 }
 
 #[gpui::test]

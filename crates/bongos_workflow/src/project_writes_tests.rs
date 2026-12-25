@@ -33,6 +33,8 @@ async fn with_no_sink_set_writes_say_project_writes_are_off(cx: &mut TestAppCont
         fields: BTreeMap::new(),
         before: Vec::new(),
         after: Vec::new(),
+        areas: Vec::new(),
+        paths: Vec::new(),
         unattended: true,
         by: "run-1".into(),
     };

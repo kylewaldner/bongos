@@ -68,4 +68,10 @@ pub struct QueuePushInput {
     /// `queue#seq` links to items the new one follows.
     #[serde(default)]
     pub after: Vec<String>,
+    /// Area tags the item's change touches.
+    #[serde(default)]
+    pub areas: Vec<String>,
+    /// Path globs or files the item's change touches.
+    #[serde(default)]
+    pub paths: Vec<String>,
 }

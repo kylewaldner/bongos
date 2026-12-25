@@ -56,6 +56,24 @@ pub struct Links {
     pub scope: Option<bongos_pools_model::scope::ScopeSource>,
 }
 
+/// The scope note of a push that names its own lists: "areas given" when either list has an entry,
+/// else unknown with the reason "none were given". The lists themselves are stored as given.
+pub fn given_scope(
+    areas: &[String],
+    paths: &[String],
+) -> Option<bongos_pools_model::scope::ScopeSource> {
+    use bongos_pools_model::scope::{ScopeHint, scope};
+    Some(
+        scope(&ScopeHint {
+            given_areas: areas.to_vec(),
+            given_paths: paths.to_vec(),
+            unknown: Some("none were given".to_string()),
+            ..ScopeHint::default()
+        })
+        .source,
+    )
+}
+
 impl Links {
     /// Adds `areas` and `paths` of these links to `item`, each once, and the scope note when the
     /// item has none.
