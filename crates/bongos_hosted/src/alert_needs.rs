@@ -70,6 +70,9 @@ pub struct FixItem {
     pub before_tasks: Vec<String>,
     /// The failure reason of the item's stop.
     pub reason: String,
+    /// The reason of the stop the item was filed for (its `reason` field), empty when it has none.
+    /// Unlike `reason`, a later failed repair does not change it.
+    pub stop_reason: String,
     /// How many stops the item gathered.
     pub stops: u32,
     /// The id of the run the item's stop is about, when the item names one.
@@ -319,7 +322,7 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
 /// A need for each open or claimed fix item whose stop is a run at the job time limit.
 fn time_limits(items: &[FixItem], needs: &mut Vec<Need>) {
     for item in items.iter().filter(|item| {
-        matches!(item.state, FixState::Open | FixState::Claimed) && is_time_limit(&item.reason)
+        matches!(item.state, FixState::Open | FixState::Claimed) && is_time_limit(&item.stop_reason)
     }) {
         let run = item.run.as_deref().unwrap_or("unknown");
         let run_name = item.run_name.as_deref().filter(|name| !name.is_empty());
