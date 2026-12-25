@@ -5623,7 +5623,6 @@ mod changed_records {
 /// hosted plan and the validation context.
 mod gate_flag_tests {
     use bongos_checks::TaskChecksSettings;
-    use bongos_hosted_model::plan::HostedPlan;
     use bongos_project_repo::GithubLanesSettings;
     use bongos_workflow::WorkflowsSettings;
     use bongos_workflow_model::ValidationContext;
@@ -5647,17 +5646,27 @@ mod gate_flag_tests {
         ]
     }
 
+    /// The shipped settings with the four gates turned off.
+    fn turned_off() -> SettingsContent {
+        let mut content = shipped();
+        content.workflows.as_mut().unwrap().fan_beside = Some(false);
+        content.task_checks.as_mut().unwrap().flaky_slices = Some(false);
+        content.task_checks.as_mut().unwrap().flaky_project_close = Some(false);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(false);
+        content
+    }
+
     #[test]
-    fn the_four_gate_settings_default_off() {
-        assert_eq!(flags(&shipped()), [false; 4]);
-        assert!(!HostedPlan::default().cache_limits);
-        assert!(!WorkflowsSettings::default().fan_beside);
-        assert!(!ValidationContext::default().fan_beside);
+    fn the_four_gate_settings_default_on() {
+        assert_eq!(flags(&shipped()), [true; 4]);
+        assert!(WorkflowsSettings::default().fan_beside);
+        assert!(ValidationContext::default().fan_beside);
     }
 
     #[test]
     fn the_four_gate_settings_overrides_are_read() {
-        let mut content = shipped();
+        let mut content = turned_off();
+        assert_eq!(flags(&content), [false; 4]);
         content.workflows.as_mut().unwrap().fan_beside = Some(true);
         content.task_checks.as_mut().unwrap().flaky_slices = Some(true);
         assert_eq!(flags(&content), [true, true, false, false]);
@@ -5670,7 +5679,7 @@ mod gate_flag_tests {
     fn the_hosted_plan_cache_limits_flag_follows_the_setting() {
         let root = TempDir::new().unwrap();
         let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
-        let mut content = shipped();
+        let mut content = turned_off();
         let off = GithubLanesSettings::from_settings(&content).cache_limits;
         let plan = block_on(load_at(&repo, true, false, false, off, 0, None))
             .unwrap()
@@ -5686,7 +5695,7 @@ mod gate_flag_tests {
 
     #[test]
     fn the_validation_context_fan_beside_flag_follows_the_setting() {
-        let mut content = shipped();
+        let mut content = turned_off();
         let off = WorkflowsSettings::from_settings(&content);
         assert!(!off.validation_context_with(None).fan_beside);
         content.workflows.as_mut().unwrap().fan_beside = Some(true);

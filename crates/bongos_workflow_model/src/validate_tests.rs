@@ -2155,11 +2155,37 @@ fn fan_out_beside_parses_and_defaults_empty() {
 }
 
 #[test]
+fn an_old_definition_without_beside_validates_the_same_with_the_default_on_or_off() {
+    let off = ValidationContext {
+        fan_beside: false,
+        ..context()
+    };
+    let on = ValidationContext {
+        fan_beside: true,
+        ..context()
+    };
+    let old = parse(VALID).unwrap();
+    assert!(old.nodes.iter().all(|node| {
+        node.routes
+            .iter()
+            .filter_map(|route| route.fan_out.as_ref())
+            .all(|fan_out| fan_out.beside.is_empty())
+    }));
+    let found = validate(&old, &on);
+    assert!(!has_errors(&found), "{}", render(&found));
+    assert_eq!(found, validate(&old, &off));
+}
+
+#[test]
 fn fan_out_beside_is_refused_when_the_setting_is_off() {
+    let off = ValidationContext {
+        fan_beside: false,
+        ..context()
+    };
     let text = beside_text("beside = [\"perf\"]", BESIDE_NODE);
-    assert!(!ValidationContext::default().fan_beside);
-    assert_error(
+    assert_error_with(
         &text,
+        &off,
         Some("plan"),
         "fan_out = { over = \"items\"",
         "fan_out.beside is not turned on (workflows.fan_beside)",

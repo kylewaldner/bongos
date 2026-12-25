@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cache_place::{Kind, StdFs};
+use crate::checkouts::GitSetup;
 
 /// What `cache-key` says when it reaches the read mode: it is a process mode of its own.
 pub const CACHE_KEY_PROCESS: &str =
@@ -664,13 +665,9 @@ fn toolchain_outputs(
 /// The warm repository's clone on a runner, where `key_toolchain` commands run: the warm job's
 /// clone under [`CLONES_DIR`] with this process's `HOME`.
 ///
-/// The lane's `cache-key` step reads this directory as it is: it neither clones nor fetches. The
-/// lane runs `cache-key` before `github job` prepares this clone, so on a fresh runner the
-/// directory is missing (every toolchain cache then has no key, a miss; see
-/// [`KeyFailure::NoClone`]) and on a reused runner it may sit at an older commit, whose toolchain
-/// files (a `rust-toolchain.toml`, say) may differ from the tip's. Before the cache limits setting
-/// is turned on for lanes, the lane's step order must make this clone exist and be current when
-/// `cache-key` runs.
+/// The lane's `cache-key` step runs before `github job` prepares its clones, so [`run_cache_key`]
+/// clones or fetches this one itself ([`prepare_clone`]) when a cache has `key_toolchain`
+/// commands; [`run_cache_key_with`] reads the directory as it is.
 pub fn runner_clone(request: &KeyRequest, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let repository = request.warm.as_ref().ok()?;
     let home = env("HOME").filter(|home| !home.is_empty())?;
@@ -679,6 +676,91 @@ pub fn runner_clone(request: &KeyRequest, env: &dyn Fn(&str) -> Option<String>) 
         CLONES_DIR.replace("{home}", &home),
         repository.name
     )))
+}
+
+/// The [`Toolchain`] that runs `request`'s `key_toolchain` commands in the warm repository's clone
+/// ([`runner_clone`]) with only [`TOOL_ENV`] of `env`; none when the clone's place is not known.
+pub fn toolchain_of<'a>(
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    runner: &'a dyn ToolRunner,
+    clock: &'a dyn ToolClock,
+) -> Option<Toolchain<'a>> {
+    runner_clone(request, env).map(|cwd| Toolchain {
+        runner,
+        clock,
+        env: Toolchain::env_of(env),
+        cwd,
+    })
+}
+
+/// Clones or fetches the warm repository's clone ([`runner_clone`]) when some cache has
+/// `key_toolchain` commands, so they run on the tip: the lane runs `cache-key` before `github job`
+/// prepares its clones, and a fresh runner has none (a reused one an older commit). The clone is
+/// the one `github job` then fetches again. Nothing runs for a request with no such command.
+fn prepare_clone(request: &KeyRequest, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let headless = std::env::current_exe()
+        .map_err(|error| format!("the warm clone was not prepared: {error}"))?;
+    let lookup = |name: &str| std::env::var_os(name);
+    prepare_clone_with(request, env, &headless, &GitSetup::new(&lookup))
+}
+
+/// [`prepare_clone`] with `headless` as the credential helper's binary and `setup` running git.
+/// A clone that is there is fetched and then moved to the tip of the default branch
+/// ([`crate::checkouts::prepare_at_tip_with`]), which the key files come from, so the commands
+/// read that tip's files.
+pub(crate) fn prepare_clone_with(
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    headless: &Path,
+    setup: &GitSetup<'_>,
+) -> Result<(), String> {
+    if request
+        .caches
+        .iter()
+        .all(|cache| cache.key_toolchain.is_empty())
+    {
+        return Ok(());
+    }
+    let (Ok(repository), Some(clone)) = (&request.warm, runner_clone(request, env)) else {
+        return Ok(());
+    };
+    // `<state dir>/repositories/<name>`.
+    let Some(state_dir) = clone.parent().and_then(Path::parent) else {
+        return Ok(());
+    };
+    let repositories = [crate::checkouts::Repository {
+        name: repository.name.clone(),
+        url: repository.url.clone(),
+        token_variable: repository.token.clone(),
+        keep: Vec::new(),
+    }];
+    smol::block_on(crate::checkouts::prepare_at_tip_with(
+        state_dir,
+        headless,
+        &repositories,
+        setup,
+    ))
+    .map(|_| ())
+    .map_err(|error| format!("the warm clone was not prepared: {error}"))
+}
+
+/// `text` with the warm repository's token value replaced by `<redacted>`.
+pub(crate) fn redact_token(
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    text: String,
+) -> String {
+    let secret = request
+        .warm
+        .as_ref()
+        .ok()
+        .and_then(|repository| env(&repository.token))
+        .filter(|value| !value.is_empty());
+    match secret {
+        Some(secret) => text.replace(secret.as_str(), "<redacted>"),
+        None => text,
+    }
 }
 
 /// A delimiter for the multi-line values of the output file, random so no value can end it.
@@ -740,6 +822,12 @@ pub fn run_cache_key(
     delimiter: &str,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
+    if let Err(text) = prepare_clone(request, env) {
+        log(&format!(
+            "{LOG_PREFIX}: {}",
+            redact_token(request, env, text)
+        ));
+    }
     run_cache_key_with(
         forge,
         request,
@@ -764,12 +852,7 @@ pub fn run_cache_key_with(
     delimiter: &str,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
-    let tools = runner_clone(request, env).map(|cwd| Toolchain {
-        runner,
-        clock,
-        env: Toolchain::env_of(env),
-        cwd,
-    });
+    let tools = toolchain_of(request, env, runner, clock);
     let secret = request
         .warm
         .as_ref()
@@ -1054,7 +1137,29 @@ pub fn run_cache_prune(
     env: &dyn Fn(&str) -> Option<String>,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
-    let outcomes = keys_from_forge(forge, request, env);
+    run_cache_prune_with(
+        forge,
+        request,
+        env,
+        &ProcessToolRunner,
+        &SystemToolClock,
+        log,
+    )
+}
+
+/// [`run_cache_prune`] with `runner` and `clock` running the caches' `key_toolchain` commands as
+/// `cache-key` runs them ([`run_cache_key_with`]), so the current keys it protects are the ones
+/// the lane restored and will save under.
+pub fn run_cache_prune_with(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    runner: &dyn ToolRunner,
+    clock: &dyn ToolClock,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let tools = toolchain_of(request, env, runner, clock);
+    let outcomes = keys_from_forge_with(forge, request, env, tools.as_ref());
     let mut say = redacting(env, request, log, "github cache-prune");
     if request.caches.is_empty() {
         say(format!(
@@ -1244,6 +1349,32 @@ pub fn run_cache_fit(
     fs: &dyn SizeFs,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
+    run_cache_fit_with(
+        forge,
+        request,
+        index,
+        env,
+        fs,
+        &ProcessToolRunner,
+        &SystemToolClock,
+        log,
+    )
+}
+
+/// [`run_cache_fit`] with `runner` and `clock` running the caches' `key_toolchain` commands as
+/// `cache-key` runs them ([`run_cache_key_with`]), so the current keys it never evicts are the
+/// ones the lane restored and will save under.
+#[allow(clippy::too_many_arguments)]
+pub fn run_cache_fit_with(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    index: usize,
+    env: &dyn Fn(&str) -> Option<String>,
+    fs: &dyn SizeFs,
+    runner: &dyn ToolRunner,
+    clock: &dyn ToolClock,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
     let mut say = redacting(env, request, log, "github cache-fit");
     let Some(cache) = request.caches.get(index) else {
         say(format!(
@@ -1276,7 +1407,10 @@ pub fn run_cache_fit(
             ));
             false
         }
-        Measured::Under(size) => fit_after_eviction(forge, request, cache, size, env, &mut say),
+        Measured::Under(size) => {
+            let tools = toolchain_of(request, env, runner, clock);
+            fit_after_eviction(forge, request, cache, size, env, tools.as_ref(), &mut say)
+        }
     };
     match env(OUTPUT_ENV).filter(|path| !path.is_empty()) {
         Some(path) => {
@@ -1312,6 +1446,7 @@ fn fit_after_eviction(
     cache: &KeyedCacheRequest,
     size: u64,
     env: &dyn Fn(&str) -> Option<String>,
+    tools: Option<&Toolchain<'_>>,
     say: &mut dyn FnMut(String),
 ) -> bool {
     let name = &cache.name;
@@ -1329,7 +1464,7 @@ fn fit_after_eviction(
         Err(error) => return cap_alone(error),
     };
     let mut protect = Vec::new();
-    for outcome in keys_from_forge(forge, request, env) {
+    for outcome in keys_from_forge_with(forge, request, env, tools) {
         match outcome.keys {
             Ok(keys) => protect.push(keys.key),
             Err(failure) => {

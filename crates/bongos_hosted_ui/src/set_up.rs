@@ -33,8 +33,13 @@ pub const CONFIRM_QUESTION: &str = "Set up GitHub-hosted lanes? These files are 
 pub use crate::git_writes::GitWrites;
 
 /// What set up reads, from the project repository, with the plan under `budget`
-/// (`github_lanes.job_budget`). Blocks; use it off the main thread.
-pub fn read_input(repo: &ProjectRepo, budget: bool) -> Result<SetUpInput, String> {
+/// (`github_lanes.job_budget`) and `cache_limits` (`github_lanes.cache_limits`). Blocks; use it off
+/// the main thread.
+pub fn read_input(
+    repo: &ProjectRepo,
+    budget: bool,
+    cache_limits: bool,
+) -> Result<SetUpInput, String> {
     if smol::block_on(in_transaction(repo)) {
         return Ok(SetUpInput {
             local_authority: true,
@@ -44,7 +49,7 @@ pub fn read_input(repo: &ProjectRepo, budget: bool) -> Result<SetUpInput, String
             project_repository: None,
         });
     }
-    let loaded = match smol::block_on(load(repo, true, budget)) {
+    let loaded = match smol::block_on(load(repo, true, budget, cache_limits)) {
         Ok(loaded) => loaded,
         // An unbuildable plan is the refusal that names its reasons, not a failed read.
         Err(error) => match error.downcast_ref::<PlanBuildError>() {
@@ -112,8 +117,12 @@ pub fn refusal_text(refusal: &Refusal) -> String {
 
 /// Proposes for `repo` under `budget` (`github_lanes.job_budget`): the proposal, or the text to
 /// show instead.
-pub fn proposal_for(repo: &ProjectRepo, budget: bool) -> Result<Proposal, String> {
-    let input = read_input(repo, budget)?;
+pub fn proposal_for(
+    repo: &ProjectRepo,
+    budget: bool,
+    cache_limits: bool,
+) -> Result<Proposal, String> {
+    let input = read_input(repo, budget, cache_limits)?;
     propose(&input).map_err(|refusal| refusal_text(&refusal))
 }
 

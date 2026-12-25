@@ -157,7 +157,7 @@ impl Default for WorkflowsSettings {
             project_writes: true,
             records: true,
             record_limit_bytes: RECORD_LIMIT_BYTES_DEFAULT,
-            fan_beside: false,
+            fan_beside: true,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
@@ -210,7 +210,7 @@ impl Settings for WorkflowsSettings {
                 .unwrap_or(true),
             project_writes: workflows.project_writes.unwrap_or(true),
             records: workflows.records.unwrap_or(true),
-            fan_beside: workflows.fan_beside.unwrap_or(false),
+            fan_beside: workflows.fan_beside.unwrap_or(true),
             record_limit_bytes: record_limit_bytes_from(workflows.record_limit_bytes),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),

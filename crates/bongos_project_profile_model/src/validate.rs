@@ -278,6 +278,25 @@ impl Check<'_> {
                     );
                 }
             }
+            // The size walk of the cache limits does not expand a glob: such a path counts 0 bytes
+            // and would pass the cap unmeasured. The validator does not know the cache limits
+            // setting, so it refuses a glob only in a cache that uses the surfaces added for those
+            // limits, `max_bytes` or `key_toolchain`; a cache that only has `key_files_in` keeps
+            // working with a glob, as it did before.
+            let measured = cache.max_bytes.is_some() || !cache.key_toolchain.is_empty();
+            if measured {
+                for (index, path) in cache.paths.iter().enumerate() {
+                    if path.contains(['*', '?', '[']) {
+                        self.error(
+                            &format!("{at}.paths.{index}"),
+                            format!(
+                                "cache `{}` path `{path}` is a glob; the cache limits measure plain folders and files, so name them",
+                                cache.name
+                            ),
+                        );
+                    }
+                }
+            }
             self.keyed_cache(&at, cache);
         }
         let keyed = profile.cache.iter().any(|c| !c.key_files_in.is_empty());

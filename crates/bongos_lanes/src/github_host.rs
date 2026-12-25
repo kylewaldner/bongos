@@ -678,6 +678,16 @@ pub(crate) fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
     cx.update(|cx| job_budget(cx))
 }
 
+/// Whether `github_lanes.cache_limits` is on; on when no settings are registered, as the default
+/// has it.
+pub fn cache_limits(cx: &App) -> bool {
+    GithubLanesSettings::try_get(cx).is_none_or(|settings| settings.cache_limits)
+}
+
+pub(crate) fn cache_limits_async(cx: &gpui::AsyncApp) -> bool {
+    cx.update(|cx| cache_limits(cx))
+}
+
 /// The most branches one fan-out may start and the name of the setting behind it: the settings'
 /// own limit, or under the job budget the derived one (which no kind list changes).
 pub(crate) fn spread_limit_of(settings: &HostedSettings, budget: bool) -> (u32, String) {
@@ -861,7 +871,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             hosted_settings_read_kept(&project, read, cx);
             watch_hosted_settings(&repo, cx);
         });
-        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx), cache_limits_async(&cx)).await?;
         cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
         // What the evidence of this job's runs is scrubbed of: the job's secrets and the
         // private repositories' names.
@@ -4381,7 +4391,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             hosted_settings_read(&project, settings, cx);
             watch_hosted_settings(&repo, cx);
         });
-        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx), cache_limits_async(&cx)).await?;
         let (mut lanes, mut tree) =
             crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
         // The results live in the engines' work stores, not in the definitions: the tasks' remote
@@ -5118,8 +5128,12 @@ pub(crate) fn desktop_hosted_view<'a>(
 /// project's tasks, of every planned lane slot (whose progress carries the fan branches the Lanes
 /// view and the Runs panel show) and of the fans, and the runs of the lane workflows. Its forge
 /// calls block, so it runs on a background thread.
-pub async fn read_hosted_view(repo: &ProjectRepo, budget: bool) -> Result<HostedView> {
-    let loaded = load(repo, true, budget).await?;
+pub async fn read_hosted_view(
+    repo: &ProjectRepo,
+    budget: bool,
+    cache_limits: bool,
+) -> Result<HostedView> {
+    let loaded = load(repo, true, budget, cache_limits).await?;
     let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
     let keys: Vec<RecordKey> = lanes
         .graph
@@ -5473,7 +5487,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             system.settled().await;
         }
         let project = repo.location().id.clone();
-        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
+        let loaded = load(&repo, true, job_budget_async(&cx), cache_limits_async(&cx)).await?;
 
         let sandbox = cx
             .background_spawn(async {
@@ -5596,7 +5610,7 @@ fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Va
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let plan = load(&repo, true, job_budget_async(&cx))
+        let plan = load(&repo, true, job_budget_async(&cx), cache_limits_async(&cx))
             .await
             .map(|loaded| (loaded.plan, loaded.hosted.cache.quota_gb))
             .map_err(|error| format!("{error:#}"));
@@ -5621,7 +5635,7 @@ fn warm(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>>
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let plan = load(&repo, true, job_budget_async(&cx))
+        let plan = load(&repo, true, job_budget_async(&cx), cache_limits_async(&cx))
             .await
             .map(|loaded| loaded.plan)
             .map_err(|error| format!("{error:#}"));
@@ -5703,6 +5717,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
     let limits = api_limits(cx);
     let reporting = run_reporting(cx);
     let budget = job_budget(cx);
+    let cache_limits = cache_limits(cx);
     cx.background_spawn(async move {
         let message = match run(
             &repo,
@@ -5712,6 +5727,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             reporting,
             limits,
             budget,
+            cache_limits,
             unix_now(),
         )
         .await
@@ -5748,6 +5764,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
     let limits = api_limits(cx);
     let reporting = run_reporting(cx);
     let budget = job_budget(cx);
+    let cache_limits = cache_limits(cx);
     cx.background_spawn(async move {
         run(
             &repo,
@@ -5757,6 +5774,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
             reporting,
             limits,
             budget,
+            cache_limits,
             unix_now(),
         )
         .await
@@ -5784,15 +5802,18 @@ async fn run(
     run_reporting: bool,
     limits: bongos_hosted::requirements_api::ApiLimits,
     budget: bool,
+    cache_limits: bool,
     now: u64,
 ) -> Result<String, Refusal> {
     let local = in_transaction(repo).await;
     let mut loaded = if !local && matches!(verb, "requirements" | "status") {
-        let mut loaded = load(repo, enabled, budget).await.map_err(|error| Refusal {
-            code: 1,
-            message: format!("{error:#}"),
-            report: false,
-        })?;
+        let mut loaded = load(repo, enabled, budget, cache_limits)
+            .await
+            .map_err(|error| Refusal {
+                code: 1,
+                message: format!("{error:#}"),
+                report: false,
+            })?;
         loaded.limits = limits;
         loaded.run_reporting = run_reporting;
         Some(loaded)
@@ -5959,22 +5980,17 @@ impl std::error::Error for PlanBuildError {}
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
 /// stays `unknown`. With `budget` (`github_lanes.job_budget`) the plan's caps are the derived
 /// ones, so the files set up writes and the ones verify expects agree under the budget.
-pub async fn load(repo: &ProjectRepo, enabled: bool, budget: bool) -> Result<Loaded> {
-    load_warm(repo, enabled, budget, false).await
-}
-
-/// [`load`] with the plan's `warm_setup` set from `github_lanes.warm_setup`, which the caller
-/// reads from the settings.
-pub async fn load_warm(
+pub async fn load(
     repo: &ProjectRepo,
     enabled: bool,
     budget: bool,
-    warm_setup: bool,
+    cache_limits: bool,
 ) -> Result<Loaded> {
-    load_at(repo, enabled, budget, warm_setup, false, unix_now(), None).await
+    load_at(repo, enabled, budget, false, cache_limits, unix_now(), None).await
 }
 
-/// [`load_warm`] with the caller's clock and the alerts record read from the shared state, if any.
+/// [`load`] with the plan's `warm_setup` set from `github_lanes.warm_setup`, the caller's clock and
+/// the alerts record read from the shared state, if any.
 pub async fn load_at(
     repo: &ProjectRepo,
     enabled: bool,

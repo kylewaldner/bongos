@@ -285,3 +285,33 @@ fn cache_key_is_keyed_reads_the_keyed_fields_only() {
     declared.keep = Some(2);
     assert!(is_keyed(&declared));
 }
+
+#[test]
+fn a_key_with_tools_matches_the_key_of_the_same_files_without_them() {
+    let files = [("Cargo.lock", BLOB_A)];
+    let plain = key("ci", "cargo", files);
+    let other_files = key("ci", "cargo", [("Cargo.lock", BLOB_B)]);
+    let rustc = [("rustc -V".to_string(), output_sha(b"1.80"))];
+    let newer = [("rustc -V".to_string(), output_sha(b"1.81"))];
+    let namespace = "bongos.ci.cargo.";
+    let tooled = key_with_tools("ci", "cargo", files, &rustc);
+    let tooled_newer = key_with_tools("ci", "cargo", files, &newer);
+    assert_ne!(tooled, tooled_newer);
+    for entry in [&tooled, &tooled_newer, &plain] {
+        assert!(
+            same_files_any_toolchain(namespace, &plain, entry),
+            "{entry}"
+        );
+    }
+    assert!(!same_files_any_toolchain(namespace, &plain, &other_files));
+    assert!(!same_files_any_toolchain(
+        namespace,
+        &plain,
+        &key_with_tools("ci", "cargo", [("Cargo.lock", BLOB_B)], &rustc)
+    ));
+    assert!(!same_files_any_toolchain(
+        namespace,
+        &plain,
+        "bongos.ci.other.t0123456789ab.x"
+    ));
+}
