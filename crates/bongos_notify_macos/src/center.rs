@@ -1,5 +1,5 @@
 //! Raw `UNUserNotificationCenter` calls, sent as Objective-C messages so the
-//! crate needs no framework bindings. The framework is linked by the app.
+//! crate needs no framework bindings. This crate links the framework itself.
 
 use std::sync::mpsc;
 use std::time::Duration;
@@ -10,6 +10,10 @@ use objc2::msg_send;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Bool};
 use objc2_foundation::{NSBundle, NSString};
+
+// Nothing else links the framework, and without it the class lookup fails.
+#[link(name = "UserNotifications", kind = "framework")]
+unsafe extern "C" {}
 
 /// How long to wait for a completion handler before giving up.
 const WAIT: Duration = Duration::from_secs(10);

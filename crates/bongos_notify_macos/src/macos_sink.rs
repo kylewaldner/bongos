@@ -1,4 +1,4 @@
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use bongos_notify_model::{
     MacPath, MacPermission, Notification, NotificationSink, Undelivered, mac_plan,
@@ -20,11 +20,10 @@ pub struct MacosSink {
     _delegate: Retained<NotificationDelegate>,
 }
 
-// The delegate is only ever used through the center, which is thread safe.
+// SAFETY: the delegate is only retained and released from this struct, never
+// messaged, and its `on_click` callback is `Send + Sync`.
 unsafe impl Send for MacosSink {}
 unsafe impl Sync for MacosSink {}
-
-static CENTER_READY: OnceLock<()> = OnceLock::new();
 
 impl MacosSink {
     /// `on_click` runs, on an arbitrary thread, with the target of a clicked
@@ -35,7 +34,6 @@ impl MacosSink {
             && let Some(center) = center::current_center()
         {
             center::set_delegate(&center, &delegate);
-            CENTER_READY.get_or_init(|| ());
         }
         MacosSink {
             asked: Mutex::new(None),
@@ -51,6 +49,8 @@ impl MacosSink {
 }
 
 impl NotificationSink for MacosSink {
+    /// Blocks, up to the wait bounds, on the center's completion handlers, so
+    /// call it off the main thread.
     fn deliver(&self, n: &Notification) -> Result<(), Undelivered> {
         if !center::is_bundled() {
             return Err(Undelivered::NotBundled);
