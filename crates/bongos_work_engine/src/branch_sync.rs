@@ -823,6 +823,81 @@ pub async fn given_back_tree(
         .map(Some)
 }
 
+/// The default branch of the repository the task `task_id` has its branch in, as the repository
+/// declares it; `None` when it declares none (or the task is not known).
+pub fn task_default_branch(task_id: &str, cx: &App) -> Option<String> {
+    let tree = WorkStore::global(cx)?.read(cx).snapshot()?;
+    let repositories = RepositorySource::all(cx);
+    resolve_repository(&tree, task_id, &repositories)?
+        .default_branch
+        .clone()
+}
+
+/// The names the task branch `branch` changed since its merge base with the default branch,
+/// with the commit the branch is at here. The default branch is `base` when the repository
+/// declares one (its fetched `origin/<base>`, else the local `<base>`), else the checkout's
+/// `origin/HEAD`, else `main` the same way. Read from this checkout alone (no fetch): it runs
+/// right after the branch was pushed. A rename names both its old and its new name. An error
+/// when the branch or the default branch is not here, or git fails.
+pub async fn changed_since_base(
+    target: &SyncTarget,
+    branch: &str,
+    base: Option<&str>,
+) -> Result<(String, Vec<String>), SyncError> {
+    let git = target.git()?;
+    let missing = |what: String| SyncError::new(FailureReason::WorktreeUnavailable, what);
+    let head = resolve(&git, &head_ref(branch))
+        .await?
+        .ok_or_else(|| missing(format!("the branch {branch} is not in this checkout")))?;
+    let candidates = match base {
+        Some(base) => vec![tracking_ref(base), head_ref(base)],
+        None => vec![
+            format!("refs/remotes/{ORIGIN}/HEAD"),
+            tracking_ref("main"),
+            head_ref("main"),
+        ],
+    };
+    let mut base_tip = None;
+    for reference in &candidates {
+        if let Some(sha) = resolve(&git, reference).await? {
+            base_tip = Some(sha);
+            break;
+        }
+    }
+    let base_tip = base_tip.ok_or_else(|| {
+        missing(format!(
+            "the default branch {} is not in this checkout",
+            base.unwrap_or("main")
+        ))
+    })?;
+    let merge_base = local(&git, &["merge-base", &base_tip, &head]).await?;
+    let output = output(
+        &git,
+        &[
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &merge_base,
+            &head,
+        ],
+    )
+    .await?;
+    if !output.status.success() {
+        return Err(missing(format!(
+            "git diff failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        )));
+    }
+    let names = output
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| String::from_utf8_lossy(name).into_owned())
+        .collect();
+    Ok((head, names))
+}
+
 /// Where a lane job's run branch starts, once [`run_start`] synced the task branch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RunStart {
