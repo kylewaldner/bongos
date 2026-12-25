@@ -5,7 +5,7 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use bongos_project_repo::{
@@ -115,6 +115,49 @@ impl ApprovalHook for Approve {
         } else {
             ApprovalOpinion::NeedsPerson("the test holds the record".to_string())
         }
+    }
+}
+
+/// A `declared-scope` rule that holds every change it judges until sealed, then approves every
+/// other change at once and each held one only once released: it lets held landings go one at a
+/// time, so no two of them run their git work together.
+#[derive(Default)]
+struct Gate {
+    sealed: AtomicBool,
+    held: Mutex<BTreeSet<String>>,
+}
+
+impl Gate {
+    /// Stops holding new changes; the ones held so far wait for [`Self::release`].
+    fn seal(&self) -> BTreeSet<String> {
+        self.sealed.store(true, Ordering::SeqCst);
+        self.held.lock().unwrap().clone()
+    }
+
+    fn release(&self, change_id: &str) {
+        self.held.lock().unwrap().remove(change_id);
+    }
+}
+
+impl ApprovalHook for Gate {
+    fn name(&self) -> &str {
+        "records-test-gate"
+    }
+
+    fn rule(&self) -> Option<AutomaticRule> {
+        Some(AutomaticRule::DeclaredScope)
+    }
+
+    fn judge(&self, input: &ApprovalInput) -> ApprovalOpinion {
+        let mut held = self.held.lock().unwrap();
+        if held.contains(input.change_id) {
+            return ApprovalOpinion::NeedsPerson("the test holds the record".to_string());
+        }
+        if !self.sealed.load(Ordering::SeqCst) {
+            held.insert(input.change_id.to_string());
+            return ApprovalOpinion::NeedsPerson("the test holds the record".to_string());
+        }
+        ApprovalOpinion::Approve("the test approves records".to_string())
     }
 }
 
@@ -378,27 +421,56 @@ async fn an_at_never_goes_back_when_the_clock_does(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn five_concurrent_appends_all_land_with_seq_1_to_5(cx: &mut TestAppContext) {
-    let world = World::new(cx, false, &[]);
+    let root = TempDir::new().unwrap();
+    let repo = project_in(&root, "project", PROJECT_ID, PROJECT_TITLE, &[]);
+    let gate = Arc::new(Gate::default());
+    repo.add_approval_hook(gate.clone());
+    let world = World::over(cx, root, repo, Arc::new(AtomicBool::new(false)));
     let before = world.commits();
     let mut events = world.repo.landing_events();
     let mut all_events = world.repo.landing_events();
 
-    // All five read the empty log and wait for approval at once: each wrote seq 1.
-    let appends: Vec<_> = (1..=5)
-        .map(|n| world.append(append(LOG, &format!("w{n}"), json!({"writer": n})), cx))
-        .collect();
-    until_waiting(&mut events, 5).await;
+    // All five read the empty log and wait for approval together: each wrote seq 1. They are
+    // staged one after another, so no two make their working copies at once.
+    let mut appends = Vec::new();
+    for n in 1..=5 {
+        let task = world.append(append(LOG, &format!("w{n}"), json!({"writer": n})), cx);
+        appends.push(task.map(move |result| (n, result)));
+        while gate.held.lock().unwrap().len() < n {
+            until_waiting(&mut events, 1).await;
+        }
+    }
+    let held = gate.seal();
+    assert_eq!(held.len(), 5, "{held:?}");
 
-    // Approvals open; an append to another log lands and wakes the five held ones.
-    world.approving.store(true, Ordering::SeqCst);
+    // An append to another log is not held, and lands while the five wait.
     world
         .append(append("wake", "wake-1", json!({})), cx)
         .await
-        .unwrap();
-    let mut receipts = Vec::new();
-    for append in appends {
-        receipts.push(append.await.unwrap());
+        .unwrap_or_else(|refusal| panic!("{refusal:?}; heard {:?}", heard(&mut all_events)));
+
+    // The held five are let go one at a time, each only after the one before ended, retries
+    // included. Abandoning an unknown change wakes the waiting landings without any git work;
+    // only the released one goes on, so the first append to end is its own.
+    let mut receipts = vec![None; 5];
+    for change_id in &held {
+        gate.release(change_id);
+        let nudge = world.repo.abandon_now("not-a-change", now()).await;
+        assert!(
+            matches!(nudge, Err(bongos_project_repo::AbandonRefused::Unknown(_))),
+            "{nudge:?}"
+        );
+        let ((n, result), _, rest) = futures::future::select_all(appends).await;
+        appends = rest;
+        let receipt = result.unwrap_or_else(|refusal| {
+            panic!(
+                "w{n} ({change_id}): {refusal:?}; heard {:?}",
+                heard(&mut all_events)
+            )
+        });
+        receipts[n - 1] = Some(receipt);
     }
+    let receipts: Vec<RecordReceipt> = receipts.into_iter().map(Option::unwrap).collect();
 
     let mut seqs: Vec<u64> = receipts.iter().map(|receipt| receipt.seq).collect();
     seqs.sort();
@@ -416,8 +488,9 @@ async fn five_concurrent_appends_all_land_with_seq_1_to_5(cx: &mut TestAppContex
     }
     assert_eq!(world.commits(), before + 6);
     assert_eq!(world.open_changes(), 0);
-    // Four lost at least once; a loss in the one segment is a rebase conflict, retried.
-    assert!(world.backoffs.get() >= 4, "{}", world.backoffs.get());
+    // The first let go lands its seq 1; each later one lost once, to a rebase conflict in the
+    // one segment, and its retry from the new main landed.
+    assert_eq!(world.backoffs.get(), 4);
     assert!(
         heard(&mut all_events)
             .iter()
