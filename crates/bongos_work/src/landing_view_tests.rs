@@ -521,3 +521,91 @@ fn each_finding_shows_as_a_warning_line_under_the_change_row() {
     assert_eq!(rows[2].text, "  warning: c depends on d");
     assert_eq!(rows[1].target, rows[0].target);
 }
+
+/// Opens the landing modal on a repository with two waiting changes.
+async fn open_landing_modal(
+    fixture: &crate::working_copy_tests::Fixture,
+    cx: &mut gpui::VisualTestContext,
+) -> gpui::Entity<LandingModal> {
+    let person = person_context().author;
+    for name in ["waiting-one", "waiting-two"] {
+        let copy = fixture
+            .repo
+            .create_working_copy(name, "work/", &person, start())
+            .await
+            .unwrap();
+        std::fs::write(copy.path.join("definitions/plan.md"), name).unwrap();
+        fixture
+            .repo
+            .git()
+            .commit_all(&copy.path, "edit", &Identity::default())
+            .await
+            .unwrap();
+    }
+    dispatch(cx, "project::ShowChanges");
+    wait_until(cx, "the landing view", |cx| {
+        fixture
+            .workspace
+            .read_with(cx, |workspace, cx| {
+                workspace.active_modal::<LandingModal>(cx)
+            })
+            .is_some()
+    })
+    .await;
+    fixture
+        .workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<LandingModal>(cx)
+        })
+        .unwrap()
+}
+
+fn modal_open(
+    fixture: &crate::working_copy_tests::Fixture,
+    cx: &mut gpui::VisualTestContext,
+) -> bool {
+    fixture
+        .workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<LandingModal>(cx)
+        })
+        .is_some()
+}
+
+#[gpui::test]
+async fn modified_keys_run_no_landing_command(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(cx).await;
+    let modal = open_landing_modal(&fixture, cx).await;
+    for keys in [
+        "ctrl-a", "ctrl-k", "ctrl-l", "alt-l", "ctrl-q", "ctrl-d", "alt-a",
+    ] {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        assert!(modal_open(&fixture, cx), "{keys} dismissed the modal");
+        assert_eq!(
+            modal.read_with(cx, |modal, _| modal.selected()),
+            0,
+            "{keys}"
+        );
+    }
+}
+
+#[gpui::test]
+async fn ctrl_g_closes_the_landing_modal(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(cx).await;
+    open_landing_modal(&fixture, cx).await;
+    cx.simulate_keystrokes("ctrl-g");
+    cx.run_until_parked();
+    assert!(!modal_open(&fixture, cx));
+}
+
+#[gpui::test]
+async fn ctrl_n_and_ctrl_p_move_the_landing_selection(cx: &mut TestAppContext) {
+    let (fixture, cx) = fixture(cx).await;
+    let modal = open_landing_modal(&fixture, cx).await;
+    cx.simulate_keystrokes("ctrl-n");
+    assert_eq!(modal.read_with(cx, |modal, _| modal.selected()), 1);
+    cx.simulate_keystrokes("ctrl-p");
+    assert_eq!(modal.read_with(cx, |modal, _| modal.selected()), 0);
+    assert!(modal_open(&fixture, cx));
+}

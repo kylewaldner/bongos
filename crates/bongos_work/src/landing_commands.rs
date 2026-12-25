@@ -588,13 +588,32 @@ impl LandingModal {
         &self.view
     }
 
+    #[cfg(test)]
+    pub(crate) fn selected(&self) -> usize {
+        self.selected
+    }
+
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = &event.keystroke.modifiers;
+        let rows = self.view.rows().len();
+        if modifiers.control || modifiers.alt || modifiers.platform || modifiers.function {
+            // Emacs chords: C-g quits, C-n and C-p move; every other chord does nothing.
+            if modifiers.control && !modifiers.alt && !modifiers.platform {
+                match event.keystroke.key.as_str() {
+                    "g" => cx.emit(DismissEvent),
+                    "n" => self.selected = (self.selected + 1).min(rows.saturating_sub(1)),
+                    "p" => self.selected = self.selected.saturating_sub(1),
+                    _ => {}
+                }
+                cx.notify();
+            }
+            return;
+        }
         let key = event
             .keystroke
             .key_char
             .clone()
             .unwrap_or_else(|| event.keystroke.key.clone());
-        let rows = self.view.rows().len();
         match key.as_str() {
             "escape" | "q" => cx.emit(DismissEvent),
             "down" | "n" => self.selected = (self.selected + 1).min(rows.saturating_sub(1)),
