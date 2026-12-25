@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{HostCommands, MOVING_REFUSAL};
+use bongos_lanes::hosted_write_filter::{ItemScrubSlot, item_scrub, item_scrub_slot};
 use bongos_lanes_model::{PickGraph, from_work_tree, short_run};
 use bongos_pools_model::{Action, Item, ItemStanding, ItemState, On, PoolTable, TriggerDecl};
 use bongos_project_repo::{AuthoritySystem, PeerIdentity, ProjectRepositorySettings, StateWriter};
@@ -34,7 +35,7 @@ use settings::Settings as _;
 
 use crate::broker::PoolBroker;
 use crate::queue_links::{Links, TasksSource, given_scope};
-use crate::queues::{Queues, QueuesParts, RemoteQueues, state_name, system_clock};
+use crate::queues::{QueueBook, Queues, QueuesParts, RemoteQueues, state_name, system_clock};
 use crate::triggers::{FireOutcome, Firing, TriggerRecord, Triggers, TriggersCommand, stamp};
 use crate::{PoolsSettings, QueuesSettings, queue_book, trigger_book};
 
@@ -835,6 +836,7 @@ pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
             writer,
             book,
             secret_patterns,
+            item_scrub: item_scrub(cx),
             now: system_clock(),
         })
         .with_remote(remote)
@@ -852,7 +854,7 @@ pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
 pub(crate) fn queues_source(
     project: &str,
     tasks: bool,
-    cx: &App,
+    cx: &mut App,
 ) -> Option<crate::self_healing::QueuesSource> {
     let book = queue_book(cx)?;
     let writer = writer_of(project, cx).ok()?;
@@ -860,11 +862,53 @@ pub(crate) fn queues_source(
         .map(|settings| settings.secret_patterns.clone())
         .unwrap_or_default();
     let remotes = cx.try_global::<RemoteQueues>().cloned();
+    // The slot, not what it holds now: a source made before `install` scrubs from then on.
+    let scrub_slot = item_scrub_slot(cx);
     let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
     let fix_scope_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope);
     let graph = tasks.then(|| task_graph(project, cx)).flatten();
-    let project = project.to_string();
-    Some(Arc::new(move || {
+    Some(source_over(SourceParts {
+        project: project.to_string(),
+        writer,
+        book,
+        secret_patterns,
+        remotes,
+        links_on,
+        fix_scope_on,
+        graph,
+        scrub_slot,
+    }))
+}
+
+/// What [`source_over`] makes queues from.
+pub(crate) struct SourceParts {
+    pub(crate) project: String,
+    pub(crate) writer: Arc<StateWriter>,
+    pub(crate) book: QueueBook,
+    pub(crate) secret_patterns: Vec<String>,
+    pub(crate) remotes: Option<RemoteQueues>,
+    pub(crate) links_on: bool,
+    pub(crate) fix_scope_on: bool,
+    pub(crate) graph: Option<Arc<PickGraph>>,
+    /// The slot of the item scrub, read on each call: a source made before the scrub is set
+    /// scrubs from then on.
+    pub(crate) scrub_slot: ItemScrubSlot,
+}
+
+/// The queues source over `parts`: each call makes fresh queues (see [`queues_source`]).
+pub(crate) fn source_over(parts: SourceParts) -> crate::self_healing::QueuesSource {
+    let SourceParts {
+        project,
+        writer,
+        book,
+        secret_patterns,
+        remotes,
+        links_on,
+        fix_scope_on,
+        graph,
+        scrub_slot,
+    } = parts;
+    Arc::new(move || {
         if !book.is_set(&project) {
             return None;
         }
@@ -878,6 +922,8 @@ pub(crate) fn queues_source(
                 writer: writer.clone(),
                 book: book.clone(),
                 secret_patterns: secret_patterns.clone(),
+                // Read once for each queues this source makes.
+                item_scrub: scrub_slot.get(),
                 now: system_clock(),
             })
             .with_remote(remote)
@@ -885,7 +931,7 @@ pub(crate) fn queues_source(
             .with_fix_scope(fix_scope_on)
             .with_tasks(tasks),
         )
-    }))
+    })
 }
 
 fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Task<Result<Value>>> {
@@ -935,6 +981,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         writer,
         book,
         secret_patterns,
+        item_scrub: item_scrub(cx),
         now: system_clock(),
     })
     .with_remote(remote.clone())

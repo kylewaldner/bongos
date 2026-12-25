@@ -669,6 +669,8 @@ mod hosted_holds_tests;
 #[cfg(test)]
 mod hosted_pass_tests;
 #[cfg(test)]
+mod item_scrub_tests;
+#[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
 mod machine_store_tests;

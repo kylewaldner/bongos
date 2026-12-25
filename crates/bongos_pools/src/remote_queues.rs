@@ -28,7 +28,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::{Context as _, Result, anyhow};
 use bongos_lanes::remote_claims::release_held;
 use bongos_lanes_model::TaskId;
-use bongos_pools_model::{Claim, ClaimBy, Ended, Item, ItemState, LinkKind, Stamp};
+use bongos_pools_model::{Claim, ClaimBy, Ended, Item, ItemScrub, ItemState, LinkKind, Stamp};
 use bongos_project_repo::{
     Decision, Fresh, RecordWrite, RetryWaiter, SharedState, StateError, SwapOutcome,
     swap_with_retry,
@@ -177,6 +177,9 @@ pub struct RemoteQueueStore {
     /// Self-healing's repair rule while it is on, with the project its needs-you items name
     /// ([`RemoteQueueStore::set_repair`]); none by default.
     repair: Mutex<Option<(RepairRule, String)>>,
+    /// The scrub of an item's text on a hosted job ([`RemoteQueueStore::set_item_scrub`]); none
+    /// by default, and on the desktop.
+    item_scrub: Mutex<Option<Arc<dyn ItemScrub>>>,
 }
 
 impl RemoteQueueStore {
@@ -199,7 +202,24 @@ impl RemoteQueueStore {
             lock_expiry_seconds,
             ledgers: Mutex::new(BTreeMap::new()),
             repair: Mutex::new(None),
+            item_scrub: Mutex::new(None),
         }
+    }
+
+    /// From now on an item's fields are scrubbed with `scrub` before they are written (none: as
+    /// they are).
+    pub fn set_item_scrub(&self, scrub: Option<Arc<dyn ItemScrub>>) {
+        *self
+            .item_scrub
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = scrub;
+    }
+
+    fn item_scrub(&self) -> Option<Arc<dyn ItemScrub>> {
+        self.item_scrub
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// Follows self-healing in project `project`: with a rule, the settle swap that exhausts a
@@ -378,6 +398,11 @@ impl RemoteQueueStore {
         by: &str,
         mut link: impl FnMut(&mut Item, &[Item]) -> Result<()>,
     ) -> Result<Item> {
+        // Read once, before the swap: a lost swap decides again with the same scrub.
+        let fields = match self.item_scrub() {
+            Some(scrub) => crate::queues::scrub_fields(scrub.as_ref(), fields),
+            None => fields,
+        };
         self.enqueue_folding(queue, id, fields, unattended, by, None, |item, items, _| {
             link(item, items)
         })
@@ -1005,4 +1030,23 @@ impl RemoteQueueStore {
             provenance: Provenance::Remote { at: now },
         })
     }
+}
+
+/// Makes `store` scrub an item's fields with the item scrub of this process: the one set now, and
+/// each one [`bongos_lanes::hosted_write_filter::install`] sets later (the observer drops once
+/// the store does). A store the scrub does not reach is one built for a test or the desktop.
+pub fn follow_item_scrub(store: &Arc<RemoteQueueStore>, cx: &mut gpui::App) {
+    use bongos_lanes::hosted_write_filter::{item_scrub, on_item_scrub};
+    store.set_item_scrub(item_scrub(cx));
+    let store = Arc::downgrade(store);
+    on_item_scrub(
+        std::rc::Rc::new(move |scrub, _| match store.upgrade() {
+            Some(store) => {
+                store.set_item_scrub(Some(scrub.clone()));
+                true
+            }
+            None => false,
+        }),
+        cx,
+    );
 }

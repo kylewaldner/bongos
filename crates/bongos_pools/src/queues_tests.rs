@@ -64,6 +64,7 @@ pub(crate) fn queues(project: &str, writer: &Arc<StateWriter>, book: &QueueBook)
         writer: writer.clone(),
         book: book.clone(),
         secret_patterns: vec!["token=[a-z]+".to_string()],
+        item_scrub: None,
         now: clock(),
     })
 }
