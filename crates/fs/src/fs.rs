@@ -1107,8 +1107,8 @@ impl Fs for RealFs {
         // inotify watches an inode, and an atomic write (a new file renamed over the old one)
         // replaces it, so the watch of a plain file goes deaf after the first such write. Each
         // event of the file sets its watch again, on whatever file is at the path by then. A file
-        // missing at first is watched once it is created (see `FsWatcher::add`), and then the
-        // same. Directory watches are left as they are.
+        // that is deleted is watched again once it is created again, the same as a file missing
+        // at first (see `FsWatcher::add`). Directory watches are left as they are.
         let watched_file: Option<PathBuf> = if cfg!(any(target_os = "linux", target_os = "freebsd"))
         {
             match self.metadata(path).await {
