@@ -375,9 +375,8 @@ pub struct ToolbarContent {
     ///
     /// Default: true
     pub quick_actions: Option<bool>,
-    /// Whether to show the selections menu in the editor toolbar.
-    ///
-    /// Default: true
+    /// Removed: bongos has no selection controls button. A value here is ignored.
+    #[schemars(extend("x-hidden" = "The selection controls button was removed, so this key is ignored."))]
     pub selections_menu: Option<bool>,
     /// Whether to display Agent review buttons in the editor toolbar.
     /// Only applicable while reviewing a file edited by the Agent.
