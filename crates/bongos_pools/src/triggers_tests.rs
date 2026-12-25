@@ -90,6 +90,10 @@ pub(crate) struct RunEngine {
     held: RefCell<std::collections::VecDeque<Option<oneshot::Receiver<Option<Refusal>>>>>,
     /// The failure of each run that ended failed.
     failures: RefCell<BTreeMap<String, String>>,
+    /// The failing test lines of each run.
+    tests: RefCell<BTreeMap<String, Vec<String>>>,
+    /// The reason a cancel of each run named.
+    cancel_reasons: RefCell<BTreeMap<String, bongos_workflow_model::FailureReason>>,
     /// Who observes the runs' changes.
     observers: RefCell<Vec<Rc<dyn Fn(&WorkflowEvent, &mut App)>>>,
 }
@@ -115,6 +119,26 @@ impl RunEngine {
         self.runs
             .borrow_mut()
             .insert(run.to_string(), (workflow.to_string(), None, status));
+    }
+
+    /// Sets the failing test lines run `run` reports.
+    pub(crate) fn set_failing_tests(&self, run: &str, lines: Vec<String>) {
+        self.tests.borrow_mut().insert(run.to_string(), lines);
+    }
+
+    /// Cancels run `run` naming `reason` (or none, a person's cancel) and tells the observers.
+    pub(crate) fn cancel_naming(
+        &self,
+        run: &str,
+        reason: Option<bongos_workflow_model::FailureReason>,
+        cx: &mut App,
+    ) {
+        if let Some(reason) = reason {
+            self.cancel_reasons
+                .borrow_mut()
+                .insert(run.to_string(), reason);
+        }
+        self.change(run, RunStatus::Cancelled, cx);
     }
 
     pub(crate) fn set(&self, run: &str, status: RunStatus) {
@@ -242,6 +266,14 @@ impl JobEngine for RunEngine {
 
     fn run_failure(&self, run: &str) -> Option<String> {
         self.failures.borrow().get(run).cloned()
+    }
+
+    fn failing_tests(&self, run: &str) -> Vec<String> {
+        self.tests.borrow().get(run).cloned().unwrap_or_default()
+    }
+
+    fn cancel_reason(&self, run: &str) -> Option<bongos_workflow_model::FailureReason> {
+        self.cancel_reasons.borrow().get(run).copied()
     }
 
     fn run_workflow(&self, run: &str) -> Option<String> {
@@ -1046,6 +1078,7 @@ mod stop_triggers {
             class: "task".to_string(),
             source,
             evidence: None,
+            extra: bongos_hosted_model::healing::StopExtra::default(),
         }
     }
 

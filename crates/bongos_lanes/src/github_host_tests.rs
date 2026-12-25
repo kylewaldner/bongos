@@ -1999,7 +1999,8 @@ mod stop_facts {
 
     #[test]
     fn a_definition_failure_gives_its_facts() {
-        let facts = stop_facts_of("task-1", &failed(FailureReason::NodeOutputInvalid)).unwrap();
+        let facts =
+            stop_facts_of("task-1", &failed(FailureReason::NodeOutputInvalid), None).unwrap();
         assert_eq!(facts.run.as_deref(), Some(RUN));
         assert_eq!(facts.workflow.as_deref(), Some("ship"));
         assert_eq!(facts.task.as_deref(), Some("task-1"));
@@ -2018,7 +2019,7 @@ mod stop_facts {
 
     #[test]
     fn a_third_fix_round_gives_its_facts() {
-        let facts = stop_facts_of("task-1", &blocked("fix-rounds", None)).unwrap();
+        let facts = stop_facts_of("task-1", &blocked("fix-rounds", None), None).unwrap();
         assert_eq!(
             facts.source,
             StopSource::Deferred {
@@ -2032,15 +2033,16 @@ mod stop_facts {
 
     #[test]
     fn a_missing_secret_is_for_a_person() {
-        let facts = stop_facts_of("task-1", &blocked("secret", None)).unwrap();
+        let facts = stop_facts_of("task-1", &blocked("secret", None), None).unwrap();
         assert_eq!(facts.person_must_act(false), Some("a secret or a purchase"));
-        let named = stop_facts_of("task-1", &failed(FailureReason::MissingSecret)).unwrap();
+        let named = stop_facts_of("task-1", &failed(FailureReason::MissingSecret), None).unwrap();
         assert_eq!(named.person_must_act(false), Some("a secret or a purchase"));
     }
 
     #[test]
     fn a_question_with_no_default_is_for_a_person() {
-        let facts = stop_facts_of("task-1", &blocked("question-with-no-default", None)).unwrap();
+        let facts =
+            stop_facts_of("task-1", &blocked("question-with-no-default", None), None).unwrap();
         assert_eq!(
             facts.person_must_act(false),
             Some("an approval, a gate or a question with no default")
@@ -2056,7 +2058,11 @@ mod stop_facts {
             FailureReason::Stalled,
             FailureReason::Overrun,
         ] {
-            assert_eq!(stop_facts_of("task-1", &failed(reason)), None, "{reason}");
+            assert_eq!(
+                stop_facts_of("task-1", &failed(reason), None),
+                None,
+                "{reason}"
+            );
         }
     }
 
@@ -2067,7 +2073,7 @@ mod stop_facts {
             workflow: "ship".to_string(),
             state: RunState::default(),
         };
-        assert_eq!(stop_facts_of("task-1", &last), None);
+        assert_eq!(stop_facts_of("task-1", &last, None), None);
     }
 }
 
@@ -2086,7 +2092,13 @@ mod held_by_fix {
     use bongos_workflow_model::record::{EndState, NodeKey, RunState};
     use gpui::TestAppContext;
 
-    use crate::github_host::{LastRunRead, give_back_over, kept_halted};
+    use bongos_hosted::evidence::Scrub;
+    use bongos_workflow_model::record::FinishedNode;
+
+    use crate::github_host::{
+        EvidenceSource, LastRunRead, evidence_input, give_back_over, kept_halted, scrub_of,
+        tests_scrub_of,
+    };
     use crate::remote_claims::{
         ClaimNotes, ExecutorWaiter, KeptState, LaneClaim, RemoteAuthority, TaskClaim, lane_key,
         task_key,
@@ -2213,6 +2225,19 @@ mod held_by_fix {
         triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
         cx: &TestAppContext,
     ) -> bongos_hosted::finish::GaveBack {
+        give_back_of(remote, last_run(reason), None, sink, triggers, cx)
+    }
+
+    /// The give-back of `TASK` whose last runs are `last_runs`, its stop facts' failing tests
+    /// scrubbed by `tests_scrub`.
+    fn give_back_of(
+        remote: &Arc<FakeRemote>,
+        last_runs: BTreeMap<String, LastRunRead>,
+        tests_scrub: Option<Scrub>,
+        sink: Option<Sink>,
+        triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
+        cx: &TestAppContext,
+    ) -> bongos_hosted::finish::GaveBack {
         let authority = RemoteAuthority {
             engine: engine(),
             state: remote.clone(),
@@ -2233,7 +2258,8 @@ mod held_by_fix {
             lane(),
             Ok(Some(held)),
             kept(),
-            last_run(reason),
+            last_runs,
+            tests_scrub,
             sink.map(|sink| Box::new(sink) as Box<dyn StopSink + Send>),
             triggers,
             None,
@@ -2366,6 +2392,145 @@ mod held_by_fix {
         }
     }
 
+    /// The last run of `TASK`, failed after its checks node `check#1` reported `tests` failing.
+    fn last_run_failing(tests: &[&str]) -> BTreeMap<String, LastRunRead> {
+        let mut runs = last_run(FailureReason::NodeOutputInvalid);
+        runs.get_mut(TASK)
+            .unwrap()
+            .state
+            .finished
+            .push(FinishedNode {
+                key: NodeKey::new("check", 1),
+                try_number: 1,
+                result: Some(serde_json::json!({ "verdict": "fail", "failing_tests": tests })),
+                failure: None,
+                cost_usd: 0.0,
+                turns: None,
+                elapsed_ms: 0,
+                session_id: None,
+                tokens: None,
+                stop: Default::default(),
+                had_start: true,
+            });
+        runs
+    }
+
+    /// The stops the give-back of `last_runs` files, its failing tests scrubbed by `tests_scrub`.
+    fn filed_stops(
+        last_runs: BTreeMap<String, LastRunRead>,
+        tests_scrub: Option<Scrub>,
+        cx: &TestAppContext,
+    ) -> Vec<StopFacts> {
+        let remote = holding(None);
+        let filed = Arc::new(Mutex::new(Vec::new()));
+        let sink = Sink {
+            filed: filed.clone(),
+            fails: false,
+        };
+        give_back_of(
+            &remote,
+            last_runs,
+            tests_scrub,
+            Some(sink),
+            Box::new(bongos_hosted_model::healing::NoStopTriggers),
+            cx,
+        );
+        filed.lock().unwrap().clone()
+    }
+
+    /// The evidence source of `TASK`'s last run in `last_runs`, with no files to read.
+    fn evidence_source(
+        last_runs: &BTreeMap<String, LastRunRead>,
+        run_reporting: bool,
+    ) -> EvidenceSource {
+        EvidenceSource {
+            task: TASK.to_string(),
+            last: last_runs[TASK].clone(),
+            run_toml: None,
+            events: None,
+            run_reporting,
+        }
+    }
+
+    #[gpui::test]
+    fn the_give_backs_item_lists_the_failing_test_names(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let tests_scrub = tests_scrub_of(true, || Ok(Scrub::default()));
+        assert!(tests_scrub.is_some());
+        let filed = filed_stops(
+            last_run_failing(&["check: alpha (slice)", "check: beta (slice)"]),
+            tests_scrub,
+            cx,
+        );
+        assert_eq!(filed.len(), 1);
+        assert_eq!(
+            filed[0].extra.tests,
+            ["check: alpha (slice)", "check: beta (slice)"]
+        );
+        assert_eq!(filed[0].extra.tests_more, 0);
+    }
+
+    #[gpui::test]
+    fn with_no_scrub_source_no_test_name_is_written(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        // Run reporting on, but `github prepare` has not set the scrub source.
+        let tests_scrub = tests_scrub_of(true, || scrub_of(None, |_| None));
+        assert!(tests_scrub.is_none());
+        let filed = filed_stops(last_run_failing(&["check: alpha (slice)"]), tests_scrub, cx);
+        assert_eq!(filed.len(), 1);
+        assert!(filed[0].extra.tests.is_empty(), "{:?}", filed[0].extra);
+        assert_eq!(filed[0].extra.tests_more, 0);
+        // Nor is any evidence record built: the scrub is refused.
+        assert!(scrub_of(None, |_| None).is_err());
+    }
+
+    #[gpui::test]
+    fn with_run_reporting_off_the_item_and_evidence_are_unchanged(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let tests_scrub = tests_scrub_of(false, || panic!("the scrub is not asked for while off"));
+        assert!(tests_scrub.is_none());
+        let failing = last_run_failing(&["check: alpha (slice)"]);
+        let filed = filed_stops(failing.clone(), tests_scrub, cx);
+        let plain = filed_stops(last_run(FailureReason::NodeOutputInvalid), None, cx);
+        assert_eq!(filed, plain);
+        assert!(filed[0].extra.is_empty(), "{:?}", filed[0].extra);
+        let input = evidence_input(&evidence_source(&failing, false));
+        assert!(input.failing_tests.is_empty());
+        let record = bongos_hosted::evidence::build(&input, &Scrub::default(), 256);
+        assert!(!record.contains("failing_tests"), "{record}");
+        let plain_input = evidence_input(&evidence_source(
+            &last_run(FailureReason::NodeOutputInvalid),
+            false,
+        ));
+        assert_eq!(
+            record,
+            bongos_hosted::evidence::build(&plain_input, &Scrub::default(), 256)
+        );
+    }
+
+    #[gpui::test]
+    fn a_secret_in_a_test_name_is_scrubbed_in_the_item_and_the_evidence(cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let scrub = || Scrub::new(["hunter2"], Vec::<String>::new(), None);
+        let failing = last_run_failing(&["check: logs in with hunter2 (slice)"]);
+        let filed = filed_stops(failing.clone(), tests_scrub_of(true, || Ok(scrub())), cx);
+        assert_eq!(
+            filed[0].extra.tests,
+            ["check: logs in with <secret> (slice)"]
+        );
+        let record = bongos_hosted::evidence::build(
+            &evidence_input(&evidence_source(&failing, true)),
+            &scrub(),
+            256,
+        );
+        assert!(!record.contains("hunter2"), "{record}");
+        let table: toml::Table = record.parse().unwrap();
+        assert_eq!(
+            table["failing_tests"].as_array().unwrap()[0].as_str(),
+            Some("check: logs in with <secret> (slice)")
+        );
+    }
+
     #[gpui::test]
     fn an_automatic_end_fires_no_stop_trigger(cx: &mut TestAppContext) {
         let _notes = ClaimNotes::scoped();
@@ -2416,6 +2581,7 @@ mod host_release {
             targets: Default::default(),
             project: "p".to_string(),
             unattended_approvals: false,
+            run_reporting: false,
             sink: None,
             retry: RetryPolicy {
                 max: 3,
@@ -2569,6 +2735,7 @@ mod evidence_writes {
             },
             run_toml: Some(run_toml),
             events: Some(events_file),
+            run_reporting: false,
         }
     }
 
@@ -2851,6 +3018,7 @@ mod evidence_writes {
             Ok(Some(held)),
             kept,
             BTreeMap::new(),
+            None,
             None,
             Box::new(bongos_hosted_model::healing::NoStopTriggers),
             evidence,
@@ -4088,6 +4256,7 @@ mod warm_seam {
                 name: "app".into(),
                 url: self.url.clone(),
                 token_variable: TOKEN_VARIABLE.into(),
+                keep: Vec::new(),
             }
         }
 
@@ -4697,6 +4866,7 @@ mod alerts_after_pass {
             project_repository: Some(&origin),
             report,
             read: &fix_items_of,
+            time_limits: false,
         })
     }
 
@@ -4733,6 +4903,7 @@ mod alerts_after_pass {
             project_repository: None,
             report: &report,
             read: &fix_items_of,
+            time_limits: false,
         });
         assert!(lines.is_empty(), "{lines:?}");
         assert!(forge.calls().is_empty(), "{:?}", forge.calls());
@@ -4995,6 +5166,201 @@ mod alerts_after_pass {
             "{lines:?}"
         );
         assert_eq!(store.get(&alerts_key()), None);
+    }
+
+    /// The fields of the item a stop is filed as, as `PoolsStopSink::fields` writes them (that
+    /// writer is private to `bongos_pools`, which this crate does not depend on).
+    fn stop_fields(stop: &bongos_hosted_model::healing::StopFacts) -> BTreeMap<String, String> {
+        let mut fields = BTreeMap::new();
+        for (name, value) in [
+            ("run", stop.run.as_deref()),
+            ("workflow", stop.workflow.as_deref()),
+            ("task", stop.task.as_deref()),
+            ("reason", Some(stop.reason.as_str())),
+            ("class", Some(stop.class.as_str())),
+            ("evidence", stop.evidence.as_deref()),
+            ("run_name", stop.extra.run_name.as_deref()),
+        ] {
+            if let Some(value) = value {
+                fields.insert(name.to_string(), value.to_string());
+            }
+        }
+        fields.insert("signature".to_string(), stop.signature());
+        fields
+    }
+
+    /// The record body of a fix queue holding one item filed for `stop`, with the failure reasons
+    /// of its repair attempts (none for an item just filed).
+    fn queue_body(
+        stop: &bongos_hosted_model::healing::StopFacts,
+        failures: &[&str],
+        state: bongos_pools_model::ItemState,
+    ) -> String {
+        use bongos_pools_model::{Failure, Healing, Item, Stamp, StopEntry};
+        #[derive(serde::Serialize)]
+        struct Entry {
+            item: Item,
+        }
+        #[derive(serde::Serialize)]
+        struct Body {
+            items: Vec<Entry>,
+        }
+        let stamp = Stamp {
+            by: "pass".to_string(),
+            at: "2026-12-25T00:00:00Z".to_string(),
+        };
+        let item = Item {
+            id: "0190aaaa-bbbb-7ccc-8ddd-eeeeeeeeeeee".to_string(),
+            queue: "fixes".to_string(),
+            seq: 7,
+            fields: stop_fields(stop),
+            state,
+            attempts: failures.len() as u32,
+            claim: None,
+            failures: failures
+                .iter()
+                .enumerate()
+                .map(|(index, reason)| Failure {
+                    attempt: index as u32 + 1,
+                    run: format!("90{index}"),
+                    reason: reason.to_string(),
+                    at: "2026-12-25T01:00:00Z".to_string(),
+                })
+                .collect(),
+            pushed: stamp,
+            ended: None,
+            unattended: None,
+            refused: None,
+            before: Vec::new(),
+            after: Vec::new(),
+            link_notes: Vec::new(),
+            areas: Vec::new(),
+            paths: Vec::new(),
+            scope: None,
+            healing: Some(Healing {
+                stops: vec![StopEntry {
+                    run: stop.run.clone().unwrap_or_default(),
+                    task: "t1".to_string(),
+                    at: "2026-12-25T00:00:00Z".to_string(),
+                    evidence: None,
+                }],
+                count: 1,
+                depth: 1,
+                ..Healing::default()
+            }),
+        };
+        toml::to_string(&Body {
+            items: vec![Entry { item }],
+        })
+        .expect("a body")
+    }
+
+    /// The needs the alert sync collects from the fix queue `body` with run reporting on.
+    fn time_limit_needs(body: &str) -> Vec<bongos_hosted_model::alerts::Need> {
+        use bongos_hosted::alert_needs::{NeedInputs, collect};
+        let mut settings = HostedSettings::default();
+        settings.self_healing = bongos_hosted_model::SelfHealing::on_for_tests("fixes");
+        let records = Records::new();
+        collect(&NeedInputs {
+            records: &records,
+            settings: &settings,
+            hold: None,
+            verify_failed: None,
+            pause_seen: None,
+            now: NOW,
+            watch: &[],
+            fix_items: Some(fix_items_of(body)),
+            runs_complete: true,
+            watch_complete: true,
+            time_limits: true,
+        })
+        .needs
+    }
+
+    fn time_limit_stop() -> bongos_hosted_model::healing::StopFacts {
+        use bongos_hosted_model::healing::{StopFacts, StopSource};
+        StopFacts::time_limit(
+            "4242",
+            true,
+            Some("nightly"),
+            Some("t1"),
+            StopSource::Watcher("run 4242 hit the job time limit".to_string()),
+        )
+    }
+
+    #[test]
+    fn a_freshly_filed_time_limit_item_gives_one_time_limit_need() {
+        use bongos_hosted_model::alerts::NeedKind;
+        let body = queue_body(&time_limit_stop(), &[], bongos_pools_model::ItemState::Open);
+        let items = fix_items_of(&body).expect("items");
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].reason, "");
+        assert_eq!(items[0].stop_reason, "job time limit reached");
+        let needs = time_limit_needs(&body);
+        assert_eq!(needs.len(), 1, "{needs:?}");
+        assert_eq!(needs[0].kind, NeedKind::TimeLimit);
+    }
+
+    #[test]
+    fn a_time_limit_item_with_a_later_unrelated_failure_still_gives_its_need() {
+        use bongos_hosted_model::alerts::NeedKind;
+        let body = queue_body(
+            &time_limit_stop(),
+            &["the repair run was cancelled"],
+            bongos_pools_model::ItemState::Claimed,
+        );
+        let needs = time_limit_needs(&body);
+        assert_eq!(needs.len(), 1, "{needs:?}");
+        assert_eq!(needs[0].kind, NeedKind::TimeLimit);
+    }
+
+    #[test]
+    fn an_item_of_another_stop_whose_repair_failed_at_the_time_limit_gives_no_need() {
+        use bongos_hosted_model::healing::{StopFacts, StopSource};
+        let mut stop = StopFacts::time_limit(
+            "4242",
+            true,
+            None,
+            Some("t1"),
+            StopSource::Watcher(String::new()),
+        );
+        stop.reason = "stalled".to_string();
+        stop.class = "stall".to_string();
+        let body = queue_body(
+            &stop,
+            &["job time limit reached"],
+            bongos_pools_model::ItemState::Open,
+        );
+        let items = fix_items_of(&body).expect("items");
+        assert_eq!(items[0].reason, "job time limit reached");
+        assert_eq!(items[0].stop_reason, "stalled");
+        assert!(time_limit_needs(&body).is_empty());
+    }
+}
+
+mod run_live {
+    use bongos_workflow_model::record::{EndState, RunState};
+    use gpui::TestAppContext;
+
+    use crate::github_host::{run_is_live, state_is_live};
+
+    // The answer of `github run-live` is read from the run's state: live with a state and no end,
+    // not live once it ended, not live when the engine does not know the run.
+    #[test]
+    fn a_run_is_live_until_it_ends_and_an_unknown_run_is_not() {
+        let live = RunState::default();
+        let ended = RunState {
+            ended: Some((EndState::Failed, None)),
+            ..RunState::default()
+        };
+        assert!(state_is_live(Some(&live)));
+        assert!(!state_is_live(Some(&ended)));
+        assert!(!state_is_live(None));
+    }
+
+    #[gpui::test]
+    fn with_no_engine_a_run_is_not_live(cx: &mut TestAppContext) {
+        assert!(!cx.update(|cx| run_is_live("run-1", cx)));
     }
 }
 

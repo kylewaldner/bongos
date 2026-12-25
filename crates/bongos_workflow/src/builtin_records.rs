@@ -13,7 +13,9 @@
 //! node fails "records are off". A refusal of the sink fails the node `RecordRefused`, or
 //! `RecordContended` for [`RecordRefusal::Contended`]; the log's name and the reason are in the
 //! detail. On a hosted job (a write filter is set) the strings of the fields are scrubbed before
-//! the sink sees them, and every failure detail names the log `<record log>`, never its fields.
+//! the sink sees them, and every failure detail names the log `<record log>`, never its fields,
+//! except a too-large refusal, which names the log as the filter's `text` gives it. The size of
+//! `fields` is checked against `workflows.record_limit_bytes`, read at each append.
 //!
 //! A line has an id ([`record_id`]) derived from the run, the node, the attempt and the log name,
 //! which the sink uses to land it once. After a crash [`BuiltinNode::recover`] marks the node: its
@@ -28,7 +30,7 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bongos_project_repo_model::records::{FIELDS_LIMIT, LogName, Query, RecordLine, fields_size};
+use bongos_project_repo_model::records::{LogName, Query, RecordLine, check_size_with};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use chrono::{DateTime, Utc};
 use futures::StreamExt as _;
@@ -46,6 +48,7 @@ use crate::project_writes::{
     replace_names, write_filter,
 };
 use crate::runtime::Finish;
+use crate::settings::record_fields_limit;
 
 /// The `use` name of the append node.
 pub const RECORD_APPEND_USE: &str = bongos_workflow_model::validate::RECORD_APPEND;
@@ -92,14 +95,21 @@ pub fn append(
     if !fields.is_object() {
         return Task::ready(Err(RecordRefusal::NotObject));
     }
-    // Measured on the fields as given, before any scrubbing, so a local and a hosted job refuse alike.
-    let size = fields_size(&fields);
-    if size > FIELDS_LIMIT {
-        return Task::ready(Err(RecordRefusal::TooLarge(format!(
-            "{size} bytes, limit {FIELDS_LIMIT}"
-        ))));
+    let filter = write_filter(cx);
+    // Measured on the fields as given, before any scrubbing, so a local and a hosted job refuse
+    // alike, against `workflows.record_limit_bytes` as it is now. A log name that does not parse
+    // is the sink's to refuse.
+    if let Ok(name) = LogName::parse(&log)
+        && let Err(message) = check_size_with(&name, &fields, record_fields_limit(cx))
+    {
+        // The message names the log and the size, never a field; a hosted job scrubs it.
+        let message = match &filter {
+            Some(filter) => filter.text(&message),
+            None => message,
+        };
+        return Task::ready(Err(RecordRefusal::TooLarge(message)));
     }
-    let fields = match write_filter(cx) {
+    let fields = match filter {
         Some(filter) => filter.record_fields(fields),
         None => fields,
     };
@@ -166,6 +176,14 @@ fn shown(cx: &App, name: &str, detail: String) -> String {
 pub fn refusal_text(name: &str, refusal: &RecordRefusal, cx: &App) -> String {
     let detail = match refusal {
         RecordRefusal::Off => refusal.to_string(),
+        // The message names the log itself (scrubbed on a hosted job, never relabeled) and the
+        // sizes, never a field.
+        RecordRefusal::TooLarge(message) => {
+            return match write_filter(cx) {
+                Some(filter) => filter.text(message),
+                None => message.clone(),
+            };
+        }
         other => format!("{name}: {other}"),
     };
     shown(cx, name, detail)

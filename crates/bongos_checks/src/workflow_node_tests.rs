@@ -938,6 +938,112 @@ fn a_node_with_a_plain_failure_fails() {
     assert_eq!(out["verdict"], "fail", "{out}");
 }
 
+/// A failed `tests` record `id` (a whole run) naming `failing`.
+fn failing_record(id: &str, failing: &[&str]) -> bongos_checks_model::evidence::EvidenceRecord {
+    let mut record = crate::test_support::record("t1", "tree1", "tests", id);
+    record.verdict = bongos_checks_model::verdict::Verdict::Fail;
+    record.failing = failing.iter().map(ToString::to_string).collect();
+    record
+}
+
+#[test]
+fn failing_tests_read_with_the_slice_of_their_fan_branch() {
+    use crate::workflow_node::node_result_in;
+    let first = failing_record("1", &["t::a", "t::b"]);
+    let second = failing_record("2", &["t::c"]);
+    let one = node_result_in(
+        &[failed_result("1")],
+        &[first],
+        &[],
+        Some("branch 1 of 'shard'"),
+    );
+    let two = node_result_in(
+        &[failed_result("2")],
+        &[second],
+        &[],
+        Some("branch 2 of 'shard'"),
+    );
+    assert_eq!(
+        one["failing_tests"],
+        serde_json::json!([
+            "tests: t::a (branch 1 of 'shard')",
+            "tests: t::b (branch 1 of 'shard')"
+        ]),
+        "{one}"
+    );
+    assert_eq!(one["failing_tests_more"], 0, "{one}");
+    assert_eq!(
+        two["failing_tests"],
+        serde_json::json!(["tests: t::c (branch 2 of 'shard')"]),
+        "{two}"
+    );
+    // The slice comes from the label, else the key's fan branch, else the items.
+    let mut branch_key = NodeKey::new("check", 1);
+    branch_key.branch = vec![("shard".to_string(), 3)];
+    let items = ["x".to_string(), "y".to_string()];
+    let slice = |label, key: &NodeKey, items| crate::workflow_node::slice_of(label, key, items);
+    assert_eq!(
+        slice(Some("branch 3 of 'shard'"), &branch_key, Some(&items[..])).as_deref(),
+        Some("branch 3 of 'shard'")
+    );
+    assert_eq!(
+        slice(None, &branch_key, Some(&items[..])).as_deref(),
+        Some("branch 3 of 'shard'")
+    );
+    assert_eq!(
+        slice(None, &NodeKey::new("check", 1), Some(&items[..])).as_deref(),
+        Some("x, y")
+    );
+    assert_eq!(slice(None, &NodeKey::new("check", 1), None), None);
+}
+
+#[test]
+fn failing_tests_read_with_the_with_item_slice() {
+    let key = NodeKey::new("check", 1);
+    let items = ["billing".to_string()];
+    let slice = crate::workflow_node::slice_of(None, &key, Some(&items[..]));
+    let record = failing_record("1", &["t::a"]);
+    let out = crate::workflow_node::node_result_in(
+        &[failed_result("1")],
+        &[record],
+        &[],
+        slice.as_deref(),
+    );
+    assert_eq!(
+        out["failing_tests"],
+        serde_json::json!(["tests: t::a (billing)"]),
+        "{out}"
+    );
+}
+
+#[test]
+fn failing_tests_are_capped_and_the_rest_counted() {
+    let names: Vec<String> = (0..600).map(|n| format!("t::n{n}")).collect();
+    let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let record = failing_record("1", &refs);
+    let out = crate::workflow_node::node_result(&[failed_result("1")], &[record], &[]);
+    let tests = out["failing_tests"].as_array().unwrap();
+    assert_eq!(tests.len(), crate::workflow_node::OUTPUT_TESTS_CAP);
+    assert_eq!(tests[0], "tests: t::n0");
+    assert_eq!(out["failing_tests_more"], 100, "{out}");
+}
+
+#[test]
+fn a_passing_node_writes_no_failing_tests_fields() {
+    let mut record = failing_record("1", &[]);
+    record.verdict = bongos_checks_model::verdict::Verdict::Pass;
+    let pass = crate::engine::CheckResult {
+        check: "tests".into(),
+        verdict: bongos_checks_model::verdict::Verdict::Pass,
+        record_id: Some("1".into()),
+    };
+    let out =
+        crate::workflow_node::node_result_in(&[pass], &[record], &[], Some("branch 1 of 's'"));
+    assert_eq!(out["verdict"], "pass", "{out}");
+    assert!(out.get("failing_tests").is_none(), "{out}");
+    assert!(out.get("failing_tests_more").is_none(), "{out}");
+}
+
 /// The named sets of the project runs: `verify` is `suite` (three parts, blocking at a part named
 /// in `block-at`, failing at one in `fail-at`) then `docs`.
 const PROJECT_SETS: [(&str, &str); 1] = [(

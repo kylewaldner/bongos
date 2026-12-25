@@ -253,7 +253,7 @@ name = "fixes"
 dedupe = "signature"
 max_attempts = 2
 unattended = false
-item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text", optional = true }, class = { type = "text", optional = true }, evidence = { type = "text", optional = true }, signature = { type = "text" } }
+item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text", optional = true }, class = { type = "text", optional = true }, evidence = { type = "text", optional = true }, run_name = { type = "text", optional = true }, failing_tests = { type = "text", optional = true }, signature = { type = "text" } }
 TOML
   cat >"$SEED/definitions/github/github.toml" <<TOML
 schema = 1

@@ -47,6 +47,7 @@ fn stop(task: Option<&str>) -> StopFacts {
         class: "task".to_string(),
         source: StopSource::Halt,
         evidence: None,
+        extra: Default::default(),
     }
 }
 
@@ -155,6 +156,7 @@ async fn a_failed_trigger_run_naming_no_task_is_unplaced(_cx: &mut TestAppContex
     let gate = StopGate {
         sink: Some(Box::new(sink)),
         project_writes: true,
+        time_limits: false,
     };
     let failed = FailedRun {
         run: "run-9".to_string(),
@@ -163,6 +165,9 @@ async fn a_failed_trigger_run_naming_no_task_is_unplaced(_cx: &mut TestAppContex
         failure: Some("failed: boom".to_string()),
         trigger: "nightly".to_string(),
         lane_claimed: false,
+        hosted_run: None,
+        time_limits: false,
+        tests: Vec::new(),
     };
     assert!(file_failed_run(gate, &failed).is_some());
     let stored = items(&bench.writer);

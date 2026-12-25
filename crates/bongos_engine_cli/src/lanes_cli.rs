@@ -296,6 +296,13 @@ enum GithubWord {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Make the folders of one keyed cache of a profile (`--profile <profile> --index <n>`) ready
+    /// for its restore, inside the runner's home and workspace only, and write `placed=true` to
+    /// the step's output file when every path is ready.
+    CachePlace {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run one phase of a profile's warm job (`--profile <profile> --phase checkout|build`):
     /// clone the warm repository and write its caches' keys to the step's output file, or run
     /// the profile's `[warm]` command in that clone.
@@ -412,6 +419,7 @@ impl GithubWord {
                 GithubWord::Warm { args } => ("warm", args.clone()),
                 GithubWord::CacheBudget { args } => ("cache-budget", args.clone()),
                 GithubWord::CachePrune { args } => ("cache-prune", args.clone()),
+                GithubWord::CachePlace { args } => ("cache-place", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
                 GithubWord::Release { task } => ("release", vec![task.clone()]),
                 GithubWord::ClearPause => ("clear-pause", Vec::new()),
@@ -1032,6 +1040,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             | GithubWord::Warm { .. }
             | GithubWord::CacheBudget { .. }
             | GithubWord::CachePrune { .. }
+            | GithubWord::CachePlace { .. }
             | GithubWord::Finish { .. }
             | GithubWord::Branch { .. }
             | GithubWord::Evidence { .. }
@@ -1153,6 +1162,15 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match bongos_hosted::cache_words::parse_profile_of("cache-prune", args) {
             Ok(profile) => github_dispatch::cache_prune(&project, &profile, env),
+            Err(text) => Outcome::fail(EXIT_USAGE, text),
+        };
+    }
+    if let Word::Github {
+        verb: GithubWord::CachePlace { args },
+    } = &parsed.word
+    {
+        return match bongos_hosted::cache_place::parse_args(args) {
+            Ok((profile, index)) => github_dispatch::cache_place(&project, &profile, index, env),
             Err(text) => Outcome::fail(EXIT_USAGE, text),
         };
     }
@@ -1458,8 +1476,16 @@ enum Command {
     },
     /// A read mode of the app binary, whatever holds the writer.
     Read(Vec<String>),
-    /// Cancels a workflow run in the live writer; with none, nothing is changed.
-    CancelRun(String),
+    /// Cancels a workflow run in the live writer; with none, nothing is changed. `end` is the
+    /// word of why the run ends (`job-time-limit`); `None` is a plain cancel.
+    CancelRun {
+        run: String,
+        end: Option<String>,
+    },
+    /// Fires a trigger by hand in the live writer (the payload of `trigger fire`) and prints the
+    /// writer's whole reply as JSON, so the caller reads the `outcome` and the claimed `run`. With
+    /// no writer, nothing is fired.
+    FireTrigger(Value),
 }
 
 /// What an extension command does with no process holding the writer.
@@ -1630,7 +1656,7 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
         ),
         // Taken by `hosted_setup_cli` before any command is made from this.
         Word::Project { .. } => Command::HostStatus,
-        // `job`, `dispatch`, `verify-job`, `cache-key`, `warm`, `cache-budget`, `cache-prune`, `finish` and `branch` are process modes of their own
+        // `job`, `dispatch`, `verify-job`, `cache-key`, `warm`, `cache-budget`, `cache-prune`, `cache-place`, `finish` and `branch` are process modes of their own
         // (`github_job`, `github_dispatch`, `github_branch`), taken before this. The others answer through the
         // read mode, which asks the project's
         // authority first. `requirements`, `status` and `prepare` are the host commands of the
@@ -2013,17 +2039,42 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             outcome
         }
         Command::Read(args) => read_outcome(env, project, &args),
-        Command::CancelRun(run) => match writer {
+        Command::CancelRun { run, end } => match writer {
             Some(writer) => send(
                 env,
                 &writer,
-                host_command("workflow", "cancel", json!({ "run": run })),
+                host_command(
+                    "workflow",
+                    "cancel",
+                    match end {
+                        Some(end) => json!({ "run": run, "end": end }),
+                        None => json!({ "run": run }),
+                    },
+                ),
                 |reply| message_of(&reply),
             ),
             None => Outcome::fail(
                 EXIT_REFUSED,
                 format!(
                     "no process holds the writer of {}, so no run was cancelled",
+                    project.name
+                ),
+            ),
+        },
+        Command::FireTrigger(mut payload) => match writer {
+            Some(writer) => {
+                payload["verb"] = json!("fire");
+                send(
+                    env,
+                    &writer,
+                    json!({ "extension": { "namespace": "trigger", "payload": payload } }),
+                    |reply| Ok(reply.to_string()),
+                )
+            }
+            None => Outcome::fail(
+                EXIT_REFUSED,
+                format!(
+                    "no process holds the writer of {}, so no trigger was fired",
                     project.name
                 ),
             ),

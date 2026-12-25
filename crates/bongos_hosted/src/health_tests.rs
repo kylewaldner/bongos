@@ -13,7 +13,9 @@ use crate::dispatch::{
     ClaimSeen, DISPATCHER_ENGINE, PASS_RECORD, PassOptions, PassRecord, PassSeams, PassStore,
     PassWrite, Records, SeamInput, SeamReport, Stored, run_pass,
 };
+use crate::finish::class_word;
 use crate::health::*;
+use crate::triggers::{FiringClaim, FiringRecord, finished_firings};
 
 const NOW: u64 = 1_800_000_000;
 const ENGINE: &str = "hosted-build-1";
@@ -129,6 +131,8 @@ struct Fake {
     /// Every stop the project's triggers were fired for, in order, and why a firing fails.
     fired: Vec<StopFacts>,
     fire_error: Option<String>,
+    /// Whether a run at the job time limit is one stop (`github_lanes.run_reporting`).
+    reports_limits: bool,
 }
 
 /// A fix queue that de-duplicates its stops on their signature, as the real sink's queue does.
@@ -330,6 +334,10 @@ impl HealthSeams for Fake {
 
     fn files_stops(&self) -> bool {
         self.queue.is_some()
+    }
+
+    fn reports_time_limits(&self) -> bool {
+        self.reports_limits
     }
 
     fn file_stop(&mut self, facts: &StopFacts) -> Result<Filed, String> {
@@ -2204,4 +2212,351 @@ fn a_halt_whose_triggers_fail_is_a_note_and_the_give_back_stands() {
         "{report:?}"
     );
     assert_eq!(fake.created.len(), 1, "the needs-you item is still written");
+}
+
+/// The firing record of a trigger job whose hosted run is `run_id`.
+fn firing_of(run_id: &str) -> String {
+    FiringRecord {
+        trigger: "nightly".into(),
+        due: NOW - 600,
+        inputs: BTreeMap::new(),
+        claimed: Some(FiringClaim {
+            engine: ENGINE.into(),
+            run_id: run_id.into(),
+        }),
+    }
+    .to_toml_string()
+}
+
+/// The stop the filing of a trigger run cut at the job time limit makes.
+fn trigger_stop(task: Option<&str>) -> StopFacts {
+    StopFacts::time_limit(
+        "6502",
+        true,
+        Some("nightly"),
+        task,
+        StopSource::Trigger {
+            trigger: "nightly".into(),
+        },
+    )
+}
+
+/// A healing pass over a provider that says run 6502 timed out.
+fn timed_out_pass() -> Pass {
+    let pass = healing_pass();
+    pass.forge
+        .default_run_view(Ok(run(6502, "completed", Some("timed_out"))));
+    pass
+}
+
+/// `t1` claimed in run 6502 with no lane ref (retained), and the firing record of that run.
+fn gone_read() -> Records {
+    Read::default()
+        .put(task("t1"), &claim(ENGINE, Some("6502"), None))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0
+}
+
+fn limit_fake(read: &Records) -> Fake {
+    Fake {
+        reports_limits: true,
+        ..healing_fake(read)
+    }
+}
+
+#[test]
+fn a_trigger_run_filed_by_health_first_folds_with_the_trigger_filing_into_one_item() {
+    let read = gone_read();
+    let mut fake = limit_fake(&read);
+
+    timed_out_pass().run(&mut fake, &read);
+
+    assert_eq!(fake.filed.len(), 1);
+    let (facts, filed) = &fake.filed[0];
+    assert_eq!(
+        *facts,
+        StopFacts::time_limit(
+            "6502",
+            true,
+            None,
+            Some("t1"),
+            StopSource::Health(HealthStop::LaneRefGone)
+        )
+    );
+    assert_eq!(facts.task.as_deref(), Some("t1"), "the item names the task");
+    assert!(filed.new);
+    assert_eq!(fake.records, read, "the claim stays held");
+
+    // The trigger's own filing arrives later: the same item.
+    let trigger = trigger_stop(Some("t1"));
+    assert_eq!(trigger.signature(), facts.signature());
+    let folded = fake.queue.as_mut().unwrap().file(&trigger).unwrap();
+    assert_eq!((folded.item.as_str(), folded.new), ("fixes#1", false));
+    assert_eq!(queue_items(&fake), 1);
+}
+
+#[test]
+fn a_trigger_filing_first_is_folded_into_by_the_health_filing() {
+    let read = Read::default()
+        .put(task("t1"), &claim(ENGINE, Some("6502"), None))
+        .put(lane_of(ENGINE), &lane_body("t9"))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0;
+    let mut fake = limit_fake(&read);
+    let first = fake
+        .queue
+        .as_mut()
+        .unwrap()
+        .file(&trigger_stop(None))
+        .unwrap();
+    assert!(first.new);
+
+    timed_out_pass().run(&mut fake, &read);
+
+    assert_eq!(fake.filed.len(), 1);
+    let (facts, filed) = &fake.filed[0];
+    assert_eq!(facts.source, StopSource::Health(HealthStop::LaneRefOther));
+    assert_eq!(
+        facts.task.as_deref(),
+        Some("t1"),
+        "the health filing carries the claim's task"
+    );
+    assert_eq!((filed.item.as_str(), filed.new), ("fixes#1", false));
+    assert_eq!(queue_items(&fake), 1, "one item whichever comes first");
+}
+
+#[test]
+fn the_firing_record_stays_while_the_claim_does_so_a_later_pass_folds_into_the_item() {
+    let read = gone_read();
+    let mut fake = limit_fake(&read);
+    let pass = timed_out_pass();
+
+    let first = pass.run(&mut fake, &read);
+    assert_eq!(
+        first.keep_firings.iter().copied().collect::<Vec<_>>(),
+        [6502]
+    );
+    assert!(
+        finished_firings(&read, &[], &first.keep_firings).is_empty(),
+        "the record of the claim that stays is not deleted"
+    );
+
+    // The next pass reads the record still, and files the same stop.
+    let second = pass.run(&mut fake, &read);
+    assert_eq!(second.keep_firings, first.keep_firings);
+    assert_eq!(fake.filed.len(), 2);
+    assert_eq!(fake.filed[0].0.signature(), fake.filed[1].0.signature());
+    assert_eq!(fake.filed[1].0, fake.filed[0].0);
+    assert!(!fake.filed[1].1.new);
+    assert_eq!(queue_items(&fake), 1, "one item over both passes");
+}
+
+#[test]
+fn an_unknown_answer_keeps_the_firing_record_so_the_next_pass_ends_with_one_item() {
+    let read = Read::default()
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0;
+    let mut fake = limit_fake(&read);
+
+    // The provider cannot say how run 6502 ended: the claim is held, and so is its firing record.
+    let unknown = healing_pass();
+    unknown.forge.push_run_view(Err(ForgeError::Offline));
+    let first = unknown.run(&mut fake, &read);
+    assert!(first.gave_back.is_empty());
+    assert!(fake.filed.is_empty());
+    assert_eq!(
+        first.keep_firings.iter().copied().collect::<Vec<_>>(),
+        [6502]
+    );
+    assert!(
+        finished_firings(&read, &[], &first.keep_firings).is_empty(),
+        "the record of the held claim is not deleted"
+    );
+
+    // The next pass learns the run was cut at the limit: the time limit's facts, one item, a cede.
+    let second = timed_out_pass().run(&mut fake, &read);
+    assert_eq!(fake.writes(), vec!["file t1", "cede"]);
+    assert_eq!(
+        fake.filed[0].0.signature(),
+        trigger_stop(Some("t1")).signature()
+    );
+    assert!(second.keep_firings.is_empty());
+    let folded = fake
+        .queue
+        .as_mut()
+        .unwrap()
+        .file(&trigger_stop(Some("t1")))
+        .unwrap();
+    assert_eq!((folded.item.as_str(), folded.new), ("fixes#1", false));
+    assert_eq!(queue_items(&fake), 1);
+}
+
+#[test]
+fn the_firing_record_is_released_with_the_claim() {
+    let read = Read::default()
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0;
+    let mut fake = limit_fake(&read);
+
+    let report = timed_out_pass().run(&mut fake, &read);
+
+    assert_eq!(fake.writes(), vec!["file t1", "cede"]);
+    assert!(
+        report.keep_firings.is_empty(),
+        "nothing is kept for a given back claim"
+    );
+    assert_eq!(
+        finished_firings(&read, &[], &report.keep_firings),
+        vec![(
+            "firing-nightly-1".to_string(),
+            read[&hosted("firing-nightly-1")].version.clone()
+        )]
+    );
+}
+
+#[test]
+fn a_failed_filing_keeps_the_claim_and_its_firing_record_for_the_next_pass() {
+    let read = Read::default()
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0;
+    let mut fake = limit_fake(&read);
+    fake.queue.as_mut().unwrap().fails = true;
+    let pass = timed_out_pass();
+
+    let failed = pass.run(&mut fake, &read);
+
+    assert_eq!(
+        fake.writes(),
+        vec!["file t1"],
+        "no cede while the stop is unfiled"
+    );
+    assert_eq!(fake.records, read, "the claim stays");
+    assert_eq!(
+        failed.keep_firings.iter().copied().collect::<Vec<_>>(),
+        [6502]
+    );
+
+    // The queue answers again: the stop is filed with the time limit's facts, then the cede.
+    fake.queue.as_mut().unwrap().fails = false;
+    let second = pass.run(&mut fake, &read);
+
+    assert_eq!(fake.filed.len(), 1);
+    assert_eq!(
+        fake.filed[0].0.signature(),
+        trigger_stop(Some("t1")).signature()
+    );
+    assert_eq!(fake.note(&task("t1")).held_by.as_deref(), Some("fixes#1"));
+    assert!(second.keep_firings.is_empty());
+}
+
+#[test]
+fn a_halted_trigger_task_is_held_by_the_one_item_of_the_time_limit() {
+    let read = Read::default()
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(hosted("firing-nightly-1"), &firing_of("6502"))
+        .0;
+    let mut fake = limit_fake(&read);
+
+    timed_out_pass().run(&mut fake, &read);
+
+    assert_eq!(fake.writes(), vec!["file t1", "cede"], "filed, then ceded");
+    let (facts, filed) = &fake.filed[0];
+    assert_eq!(
+        *facts,
+        StopFacts::time_limit(
+            "6502",
+            true,
+            None,
+            Some("t1"),
+            StopSource::Health(HealthStop::AttemptsReached)
+        )
+    );
+    assert_eq!(
+        fake.note(&task("t1")).held_by.as_deref(),
+        Some(filed.item.as_str())
+    );
+    assert_eq!(
+        fake.body(&task("t1")).unwrap()["state"].as_str(),
+        Some("halted")
+    );
+
+    // The trigger's filing finds the item the task is held by.
+    let folded = fake
+        .queue
+        .as_mut()
+        .unwrap()
+        .file(&trigger_stop(Some("t1")))
+        .unwrap();
+    assert_eq!((folded.item.as_str(), folded.new), ("fixes#1", false));
+    assert_eq!(queue_items(&fake), 1);
+}
+
+#[test]
+fn a_timed_out_claim_with_no_firing_record_is_filed_as_today() {
+    // A firing record of another run is no firing record of this one.
+    let stale = Read::default()
+        .claimed("t1", "6502", Some(&prev_note(2)))
+        .put(hosted("firing-nightly-1"), &firing_of("9999"))
+        .0;
+    let none = Read::default().claimed("t1", "6502", Some(&prev_note(2))).0;
+    for read in [stale, none] {
+        let mut fake = limit_fake(&read);
+
+        timed_out_pass().run(&mut fake, &read);
+
+        assert_eq!(fake.filed.len(), 1);
+        assert_eq!(
+            fake.filed[0].0,
+            health_facts(
+                "t1",
+                Some("6502"),
+                HealthStop::AttemptsReached,
+                class_word(EndClass::JobTimeLimit)
+            )
+        );
+        assert_ne!(
+            fake.filed[0].0.signature(),
+            trigger_stop(Some("t1")).signature()
+        );
+        assert_eq!(fake.note(&task("t1")).held_by.as_deref(), Some("fixes#1"));
+    }
+}
+
+#[test]
+fn a_recorded_cancel_of_a_trigger_run_is_filed_as_today() {
+    let mut read = gone_read();
+    read.insert(
+        hosted("cancel-6502"),
+        Stored {
+            version: "c1".into(),
+            body: "at = 1\n".into(),
+        },
+    );
+    let mut fake = limit_fake(&read);
+
+    timed_out_pass().run(&mut fake, &read);
+
+    assert_eq!(fake.filed.len(), 1);
+    assert_eq!(
+        fake.filed[0].0,
+        health_facts("t1", Some("6502"), HealthStop::LaneRefGone, HEALTH_CLASS)
+    );
+}
+
+#[test]
+fn with_run_reporting_off_a_trigger_run_at_the_time_limit_is_filed_as_today() {
+    let read = gone_read();
+    let mut fake = healing_fake(&read);
+    assert!(!fake.reports_time_limits());
+
+    timed_out_pass().run(&mut fake, &read);
+
+    assert_eq!(fake.filed.len(), 1);
+    assert_eq!(
+        fake.filed[0].0,
+        health_facts("t1", Some("6502"), HealthStop::LaneRefGone, HEALTH_CLASS)
+    );
 }

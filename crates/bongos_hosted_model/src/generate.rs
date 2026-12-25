@@ -102,6 +102,8 @@ pub const STEP_ENV_NAMES: [&str; 9] = [
 
 /// The step of a warm job that runs the build phase.
 pub const WARM_BUILD_STEP: &str = "bongos-warm-build";
+/// The id of the warm job's install step, emitted when the plan keeps the hosted setup warm.
+pub const WARM_INSTALL_STEP: &str = "bongos-warm-install";
 
 /// The step of a warm job that prunes old cache entries.
 pub const WARM_PRUNE_STEP: &str = "bongos-cache-prune";
@@ -1327,7 +1329,7 @@ pub const CLONES_DIR: &str = "{home}/.local/state/bongos/repositories";
 /// under the job's workspace. The warm, lane and fan files give the same paths, so an entry the
 /// warm job saves is one a lane restores; a lane restores only a cache whose paths are all
 /// outside the clone ([`lane_restores`]). With no warm repository the paths are as written.
-fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
+pub fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
     let Some(repository) = warm_repository(plan, &cache.profile) else {
         return cache.paths.clone();
     };
@@ -1339,15 +1341,22 @@ fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
         .collect()
 }
 
-/// Whether a lane or fan file restores keyed `cache`: only when none of its paths is under the
-/// warm repository's clone. A limit of the lane and fan files: `github job` and `github branch`
-/// prepare that clone themselves, and preparing removes a folder that is not a git clone, so a
-/// relative path restored there before them would be downloaded and thrown away. A cache with a
-/// relative path is restored and saved by the warm job only (its `restore` rows, keys and pruning
-/// are the same), and a lane restores the caches outside the repository clone. A cache with one
-/// such path is left out of the lane and fan files whole: an entry's version is all its paths.
+/// Whether a lane or fan file restores keyed `cache`. With the warm setup kept (`warm_setup`) it
+/// always does: a `github cache-place` step comes first and makes the folders of a clone-relative
+/// path, and `github job` and `github branch` keep those paths when they prepare the clone
+/// (`clone_keep`). Without it, only when none of its paths is under the warm repository's clone:
+/// preparing removes a folder that is not a git clone, so a relative path restored there would be
+/// downloaded and thrown away. Such a cache is then restored and saved by the warm job only, and
+/// is left out of the lane and fan files whole: an entry's version is all its paths.
 fn lane_restores(plan: &HostedPlan, cache: &PlanCache) -> bool {
-    keyed_paths(plan, cache) == cache.paths
+    plan.warm_setup || !clone_relative(plan, cache)
+}
+
+/// Whether some path of keyed `cache` is under the warm repository's clone. With the warm setup
+/// kept, a lane or fan file restores such a cache too, after a `github cache-place` step makes its
+/// folders (the clone may be missing, and the restore then needs them to exist).
+fn clone_relative(plan: &HostedPlan, cache: &PlanCache) -> bool {
+    keyed_paths(plan, cache) != cache.paths
 }
 
 /// `path` under `root` when it is relative (an exclusion `!path` too); an absolute path, or one
@@ -1411,7 +1420,10 @@ fn warm_token<'a>(plan: &'a HostedPlan, profile: &str) -> Option<&'a str> {
 
 /// The repository whose tree keys `profile`'s caches: its warm run's repository, else the only
 /// declared repository.
-fn warm_repository<'a>(plan: &'a HostedPlan, profile: &str) -> Option<&'a PlanRepository> {
+pub(crate) fn warm_repository<'a>(
+    plan: &'a HostedPlan,
+    profile: &str,
+) -> Option<&'a PlanRepository> {
     match plan.warm.iter().find(|warm| warm.profile == profile) {
         Some(warm) => plan
             .repositories
@@ -1496,11 +1508,31 @@ fn cache_keys_step(plan: &HostedPlan, profile: &str, id: &str, condition: Option
     step
 }
 
+/// The step that makes the folders of keyed cache number `n` of its profile before its restore;
+/// it writes output `placed=true` only when every path was placed. It may fail without failing
+/// the job.
+fn cache_place_step(cache: &PlanCache, n: usize, id: &str, condition: Option<&str>) -> Step {
+    let mut step = Step::run(
+        &format!("Place cache {}/{}", cache.profile, cache.name),
+        format!(
+            "{} github cache-place --project {} --profile {} --index {n}\n",
+            shell(HEADLESS),
+            shell(PROJECT_DIR),
+            shell(&cache.profile)
+        ),
+    )
+    .id(id);
+    step.condition = condition.map(condition_scalar);
+    step.continue_on_error = true;
+    step
+}
+
 /// The restore, clean and log steps of a keyed cache whose key is output `key-<n>` of step
 /// `key_step_id`: the restore (id `restore_id`) runs only with a key and may fail or time out
 /// after `restore_minutes`; a failed restore removes what it left; a run with no key or no match
 /// says it builds cold. `extra_condition`, an expression, holds for every step when given.
-/// `paths` are the cache's paths as [`keyed_paths`] gives them.
+/// `paths` are the cache's paths as [`keyed_paths`] gives them. With `place_id`, the id of a
+/// `github cache-place` step that runs before, the restore runs only when it wrote `placed=true`.
 fn keyed_restore_steps(
     cache: &PlanCache,
     paths: &[String],
@@ -1509,13 +1541,21 @@ fn keyed_restore_steps(
     key_step_id: &str,
     restore_id: &str,
     extra_condition: Option<&str>,
+    place_id: Option<&str>,
 ) -> Vec<Step> {
     let key = format!("steps.{key_step_id}.outputs.key-{n}");
+    let placed = place_id.map(|id| format!("steps.{id}.outputs.placed == 'true'"));
     let label = format!("{}/{}", cache.profile, cache.name);
     let restore = Step {
         name: format!("Restore cache {label}"),
         id: Some(restore_id.into()),
-        condition: Some(and_condition(extra_condition, &format!("{key} != ''"))),
+        condition: Some(and_condition(
+            extra_condition,
+            &match &placed {
+                Some(placed) => format!("{key} != '' && {placed}"),
+                None => format!("{key} != ''"),
+            },
+        )),
         continue_on_error: true,
         timeout_minutes: Some(restore_minutes),
         uses: Some(CACHE_RESTORE.uses()),
@@ -1564,9 +1604,12 @@ fn keyed_restore_steps(
     ));
 
     let restored = format!("steps.{restore_id}");
-    let cold = format!(
+    let mut cold = format!(
         "{key} == '' || {restored}.outcome == 'failure' || ({restored}.outcome == 'success' && {restored}.outputs.cache-hit != 'true' && {restored}.outputs.cache-matched-key == '')"
     );
+    if let Some(id) = place_id {
+        let _ = write!(cold, " || steps.{id}.outputs.placed != 'true'");
+    }
     let log = Step::run(
         &format!("Cache {label} miss"),
         format!(
@@ -1616,6 +1659,16 @@ fn keyed_cache_steps(plan: &HostedPlan, caches: &[(&PlanCache, Vec<&str>)]) -> V
         for (cache, cache_labels) in members {
             restored += 1;
             let extra = (!cache_labels.is_empty()).then(|| label_expression(cache_labels));
+            let place_id = format!("bongos-cache-place-{restored}");
+            let places = plan.warm_setup && clone_relative(plan, cache);
+            if places {
+                steps.push(cache_place_step(
+                    cache,
+                    keyed_index(plan, cache),
+                    &place_id,
+                    extra.as_deref(),
+                ));
+            }
             steps.extend(keyed_restore_steps(
                 cache,
                 &keyed_paths(plan, cache),
@@ -1624,6 +1677,7 @@ fn keyed_cache_steps(plan: &HostedPlan, caches: &[(&PlanCache, Vec<&str>)]) -> V
                 &id,
                 &format!("bongos-cache-restore-{restored}"),
                 extra.as_deref(),
+                places.then_some(place_id.as_str()),
             ));
         }
     }
@@ -2051,6 +2105,7 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
             &keys,
             &restore_id,
             None,
+            None,
         ));
         restore_ids.push(restore_id);
     }
@@ -2067,6 +2122,18 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
             .map(|id| format!("steps.{id}.outputs.cache-hit != 'true'"))
             .collect();
         build.condition = Some(condition_scalar(&missed.join(" || ")));
+    }
+    // The install steps of the profile run before the build when the setup is kept warm, under
+    // the build's own condition, with no secret in the step's environment.
+    if plan.warm_setup {
+        let mut install = Step::run(
+            &format!("Warm install {profile}"),
+            format!("{} --phase install\n", run_word("warm")),
+        )
+        .id(WARM_INSTALL_STEP)
+        .env("PROJECT_DIR", PROJECT_DIR.into());
+        install.condition = build.condition.clone();
+        steps.push(install);
     }
     steps.push(build);
 

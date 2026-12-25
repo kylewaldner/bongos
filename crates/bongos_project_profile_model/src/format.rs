@@ -233,6 +233,10 @@ pub struct Warm {
     pub minutes: Option<u32>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, String>,
+    /// The `[[install]]` ids the warm run performs, in this order. Absent means every
+    /// `run_command`, `make_directory` and `write_file` step, in profile order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install: Option<Vec<String>>,
 }
 
 /// When a lane saves a cache: `"never"` or the lane kinds that do.

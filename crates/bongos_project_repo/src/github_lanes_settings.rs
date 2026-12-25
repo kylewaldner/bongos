@@ -16,6 +16,10 @@ pub struct GithubLanesSettings {
     /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
     /// several hosted jobs.
     pub fan_out_checks: bool,
+    /// Whether hosted runs report their progress.
+    pub run_reporting: bool,
+    /// Whether a hosted project keeps a warm setup.
+    pub warm_setup: bool,
     /// The headless setup of a hosted project.
     pub setup: GithubLanesSetup,
 }
@@ -84,6 +88,8 @@ impl Settings for GithubLanesSettings {
             fan_out: settings.fan_out.unwrap_or(true),
             job_budget: settings.job_budget.unwrap_or(true),
             fan_out_checks: settings.fan_out_checks.unwrap_or(true),
+            run_reporting: settings.run_reporting.unwrap_or(true),
+            warm_setup: settings.warm_setup.unwrap_or(true),
             setup: {
                 let setup = settings.setup.unwrap_or_default();
                 GithubLanesSetup {
@@ -211,6 +217,43 @@ mod tests {
             !settings_from(r#"{ "github_lanes": { "enabled": true, "fan_out_checks": false } }"#)
                 .fan_out_checks
         );
+    }
+
+    #[test]
+    fn run_reporting_and_warm_setup_are_on_by_default() {
+        let content =
+            SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
+        let from_default_json = GithubLanesSettings::from_settings(&content);
+        assert!(from_default_json.run_reporting);
+        assert!(from_default_json.warm_setup);
+        let from_empty = settings_from(r#"{ "github_lanes": { "enabled": true } }"#);
+        assert!(from_empty.run_reporting);
+        assert!(from_empty.warm_setup);
+    }
+
+    #[test]
+    fn the_readme_names_the_run_reporting_settings_and_warm_install() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../README.md");
+        let readme = std::fs::read_to_string(path).unwrap();
+        for text in [
+            "`github_lanes.run_reporting`",
+            "`github_lanes.warm_setup`",
+            "`workflows.record_limit_bytes`",
+            "`[warm] install`",
+            "github: regenerate workflows",
+        ] {
+            assert!(readme.contains(text), "README lacks {text}");
+        }
+    }
+
+    #[test]
+    fn run_reporting_and_warm_setup_overrides_apply() {
+        let settings = settings_from(
+            r#"{ "github_lanes": { "enabled": true, "run_reporting": false,
+                 "warm_setup": false } }"#,
+        );
+        assert!(!settings.run_reporting);
+        assert!(!settings.warm_setup);
     }
 
     #[test]

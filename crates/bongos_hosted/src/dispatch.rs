@@ -143,6 +143,9 @@ pub struct SeamReport {
     pub firings: Vec<String>,
     /// The firings the triggers seam lost: their mark was claimed, but no record was written.
     pub firings_lost: Vec<String>,
+    /// The runs whose stop could not be filed: their firing records are not deleted this pass, so
+    /// the next pass files them again.
+    pub keep_firings: BTreeSet<u64>,
     /// The first sightings of claims whose run could not be read, as the record keeps them;
     /// `None` keeps the previous record's.
     pub claims_seen: Option<Vec<ClaimSeen>>,
@@ -1142,6 +1145,7 @@ pub fn run_pass(
         seam.notes.extend(report.notes);
         seam.firings.extend(report.firings);
         seam.firings_lost.extend(report.firings_lost);
+        seam.keep_firings.extend(report.keep_firings);
         if report.claims_seen.is_some() {
             seam.claims_seen = report.claims_seen;
         }
@@ -1484,7 +1488,7 @@ pub fn run_pass(
     let finished = if rate_limited {
         Vec::new()
     } else {
-        finished_firings(&records, &live_run_ids)
+        finished_firings(&records, &live_run_ids, &report.seams.keep_firings)
     };
     // The deletion comes first so the pass record names only the records that are gone; a failed
     // one is noted and tried again by the next pass.

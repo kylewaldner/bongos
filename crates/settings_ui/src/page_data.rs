@@ -1218,7 +1218,7 @@ fn work_page_with(
         items
     }
 
-    fn github_lanes_section() -> [SettingsPageItem; 7] {
+    fn github_lanes_section() -> [SettingsPageItem; 9] {
         macro_rules! github_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1265,6 +1265,16 @@ fn work_page_with(
                 "Spread Checks Over Hosted Jobs",
                 "Whether the checks of a hosted lane fan out over several GitHub-hosted jobs.",
                 fan_out_checks
+            ),
+            github_item!(
+                "Report Hosted Runs",
+                "Whether hosted runs report their progress, including jobs stopped at their time limit and failing tests, as fix items.",
+                run_reporting
+            ),
+            github_item!(
+                "Keep a Warm Setup",
+                "Whether a hosted project keeps a warm setup.",
+                warm_setup
             ),
             github_item!(
                 "Hosted Job Budget",
