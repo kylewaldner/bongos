@@ -151,6 +151,33 @@ pub(super) fn cache_prune(project: &ProjectRef, profile: &str, env: &dyn Env) ->
     )
 }
 
+/// `github cache-place --profile <profile> --index <n>`: answered like [`cache_key`]; this process
+/// then makes the folders of the profile's `n`-th keyed cache with its own file system, inside the
+/// runner's home and workspace only, and writes `placed=true` to the step's output file when every
+/// path is ready. Exits 0 whatever it found.
+pub(super) fn cache_place(
+    project: &ProjectRef,
+    profile: &str,
+    index: usize,
+    env: &dyn Env,
+) -> Outcome {
+    cache_word(
+        project,
+        "cache-place",
+        profile,
+        env,
+        |_forge, answer, env, log| {
+            bongos_hosted::cache_place::run_place_answer(
+                answer,
+                index,
+                env,
+                &bongos_hosted::cache_place::StdFs,
+                log,
+            )
+        },
+    )
+}
+
 fn cache_word(
     project: &ProjectRef,
     verb: &'static str,

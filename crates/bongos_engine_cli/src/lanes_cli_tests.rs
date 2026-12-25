@@ -2184,7 +2184,7 @@ fn a_start_word_for_a_checkout_starts_a_host() {
     );
 }
 
-const GITHUB_VERBS: [&str; 14] = [
+const GITHUB_VERBS: [&str; 15] = [
     "requirements",
     "status",
     "dispatch",
@@ -2197,6 +2197,7 @@ const GITHUB_VERBS: [&str; 14] = [
     "warm",
     "cache-budget",
     "cache-prune",
+    "cache-place",
     "release",
     "clear-pause",
 ];
@@ -2336,6 +2337,7 @@ fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
                     | "warm"
                     | "cache-budget"
                     | "cache-prune"
+                    | "cache-place"
                     | "release"
                     | "clear-pause"
             )
