@@ -110,6 +110,7 @@ pub fn repositories(plan: &HostedPlan) -> Vec<Repository> {
             name: repository.name.clone(),
             url: repository.url.clone(),
             token_variable: repository.token.clone(),
+            keep: Vec::new(),
         })
         .collect()
 }

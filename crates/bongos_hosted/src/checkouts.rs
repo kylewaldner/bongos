@@ -7,6 +7,14 @@
 //! mode, which answers git with the value of the environment variable `NAME`. The token is set
 //! in the environment of the git command alone, so it is written to no file, URL or argument.
 //!
+//! When the clone path holds no valid clone, the paths a [`Repository`] lists in `keep` (a restored
+//! keyed cache under the clone path) survive: each one that is a real directory is renamed into
+//! `<state dir>/cache-hold/<name>/<i>`, the rest is removed, the clone is made, and each held path
+//! is renamed back where the clone has nothing (a path the clone tracks wins, and the held copy is
+//! removed). A symlink, a path with a symlink above it, or a path that does not stay inside the
+//! clone is never held and never followed. A hold left by a failed clone or a crash is removed
+//! before the next one. This takes one job per runner.
+//!
 //! A clone or fetch that fails is an error naming the repository and its secret, classified as
 //! [`FailureReason::RepositoryUnavailable`], or [`FailureReason::HostingRateLimit`] when git's
 //! output says the host's rate limit refused it ([`classify_git_failure`]). Nothing is retried.
@@ -24,6 +32,10 @@ use bongos_workflow_model::FailureReason;
 /// The folder of the state directory that holds the clones.
 pub const REPOSITORIES_DIR: &str = "repositories";
 
+/// The folder of the state directory where [`prepare`] holds the kept paths of a repository
+/// (`<state dir>/cache-hold/<name>/<i>`) while it makes the clone.
+pub const HOLD_DIR: &str = "cache-hold";
+
 /// The flag of the headless binary that answers git's credential requests.
 const CREDENTIAL_FLAG: &str = "--git-credential";
 
@@ -36,6 +48,9 @@ pub struct Repository {
     pub url: String,
     /// The environment variable (the secret's name) that holds its token.
     pub token_variable: String,
+    /// Paths relative to its clone that a restore may have put there before the clone exists
+    /// (a restored keyed cache): kept across a fresh clone ([`prepare`]), see [`HOLD_DIR`].
+    pub keep: Vec<String>,
 }
 
 /// A repository that could not be cloned or fetched.
@@ -229,6 +244,10 @@ async fn prepare_one(
     };
     let in_clone = || with_helper(SafeGit::new(&git_dir, &clone));
 
+    let hold = state_dir.join(HOLD_DIR).join(&repository.name);
+    // A hold that a failed clone or a crash left is from an earlier run; it is never restored.
+    clear_hold(&hold);
+    let mut held = Vec::new();
     if fs::symlink_metadata(&clone).is_ok() {
         if is_valid_clone(&clone, &in_clone()).await {
             configure(&in_clone(), repository, &helper)
@@ -239,6 +258,7 @@ async fn prepare_one(
                 .map_err(failed)?;
             return Ok(clone);
         }
+        held = hold_kept(&clone, &hold, &repository.keep);
         remove(&clone).map_err(|error| {
             unavailable(format!(
                 "removing the unfinished clone {}: {error}",
@@ -270,7 +290,114 @@ async fn prepare_one(
     configure(&in_clone(), repository, &helper)
         .await
         .map_err(failed)?;
+    restore_held(&clone, &hold, &held);
+    clear_hold(&hold);
     Ok(clone)
+}
+
+/// A line on standard error about a kept path; never a failure.
+fn note(text: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(io::stderr(), "github: {text}");
+}
+
+/// `relative` as a path that stays under its base: plain components only, at least one.
+fn plain_relative(relative: &str) -> Option<PathBuf> {
+    let path = Path::new(relative);
+    let mut count = 0;
+    for component in path.components() {
+        match component {
+            Component::Normal(_) => count += 1,
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    (count > 0).then(|| path.components().collect())
+}
+
+/// Whether every folder from `base` down to the parent of `relative` is a real directory, or is
+/// not there yet (the rest of the way is then made); a symlink or a file on the way is not.
+fn parents_are_real(base: &Path, relative: &Path) -> bool {
+    let mut at = base.to_path_buf();
+    let Some(parent) = relative.parent() else {
+        return true;
+    };
+    for component in parent.components() {
+        at.push(component);
+        match fs::symlink_metadata(&at) {
+            Ok(metadata) if metadata.is_dir() => {}
+            Ok(_) => return false,
+            Err(_) => return true,
+        }
+    }
+    true
+}
+
+/// Removes the hold folder `hold` (a leftover or a spent one); never follows a symlink.
+fn clear_hold(hold: &Path) {
+    if fs::symlink_metadata(hold).is_ok()
+        && let Err(error) = remove(hold)
+    {
+        note(&format!("cannot remove the cache hold {}: {error}", hold.display()));
+    }
+}
+
+/// Renames each kept path of `clone` that is a real directory (with no symlink above it) into
+/// `hold/<i>`, `i` its place in `keep`; the paths held, as `(i, relative)`. The clone is a real
+/// directory or nothing: a symlink at the clone path holds nothing.
+fn hold_kept(clone: &Path, hold: &Path, keep: &[String]) -> Vec<(usize, PathBuf)> {
+    let mut held = Vec::new();
+    if keep.is_empty() || !fs::symlink_metadata(clone).is_ok_and(|metadata| metadata.is_dir()) {
+        return held;
+    }
+    if let Err(error) = fs::create_dir_all(hold) {
+        note(&format!("cannot make the cache hold {}: {error}", hold.display()));
+        return held;
+    }
+    for (index, relative) in keep.iter().enumerate() {
+        let Some(relative) = plain_relative(relative) else {
+            note(&format!("kept path {relative:?} does not stay inside the clone; not kept"));
+            continue;
+        };
+        let from = clone.join(&relative);
+        let real = fs::symlink_metadata(&from).is_ok_and(|metadata| metadata.is_dir());
+        if !real || !parents_are_real(clone, &relative) {
+            continue;
+        }
+        match fs::rename(&from, hold.join(index.to_string())) {
+            Ok(()) => held.push((index, relative)),
+            Err(error) => note(&format!("cannot hold {}: {error}", from.display())),
+        }
+    }
+    held
+}
+
+/// Renames each held path back into the new `clone` where it has nothing; a path the clone has
+/// (tracked, or a symlink or file) wins and the held copy is removed. The rest of `hold` is left
+/// to the caller.
+fn restore_held(clone: &Path, hold: &Path, held: &[(usize, PathBuf)]) {
+    for (index, relative) in held {
+        let from = hold.join(index.to_string());
+        let to = clone.join(relative);
+        let empty = fs::symlink_metadata(&to).is_err();
+        if !empty || !parents_are_real(clone, relative) {
+            note(&format!(
+                "the clone has {} already; the held copy is removed",
+                to.display()
+            ));
+        } else if let Some(parent) = to.parent()
+            && let Err(error) = fs::create_dir_all(parent)
+        {
+            note(&format!("cannot make {}: {error}", parent.display()));
+        } else if let Err(error) = fs::rename(&from, &to) {
+            note(&format!("cannot restore {}: {error}", to.display()));
+        }
+        if fs::symlink_metadata(&from).is_ok()
+            && let Err(error) = remove(&from)
+        {
+            note(&format!("cannot remove the held copy {}: {error}", from.display()));
+        }
+    }
 }
 
 /// Writes the clone's own `origin` URL and credential helper.
@@ -718,6 +845,7 @@ mod remote_head_tests {
             name: "app".into(),
             url: format!("file://{}", bare.display()),
             token_variable: "APP_TOKEN".into(),
+            keep: Vec::new(),
         };
         let lookup = |_: &str| None;
         let mut setup = GitSetup::new(&lookup);

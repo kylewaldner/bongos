@@ -52,6 +52,7 @@ use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
 use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::dispatch::WorkItem;
+use bongos_hosted_model::cache_paths::clone_keep_report;
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::plan::HostedPlan;
@@ -741,6 +742,15 @@ pub fn push_branches(triggers_text: &str) -> Vec<bongos_hosted_model::plan::Push
         .collect()
 }
 
+/// The paths of `repository`'s clone that a restored keyed cache holds; a refused path is logged.
+fn lane_clone_keep(plan: &HostedPlan, repository: &str) -> Vec<String> {
+    let (kept, refused) = clone_keep_report(plan, repository);
+    for (path, reason) in refused {
+        log::warn!("github: cache path {path:?} of repository {repository} is not kept: {reason}");
+    }
+    kept
+}
+
 /// `github prepare`: the hosted settings to the observers (the engine-only secrets), the clones
 /// of the declared code repositories under `<state dir>/repositories`, and the credential helper
 /// of the project checkout for the project token.
@@ -778,6 +788,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
                 name: repository.name.clone(),
                 url: repository.url.clone(),
                 token_variable: repository.token.clone(),
+                keep: lane_clone_keep(&loaded.plan, &repository.name),
             })
             .collect();
         let clones = checkouts::prepare(paths::state_dir(), &headless, &repositories)
@@ -3855,6 +3866,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                     name: repository.name.clone(),
                     url: repository.url.clone(),
                     token_variable: repository.token.clone(),
+                    keep: Vec::new(),
                 })
                 .collect(),
             self_healing: loaded.hosted.self_healing.clone(),
