@@ -249,11 +249,11 @@ mod tests {
     #[test]
     fn run_reporting_and_warm_setup_overrides_apply() {
         let settings = settings_from(
-            r#"{ "github_lanes": { "enabled": true, "run_reporting": true,
-                 "warm_setup": true } }"#,
+            r#"{ "github_lanes": { "enabled": true, "run_reporting": false,
+                 "warm_setup": false } }"#,
         );
-        assert!(settings.run_reporting);
-        assert!(settings.warm_setup);
+        assert!(!settings.run_reporting);
+        assert!(!settings.warm_setup);
     }
 
     #[test]

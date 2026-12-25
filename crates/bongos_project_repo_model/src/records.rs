@@ -14,10 +14,12 @@ use crate::layout::PROJECT_FILE;
 
 /// The folder of record logs, from the repository root.
 pub const RECORD_DIR: &str = "definitions/records";
-/// The largest `fields` object of one record, as compact JSON bytes.
+/// The largest `fields` object of one record, as compact JSON bytes, for [`check_size`], which
+/// knows no project setting. The `workflows.record_limit_bytes` setting defaults to 65536.
 pub const DEFAULT_FIELDS_LIMIT: usize = 4096;
-/// The `fields` limit a project may set, in bytes, both ends included.
-pub const FIELDS_LIMIT_BOUNDS: std::ops::RangeInclusive<usize> = DEFAULT_FIELDS_LIMIT..=65536;
+/// The `fields` limit a project may set, in bytes, both ends included: 1024 to 1048576, the clamp
+/// of `workflows.record_limit_bytes`.
+pub const FIELDS_LIMIT_BOUNDS: std::ops::RangeInclusive<usize> = 1024..=1_048_576;
 /// The longest encoded line (without its newline) for a `fields` limit: room for the escaping
 /// and the `seq`, `at` and `id` keys.
 pub const fn line_limit(limit: usize) -> usize {

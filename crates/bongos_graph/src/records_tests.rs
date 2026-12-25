@@ -1176,13 +1176,13 @@ fn too_large_message(size: usize, limit: usize) -> String {
 // Promise: a record lands whole and reads back identical (compare-and-swap landing, record found
 // by id) once `workflows.record_limit_bytes` is raised past the default.
 #[gpui::test]
-async fn a_40_kib_record_lands_and_reads_back_identical_with_the_setting_raised(
+async fn a_80_kib_record_lands_and_reads_back_identical_with_the_setting_raised(
     cx: &mut TestAppContext,
 ) {
     let world = World::new(cx, true, &[]);
-    record_limit(cx, 65536);
-    let fields = sized(40 * 1024);
-    assert_eq!(fields_size(&fields), 40 * 1024);
+    record_limit(cx, 131_072);
+    let fields = sized(80 * 1024);
+    assert_eq!(fields_size(&fields), 80 * 1024);
 
     let receipt = world
         .append(append(LOG, "big", fields.clone()), cx)

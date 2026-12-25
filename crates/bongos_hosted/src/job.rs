@@ -813,8 +813,8 @@ fn end_work(
     if !more.stop_sent {
         send_stop(host, stop_reason, log);
     }
-    let end = (more.send_end && !more.given_back && class == EndClass::JobTimeLimit)
-        .then_some(class);
+    let end =
+        (more.send_end && !more.given_back && class == EndClass::JobTimeLimit).then_some(class);
     if let Some(run) = more.live_trigger {
         cancel_trigger(host, run, end, log);
     }

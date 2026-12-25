@@ -5759,18 +5759,18 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
             budget,
             unix_now(),
         )
-            .await
-            .map_err(|refusal| {
-                anyhow::Error::new(if refusal.report {
-                    ReadExit {
-                        code: refusal.code,
-                        stdout: refusal.message,
-                        stderr: String::new(),
-                    }
-                } else {
-                    ReadExit::message(refusal.code, refusal.message)
-                })
+        .await
+        .map_err(|refusal| {
+            anyhow::Error::new(if refusal.report {
+                ReadExit {
+                    code: refusal.code,
+                    stdout: refusal.message,
+                    stderr: String::new(),
+                }
+            } else {
+                ReadExit::message(refusal.code, refusal.message)
             })
+        })
     })
 }
 

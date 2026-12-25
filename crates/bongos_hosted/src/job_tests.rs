@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
-    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, JobClock, JobHost,
-    JobOptions, JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK,
-    STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
+    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, JobClock, JobHost, JobOptions,
+    JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES,
+    USAGE_LIMIT_KEY, run_job,
 };
 use crate::progress::WriteResult;
 

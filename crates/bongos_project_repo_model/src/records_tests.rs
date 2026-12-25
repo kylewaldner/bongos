@@ -52,13 +52,16 @@ fn the_size_limit_is_4096_bytes_of_compact_json() {
 }
 
 #[test]
-fn a_project_limit_up_to_65536_bytes_is_checked_with_its_own_message() {
+fn a_project_limit_up_to_1_mib_is_checked_with_its_own_message() {
     let log = name("runs");
     let sized = |size: usize| json!({ "k": "x".repeat(size - 8) });
-    assert!(FIELDS_LIMIT_BOUNDS.contains(&65536));
-    assert!(!FIELDS_LIMIT_BOUNDS.contains(&65537));
+    assert!(FIELDS_LIMIT_BOUNDS.contains(&1024));
+    assert!(!FIELDS_LIMIT_BOUNDS.contains(&1023));
+    assert!(FIELDS_LIMIT_BOUNDS.contains(&1_048_576));
+    assert!(!FIELDS_LIMIT_BOUNDS.contains(&1_048_577));
+    assert!(FIELDS_LIMIT_BOUNDS.contains(&131_072));
     assert_eq!(DEFAULT_FIELDS_LIMIT, 4096);
-    assert_eq!(MAX_LINE_LIMIT, 2 * 65536 + 512);
+    assert_eq!(MAX_LINE_LIMIT, 2 * 1_048_576 + 512);
     assert_eq!(line_limit(4096), 8704);
     assert!(check_size_with(&log, &sized(65536), 65536).is_ok());
     assert_eq!(
