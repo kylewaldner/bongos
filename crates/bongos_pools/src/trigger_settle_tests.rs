@@ -293,6 +293,7 @@ fn a_start_in_flight_here_is_left_to_its_task(cx: &mut TestAppContext) {
 
 fn queue_item(seq: u64, state: ItemState, claim: Option<Claim>) -> Item {
     Item {
+        scope: None,
         id: format!("0193item-0000-7000-8000-00000000000{seq}"),
         queue: "fixes".to_string(),
         seq,

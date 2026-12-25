@@ -101,6 +101,7 @@ impl TaskFacts for FakeFacts {
 
 pub(crate) fn item(seq: u64, state: ItemState) -> Item {
     Item {
+        scope: None,
         id: format!("id-{seq}"),
         queue: "fixes".to_string(),
         seq,

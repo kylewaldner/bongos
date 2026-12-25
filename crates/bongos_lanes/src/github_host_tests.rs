@@ -806,6 +806,7 @@ fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pool
             .collect()
     };
     bongos_pools_model::Item {
+        scope: None,
         id: format!("item-{seq}"),
         queue: "fixes".to_string(),
         seq,

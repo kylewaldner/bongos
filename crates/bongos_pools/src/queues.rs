@@ -1459,6 +1459,7 @@ pub(crate) fn push_folding_in(
     };
     let seq = last + 1;
     let mut item = Item {
+        scope: None,
         id: bongos_work_model::new_id(),
         queue: queue.to_string(),
         seq,
@@ -1624,6 +1625,8 @@ pub struct Queues {
     pub(crate) remote: Option<Arc<RemoteQueueStore>>,
     /// The setting `queues.links`: while off, a push or link with links is refused.
     links_on: bool,
+    /// The setting `queues.fix_scope`: whether a fix carries a scope note.
+    fix_scope_on: bool,
     /// The pick graph task links resolve against; with none only items can be linked.
     tasks: Option<TasksSource>,
     /// The stops an item folded into by a dedupe push keeps.
@@ -1638,6 +1641,7 @@ impl Queues {
             parts,
             remote: None,
             links_on: false,
+            fix_scope_on: false,
             tasks: None,
             stops_kept: bongos_pools_model::STOPS_KEPT,
             limits: QueueLimits::default(),
@@ -1683,6 +1687,13 @@ impl Queues {
     /// Queues that take links (the setting `queues.links`) when `on`; off by default.
     pub fn with_links(mut self, on: bool) -> Queues {
         self.links_on = on;
+        self
+    }
+
+    /// Queues that carry a scope note on fixes (the setting `queues.fix_scope`) when `on`; off by
+    /// default.
+    pub fn with_fix_scope(mut self, on: bool) -> Queues {
+        self.fix_scope_on = on;
         self
     }
 
@@ -2449,6 +2460,11 @@ impl Queues {
     /// Whether `queues.links` is on for these queues.
     pub fn links_on(&self) -> bool {
         self.links_on
+    }
+
+    /// Whether the setting `queues.fix_scope` was on when these queues were made.
+    pub fn fix_scope_on(&self) -> bool {
+        self.fix_scope_on
     }
 
     /// The pick graph the task source gives now, if there is a source and it has a graph.

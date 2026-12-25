@@ -138,6 +138,9 @@ pub struct Item {
     /// Path globs or files the item's change touches.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub paths: Vec<String>,
+    /// Where the item's scope note came from, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scope: Option<crate::scope::ScopeSource>,
 }
 
 /// The self-healing record of an item.

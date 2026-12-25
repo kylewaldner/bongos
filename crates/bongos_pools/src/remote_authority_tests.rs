@@ -648,6 +648,7 @@ fn desk_remote() -> (Arc<FakeRemote>, Arc<RemoteQueueStore>, RemoteQueues) {
 /// Item `seq` of `queue` with id `<queue>-<seq>`, open, pushed at `at`, changed by `change`.
 fn fix(queue: &str, seq: u64, at: &str, change: impl FnOnce(&mut Item)) -> Item {
     let mut item = Item {
+        scope: None,
         id: format!("{queue}-{seq}"),
         queue: queue.to_string(),
         seq,

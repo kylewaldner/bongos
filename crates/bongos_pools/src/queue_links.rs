@@ -52,10 +52,13 @@ pub struct Links {
     /// Path globs the item touches (`--paths`): it waits on a started task group that changed a
     /// file one matches (checked only where the files are known).
     pub paths: Vec<String>,
+    /// The scope note of the item (`queues.fix_scope`); an item keeps the first note it gets.
+    pub scope: Option<bongos_pools_model::scope::ScopeSource>,
 }
 
 impl Links {
-    /// Adds `areas` and `paths` of these links to `item`, each once.
+    /// Adds `areas` and `paths` of these links to `item`, each once, and the scope note when the
+    /// item has none.
     pub fn scope_onto(&self, item: &mut bongos_pools_model::Item) {
         for area in &self.areas {
             if !item.areas.contains(area) {
@@ -66,6 +69,9 @@ impl Links {
             if !item.paths.contains(path) {
                 item.paths.push(path.clone());
             }
+        }
+        if item.scope.is_none() {
+            item.scope = self.scope.clone();
         }
     }
 

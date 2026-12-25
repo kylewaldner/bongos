@@ -940,6 +940,7 @@ pub(crate) fn put_linked(
     change: impl FnOnce(&mut Item),
 ) {
     let mut item = Item {
+        scope: None,
         id: format!("{queue}-{seq}"),
         queue: queue.to_string(),
         seq,
