@@ -1275,6 +1275,84 @@ async fn test_realfs_watch_of_a_file_survives_atomic_writes(
     }
 }
 
+/// Like `watcher_delivered_event`, but a `Rescan` does not count: only a path event whose path
+/// satisfies `path_matches` proves the watch is live.
+async fn watcher_delivered_path_event(
+    events: &mut (impl futures::Stream<Item = Vec<PathEvent>> + Unpin),
+    executor: &BackgroundExecutor,
+    timeout: Duration,
+    path_matches: &(dyn Fn(&Path) -> bool + Send + Sync),
+) -> bool {
+    let timeout = executor.timer(timeout).fuse();
+    futures::pin_mut!(timeout);
+    loop {
+        futures::select_biased! {
+            batch = events.next().fuse() => {
+                let Some(batch) = batch else { return false };
+                if batch.iter().any(|event| {
+                    path_matches(&event.path) && event.kind != Some(PathEventKind::Rescan)
+                }) {
+                    return true;
+                }
+            }
+            _ = timeout => return false,
+        }
+    }
+}
+
+/// A watched file that is deleted and created again (an editor's "save" that removes first, or
+/// `git checkout` of another branch) must keep reporting changes, whether the next write is in
+/// place or atomic.
+#[gpui::test]
+async fn test_realfs_watch_of_a_file_survives_delete_and_recreate(
+    executor: BackgroundExecutor,
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+
+    let fs = RealFs::new(None, executor.clone());
+    let temp_dir = TempDir::new().expect("create temp dir");
+    let file = temp_dir.path().join("settings.json");
+    std::fs::write(&file, "{}").expect("write the watched file");
+    let (mut events, _watcher) = fs.watch(&file, Duration::from_millis(10)).await;
+    let is_file = |path: &Path| path == file.as_path();
+
+    std::fs::remove_file(&file).expect("remove the watched file");
+    assert!(
+        watcher_delivered_event(&mut events, &executor, Duration::from_secs(5), &is_file).await,
+        "no event for the removal of the watched file"
+    );
+
+    std::fs::write(&file, "{ \"a\": 1 }").expect("create the file again");
+    assert!(
+        watcher_delivered_event(&mut events, &executor, Duration::from_secs(5), &is_file).await,
+        "no event for the file created again"
+    );
+
+    // Writes in place after the recreation. A `Rescan` does not count here, and each round needs
+    // its own path event, so a watch that went deaf at the recreation fails.
+    for (round, text) in ["{ \"a\": 2 }", "{ \"a\": 3 }", "{ \"a\": 4 }"]
+        .into_iter()
+        .enumerate()
+    {
+        std::fs::write(&file, text).expect("write in place");
+        assert!(
+            watcher_delivered_path_event(&mut events, &executor, Duration::from_secs(5), &is_file)
+                .await,
+            "no path event for write {} in place after the file was created again",
+            round + 1
+        );
+    }
+
+    fs.atomic_write(file.clone(), "{ \"a\": 5 }".to_string())
+        .await
+        .expect("atomic write");
+    assert!(
+        watcher_delivered_event(&mut events, &executor, Duration::from_secs(5), &is_file).await,
+        "no event for an atomic write after the file was created again"
+    );
+}
+
 /// A path a caller adds to the watcher of a file (a worktree of one file adds the folders of its
 /// git repository) still reports its events.
 #[gpui::test]

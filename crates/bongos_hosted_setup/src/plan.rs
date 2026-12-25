@@ -544,12 +544,11 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
 }
 
 /// What set up reads from the project repository, for a process with no window, with the plan
-/// under `budget` (`github_lanes.job_budget`) and `cache_limits` (`github_lanes.cache_limits`). Blocks on the store reads; run it off the main
+/// under `settings` (`github_lanes.job_budget` and `github_lanes.warm_setup`). Blocks on the store reads; run it off the main
 /// thread.
 pub async fn read_input(
     repo: &ProjectRepo,
-    budget: bool,
-    cache_limits: bool,
+    settings: bongos_lanes::github_host::PlanSettings,
 ) -> Result<SetUpInput, String> {
     if in_transaction(repo).await {
         return Ok(SetUpInput {
@@ -561,7 +560,7 @@ pub async fn read_input(
         });
     }
     // `Loaded` is not `Send`: keep only the parts used past the next await.
-    let (plan, project_repository) = match load(repo, true, budget, cache_limits).await {
+    let (plan, project_repository) = match load(repo, true, settings).await {
         Ok(loaded) => (loaded.plan, loaded.options.project_repository),
         Err(error) => match error.downcast_ref::<PlanBuildError>() {
             Some(PlanBuildError(errors)) => {
@@ -755,15 +754,12 @@ fn hosted_setup_mode(
         Err(error) => return Task::ready(Err(error)),
     };
     let limits = api_limits(cx);
-    let budget = bongos_lanes::github_host::job_budget(cx);
-    let cache_limits = bongos_lanes::github_host::cache_limits(cx);
+    let settings = bongos_lanes::github_host::plan_settings(cx);
     cx.background_spawn(async move {
         let env = |name: &str| std::env::var(name).ok();
-        let input = read_input(&repo, budget, cache_limits)
-            .await
-            .map_err(|error| {
-                anyhow::Error::new(ReadExit::message(1, fallback_scrub(&env).text(&error)))
-            })?;
+        let input = read_input(&repo, settings).await.map_err(|error| {
+            anyhow::Error::new(ReadExit::message(1, fallback_scrub(&env).text(&error)))
+        })?;
         let nonce = new_nonce();
         let forge = GhForge::new();
         let output = compute_plan(&PlanRequest {

@@ -51,7 +51,7 @@ use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{MAIN_BRANCH, StateWriter};
 use bongos_workflow::builtin_nodes::{
-    DetachedBuiltin, DetachedBuiltinJob, DetachedBuiltinOutcome, NodeSubject,
+    DetachedBuiltin, DetachedBuiltinJob, DetachedBuiltinOutcome, NodeSubject, render_builtin_with,
 };
 use bongos_workflow::detached::DEADLINE_GRACE;
 use bongos_workflow::runtime::Finish;
@@ -118,8 +118,16 @@ impl NodeJob {
             .definition
             .node(&key.node)
             .ok_or_else(|| failure(format!("no node '{}' in the definition", key.node)))?;
+        let item = branch_item(start, key);
+        if item.is_none() && node.with.values().any(mentions_item) {
+            return Err(failure(
+                "`with.item` names the fan-out item, but this key has none".to_string(),
+            ));
+        }
+        let rendered = render_builtin_with(start, &node.with, item.as_deref())
+            .map_err(|error| failure(format!("`with` cannot be expanded: {error}")))?;
         let with = read_with(
-            &node.with,
+            &rendered,
             &|reference| items_from(start.state, key, reference),
             &|| branch_item(start, key),
         )
@@ -204,6 +212,16 @@ struct WithParams {
     repeat: u32,
     tree: TreeKind,
     set: Option<String>,
+}
+
+/// Whether a `with` value names `{{item}}`.
+fn mentions_item(value: &toml::Value) -> bool {
+    match value {
+        toml::Value::String(text) => text.contains("{{item}}"),
+        toml::Value::Array(items) => items.iter().any(mentions_item),
+        toml::Value::Table(table) => table.values().any(mentions_item),
+        _ => false,
+    }
 }
 
 /// Reads `with`: `items_from` resolves a `with.items_from` reference, `item` gives the fan-out

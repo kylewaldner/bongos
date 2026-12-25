@@ -4,9 +4,10 @@
 //! registry keeps the item and its unsaved changes. Quitting, and closing the last window, ask
 //! about unsaved changes. Every hook is optional.
 
-use std::{any::TypeId, collections::HashMap, rc::Rc};
+use std::{any::TypeId, collections::HashMap, path::Path, rc::Rc};
 
 use gpui::{AnyView, App, Context, Entity, Global, SharedString, Window};
+use project::Worktree;
 
 use crate::{Workspace, item::ItemHandle};
 
@@ -90,6 +91,30 @@ pub fn unviewable_dirty_buffers(cx: &App) -> Vec<SharedString> {
         Some(hook) => (hook.0.clone())(cx),
         None => Vec::new(),
     }
+}
+
+type RootLabelHook = Rc<dyn Fn(&Path, &App) -> Option<SharedString>>;
+
+struct GlobalRootLabelHook(RootLabelHook);
+
+impl Global for GlobalRootLabelHook {}
+
+/// Installs the hook that names a worktree root for the window title and the title bar, given the
+/// root's absolute path: `None` keeps the folder name. Replaces any hook set before.
+pub fn set_root_label_hook(
+    cx: &mut App,
+    hook: impl Fn(&Path, &App) -> Option<SharedString> + 'static,
+) {
+    cx.set_global(GlobalRootLabelHook(Rc::new(hook)));
+}
+
+/// The name shown for the root of `worktree`: the root label hook's answer for its path, else the
+/// folder name.
+pub fn root_label(worktree: &Worktree, cx: &App) -> SharedString {
+    let hooked = cx
+        .try_global::<GlobalRootLabelHook>()
+        .and_then(|hook| (hook.0.clone())(worktree.abs_path().as_ref(), cx));
+    hooked.unwrap_or_else(|| SharedString::from(worktree.root_name_str().to_string()))
 }
 
 /// What a view shown as a surface asks of whoever shows it: to be shown (revealing an entry,

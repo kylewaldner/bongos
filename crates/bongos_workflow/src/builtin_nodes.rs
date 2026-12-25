@@ -53,6 +53,27 @@ impl BuiltinStart<'_> {
     }
 }
 
+/// `node_with` rendered strictly as a detached node's is: `{{inputs.<name>}}` from the run's
+/// inputs (none without a binding), `{{nodes.<node>.<field>}}` from the earlier results, and
+/// `{{item}}` when `item` is given. A rendered value that still holds `{{` is refused.
+pub fn render_builtin_with(
+    start: &BuiltinStart<'_>,
+    node_with: &toml::Table,
+    item: Option<&str>,
+) -> Result<toml::Table, String> {
+    let inputs = start.binding.map_or(&[][..], |binding| &binding.inputs[..]);
+    let mut scope = crate::task_link::prompt_scope(inputs);
+    crate::dispatch_agent::add_results(&mut scope, start.state);
+    if let Some(item) = item {
+        scope.set("item", item.to_string());
+    }
+    let with = crate::dispatch_program::expand_with(node_with, &scope, true)?;
+    if with.values().any(crate::detached::holds_reference) {
+        return Err(crate::detached::BRACES_REASON.to_string());
+    }
+    Ok(with)
+}
+
 /// A program node the app supplies in code. Its methods are called with the runtime locked, so
 /// none may wait or lock the workflow engine: each hands the work on and returns.
 pub trait BuiltinNode: Send + Sync + 'static {
