@@ -1,6 +1,8 @@
 //! The data model of agent attach: tool input and output types, the opt-in switch, socket file
-//! naming, screenshot size math and log redaction. It has no UI dependency.
+//! naming, screenshot size math, log redaction and the command allowlist. It has no UI
+//! dependency.
 
+pub mod allowlist;
 mod image;
 mod mode;
 mod redact;
