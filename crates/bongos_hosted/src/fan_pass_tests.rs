@@ -47,6 +47,7 @@ fn request(indexes: Vec<IndexState>, rounds: Vec<Round>, age_minutes: u64) -> Fa
         rounds,
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),

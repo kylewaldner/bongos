@@ -508,6 +508,7 @@ impl<'a> Driver<'a> {
             rounds: Vec::new(),
             started_by: spec.started_by,
             nodes: spec.nodes,
+            sides: Vec::new(),
             task: spec.task.filter(|task| !task.is_empty()),
             results: spec.results,
             branch: spec.branch,
