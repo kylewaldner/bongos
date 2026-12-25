@@ -2218,6 +2218,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_attach"
+version = "0.1.0"
+dependencies = [
+ "bongos_attach_model",
+ "gpui",
+]
+
+[[package]]
+name = "bongos_attach_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_mcp_model",
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "bongos_authority"
 version = "0.1.0"
 dependencies = [
