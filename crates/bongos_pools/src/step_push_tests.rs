@@ -35,6 +35,7 @@ fn queues_declaring(writer: &Arc<StateWriter>, declaration: &str) -> Queues {
         writer: writer.clone(),
         book: book("p", declaration),
         secret_patterns: vec!["token=[a-z]+".to_string()],
+        item_scrub: None,
         now: clock(),
     })
     .with_links(true)

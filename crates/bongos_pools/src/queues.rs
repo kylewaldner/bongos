@@ -53,10 +53,11 @@ use bongos_lanes_model::{
 };
 use bongos_pools_model::scope::{UNPLACED_GRACE_MINUTES, pull_rank};
 use bongos_pools_model::{
-    Claim, ClaimBy, Ended, ExhaustedAction, Failure, FixWait, Item, ItemRefusal, ItemStanding,
-    ItemState, LinkKind, Priority, PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom,
-    check_fields, item_inputs, item_prefix, lane_fields, oldest_takeable, parse_pulls,
-    parse_pulls_entry, parse_queues, queue_unattended, secret_field, seq_key,
+    Claim, ClaimBy, Ended, ExhaustedAction, Failure, FixWait, Item, ItemParts, ItemRefusal,
+    ItemScrub, ItemStanding, ItemState, LinkKind, Priority, PullsEntry, QUEUES_NAMESPACE,
+    QueueDecl, Stamp, UnattendedFrom, check_fields, item_inputs, item_prefix, lane_fields,
+    oldest_takeable, parse_pulls, parse_pulls_entry, parse_queues, queue_unattended,
+    scrub_item_parts, secret_field, seq_key,
 };
 use bongos_project_repo::{
     KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
@@ -999,6 +1000,8 @@ pub(crate) fn exhaust_in(
                 &LinkTasks::default(),
                 REPAIR_BY,
                 now.to_string(),
+                // The fields are copied from a stored item, which was scrubbed when it was pushed.
+                None,
             )?;
             let mut repair = pushed;
             mark_repair(&mut repair, item);
@@ -1416,6 +1419,21 @@ impl Dedupe<'_> {
     }
 }
 
+/// `fields` with every value scrubbed; the names stay.
+pub(crate) fn scrub_fields(
+    scrub: &dyn ItemScrub,
+    fields: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    scrub_item_parts(
+        scrub,
+        ItemParts {
+            fields,
+            ..ItemParts::default()
+        },
+    )
+    .fields
+}
+
 /// Writes, in `tx`, an open item with `fields` and `links` at the end of `queue`, pushed by `by`
 /// at `at`, and the queue's sequence number; the fields are not checked here
 /// ([`Queues::check_push`] does). The links are resolved and checked against the queue's items as
@@ -1431,9 +1449,12 @@ pub(crate) fn push_in(
     tasks: &LinkTasks,
     by: &str,
     at: String,
+    scrub: Option<&dyn ItemScrub>,
 ) -> Result<Item> {
-    push_folding_in(tx, queue, fields, unattended, links, tasks, by, at, None)
-        .map(|pushed| pushed.item)
+    push_folding_in(
+        tx, queue, fields, unattended, links, tasks, by, at, None, scrub,
+    )
+    .map(|pushed| pushed.item)
 }
 
 /// [`push_in`], except that with `dedupe` a push whose dedupe field matches a live item of the
@@ -1454,7 +1475,18 @@ pub(crate) fn push_folding_in(
     by: &str,
     at: String,
     dedupe: Option<Dedupe<'_>>,
+    scrub: Option<&dyn ItemScrub>,
 ) -> Result<Pushed> {
+    // The scrub runs before anything is compared or written, so no unscrubbed copy is stored and
+    // two pushes of one input fold alike.
+    let scrubbed_links;
+    let (fields, links) = match scrub {
+        Some(scrub) => {
+            scrubbed_links = links.scrubbed(scrub);
+            (scrub_fields(scrub, fields), &scrubbed_links)
+        }
+        None => (fields, links),
+    };
     let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
         Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
         _ => 0,
@@ -1585,6 +1617,8 @@ pub struct QueuesParts {
     pub book: QueueBook,
     /// The user setting `project_repository.secret_patterns`.
     pub secret_patterns: Vec<String>,
+    /// The scrub of an item's text on a hosted job; `None` on the desktop, which scrubs nothing.
+    pub item_scrub: Option<Arc<dyn ItemScrub>>,
     pub now: Clock,
 }
 
@@ -1799,6 +1833,11 @@ impl Queues {
             return self.push_bidding(queue, fields, unattended, links, by, seed, heal);
         };
         let decl = self.checked_decl(queue, &fields, &links)?;
+        // Scrubbed before the dedupe compares and before `scope_onto`, as a local push is.
+        let (fields, links) = match self.parts.item_scrub.as_deref() {
+            Some(scrub) => (scrub_fields(scrub, fields), links.scrubbed(scrub)),
+            None => (fields, links),
+        };
         let tasks = self.link_tasks();
         let dedupe = Dedupe {
             decl: &decl,
@@ -1894,6 +1933,8 @@ impl Queues {
         heal: Option<HealBid<'_>>,
     ) -> Result<Pushed, PushRefused> {
         let parts = &self.parts;
+        // Read once: the push scrubs with the scrub it started with.
+        let scrub = parts.item_scrub.clone();
         let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = if links.is_empty() {
             LinkTasks::default()
@@ -1920,6 +1961,7 @@ impl Queues {
                     by,
                     at,
                     Some(dedupe),
+                    scrub.as_deref(),
                 )
             })
             .map_err(PushRefused::of_write)?;

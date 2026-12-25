@@ -346,6 +346,9 @@ impl WriterParticipant for PoolsParticipant {
         let remote_queues = remote
             .clone()
             .map(|remote| Arc::new(remote_queue_store(remote, &background)));
+        if let Some(store) = &remote_queues {
+            crate::remote_queues::follow_item_scrub(store, cx);
+        }
         if let Some(remotes) = cx.try_global::<crate::queues::RemoteQueues>().cloned() {
             remotes.set(&project, remote_queues.clone());
         }

@@ -1519,6 +1519,7 @@ async fn a_remote_reopen_through_the_queues_owes_the_exhaustion_notice(_cx: &mut
             "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { title = { type = \"text\" } }\nmax_attempts = 1\n",
         ),
         secret_patterns: Vec::new(),
+        item_scrub: None,
         now: crate::queues_tests::clock(),
     })
     .with_remote(Some(desk.clone()));
