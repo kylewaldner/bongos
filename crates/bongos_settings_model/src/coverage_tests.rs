@@ -31,6 +31,10 @@ const HIDDEN: &[(&str, &str)] = &[
         "Signed approvals are always enforced, so the only setting here is removed and ignored.",
     ),
     (
+        "toolbar.selections_menu",
+        "The selection controls button was removed, so this key is ignored.",
+    ),
+    (
         "context_servers.*.settings",
         "The value is arbitrary JSON that differs for every context server; edit it in the settings file.",
     ),
