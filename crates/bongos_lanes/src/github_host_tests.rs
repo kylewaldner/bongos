@@ -3788,8 +3788,8 @@ fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
     assert_eq!(
         lines,
         [
-            "fixes#1 waits: waits for task Group G (area ui); paths not checked here",
-            "fixes#2 waits: waits for task Group G (area ui)",
+            "fixes#1 waits: waits for task group Group G (area ui); paths not checked here",
+            "fixes#2 waits: waits for task group Group G (area ui)",
         ]
     );
     let parked = std::iter::once(TaskId::new("g1")).collect();
@@ -3836,11 +3836,187 @@ fn a_hosted_fix_waits_for_a_group_whose_leaf_a_lane_elsewhere_owns() {
     let owned = queue_fixes(&queues, &records, &graph, Default::default(), moving());
     assert_eq!(
         owned.lines,
-        ["fixes#1 waits: waits for task Invoice export (area billing)"]
+        ["fixes#1 waits: waits for task group Invoice export (area billing)"]
     );
     let parked = std::iter::once(TaskId::new("g1")).collect();
     let parked = queue_fixes(&queues, &records, &graph, parked, moving());
     assert_eq!(parked.lines, ["fixes#1 is free for build"]);
+}
+
+/// A started group "g" ("Group G") of leaves g1 (running, area "ui") and g2, a finished leaf
+/// "d", the queues read with `fix_scope`, and a fix over paths `crates/billing/**`.
+fn changed_world(
+    fix_scope: bool,
+) -> (
+    bongos_lanes_model::PickGraph,
+    HostedQueues,
+    bongos_pools_model::Item,
+) {
+    use bongos_lanes_model::{PickGraph, PickTask, TaskId, TaskState};
+    let mut running = PickTask::leaf("g1");
+    running.active_run = Some("run".to_string());
+    running.areas = vec!["ui".to_string()];
+    let mut group = PickTask::group("g", &["g1", "g2"]);
+    group.name = "Group G".to_string();
+    let mut finished = PickTask::leaf("d");
+    finished.state = TaskState::Done;
+    let graph = PickGraph::new(
+        vec![TaskId::new("g"), TaskId::new("d")],
+        vec![group, running, PickTask::leaf("g2"), finished],
+    );
+    let (loaded, _) = links_project(false);
+    let mut queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string()],
+    );
+    queues.fix_scope = fix_scope;
+    let mut item = fix(1, &[], &[]);
+    item.paths = vec!["crates/billing/**".to_string()];
+    (graph, queues, item)
+}
+
+/// Adds the changed-file record of `task` at `version` naming `files`.
+fn put_changed(records: &mut Records, task: &str, version: &str, files: &[&str]) {
+    let record = bongos_hosted_model::changed::ChangedRecord::new(
+        task,
+        "head",
+        files.iter().map(|file| file.to_string()),
+    );
+    records.insert(
+        bongos_hosted_model::changed::changed_key(task),
+        Stored {
+            version: version.to_string(),
+            body: record.to_body().unwrap(),
+        },
+    );
+}
+
+#[test]
+fn a_hosted_fix_with_paths_and_no_changed_record_says_its_group_was_not_checked() {
+    let (graph, queues, item) = changed_world(true);
+    let records = fixes_records(&[(None, item)]);
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(
+        fixes.lines,
+        [
+            "fixes#1 is free for build; paths not checked against task group Group G: no changed \
+          files recorded yet"
+        ]
+    );
+    assert!(fixes.stale_changed.is_empty());
+}
+
+// With a leaf's record naming a file under the fix's glob, the hosted line waits naming the
+// group; a record that cannot be read leaves every group unknown and the line says so.
+#[test]
+fn a_hosted_fix_waits_on_a_leaf_record_and_a_failed_read_says_paths_were_not_checked() {
+    let (graph, queues, item) = changed_world(true);
+    let mut records = fixes_records(&[(None, item)]);
+    put_changed(&mut records, "g1", "c1", &["crates/billing/lib.rs"]);
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(
+        fixes.lines,
+        ["fixes#1 waits: waits for task group Group G (path crates/billing/**)"]
+    );
+    records.insert(
+        bongos_hosted_model::changed::changed_key("g2"),
+        Stored {
+            version: "c2".to_string(),
+            body: "not a record".to_string(),
+        },
+    );
+    let lines = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    )
+    .lines;
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with(
+            "fixes#1 is free for build; paths not checked against task groups: the changed-file \
+             record of g2 could not be read"
+        ),
+        "{lines:?}"
+    );
+}
+
+// The records of a finished task and of a task gone from the graph are named stale at the
+// version read; a live leaf's is kept.
+#[test]
+fn a_finished_or_vanished_tasks_changed_record_is_named_stale_at_its_version() {
+    let (graph, queues, item) = changed_world(true);
+    let mut records = fixes_records(&[(None, item)]);
+    put_changed(&mut records, "g1", "c1", &["a.rs"]);
+    put_changed(&mut records, "d", "c2", &["b.rs"]);
+    put_changed(&mut records, "gone", "c3", &["c.rs"]);
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(
+        fixes.stale_changed,
+        [
+            ("d".to_string(), "c2".to_string()),
+            ("gone".to_string(), "c3".to_string())
+        ]
+    );
+    // Named even while `queues.links` reads no queue.
+    let mut unlinked = queues;
+    unlinked.names.clear();
+    let fixes = queue_fixes(
+        &unlinked,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(fixes.stale_changed.len(), 2);
+}
+
+// With `queues.fix_scope` off no record is read: the group's files stay unknown, a path never
+// waits, nothing is named stale and the line keeps today's note.
+#[test]
+fn with_fix_scope_off_changed_records_are_not_read() {
+    let (graph, queues, item) = changed_world(false);
+    let mut records = fixes_records(&[(None, item)]);
+    put_changed(&mut records, "g1", "c1", &["crates/billing/lib.rs"]);
+    put_changed(&mut records, "d", "c2", &["b.rs"]);
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(
+        fixes.lines,
+        ["fixes#1 is free for build; paths not checked here"]
+    );
+    assert!(fixes.stale_changed.is_empty());
+    let groups = bongos_pools_model::links::TaskFacts::groups_in_flight(
+        &crate::fix_facts::GraphFacts::new(&graph),
+    );
+    assert_eq!(groups[0].changed, None);
+    assert!(!groups[0].truncated);
 }
 
 /// The warm step's view of the code repositories in a pass ([`crate::github_host::HostWarm`]):
