@@ -1,12 +1,13 @@
-# Builds the release files for Linux and macOS and, for a version tag, publishes them as a GitHub
-# Release. Runs on a tag like v0.1.1 and by hand (workflow_dispatch builds both files and does not
-# publish; with package_only it skips the Rust build and packages stand-in binaries). It never runs on
-# a branch push.
+# Builds the release files for Linux and macOS and, for a major version tag, publishes them as a GitHub
+# Release. Automated releases (vX.Y.Z with a nonzero minor or patch number) are tagged and published by
+# release-check.yml, so this workflow does not start for them. It runs for a major tag made by hand
+# (vN.0.0, such as v1.0.0) and by hand (workflow_dispatch builds both files and does not publish; with
+# package_only it skips the Rust build and packages stand-in binaries). It never runs on a branch push.
 name: release
 
 on:
   push:
-    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+    tags: ['v[0-9]+.0.0']
   workflow_dispatch:
     inputs:
       package_only:
