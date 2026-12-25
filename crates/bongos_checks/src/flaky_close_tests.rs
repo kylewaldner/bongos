@@ -18,12 +18,13 @@ use tempfile::TempDir;
 
 use crate::evidence_store::store_record;
 use crate::flaky_close::{
-    CANNOT_VERIFY, Closer, Closing, NO_EVIDENCE, RepeatError, Repeats, Target,
+    CANNOT_VERIFY, Closer, Closing, NO_EVIDENCE, RepeatError, Repeats, Sighting as Sighted, Target,
+    latest_sighting, passed_in_project_runs,
 };
 use crate::flaky_file::Filer;
 use crate::flaky_guard::{diff, proven, read_facts};
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
-use crate::flaky_state::{ChangeKind, ClosingRow, get_closing, get_proof, put_closing};
+use crate::flaky_state::{ChangeKind, ClosingRow, SliceOf, get_closing, get_proof, put_closing};
 use crate::flaky_writer::{LandOutcome, RegistryRepo};
 use crate::run::Now;
 use crate::test_support::{record, writer};
@@ -630,6 +631,7 @@ impl Fixture {
             attempts,
             item: Some(ITEM.to_string()),
             sent: None,
+            source: Default::default(),
         };
         self.state
             .transact(|tx| put_closing(tx, &signature(), &row))
@@ -1149,4 +1151,52 @@ async fn only_project_run_sightings_leave_the_item_done_with_no_evidence(cx: &mu
     assert!(fixture.queue.reopens().is_empty());
     assert!(fixture.queue.closes().is_empty());
     assert!(fixture.repo.has_entry());
+}
+
+#[test]
+fn the_latest_sighting_is_a_project_run_only_when_the_setting_is_on() {
+    let root = TempDir::new().unwrap();
+    let state = writer(&root);
+    let entry = flaky::Entry {
+        check: CHECK.to_string(),
+        key: RETRY.to_string(),
+        group: None,
+        first_seen: None,
+        evidence: Vec::new(),
+        item: Some(ITEM.to_string()),
+        line: 1,
+    };
+    let mut task = sighting_record();
+    task.id = "fail-1".to_string();
+    let mut project = sighting_record();
+    project.id = "fail-2".to_string();
+    project.project_run = Some("run-1".to_string());
+    project.started_by = bongos_checks_model::evidence::StartedBy::Run {
+        run_id: "run-1".to_string(),
+        node_key: "review[items=2]#1".to_string(),
+    };
+    state
+        .transact(|tx| {
+            store_record(tx, &task)?;
+            store_record(tx, &project).map(|_| ())
+        })
+        .unwrap();
+    assert_eq!(
+        latest_sighting(&state, &entry, false),
+        Some(Sighted::Task(TASK.to_string()))
+    );
+    assert_eq!(
+        latest_sighting(&state, &entry, true),
+        Some(Sighted::ProjectRun {
+            check: CHECK.to_string(),
+            slice: Some(SliceOf {
+                fan: "review#1".to_string(),
+                key: RETRY.to_string(),
+            }),
+        })
+    );
+    assert_eq!(
+        passed_in_project_runs(10),
+        "flaky test passed 10 repeat runs in project runs"
+    );
 }
