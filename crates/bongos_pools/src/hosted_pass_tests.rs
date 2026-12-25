@@ -796,7 +796,7 @@ fn the_pass_names_carry_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
     let table = bongos_lanes_model::parse("schema = 1\n").unwrap();
     let healing = bongos_hosted_model::SelfHealing::default();
     let names_of = |cx: &mut gpui::TestAppContext| {
-        cx.update(|cx| super::pass_queue_names(&table, &[], &healing, cx))
+        cx.update(|cx| crate::hosted_pass::pass_queue_names(&table, &[], &healing, cx))
     };
     cx.update(|cx| {
         let store = settings::SettingsStore::test(cx);
