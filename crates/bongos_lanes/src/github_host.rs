@@ -2836,6 +2836,9 @@ pub(crate) struct HostHealth {
     pub(crate) project: String,
     /// The hosted setting `approvals.unattended`, which decides which stops only a person can answer.
     pub(crate) unattended_approvals: bool,
+    /// The user setting `github_lanes.run_reporting`: a run at the job time limit is one stop,
+    /// whichever step sees it first.
+    pub(crate) run_reporting: bool,
     /// The sink the step's stops are filed through; `None` while self-healing is off or no sink
     /// can be made, and then no stop is filed.
     pub(crate) sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
@@ -2997,6 +3000,10 @@ impl HealthSeams for HostHealth {
 
     fn person_must_act(&self, facts: &bongos_hosted_model::healing::StopFacts) -> bool {
         facts.person_must_act(self.unattended_approvals).is_some()
+    }
+
+    fn reports_time_limits(&self) -> bool {
+        self.run_reporting
     }
 
     fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
@@ -3864,6 +3871,9 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 targets,
                 project: project.clone(),
                 unattended_approvals: loaded.hosted.approvals.unattended,
+                run_reporting: cx.update(|cx| {
+                    GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.run_reporting)
+                }),
                 sink: health_sink,
                 retry: remote.retry,
                 executor: cx.background_executor().clone(),
