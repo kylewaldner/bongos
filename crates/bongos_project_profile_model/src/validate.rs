@@ -279,6 +279,7 @@ impl Check<'_> {
                 if warm.run.trim().is_empty() {
                     self.error("warm.run", "warm run is empty");
                 }
+                self.warm_install(warm);
                 for name in warm.env.keys() {
                     if is_secret_name(name, &self.rules.secret_name_patterns) {
                         self.error(
@@ -767,6 +768,42 @@ impl Check<'_> {
                 ),
             }
             self.install_refs(&at, action);
+        }
+    }
+
+    /// The `[warm] install` entries: each names one `[[install]]` step the warm run may do.
+    fn warm_install(&mut self, warm: &crate::format::Warm) {
+        let Some(entries) = &warm.install else {
+            return;
+        };
+        let mut seen: BTreeSet<&str> = BTreeSet::new();
+        for (index, entry) in entries.iter().enumerate() {
+            let at = format!("warm.install.{index}");
+            let Some(step) = self.profile.install.iter().find(|step| step.id == *entry) else {
+                self.error(
+                    &at,
+                    format!("warm install entry `{entry}` names no install step"),
+                );
+                continue;
+            };
+            if !seen.insert(entry.as_str()) {
+                self.error(&at, format!("warm install entry `{entry}` is listed twice"));
+            }
+            let kind = if step.make_link.is_some() {
+                "make_link"
+            } else if step.set_variable.is_some() {
+                "set_variable"
+            } else if step.install_timer.is_some() {
+                "install_timer"
+            } else {
+                continue;
+            };
+            self.error(
+                &at,
+                format!(
+                    "warm install entry `{entry}` is a {kind} step, which a warm run cannot do"
+                ),
+            );
         }
     }
 
