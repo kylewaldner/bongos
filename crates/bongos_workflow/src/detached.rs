@@ -580,6 +580,7 @@ fn run_through_host(
         with,
         tree: tree.clone(),
         scratch,
+        run: request.frozen.as_ref().map(|frozen| frozen.run.clone()),
         task: request.task.clone(),
         repo: request.repo.clone(),
         base_branch: request.base_branch.clone(),

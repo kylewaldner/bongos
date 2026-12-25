@@ -1041,6 +1041,91 @@ item = "fixes#12"          # the fix-queue item that tracks it
   closing, and the commands are hidden. `task_checks.flaky_land_retries` (3) is how often a landing
   of the file is retried after master moved.
 
+### Checks in runs without a task
+
+A workflow run that works on the project and not on a task (a fix run, a rebalance) can run
+checks too. Its `checks` node names a set in `with.set`; the set is read at the project's master,
+never from the run's tree, and its checks run in the run's worktree (or in a fan branch's).
+
+```toml
+# definitions/checks/sets/merge.toml (whole-suite.toml is the same shape)
+[[check]]
+name = "unit"
+run = "checks/run-unit"
+result_file = true
+flaky = { tip_reruns = 3 }
+
+[[closing]]
+name = "integration"
+run = "checks/run-integration"
+scope = "all"
+```
+
+```toml
+# a workflow definition, fix-run.toml
+schema = 1
+name = "fix-run"
+start = "fix"
+
+[nodes.fix]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "merge_checks" }]
+
+[nodes.merge_checks]
+kind = "program"
+use = "checks"
+with = { set = "merge" }
+routes = [
+  { when = { verdict = "pass" }, to = "suite_checks" },
+  { when = { verdict = "fail" }, to = "broken" },
+]
+
+[nodes.suite_checks]
+kind = "program"
+use = "checks"
+with = { set = "whole-suite" }
+routes = [
+  { when = { verdict = "pass" }, to = "done" },
+  { when = { verdict = "fail" }, to = "broken" },
+]
+
+[ends.done]
+kind = "success"
+
+[ends.broken]
+kind = "failure"
+reason = "checks failed"
+```
+
+- **Sets.** `with.set` names a set in `definitions/checks/sets/<name>.toml`; both its `check` and
+  its `closing` entries count. A missing set
+  fails the node, and so does `with.set` on a run that has a task. `with.checks` and the other
+  `with` keys work as in a task run.
+- **The subject.** Evidence is recorded under the subject `run-<run id>` in the project's state,
+  each record naming the run, and is found by run. It satisfies no task row and ticks no task.
+- **The run page.** A run with finished checks shows a Checks section, one line per check and node:
+  the verdict, the node key, a flake note, the failing tests, and the output path or `output
+  deleted`, for example `totals: fail (node merge_checks#1); flaky: known cart::totals_round;
+  failing: cart::totals_tax; output /files/run-0193/totals.out`. A flaky test's reruns are not
+  lines of their own, and a fail whose every failing test was cleared as a flake reads `pass`, as
+  its node passed.
+- **Flakes.** The rate history is the one task runs use, so a test that flakes in project runs
+  counts toward the same `rate_percent` threshold. A sighting from a run names the run (`run <id>
+  of workflow fix-run`) where a task's names the task. The closer skips such sightings: a project
+  run's sighting never verifies a task's fix, and an item with only project-run sightings is left
+  `Done` with a note that this engine holds no evidence of one.
+- **Spread branches.** A taskless fan that spreads its checks runs in hosted jobs as a task's
+  does. The branch clones the project's declared code repository whose path is the run's tree (the
+  only one when the project declares one), with that repository's token and the same reach as a
+  task branch's. With no match the fan stays inside the run.
+- **Give the run a repository.** Start the run on a `Repository` tree so it has a base branch. A
+  run without a base cannot rerun a test at the base commit, so a first-time flake is classified
+  unclassified and fails the row.
+- **Setting.** `task_checks.project_runs` is on by default. Set it to `false` to restore the old
+  behavior: a checks node of a run with no task gives no verdict ("the run's task is not known"),
+  and the run page shows no Checks section.
+
 ## Lanes
 
 A lane is a worker that takes one job at a time from a project's tasks and runs a workflow on it, so

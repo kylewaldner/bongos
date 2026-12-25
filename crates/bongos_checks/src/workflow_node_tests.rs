@@ -2,6 +2,7 @@
 //! the workflow runtime with a stand-in for the agent runners. Time is the engine's fake clock; real
 //! time only bounds how long a test waits for real processes.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -398,6 +399,7 @@ async fn the_run_view_line_shows_the_pool_wait_and_the_part_progress(cx: &mut Te
                 session_limit: 4,
                 unsandboxed: false,
                 unattended: None,
+                sections: Vec::new(),
             };
             Snapshot::build(&data, None).text(Mode::List)
         })
@@ -934,4 +936,435 @@ fn a_node_with_a_plain_failure_fails() {
     records[0].flaky = None;
     let out = crate::workflow_node::node_result(&results, &records, std::slice::from_ref(&decl));
     assert_eq!(out["verdict"], "fail", "{out}");
+}
+
+/// The named sets of the project runs: `verify` is `suite` (three parts, blocking at a part named
+/// in `block-at`, failing at one in `fail-at`) then `docs`.
+const PROJECT_SETS: [(&str, &str); 1] = [(
+    "verify",
+    "[[check]]\nname = \"suite\"\nrun = \"checks/part-log\"\nparts = 3\n\n\
+     [[check]]\nname = \"docs\"\nrun = \"checks/check-log\"\n",
+)];
+
+/// A checks node running the check set `set` of a run without a task; only a pass is routed.
+fn project_verify(with: &str) -> String {
+    format!(
+        r#"
+schema = 1
+name = "project-verify"
+start = "verify"
+
+[nodes.verify]
+kind = "program"
+use = "checks"
+with = {{ {with} }}
+routes = [{{ when = {{ verdict = "pass" }}, to = "done" }}]
+
+[ends.done]
+kind = "success"
+"#
+    )
+}
+
+fn set_project_runs(cx: &mut TestAppContext, on: bool) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.task_checks.get_or_insert_default().project_runs = Some(on);
+            });
+        });
+    });
+}
+
+/// A world whose runs work on no task (`task` is what the runs' task lookup answers), with the
+/// project's [`PROJECT_SETS`], `task_checks.project_runs` on and every project run on its tree.
+fn project_world(cx: &mut TestAppContext, task: Option<&str>) -> World {
+    use crate::project_run_tests::{PROJECT, add_sets, facts};
+    let world = World::new(cx, true);
+    add_sets(&world, &PROJECT_SETS);
+    *world.runs.project_run.borrow_mut() =
+        Some(facts(Some(world.tree.clone()), Some(world.tree.clone())));
+    *world.runs.task.borrow_mut() = Some(task.map(str::to_string));
+    world.open_project_task(PROJECT);
+    no_reruns(cx);
+    set_project_runs(cx, true);
+    world
+}
+
+/// Every record of run `n`'s subject, oldest first.
+fn subject_records(world: &World, n: u32) -> Vec<bongos_checks_model::evidence::EvidenceRecord> {
+    use crate::evidence_store::{scan_records, task_prefix};
+    let mut records = world
+        .writer()
+        .read(|read| scan_records(read, &task_prefix(&subject(n))))
+        .unwrap();
+    records.sort_by(|a, b| a.id.cmp(&b.id));
+    records
+}
+
+fn subject(n: u32) -> String {
+    crate::subject::run_subject(&run_id(n))
+}
+
+fn subject_running(world: &World, cx: &mut TestAppContext, n: u32) -> bool {
+    world
+        .engine
+        .read_with(cx, |engine, _| engine.is_running(&subject(n)))
+}
+
+/// Waits until the engine has no run of run `n`'s subject.
+fn wait_subject_idle(world: &World, cx: &mut TestAppContext, n: u32) {
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while subject_running(world, cx, n) {
+        cx.run_until_parked();
+        assert!(Instant::now() < deadline, "the checks never ended");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn verify_result(runtime: &Runtime<Agents>, n: u32) -> serde_json::Value {
+    state(runtime, n)
+        .last_finish(&verify_key())
+        .unwrap()
+        .result
+        .clone()
+        .unwrap()
+}
+
+/// The failure run `n` ended with.
+fn end_failure(runtime: &Runtime<Agents>, n: u32) -> Failure {
+    match state(runtime, n).ended {
+        Some((EndState::Failed, Some(failure))) => failure,
+        other => panic!("run {n} ended {other:?}"),
+    }
+}
+
+#[gpui::test]
+async fn a_project_run_node_runs_its_set_to_pass_with_a_result_per_check(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+
+    assert_eq!(state(&runtime, 1).ended, Some((EndState::Succeeded, None)));
+    let result = verify_result(&runtime, 1);
+    assert_eq!(result["verdict"], "pass", "{result}");
+    assert_eq!(result["failing"], serde_json::json!([]), "{result}");
+    assert_eq!(result["summary"], "2 of 2 checks passed", "{result}");
+    let records = subject_records(&world, 1);
+    let mut ids: Vec<&str> = records.iter().map(|record| record.id.as_str()).collect();
+    let mut evidence: Vec<&str> = result["evidence"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| id.as_str().unwrap())
+        .collect();
+    ids.sort();
+    evidence.sort();
+    assert_eq!(evidence, ids, "one record per check of the set");
+    let checks: BTreeSet<&str> = records.iter().map(|record| record.check.as_str()).collect();
+    assert_eq!(checks, BTreeSet::from(["docs", "suite"]));
+    assert!(
+        records
+            .iter()
+            .all(|record| record.project_run.as_deref() == Some(run_id(1).as_str()))
+    );
+    assert!(
+        world.records("suite").is_empty(),
+        "no task record is written"
+    );
+    assert_eq!(world.lines("runs"), ["1", "2", "3"]);
+    assert_eq!(world.lines("order"), ["docs"]);
+}
+
+#[gpui::test]
+async fn a_failing_check_of_a_project_run_gives_fail_and_an_unrouted_fail_fails_the_run(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    world.write("fail-at", "2\n");
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+
+    let result = verify_result(&runtime, 1);
+    assert_eq!(result["verdict"], "fail", "{result}");
+    assert_eq!(result["failing"], serde_json::json!(["suite"]), "{result}");
+    let failure = end_failure(&runtime, 1);
+    assert_eq!(
+        failure.reason,
+        FailureReason::NoRouteForResult,
+        "{failure:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_missing_set_or_none_named_fails_the_project_run_node(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"nope\"")))
+        .unwrap();
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+    let failure = end_failure(&runtime, 1);
+    assert_eq!(failure.reason, FailureReason::ProgramResultInvalid);
+    assert_eq!(failure.detail, "check set 'nope' does not exist");
+
+    runtime
+        .add(spec(logs.path(), 2, &project_verify("repeat = 1")))
+        .unwrap();
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 2).ended.is_some()
+    });
+    let failure = end_failure(&runtime, 2);
+    assert_eq!(
+        failure.detail,
+        "a run without a task names its check set in `with.set`"
+    );
+    assert!(subject_records(&world, 1).is_empty());
+    assert!(subject_records(&world, 2).is_empty());
+    assert!(world.lines("runs").is_empty(), "no check ran");
+}
+
+#[gpui::test]
+async fn a_stopped_project_run_try_resumes_from_its_unfinished_record(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    world.write("block-at", "2\n");
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+    drive(cx, &mut runtime, |_| {
+        world.root().join("tree/blocked-2").exists()
+    });
+
+    // The halt stops the node's checks through the subject; the stopped try reports nothing.
+    runtime.halt(&run_id(1)).unwrap();
+    wait_subject_idle(&world, cx, 1);
+    settle(cx, &mut runtime);
+    assert_eq!(state(&runtime, 1).finished, []);
+    let records = subject_records(&world, 1);
+    assert_eq!(records.len(), 1, "{records:?}");
+    let parts: Vec<(u32, bool)> = records[0]
+        .parts
+        .iter()
+        .map(|part| (part.n, part.verdict.is_pass()))
+        .collect();
+    assert_eq!(
+        parts,
+        [(1, true), (2, false)],
+        "part 1 passed, part 2 stopped"
+    );
+
+    world.forget("block-at");
+    world.forget("runs");
+    assert_eq!(runtime.resume(&run_id(1)).unwrap(), [verify_key()]);
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+    assert_eq!(state(&runtime, 1).ended, Some((EndState::Succeeded, None)));
+    assert_eq!(world.lines("runs"), ["2", "3"], "part 1 was kept");
+}
+
+#[cfg(target_os = "linux")]
+#[gpui::test]
+async fn recover_stops_an_orphan_part_of_a_project_run_record(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    world.write("block-at", "2\n");
+    let (mut crashed, logs) = runtime(&world, cx, limits(4));
+    let text = project_verify("set = \"verify\"");
+    crashed.add(spec(logs.path(), 1, &text)).unwrap();
+    drive(cx, &mut crashed, |_| {
+        world.root().join("tree/blocked-2").exists()
+    });
+    cx.run_until_parked();
+    let records = subject_records(&world, 1);
+    let pid = records[0]
+        .parts
+        .iter()
+        .find(|part| part.n == 2)
+        .and_then(|part| part.pid)
+        .expect("part 2's pid is recorded") as i32;
+    assert!(alive(pid));
+    // The crash: the runtime is gone without a quit, and its part keeps running.
+    drop(crashed);
+
+    // The relaunched bongos loads the run; its recover stops the subject record's part.
+    let engine = world.second_engine(cx);
+    let (node, _) = cx.update(|cx| ChecksNode::new(&engine, cx));
+    let builtins = BuiltinNodes::default();
+    builtins.insert("checks", node);
+    let mut loaded = Runtime::new(limits(4), Agents::default());
+    loaded.set_builtins(builtins);
+    loaded.load(spec(logs.path(), 1, &text)).unwrap();
+    cx.run_until_parked();
+
+    assert!(state(&loaded, 1).interrupted.contains_key(&verify_key()));
+    wait_gone(pid);
+    wait_subject_idle(&world, cx, 1);
+    let records = subject_records(&world, 1);
+    assert_eq!(
+        records[0].parts[1].verdict,
+        bongos_checks_model::verdict::Verdict::NoVerdict(
+            bongos_checks_model::verdict::NoVerdictReason::Killed { signal: 15 }
+        )
+    );
+}
+
+#[gpui::test]
+async fn an_empty_task_takes_the_project_run_path(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, Some(""));
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+
+    // Run as the run's subject, never as a task with an empty id (which has no checks).
+    assert_eq!(state(&runtime, 1).ended, Some((EndState::Succeeded, None)));
+    assert_eq!(verify_result(&runtime, 1)["verdict"], "pass");
+    assert_eq!(subject_records(&world, 1).len(), 2);
+    let empty = world
+        .writer()
+        .read(|read| crate::evidence_store::scan_task_records(read, ""))
+        .unwrap();
+    assert!(empty.iter().all(|record| record.task_id != ""), "{empty:?}");
+}
+
+#[gpui::test]
+async fn a_task_run_naming_a_set_fails_and_one_without_it_is_unchanged(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::with_checks(cx, true, FakeClock::automatic(), DRAIN_CHECKS);
+    no_reruns(cx);
+    set_project_runs(cx, true);
+    let (mut runtime, logs) = runtime(
+        &world,
+        cx,
+        Limits {
+            max_concurrent_runs: 2,
+            ..limits(4)
+        },
+    );
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+    runtime.add(spec(logs.path(), 2, VERIFY)).unwrap();
+
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some() && state(runtime, 2).ended.is_some()
+    });
+
+    let failure = end_failure(&runtime, 1);
+    assert_eq!(failure.detail, "`with.set` is for runs without a task");
+    assert_eq!(state(&runtime, 2).ended, Some((EndState::Succeeded, None)));
+    assert_eq!(verify_result(&runtime, 2)["verdict"], "pass");
+    assert_eq!(world.records("suite").len(), 1, "the task's record");
+    assert!(subject_records(&world, 1).is_empty());
+}
+
+#[gpui::test]
+async fn with_project_runs_off_a_run_without_a_task_gives_no_verdict(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    set_project_runs(cx, false);
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+
+    drive(cx, &mut runtime, |runtime| {
+        !state(runtime, 1).held.is_empty()
+    });
+
+    let held = state(&runtime, 1);
+    let failure = &held.held[&verify_key()];
+    assert_eq!(failure.reason, FailureReason::CheckNoVerdict);
+    assert!(
+        failure.detail.contains("the run's task is not known"),
+        "{failure:?}"
+    );
+    assert!(subject_records(&world, 1).is_empty());
+    assert!(world.lines("runs").is_empty(), "no check ran");
+}
+
+#[gpui::test]
+async fn a_project_run_node_waits_while_its_subject_has_checks_running(cx: &mut TestAppContext) {
+    use crate::engine::RunChecksRequest;
+    use bongos_checks_model::evidence::StartedBy;
+
+    cx.executor().allow_parking();
+    let world = project_world(cx, None);
+    world.write("block-at", "1\n");
+    let blocked = when_blocked(&world, 1);
+    // Another node's checks of the same run hold the subject.
+    let other = NodeKey::new("other", 1);
+    let prepared = world
+        .engine
+        .read_with(cx, |engine, cx| {
+            crate::project_run::open(engine, &run_id(1), &other, "verify", cx)
+        })
+        .unwrap();
+    let first = world.engine.update(cx, |engine, cx| {
+        engine.run_prepared(
+            RunChecksRequest {
+                task_id: subject(1),
+                checks: None,
+                clean: false,
+                started_by: StartedBy::Run {
+                    run_id: run_id(1),
+                    node_key: other.to_string(),
+                },
+                node: Some((run_id(1), other.clone())),
+                params: None,
+            },
+            prepared,
+            cx,
+        )
+    });
+    blocked.await.unwrap();
+
+    let (mut runtime, logs) = runtime(&world, cx, limits(4));
+    runtime
+        .add(spec(logs.path(), 1, &project_verify("set = \"verify\"")))
+        .unwrap();
+    settle(cx, &mut runtime);
+    // The node waits: it neither ran nor finished.
+    assert_eq!(runtime.in_flight(&run_id(1)), [verify_key()]);
+    assert_eq!(state(&runtime, 1).finished, []);
+    assert_eq!(world.lines("runs"), ["1"]);
+
+    // The first run ends; the waiting node then runs the set and passes.
+    assert!(
+        world
+            .engine
+            .update(cx, |engine, _| engine.cancel(&subject(1)))
+    );
+    world.forget("block-at");
+    finish(cx, first);
+    drive(cx, &mut runtime, |runtime| {
+        state(runtime, 1).ended.is_some()
+    });
+    assert_eq!(state(&runtime, 1).ended, Some((EndState::Succeeded, None)));
+    assert_eq!(verify_result(&runtime, 1)["verdict"], "pass");
 }

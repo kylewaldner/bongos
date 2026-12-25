@@ -27,6 +27,10 @@
 //!   its checks run on the branch's tree with an ephemeral task and a throwaway store, filing
 //!   nothing, and come back as an evidence bundle that the engine which started the run adopts
 //!   (records, output tails and rate history in one write) before it files their flaky tests.
+//! - A run without a task (a project run) runs the check set its `with.set` names, read at the
+//!   project's master, as the run's subject ([`run_subject`]) while `task_checks.project_runs` is
+//!   on; off, it gives no verdict ("the run's task is not known"). A missing set fails the node,
+//!   and so does `with.set` on a run with a task.
 //! - While `task_checks.enabled` is false the node gives no verdict ("task checks are off"), which
 //!   holds the run unless the definition routes it.
 
@@ -40,13 +44,15 @@ use std::time::Duration;
 use bongos_checks_model::bundle::{BundleOutput, EvidenceBundle, Fit};
 use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{
-    EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind, cleared_fail,
+    EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind, cleared_node_fail,
 };
 use bongos_checks_model::flaky::{self, FlakeHistory, Registry};
 use bongos_checks_model::section::Live;
 use bongos_checks_model::verdict::Verdict;
 use bongos_project_repo::{MAIN_BRANCH, StateWriter};
-use bongos_workflow::builtin_nodes::{DetachedBuiltin, DetachedBuiltinJob, DetachedBuiltinOutcome};
+use bongos_workflow::builtin_nodes::{
+    DetachedBuiltin, DetachedBuiltinJob, DetachedBuiltinOutcome, NodeSubject,
+};
 use bongos_workflow::detached::DEADLINE_GRACE;
 use bongos_workflow::runtime::Finish;
 use bongos_workflow::{
@@ -62,7 +68,8 @@ use settings::Settings as _;
 
 use crate::detached_task::{self, EphemeralTask};
 use crate::engine::{
-    CheckResult, ChecksEngine, ChecksEvent, Refusal, RunChecksRequest, RunReport, plan_rows,
+    CheckResult, ChecksEngine, ChecksEvent, PreparedRun, Refusal, RunChecksRequest, RunReport,
+    plan_rows,
 };
 use crate::evidence_store::{EVIDENCE_NAMESPACE, record_key, scan_task_records, store_record};
 use crate::flaky_file::Filing;
@@ -70,7 +77,9 @@ use crate::flaky_history::{append_outcomes_in, history_for};
 use crate::flaky_run::{registry_at, registry_in};
 use crate::output_view::read_output;
 use crate::pin::{Pin, master_definitions};
+use crate::project_run;
 use crate::settings::TaskChecksSettings;
+use crate::subject::run_subject;
 use crate::task_source::TaskChecks;
 
 /// A try of a key: `(run, key, try number)`.
@@ -89,6 +98,8 @@ pub struct NodeJob {
     /// How many times the checks run; the verdict combines the repeats.
     pub repeat: u32,
     pub tree: TreeKind,
+    /// The check set a run without a task runs, from `with.set`.
+    pub set: Option<String>,
 }
 
 impl NodeJob {
@@ -121,6 +132,7 @@ impl NodeJob {
             items: with.items,
             repeat: with.repeat,
             tree: with.tree,
+            set: with.set,
         })
     }
 
@@ -146,6 +158,7 @@ impl NodeJob {
             items: with.items,
             repeat: with.repeat,
             tree: with.tree,
+            set: with.set,
         })
     }
 
@@ -190,6 +203,7 @@ struct WithParams {
     items: Option<Vec<String>>,
     repeat: u32,
     tree: TreeKind,
+    set: Option<String>,
 }
 
 /// Reads `with`: `items_from` resolves a `with.items_from` reference, `item` gives the fan-out
@@ -240,11 +254,17 @@ fn read_with(
             ));
         }
     };
+    let set = with
+        .get("set")
+        .map(|value| value.as_str().map(str::to_string).ok_or(()))
+        .transpose()
+        .map_err(|()| "`with.set` must be the name of a check set".to_string())?;
     Ok(WithParams {
         checks,
         items,
         repeat,
         tree,
+        set,
     })
 }
 
@@ -527,8 +547,11 @@ pub(crate) fn branch_check_env(
 /// evidence the branch brought back and files its flaky tests.
 impl DetachedBuiltin for ChecksNode {
     /// Runs the job's checks with `file_flaky` off, cut at the node's `max_minutes` (the job's
-    /// deadline less the detached grace) on the engine's clock. A job that names no task or no
-    /// project fails, and never runs against the detached run's constant task. A finished run
+    /// deadline less the detached grace) on the engine's clock. A job of a run without a task
+    /// that names its run and `with.set` runs that set as the run's subject ([`run_subject`])
+    /// while `task_checks.project_runs` is on. A job that names no task (and is no such
+    /// subject) or no project fails, and never runs against the detached run's constant task.
+    /// A finished run
     /// reports the node's fixed output with a bundle of every record it wrote and the
     /// rate-history entries it appended, fitted to the evidence byte limit.
     fn run(&self, job: DetachedBuiltinJob, cx: &mut App) -> Task<DetachedBuiltinOutcome> {
@@ -542,7 +565,17 @@ impl DetachedBuiltin for ChecksNode {
             )),
             ..DetachedBuiltinOutcome::default()
         };
-        let Some(task_id) = job.task.clone().filter(|task| !task.is_empty()) else {
+        let task = job.task.clone().filter(|task| !task.is_empty());
+        // A branch of a project run runs its set as the run's subject, while the setting is on.
+        let subject = match (&task, &job.run, job.with.get("set")) {
+            (None, Some(run), Some(_))
+                if !run.is_empty() && TaskChecksSettings::get_global(cx).project_runs =>
+            {
+                Some(run_subject(run))
+            }
+            _ => None,
+        };
+        let Some(task_id) = task.or_else(|| subject.clone()) else {
             return Task::ready(failed(format!(
                 "{label} cannot run checks: the request names no task"
             )));
@@ -580,6 +613,8 @@ impl DetachedBuiltin for ChecksNode {
         let spec = EphemeralTask {
             env: Some(env),
             task: job.task,
+            subject,
+            set: node_job.set.clone(),
             repo: job.repo,
             base_branch: job.base_branch,
             tree: job.tree,
@@ -687,19 +722,31 @@ impl DetachedBuiltin for ChecksNode {
     /// The last `rate_window` rate-history entries, in the project's checks state, of every
     /// test the registry at master lists for the node's checks (`with.checks`, else the task's
     /// whole set), as [`detached_task::history_toml`] writes them; `None` when there are none
-    /// or the request names no task. An unknown task, or one with no state store, cannot be
-    /// placed. The registry is read at the project's master pin (its master checkout's
+    /// or the request names no task. A project run's branch (no task, `with.set`, the setting
+    /// on) reads its subject's history in the project's state, from the set's checks. An unknown
+    /// task or set, or one with no state store, cannot be placed. The registry is read at the project's master pin (its master checkout's
     /// `definitions/`), not from the branch's tree.
     fn freeze(
         &self,
-        task: Option<&str>,
+        subject: &NodeSubject,
         _node: &str,
         with: &toml::Table,
         cx: &mut App,
     ) -> Result<Option<String>, String> {
-        let Some(task_id) = task.filter(|task| !task.is_empty()) else {
+        let task_id = subject.task.as_deref().filter(|task| !task.is_empty());
+        // A project run's branch freezes its subject's history, from its set's checks.
+        let set = with.get("set").and_then(toml::Value::as_str);
+        let project_run = task_id.is_none()
+            && set.is_some()
+            && !subject.run.is_empty()
+            && TaskChecksSettings::get_global(cx).project_runs;
+        // As the local launch does, a task run's node naming `with.set` fails before any branch.
+        if task_id.is_some() && set.is_some() && TaskChecksSettings::get_global(cx).project_runs {
+            return Err("`with.set` is for runs without a task".to_string());
+        }
+        if task_id.is_none() && !project_run {
             return Ok(None);
-        };
+        }
         let engine = self
             .engine
             .upgrade()
@@ -709,10 +756,11 @@ impl DetachedBuiltin for ChecksNode {
             .map(text_list)
             .transpose()
             .map_err(|()| "`with.checks` must be a list of check names".to_string())?;
-        let (task, writer) = engine
-            .read(cx)
-            .task_and_writer(task_id, cx)
-            .map_err(|refusal| refusal.to_string())?;
+        let (task, writer) = match task_id {
+            Some(task_id) => engine.read(cx).task_and_writer(task_id, cx),
+            None => engine.read(cx).run_task_and_writer(&subject.run, set, cx),
+        }
+        .map_err(|refusal| refusal.to_string())?;
         let rows = plan_rows(&task, checks.as_deref()).map_err(|refusal| refusal.to_string())?;
         let Some(registry) = registry_in(&master_definitions(&task.project)) else {
             return Ok(None);
@@ -744,11 +792,14 @@ impl DetachedBuiltin for ChecksNode {
     /// Needs the task and its state, not its tree, which may be gone. A record already present
     /// is kept as it is, and a bundle with one present appends no history: adopting a bundle
     /// again changes nothing. Each record is marked with the branch it came from, so it
-    /// satisfies no task row. Resolves with the result the branch reported.
+    /// satisfies no task row. A run without a task (a project run) takes the bundle into its
+    /// subject's records in the project's state, and refuses a bundle holding any record that
+    /// is not of its subject or does not name the run. Resolves with the result the branch
+    /// reported.
     fn adopt(
         &self,
         key: &NodeKey,
-        run_task: Option<&str>,
+        subject: &NodeSubject,
         bundle: &str,
         cx: &mut App,
     ) -> Task<Result<Value, String>> {
@@ -780,17 +831,46 @@ impl DetachedBuiltin for ChecksNode {
                 "the evidence bundle holds records of more than one task".to_string(),
             ));
         }
-        if let Some(run_task) = run_task
-            && run_task != task_id
-        {
-            return Task::ready(Err(format!(
-                "the evidence bundle is of task {task_id}, not of the run's task {run_task}"
-            )));
+        let run_task = subject.task.as_deref().filter(|task| !task.is_empty());
+        match run_task {
+            Some(run_task) if run_task != task_id => {
+                return Task::ready(Err(format!(
+                    "the evidence bundle is of task {task_id}, not of the run's task {run_task}"
+                )));
+            }
+            Some(_) => {}
+            // A project run takes only records of its own subject, each naming the run.
+            None => {
+                let run_subject = run_subject(&subject.run);
+                if let Some(bad) = bundle.records.iter().find(|record| {
+                    record.task_id != run_subject
+                        || record.project_run.as_deref() != Some(subject.run.as_str())
+                }) {
+                    return Task::ready(Err(format!(
+                        "the evidence bundle holds record {} of {}, not of the run {}",
+                        bad.id,
+                        bad.project_run.as_deref().map_or_else(
+                            || format!("task {}", bad.task_id),
+                            |run| { format!("run {run}") }
+                        ),
+                        subject.run
+                    )));
+                }
+                if !TaskChecksSettings::get_global(cx).project_runs {
+                    return Task::ready(Err(
+                        "the run has no task and project runs' checks are off".to_string(),
+                    ));
+                }
+            }
         }
         let Some(engine) = self.engine.upgrade() else {
             return Task::ready(Err("the checks engine is not running".to_string()));
         };
-        let (task, writer) = match engine.read(cx).task_and_writer(&task_id, cx) {
+        let found = match run_task {
+            Some(_) => engine.read(cx).task_and_writer(&task_id, cx),
+            None => engine.read(cx).run_task_and_writer(&subject.run, None, cx),
+        };
+        let (task, writer) = match found {
             Ok(found) => found,
             Err(refusal) => return Task::ready(Err(refusal.to_string())),
         };
@@ -854,6 +934,7 @@ impl DetachedBuiltin for ChecksNode {
                                         registry,
                                         record,
                                         outcome,
+                                        workflow: engine.workflow_of_record(record, cx),
                                     },
                                     &rows,
                                 )?;
@@ -1035,7 +1116,10 @@ fn rate_windows(task: &TaskChecks, registry: Option<&Registry>) -> BTreeMap<Stri
 /// A try waiting to start its next repeat, or running one.
 struct Job {
     job: NodeJob,
+    /// The task the checks run on, or a project run's subject ([`run_subject`]).
     task_id: Option<String>,
+    /// A project run's prepared run of its set, opened when the try first launches.
+    prepared: Option<PreparedRun>,
     /// The repeat that runs or starts next, 1 first.
     repeat_index: u32,
     /// The results of the repeats that ended.
@@ -1071,6 +1155,7 @@ impl Worker {
                     self.pending.push(Job {
                         job,
                         task_id: None,
+                        prepared: None,
                         repeat_index: 1,
                         results: Vec::new(),
                     });
@@ -1137,17 +1222,28 @@ impl Worker {
         let tasks = self
             .engine
             .update(cx, |engine, cx| {
-                let task_id = engine.task_of_run(run, cx)?;
-                Some(
-                    keys.iter()
-                        .filter(|key| {
-                            !self
-                                .launched
-                                .contains_key(&(run.to_string(), (*key).clone()))
-                        })
-                        .map(|key| engine.kill_node_orphans(&task_id, run, key, cx))
-                        .collect::<Vec<_>>(),
-                )
+                let keys = keys.iter().filter(|key| {
+                    !self
+                        .launched
+                        .contains_key(&(run.to_string(), (*key).clone()))
+                });
+                match engine.task_of_run(run, cx).filter(|task| !task.is_empty()) {
+                    Some(task_id) => Some(
+                        keys.map(|key| engine.kill_node_orphans(&task_id, run, key, cx))
+                            .collect::<Vec<_>>(),
+                    ),
+                    None if TaskChecksSettings::get_global(cx).project_runs => {
+                        let subject = run_subject(run);
+                        let writer = engine.run_writer(run, cx).ok()?;
+                        Some(
+                            keys.map(|key| {
+                                engine.kill_node_orphans_in(&writer, &subject, run, key, cx)
+                            })
+                            .collect::<Vec<_>>(),
+                        )
+                    }
+                    None => None,
+                }
             })
             .ok()
             .flatten()
@@ -1183,8 +1279,10 @@ impl Worker {
             if !TaskChecksSettings::get_global(cx).enabled {
                 return Launch::Done(Err(no_verdict("task checks are off")));
             }
-            if job.task_id.is_none() {
-                job.task_id = engine.task_of_run(&job.job.run, cx);
+            if job.task_id.is_none()
+                && let Err(launch) = Self::subject(job, engine, cx)
+            {
+                return launch;
             }
             let Some(task_id) = job.task_id.clone() else {
                 return Launch::Done(Err(no_verdict("the run's task is not known")));
@@ -1192,23 +1290,58 @@ impl Worker {
             if engine.is_drained() || engine.is_running(&task_id) {
                 return Launch::Wait;
             }
-            match engine.start(job.job.request(&task_id, job.repeat_index), cx) {
-                Ok(report) => {
-                    cx.spawn(async move |_, _| {
-                        let report = report.await;
-                        messages.unbounded_send(Message::Ended { id, report }).ok();
-                    })
-                    .detach();
-                    Launch::Started
-                }
-                Err(Refusal::Running { .. } | Refusal::Draining { .. }) => Launch::Wait,
-                Err(Refusal::UnknownCheck { check, .. }) => Launch::Done(Err(Outcome::Failed(
-                    format!("check {check} is not in the task's set"),
-                ))),
-                Err(refusal) => Launch::Done(Err(no_verdict(&refusal.to_string()))),
-            }
+            let request = job.job.request(&task_id, job.repeat_index);
+            let report = match &job.prepared {
+                // A refusal of a prepared run comes in its report, which `ended` reads.
+                Some(prepared) => engine.run_prepared(request, prepared.clone(), cx),
+                None => match engine.start(request, cx) {
+                    Ok(report) => report,
+                    Err(refusal) => return refused(&refusal, job.job.set.as_deref()),
+                },
+            };
+            cx.spawn(async move |_, _| {
+                let report = report.await;
+                messages.unbounded_send(Message::Ended { id, report }).ok();
+            })
+            .detach();
+            Launch::Started
         });
         launched.unwrap_or_else(|_| Launch::Done(Err(no_verdict("the checks engine is gone"))))
+    }
+
+    /// Finds what the try's checks run on: the run's task, or with `task_checks.project_runs` on,
+    /// the subject of a run without one (a project run's task is empty), whose set it opens.
+    /// `Err` with how the try goes on when it cannot launch now.
+    fn subject(job: &mut Job, engine: &ChecksEngine, cx: &App) -> Result<(), Launch> {
+        let task = engine
+            .task_of_run(&job.job.run, cx)
+            .filter(|task| !task.is_empty());
+        let project_runs = TaskChecksSettings::get_global(cx).project_runs;
+        match (task, project_runs) {
+            (Some(_), true) if job.job.set.is_some() => Err(Launch::Done(Err(Outcome::Failed(
+                "`with.set` is for runs without a task".to_string(),
+            )))),
+            (Some(task), _) => {
+                job.task_id = Some(task);
+                Ok(())
+            }
+            (None, false) => Err(Launch::Done(Err(no_verdict("the run's task is not known")))),
+            (None, true) => {
+                let Some(set) = job.job.set.clone() else {
+                    return Err(Launch::Done(Err(Outcome::Failed(
+                        "a run without a task names its check set in `with.set`".to_string(),
+                    ))));
+                };
+                let prepared = project_run::open(engine, &job.job.run, &job.job.key, &set, cx)
+                    .map_err(|refusal| refused(&refusal, Some(&set)))?;
+                if let Err(refusal) = plan_rows(&prepared.task, job.job.checks.as_deref()) {
+                    return Err(refused(&refusal, Some(&set)));
+                }
+                job.task_id = Some(prepared.task.task_id.clone());
+                job.prepared = Some(prepared);
+                Ok(())
+            }
+        }
     }
 
     fn ended(&mut self, id: TryId, report: RunReport, cx: &mut AsyncApp) {
@@ -1243,7 +1376,12 @@ impl Worker {
         }
         job.results.extend(report.results().iter().cloned());
         if let Some(refusal) = report.refusal() {
-            self.report(&job, Err(no_verdict(&refusal.to_string())));
+            match refused(refusal, job.job.set.as_deref()) {
+                // Another run of the subject started first: the try waits for it to end.
+                Launch::Wait => self.pending.push(job),
+                Launch::Done(outcome) => self.report(&job, outcome),
+                Launch::Started => {}
+            }
             return;
         }
         if !report.cancelled() && job.repeat_index < job.job.repeat {
@@ -1251,24 +1389,39 @@ impl Worker {
             self.pending.push(job);
             return;
         }
-        let records = job
-            .task_id
-            .as_deref()
-            .and_then(|task_id| {
-                self.engine
-                    .read_with(cx, |engine, cx| engine.records(task_id, cx))
-                    .ok()
-            })
-            .unwrap_or_default();
-        let decls: Vec<CheckDecl> = job
-            .task_id
-            .as_deref()
-            .and_then(|task_id| {
-                self.engine
-                    .read_with(cx, |engine, cx| engine.task(task_id, cx))
-                    .ok()
-                    .flatten()
-            })
+        let (records, task) = match &job.prepared {
+            Some(prepared) => {
+                let task = &prepared.task;
+                let records = task
+                    .writer()
+                    .and_then(|writer| {
+                        writer
+                            .read(|read| scan_task_records(read, &task.task_id))
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                (records, Some(task.clone()))
+            }
+            None => {
+                let records = job
+                    .task_id
+                    .as_deref()
+                    .and_then(|task_id| {
+                        self.engine
+                            .read_with(cx, |engine, cx| engine.records(task_id, cx))
+                            .ok()
+                    })
+                    .unwrap_or_default();
+                let task = job.task_id.as_deref().and_then(|task_id| {
+                    self.engine
+                        .read_with(cx, |engine, cx| engine.task(task_id, cx))
+                        .ok()
+                        .flatten()
+                });
+                (records, task)
+            }
+        };
+        let decls: Vec<CheckDecl> = task
             .map(|task| {
                 task.set
                     .judged()
@@ -1323,13 +1476,29 @@ fn no_verdict(summary: &str) -> Outcome {
     Outcome::NoVerdict(summary.to_string())
 }
 
+/// How a try goes on after `refusal`, of a run of check set `set` when it names one: a run of
+/// the same task or subject already running, or a drain, waits; an unknown set or check fails
+/// the node; anything else gives no verdict.
+fn refused(refusal: &Refusal, set: Option<&str>) -> Launch {
+    match refusal {
+        Refusal::Running { .. } | Refusal::Draining { .. } => Launch::Wait,
+        Refusal::UnknownSet { .. } => Launch::Done(Err(Outcome::Failed(refusal.to_string()))),
+        Refusal::UnknownCheck { check, .. } => Launch::Done(Err(Outcome::Failed(match set {
+            Some(set) => format!("check {check} is not in check set '{set}'"),
+            None => format!("check {check} is not in the task's set"),
+        }))),
+        refusal => Launch::Done(Err(no_verdict(&refusal.to_string()))),
+    }
+}
+
 /// The fixed output of a checks node from the results of its checks (over every repeat):
 /// `fail` when any check failed, else `no_verdict` when any had none (or none ran), else `pass`.
 /// `failing` names the checks that did not pass, `evidence` the records, and `summary` says why
 /// there was no verdict, or how many checks passed.
 ///
 /// A fail whose flaky reruns cleared it counts as a pass: a parameterized one ([`cleared_verdict`])
-/// and a whole run whose record clears (`cleared_fail`, with the check's decl in `decls`). The
+/// and a whole run whose record clears (`cleared_node_fail`, with the check's decl in `decls`,
+/// so a project run's own record clears its node though it satisfies no task row). The
 /// flaky note goes in `summary` and each cleared test in the optional `cleared` list, as
 /// `<check>: <key> (<items>)` for a parameterized run and `<check>: <key>` for a whole one.
 pub fn node_result(
@@ -1351,7 +1520,7 @@ pub fn node_result(
         result.verdict == Verdict::Fail
             && record_of(result)
                 .zip(decls.iter().find(|decl| decl.name == result.check))
-                .is_some_and(|(record, decl)| cleared_fail(decl, record))
+                .is_some_and(|(record, decl)| cleared_node_fail(decl, record))
     };
     let cleared_flags: Vec<bool> = results
         .iter()
@@ -1485,7 +1654,7 @@ pub struct Cleared {
 
 /// The cleared flakes of `record` when it is a parameterized fail whose flaky outcome clears every
 /// failing test; `None` for anything else, a whole run included (`node_result` clears a whole run
-/// itself through `cleared_fail`).
+/// itself through `cleared_node_fail`).
 pub fn cleared_verdict(record: &EvidenceRecord) -> Option<Cleared> {
     let params = record.variant.params.as_ref()?;
     let outcome = record.flaky.as_ref()?;

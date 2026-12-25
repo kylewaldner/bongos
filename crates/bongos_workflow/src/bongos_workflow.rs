@@ -56,6 +56,7 @@ pub mod repo_access;
 pub mod repo_trees;
 pub mod reports;
 pub mod run_end_checks;
+pub mod run_sections;
 pub mod run_view;
 pub mod runner_claude;
 pub mod runner_codex;
@@ -103,8 +104,8 @@ pub use env_waits::{
 };
 pub use graph_edits::{GraphEditReceipt, GraphEditRequest, GraphEditSink, GraphEditSinks};
 pub use lifecycle::{
-    JUDGE_HALT_NEEDS_PERSON, NOT_JUDGE_HALTED, NewDecision, Refusal, RefusalKind, RunId, RunStatus,
-    RunTree, StartRequest, StartSubject, WorkflowEvent,
+    JUDGE_HALT_NEEDS_PERSON, NOT_JUDGE_HALTED, NewDecision, ProjectRunFacts, Refusal, RefusalKind,
+    RunId, RunStatus, RunTree, StartRequest, StartSubject, WorkflowEvent,
 };
 pub use model_routing::{LandedRouting, RoutingSeam};
 pub use node_status::{NodeStatus, NodeStatusSource, NodeStatusSources};
@@ -116,6 +117,7 @@ pub use remote::{
 };
 pub use reports::{Deletions, UnattendedRules};
 pub use run_end_checks::{JudgeStep, RunEndCheck, RunEndChecks, RunJudge, RunRef, VerifyStep};
+pub use run_sections::{RunSection, RunSectionSource, RunSections};
 pub use runtime::{ProcessOutput, ProcessRequest, RunFacts};
 pub use settings::WorkflowsSettings;
 pub use start_preflight::{
@@ -237,6 +239,8 @@ mod records_read_tests;
 mod repo_access_tests;
 #[cfg(test)]
 mod reports_tests;
+#[cfg(test)]
+mod run_sections_tests;
 #[cfg(test)]
 mod runner_claude_tests;
 #[cfg(test)]

@@ -1202,3 +1202,75 @@ fn a_bundle_the_scrub_lengthens_past_evidence_bytes_fails_and_writes_no_evidence
         }
     }
 }
+
+/// A fake holding `request`, its head ref there, with every index dispatched to round 1.
+fn dispatched_with(request: FanRequest) -> (Fake, String) {
+    let fake = Fake::new();
+    let id = request.id();
+    fake.refs
+        .borrow_mut()
+        .insert(head_ref(&id), HEAD.to_string());
+    let next = mark_dispatched(&request, &[0, 1, 2], 1, 10).unwrap();
+    fake.put(request_record(&id), next.to_toml_string());
+    (fake, id)
+}
+
+#[test]
+fn a_taskless_checks_branch_gets_a_task_branchs_env_and_repository_and_no_token() {
+    for fixture in [host_is_project(), private_with_host()] {
+        let tokens = token_names(&fixture);
+        let engine_only: BTreeSet<String> = {
+            let t = &fixture.hosted.tokens;
+            [&t.project, &t.wake]
+                .into_iter()
+                .flatten()
+                .cloned()
+                .chain(
+                    t.actions
+                        .clone()
+                        .filter(|name| name != bongos_hosted_model::JOB_TOKEN),
+                )
+                .collect()
+        };
+        let repositories = declared_repositories(&fixture.project);
+        let with_task = FanRequest {
+            task: Some("T-7".to_string()),
+            branch: "feature/login".to_string(),
+            run_branch: "bongos/run-one".to_string(),
+            base_branch: "main".to_string(),
+            ..request()
+        };
+        // A project run's request: no task and no task branch, the same repository and base.
+        let taskless = FanRequest {
+            task: None,
+            branch: String::new(),
+            ..with_task.clone()
+        };
+        let mut runs = Vec::new();
+        for request in [with_task, taskless] {
+            let (fake, id) = dispatched_with(request);
+            set_kind(&fake, BranchKind::Checks);
+            *fake.profile.borrow_mut() = profile_binding(&tokens, &engine_only);
+            let end = run_with(&fake, &job(&id, 1, 0), &fixture.hosted, &repositories);
+            assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+            runs.push(fake.branch_runs.borrow()[0].clone());
+        }
+        let (task_run, project_run) = (&runs[0], &runs[1]);
+        assert_eq!(project_run.kind, BranchKind::Checks);
+        assert_eq!(project_run.env, task_run.env);
+        assert_eq!(project_run.request.repository, task_run.request.repository);
+        assert_eq!(project_run.head, task_run.head);
+        for edit in &project_run.env {
+            match edit {
+                EnvEdit::SetSecret { name, secret, .. } => {
+                    assert!(!tokens.contains(secret), "{name} holds {secret}");
+                }
+                EnvEdit::Refused { name, secret } => {
+                    panic!("{name} bound to {secret} reached the node")
+                }
+                EnvEdit::Set { name, .. } => assert_ne!(name, "GH_TOKEN"),
+                _ => {}
+            }
+        }
+    }
+}

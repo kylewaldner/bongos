@@ -51,7 +51,8 @@ use crate::flaky_guard::{proof_row, prune_proofs};
 use crate::flaky_repo::ProjectRegistryRepo;
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, Sighting};
 use crate::flaky_state::{
-    PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof, scan_pending,
+    EarlierLabel, PendingRow, delete_pending, get_pending_in, proof_key, put_pending, put_proof,
+    scan_pending,
 };
 use crate::flaky_writer::{Applied, RegistryChange, RegistryProof, RegistryRepo, RegistryWriter};
 use crate::run::Now;
@@ -74,6 +75,17 @@ pub(crate) struct Filing<'a> {
     /// The failed record the outcome is written on.
     pub record: &'a EvidenceRecord,
     pub outcome: &'a FlakyOutcome,
+    /// The name of the workflow of the record's project run, where the engine knows it.
+    pub workflow: Option<String>,
+}
+
+/// How a sighting names project run `run` in place of a task name: "run <id> of workflow
+/// <name>", or the run id alone when the workflow is not known.
+pub fn run_name(run: &str, workflow: Option<&str>) -> String {
+    match workflow {
+        Some(workflow) => format!("run {run} of workflow {workflow}"),
+        None => format!("run {run}"),
+    }
 }
 
 /// The run a record was started by, when a workflow run started it.
@@ -86,12 +98,18 @@ fn run_of(started_by: &StartedBy) -> Option<String> {
 
 /// What `outcome` owes the fix queue and the registry, by signature: a sighting for each known
 /// test and each registered test past the rate threshold (not accepted while registered), an add
-/// for each first-time flake. Nothing for any other verdict.
+/// for each first-time flake. Nothing for any other verdict. A project run's record owes the same
+/// as a task's: its rows keep the subject as their task and name the run (see [`run_name`]).
 pub(crate) fn owed(
     registry: &Registry,
     record: &EvidenceRecord,
     outcome: &FlakyOutcome,
+    workflow: Option<&str>,
 ) -> Vec<(String, PendingRow)> {
+    let named = record
+        .project_run
+        .as_deref()
+        .map(|run| run_name(run, workflow));
     outcome
         .tests
         .iter()
@@ -113,8 +131,10 @@ pub(crate) fn owed(
                 group: entry.and_then(|entry| entry.group.clone()),
                 task: record.task_id.clone(),
                 run: run_of(&record.started_by),
+                run_name: named.clone(),
                 evidence: record.id.clone(),
                 earlier: Vec::new(),
+                earlier_labels: Default::default(),
                 first_time: kind == ADD,
                 note: note.map(str::to_string),
                 queue: Some(registry.queue.clone()),
@@ -144,6 +164,24 @@ fn unfiled(earlier: &PendingRow, evidence: &str) -> Vec<String> {
     ids
 }
 
+/// The label `row` holds for `evidence`: its own, or the one it kept when it folded it.
+fn label_of(row: &PendingRow, evidence: &str) -> EarlierLabel {
+    row.earlier_labels
+        .get(evidence)
+        .cloned()
+        .unwrap_or_else(|| EarlierLabel {
+            task: row.task.clone(),
+            run: row.run.clone(),
+            run_name: row.run_name.clone(),
+        })
+}
+
+/// Keeps in `row` the label of the folded evidence `id` from `from`, which held it.
+fn keep_label(row: &mut PendingRow, from: &PendingRow, id: &str) {
+    row.earlier_labels
+        .insert(id.to_string(), label_of(from, id));
+}
+
 /// Reads back the stored row of `signature`, whose work runs on `row`, and appends to
 /// `row.earlier` the evidence another filing folded into it meanwhile: what the stored row has
 /// not filed, less what `row` already owes and the work already `filed`. Every write of a running
@@ -159,6 +197,7 @@ fn absorb(
     };
     for id in unfiled(&stored, &row.evidence) {
         if !row.earlier.contains(&id) && !filed.contains(&id) {
+            keep_label(row, &stored, &id);
             row.earlier.push(id);
         }
     }
@@ -167,13 +206,14 @@ fn absorb(
 
 /// The sighting of `row` resting on the record `evidence`.
 fn sighting(signature: &str, row: &PendingRow, evidence: &str) -> Sighting {
+    let label = label_of(row, evidence);
     Sighting {
         check: row.check.clone(),
         key: row.key.clone(),
         group: row.group.clone(),
         signature: signature.to_string(),
-        task: row.task.clone(),
-        run: row.run.clone(),
+        task: label.run_name.unwrap_or(label.task),
+        run: label.run,
         evidence: evidence.to_string(),
         first_time: row.first_time,
         note: row.note.clone(),
@@ -315,7 +355,12 @@ impl Filer {
     /// signature's earlier one.
     pub(crate) fn owe(&self, filing: &Filing<'_>) -> Vec<(String, PendingRow)> {
         // When the rows cannot be written, their work still runs and writes them as it ends.
-        let mut rows = owed(filing.registry, filing.record, filing.outcome);
+        let mut rows = owed(
+            filing.registry,
+            filing.record,
+            filing.outcome,
+            filing.workflow.as_deref(),
+        );
         if rows.is_empty() {
             return rows;
         }
@@ -354,7 +399,12 @@ impl Filer {
         claimed: &[(String, PendingRow)],
     ) -> anyhow::Result<Vec<(String, PendingRow)>> {
         let mut rows = Vec::new();
-        for (signature, mut row) in owed(filing.registry, filing.record, filing.outcome) {
+        for (signature, mut row) in owed(
+            filing.registry,
+            filing.record,
+            filing.outcome,
+            filing.workflow.as_deref(),
+        ) {
             let working = self.is_in_flight(filing.project, &signature)
                 || claimed
                     .iter()
@@ -364,9 +414,11 @@ impl Filer {
             if working {
                 let mut stored = stored.unwrap_or_else(|| PendingRow {
                     earlier: Vec::new(),
+                    earlier_labels: Default::default(),
                     ..row.clone()
                 });
                 if stored.evidence != row.evidence && !stored.earlier.contains(&row.evidence) {
+                    keep_label(&mut stored, &row, &row.evidence);
                     stored.earlier.push(row.evidence.clone());
                 }
                 put_pending(tx, &signature, &stored)?;
@@ -377,6 +429,9 @@ impl Filer {
                     row.sent = earlier.sent.clone();
                 }
                 row.earlier = unfiled(&earlier, &row.evidence);
+                for id in row.earlier.clone() {
+                    keep_label(&mut row, &earlier, &id);
+                }
             }
             put_pending(tx, &signature, &row)?;
             rows.push((signature, row));
@@ -767,14 +822,23 @@ impl ChecksEngine {
         cx: &mut Context<Self>,
     ) {
         let filer = self.flaky_filer(cx);
+        let workflow = self.workflow_of_record(record, cx);
         let rows = filer.owe(&Filing {
             project,
             state,
             registry,
             record,
             outcome,
+            workflow,
         });
         self.work_flaky(project, state, rows, cx);
+    }
+
+    /// The name of the workflow of `record`'s project run, where the engine knows it; `None` for
+    /// a task's record.
+    pub(crate) fn workflow_of_record(&self, record: &EvidenceRecord, cx: &App) -> Option<String> {
+        let run = record.project_run.as_deref()?;
+        self.runs.workflow_of(run, cx)
     }
 
     /// Does the work of `rows`, which the filer's [`Filer::owe`] gave (or [`Filer::owe_in`] wrote

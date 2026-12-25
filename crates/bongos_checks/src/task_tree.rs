@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use bongos_project_repo::ProjectRepo;
 use bongos_workflow::{RunId, WorkflowEngine};
 use gpui::App;
 
@@ -17,6 +18,20 @@ pub struct TaskTree {
     pub path: PathBuf,
     /// The workflow run whose worktree this is, when it is a run's.
     pub run: Option<RunId>,
+}
+
+/// What a project run works on and where, as the workflow engine knows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectRunTree {
+    /// The project task id of the run's subject.
+    pub project: String,
+    /// The tree the run works in; `None` for a run in its own work directory, or while its tree
+    /// is not made yet.
+    pub path: Option<PathBuf>,
+    /// The repository the run's tree is a worktree of; `None` unless the tree is of a repository.
+    pub repo: Option<PathBuf>,
+    /// The branch the run's branch was made from; `None` unless the tree is of a repository.
+    pub base: Option<String>,
 }
 
 /// What the workflow engine knows about a task's runs, as a seam so a test needs no engine.
@@ -32,6 +47,21 @@ pub trait RunWorktrees: 'static {
     /// The worktree of fan-out branch `index` of node `fan` in run `run`, whether or not it
     /// exists now.
     fn branch_worktree(&self, _run: &str, _fan: &str, _index: u32, _cx: &App) -> Option<PathBuf> {
+        None
+    }
+    /// What project run `run` works on and where; `None` for a task run or an unknown run.
+    fn project_run(&self, _run: &str, _cx: &App) -> Option<ProjectRunTree> {
+        None
+    }
+    /// The project repository of run `run` as the engine placed it at the run's start, read
+    /// without the engine's lock on its runs, so a freeze the engine asks for inside its own
+    /// tick may call it; `None` for an unknown run or one not placed yet. The run's subject (its
+    /// project's top task) has another id than the repository, so this is no lookup by task.
+    fn project_of_run(&self, _run: &str, _cx: &App) -> Option<ProjectRepo> {
+        None
+    }
+    /// The name of the workflow run `run` runs; `None` for an unknown run.
+    fn workflow_of(&self, _run: &str, _cx: &App) -> Option<String> {
         None
     }
 }
@@ -74,6 +104,27 @@ impl RunWorktrees for WorkflowRunWorktrees {
         Some(bongos_workflow::worktrees::branch_worktree_path(
             run_dir, fan, index,
         ))
+    }
+
+    fn project_run(&self, run: &str, cx: &App) -> Option<ProjectRunTree> {
+        let engine = cx.try_global::<WorkflowEngine>()?;
+        let facts = engine.lifecycle().project_run(run)?;
+        Some(ProjectRunTree {
+            project: facts.project,
+            path: facts.path,
+            repo: facts.repo,
+            base: facts.base,
+        })
+    }
+
+    fn project_of_run(&self, run: &str, cx: &App) -> Option<ProjectRepo> {
+        cx.try_global::<WorkflowEngine>()?.run_project_repo(run)
+    }
+
+    fn workflow_of(&self, run: &str, cx: &App) -> Option<String> {
+        let engine = cx.try_global::<WorkflowEngine>()?;
+        let workflow = engine.lifecycle().record(run)?.workflow.clone();
+        Some(workflow).filter(|name| !name.is_empty())
     }
 }
 

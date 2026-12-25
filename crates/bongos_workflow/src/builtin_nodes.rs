@@ -159,6 +159,8 @@ pub struct DetachedBuiltinJob {
     pub tree: std::path::PathBuf,
     /// A directory of the work directory the built-in may write freely.
     pub scratch: std::path::PathBuf,
+    /// The id of the run the branch belongs to, when the request names it.
+    pub run: Option<String>,
     /// The id of the run's task, when it has one.
     pub task: Option<String>,
     /// The hosted repository the branch works on (`owner/name`), when known.
@@ -206,16 +208,24 @@ pub struct DetachedBuiltinOutcome {
     pub bundle: Option<String>,
 }
 
+/// What a detached built-in is run for: the run, and its task when it has one (a project run has
+/// none).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeSubject {
+    pub run: crate::lifecycle::RunId,
+    pub task: Option<String>,
+}
+
 /// A built-in program node that also runs as a detached branch.
 pub trait DetachedBuiltin: Send + Sync + 'static {
     /// Runs one detached try of `job`.
     fn run(&self, job: DetachedBuiltinJob, cx: &mut App) -> gpui::Task<DetachedBuiltinOutcome>;
 
-    /// What the branch of `node` of task `task` needs frozen before it is placed (handed back as
+    /// What the branch of `node` of `subject` needs frozen before it is placed (handed back as
     /// [`DetachedBuiltinJob::frozen`]); `None` when nothing, an error when it cannot be placed.
     fn freeze(
         &self,
-        task: Option<&str>,
+        subject: &NodeSubject,
         node: &str,
         with: &toml::Table,
         cx: &mut App,
@@ -229,12 +239,12 @@ pub trait DetachedBuiltin: Send + Sync + 'static {
     /// bundle is adopted again. A second adoption must give the same result and leave the same
     /// state as the first (it finds the work it already took in, and does not take it twice).
     ///
-    /// `task` is the task of the run the key belongs to (`None` when the engine does not know
-    /// it); a bundle that names another task is refused.
+    /// `subject` is the run the key belongs to and its task (`None` for a project run, or when
+    /// the engine does not know it); a bundle that names another task is refused.
     fn adopt(
         &self,
         key: &NodeKey,
-        task: Option<&str>,
+        subject: &NodeSubject,
         bundle: &str,
         cx: &mut App,
     ) -> gpui::Task<Result<serde_json::Value, String>>;

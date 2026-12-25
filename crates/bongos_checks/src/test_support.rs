@@ -183,6 +183,7 @@ pub(crate) fn record(task_id: &str, tree_key: &str, check: &str, id: &str) -> Ev
         parts: Vec::new(),
         flaky: None,
         origin: None,
+        project_run: None,
         output: Output::Path("checks/out.txt".to_string()),
         cut: 0,
     }
