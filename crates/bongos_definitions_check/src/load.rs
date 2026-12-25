@@ -44,18 +44,38 @@ impl fmt::Display for LoadError {
 
 impl std::error::Error for LoadError {}
 
-/// Opens and reads one file; a test replaces it to count or fail reads.
+/// Opens and reads one file; a test replaces it to count or fail reads. It returns at most
+/// `limit + 1` bytes, so a result longer than `limit` means the file is too large.
 pub(crate) trait FileReader {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>>;
+    fn read(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>>;
 }
 
-/// Reads through `std::fs`, opening the file read-only.
+/// Reads through `std::fs`, opening the file read-only. On unix the open never follows a link and
+/// never blocks on a FIFO, and the opened handle must be a regular file.
 pub(crate) struct FsReader;
 
 impl FileReader for FsReader {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    fn read(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+        let mut options = fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+        }
+        let file = options.open(path)?;
+        let metadata = file.metadata()?;
+        if !metadata.is_file() {
+            return Err(io::Error::other("not a regular file"));
+        }
+        if metadata.len() > limit {
+            return Err(io::Error::other(format!(
+                "{} bytes, over the limit of {limit} bytes",
+                metadata.len()
+            )));
+        }
         let mut bytes = Vec::new();
-        fs::File::open(path)?.read_to_end(&mut bytes)?;
+        file.take(limit.saturating_add(1)).read_to_end(&mut bytes)?;
         Ok(bytes)
     }
 }
@@ -124,6 +144,11 @@ impl Loader<'_> {
     }
 
     fn walk(&mut self, dir: &Path, key: &str) {
+        // The folder may have been swapped for a link since it was inspected.
+        if !fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
+            self.problem(key.to_string(), "cannot list the folder: it changed or is a link");
+            return;
+        }
         let entries = match fs::read_dir(dir) {
             Ok(entries) => entries,
             Err(error) => {
@@ -195,7 +220,7 @@ impl Loader<'_> {
             self.problem(key, too_large(len, limit, image));
             return;
         }
-        let bytes = match self.reader.read(path) {
+        let bytes = match self.reader.read(path, limit) {
             Ok(bytes) => bytes,
             Err(error) => {
                 self.problem(key, format!("cannot read: {error}"));
@@ -203,9 +228,9 @@ impl Loader<'_> {
             }
         };
         // The file may have grown between the size check and the read.
-        let read_len = bytes.len() as u64;
-        if read_len > limit {
-            self.problem(key, too_large(read_len, limit, image));
+        if bytes.len() as u64 > limit {
+            let what = if image { "image" } else { "text file" };
+            self.problem(key, format!("over the {what} limit of {limit} bytes; not read"));
             return;
         }
         if !image && std::str::from_utf8(&bytes).is_err() {

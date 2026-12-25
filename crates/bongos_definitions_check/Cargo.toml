@@ -16,5 +16,8 @@ doctest = false
 bongos_definitions_check_model.workspace = true
 bongos_project_repo_model.workspace = true
 
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

@@ -36,14 +36,14 @@ impl CountingReader {
 }
 
 impl FileReader for CountingReader {
-    fn read(&self, path: &Path) -> io::Result<Vec<u8>> {
+    fn read(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         if let Ok(mut reads) = self.reads.lock() {
             *reads.entry(path.to_path_buf()).or_insert(0) += 1;
         }
         if self.fail.iter().any(|fail| fail == path) {
             return Err(io::Error::new(io::ErrorKind::PermissionDenied, "denied"));
         }
-        FsReader.read(path)
+        FsReader.read(path, limit)
     }
 }
 
@@ -320,4 +320,19 @@ fn guard_finds_no_process_use() {
         }
     }
     assert!(found.is_empty(), "process use found: {found:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn fs_reader_refuses_a_link_and_a_folder_handed_to_it_directly() {
+    let (_dir, root) = checkout(&[("definitions/a.toml", b"x = 1\n")]);
+    let link = root.join("definitions/link.toml");
+    std::os::unix::fs::symlink(root.join("definitions/a.toml"), &link).expect("symlink");
+    assert!(FsReader.read(&link, 100).is_err());
+    assert!(FsReader.read(&root.join("definitions"), 100).is_err());
+    assert_eq!(
+        FsReader.read(&root.join("definitions/a.toml"), 100).expect("read"),
+        b"x = 1\n"
+    );
+    assert!(FsReader.read(&root.join("definitions/a.toml"), 3).is_err());
 }
