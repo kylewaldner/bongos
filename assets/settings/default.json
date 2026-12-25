@@ -3205,7 +3205,7 @@
     // Whether queue items link to each other and to what they were made from.
     "links": true,
     // Whether a fix carries a note of the scope it was filed for.
-    "fix_scope": false,
+    "fix_scope": true,
   },
   "triggers": {
     // Whether the engine host keeps running while a trigger may still fire.
