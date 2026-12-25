@@ -51,7 +51,9 @@ use crate::display::{self, Display};
 use crate::engine::{Cancel, Count, Engine, FindOutcome, InvalidPattern, count, find_outcome};
 use crate::intercept;
 use crate::occur;
-use crate::seams::{QueryReplaceSeed, push_origin, query_replace_starter};
+use crate::seams::{
+    QueryReplaceSeed, SearchRequest, hand_over, push_origin, query_replace_starter,
+};
 
 /// The name the session is routed by (`minibuffer.enabled_for`).
 pub const HOST: &str = "isearch";
@@ -356,6 +358,15 @@ pub(crate) fn start(
         cx.propagate();
         return;
     };
+    let request = SearchRequest {
+        direction,
+        regexp,
+        case: CaseMode::Smart,
+        replace: None,
+    };
+    if hand_over(editor, request, window, cx) {
+        return;
+    }
 
     let (saved, seed, origin, from) = editor.update(cx, |editor, cx| {
         let display = editor.display_snapshot(cx);
