@@ -818,7 +818,7 @@ mod tests {
         assert!(MCP_DISCOVERY.env_overrides);
         let run = base.join("data/run");
         std::fs::create_dir_all(&run).unwrap();
-        // An attach socket with its token is never 21's instance.
+        // An attach socket with its token is never the MCP server's instance.
         std::fs::write(run.join("attach-4001.sock"), "").unwrap();
         std::fs::write(run.join("attach-4001.token"), "attach-secret").unwrap();
         let cause = MCP_DISCOVERY
