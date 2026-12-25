@@ -8,7 +8,13 @@
 //! base-kind runs of its check with `Params { items: [key], repeat_index, tree: Base, at }`, where
 //! `at` is the head of the task's base branch, on the task of the test's latest sighting this
 //! engine holds evidence of (a project run's sighting names no task and is skipped; with only
-//! those the item gets [`NO_EVIDENCE`]). The engine runs each one clean, in the second tree a
+//! those the item gets [`NO_EVIDENCE`]). With `task_checks.flaky_project_close` on, an item whose
+//! latest sighting is a project run's is watched instead (`checks.flaky.watch/<signature>`): the
+//! project runs of its check after the watch began (and, for a slice, the slices of its fan that
+//! hold the test) that pass the test count, each record once, on every pass and whenever a
+//! project run's check finishes; at `close_repeats` of them the closing record names them and the
+//! item closes as below. A watch row whose item is no longer `Done` with the attempts it began
+//! with, or whose entry is gone, is dropped. The engine runs each one clean, in the second tree a
 //! lane lends or else in a temporary tree, which it removes when the run ends, however it ends.
 //! A repeat counts only from the record the engine just wrote (never from its output): a pass of the same check,
 //! on the base tree at `at`, with those params.
@@ -59,9 +65,11 @@ use crate::evidence_store::{scan_records, task_prefix};
 use crate::flaky_file::Filer;
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, ItemRef};
 use crate::flaky_state::{
-    ClosingRow, ClosingSource, SliceOf, delete_closing, get_closing, put_closing,
+    ClosingRow, ClosingSource, SliceOf, WatchRow, delete_closing, delete_watch, get_closing,
+    get_watch, put_closing, put_watch, scan_watch, scan_watch_in,
 };
 use crate::flaky_writer::{Applied, RegistryChange};
+use crate::subject::run_of_subject;
 use crate::task_git::TaskGit;
 use crate::trees::TaskTreesRegistry;
 
@@ -78,10 +86,14 @@ pub fn passed(repeats: usize) -> String {
     format!("flaky test passed {repeats} repeat runs")
 }
 
-/// Why an item closes after `repeats` passing project runs. Used once the watch rows are driven.
-#[allow(dead_code)]
+/// Why an item closes after `repeats` passing project runs.
 pub fn passed_in_project_runs(repeats: usize) -> String {
     format!("flaky test passed {repeats} repeat runs in project runs")
+}
+
+/// The note of an item whose test is watched through `repeats` passing project runs of `check`.
+pub fn waiting_for_project_runs(repeats: u32, check: &str, key: &str) -> String {
+    format!("waiting for {repeats} passing project runs of {check} ({key})")
 }
 
 /// Why an item reopens when repeat run `run` of `repeats` failed.
@@ -122,6 +134,8 @@ pub(crate) trait Repeats: 'static {
         params: Params,
         cx: &mut App,
     ) -> Task<Result<Option<EvidenceRecord>, RepeatError>>;
+    /// The `close_repeats` of `check` of `project`'s master, or the policy's default.
+    fn close_repeats(&self, project: &str, check: &str, cx: &mut App) -> u32;
 }
 
 /// How the closing of one item ended in a pass.
@@ -143,6 +157,8 @@ pub(crate) enum Closing {
     Busy,
     /// The removal waits for the pull request it was sent as.
     Waiting,
+    /// The test is watched through project runs: this many passed so far.
+    Watching(usize),
     /// A call failed or a repeat had no verdict; the next pass tries again.
     Failed(String),
 }
@@ -235,6 +251,8 @@ impl Closer {
             }
         };
         let mut ended = Vec::new();
+        // The signatures of the `Done` items with an entry: only their watch rows stay.
+        let mut watched = BTreeSet::new();
         for (item, signature) in items {
             if item.state != FlakyItemState::Done {
                 continue;
@@ -243,6 +261,9 @@ impl Closer {
                 .tests
                 .iter()
                 .find(|entry| flaky::signature(&entry.check, &entry.key) == signature);
+            if entry.is_some() {
+                watched.insert(signature.clone());
+            }
             let closing = match state.read(|read| get_closing(read, &signature)) {
                 Ok(closing) => closing,
                 Err(error) => {
@@ -317,6 +338,9 @@ impl Closer {
             }
             ended.push((item.id.clone(), closed));
         }
+        if cx.update(|cx| flaky_project_close_on(cx)) {
+            drop_unwatched(state, &watched);
+        }
         ended
     }
 
@@ -357,8 +381,14 @@ impl Closer {
         let project_runs = cx.update(|cx| flaky_project_close_on(cx));
         let task = match latest_sighting(state, entry, project_runs) {
             Some(Sighting::Task(task)) => task,
-            // A project run's sighting is closed through a watch row, which no pass writes yet.
-            Some(Sighting::ProjectRun { .. }) | None => return Closing::NoEvidence,
+            Some(Sighting::ProjectRun { check, slice }) => {
+                return self
+                    .watch(
+                        project, state, signature, queue_name, item, entry, check, slice, queue, cx,
+                    )
+                    .await;
+            }
+            None => return Closing::NoEvidence,
         };
         let target = cx
             .update(|cx| self.repeats.target(&task, &entry.check, cx))
@@ -428,6 +458,98 @@ impl Closer {
         }
         self.finish(
             project, state, signature, queue_name, item, entry, row, queue, cx,
+        )
+        .await
+    }
+
+    /// Closes `item` through the project runs of `check` that pass `entry`'s test after its
+    /// latest sighting, which was a project run's: the first pass writes the watch row (counting
+    /// nothing before it), every pass adds the passes not counted yet, and at `close_repeats` of
+    /// them the closing record is written and the item closes as after repeat runs.
+    #[allow(clippy::too_many_arguments)]
+    async fn watch(
+        &self,
+        project: &str,
+        state: &Arc<StateWriter>,
+        signature: &str,
+        queue_name: &str,
+        item: &ItemRef,
+        entry: &Entry,
+        check: String,
+        slice: Option<SliceOf>,
+        queue: &dyn FlakyQueue,
+        cx: &mut AsyncApp,
+    ) -> Closing {
+        let repeats = cx
+            .update(|cx| self.repeats.close_repeats(project, &entry.check, cx))
+            .max(1);
+        let records = match state.read(|read| scan_records(read, "")) {
+            Ok(records) => records,
+            Err(error) => return Closing::Failed(format!("reading the records: {error:#}")),
+        };
+        let held = match state.read(|read| get_watch(read, signature)) {
+            Ok(held) => held,
+            Err(error) => return Closing::Failed(format!("reading the watch row: {error:#}")),
+        };
+        let mut row = match held {
+            Some(row) if row.item == item.id && row.attempts == item.attempts => row,
+            // None yet, or one of an earlier round of the item: it starts now, after the newest
+            // record, so nothing before counts.
+            _ => {
+                let row = WatchRow {
+                    item: item.id.clone(),
+                    attempts: item.attempts,
+                    check,
+                    slice,
+                    since: records
+                        .iter()
+                        .map(|record| record.id.clone())
+                        .max()
+                        .unwrap_or_default(),
+                    passes: Vec::new(),
+                };
+                if let Err(error) = state.transact(|tx| put_watch(tx, signature, &row)) {
+                    return Closing::Failed(format!("writing the watch row: {error:#}"));
+                }
+                row
+            }
+        };
+        let note = waiting_for_project_runs(repeats, &row.check, &entry.key);
+        self.write_note(queue_name, &item.id, &note, queue).await;
+        let mut passes: Vec<&EvidenceRecord> = records
+            .iter()
+            .filter(|record| {
+                !row.passes.contains(&record.id) && flaky::watch_pass(&row, record, &entry.key)
+            })
+            .collect();
+        passes.sort_by(|a, b| a.id.cmp(&b.id));
+        if !passes.is_empty() {
+            row.passes
+                .extend(passes.into_iter().map(|record| record.id.clone()));
+            if let Err(error) = state.transact(|tx| put_watch(tx, signature, &row)) {
+                return Closing::Failed(format!("writing the watch row: {error:#}"));
+            }
+        }
+        if row.passes.len() < repeats as usize {
+            return Closing::Watching(row.passes.len());
+        }
+        let closing = ClosingRow {
+            record_ids: row.passes[..repeats as usize].to_vec(),
+            attempts: item.attempts,
+            item: Some(item.id.clone()),
+            sent: None,
+            source: ClosingSource::ProjectRuns,
+        };
+        let written = state.transact(|tx| {
+            put_closing(tx, signature, &closing)?;
+            delete_watch(tx, signature)
+        });
+        if let Err(error) = written {
+            return Closing::Failed(format!("writing the closing record: {error:#}"));
+        }
+        self.notes.borrow_mut().remove(&item.id);
+        self.finish(
+            project, state, signature, queue_name, item, entry, closing, queue, cx,
         )
         .await
     }
@@ -522,7 +644,10 @@ impl Closer {
         {
             return changed;
         }
-        let why = passed(row.record_ids.len());
+        let why = match row.source {
+            ClosingSource::Tasks => passed(row.record_ids.len()),
+            ClosingSource::ProjectRuns => passed_in_project_runs(row.record_ids.len()),
+        };
         if let Err(error) = queue.close(queue_name, &item.id, &why).await {
             return Closing::Failed(format!("closing {}: {error}", item.id));
         }
@@ -551,10 +676,31 @@ impl Closer {
         }
     }
 
+    /// Drops the closing record of `signature`, and its watch row: the item they close changed.
     fn drop_closing(&self, state: &Arc<StateWriter>, signature: &str) {
-        if let Err(error) = state.transact(|tx| delete_closing(tx, signature)) {
+        let dropped = state.transact(|tx| {
+            delete_closing(tx, signature)?;
+            delete_watch(tx, signature)
+        });
+        if let Err(error) = dropped {
             log::warn!("checks: deleting the closing record {signature}: {error:#}");
         }
+    }
+}
+
+/// Deletes the watch rows of every signature not in `watched`: their items closed, reopened or
+/// left the queue, or their entries were removed.
+fn drop_unwatched(state: &Arc<StateWriter>, watched: &BTreeSet<String>) {
+    let dropped = state.transact(|tx| {
+        for (signature, _) in scan_watch_in(tx)? {
+            if !watched.contains(&signature) {
+                delete_watch(tx, &signature)?;
+            }
+        }
+        Ok(())
+    });
+    if let Err(error) = dropped {
+        log::warn!("checks: deleting finished watch rows: {error:#}");
     }
 }
 
@@ -756,6 +902,22 @@ impl Repeats for EngineRepeats {
             Ok(records.into_iter().find(|record| record.id == id))
         })
     }
+
+    fn close_repeats(&self, project: &str, check: &str, cx: &mut App) -> u32 {
+        let flaky = self.0.upgrade().and_then(|engine| {
+            let repo = engine.read(cx).source.project(project, cx)?;
+            let sets = crate::definitions::named_sets(&crate::pin::master_definitions(&repo));
+            let names: Vec<String> = sets.names().map(str::to_string).collect();
+            names.iter().find_map(|name| {
+                bongos_checks_model::effective::run_set(&sets, name)?
+                    .rows
+                    .into_iter()
+                    .find(|row| row.decl.name == check)
+                    .map(|row| row.decl.flaky)
+            })
+        });
+        FlakyPolicy::resolve(flaky.flatten().as_ref()).close_repeats
+    }
 }
 
 /// Whether `task_checks.flaky_registry` is on.
@@ -811,6 +973,37 @@ impl ChecksEngine {
                 continue;
             };
             self.close_flaky(&repo.location().id, &state, cx);
+        }
+    }
+
+    /// After a check of the subject `task_id` finished, writing to `writer`: when it is a project
+    /// run's and its project's state holds a watch row, the closer counts the run's passes.
+    pub(crate) fn flaky_count_project_run(
+        &mut self,
+        task_id: &str,
+        writer: Option<Arc<StateWriter>>,
+        cx: &mut Context<Self>,
+    ) {
+        if run_of_subject(task_id).is_none() || !flaky_on(cx) || !flaky_project_close_on(cx) {
+            return;
+        }
+        let Some(writer) = writer else {
+            return;
+        };
+        if !writer
+            .read(scan_watch)
+            .is_ok_and(|watches| !watches.is_empty())
+        {
+            return;
+        }
+        for repo in self.source.projects(cx) {
+            let Some(state) = repo.state().and_then(StateHandle::writer).cloned() else {
+                continue;
+            };
+            if Arc::ptr_eq(&state, &writer) {
+                self.close_flaky(&repo.location().id, &state, cx);
+                return;
+            }
         }
     }
 
