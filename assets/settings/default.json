@@ -3204,7 +3204,8 @@
     "failures_kept": 10,
     // Whether queue items link to each other and to what they were made from.
     "links": true,
-    // Whether a fix carries a note of the scope it was filed for.
+    // Whether fixes are scoped: areas are derived from the task or changed files, pulls rank by
+    // them, fixes wait on path and group conflicts, and each fix carries a scope note.
     "fix_scope": true,
   },
   "triggers": {

@@ -2226,7 +2226,7 @@ pub struct QueuesSettingsContent {
     pub links: Option<bool>,
     /// Whether a fix carries a note of the scope it was filed for.
     ///
-    /// Default: false
+    /// Default: true
     pub fix_scope: Option<bool>,
 }
 

@@ -1440,8 +1440,9 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
 
 A fix item carries the area tags and path globs it touches, so it waits for the work in flight
 that it would collide with and for nothing else. The user setting `queues.fix_scope` (on by
-default) turns this on; with it off no area is derived, no note is kept, pulls take fixes oldest
-first and hosted jobs record no changed files. The push fields and the scrub below work either way.
+default) turns this on; with it off no area is derived from a task or changed files, pulls take fixes oldest
+first, no path waits apply and hosted jobs record no changed files. A push still stores a note (the
+areas given, or `none were given`). The push fields and the scrub below work either way.
 
 - **The rule.** One rule places every fix, whoever files it. Areas or paths given by the filer win
   whole: `bongos queue push fixes --field reason=... --areas billing --paths 'crates/billing/**'`,
@@ -1462,7 +1463,8 @@ first and hosted jobs record no changed files. The push fields and the scrub bel
   it goes by age. With every fix unplaced the order is oldest first, as before.
 - **Waiting for a group.** A fix waits while a started task group that is not finished has a leaf
   in one of its areas, and says so (`fixes#3 waits: waits for task group Invoice export (area
-  billing)`). `bongos lanes status` lists these lines under `fix`, and `fix_waits` in `--json`;
+  billing)`). `bongos lanes status` lists these lines under `fix`, and `fix_waits` in `--json`
+  (for a project run on GitHub it does not list waits caused by other jobs' groups);
   `github status` shows the last pass's, and `fix_waits` in `--json`.
 - **Path waits.** After a hosted job pushes a task's branch it records the files the branch changed
   since its merge base with the default branch (`hosted/changed-<task>`, at most 2000 names; a

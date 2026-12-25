@@ -118,7 +118,7 @@ fn a_row_shows_the_healing_of_an_item() {
 }
 
 #[test]
-fn an_unplaced_item_shows_its_scope_note_and_a_placed_one_does_not() {
+fn an_unplaced_item_and_a_placed_one_both_show_their_scope_note() {
     use bongos_pools_model::scope::ScopeSource;
     let mut data = data(BTreeMap::new());
     let why = ScopeSource::Unknown {
@@ -133,5 +133,8 @@ fn an_unplaced_item_shows_its_scope_note_and_a_placed_one_does_not() {
         "{unplaced}"
     );
     let placed = row(&data, 2);
-    assert!(!placed.contains("scope:"), "{placed}");
+    assert!(
+        placed.ends_with("  scope: no areas: the check names no inputs"),
+        "{placed}"
+    );
 }
