@@ -27,6 +27,7 @@ use settings::Settings as _;
 use crate::QueuesSettings;
 use crate::queue_links::Links;
 use crate::queues::{NotDone, QueueLimits, Queues};
+use crate::scope_facts::{scope_links, sighting_scope};
 use crate::self_healing::DEDUPE_REQUIRED;
 
 /// Who the fix queue's flaky items are pushed and closed by.
@@ -252,14 +253,16 @@ pub async fn file_sighting(
             Err(error) => return Err(format!("reopening {queue}#{seq}: {error:#}")),
         }
     }
+    let mut links = Links::default();
+    if queues.fix_scope_on() {
+        let facts = queues.scope_facts();
+        scope_links(
+            &mut links,
+            sighting_scope(facts.as_ref(), &sighting.task, &sighting.check),
+        );
+    }
     let pushed = queues
-        .push_shared_folding(
-            queue,
-            sighting_fields(sighting),
-            None,
-            Links::default(),
-            FILED_BY,
-        )
+        .push_shared_folding(queue, sighting_fields(sighting), None, links, FILED_BY)
         .await
         .map_err(|refused| refused.to_string())?;
     Ok(item_ref(&pushed.item))
