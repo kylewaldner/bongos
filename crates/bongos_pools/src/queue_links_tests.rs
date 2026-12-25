@@ -318,6 +318,7 @@ fn references_resolve_by_item_task_id_and_unique_slug() {
         at: NOW.to_string(),
     };
     let mut one = Item {
+        scope: None,
         id: "item-1".to_string(),
         queue: "fixes".to_string(),
         seq: 1,
@@ -1046,6 +1047,7 @@ fn links_setting(on: bool, cx: &mut TestAppContext) {
         }
         crate::QueuesSettings::override_global(
             crate::QueuesSettings {
+                fix_scope: false,
                 max_attempts: 3,
                 failures_kept: 5,
                 links: on,

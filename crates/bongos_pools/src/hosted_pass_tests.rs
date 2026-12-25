@@ -802,6 +802,7 @@ fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
     .unwrap();
     let hosted = ["build".to_string()];
     let names = |links: bool, healing: &SelfHealing| PassQueueNames {
+        fix_scope: false,
         links: pass_queues(links, &table, &hosted),
         fix: fix_pass_queue(healing),
     };

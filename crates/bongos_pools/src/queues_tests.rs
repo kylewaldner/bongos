@@ -77,6 +77,7 @@ pub(crate) fn items(writer: &StateWriter) -> Vec<Item> {
 /// Writes an item straight into the store, as a push of an earlier commit would have left it.
 pub(crate) fn put_item(writer: &StateWriter, seq: u64, pairs: &[(&str, &str)]) {
     let item = Item {
+        scope: None,
         id: format!("item-{seq}"),
         queue: "fixes".to_string(),
         seq,
