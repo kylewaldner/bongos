@@ -15,6 +15,7 @@ pub mod decl;
 pub mod dedupe;
 pub mod grant;
 pub mod holder;
+pub mod item_scrub;
 pub mod links;
 pub mod needs;
 pub mod queue;
@@ -44,6 +45,7 @@ pub use holder::{
     Holder, HolderLabel, HolderPath, HostRef, Level, OwnerKey, Probe, ProcRef, Pruned, alive,
     prune, waiter_alive,
 };
+pub use item_scrub::{ItemParts, ItemScrub, scrub_item_parts};
 pub use links::{FixHold, FixPlan, FixWait, ItemStanding, check_links, plan};
 pub use needs::{Need, NeedMode, parse_need};
 pub use queue::{
@@ -78,6 +80,8 @@ mod grant_prop_tests;
 mod grant_tests;
 #[cfg(test)]
 mod holder_tests;
+#[cfg(test)]
+mod item_scrub_tests;
 #[cfg(test)]
 mod links_prop_tests;
 #[cfg(test)]
