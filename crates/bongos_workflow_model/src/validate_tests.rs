@@ -1047,10 +1047,35 @@ fn a_checks_node_gets_its_fixed_output_and_needs_no_no_verdict_route() {
             .map(|field| field.name.as_str())
             .collect::<Vec<_>>(),
         [
-            "verdict", "failing", "scope", "evidence", "summary", "cleared"
+            "verdict",
+            "failing",
+            "scope",
+            "evidence",
+            "summary",
+            "cleared",
+            "failing_tests",
+            "failing_tests_more"
         ]
     );
-    assert!(check.output[5].optional);
+    assert!(check.output[5..].iter().all(|field| field.optional));
+}
+
+#[test]
+fn a_declared_five_field_checks_output_still_validates_and_gets_the_failing_tests_fields() {
+    let output = r#"output = { summary = { type = "text" }, verdict = { type = "choice", values = ["pass", "fail", "no_verdict"] }, failing = { type = "list", of = "text" }, scope = { type = "text" }, evidence = { type = "list", of = "text" } }"#;
+    let text = CHECKS.replace(r#"use = "checks""#, &format!("use = \"checks\"\n{output}"));
+    assert_no_errors(&text);
+    let definition = parse(&text).unwrap();
+    let check = definition.node("check").unwrap();
+    for name in ["failing_tests", "failing_tests_more"] {
+        assert!(
+            check
+                .output
+                .iter()
+                .any(|field| field.name == name && field.optional),
+            "{name}"
+        );
+    }
 }
 
 #[test]
