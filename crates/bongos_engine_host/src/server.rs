@@ -41,7 +41,7 @@ struct Connection {
     stream: UnixStream,
     /// The lines the connection's writing thread sends, so no caller ever blocks on a client.
     outbox: SyncSender<OutLine>,
-    /// `None` until the client subscribes; an empty set is every topic.
+    /// `None` until the client subscribes; an empty set is every topic except `Notifications`.
     topics: Mutex<Option<HashSet<HostTopic>>>,
 }
 
@@ -349,7 +349,8 @@ pub struct HostNotifications {
 }
 
 impl HostNotifications {
-    /// The notification side of no server: no clients, and sending reaches only observers.
+    /// The notification side of no server: no clients, and sending or observing does
+    /// nothing (both need a server).
     pub fn none() -> Self {
         Self::default()
     }

@@ -286,6 +286,13 @@ impl HostClient {
         let (sender, receiver) = mpsc::unbounded();
         self.inner.shared.subscribers.lock().push((topics, sender));
         let connection = self.inner.connection.lock().clone();
+        if connection.state.closed.load(Ordering::SeqCst)
+            && says_moving(&connection.state, &self.inner.shared)
+        {
+            // The old writer is gone: the next request reconnects and its `Subscribe` carries
+            // the union, this subscriber's topics included.
+            return Ok(receiver);
+        }
         send_subscription(&connection, &self.inner.shared)?;
         Ok(receiver)
     }
@@ -595,9 +602,11 @@ fn read_messages(
                     shared.moving.store(true, Ordering::SeqCst);
                 }
                 shared.subscribers.lock().retain(|(topics, sender)| {
-                    let wanted = topics
-                        .as_ref()
-                        .is_none_or(|topics| topics.contains(&event.topic()));
+                    // `None` follows every topic but Notifications, as on the wire.
+                    let wanted = match topics {
+                        Some(topics) => topics.contains(&event.topic()),
+                        None => event.topic() != HostTopic::Notifications,
+                    };
                     !wanted || sender.unbounded_send(event.clone()).is_ok()
                 });
             }
