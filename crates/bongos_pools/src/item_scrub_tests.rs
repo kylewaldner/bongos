@@ -272,6 +272,7 @@ async fn a_queues_source_made_before_install_scrubs_its_next_push(cx: &mut TestA
         links_on: false,
         fix_scope_on: false,
         graph: None,
+        checks: None,
         scrub_slot: slot,
     });
     let before = source()

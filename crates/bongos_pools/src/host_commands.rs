@@ -17,6 +17,7 @@
 //! approvals: nothing here decides anything by them.
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -26,6 +27,7 @@ use bongos_lanes::hosted_write_filter::{ItemScrubSlot, item_scrub, item_scrub_sl
 use bongos_lanes_model::{PickGraph, from_work_tree, short_run};
 use bongos_pools_model::{Action, Item, ItemStanding, ItemState, On, PoolTable, TriggerDecl};
 use bongos_project_repo::{AuthoritySystem, PeerIdentity, ProjectRepositorySettings, StateWriter};
+use bongos_project_repo_model::layout::PROJECT_FILE;
 use bongos_work_engine::WorkStore;
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use gpui::{App, Task};
@@ -36,6 +38,7 @@ use settings::Settings as _;
 use crate::broker::PoolBroker;
 use crate::queue_links::{Links, TasksSource, given_scope};
 use crate::queues::{QueueBook, Queues, QueuesParts, RemoteQueues, state_name, system_clock};
+use crate::scope_facts::ChecksSource;
 use crate::triggers::{FireOutcome, Firing, TriggerRecord, Triggers, TriggersCommand, stamp};
 use crate::{PoolsSettings, QueuesSettings, queue_book, trigger_book};
 
@@ -812,9 +815,32 @@ fn task_graph(project: &str, cx: &App) -> Option<Arc<PickGraph>> {
     from_work_tree(&tree, project, &bongos_lanes::live_facts(&tree, cx)).map(Arc::new)
 }
 
+/// The text of `project`'s `project.toml` in the definitions its pools run from (the verified
+/// commit's pinned copy), read on each call, for the check declarations the scope facts read;
+/// `None` while the project's pools are not open or have no definitions.
+fn checks_source(project: &str, cx: &App) -> Option<ChecksSource> {
+    let (definitions, pin) = crate::pools_for_checks(cx)?
+        .broker(project)?
+        .pinned_definitions()?;
+    Some(project_file_source(definitions, pin))
+}
+
+/// A checks source reading `definitions/project.toml` on each call, holding `pin` (what keeps
+/// that copy of the definitions on disk) as long as it lives. A file that cannot be read gives
+/// `None`.
+pub(crate) fn project_file_source(
+    definitions: PathBuf,
+    pin: Option<Arc<dyn std::any::Any + Send + Sync>>,
+) -> ChecksSource {
+    Arc::new(move || {
+        let _kept = &pin;
+        std::fs::read_to_string(definitions.join(PROJECT_FILE)).ok()
+    })
+}
+
 /// The queues of `project` as this process writes them (its writer, its remote authority, the
-/// links setting and the task graph now), for the fix-queue sink; `None` while the pools are off
-/// or the queues are not read in yet.
+/// links setting, the task graph now and the project's check declarations), for the fix-queue
+/// sink; `None` while the pools are off or the queues are not read in yet.
 pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
     let book = queue_book(cx)?;
     let writer = writer_of(project, cx).ok()?;
@@ -842,7 +868,8 @@ pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
         .with_remote(remote)
         .with_links(links_on)
         .with_fix_scope(fix_scope_on)
-        .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) })),
+        .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) }))
+        .with_checks(checks_source(project, cx)),
     )
 }
 
@@ -867,6 +894,7 @@ pub(crate) fn queues_source(
     let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
     let fix_scope_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope);
     let graph = tasks.then(|| task_graph(project, cx)).flatten();
+    let checks = checks_source(project, cx);
     Some(source_over(SourceParts {
         project: project.to_string(),
         writer,
@@ -876,6 +904,7 @@ pub(crate) fn queues_source(
         links_on,
         fix_scope_on,
         graph,
+        checks,
         scrub_slot,
     }))
 }
@@ -890,6 +919,8 @@ pub(crate) struct SourceParts {
     pub(crate) links_on: bool,
     pub(crate) fix_scope_on: bool,
     pub(crate) graph: Option<Arc<PickGraph>>,
+    /// The project's check declarations, as of when the source was made.
+    pub(crate) checks: Option<ChecksSource>,
     /// The slot of the item scrub, read on each call: a source made before the scrub is set
     /// scrubs from then on.
     pub(crate) scrub_slot: ItemScrubSlot,
@@ -906,6 +937,7 @@ pub(crate) fn source_over(parts: SourceParts) -> crate::self_healing::QueuesSour
         links_on,
         fix_scope_on,
         graph,
+        checks,
         scrub_slot,
     } = parts;
     Arc::new(move || {
@@ -929,7 +961,8 @@ pub(crate) fn source_over(parts: SourceParts) -> crate::self_healing::QueuesSour
             .with_remote(remote)
             .with_links(links_on)
             .with_fix_scope(fix_scope_on)
-            .with_tasks(tasks),
+            .with_tasks(tasks)
+            .with_checks(checks.clone()),
         )
     })
 }
@@ -976,6 +1009,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         .is_some()
         .then(|| opened_authority(&project, cx))
         .flatten();
+    let checks = checks_source(&project, cx);
     let queues = Queues::new(QueuesParts {
         project,
         writer,
@@ -987,7 +1021,8 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
     .with_remote(remote.clone())
     .with_links(links_on)
     .with_fix_scope(fix_scope_on)
-    .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) }));
+    .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) }))
+    .with_checks(checks);
     let may_attest = peer.may_attest_person();
     match command {
         QueueCommand::Push {
