@@ -246,6 +246,9 @@ pub struct HostedPlan {
     /// Whether the hosted setup is kept warm (`github_lanes.warm_setup`); [`HostedPlan::build`]
     /// leaves it off, since the setting is read by the caller.
     pub warm_setup: bool,
+    /// Whether the cache limits apply (`github_lanes.cache_limits`); [`HostedPlan::build`] leaves
+    /// it off, since the setting is read by the caller. Nothing reads it yet.
+    pub cache_limits: bool,
 }
 
 /// A reason a plan cannot be built.
@@ -644,7 +647,14 @@ impl HostedPlan {
                 .collect(),
             push_branches: Vec::new(),
             warm_setup: false,
+            cache_limits: false,
         })
+    }
+
+    /// This plan with the cache limits switch set (`github_lanes.cache_limits`).
+    pub fn with_cache_limits(mut self, cache_limits: bool) -> Self {
+        self.cache_limits = cache_limits;
+        self
     }
 
     /// This plan with the warm setup switch set (`github_lanes.warm_setup`).

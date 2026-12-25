@@ -43,6 +43,8 @@ fn settings(output_dir: Option<PathBuf>) -> TaskChecksSettings {
         flaky_parameterized: false,
         flaky_land_retries: 3,
         project_runs: false,
+        flaky_slices: false,
+        flaky_project_close: false,
     }
 }
 

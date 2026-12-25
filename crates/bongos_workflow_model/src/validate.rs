@@ -214,6 +214,9 @@ pub struct ValidationContext {
     pub spread_limit: Option<SpreadLimit>,
     /// Whether a spread branch may be an agent, program or `checks` node.
     pub spread_kinds: bool,
+    /// Whether a fan-out may place its branches beside the run's own worktree
+    /// (`workflows.fan_beside`). Nothing reads it yet.
+    pub fan_beside: bool,
 }
 
 /// The limit on a spread fan-out's declared width.
@@ -242,6 +245,7 @@ impl Default for ValidationContext {
             files: BTreeSet::new(),
             spread_limit: None,
             spread_kinds: true,
+            fan_beside: false,
         }
     }
 }

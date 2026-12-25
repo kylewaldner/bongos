@@ -2870,6 +2870,8 @@
     "run_reporting": true,
     // Whether a hosted project keeps a warm setup.
     "warm_setup": true,
+    // Whether hosted runs apply the cache limits. Off by default.
+    "cache_limits": false,
     // The headless setup of a hosted project. It names no repository or owner.
     "setup": {
       // Whether the setup runs without a window.
@@ -3019,6 +3021,8 @@
     // The most bytes one record entry may hold. A value outside 1024 to 1048576 is clamped
     // into that range.
     "record_limit_bytes": 65536,
+    // Whether a fan-out may place its branches beside the run's own worktree. Off by default.
+    "fan_beside": false,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
     "run_max_cost_usd": null,
@@ -3572,6 +3576,10 @@
     // Lets a run with no task run checks nodes that name a check set. Set false to give a
     // taskless checks node no verdict.
     "project_runs": true,
+    // Whether a check may be split into flaky slices. Off by default.
+    "flaky_slices": false,
+    // Whether closing a project runs the flaky registry close. Off by default.
+    "flaky_project_close": false,
   },
   "confinement": {
     // Run agent steps inside the sandbox (writes only to the job tree, scratch, declared
