@@ -33,7 +33,7 @@ use serde_json::{Value, json};
 use settings::Settings as _;
 
 use crate::broker::PoolBroker;
-use crate::queue_links::{Links, TasksSource};
+use crate::queue_links::{Links, TasksSource, given_scope};
 use crate::queues::{Queues, QueuesParts, RemoteQueues, state_name, system_clock};
 use crate::triggers::{FireOutcome, Firing, TriggerRecord, Triggers, TriggersCommand, stamp};
 use crate::{PoolsSettings, QueuesSettings, queue_book, trigger_book};
@@ -433,7 +433,7 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
                     fields,
                     unattended,
                     Links {
-                        scope: None,
+                        scope: given_scope(&areas, &paths),
                         before,
                         after,
                         stopped: false,
@@ -962,7 +962,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                         fields,
                         unattended,
                         Links {
-                            scope: None,
+                            scope: given_scope(&areas, &paths),
                             before,
                             after,
                             stopped: false,
