@@ -320,6 +320,7 @@ impl Machine<'_> {
         let loaded = || {
             Ok(Loaded {
                 enabled: true,
+                run_reporting: false,
                 hosted: self.fixture.hosted.clone(),
                 plan: self
                     .fixture

@@ -22,6 +22,7 @@ fn loaded() -> Loaded {
     let fixture = host_is_project();
     Loaded {
         enabled: true,
+        run_reporting: false,
         plan: fixture.build().unwrap(),
         hosted: fixture.hosted,
         options: PresenceOptions {
@@ -491,6 +492,20 @@ fn a_status_without_a_read_shows_no_live_count() {
     assert!(doc.get("live").is_none(), "{doc}");
 }
 
+#[test]
+fn the_status_document_carries_run_reporting() {
+    let mut loaded = loaded();
+    for on in [false, true] {
+        loaded.run_reporting = on;
+        let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+        assert_eq!(doc["run_reporting"], serde_json::json!(on), "{doc}");
+    }
+    // A status without the key reads as off.
+    let mut doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    doc.as_object_mut().unwrap().remove("run_reporting");
+    assert!(!doc["run_reporting"].as_bool().unwrap_or(false));
+}
+
 fn task_record(note: &str) -> Records {
     let mut records = Records::new();
     records.insert(
@@ -541,6 +556,7 @@ fn private_host_loaded() -> Loaded {
     let fixture = bongos_hosted_model::plan::fixtures::private_with_host();
     Loaded {
         enabled: true,
+        run_reporting: false,
         plan: fixture.build().unwrap(),
         hosted: fixture.hosted,
         options: PresenceOptions {

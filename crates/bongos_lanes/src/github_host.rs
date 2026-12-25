@@ -119,6 +119,10 @@ fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<Problem> {
     }
 }
 
+fn run_reporting(cx: &App) -> bool {
+    GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.run_reporting)
+}
+
 fn is_enabled(cx: &App) -> bool {
     GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.enabled)
 }
@@ -2554,6 +2558,26 @@ fn clear_pause(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     })
 }
 
+/// Whether a run with `state` is live: the engine holds it and it has not ended, as
+/// `run_failure` reads the state. A run the engine does not know (`None`) is not live.
+pub(crate) fn state_is_live(state: Option<&bongos_workflow_model::record::RunState>) -> bool {
+    state.is_some_and(|state| state.ended.is_none())
+}
+
+/// Whether the engine holds run `run` and it has not ended.
+pub fn run_is_live(run: &str, cx: &App) -> bool {
+    let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>() else {
+        return false;
+    };
+    let state = engine.lifecycle().state(run);
+    state_is_live(state.as_ref())
+}
+
+/// The answer of `github run-live`: the message is `{"live": <bool>}`.
+fn run_live_answer(run: &str, cx: &App) -> Value {
+    json!({ "message": json!({ "live": run_is_live(run, cx) }).to_string() })
+}
+
 /// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
 /// fresh from the remote. The answer's message is `{"cancel": <bool>}`. When it exists, the fans
 /// this job placed are ended too ([`crate::fan_seam::FanSeam::cancel_all_now`]); what of that
@@ -4961,6 +4985,12 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "evidence" => return evidence_read(repo, payload, cx),
         "healing" => return healing(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
+        "run-live" => {
+            let Some(run) = payload["run"].as_str() else {
+                return Task::ready(Err(anyhow!("github run-live names no run")));
+            };
+            return Task::ready(Ok(run_live_answer(run, cx)));
+        }
         "release" => return release_task(repo, payload, cx),
         "clear-pause" => return clear_pause(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
@@ -4968,8 +4998,9 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         _ => {}
     }
     let limits = api_limits(cx);
+    let reporting = run_reporting(cx);
     cx.background_spawn(async move {
-        let message = match run(&repo, &verb, &args, true, limits).await {
+        let message = match run(&repo, &verb, &args, true, reporting, limits).await {
             Ok(message) => message,
             // A report that found something failing: the text is the answer, the code its exit.
             Err(refusal) if refusal.report => {
@@ -5000,8 +5031,9 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         Err(error) => return Task::ready(Err(error)),
     };
     let limits = api_limits(cx);
+    let reporting = run_reporting(cx);
     cx.background_spawn(async move {
-        run(&repo, &verb, &rest, true, limits)
+        run(&repo, &verb, &rest, true, reporting, limits)
             .await
             .map_err(|refusal| {
                 anyhow::Error::new(if refusal.report {
@@ -5023,6 +5055,7 @@ async fn run(
     verb: &str,
     args: &[String],
     enabled: bool,
+    run_reporting: bool,
     limits: bongos_hosted::requirements_api::ApiLimits,
 ) -> Result<String, Refusal> {
     let local = in_transaction(repo).await;
@@ -5033,6 +5066,7 @@ async fn run(
             report: false,
         })?;
         loaded.limits = limits;
+        loaded.run_reporting = run_reporting;
         Some(loaded)
     } else {
         None
@@ -5258,6 +5292,7 @@ pub async fn load_at(
     let alerts = bongos_hosted::github_words::AlertsView::build(&hosted.alerts, alerts_record);
     Ok(Loaded {
         enabled,
+        run_reporting: false,
         hosted,
         plan,
         options,

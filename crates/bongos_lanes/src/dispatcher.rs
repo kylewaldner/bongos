@@ -430,6 +430,11 @@ pub trait JobEngine {
     fn run_workflow(&self, _run: &str) -> Option<String> {
         None
     }
+    /// The reason a cancel of the run named, when it named one (a cancel at the job time limit).
+    /// By default the engine knows of none.
+    fn cancel_reason(&self, _run: &str) -> Option<bongos_workflow_model::FailureReason> {
+        None
+    }
     /// The failing tests the run's checks nodes reported, one line each. By default the engine
     /// knows of none.
     fn failing_tests(&self, _run: &str) -> Vec<String> {
@@ -543,6 +548,10 @@ impl JobEngine for WorkflowEngine {
         self.lifecycle()
             .record(run)
             .map(|record| record.workflow.clone())
+    }
+
+    fn cancel_reason(&self, run: &str) -> Option<bongos_workflow_model::FailureReason> {
+        WorkflowEngine::cancel_reason(self, run)
     }
 
     fn failing_tests(&self, run: &str) -> Vec<String> {
