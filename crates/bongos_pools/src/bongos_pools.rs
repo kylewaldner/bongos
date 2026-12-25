@@ -594,12 +594,13 @@ pub fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
 /// The setting that turns pools, and with them their folders, on.
 const ENABLED_KEY: &str = "pools.enabled";
 
-/// Adds the `pools`, `queues` and `triggers` folders to `set` while `pools.enabled` is on in
-/// `settings`. Their validators read no process state.
+/// Adds the `pools`, `queues` and `triggers` folders and the name of the `pool-references` check
+/// to `set` while `pools.enabled` is on in `settings`. Their validators read no process state.
 pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     if !settings.bool_at(ENABLED_KEY, false) {
         return;
     }
+    set.add_check_name(POOL_REFERENCES);
     set.add_folder(POOLS_FOLDER, |path, text| {
         declaration_problems(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
     });

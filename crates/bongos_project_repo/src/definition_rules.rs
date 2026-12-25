@@ -8,6 +8,7 @@ use std::path::Path;
 use bongos_project_repo_model::{Problem, RelPath};
 
 use crate::landing_checks::{CheckKindParser, CheckRegistry, FolderValidator, WorkflowResolver};
+use crate::tree_checks::{TreeCheck, TreeFiles, TreeProblem};
 
 /// The folders of `definitions/` that other features own, each with the validator check 1 runs
 /// over its files, in the order they were added.
@@ -19,6 +20,7 @@ pub struct DefinitionRuleSet {
     /// The amending checks' names, each with the files under `definitions/` it may write.
     amending: Vec<(String, Vec<String>)>,
     workflows: Option<WorkflowResolver>,
+    tree_checks: Vec<TreeCheck>,
 }
 
 impl DefinitionRuleSet {
@@ -106,6 +108,31 @@ impl DefinitionRuleSet {
             .is_none_or(|resolver| resolver(name))
     }
 
+    /// Adds the check `name`, a function over the files of one tree.
+    pub fn add_tree_check(
+        &mut self,
+        name: &str,
+        run: impl Fn(&TreeFiles, &DefinitionRuleSet) -> Vec<TreeProblem> + Send + Sync + 'static,
+    ) {
+        self.tree_checks.push(TreeCheck {
+            name: name.to_string(),
+            run: std::sync::Arc::new(run),
+        });
+    }
+
+    /// The tree checks, in the order they were added.
+    pub fn tree_checks(&self) -> &[TreeCheck] {
+        &self.tree_checks
+    }
+
+    /// The problems every tree check finds in `files`, in the order the checks were added.
+    pub fn tree_problems(&self, files: &TreeFiles) -> Vec<TreeProblem> {
+        self.tree_checks
+            .iter()
+            .flat_map(|check| (check.run)(files, self))
+            .collect()
+    }
+
     /// The problems every validator of the folder that holds `path` (relative to `definitions/`)
     /// finds in its `bytes`; none for a file outside every folder.
     pub fn folder_file_problems(&self, path: &str, bytes: &[u8]) -> Vec<Problem> {
@@ -144,6 +171,7 @@ impl From<&CheckRegistry> for DefinitionRuleSet {
                 })
                 .collect(),
             workflows: registry.workflows.clone(),
+            tree_checks: Vec::new(),
         }
     }
 }
