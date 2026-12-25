@@ -1809,7 +1809,9 @@ async fn twelve_concurrent_adoptions_of_one_new_flake_file_one_entry_and_one_ite
         let state = fixture.state.clone();
         let queue = fixture.queue.clone();
         works.push(cx.spawn(move |mut cx| async move {
-            filer.work_owed(PROJECT, &state, rows, &queue, &mut cx).await
+            filer
+                .work_owed(PROJECT, &state, rows, &queue, &mut cx)
+                .await
         }));
         cx.run_until_parked();
     }

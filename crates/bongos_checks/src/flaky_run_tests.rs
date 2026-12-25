@@ -1440,8 +1440,7 @@ fn node_output(fx: &Fixture) -> serde_json::Value {
 }
 
 #[test]
-fn with_slices_on_a_new_flake_in_a_slice_passing_its_reruns_alone_clears_the_slice_with_the_note()
-{
+fn with_slices_on_a_new_flake_in_a_slice_passing_its_reruns_alone_clears_the_slice_with_the_note() {
     let fx = fixture(Some(REGISTRY));
     let failed = failed_shard(&fx, "3", &[INVOICE]);
     let (classified, asked) = classify_slices(&fx, true, &decl(), &failed, |params| {
@@ -1467,15 +1466,18 @@ fn with_slices_on_a_new_flake_in_a_slice_passing_its_reruns_alone_clears_the_sli
         .collect();
     assert_eq!(seen, expected);
     let stored = stored_failed(&fx);
-    assert_eq!(stored.verdict, Verdict::Fail, "the record's verdict stays a fail");
+    assert_eq!(
+        stored.verdict,
+        Verdict::Fail,
+        "the record's verdict stays a fail"
+    );
     let cleared = crate::workflow_node::cleared_verdict(&stored).expect("the slice is cleared");
     assert_eq!(cleared.note, "pass, 1 flaky (first-time flake, filed)");
     assert_eq!(cleared.tests, ["tests: billing::invoice (3)"]);
     let output = node_output(&fx);
     assert_eq!(output["verdict"], "pass", "{output}");
     assert_eq!(
-        output["summary"],
-        "1 of 1 checks passed; tests: pass, 1 flaky (first-time flake, filed)",
+        output["summary"], "1 of 1 checks passed; tests: pass, 1 flaky (first-time flake, filed)",
         "{output}"
     );
     assert_eq!(
@@ -1569,7 +1571,10 @@ fn with_slices_off_a_new_flake_in_a_slice_is_not_registered_and_not_rerun() {
         }
     );
     assert!(asked.is_empty(), "{asked:?}");
-    assert_eq!(crate::workflow_node::cleared_verdict(&stored_failed(&fx)), None);
+    assert_eq!(
+        crate::workflow_node::cleared_verdict(&stored_failed(&fx)),
+        None
+    );
     assert_eq!(node_output(&fx)["verdict"], "fail");
 }
 
@@ -1600,7 +1605,11 @@ fn with_slices_on_an_inconclusive_rerun_alone_leaves_the_test_unclassified_and_f
             unclassified("tip rerun was inconclusive"),
             "answer {n}"
         );
-        assert_eq!(asked.len(), 1, "answer {n}: an inconclusive test is not rerun further");
+        assert_eq!(
+            asked.len(),
+            1,
+            "answer {n}: an inconclusive test is not rerun further"
+        );
         assert!(base_asked(&asked).is_empty(), "answer {n}");
         assert_eq!(
             crate::workflow_node::cleared_verdict(&stored_failed(&fx)),

@@ -450,14 +450,7 @@ where
             return Some(tips);
         };
         let done = tips.reruns.get(key).map_or(0, Vec::len);
-        let params = rerun_params_for(
-            failed,
-            registry,
-            key,
-            next_index(done),
-            TreeKind::Tip,
-            None,
-        );
+        let params = rerun_params_for(failed, registry, key, next_index(done), TreeKind::Tip, None);
         let ran = rerun(
             params.clone(),
             record.started_by.clone(),
