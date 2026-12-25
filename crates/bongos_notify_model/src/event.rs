@@ -9,6 +9,10 @@ pub enum Source {
 }
 
 /// What a notification opens when the user clicks it.
+///
+/// Ids (inbox item names, run and node ids) must be non-empty. [`Target::url`]
+/// still returns a string for an empty id, but [`Target::from_url`] rejects
+/// it, so such a target does not round trip.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum Target {
     InboxItem(String),

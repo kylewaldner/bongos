@@ -59,6 +59,18 @@ fn failed_reason_keeps_first_line_only() {
     );
     assert_eq!(
         Undelivered::Failed("tab\there".to_string()).reason(),
-        "Delivery failed: tabhere"
+        "Delivery failed: tab here"
+    );
+    assert_eq!(
+        Undelivered::Failed("\n  \nsecond\u{7}".to_string()).reason(),
+        "Delivery failed: second"
+    );
+    assert_eq!(
+        Undelivered::Failed(" \t\u{7}".to_string()).reason(),
+        "Delivery failed"
+    );
+    assert_eq!(
+        Undelivered::Failed(String::new()).reason(),
+        "Delivery failed"
     );
 }

@@ -33,14 +33,23 @@ impl Undelivered {
             }
             Undelivered::CommandMissing => "The notification command is not installed".to_string(),
             Undelivered::Failed(message) => {
-                let first_line: String = message
-                    .split(['\n', '\r'])
-                    .next()
-                    .unwrap_or("")
+                let cleaned: String = message
                     .chars()
-                    .filter(|c| !c.is_control())
+                    .filter_map(|c| match c {
+                        '\n' | '\r' => Some(c),
+                        '\t' => Some(' '),
+                        c if c.is_control() => None,
+                        c => Some(c),
+                    })
                     .collect();
-                format!("Delivery failed: {first_line}")
+                let first_line = cleaned
+                    .split(['\n', '\r'])
+                    .map(str::trim)
+                    .find(|line| !line.is_empty());
+                match first_line {
+                    Some(line) => format!("Delivery failed: {line}"),
+                    None => "Delivery failed".to_string(),
+                }
             }
         }
     }

@@ -120,3 +120,23 @@ fn event_serde_json_round_trips() {
     let back: Event = serde_json::from_str(&serde_json::to_string(&event).unwrap()).unwrap();
     assert_eq!(back, event);
 }
+
+#[test]
+fn empty_ids_do_not_round_trip_or_panic() {
+    for target in [
+        Target::InboxItem(String::new()),
+        Target::Run(String::new()),
+        Target::Gate {
+            run: String::new(),
+            node: "n".to_string(),
+        },
+        Target::Gate {
+            run: "r".to_string(),
+            node: String::new(),
+        },
+    ] {
+        let url = target.url();
+        assert!(!url.is_empty());
+        assert_eq!(Target::from_url(&url), None, "{url}");
+    }
+}

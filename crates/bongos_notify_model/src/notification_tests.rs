@@ -146,10 +146,48 @@ fn secret_assignments_are_hidden() {
         "My_Token_2",
     ] {
         let body = format!("set {name}=hunter2 now");
-        assert_eq!(body_of(&body), "set [hidden] now", "{name}");
+        assert_eq!(
+            body_of(&body),
+            "set {name}=[hidden] now".replace("{name}", name)
+        );
     }
     assert_eq!(body_of("PATH=/usr/bin ok"), "PATH=/usr/bin ok");
     assert_eq!(body_of("a=b"), "a=b");
+    assert_eq!(body_of("a=1&b=2"), "a=1&b=2");
+}
+
+#[test]
+fn secret_assignments_in_odd_shapes_are_hidden() {
+    for (input, want) in [
+        ("url?access_token=abc123", "url?access_token=[hidden]"),
+        ("a=1&api_key=hunter2", "a=1&api_key=[hidden]"),
+        ("a=1&api_key=hunter2&b=2", "a=1&api_key=[hidden]&b=2"),
+        ("\"API_KEY=hunter2\"", "\"API_KEY=[hidden]\""),
+        ("'SECRET=x'", "'SECRET=[hidden]'"),
+        ("FOO=1,PASSWORD=x", "FOO=1,PASSWORD=[hidden]"),
+        ("--api-key=x", "--api-key=[hidden]"),
+        ("A=1;TOKEN=x;B=2", "A=1;TOKEN=[hidden];B=2"),
+    ] {
+        assert_eq!(body_of(input), want, "{input}");
+    }
+}
+
+#[test]
+fn invisible_characters_are_dropped_before_secret_detection() {
+    assert_eq!(body_of("gh\u{200B}p_abc123"), "[hidden]");
+    assert_eq!(body_of("API\u{2060}_KEY=x"), "API_KEY=[hidden]");
+    for c in [
+        '\u{200B}', '\u{200F}', '\u{202A}', '\u{202E}', '\u{2060}', '\u{2064}', '\u{2066}',
+        '\u{2069}', '\u{FEFF}', '\u{2028}', '\u{2029}', '\u{00AD}', '\u{061C}', '\u{180E}',
+    ] {
+        assert_eq!(body_of(&format!("a{c}b")), "ab", "{c:?}");
+    }
+}
+
+#[test]
+fn control_characters_are_dropped_before_blank_line_check() {
+    assert_eq!(body_of("\u{1b}\nreal"), "real");
+    assert_eq!(title_of("\u{200B}\r\nTitle"), "Title");
 }
 
 #[test]

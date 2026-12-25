@@ -76,20 +76,41 @@ impl Notification {
     }
 }
 
-/// First line, no control characters, secrets hidden, then truncated.
+/// Characters that are invisible or break lines in ways a terminal or
+/// notification daemon may honor: Unicode format and separator characters.
+fn is_invisible(c: char) -> bool {
+    matches!(
+        c,
+        '\u{200B}'..='\u{200F}'
+            | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{FEFF}'
+            | '\u{2028}'
+            | '\u{2029}'
+            | '\u{00AD}'
+            | '\u{061C}'
+            | '\u{180E}'
+    )
+}
+
+/// First non-blank line, no control or invisible characters, secrets hidden,
+/// then truncated. Characters are dropped first so they cannot split a secret
+/// or fake a blank line.
 fn clean(raw: &str, limit: usize) -> String {
-    let line = raw
-        .split(['\n', '\r'])
-        .find(|line| !line.trim().is_empty())
-        .unwrap_or("");
-    let line: String = line
+    let stripped: String = raw
         .chars()
         .filter_map(|c| match c {
+            '\n' | '\r' => Some(c),
             '\t' => Some(' '),
-            c if c.is_control() => None,
+            c if c.is_control() || is_invisible(c) => None,
             c => Some(c),
         })
         .collect();
+    let line = stripped
+        .split(['\n', '\r'])
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("");
     let redacted = redact_long_runs(&redact_tokens(line.trim()));
     truncate(redacted.trim(), limit)
 }
@@ -126,9 +147,7 @@ fn redact_tokens(text: &str) -> String {
 }
 
 fn redact_word(word: &str) -> String {
-    if is_secret_assignment(word) {
-        return HIDDEN.to_string();
-    }
+    let word = redact_assignments(word);
     let hit = SECRET_PREFIXES
         .iter()
         .flat_map(|prefix| word.match_indices(prefix).map(|(at, _)| at))
@@ -141,20 +160,52 @@ fn redact_word(word: &str) -> String {
         .min();
     match hit {
         Some(at) => format!("{}{HIDDEN}", &word[..at]),
-        None => word.to_string(),
+        None => word,
     }
 }
 
-fn is_secret_assignment(word: &str) -> bool {
-    let Some((name, _value)) = word.split_once('=') else {
-        return false;
-    };
-    let name = name.trim_start_matches('-');
-    if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
-        return false;
-    }
-    let upper = name.to_ascii_uppercase();
+fn is_name_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+}
+
+fn is_value_end(c: char) -> bool {
+    matches!(c, '&' | ',' | ';' | '"' | '\'' | '`')
+}
+
+fn is_secret_name(name: &str) -> bool {
+    let upper = name.to_ascii_uppercase().replace('-', "_");
     SECRET_NAME_PARTS.iter().any(|part| upper.contains(part))
+}
+
+/// For every `=` whose preceding name looks secret (`api_key`, `--api-key`,
+/// `TOKEN`), replace the value after it with the hidden marker. The value
+/// ends at `&`, `,`, `;`, a quote or the end of the word.
+fn redact_assignments(word: &str) -> String {
+    let mut out = String::with_capacity(word.len());
+    let mut copied = 0;
+    let mut scan = 0;
+    while let Some(offset) = word[scan..].find('=') {
+        let eq = scan + offset;
+        scan = eq + 1;
+        let name_len: usize = word[copied..eq]
+            .chars()
+            .rev()
+            .take_while(|&c| is_name_char(c))
+            .map(char::len_utf8)
+            .sum();
+        if name_len == 0 || !is_secret_name(&word[eq - name_len..eq]) {
+            continue;
+        }
+        let value_end = word[scan..]
+            .find(is_value_end)
+            .map_or(word.len(), |at| scan + at);
+        out.push_str(&word[copied..scan]);
+        out.push_str(HIDDEN);
+        copied = value_end;
+        scan = value_end;
+    }
+    out.push_str(&word[copied..]);
+    out
 }
 
 /// Hide any run of 32 or more base64 or hex characters (plus trailing `=`).
