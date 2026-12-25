@@ -257,6 +257,7 @@ members = [
     "crates/bongos_net",
     "crates/bongos_notes_model",
     "crates/bongos_notify_linux",
+    "crates/bongos_notify_macos",
     "crates/bongos_notify_model",
     "crates/bongos_notion",
     "crates/bongos_notion_model",
@@ -606,6 +607,7 @@ bongos_window = { path = "crates/bongos_window" }
 bongos_net = { path = "crates/bongos_net" }
 bongos_notes_model = { path = "crates/bongos_notes_model" }
 bongos_notify_linux = { path = "crates/bongos_notify_linux" }
+bongos_notify_macos = { path = "crates/bongos_notify_macos" }
 bongos_notify_model = { path = "crates/bongos_notify_model" }
 bongos_notion = { path = "crates/bongos_notion" }
 bongos_notion_model = { path = "crates/bongos_notion_model" }
@@ -801,6 +803,7 @@ nanoid = "0.4"
 nix = "0.29"
 nucleo = "0.5"
 num-format = "0.4.4"
+block2 = { version = "0.6", default-features = false, features = ["std"] }
 objc = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3.2", default-features = false, features = [
