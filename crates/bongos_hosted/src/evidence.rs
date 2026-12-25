@@ -6,10 +6,11 @@
 //!
 //! - [`build`] renders the record from a plain [`EvidenceInput`]: the run's facts (run id,
 //!   workflow, task, failure reason and class, failed node, stop item, the text of its
-//!   `run.toml`) and the newest lines of its `events.jsonl` that fit `evidence_max_kib`. The
-//!   oldest events are dropped first; `events_dropped` says how many (0 when none) and a comment
-//!   line in `events` marks the gap. When the facts alone pass the cap, they are cut (at char
-//!   boundaries, in a fixed order) and `truncated` names the fields that were cut.
+//!   `run.toml`, the failing tests of its checks nodes) and the newest lines of its
+//!   `events.jsonl` that fit `evidence_max_kib`. The oldest events are dropped first;
+//!   `events_dropped` says how many (0 when none) and a comment line in `events` marks the gap.
+//!   When the facts alone pass the cap, they are cut (at char boundaries, in a fixed order, the
+//!   failing tests last) and `truncated` names the fields that were cut.
 //! - [`Scrub`] runs last, over every string of the rendered record: each secret value the job
 //!   holds reads `<secret>`, also in its TOML-escaped and JSON-escaped forms, and, when the
 //!   hosted settings name a `workflow_host`, every private repository (the project repository
@@ -24,6 +25,7 @@
 use crate::progress::WriteResult;
 use crate::scrub::toml_escape;
 pub use crate::scrub::{SECRET, Scrub};
+use bongos_hosted_model::healing::{ITEM_TESTS_CAP, TEST_LINE_CHARS};
 
 /// The start of the name of an evidence record, `evidence-<run id>`, under `hosted/`.
 pub const EVIDENCE_PREFIX: &str = "evidence-";
@@ -73,6 +75,10 @@ pub struct EvidenceInput {
     /// The lines of the run's `events.jsonl`, oldest first, each without its newline. Blank
     /// lines are not events and are left out.
     pub events: Vec<String>,
+    /// The failing test lines of the run's checks nodes, one each (empty with
+    /// `github_lanes.run_reporting` off). The record lists them as `failing_tests`, capped like a
+    /// filed item's, with `failing_tests_more` for the lines left out; with none it has neither.
+    pub failing_tests: Vec<String>,
 }
 
 /// The fact fields in the order the record lists them.
@@ -91,6 +97,9 @@ const FACTS: [&str; 8] = [
 /// first, the run id last.
 const CUT_ORDER: [usize; 8] = [7, 3, 5, 6, 2, 1, 4, 0];
 
+/// The key of the failing test lines, cut after every fact.
+const TESTS_KEY: &str = "failing_tests";
+
 impl EvidenceInput {
     fn facts(&self) -> [&str; 8] {
         [
@@ -106,11 +115,47 @@ impl EvidenceInput {
     }
 }
 
+/// The failing test lines a record keeps: the first [`ITEM_TESTS_CAP`], each cut at
+/// [`TEST_LINE_CHARS`] characters (never inside a replaced value) with `...` after the cut, and
+/// how many were left out, as [`bongos_hosted_model::healing::cap_tests`] keeps them for an item.
+fn capped_tests(scrub: &Scrub, lines: &[String]) -> (Vec<String>, u32) {
+    let mut kept = Vec::new();
+    let mut more = 0u32;
+    for line in lines {
+        if kept.len() == ITEM_TESTS_CAP {
+            more = more.saturating_add(1);
+            continue;
+        }
+        kept.push(match line.char_indices().nth(TEST_LINE_CHARS) {
+            Some((at, _)) => format!("{}...", cut(scrub, line, at)),
+            None => line.clone(),
+        });
+    }
+    (kept, more)
+}
+
 /// The record before the scrub.
-fn render(facts: &[&str; 8], truncated: &[&str], events: &[&str], dropped: usize) -> String {
+fn render(
+    facts: &[&str; 8],
+    tests: &[&str],
+    tests_more: u32,
+    truncated: &[&str],
+    events: &[&str],
+    dropped: usize,
+) -> String {
     let mut out = String::new();
     for (key, value) in FACTS.iter().zip(facts) {
         out.push_str(&format!("{key} = \"{}\"\n", toml_escape(value)));
+    }
+    if !tests.is_empty() || tests_more > 0 {
+        out.push_str(&format!("{TESTS_KEY} = [\n"));
+        for test in tests {
+            out.push_str(&format!("    \"{}\",\n", toml_escape(test)));
+        }
+        out.push_str("]\n");
+        if tests_more > 0 {
+            out.push_str(&format!("{TESTS_KEY}_more = {tests_more}\n"));
+        }
     }
     let truncated: Vec<String> = truncated.iter().map(|key| format!("\"{key}\"")).collect();
     out.push_str(&format!("truncated = [{}]\n", truncated.join(", ")));
@@ -137,7 +182,7 @@ fn cut<'a>(scrub: &Scrub, value: &'a str, at: usize) -> &'a str {
 
 /// The evidence record of `input`, scrubbed by `scrub`, never longer than `max_kib` KiB (1024
 /// bytes each; below 1 reads as 1). It keeps the newest events that fit, and cuts the facts only
-/// when they alone do not fit.
+/// when they alone do not fit, the failing tests last.
 pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
     let cap = max_kib.max(1) as usize * 1024;
     let events: Vec<&str> = input
@@ -147,10 +192,22 @@ pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
         .filter(|line| !line.trim().is_empty())
         .collect();
     let mut facts = input.facts();
+    let (tests, tests_more) = capped_tests(scrub, &input.failing_tests);
+    let tests: Vec<&str> = tests.iter().map(String::as_str).collect();
+    let all_tests = tests.len();
     // The `truncated` list holds field names only: it is added after the scrub, so a secret
-    // or repository name that matches a field name never changes it.
-    let finished = |facts: &[&str; 8], truncated: &[&str], dropped: usize| {
-        let scrubbed = scrub.document(&render(facts, &[], &events[dropped..], dropped));
+    // or repository name that matches a field name never changes it. `kept` is how many of the
+    // failing test lines are kept; the rest count in `failing_tests_more`.
+    let finished_with = |facts: &[&str; 8], kept: usize, truncated: &[&str], dropped: usize| {
+        let more = tests_more.saturating_add(u32::try_from(all_tests - kept).unwrap_or(u32::MAX));
+        let scrubbed = scrub.document(&render(
+            facts,
+            &tests[..kept],
+            more,
+            &[],
+            &events[dropped..],
+            dropped,
+        ));
         if truncated.is_empty() {
             return scrubbed;
         }
@@ -160,6 +217,9 @@ pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
             &format!("\ntruncated = [{}]\n", names.join(", ")),
             1,
         )
+    };
+    let finished = |facts: &[&str; 8], truncated: &[&str], dropped: usize| {
+        finished_with(facts, all_tests, truncated, dropped)
     };
     let fits = |text: &String| text.len() <= cap;
 
@@ -219,6 +279,21 @@ pub fn build(input: &EvidenceInput, scrub: &Scrub, max_kib: u32) -> String {
         }
         facts[index] = prefix(lo);
         return finished(&facts, &truncated, all);
+    }
+    // Every fact is empty and the failing tests still pass the cap: keep the first lines that
+    // fit (none kept fits, as the frame alone is far below 1 KiB).
+    if all_tests > 0 && !fits(&finished(&facts, &truncated, all)) {
+        truncated.push(TESTS_KEY);
+        let (mut lo, mut hi) = (0, all_tests);
+        while hi - lo > 1 {
+            let mid = lo + (hi - lo) / 2;
+            if fits(&finished_with(&facts, mid, &truncated, all)) {
+                lo = mid;
+            } else {
+                hi = mid;
+            }
+        }
+        return finished_with(&facts, lo, &truncated, all);
     }
     // Every fact is empty: the frame alone is far below 1 KiB.
     finished(&facts, &truncated, all)
