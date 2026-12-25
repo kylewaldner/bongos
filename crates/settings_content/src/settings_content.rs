@@ -1830,7 +1830,7 @@ pub struct TaskBuilderSettingsContent {
     /// What to do with a proposal written as a text file by a chat. `accept` reads it, shows it
     /// and waits for you to apply it; `refuse` rejects it with an error.
     ///
-    /// Default: accept
+    /// Default: refuse
     pub chat_text_proposals: Option<ChatTextProposals>,
 }
 
@@ -1841,9 +1841,9 @@ pub struct TaskBuilderSettingsContent {
 #[serde(rename_all = "snake_case")]
 pub enum ChatTextProposals {
     /// Read the proposal, show it and wait for you to apply it.
-    #[default]
     Accept,
     /// Reject the proposal with an error.
+    #[default]
     Refuse,
 }
 
