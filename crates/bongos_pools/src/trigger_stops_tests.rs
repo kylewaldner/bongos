@@ -48,6 +48,56 @@ pub(crate) fn set_project_writes(cx: &mut TestAppContext, on: bool) {
     });
 }
 
+/// Sets `github_lanes.run_reporting` in the settings the gates read (after
+/// [`set_project_writes`] made the store).
+pub(crate) fn set_run_reporting(cx: &mut TestAppContext, on: bool) {
+    cx.update(|cx| {
+        if bongos_project_repo::GithubLanesSettings::try_get(cx).is_none() {
+            bongos_project_repo::GithubLanesSettings::register(cx);
+        }
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.github_lanes.get_or_insert_default().run_reporting = Some(on);
+            });
+        });
+    });
+}
+
+/// Makes the stop sink a recording one that fails while `fail` is set.
+pub(crate) fn set_switch_sink(
+    seen: &Seen,
+    fail: &Arc<std::sync::atomic::AtomicBool>,
+    cx: &mut TestAppContext,
+) {
+    let (seen, fail) = (seen.clone(), fail.clone());
+    cx.update(|cx| {
+        bongos_lanes::github_host::set_stop_sink(
+            Rc::new(move |_, _, _, _| {
+                Some(Box::new(SwitchSink {
+                    seen: seen.clone(),
+                    fail: fail.clone(),
+                }) as Box<dyn StopSink + Send>)
+            }),
+            cx,
+        )
+    });
+}
+
+struct SwitchSink {
+    seen: Seen,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StopSink for SwitchSink {
+    fn file(&mut self, stop: &StopFacts) -> Result<Filed, String> {
+        Recording {
+            seen: self.seen.clone(),
+            fail: self.fail.load(std::sync::atomic::Ordering::SeqCst),
+        }
+        .file(stop)
+    }
+}
+
 /// Makes the stop sink a recording one into `seen`, and counts the sinks asked for, with the
 /// project each was asked for.
 pub(crate) fn set_recording_sink(seen: &Seen, cx: &mut TestAppContext) -> Arc<Mutex<Vec<String>>> {
@@ -97,6 +147,7 @@ fn gate(seen: &Seen, healing: bool, project_writes: bool, fail: bool) -> StopGat
             }) as Box<dyn StopSink + Send>
         }),
         project_writes,
+        time_limits: false,
     }
 }
 
@@ -108,6 +159,8 @@ fn failed(run: &str, failure: &str) -> FailedRun {
         failure: Some(failure.to_string()),
         trigger: "nightly".to_string(),
         lane_claimed: false,
+        hosted_run: None,
+        time_limits: false,
     }
 }
 
@@ -290,22 +343,37 @@ fn the_hosted_pass_files_its_own_failed_trigger_run_once() {
     let own = BTreeSet::from([1, 3]);
     let mut done = BTreeSet::new();
 
-    let filed = file_failed_pass_runs(&runs, &own, &mut done, "nightly", || {
-        gate(&seen, true, true, false)
-    });
+    let filed = file_failed_pass_runs(
+        &runs,
+        &own,
+        &mut done,
+        &mut BTreeSet::new(),
+        "nightly",
+        || gate(&seen, true, true, false),
+    );
     assert_eq!(filed.len(), 1);
-    let again = file_failed_pass_runs(&runs, &own, &mut done, "nightly", || {
-        gate(&seen, true, true, false)
-    });
+    let again = file_failed_pass_runs(
+        &runs,
+        &own,
+        &mut done,
+        &mut BTreeSet::new(),
+        "nightly",
+        || gate(&seen, true, true, false),
+    );
     assert!(again.is_empty(), "once per run");
     let recorded = seen.lock().unwrap().clone();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].run.as_deref(), Some("1"));
 
     let mut other = BTreeSet::new();
-    let off = file_failed_pass_runs(&runs, &own, &mut other, "nightly", || {
-        gate(&seen, true, false, false)
-    });
+    let off = file_failed_pass_runs(
+        &runs,
+        &own,
+        &mut other,
+        &mut BTreeSet::new(),
+        "nightly",
+        || gate(&seen, true, false, false),
+    );
     assert!(off.is_empty(), "project writes off");
 }
 
@@ -365,4 +433,47 @@ fn the_commit_hosted_settings_are_read_from_the_github_file() {
     assert_eq!(on.self_healing.queue.as_deref(), Some("fixes"));
     assert!(crate::participant::hosted_settings_of(None).is_none());
     assert!(crate::participant::hosted_settings_of(Some("schema = [")).is_none());
+}
+
+fn limited(failure: &str) -> FailedRun {
+    FailedRun {
+        time_limits: true,
+        hosted_run: Some("77".to_string()),
+        ..failed("r", failure)
+    }
+}
+
+// With the setting on a time limit is a stop about the hosted run; every other automatic reason
+// still is not, and a lane's claim still leaves those to the give-back.
+#[test]
+fn only_the_time_limit_is_filed_among_the_automatic_reasons() {
+    let facts = stop_facts(&limited("job time limit reached")).unwrap();
+    assert_eq!(
+        facts.reason,
+        bongos_hosted_model::healing::TIME_LIMIT_REASON
+    );
+    assert_eq!(facts.extra.subject.as_deref(), Some("hosted-run:77"));
+    let mut plain = limited("job-time-limit");
+    plain.hosted_run = None;
+    assert_eq!(
+        stop_facts(&plain).unwrap().extra.subject.as_deref(),
+        Some("run:r")
+    );
+    let mut claimed = limited("job time limit");
+    claimed.lane_claimed = true;
+    assert!(stop_facts(&claimed).is_some(), "a lane never files it");
+    for failure in ["cancelled", "usage limit", "runner lost", "stalled"] {
+        assert!(stop_facts(&limited(failure)).is_none(), "{failure}");
+        let mut claimed = limited(failure);
+        claimed.lane_claimed = true;
+        assert!(stop_facts(&claimed).is_none(), "{failure}");
+    }
+}
+
+// With the setting off a time limit is not filed.
+#[test]
+fn a_time_limit_is_not_filed_with_the_setting_off() {
+    let mut off = limited("job time limit reached");
+    off.time_limits = false;
+    assert!(stop_facts(&off).is_none());
 }

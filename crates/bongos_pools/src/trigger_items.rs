@@ -155,6 +155,14 @@ impl Triggers {
             failure: engine.run_failure(run),
             trigger,
             lane_claimed: self.hosted_role() == crate::HostedRole::Lane,
+            hosted_run: (self.hosted_role() != crate::HostedRole::Unhosted)
+                .then(|| std::env::var(bongos_hosted_model::note::RUN_ID_ENV).ok())
+                .flatten(),
+            time_limits: false,
+        };
+        let failed = crate::trigger_stops::FailedRun {
+            time_limits: crate::trigger_stops::run_reporting(cx),
+            ..failed
         };
         if crate::trigger_stops::stop_facts(&failed).is_none() {
             return;

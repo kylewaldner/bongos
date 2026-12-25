@@ -355,6 +355,20 @@ pub fn claimed_run_ids(records: &Records) -> BTreeSet<String> {
         .collect()
 }
 
+/// The task each hosted run id named by a task claim holds (the first task by name when two
+/// claims name one run).
+pub fn claimed_run_tasks(records: &Records) -> BTreeMap<String, String> {
+    let mut tasks = BTreeMap::new();
+    for claim in hosted_claims(records) {
+        if let Some(run) = claim.run {
+            tasks
+                .entry(run.run_id)
+                .or_insert_with(|| claim.task.to_string());
+        }
+    }
+    tasks
+}
+
 fn hosted_claims(records: &Records) -> Vec<HostedClaim<'_>> {
     let mut claims: Vec<HostedClaim> = records
         .iter()
