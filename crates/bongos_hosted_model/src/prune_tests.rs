@@ -49,6 +49,7 @@ fn declared(profile: &str, name: &str, keyed: bool, keep: Option<u32>) -> PlanCa
             writer: None,
             keep,
             budget: CacheBudget::First,
+            key_toolchain: Vec::new(),
         }),
     }
 }
