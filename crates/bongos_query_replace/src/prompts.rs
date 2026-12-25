@@ -255,7 +255,7 @@ pub fn edit_replacement(
 
 /// The text that starts the FROM: the region when it is within one line, else the word at the
 /// cursor.
-fn seed(editor: &Editor, cx: &mut App) -> Option<String> {
+pub(crate) fn seed(editor: &Editor, cx: &mut App) -> Option<String> {
     let snapshot = editor.buffer().read(cx).snapshot(cx);
     let display = editor.display_snapshot(cx);
     let selection = editor.selections.newest::<MultiBufferOffset>(&display);
