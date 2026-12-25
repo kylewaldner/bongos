@@ -2118,3 +2118,101 @@ fn fan_out_size_refusals() {
     let sized = auto_text("spread = true, max_width = 4, size = \"items\", min_per_branch = 2");
     assert_no_errors(&sized);
 }
+
+const BESIDE_NODE: &str = "\n[nodes.perf]\nkind = \"agent\"\nprompt = \"review.md\"\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"test\" }]\n";
+
+fn beside_context() -> ValidationContext {
+    ValidationContext {
+        fan_beside: true,
+        ..context()
+    }
+}
+
+/// The valid fixture with a spread fan beside `keys` and the `perf` node appended with `perf`.
+fn beside_text(keys: &str, perf: &str) -> String {
+    let text = mutate("width = 8", &format!("width = 8, spread = true, {keys}"));
+    format!("{text}{perf}")
+}
+
+#[test]
+fn fan_out_beside_parses_and_defaults_empty() {
+    let old = parse(&mutate("width = 8", "width = 8")).unwrap();
+    let fan_out = old.node("plan").unwrap().routes[0]
+        .fan_out
+        .as_ref()
+        .unwrap();
+    assert!(fan_out.beside.is_empty());
+
+    let sided = parse(&beside_text("beside = [\"perf\"]", BESIDE_NODE)).unwrap();
+    let fan_out = sided.node("plan").unwrap().routes[0]
+        .fan_out
+        .as_ref()
+        .unwrap();
+    assert_eq!(fan_out.beside, ["perf"]);
+    let text = beside_text("beside = [\"perf\"]", BESIDE_NODE);
+    let found = diagnostics_with(&text, &beside_context());
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn fan_out_beside_is_refused_when_the_setting_is_off() {
+    let text = beside_text("beside = [\"perf\"]", BESIDE_NODE);
+    assert!(!ValidationContext::default().fan_beside);
+    assert_error(
+        &text,
+        Some("plan"),
+        "fan_out = { over = \"items\"",
+        "fan_out.beside is not turned on (workflows.fan_beside)",
+    );
+}
+
+#[test]
+fn fan_out_beside_needs_a_spread_fan() {
+    let text = mutate("width = 8", "width = 8, beside = [\"perf\"]") + BESIDE_NODE;
+    assert_error_with(
+        &text,
+        &beside_context(),
+        Some("plan"),
+        "fan_out = { over = \"items\"",
+        "fan_out.beside needs a spread fan",
+    );
+}
+
+#[test]
+fn fan_out_beside_refuses_the_fans_own_target() {
+    let text = beside_text("beside = [\"implement_item\"]", "");
+    assert_error_with(
+        &text,
+        &beside_context(),
+        Some("plan"),
+        "fan_out = { over = \"items\"",
+        "is the fan's own `to`",
+    );
+}
+
+#[test]
+fn fan_out_beside_refuses_a_different_join() {
+    let perf = BESIDE_NODE.replace("to = \"test\"", "to = \"gather\"");
+    let gather = "\n[nodes.gather]\nkind = \"program\"\njoin = { wait = \"all\" }\nscript = \"run_tests.py\"\nlanguage = \"python\"\npermissions = { commands = [\"cargo\"], network = [], mcp = [] }\noutput = { status = { type = \"text\" } }\nroutes = [{ to = \"review\" }]\n";
+    let text = beside_text("beside = [\"perf\"]", &format!("{perf}{gather}"));
+    assert_error_with(
+        &text,
+        &beside_context(),
+        Some("plan"),
+        "fan_out = { over = \"items\"",
+        "side node 'perf' joins 'gather', the fan joins 'test'",
+    );
+}
+
+#[test]
+fn a_fan_out_inside_a_side_branch_is_refused() {
+    let perf = "\n[nodes.perf]\nkind = \"agent\"\nprompt = \"review.md\"\noutput = { items = { type = \"list\", of = \"text\" } }\nroutes = [{ fan_out = { over = \"items\", to = \"implement_item\", width = 2 } }]\n";
+    let text = beside_text("beside = [\"perf\"]", perf);
+    assert_error_with(
+        &text,
+        &beside_context(),
+        Some("perf"),
+        "width = 2",
+        "a fan-out inside a branch of fan-out 'plan' is not supported in v1",
+    );
+}

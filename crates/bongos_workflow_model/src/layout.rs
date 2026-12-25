@@ -156,6 +156,9 @@ pub fn layout(definition: &Definition, state: &RunState) -> GraphLayout {
             }
             if let Some(fan_out) = &route.fan_out {
                 push(&fan_out.to, format!("each {}", fan_out.over));
+                for side in &fan_out.beside {
+                    push(side, "beside".to_string());
+                }
             }
             if let (Some(_), Some(on_bound)) = (route.max_passes, &route.on_bound)
                 && on_bound != "fail"
