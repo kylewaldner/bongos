@@ -367,3 +367,115 @@ async fn subscriptions_survive_a_writer_move_with_no_refused_request(cx: &mut Te
         ]
     );
 }
+
+// A local subscriber of every topic (`None`) does not hear a notify, as on the wire.
+#[gpui::test]
+async fn a_subscriber_of_every_topic_does_not_hear_a_notify(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = fixture();
+    let host = start_writer(&fixture, true, cx);
+    let client = fixture.connect(ClientKind::Window, cx);
+    let mut every_event = client.subscribe(None).unwrap();
+    synced(&client).await;
+
+    let server = host.server().unwrap();
+    server.notifications().broadcast(event("first"));
+    server.broadcast(&HostEvent::Notice {
+        text: "marker".to_string(),
+    });
+    assert_eq!(
+        every_event.next().await,
+        Some(HostEvent::Notice {
+            text: "marker".to_string()
+        })
+    );
+}
+
+// A subscriber added after the old connection closed for a move and before the next request
+// reconnects: `subscribe` succeeds and the new connection carries the union.
+#[gpui::test]
+async fn subscribing_between_a_move_and_the_reconnect_succeeds(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let socket = root.path().join("moving.sock");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let (subscribes, received) = std::sync::mpsc::channel::<(u8, Vec<HostTopic>)>();
+    let fake = std::thread::spawn(move || {
+        for connection in 1..=2u8 {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let welcome = ServerMessage::Welcome {
+                protocol: PROTOCOL_VERSION,
+                bongos_version: VERSION.to_string(),
+                writer_pid: 1,
+                mode: HostMode::Window,
+                generation: 0,
+            };
+            (&stream)
+                .write_all(&encode_line(&welcome).unwrap())
+                .unwrap();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 {
+                    break;
+                }
+                match serde_json::from_str::<ClientMessage>(&line).unwrap() {
+                    ClientMessage::Subscribe { topics } => {
+                        subscribes.send((connection, topics)).unwrap();
+                        if connection == 1 {
+                            let moving = ServerMessage::Event {
+                                event: HostEvent::WriterMoving { to_pid: 2 },
+                            };
+                            (&stream).write_all(&encode_line(&moving).unwrap()).unwrap();
+                            stream.shutdown(std::net::Shutdown::Both).unwrap();
+                            break;
+                        }
+                    }
+                    ClientMessage::Request { id, .. } => {
+                        let reply = ServerMessage::Reply {
+                            id,
+                            result: HostResult::Ok(serde_json::Value::Null),
+                        };
+                        (&stream).write_all(&encode_line(&reply).unwrap()).unwrap();
+                        return;
+                    }
+                    ClientMessage::Hello { .. } => {}
+                }
+            }
+        }
+    });
+    let options = ClientOptions::new(ClientKind::Window, VERSION, root.path().join("host.log"));
+    let client = HostClient::connect(&socket, options, cx.executor()).unwrap();
+    let _state = client.subscribe(Some(vec![HostTopic::State])).unwrap();
+    wait_for(cx, |_| client.is_closed());
+    let _notifications = client
+        .subscribe(Some(vec![HostTopic::Notifications]))
+        .expect("subscribing while the writer moves does not fail");
+
+    synced(&client).await;
+    fake.join().unwrap();
+    let guard = Duration::from_secs(30);
+    let mut sent = Vec::new();
+    while let Ok(message) = received.recv_timeout(guard) {
+        sent.push(message);
+        if sent.len() == 2 {
+            break;
+        }
+    }
+    assert_eq!(
+        sent,
+        vec![
+            (1, vec![HostTopic::State, HostTopic::Writer]),
+            (
+                2,
+                vec![
+                    HostTopic::State,
+                    HostTopic::Writer,
+                    HostTopic::Notifications
+                ]
+            ),
+        ]
+    );
+}
