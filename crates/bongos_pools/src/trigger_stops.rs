@@ -223,8 +223,10 @@ fn file_pass_runs(
                     "triggers: filing the failed run {} of trigger {trigger}: {error}",
                     run.id
                 );
-                seen.remove(&run.id);
-                unfiled.insert(run.id);
+                if failed.time_limits {
+                    seen.remove(&run.id);
+                    unfiled.insert(run.id);
+                }
             }
         }
     }

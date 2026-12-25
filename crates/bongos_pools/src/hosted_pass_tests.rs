@@ -1389,6 +1389,26 @@ mod fix_queue_pass {
         assert_eq!(remote.body(&key), None, "deleted once filed");
     }
 
+    // With run reporting off a sink error keeps nothing: the firing record is deleted as before.
+    #[gpui::test]
+    fn a_failed_filing_keeps_nothing_with_run_reporting_off(cx: &mut gpui::TestAppContext) {
+        let seen = crate::trigger_stops_tests::Seen::default();
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::trigger_stops_tests::set_switch_sink(&seen, &fail, cx);
+        crate::trigger_stops_tests::set_project_writes(cx, true);
+        crate::trigger_stops_tests::set_run_reporting(cx, false);
+        let remote = Arc::new(FakeRemote::default());
+        claimed_firing(&remote, "nightly", 42);
+        let runs = vec![super::run(42, "completed", Some("failure"))];
+        trigger_pass(&remote, runs, cx);
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(
+            remote.body(&bongos_hosted::triggers::firing_key("nightly-42")),
+            None,
+            "nothing is kept"
+        );
+    }
+
     // A trigger run a task claim names is filed with its task when it timed out, and not when it
     // failed otherwise.
     #[gpui::test]

@@ -160,14 +160,14 @@ impl Triggers {
                 .flatten(),
             time_limits: false,
         };
-        let gate = source(cx);
         let failed = crate::trigger_stops::FailedRun {
-            time_limits: gate.time_limits,
+            time_limits: crate::trigger_stops::run_reporting(cx),
             ..failed
         };
         if crate::trigger_stops::stop_facts(&failed).is_none() {
             return;
         }
+        let gate = source(cx);
         if !gate.project_writes || gate.sink.is_none() {
             return;
         }
