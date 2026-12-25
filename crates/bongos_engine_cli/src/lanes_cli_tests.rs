@@ -2592,6 +2592,7 @@ fn cache_key_answer() -> Value {
             ..KeyedCacheRequest::default()
         }],
         quota_bytes: 0,
+        write_roots: None,
     };
     json!({ "request": serde_json::to_value(request).unwrap() })
 }

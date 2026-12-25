@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use bongos_hosted_model::cache_paths::{Refusal, Roots};
+use bongos_hosted_model::cache_paths::{CACHE_MARKER, Refusal, Roots};
 
 use crate::cache_place::*;
 use crate::cache_words::{KeyRequest, KeyedCacheRequest, RepositoryFailure};
@@ -14,7 +14,7 @@ struct Machine {
 impl Machine {
     fn new() -> Machine {
         let dir = tempfile::tempdir().unwrap();
-        for folder in ["home", "work", "outside"] {
+        for folder in ["home", "work", "outside", "temp", "mnt"] {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
         }
         Machine { dir }
@@ -32,6 +32,7 @@ impl Machine {
         Roots {
             home: self.text("home"),
             workspace: Some(self.text("work")),
+            ..Roots::default()
         }
     }
 }
@@ -78,7 +79,10 @@ fn an_absolute_path_outside_the_roots_is_refused_and_not_created() {
     let placement = place(std::slice::from_ref(&target), &machine.roots(), &StdFs);
     assert_eq!(
         placement.refused,
-        vec![(target, Reason::Confine(Refusal::OutsideRoots))]
+        vec![(
+            target,
+            Reason::Confine(Refusal::OutsideRoots { roots: vec![] })
+        )]
     );
     assert!(!machine.path("outside/made").exists());
 }
@@ -139,6 +143,7 @@ fn request(paths: Vec<String>) -> KeyRequest {
             ..KeyedCacheRequest::default()
         }],
         quota_bytes: 0,
+        write_roots: None,
     }
 }
 
@@ -175,7 +180,7 @@ fn placed_is_written_only_when_every_path_was_placed() {
         lines,
         vec![format!(
             "cache `cargo`: path `{target}` refused: {}",
-            Refusal::OutsideRoots
+            Refusal::OutsideRoots { roots: vec![] }
         )]
     );
     // The path before the refused one was still made; it is reused next run.
@@ -210,6 +215,12 @@ struct FakeFs {
     fail_mkdir: bool,
     /// On the first `create_dir`, plant a symlink here and answer AlreadyExists.
     plant: std::cell::RefCell<Option<String>>,
+    /// Every folder `create_dir` made, in order.
+    created: std::cell::RefCell<Vec<String>>,
+    /// Whether a marker write fails.
+    fail_marker: std::cell::Cell<bool>,
+    /// On the first emptiness check, this folder becomes a symlink.
+    swap_on_check: std::cell::RefCell<Option<String>>,
 }
 
 impl FakeFs {
@@ -244,6 +255,33 @@ impl Fs for FakeFs {
         self.nodes
             .borrow_mut()
             .insert(path.display().to_string(), Kind::Directory);
+        self.created.borrow_mut().push(path.display().to_string());
+        Ok(())
+    }
+
+    fn is_empty_dir(&self, path: &Path) -> std::io::Result<bool> {
+        let text = path.display().to_string();
+        if self.swap_on_check.borrow().as_deref() == Some(text.as_str()) {
+            self.swap_on_check.borrow_mut().take();
+            self.nodes.borrow_mut().insert(text.clone(), Kind::Symlink);
+        }
+        let inside = format!("{text}/");
+        Ok(!self
+            .nodes
+            .borrow()
+            .keys()
+            .any(|node| node.starts_with(&inside)))
+    }
+
+    fn write_marker(&self, path: &Path) -> std::io::Result<()> {
+        if self.fail_marker.get() {
+            return Err(std::io::Error::other("disk full"));
+        }
+        let marker = path.join(CACHE_MARKER).display().to_string();
+        if self.nodes.borrow().contains_key(&marker) {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
+        }
+        self.nodes.borrow_mut().insert(marker, Kind::File);
         Ok(())
     }
 
@@ -263,6 +301,7 @@ fn fake_roots() -> Roots {
     Roots {
         home: "/h".to_string(),
         workspace: Some("/w".to_string()),
+        ..Roots::default()
     }
 }
 
@@ -323,7 +362,10 @@ fn a_relative_path_is_placed_under_the_clone_base() {
         Kind::Directory
     );
     let outside = place_in(&paths(&["target"]), &fake_roots(), Some("/elsewhere"), &fs);
-    assert_eq!(outside.refused[0].1, Reason::Confine(Refusal::OutsideRoots));
+    assert_eq!(
+        outside.refused[0].1,
+        Reason::Confine(Refusal::OutsideRoots { roots: vec![] })
+    );
 }
 
 #[test]
@@ -355,6 +397,7 @@ fn the_walk_refuses_a_parent_component_on_its_own() {
     let roots = Roots {
         home: "/h".to_string(),
         workspace: Some("/w".to_string()),
+        ..Roots::default()
     };
     // An absolute path whose text lies under a root but holds `..` creates nothing.
     let placement = place(&paths(&["/w/a/../../etc"]), &roots, &fs);
@@ -370,6 +413,7 @@ fn a_root_with_a_parent_component_is_dropped() {
     let roots = Roots {
         home: "/h/../etc".to_string(),
         workspace: Some("/w".to_string()),
+        ..Roots::default()
     };
     assert_eq!(roots.all(), vec!["/w".to_string()]);
 }
@@ -403,6 +447,293 @@ fn a_root_of_slash_is_not_a_root() {
     let roots = Roots {
         home: "/".to_string(),
         workspace: Some("//w/./".to_string()),
+        ..Roots::default()
     };
     assert_eq!(roots.all(), vec!["/w".to_string()]);
+}
+
+// ---- paths outside the home (the cache limits on) ----
+
+impl Machine {
+    /// The roots with the cache limits on: `temp` is `RUNNER_TEMP`, `mnt` a write root.
+    fn roots_outside(&self) -> Roots {
+        Roots {
+            temp: Some(self.text("temp")),
+            extra: vec![self.text("mnt")],
+            ..self.roots()
+        }
+    }
+}
+
+fn fake_roots_outside() -> Roots {
+    Roots {
+        temp: Some("/t".to_string()),
+        extra: vec!["/mnt/data".to_string()],
+        ..fake_roots()
+    }
+}
+
+#[test]
+fn a_path_under_a_write_root_is_created_with_the_marker() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.path("mnt/empty")).unwrap();
+    let placement = place(
+        &paths(&[
+            &machine.text("mnt/target/debug"),
+            &machine.text("temp/gradle"),
+            &machine.text("mnt/empty"),
+            "{home}/.cargo",
+        ]),
+        &machine.roots_outside(),
+        &StdFs,
+    );
+    assert!(placement.all_placed(), "{placement:?}");
+    // The path itself is claimed; a folder above it and a home path are not.
+    assert!(
+        machine
+            .path("mnt/target/debug")
+            .join(CACHE_MARKER)
+            .is_file()
+    );
+    assert!(!machine.path("mnt/target").join(CACHE_MARKER).exists());
+    assert!(machine.path("temp/gradle").join(CACHE_MARKER).is_file());
+    // An existing empty folder is claimed.
+    assert!(machine.path("mnt/empty").join(CACHE_MARKER).is_file());
+    assert!(!machine.path("home/.cargo").join(CACHE_MARKER).exists());
+
+    // The calling half reads `RUNNER_TEMP` and the write roots only when the request names them.
+    let mut on = request(vec![machine.text("mnt/deps")]);
+    on.write_roots = Some(vec![machine.text("mnt")]);
+    let (output, lines) = written(&machine, &on);
+    assert_eq!(output, "placed=true\n");
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(machine.path("mnt/deps").join(CACHE_MARKER).is_file());
+    let machine = Machine::new();
+    let (output, _) = written(&machine, &request(vec![machine.text("mnt/deps")]));
+    assert_eq!(output, "");
+    assert!(!machine.path("mnt/deps").exists());
+}
+
+#[test]
+fn a_non_empty_unmarked_folder_under_a_write_root_is_refused() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.path("mnt/data")).unwrap();
+    std::fs::write(machine.path("mnt/data/notes.txt"), "mine").unwrap();
+    std::fs::write(machine.path("mnt/file"), "mine").unwrap();
+    let data = machine.text("mnt/data");
+    let file = machine.text("mnt/file");
+    let placement = place(
+        &[data.clone(), file.clone()],
+        &machine.roots_outside(),
+        &StdFs,
+    );
+    assert_eq!(
+        placement.refused,
+        vec![
+            (data.clone(), Reason::NotACache { path: data }),
+            (file.clone(), Reason::NotACache { path: file }),
+        ]
+    );
+    assert!(placement.refused[0].1.to_string().contains(CACHE_MARKER));
+    assert!(!machine.path("mnt/data").join(CACHE_MARKER).exists());
+    assert_eq!(
+        std::fs::read_to_string(machine.path("mnt/data/notes.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(machine.path("mnt/file")).unwrap(),
+        "mine"
+    );
+}
+
+#[test]
+fn a_write_root_or_the_temporary_folder_itself_is_refused_and_not_marked() {
+    let machine = Machine::new();
+    let mnt = machine.text("mnt");
+    let temp = machine.text("temp");
+    let given = [mnt.clone(), format!("{temp}/./"), format!("{mnt}/")];
+    let placement = place(&given, &machine.roots_outside(), &StdFs);
+    assert_eq!(
+        placement.refused,
+        vec![
+            (given[0].clone(), Reason::NotACache { path: mnt.clone() }),
+            (given[1].clone(), Reason::NotACache { path: temp }),
+            (given[2].clone(), Reason::NotACache { path: mnt }),
+        ]
+    );
+    assert!(placement.placed.is_empty());
+    assert!(!machine.path("mnt").join(CACHE_MARKER).exists());
+    assert!(!machine.path("temp").join(CACHE_MARKER).exists());
+    // The home itself is not claimed, so it is placed as before.
+    let home = place(&[machine.text("home")], &machine.roots_outside(), &StdFs);
+    assert!(home.all_placed(), "{home:?}");
+    assert!(!machine.path("home").join(CACHE_MARKER).exists());
+}
+
+#[test]
+fn a_marked_folder_under_a_write_root_is_reused() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.path("mnt/target")).unwrap();
+    std::fs::write(machine.path("mnt/target").join(CACHE_MARKER), "").unwrap();
+    std::fs::write(machine.path("mnt/target/built"), "kept").unwrap();
+    let placement = place(
+        &paths(&[&machine.text("mnt/target")]),
+        &machine.roots_outside(),
+        &StdFs,
+    );
+    assert!(placement.all_placed(), "{placement:?}");
+    assert_eq!(
+        std::fs::read_to_string(machine.path("mnt/target/built")).unwrap(),
+        "kept"
+    );
+    // A marker name that is a folder is no marker.
+    let fs = FakeFs::with(&[
+        "/h",
+        "/w",
+        "/mnt/data",
+        "/mnt/data/x",
+        "/mnt/data/x/.bongos-cache",
+    ]);
+    let placement = place(&paths(&["/mnt/data/x"]), &fake_roots_outside(), &fs);
+    assert!(matches!(placement.refused[0].1, Reason::NotACache { .. }));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_out_of_a_write_root_is_refused() {
+    let machine = Machine::new();
+    std::os::unix::fs::symlink(machine.path("outside"), machine.path("mnt/link")).unwrap();
+    let link = machine.text("mnt/link");
+    let deeper = machine.text("mnt/link/deep");
+    let placement = place(&[link.clone(), deeper], &machine.roots_outside(), &StdFs);
+    assert_eq!(
+        placement.refused[0],
+        (link.clone(), Reason::NotACache { path: link })
+    );
+    assert!(matches!(placement.refused[1].1, Reason::SymlinkOut { .. }));
+    assert_eq!(
+        std::fs::read_dir(machine.path("outside")).unwrap().count(),
+        0
+    );
+
+    // An empty folder that becomes a symlink between the checks is refused and not marked.
+    let fs = FakeFs::with(&["/h", "/w", "/mnt/data", "/mnt/data/x"]);
+    *fs.swap_on_check.borrow_mut() = Some("/mnt/data/x".to_string());
+    let placement = place(&paths(&["/mnt/data/x"]), &fake_roots_outside(), &fs);
+    assert!(matches!(placement.refused[0].1, Reason::NotACache { .. }));
+    assert!(
+        fs.symlink_metadata(Path::new("/mnt/data/x/.bongos-cache"))
+            .is_err()
+    );
+}
+
+#[test]
+fn nothing_is_made_above_a_write_root() {
+    let fs = FakeFs::with(&["/h", "/w", "/mnt/data"]);
+    let roots = fake_roots_outside();
+    let placement = place(
+        &paths(&["/mnt/data/a/b", "/mnt/other/x", "/mnt"]),
+        &roots,
+        &fs,
+    );
+    assert_eq!(placement.placed, ["/mnt/data/a/b"]);
+    assert_eq!(
+        *fs.created.borrow(),
+        ["/mnt/data/a".to_string(), "/mnt/data/a/b".to_string()]
+    );
+    let outside = Reason::Confine(Refusal::OutsideRoots {
+        roots: vec!["/t".to_string(), "/mnt/data".to_string()],
+    });
+    assert_eq!(
+        placement.refused,
+        vec![
+            ("/mnt/other/x".to_string(), outside.clone()),
+            ("/mnt".to_string(), outside.clone()),
+        ]
+    );
+    assert!(
+        outside.to_string().contains("`/t`, `/mnt/data`"),
+        "{outside}"
+    );
+}
+
+#[test]
+fn a_missing_write_root_is_refused() {
+    let fs = FakeFs::with(&["/h", "/w"]);
+    let placement = place(
+        &paths(&["/mnt/data/target", "/t/gradle"]),
+        &fake_roots_outside(),
+        &fs,
+    );
+    assert_eq!(
+        placement.refused,
+        vec![
+            (
+                "/mnt/data/target".to_string(),
+                Reason::RootMissing {
+                    root: "/mnt/data".to_string()
+                }
+            ),
+            (
+                "/t/gradle".to_string(),
+                Reason::RootMissing {
+                    root: "/t".to_string()
+                }
+            ),
+        ]
+    );
+    assert!(fs.created.borrow().is_empty());
+}
+
+#[test]
+fn a_failed_place_under_a_write_root_skips_the_restore_and_builds_cold() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("output");
+    let env_vars = BTreeMap::from([
+        ("HOME".to_string(), "/h".to_string()),
+        ("RUNNER_WORKSPACE".to_string(), "/w".to_string()),
+        ("RUNNER_TEMP".to_string(), "/t".to_string()),
+        ("GITHUB_OUTPUT".to_string(), output.display().to_string()),
+    ]);
+    let env = |name: &str| env_vars.get(name).cloned();
+    let mut on = request(paths(&["/mnt/data/target"]));
+    on.write_roots = Some(vec!["/mnt/data".to_string()]);
+    let run = |fs: &FakeFs| {
+        let mut lines = Vec::new();
+        let code = run_cache_place(&on, 0, &env, fs, &mut |line| lines.push(line.to_string()));
+        assert_eq!(code, 0);
+        let written = std::fs::read_to_string(&output).unwrap_or_default();
+        (written, lines)
+    };
+
+    // A refused `create_dir`: not placed, so no `placed=true` and the restore is skipped.
+    let mut refusing = FakeFs::with(&["/h", "/w", "/mnt/data"]);
+    refusing.fail_mkdir = true;
+    let (written, lines) = run(&refusing);
+    assert_eq!(written, "");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(
+        lines[0].contains("could not be made: read-only"),
+        "{lines:?}"
+    );
+
+    // A failed marker write: the folder is made but not placed; the next run claims it.
+    let fs = FakeFs::with(&["/h", "/w", "/mnt/data"]);
+    fs.fail_marker.set(true);
+    let (written, lines) = run(&fs);
+    assert_eq!(written, "");
+    assert!(lines[0].contains("disk full"), "{lines:?}");
+    assert_eq!(
+        fs.symlink_metadata(Path::new("/mnt/data/target")).unwrap(),
+        Kind::Directory
+    );
+    fs.fail_marker.set(false);
+    let (written, lines) = run(&fs);
+    assert_eq!(written, "placed=true\n");
+    assert!(lines.is_empty(), "{lines:?}");
+    assert_eq!(
+        fs.symlink_metadata(Path::new("/mnt/data/target/.bongos-cache"))
+            .unwrap(),
+        Kind::File
+    );
 }
