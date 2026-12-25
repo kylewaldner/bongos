@@ -9,7 +9,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bongos_checks_model::decl::{CheckDecl, FlakyDecl, FlakyPolicy};
 use bongos_checks_model::effective::{Declared, Row, Source};
@@ -25,7 +25,8 @@ use tempfile::TempDir;
 use crate::evidence_store::{scan_records, store_record, task_prefix};
 use crate::flaky_history::Included;
 use crate::flaky_run::{
-    BASE_UNAVAILABLE, Classified, FailedRow, NOT_REGISTERED, TREE_CHANGED, budget_reached,
+    BASE_UNAVAILABLE, Classified, FailedRow, NEAR_LIMIT, NOT_REGISTERED, TREE_CHANGED,
+    budget_reached,
     cap_first_time, classify_failed, rerun_params,
 };
 use crate::pin::Pin;
@@ -273,9 +274,30 @@ fn classify_slices(
 #[allow(clippy::too_many_arguments)]
 fn classify_on<Fut>(
     fx: &Fixture,
+    settings: (bool, bool, bool),
+    hosted: bool,
+    clock: &FakeClock,
+    decl: &CheckDecl,
+    failed: &EvidenceRecord,
+    stop: &StopHandle,
+    answer: impl FnMut(&Params, &StopHandle) -> Fut,
+) -> (Classified, Vec<(Params, StartedBy)>)
+where
+    Fut: Future<Output = Option<Answer>>,
+{
+    classify_by(
+        fx, settings, hosted, clock, None, decl, failed, stop, answer,
+    )
+}
+
+/// [`classify_on`] with `rerun_by` as the run's limit.
+#[allow(clippy::too_many_arguments)]
+fn classify_by<Fut>(
+    fx: &Fixture,
     (enabled, parameterized, slices): (bool, bool, bool),
     hosted: bool,
     clock: &FakeClock,
+    rerun_by: Option<Instant>,
     decl: &CheckDecl,
     failed: &EvidenceRecord,
     stop: &StopHandle,
@@ -298,6 +320,7 @@ where
             clock,
             hosted,
             included: &Included::All,
+            rerun_by,
         },
         |params, started_by, stop| {
             asked
