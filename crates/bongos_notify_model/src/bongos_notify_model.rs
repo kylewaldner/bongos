@@ -13,7 +13,11 @@ mod mac_plan;
 mod notification;
 mod sink;
 
+pub use burst::{BURST_WINDOW, Burst};
 pub use clock::Clock;
+pub use decide::{
+    DEDUPE_CAPACITY, DEDUPE_WINDOW, Decision, Dedupe, InboxKinds, Policy, Presence, Why, decide,
+};
 #[cfg(any(test, feature = "test-support"))]
 pub use clock::FakeClock;
 pub use event::{Event, Source, Target};
