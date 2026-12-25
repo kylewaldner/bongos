@@ -3341,6 +3341,15 @@ pub(crate) const COMPLETION_HOOKS_TIMEOUT: std::time::Duration =
     std::time::Duration::from_secs(10 * 60);
 
 impl WorkflowEngine {
+    /// The failing tests the checks nodes of `run` reported, one line each (see
+    /// `bongos_workflow_model::failing_tests::of`); empty for a run the engine does not know.
+    pub fn failing_tests(&self, run: &str) -> Vec<String> {
+        self.lifecycle()
+            .state(run)
+            .map(|state| bongos_workflow_model::failing_tests::of(&state))
+            .unwrap_or_default()
+    }
+
     /// Whether `run` has what settling it needs, as a test of which records qualify.
     #[cfg(test)]
     pub(crate) fn can_settle(&self, run: &str, cx: &App) -> bool {

@@ -323,6 +323,57 @@ fn the_runs_on_disk_load_once_at_the_first_work_tree(cx: &mut TestAppContext) {
     }
 }
 
+const FAILING_CHECKS: &str = r#"
+schema = 1
+name = "failing-checks"
+start = "check"
+
+[nodes.check]
+kind = "program"
+use = "checks"
+routes = [
+  { when = { verdict = "pass" }, to = "done" },
+  { when = { verdict = "fail" }, to = "broken" },
+]
+
+[ends.done]
+kind = "success"
+
+[ends.broken]
+kind = "failure"
+reason = "checks failed"
+"#;
+
+#[gpui::test]
+fn a_failed_checks_run_lists_its_failing_tests(cx: &mut TestAppContext) {
+    let world = World::new();
+    write_definition(world.profile(), "failing-checks", FAILING_CHECKS);
+    let run = seed(&world, "failing-checks", |lifecycle, _| {
+        lifecycle.runtime_mut().runner_mut().script(
+            "check",
+            serde_json::json!({
+                "verdict": "fail",
+                "failing": ["test"],
+                "scope": "changed files",
+                "evidence": [],
+                "summary": "one slice failed",
+                "failing_tests": ["check: test (slice)", "check: test (other)"],
+                "failing_tests_more": 3,
+            }),
+        );
+        settle(lifecycle);
+        finish_all(lifecycle);
+    });
+    let linked = linked(&world, FakeRunner::new(), cx);
+    linked.engine.lifecycle().load_runs(&world.tree).unwrap();
+
+    assert_eq!(
+        linked.engine.failing_tests(&run),
+        ["check: test (slice)", "check: test (other)", "and 3 more"]
+    );
+    assert!(linked.engine.failing_tests("no-such-run").is_empty());
+}
+
 /// A project repository value over `folder`; nothing is read from it.
 pub(super) fn project_repo(folder: &std::path::Path) -> bongos_project_repo::ProjectRepo {
     let location = bongos_project_repo::Location {

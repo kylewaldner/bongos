@@ -159,9 +159,25 @@ impl Triggers {
                 .then(|| std::env::var(bongos_hosted_model::note::RUN_ID_ENV).ok())
                 .flatten(),
             time_limits: false,
+            tests: Vec::new(),
+        };
+        let reporting = crate::trigger_stops::run_reporting(cx);
+        let tests = if reporting {
+            let filter = bongos_workflow::project_writes::write_filter(cx);
+            engine
+                .failing_tests(run)
+                .into_iter()
+                .map(|line| match &filter {
+                    Some(filter) => filter.text(&line),
+                    None => line,
+                })
+                .collect()
+        } else {
+            Vec::new()
         };
         let failed = crate::trigger_stops::FailedRun {
-            time_limits: crate::trigger_stops::run_reporting(cx),
+            time_limits: reporting,
+            tests,
             ..failed
         };
         if crate::trigger_stops::stop_facts(&failed).is_none() {
