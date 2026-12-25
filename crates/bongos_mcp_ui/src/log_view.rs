@@ -103,6 +103,7 @@ pub enum McpLogViewEvent {
 }
 
 pub struct McpLogView {
+    title: SharedString,
     log: McpLog,
     entries: Vec<LogEntry>,
     append_error: Option<String>,
@@ -115,6 +116,16 @@ pub struct McpLogView {
 
 impl McpLogView {
     pub fn new(log: McpLog, events: Receiver<McpLogEvent>, cx: &mut Context<Self>) -> Self {
+        Self::with_title("MCP Log", log, events, cx)
+    }
+
+    /// A view over `log` whose tab reads `title`, for a log other than the MCP server's.
+    pub fn with_title(
+        title: impl Into<SharedString>,
+        log: McpLog,
+        events: Receiver<McpLogEvent>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let task = cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 let alive = this
@@ -129,6 +140,7 @@ impl McpLogView {
             }
         });
         Self {
+            title: title.into(),
             entries: log.entries(),
             append_error: log.append_error(),
             memory_only: log.is_memory_only(),
@@ -355,7 +367,7 @@ impl Item for McpLogView {
     fn to_item_events(_: &Self::Event, _: &mut dyn FnMut(ItemEvent)) {}
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "MCP Log".into()
+        self.title.clone()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {
@@ -442,6 +454,19 @@ mod tests {
                 .map(|e| e.tool.clone().unwrap())
                 .collect();
             assert_eq!(tools, ["c", "b", "a"]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_titled_log_view_names_its_tab(cx: &mut TestAppContext) {
+        let (log, events) = McpLog::memory_only(Arc::new(FakeClock(AtomicI64::new(1000))));
+        log.record(entry("read", "s1", None, json!({})));
+        let titled = cx.new(|cx| McpLogView::with_title("Attach log", log, events, cx));
+        let plain = filter_view(cx);
+        cx.read(|cx| {
+            assert_eq!(titled.read(cx).tab_content_text(0, cx), "Attach log");
+            assert_eq!(titled.read(cx).visible().len(), 1);
+            assert_eq!(plain.read(cx).tab_content_text(0, cx), "MCP Log");
         });
     }
 

@@ -19,7 +19,8 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::{Hello, HelloReply, SocketDirInputs, pid_alive, socket_file_name, socket_pid};
+use crate::socket::prefixed_pid;
+use crate::{Hello, HelloReply, SocketDirInputs, pid_alive};
 
 /// The environment variable naming the server socket.
 pub const SOCKET_ENV: &str = "BONGOS_MCP_SOCKET";
@@ -54,81 +55,157 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_millis(100u64 << (attempt.saturating_sub(1)).min(10))
 }
 
-/// Finds the socket and token to use. `socket_env` and `token_env` are the values of
-/// [`SOCKET_ENV`] and [`TOKEN_ENV`]; an absent (or empty) one is looked up: the socket as the only
-/// live `mcp-<pid>.sock` in the socket directory, the token in `<data dir>/mcp/manual-token`.
+/// Where a bridge finds its token when no override names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TokenSource {
+    /// A file at this path under the data directory, the same for every instance (the token of a
+    /// manual setup).
+    DataDirFile(&'static str),
+    /// A file beside the socket, named as the socket with this extension in place of `sock`.
+    BesideSocket(&'static str),
+}
+
+/// How a bridge finds the server it relays to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Discovery {
+    /// The socket file name prefix before the pid: the bridge takes the single live
+    /// `<prefix><pid>.sock` in the socket directory.
+    pub socket_prefix: &'static str,
+    /// Where the token is read.
+    pub token_source: TokenSource,
+    /// Whether [`SOCKET_ENV`] and [`TOKEN_ENV`] name the socket and token instead, when set.
+    pub env_overrides: bool,
+}
+
+/// The IDE MCP server's rule: the environment, or the single live `mcp-<pid>.sock` and
+/// `<data dir>/mcp/manual-token`.
+pub const MCP_DISCOVERY: Discovery = Discovery {
+    socket_prefix: "mcp-",
+    token_source: TokenSource::DataDirFile(MANUAL_TOKEN_PATH),
+    env_overrides: true,
+};
+
+impl Discovery {
+    /// Finds the socket and token to use. `socket_env` and `token_env` are the values of
+    /// [`SOCKET_ENV`] and [`TOKEN_ENV`], used only when [`Self::env_overrides`] is set; an absent
+    /// (or empty or ignored) one is looked up: the socket as the only live `<prefix><pid>.sock`
+    /// in the socket directory, the token from [`Self::token_source`].
+    pub fn discover(
+        &self,
+        socket_env: Option<OsString>,
+        token_env: Option<String>,
+        inputs: &SocketDirInputs,
+        alive: &dyn Fn(i32) -> bool,
+    ) -> Result<(PathBuf, String), String> {
+        let (socket_env, token_env) = if self.env_overrides {
+            (socket_env, token_env)
+        } else {
+            (None, None)
+        };
+        let socket = match socket_env.filter(|value| !value.is_empty()) {
+            Some(path) => PathBuf::from(path),
+            None => self.single_live_socket(inputs, alive)?,
+        };
+        let token = match token_env.filter(|value| !value.is_empty()) {
+            Some(token) => token,
+            None => {
+                let path = match self.token_source {
+                    TokenSource::DataDirFile(relative) => inputs.data_dir.join(relative),
+                    TokenSource::BesideSocket(extension) => socket.with_extension(extension),
+                };
+                let token = std::fs::read_to_string(&path)
+                    .map_err(|error| {
+                        if self.env_overrides {
+                            format!("no {TOKEN_ENV} and cannot read {}: {error}", path.display())
+                        } else {
+                            format!("cannot read {}: {error}", path.display())
+                        }
+                    })?
+                    .trim()
+                    .to_string();
+                if token.is_empty() {
+                    return Err(format!("{} is empty", path.display()));
+                }
+                token
+            }
+        };
+        Ok((socket, token))
+    }
+
+    fn single_live_socket(
+        &self,
+        inputs: &SocketDirInputs,
+        alive: &dyn Fn(i32) -> bool,
+    ) -> Result<PathBuf, String> {
+        let prefix = self.socket_prefix;
+        let mut live = Vec::new();
+        for dir in inputs.candidates().into_iter().flatten() {
+            let Ok(entries) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(pid) = name.to_str().and_then(|name| prefixed_pid(name, prefix)) else {
+                    continue;
+                };
+                if alive(pid) {
+                    live.push(dir.join(format!("{prefix}{pid}.sock")));
+                }
+            }
+        }
+        live.sort();
+        match live.len() {
+            0 if self.env_overrides => Err(format!(
+                "no running bongos MCP server found and {SOCKET_ENV} is not set"
+            )),
+            0 => Err(format!("no live {prefix}<pid>.sock found")),
+            1 => Ok(live.remove(0)),
+            count if self.env_overrides => Err(format!(
+                "{count} bongos instances are running; set {SOCKET_ENV} (and {TOKEN_ENV}) to pick one"
+            )),
+            count => Err(format!(
+                "{count} bongos instances are running ({}); pass --user-data-dir to pick one",
+                live.iter()
+                    .map(|path| path.display().to_string())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+}
+
+/// Finds the socket and token to use by the IDE MCP server's rule ([`MCP_DISCOVERY`]).
+/// `socket_env` and `token_env` are the values of [`SOCKET_ENV`] and [`TOKEN_ENV`]; an absent
+/// (or empty) one is looked up: the socket as the only live `mcp-<pid>.sock` in the socket
+/// directory, the token in `<data dir>/mcp/manual-token`.
 pub fn discover(
     socket_env: Option<OsString>,
     token_env: Option<String>,
     inputs: &SocketDirInputs,
     alive: &dyn Fn(i32) -> bool,
 ) -> Result<(PathBuf, String), String> {
-    let socket = match socket_env.filter(|value| !value.is_empty()) {
-        Some(path) => PathBuf::from(path),
-        None => single_live_socket(inputs, alive)?,
-    };
-    let token = match token_env.filter(|value| !value.is_empty()) {
-        Some(token) => token,
-        None => {
-            let path = inputs.data_dir.join(MANUAL_TOKEN_PATH);
-            let token = std::fs::read_to_string(&path)
-                .map_err(|error| {
-                    format!("no {TOKEN_ENV} and cannot read {}: {error}", path.display())
-                })?
-                .trim()
-                .to_string();
-            if token.is_empty() {
-                return Err(format!("{} is empty", path.display()));
-            }
-            token
-        }
-    };
-    Ok((socket, token))
-}
-
-fn single_live_socket(
-    inputs: &SocketDirInputs,
-    alive: &dyn Fn(i32) -> bool,
-) -> Result<PathBuf, String> {
-    let mut live = Vec::new();
-    for dir in inputs.candidates().into_iter().flatten() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            let name = entry.file_name();
-            let Some(pid) = name.to_str().and_then(socket_pid) else {
-                continue;
-            };
-            if alive(pid) {
-                live.push(dir.join(socket_file_name(pid.unsigned_abs())));
-            }
-        }
-    }
-    live.sort();
-    match live.len() {
-        0 => Err(format!(
-            "no running bongos MCP server found and {SOCKET_ENV} is not set"
-        )),
-        1 => Ok(live.remove(0)),
-        count => Err(format!(
-            "{count} bongos instances are running; set {SOCKET_ENV} (and {TOKEN_ENV}) to pick one"
-        )),
-    }
+    MCP_DISCOVERY.discover(socket_env, token_env, inputs, alive)
 }
 
 /// Runs the bridge of this process: reads the environment, discovers the socket and token (again
 /// on every reconnect, so a manual setup follows a restarted IDE), relays stdin and stdout. Returns
 /// the exit code.
 pub fn main(data_dir: PathBuf, custom_data_dir: bool) -> i32 {
+    main_with(data_dir, custom_data_dir, &MCP_DISCOVERY)
+}
+
+/// Runs a bridge that finds its server by `discovery` (again on every reconnect), relaying stdin
+/// and stdout. The environment overrides are read only when `discovery` honors them. Returns the
+/// exit code.
+pub fn main_with(data_dir: PathBuf, custom_data_dir: bool, discovery: &Discovery) -> i32 {
     let inputs = SocketDirInputs::from_env(data_dir, custom_data_dir);
     let discover_now = || {
-        discover(
-            std::env::var_os(SOCKET_ENV),
-            std::env::var(TOKEN_ENV).ok(),
-            &inputs,
-            &pid_alive,
-        )
+        let (socket_env, token_env) = if discovery.env_overrides {
+            (std::env::var_os(SOCKET_ENV), std::env::var(TOKEN_ENV).ok())
+        } else {
+            (None, None)
+        };
+        discovery.discover(socket_env, token_env, &inputs, &pid_alive)
     };
     let stdin = BufReader::new(io::stdin());
     run(
@@ -725,5 +802,76 @@ mod tests {
             let delays = sleeper.0.lock().unwrap().clone();
             (code, stderr, delays)
         }
+    }
+
+    /// A rule like the attach bridge's: its own prefix, a token beside the socket, no overrides.
+    const BESIDE: Discovery = Discovery {
+        socket_prefix: "attach-",
+        token_source: TokenSource::BesideSocket("token"),
+        env_overrides: false,
+    };
+
+    #[test]
+    fn mcp_discovery_honors_the_environment_overrides() {
+        let (_temp, base) = temp();
+        let inputs = manual_inputs(&base);
+        assert!(MCP_DISCOVERY.env_overrides);
+        let run = base.join("data/run");
+        std::fs::create_dir_all(&run).unwrap();
+        // An attach socket with its token is never 21's instance.
+        std::fs::write(run.join("attach-4001.sock"), "").unwrap();
+        std::fs::write(run.join("attach-4001.token"), "attach-secret").unwrap();
+        let cause = MCP_DISCOVERY
+            .discover(None, Some("t".into()), &inputs, &|_| true)
+            .unwrap_err();
+        assert!(cause.contains("no running bongos MCP server"), "{cause}");
+        let found = MCP_DISCOVERY
+            .discover(Some("/x/s.sock".into()), Some("t".into()), &inputs, &|_| {
+                true
+            })
+            .unwrap();
+        assert_eq!(found, (PathBuf::from("/x/s.sock"), "t".into()));
+    }
+
+    #[test]
+    fn discovery_without_env_overrides_ignores_them() {
+        let (_temp, base) = temp();
+        let inputs = manual_inputs(&base);
+        let run = base.join("data/run");
+        std::fs::create_dir_all(&run).unwrap();
+        std::fs::create_dir_all(base.join("data/mcp")).unwrap();
+        std::fs::write(base.join("data/mcp/manual-token"), "manual").unwrap();
+        std::fs::write(run.join("mcp-4001.sock"), "").unwrap();
+        let socket_env = || Some(OsString::from(run.join("mcp-4001.sock")));
+        let token_env = || Some("chat-token".to_string());
+        // With no attach socket the overrides are not a fallback.
+        let cause = BESIDE
+            .discover(socket_env(), token_env(), &inputs, &|_| true)
+            .unwrap_err();
+        assert!(cause.contains("no live attach-<pid>.sock"), "{cause}");
+        // The attach socket and the token beside it win over both overrides.
+        std::fs::write(run.join("attach-4002.sock"), "").unwrap();
+        std::fs::write(run.join("attach-4002.token"), "attach-secret\n").unwrap();
+        let found = BESIDE
+            .discover(socket_env(), token_env(), &inputs, &|_| true)
+            .unwrap();
+        assert_eq!(
+            found,
+            (run.join("attach-4002.sock"), "attach-secret".to_string())
+        );
+        // A socket whose token file is missing is refused, naming the file.
+        std::fs::remove_file(run.join("attach-4002.token")).unwrap();
+        let cause = BESIDE
+            .discover(socket_env(), token_env(), &inputs, &|_| true)
+            .unwrap_err();
+        assert!(cause.contains("attach-4002.token"), "{cause}");
+        // Two live attach sockets are ambiguous and named.
+        std::fs::write(run.join("attach-4003.sock"), "").unwrap();
+        let cause = BESIDE
+            .discover(socket_env(), token_env(), &inputs, &|_| true)
+            .unwrap_err();
+        assert!(cause.contains("2 bongos instances"), "{cause}");
+        assert!(cause.contains("--user-data-dir"), "{cause}");
+        assert!(cause.contains("attach-4003.sock"), "{cause}");
     }
 }
