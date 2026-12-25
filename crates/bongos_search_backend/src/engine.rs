@@ -70,13 +70,22 @@ impl QueryCache {
 /// Builds the zed search query for a compiled pattern. A regexp that does not compile is an
 /// [`InvalidPattern`].
 pub fn build_query(compiled: &Compiled) -> Result<Arc<SearchQuery>, InvalidPattern> {
+    build_query_with(compiled, false)
+}
+
+/// [`build_query`] for a regexp that keeps one match per line when `one_match_per_line` is set. A
+/// text pattern has no such flag and ignores it.
+pub fn build_query_with(
+    compiled: &Compiled,
+    one_match_per_line: bool,
+) -> Result<Arc<SearchQuery>, InvalidPattern> {
     let query = if compiled.regex {
         SearchQuery::regex(
             &compiled.pattern,
             compiled.whole_word,
             compiled.case_sensitive,
             false,
-            false,
+            one_match_per_line,
             PathMatcher::default(),
             PathMatcher::default(),
             false,

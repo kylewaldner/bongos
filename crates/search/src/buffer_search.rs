@@ -12,6 +12,8 @@ use crate::{
     },
 };
 use any_vec::AnyVec;
+use bongos_isearch_model::{CaseMode, SearchSpec, compile, text::counter};
+use bongos_search_backend::{InvalidPattern, build_query_with};
 use collections::HashMap;
 use editor::{
     Editor, EditorSettings, MultiBufferOffset, SplittableEditor, ToggleSplitDiff,
@@ -41,7 +43,7 @@ use ui::{
     BASE_REM_SIZE_IN_PX, IconButtonShape, PlatformStyle, TextSize, Tooltip, prelude::*,
     render_modifiers, utils::SearchInputWidth,
 };
-use util::{ResultExt, paths::PathMatcher};
+use util::ResultExt;
 use workspace::{
     ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace,
     item::{ItemBufferKind, ItemHandle},
@@ -71,7 +73,7 @@ pub fn init(cx: &mut App) {
 }
 
 pub struct BufferSearchBar {
-    query_editor: Entity<Editor>,
+    pub(crate) query_editor: Entity<Editor>,
     query_editor_focused: bool,
     replacement_editor: Entity<Editor>,
     replacement_editor_focused: bool,
@@ -100,6 +102,9 @@ pub struct BufferSearchBar {
     regex_language: Option<Arc<Language>>,
     splittable_editor: Option<WeakEntity<SplittableEditor>>,
     _splittable_editor_subscription: Option<Subscription>,
+    /// How long each main-thread call of a search took, for the performance tests.
+    #[cfg(test)]
+    pub(crate) main_thread_calls: Vec<std::time::Duration>,
 }
 
 impl EventEmitter<Event> for BufferSearchBar {}
@@ -308,27 +313,7 @@ impl Render for BufferSearchBar {
             editor.set_placeholder_text("Replace with…", window, cx);
         });
 
-        let mut color_override = None;
-        let match_text = self
-            .active_searchable_item
-            .as_ref()
-            .and_then(|searchable_item| {
-                if self.query(cx).is_empty() {
-                    return None;
-                }
-                let matches_count = self
-                    .searchable_items_with_matches
-                    .get(&searchable_item.downgrade())
-                    .map(|(matches, _)| matches.len())
-                    .unwrap_or(0);
-                if let Some(match_ix) = self.active_match_index {
-                    Some(format!("{}/{}", match_ix + 1, matches_count))
-                } else {
-                    color_override = Some(Color::Error); // No matches found
-                    None
-                }
-            })
-            .unwrap_or_else(|| "0/0".to_string());
+        let (match_text, color_override) = self.counter_text(cx);
         let should_show_replace_input = self.replace_enabled && replacement;
         let in_replace = self.replacement_editor.focus_handle(cx).is_focused(window);
 
@@ -918,6 +903,8 @@ impl BufferSearchBar {
             configured_options: search_options,
             search_options,
             pending_search: None,
+            #[cfg(test)]
+            main_thread_calls: Vec::new(),
             query_error: None,
             dismissed: true,
             search_history: SearchHistory::new(
@@ -996,7 +983,6 @@ impl BufferSearchBar {
                 active_item.toggle_filtered_search_ranges(filtered_search_range, window, cx);
             }
             self.search_suggested(seed_query_override, window, cx);
-            self.smartcase(window, cx);
             self.sync_select_next_case_sensitivity(cx);
             self.replace_enabled |= deploy.replace_enabled;
             self.selection_search_enabled =
@@ -1462,21 +1448,28 @@ impl BufferSearchBar {
             editor::EditorEvent::Focused => self.query_editor_focused = true,
             editor::EditorEvent::Blurred => self.query_editor_focused = false,
             editor::EditorEvent::Edited { .. } => {
-                self.smartcase(window, cx);
+                #[cfg(test)]
+                let started = std::time::Instant::now();
                 self.clear_matches(window, cx);
                 let search = self.update_matches(false, true, window, cx);
 
                 cx.spawn_in(window, async move |this, cx| {
                     if search.await.is_ok() {
                         this.update_in(cx, |this, window, cx| {
+                            #[cfg(test)]
+                            let started = std::time::Instant::now();
                             this.activate_current_match(window, cx);
                             #[cfg(target_os = "macos")]
                             this.update_find_pasteboard(cx);
+                            #[cfg(test)]
+                            this.main_thread_calls.push(started.elapsed());
                         })?;
                     }
                     anyhow::Ok(())
                 })
                 .detach_and_log_err(cx);
+                #[cfg(test)]
+                self.main_thread_calls.push(started.elapsed());
             }
             _ => {}
         }
@@ -1506,6 +1499,7 @@ impl BufferSearchBar {
                 drop(self.update_matches(false, false, window, cx));
             }
             SearchEvent::ActiveMatchChanged => self.update_match_index(window, cx),
+            SearchEvent::ViewportChanged => self.show_matches(window, cx),
         }
     }
 
@@ -1551,9 +1545,33 @@ impl BufferSearchBar {
     fn clear_active_searchable_item_matches(&mut self, window: &mut Window, cx: &mut App) {
         if let Some(active_searchable_item) = self.active_searchable_item.as_ref() {
             self.active_match_index = None;
-            self.searchable_items_with_matches
-                .remove(&active_searchable_item.downgrade());
+            if let Some((matches, _)) = self
+                .searchable_items_with_matches
+                .remove(&active_searchable_item.downgrade())
+            {
+                drop_matches(matches, cx);
+            }
             active_searchable_item.clear_matches(window, cx);
+        }
+    }
+
+    /// The counter beside the query (`3/17`, blank without a match) and the color override that
+    /// marks a query that matches nothing. Every match counts, with no cap.
+    pub(crate) fn counter_text(&self, cx: &App) -> (String, Option<Color>) {
+        let Some(searchable_item) = self.active_searchable_item.as_ref() else {
+            return (String::new(), None);
+        };
+        if self.query(cx).is_empty() {
+            return (String::new(), None);
+        }
+        let matches_count = self
+            .searchable_items_with_matches
+            .get(&searchable_item.downgrade())
+            .map(|(matches, _)| matches.len())
+            .unwrap_or(0);
+        match self.active_match_index {
+            Some(match_ix) => (counter(Some(match_ix + 1), matches_count, false), None),
+            None => (String::new(), Some(Color::Error)),
         }
     }
 
@@ -1571,6 +1589,7 @@ impl BufferSearchBar {
                     active_item_matches = Some((searchable_item.downgrade(), matches));
                 } else {
                     searchable_item.clear_matches(window, cx);
+                    drop_matches(matches.0, cx);
                 }
             }
         }
@@ -1588,6 +1607,7 @@ impl BufferSearchBar {
     ) -> oneshot::Receiver<()> {
         let (done_tx, done_rx) = oneshot::channel();
         let query = self.query(cx);
+        // Dropping the pending search drops its scan task, which sets the scan's cancel flag.
         self.pending_search.take();
         #[cfg(target_os = "macos")]
         self.pending_external_query.take();
@@ -1604,50 +1624,15 @@ impl BufferSearchBar {
                 {
                     search
                 } else {
-                    // Value doesn't matter, we only construct empty matchers with it
-
-                    if self.search_options.contains(SearchOptions::REGEX) {
-                        match SearchQuery::regex(
-                            query,
-                            self.search_options.contains(SearchOptions::WHOLE_WORD),
-                            self.search_options.contains(SearchOptions::CASE_SENSITIVE),
-                            false,
-                            self.search_options
-                                .contains(SearchOptions::ONE_MATCH_PER_LINE),
-                            PathMatcher::default(),
-                            PathMatcher::default(),
-                            false,
-                            None,
-                        ) {
-                            Ok(query) => query.with_replacement(self.replacement(cx)),
-                            Err(e) => {
-                                self.query_error = Some(e.to_string());
-                                self.clear_active_searchable_item_matches(window, cx);
-                                cx.notify();
-                                return done_rx;
-                            }
-                        }
-                    } else {
-                        match SearchQuery::text(
-                            query,
-                            self.search_options.contains(SearchOptions::WHOLE_WORD),
-                            self.search_options.contains(SearchOptions::CASE_SENSITIVE),
-                            false,
-                            PathMatcher::default(),
-                            PathMatcher::default(),
-                            false,
-                            None,
-                        ) {
-                            Ok(query) => query.with_replacement(self.replacement(cx)),
-                            Err(e) => {
-                                self.query_error = Some(e.to_string());
-                                self.clear_active_searchable_item_matches(window, cx);
-                                cx.notify();
-                                return done_rx;
-                            }
+                    match self.build_query(query, cx) {
+                        Ok(query) => query.into(),
+                        Err(InvalidPattern(error)) => {
+                            self.query_error = Some(error);
+                            self.clear_active_searchable_item_matches(window, cx);
+                            cx.notify();
+                            return done_rx;
                         }
                     }
-                    .into()
                 };
 
                 self.active_search = Some(query.clone());
@@ -1661,11 +1646,17 @@ impl BufferSearchBar {
                     let (matches, token) = matches_with_token.await;
 
                     this.update_in(cx, |this, window, cx| {
+                        #[cfg(test)]
+                        let started = std::time::Instant::now();
                         if let Some(active_searchable_item) =
                             WeakSearchableItemHandle::upgrade(active_searchable_item.as_ref(), cx)
                         {
-                            this.searchable_items_with_matches
-                                .insert(active_searchable_item.downgrade(), (matches, token));
+                            if let Some((previous, _)) = this
+                                .searchable_items_with_matches
+                                .insert(active_searchable_item.downgrade(), (matches, token))
+                            {
+                                drop_matches(previous, cx);
+                            }
 
                             this.update_match_index(window, cx);
 
@@ -1693,6 +1684,8 @@ impl BufferSearchBar {
                             let _ = done_tx.send(());
                             cx.notify();
                         }
+                        #[cfg(test)]
+                        this.main_thread_calls.push(started.elapsed());
                     })
                     .log_err();
                 }));
@@ -1706,6 +1699,21 @@ impl BufferSearchBar {
             direction.opposite()
         } else {
             direction
+        }
+    }
+
+    /// Has the active item show its matches again, as the item scrolled.
+    fn show_matches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dismissed {
+            return;
+        }
+        if let Some(searchable_item) = self.active_searchable_item.as_ref()
+            && let Some((matches, token)) = self
+                .searchable_items_with_matches
+                .get(&searchable_item.downgrade())
+            && !matches.is_empty()
+        {
+            searchable_item.update_matches(matches, self.active_match_index, *token, window, cx);
         }
     }
 
@@ -1890,20 +1898,33 @@ impl BufferSearchBar {
         EditorSettings::get_global(cx).use_smartcase_search
     }
 
+    /// Whether `str` makes a smart-case search case sensitive: it has an uppercase letter.
     pub fn is_contains_uppercase(&mut self, str: &String) -> bool {
-        str.chars().any(|c| c.is_uppercase())
+        let mut spec = SearchSpec::new(false);
+        spec.string = str.clone();
+        spec.case_sensitive()
     }
 
-    fn smartcase(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.should_use_smartcase_search(cx) {
-            let query = self.query(cx);
-            if !query.is_empty() {
-                let is_case = self.is_contains_uppercase(&query);
-                if self.has_search_option(SearchOptions::CASE_SENSITIVE) != is_case {
-                    self.toggle_search_option(SearchOptions::CASE_SENSITIVE, window, cx);
-                }
-            }
-        }
+    /// The query for `text` under the bar's buttons. The case button off is smart case, on is
+    /// case sensitive; the regex and whole word buttons set the other two.
+    fn build_query(&self, text: String, cx: &mut App) -> Result<SearchQuery, InvalidPattern> {
+        let mut spec = SearchSpec::new(self.search_options.contains(SearchOptions::REGEX));
+        spec.string = text;
+        spec.case = if self.search_options.contains(SearchOptions::CASE_SENSITIVE) {
+            CaseMode::Sensitive
+        } else {
+            CaseMode::Smart
+        };
+        spec.lax = false;
+        let mut compiled = compile(&spec);
+        compiled.whole_word = self.search_options.contains(SearchOptions::WHOLE_WORD);
+        let query = build_query_with(
+            &compiled,
+            self.search_options
+                .contains(SearchOptions::ONE_MATCH_PER_LINE),
+        )?;
+        let query = Arc::try_unwrap(query).unwrap_or_else(|shared| (*shared).clone());
+        Ok(query.with_replacement(self.replacement(cx)))
     }
 
     fn adjust_query_regex_language(&self, cx: &mut App) {
@@ -1948,6 +1969,16 @@ impl BufferSearchBar {
     }
 }
 
+/// Frees a list of matches. A list of millions is freed on a background thread.
+fn drop_matches(matches: AnyVec<dyn Send>, cx: &App) {
+    if matches.len() > 10_000 {
+        cx.background_spawn(async move { drop(matches) }).detach();
+    }
+}
+
+#[cfg(test)]
+mod interactive_tests;
+
 #[cfg(test)]
 mod tests {
     use std::{ops::Range, time::Duration};
@@ -1969,7 +2000,7 @@ mod tests {
     #[cfg(target_os = "macos")]
     use workspace::{AppState, MultiWorkspace, Workspace};
 
-    fn init_globals(cx: &mut TestAppContext) {
+    pub(super) fn init_globals(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let store = settings::SettingsStore::test(cx);
             cx.set_global(store);
@@ -2057,7 +2088,7 @@ mod tests {
         (editor.unwrap(), search_bar, cx)
     }
 
-    fn init_test(
+    pub(super) fn init_test(
         cx: &mut TestAppContext,
     ) -> (
         Entity<Editor>,

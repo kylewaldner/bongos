@@ -1210,6 +1210,10 @@ pub struct Editor {
     inlay_hints: Option<LspInlayHintData>,
     folding_newlines: Task<()>,
     select_next_is_case_sensitive: Option<bool>,
+    /// The cancel flag of the buffer search scan that is running, set by the next one.
+    search_scan_cancel: Option<bongos_search_backend::Cancel>,
+    /// How many matches the buffer search found, as of the last time it showed them.
+    search_match_count: Option<usize>,
     pub lookup_key: Option<Box<dyn Any + Send + Sync>>,
     on_local_selections_changed:
         Option<Box<dyn Fn(Point, &mut Window, &mut Context<Self>) + 'static>>,
@@ -2447,6 +2451,8 @@ impl Editor {
             folding_newlines: Task::ready(()),
             lookup_key: None,
             select_next_is_case_sensitive: None,
+            search_scan_cancel: None,
+            search_match_count: None,
             on_local_selections_changed: None,
             suppress_selection_callback: false,
             applicable_language_settings: HashMap::default(),
@@ -2503,6 +2509,12 @@ impl Editor {
                         editor.update_data_on_scroll(true, window, cx);
                     }
                     editor.refresh_sticky_headers(&editor.snapshot(window, cx), cx);
+                    if editor
+                        .search_match_count
+                        .is_some_and(|count| count > items::MAX_FULLY_HIGHLIGHTED_MATCHES)
+                    {
+                        cx.emit(SearchEvent::ViewportChanged);
+                    }
                 }
                 EditorEvent::Edited { .. } => {
                     let vim_mode = vim_mode_setting::VimModeSetting::try_get(cx)
