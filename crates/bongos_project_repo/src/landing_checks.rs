@@ -207,6 +207,13 @@ impl DefinitionFolders {
     pub fn register(name: &str, validator: FolderValidator, cx: &mut App) {
         global_mut(cx).folders.push((name.to_string(), validator));
     }
+
+    /// Registers every folder of `rules`, in order.
+    pub fn register_all(rules: &crate::DefinitionRuleSet, cx: &mut App) {
+        for (name, validator) in rules.folders() {
+            Self::register(name, *validator, cx);
+        }
+    }
 }
 
 /// The sources of "started" besides the state store (active runs, claims, lane ownership).

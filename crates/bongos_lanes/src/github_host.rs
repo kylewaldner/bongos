@@ -59,7 +59,7 @@ use bongos_hosted_model::plan::HostedPlan;
 use bongos_lanes_model::Progress;
 use bongos_project_profile_model::{Profile, parse_profile};
 use bongos_project_repo::{
-    DefinitionFolders, GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
+    GithubLanesSettings, PeerIdentity, ProjectRepo, SharedWrites, StateReader,
 };
 use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::authority::{
@@ -95,15 +95,14 @@ pub fn register(cx: &mut App) {
     let handler: HostHandler = Rc::new(|payload, peer, cx| handle(payload, peer, cx));
     HostCommands::register(GITHUB_NAMESPACE, handler, cx);
     ReadModes::register_async(GITHUB_NAMESPACE, github_mode, cx);
-    DefinitionFolders::register(HOSTED_FOLDER, validate_hosted_folder, cx);
 }
 
 /// The folder of `definitions/` that holds the hosted settings.
-const HOSTED_FOLDER: &str = "github";
+pub(crate) const HOSTED_FOLDER: &str = "github";
 
 /// The problems of one file of the `github` folder (`path` relative to `definitions/`): the
 /// hosted settings must parse and validate, each problem with its line. Other files are not read.
-fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<Problem> {
+pub(crate) fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<Problem> {
     let shown = path.to_string_lossy().replace('\\', "/");
     if shown != HOSTED_FILE {
         return Vec::new();
