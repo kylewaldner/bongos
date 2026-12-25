@@ -41,6 +41,7 @@ use crate::triggers::finished_firings;
 use crate::warm_pass::{self, WARM_WORKFLOW, WarmPass, WarmSeam};
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::alerts::ALERTS_RECORD;
+use bongos_hosted_model::changed::changed_key;
 use bongos_hosted_model::budget::{Derived, derive};
 use bongos_hosted_model::dispatch::{
     FairInput, Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput,
@@ -216,6 +217,19 @@ pub trait PassSeams {
     fn warm(&mut self) -> Option<&mut dyn WarmSeam> {
         None
     }
+    /// What the plan's fix links leave for the pass to do after its report-only return.
+    fn fix_pass(&mut self) -> FixPass {
+        FixPass::default()
+    }
+}
+
+/// What the fix links' plan leaves for the pass to write after its report-only return.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixPass {
+    /// The changed-file records to delete, (task, record version): those of tasks finished or
+    /// gone from the graph. Each is deleted alone at its version, so one that a newer write
+    /// replaced fails and keeps the newer record.
+    pub stale_changed: Vec<(String, String)>,
 }
 
 /// The seams as they are until each is built: all empty.
@@ -1482,6 +1496,15 @@ pub fn run_pass(
                 skipped.push(note.clone());
                 report.seams.notes.push(note);
             }
+        }
+    }
+    // The stale changed-file records, each deleted alone at the version the plan read; a failed
+    // delete is noted and the next pass, which still sees the record, tries again.
+    for (task, version) in seams.fix_pass().stale_changed {
+        if let Err(error) = store.delete(vec![(changed_key(&task), version)]) {
+            let note = format!("the changed-file record of {task} was not deleted: {error}");
+            skipped.push(note.clone());
+            report.seams.notes.push(note);
         }
     }
     // Each fan the plan started is marked by a swap before the record and before its dispatch:

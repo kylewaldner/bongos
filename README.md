@@ -2068,8 +2068,12 @@ start all at once or not at all, as before.
 - **Areas on fixes.** `bongos queue push fixes --field reason=... --areas billing --paths
   'crates/billing/**'` stores area tags and path globs on the item. While a started task group
   with a leaf in one of those areas has not finished, the fix waits and says so (`waits for task
-  Invoice export (area billing)`); once every open leaf of the group is parked, or it is done, the
-  fix starts. A hosted pass does not check paths and says `paths not checked here`.
+  group Invoice export (area billing)`); once every open leaf of the group is parked, or it is
+  done, the fix starts. A hosted pass checks paths against the files a group's leaves pushed
+  (`hosted/changed-<task>`) only with `queues.fix_scope` on, and otherwise says `paths not checked
+  here`; with it on and no record yet for a group it says `paths not checked against task group
+  <name>: no changed files recorded yet`. A fix whose areas were derived from a task never waits
+  for a group sharing a leaf with that task.
 - **Dead holds.** A pool hold of a hosted job that died (no live or queued run of its slot and no
   start within `timing.start_grace_minutes`, or a newer run in that slot) is released by the
   dispatcher's health step with `health_actions` and `github_lanes.job_budget` on, in one swap with a record

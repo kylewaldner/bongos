@@ -1247,6 +1247,8 @@ struct HostGiveBack {
     /// Whether the changed-file records are written (`queues.fix_scope`, read once on the app's
     /// thread through [`changed_records_on`]).
     changed_records: bool,
+    /// The tasks whose push this give-back made pushed a branch: only these get a record.
+    pushed: BTreeSet<String>,
 }
 
 impl GiveBackSeams for HostGiveBack {
@@ -1254,10 +1256,13 @@ impl GiveBackSeams for HostGiveBack {
         if !self.changed_records {
             return Ok(false);
         }
-        // A task with no branch in a repository with a URL pushed nothing.
+        // A task with no branch in a repository with a URL, or no local branch, pushed nothing.
         let Some(push) = self.targets.get(task) else {
             return Ok(false);
         };
+        if !self.pushed.contains(task) {
+            return Ok(false);
+        }
         write_changed_record(
             self.remote.state.as_ref(),
             self.remote.retry,
@@ -1352,12 +1357,15 @@ impl GiveBackSeams for HostGiveBack {
             guard: push.guard.clone(),
         };
         // A last snapshot that fails is a failed push: the claim is not released after it.
-        smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
+        let pushed = smol::block_on(bongos_work_engine::branch_sync::give_back_strict(
             &push.target,
             &ending,
         ))
-        .map(drop)
-        .map_err(|error| error.to_string())
+        .map_err(|error| error.to_string())?;
+        if pushed == bongos_work_engine::branch_sync::Pushed::Pushed {
+            self.pushed.insert(task.to_string());
+        }
+        Ok(())
     }
 
     fn run_class(&mut self, run: &HostedRun) -> Option<EndClass> {
@@ -1600,6 +1608,7 @@ pub(crate) fn give_back_over(
         triggers,
         evidence,
         changed_records: false,
+        pushed: BTreeSet::new(),
     };
     bongos_hosted::finish::give_back(&mut seams, request)
 }
@@ -1643,6 +1652,7 @@ pub(crate) fn record_changed_over(
         triggers: Box::new(bongos_hosted_model::healing::NoStopTriggers),
         evidence: None,
         changed_records,
+        pushed: BTreeSet::from([task.to_string()]),
     };
     seams.record_changed(task)
 }
@@ -1838,6 +1848,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         let changed_records = cx.update(|cx| changed_records_on(cx));
         let mut seams = HostGiveBack {
             changed_records,
+            pushed: BTreeSet::new(),
             evidence,
             last_runs,
             remote,
@@ -3435,6 +3446,8 @@ struct HostSeams {
     budget: bool,
     /// The warm step's view of the code repositories; `None` when the plan has no warm profile.
     warm: Option<HostWarm>,
+    /// The changed-file records the pass's plan found stale ([`HostedQueues::stale_changed`]).
+    stale_changed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
 }
 
 /// The warm step's view of the code repositories in a dispatcher pass: the tip of a repository's
@@ -3615,6 +3628,16 @@ impl PassSeams for HostSeams {
             .as_mut()
             .map(|warm| warm as &mut dyn bongos_hosted::warm_pass::WarmSeam)
     }
+
+    fn fix_pass(&mut self) -> bongos_hosted::dispatch::FixPass {
+        bongos_hosted::dispatch::FixPass {
+            stale_changed: self
+                .stale_changed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+        }
+    }
 }
 
 /// The health step's report `given` with the dead-hold step's, which runs after the give-backs
@@ -3743,7 +3766,11 @@ pub(crate) struct HostedQueues {
     pub(crate) pulls: BTreeMap<String, BTreeSet<String>>,
     /// The fix lines of the last plan, for the pass's report.
     pub(crate) lines: Arc<std::sync::Mutex<Vec<String>>>,
-    /// Whether `queues.fix_scope` is on: a free fix then says whether it is placed.
+    /// The changed-file records the last plan found stale (task, record version), for the
+    /// pass to delete after its report-only return.
+    pub(crate) stale_changed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// Whether `queues.fix_scope` is on: a free fix then says whether it is placed, and the
+    /// changed-file records are read.
     pub(crate) fix_scope: bool,
 }
 
@@ -3773,6 +3800,7 @@ impl HostedQueues {
             names,
             pulls,
             lines: Arc::default(),
+            stale_changed: Arc::default(),
             fix_scope: false,
         }
     }
@@ -3812,16 +3840,100 @@ pub(crate) struct QueueFixes {
     pub(crate) ready: BTreeMap<String, Vec<FreeFix>>,
     /// The report's line for each waiting or free fix and each record that could not be read.
     pub(crate) lines: Vec<String>,
+    /// The changed-file records of tasks finished or gone from the graph: (task, record
+    /// version). Only with `queues.fix_scope` on.
+    pub(crate) stale_changed: Vec<(String, String)>,
 }
 
-/// What a hosted line adds for an item with paths: the hosted pass knows no files a group
-/// changed, so a path never made it wait.
-fn paths_note(item: &bongos_pools_model::Item) -> &'static str {
+/// What the plan knew of the files groups changed, for the paths note of its lines.
+enum PathsCheck<'a> {
+    /// `queues.fix_scope` is off: no record is read.
+    Off,
+    /// The records could not be read: no group's files are known.
+    Failed(&'a str),
+    /// The records were read; these are the groups in flight.
+    Read {
+        groups: &'a [bongos_pools_model::links::GroupInFlight],
+        facts: &'a crate::fix_facts::GraphFacts<'a>,
+    },
+}
+
+/// What a hosted line adds for an item with paths: off, that paths were not checked; with the
+/// records read, each group that may hold the item and has no record yet.
+fn paths_note(item: &bongos_pools_model::Item, check: &PathsCheck) -> String {
     if item.paths.is_empty() {
-        ""
-    } else {
-        "; paths not checked here"
+        return String::new();
     }
+    match check {
+        PathsCheck::Off => "; paths not checked here".to_string(),
+        PathsCheck::Failed(error) => format!("; paths not checked against task groups: {error}"),
+        PathsCheck::Read { groups, facts } => {
+            bongos_pools_model::links::holding_groups(item, groups, *facts)
+                .into_iter()
+                .filter(|group| group.changed.is_none())
+                .map(|group| {
+                    format!(
+                        "; paths not checked against task group {}: no changed files recorded yet",
+                        group.name
+                    )
+                })
+                .collect()
+        }
+    }
+}
+
+/// The changed-file records of `records`, by task; an error naming the first that cannot be
+/// read, and then no record counts.
+fn read_changed(
+    records: &Records,
+) -> Result<BTreeMap<bongos_lanes_model::TaskId, crate::fix_facts::Changed>, String> {
+    let mut out = BTreeMap::new();
+    let mut found: Vec<(&str, &Stored)> = records
+        .iter()
+        .filter_map(|(key, stored)| match key {
+            RecordKey::Hosted(name) => {
+                Some((bongos_hosted_model::changed::changed_task(name)?, stored))
+            }
+            _ => None,
+        })
+        .collect();
+    found.sort_by_key(|(task, _)| *task);
+    for (task, stored) in found {
+        let record = bongos_hosted_model::changed::ChangedRecord::parse(&stored.body).map_err(
+            |error| format!("the changed-file record of {task} could not be read: {error}"),
+        )?;
+        out.insert(
+            bongos_lanes_model::TaskId::new(task),
+            crate::fix_facts::Changed {
+                files: record.files,
+                truncated: record.truncated,
+            },
+        );
+    }
+    Ok(out)
+}
+
+/// The changed-file records of `records` whose task is finished or gone from `graph`, as
+/// (task, record version), by task.
+fn stale_changed(
+    records: &Records,
+    graph: &bongos_lanes_model::PickGraph,
+) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = records
+        .iter()
+        .filter_map(|(key, stored)| {
+            let RecordKey::Hosted(name) = key else {
+                return None;
+            };
+            let task = bongos_hosted_model::changed::changed_task(name)?;
+            let live = graph
+                .task(&bongos_lanes_model::TaskId::new(task))
+                .is_some_and(|found| !found.is_finished());
+            (!live).then(|| (task.to_string(), stored.version.clone()))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// Plans the links of the queue records of `queues` in `records` over `graph`. A record that
@@ -3829,6 +3941,11 @@ fn paths_note(item: &bongos_pools_model::Item) -> &'static str {
 /// it and no `after` item of it is outside what was read (as a remote take judges it). `parked`
 /// leaves count as parked and `moving` tasks (claimed by a lane, a hosted job's say) as started,
 /// since this engine's graph sees neither.
+///
+/// With `queues.fix_scope` on, the `hosted/changed-*` records of `records` give each group in
+/// flight the files its leaves changed, and those of finished or vanished tasks are named in
+/// `stale_changed` for the pass to delete; a record that cannot be read leaves every group's
+/// files unknown, and the lines of items with paths say so. Off, none is read.
 pub(crate) fn queue_fixes(
     queues: &HostedQueues,
     records: &Records,
@@ -3839,6 +3956,9 @@ pub(crate) fn queue_fixes(
     use bongos_pools_model::links::item_name;
     use bongos_pools_model::{ItemStanding, LinkKind};
     let mut fixes = QueueFixes::default();
+    if queues.fix_scope {
+        fixes.stale_changed = stale_changed(records, graph);
+    }
     if queues.names.is_empty() {
         return fixes;
     }
@@ -3857,7 +3977,27 @@ pub(crate) fn queue_fixes(
     }
     let items: Vec<bongos_pools_model::Item> =
         read.iter().map(|(_, entry)| entry.item.clone()).collect();
-    let plan = crate::fix_facts::queue_plan_claimed(graph, &items, parked, moving);
+    let changed = queues.fix_scope.then(|| read_changed(records));
+    let facts = crate::fix_facts::GraphFacts::new(graph)
+        .with_parked(parked)
+        .with_moving(moving)
+        .with_changed(changed.clone().and_then(Result::ok));
+    let plan = bongos_pools_model::links::plan(&items, &facts);
+    let groups = if changed.as_ref().is_some_and(Result::is_ok)
+        && items.iter().any(|item| !item.paths.is_empty())
+    {
+        bongos_pools_model::links::TaskFacts::groups_in_flight(&facts)
+    } else {
+        Vec::new()
+    };
+    let check = match &changed {
+        None => PathsCheck::Off,
+        Some(Err(error)) => PathsCheck::Failed(error),
+        Some(Ok(_)) => PathsCheck::Read {
+            groups: &groups,
+            facts: &facts,
+        },
+    };
     fixes.holds = crate::fix_facts::fix_holds(&plan);
     let known: BTreeSet<&str> = items.iter().map(|item| item.id.as_str()).collect();
     for (queue, entry) in &read {
@@ -3869,7 +4009,7 @@ pub(crate) fn queue_fixes(
                 fixes.lines.push(format!(
                     "{name} waits: {}{}",
                     reasons.join(", "),
-                    paths_note(item)
+                    paths_note(item, &check)
                 ));
             }
             Some(ItemStanding::Pickable) if entry.holder.is_none() && item.is_takeable() => {
@@ -3907,7 +4047,7 @@ pub(crate) fn queue_fixes(
                     fixes.lines.push(format!(
                         "{name} is free for {}{}",
                         kinds.join(", "),
-                        paths_note(item)
+                        paths_note(item, &check)
                     ));
                 }
             }
@@ -4036,6 +4176,10 @@ pub(crate) fn hosted_explain(
             .lines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = fixes.lines.clone();
+        *queues
+            .stale_changed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fixes.stale_changed.clone();
         // Enough lanes of the kind that every task it would take is counted.
         let lanes_of_kind = u32::try_from(graph.walk().count())
             .unwrap_or(u32::MAX)
@@ -4283,6 +4427,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             budget,
             watch,
             warm,
+            stale_changed: Arc::default(),
             health: HostHealth {
                 state: remote.state.clone(),
                 locks: repo.opened_authority().and_then(|system| system.locks()),
@@ -4319,6 +4464,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let read_queues = queue_names.read();
         let mut queues = HostedQueues::new(queue_names.links, &lanes.table, &kinds);
         queues.fix_scope = queue_names.fix_scope;
+        seams.stale_changed = queues.stale_changed.clone();
         let fix_lines = queues.lines.clone();
         let explain = hosted_explain(
             lanes,

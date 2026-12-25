@@ -1008,7 +1008,7 @@ read -r AREA_FIX AREA_TAGS <<<"$(pushed_item "the totals are off")"
 [ "$AREA_TAGS" = billing ] || fail "the fix pushed with --areas billing carries '$AREA_TAGS' on the remote"
 say "smoke: queue push wrote the fix $AREA_FIX with its area billing to the remote"
 dispatch_pass
-grep -q "waits for task Invoice export (area billing)" <<<"$PASS_OUT" ||
+grep -q "waits for task group Invoice export (area billing)" <<<"$PASS_OUT" ||
   fail "the pass does not say the fix waits for Invoice export: $PASS_OUT"
 ! pass_field picks | grep -qw -- "$AREA_FIX" || fail "the fix started while the group runs: $(pass_field picks)"
 # The leaf's job halts and releases its claim, keeping the task halted: the group can no longer
