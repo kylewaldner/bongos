@@ -5585,7 +5585,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
-/// `github cache-key`, `cache-budget`, `cache-prune` and `cache-place`: what the keys of a profile's keyed caches are read from
+/// `github cache-key`, `cache-budget`, `cache-prune`, `cache-place` and `cache-fit`: what the keys of a profile's keyed caches are read from
 /// ([`bongos_hosted::cache_words::KeyRequest`]), taken from the plan. The calling process reads
 /// the tree with the warm repository's token and writes the step's output file from its own
 /// environment: this host may serve several steps and holds neither. A plan that does not load
@@ -5669,7 +5669,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             };
             return verify_job(repo, nonce, cx);
         }
-        "cache-key" | "cache-budget" | "cache-prune" | "cache-place" => {
+        "cache-key" | "cache-budget" | "cache-prune" | "cache-place" | "cache-fit" => {
             let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
                 return Task::ready(Err(anyhow!("github {verb} names no profile")));
             };
@@ -5735,7 +5735,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, release or clear-pause",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release or clear-pause",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;

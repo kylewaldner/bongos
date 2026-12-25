@@ -4309,6 +4309,7 @@ mod warm_seam {
                 keep: None,
                 budget: CacheBudget::First,
                 key_toolchain: Vec::new(),
+                max_bytes: None,
             }),
         }
     }

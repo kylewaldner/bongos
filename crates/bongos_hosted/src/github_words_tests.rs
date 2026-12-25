@@ -142,6 +142,7 @@ fn cache_budget_and_cache_prune_are_verbs_and_say_where_they_run_without_a_host(
     for (verb, process) in [
         ("cache-budget", crate::cache_words::CACHE_BUDGET_PROCESS),
         ("cache-prune", crate::cache_words::CACHE_PRUNE_PROCESS),
+        ("cache-fit", crate::cache_words::CACHE_FIT_PROCESS),
     ] {
         assert!(VERBS.contains(&verb));
         let forge = FakeForge::new();

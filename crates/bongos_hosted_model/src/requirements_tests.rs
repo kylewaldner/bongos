@@ -607,6 +607,7 @@ fn keyed_cache_row_says_the_warm_job_writes_it_and_how_many_it_keeps() {
         keep,
         budget: Default::default(),
         key_toolchain: Vec::new(),
+        max_bytes: None,
     };
     plan.caches[0].keyed = Some(keyed(Some(2)));
     let list = requirements(&plan);

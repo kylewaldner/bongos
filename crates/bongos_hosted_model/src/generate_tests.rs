@@ -2211,6 +2211,145 @@ fn generate_warm_steps_come_in_order_and_save_by_budget() {
     );
 }
 
+/// The warm file of `keyed_two` with the cache limits on.
+fn cache_limits_warm() -> String {
+    let (plan, _) = keyed_two();
+    let files = generate(&plan.with_cache_limits(true), &options());
+    get(&files, WARM_FILE).content.clone()
+}
+
+#[test]
+fn generate_cache_fit_warm_file_orders_fit_before_budget_skips_a_hit_and_gates_on_both() {
+    let warm = cache_limits_warm();
+    let order = [
+        "id: bongos-cache-restore-1\n",
+        "id: bongos-cache-restore-2\n",
+        "id: bongos-warm-build\n",
+        "id: bongos-cache-fit-1\n",
+        "id: bongos-cache-fit-2\n",
+        "id: bongos-cache-budget\n",
+        "Save cache ci/cargo",
+        "Save cache ci/npm",
+        "id: bongos-cache-prune\n",
+    ];
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|needle| warm.find(needle).unwrap_or_else(|| panic!("no {needle}")))
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
+    let blocks = step_blocks(&warm);
+    let fit = blocks
+        .iter()
+        .find(|block| block.contains("id: bongos-cache-fit-2\n"))
+        .unwrap();
+    // The fit runs only on a miss of its own restore, after a good build.
+    assert!(fit.contains(
+        "        if: steps.bongos-warm-build.outcome == 'success' && steps.bongos-cache-restore-2.outputs.cache-hit != 'true'\n"
+    ), "{fit}");
+    assert!(
+        fit.contains(
+            "github cache-fit --project '/tmp/bongos-hosted/project' --profile 'ci' --index 1\n"
+        ),
+        "{fit}"
+    );
+    assert!(
+        fit.contains("GITHUB_REPOSITORY: ${{ github.repository }}"),
+        "{fit}"
+    );
+    assert!(fit.contains("GITHUB_TOKEN: ${{ github.token }}"), "{fit}");
+    assert!(fit.contains("APP_TOKEN: ${{ secrets.APP_TOKEN }}"), "{fit}");
+    // Each save needs both its budget and its fit.
+    assert!(warm.contains(
+        "if: steps.bongos-warm-build.outcome == 'success' && steps.bongos-cache-budget.outputs.save-1 == 'true' && steps.bongos-cache-fit-2.outputs.fit-1 != 'false' && steps.bongos-cache-restore-2.outputs.cache-hit != 'true'\n"
+    ), "{warm}");
+    assert!(warm.contains(
+        "if: steps.bongos-warm-build.outcome == 'success' && steps.bongos-cache-budget.outputs.save-0 == 'true' && steps.bongos-cache-fit-1.outputs.fit-0 != 'false' && steps.bongos-cache-restore-1.outputs.cache-hit != 'true'\n"
+    ), "{warm}");
+}
+
+#[test]
+fn generate_cache_fit_step_that_errors_leaves_fit_unset_and_the_save_still_runs() {
+    let warm = cache_limits_warm();
+    for block in step_blocks(&warm) {
+        if block.contains("id: bongos-cache-fit-") {
+            assert!(
+                block.contains("        continue-on-error: true\n"),
+                "{block}"
+            );
+        }
+        if block.contains(CACHE_SAVE.action) {
+            // An unset output is not 'false': an errored fit saves.
+            assert!(block.contains("outputs.fit-"), "{block}");
+            assert!(!block.contains("outputs.fit-0 == 'true'"), "{block}");
+            assert!(!block.contains("outputs.fit-1 == 'true'"), "{block}");
+            assert!(block.contains(" != 'false'"), "{block}");
+        }
+    }
+}
+
+#[test]
+fn generate_cache_fit_a_failed_fit_or_save_leaves_the_verdict_unchanged() {
+    // PRD 24: every fit, budget and save step may fail without failing the warm job.
+    let warm = cache_limits_warm();
+    let blocks = step_blocks(&warm);
+    let mut seen = 0;
+    for block in &blocks {
+        if block.contains("id: bongos-cache-fit-")
+            || block.contains("id: bongos-cache-budget\n")
+            || block.contains(CACHE_SAVE.action)
+        {
+            seen += 1;
+            assert!(
+                block.contains("        continue-on-error: true\n"),
+                "{block}"
+            );
+        }
+    }
+    assert_eq!(seen, 5, "{warm}");
+}
+
+#[test]
+fn generate_cache_fit_off_files_are_byte_identical_and_have_no_fit_step() {
+    for (plan, files) in [keyed(), keyed_two(), keyed_fan()] {
+        assert!(!plan.cache_limits);
+        for file in &files {
+            assert!(!file.content.contains("cache-fit"), "{}", file.path);
+        }
+        let again = generate(
+            &plan
+                .clone()
+                .with_cache_limits(true)
+                .with_cache_limits(false),
+            &options(),
+        );
+        for file in &files {
+            assert_eq!(
+                get(&again, &file.path).content,
+                file.content,
+                "{}",
+                file.path
+            );
+        }
+    }
+    // The flag-off warm file is still the golden one.
+    let (_, files) = keyed();
+    let golden = GOLDEN_KEYED
+        .iter()
+        .find(|(path, _)| *path == WARM_FILE)
+        .unwrap();
+    assert_eq!(get(&files, WARM_FILE).content, golden.1);
+    // The lane files never save a keyed cache, so they have no fit step with the flag on either.
+    let (plan, _) = keyed_two();
+    for file in generate(&plan.with_cache_limits(true), &options()) {
+        if file.path != WARM_FILE {
+            assert!(!file.content.contains("cache-fit"), "{}", file.path);
+        }
+    }
+}
+
 #[test]
 fn generate_warm_prune_step_carries_the_warm_repository_token() {
     let (_, files) = keyed();

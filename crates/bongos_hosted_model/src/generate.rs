@@ -2121,6 +2121,12 @@ fn warm_body(plan: &HostedPlan) -> String {
     out
 }
 
+/// The id of the warm job's fit step of its `index`-th keyed cache (from 0), numbered like the
+/// restore ids.
+fn cache_fit_id(index: usize) -> String {
+    format!("bongos-cache-fit-{}", index + 1)
+}
+
 fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
     let profile = warm.profile.as_str();
     let keys = cache_keys_id(0);
@@ -2223,6 +2229,30 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
 
     let built = format!("steps.{WARM_BUILD_STEP}.outcome == 'success'");
     if !caches.is_empty() {
+        // Under the cache limits, a fit step per missed cache measures it against its cap and
+        // evicts the oldest entries before the budget step reads the usage.
+        if plan.cache_limits {
+            for (index, (cache, restore_id)) in caches.iter().zip(&restore_ids).enumerate() {
+                let n = keyed_index(plan, cache);
+                let mut fit = Step::run(
+                    &format!("Cache fit {}/{}", cache.profile, cache.name),
+                    format!("{} --index {n}\n", run_word("cache-fit")),
+                )
+                .id(&cache_fit_id(index))
+                .condition(&condition_scalar(&format!(
+                    "{built} && steps.{restore_id}.outputs.cache-hit != 'true'"
+                )))
+                .env("GITHUB_REPOSITORY", "${{ github.repository }}".into());
+                fit.continue_on_error = true;
+                if let Some(token) = token {
+                    fit = fit.env(token, secret(token));
+                }
+                if let Some((name, value)) = actions_env(plan) {
+                    fit = fit.env(&name, value);
+                }
+                steps.push(fit);
+            }
+        }
         let mut budget = Step::run(
             &format!("Cache budget {profile}"),
             format!("{}\n", run_word("cache-budget")),
@@ -2235,12 +2265,21 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
             budget = budget.env(&name, value);
         }
         steps.push(budget);
-        for (cache, restore_id) in caches.iter().zip(&restore_ids) {
+        for (index, (cache, restore_id)) in caches.iter().zip(&restore_ids).enumerate() {
             let n = keyed_index(plan, cache);
+            // An unset `fit-<n>`, from a fit step that errored, counts as fit.
+            let fits = if plan.cache_limits {
+                format!(
+                    " && steps.{}.outputs.fit-{n} != 'false'",
+                    cache_fit_id(index)
+                )
+            } else {
+                String::new()
+            };
             steps.push(Step {
                 name: format!("Save cache {}/{}", cache.profile, cache.name),
                 condition: Some(condition_scalar(&format!(
-                    "{built} && steps.bongos-cache-budget.outputs.save-{n} == 'true' && steps.{restore_id}.outputs.cache-hit != 'true'"
+                    "{built} && steps.bongos-cache-budget.outputs.save-{n} == 'true'{fits} && steps.{restore_id}.outputs.cache-hit != 'true'"
                 ))),
                 continue_on_error: true,
                 uses: Some(CACHE_SAVE.uses()),
