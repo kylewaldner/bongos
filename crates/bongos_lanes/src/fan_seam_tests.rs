@@ -15,7 +15,8 @@ use bongos_hosted::fan::{CANCELLED, FanClock, FanGit, FanStore};
 use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{
     FAN_FILE, FanRequest, FanResult, IndexState, branch_job_name, branch_ref, evidence_key,
-    evidence_record, head_ref, mark_dispatched, request_id, request_id_with_nodes, request_record,
+    evidence_record, head_ref, mark_dispatched, request_id, request_id_with_nodes, request_id_with_sides,
+    request_record,
     result_record, round_run_name,
 };
 use bongos_hosted_model::note::HostedRun;
@@ -972,6 +973,82 @@ fn a_per_item_fan_request_names_no_nodes_so_its_id_is_unchanged() {
     // The run's binding: its run branch, and no task branch or base.
     assert_eq!(request.run_branch, "run-branch");
     assert_eq!(request.base_branch, "");
+}
+
+#[test]
+fn a_fan_with_sides_is_placed_carrying_them_so_each_side_index_runs_on_a_job() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, _id) = placed(&root, &world);
+    let mut seam = slot.seam().unwrap().clone();
+    let sides = vec!["lint".to_string()];
+    let mut spec = spread_spec(vec![json!("a"), json!("b")]);
+    spec.fan = NodeKey::new("split", 4);
+    spec.sides = sides.clone();
+    spec.keys = vec![each(0), each(1), NodeKey::new("lint", 2)];
+    let placed = seam.place(spec);
+    let Placed::Request(id) = placed else {
+        panic!("kept: {placed:?}");
+    };
+    assert_eq!(
+        id,
+        request_id_with_sides(
+            RUN,
+            1,
+            &NodeKey::new("split", 4).to_string(),
+            "each",
+            HEAD,
+            &[],
+            &sides
+        )
+    );
+    assert_ne!(
+        id,
+        request_id(RUN, 1, &NodeKey::new("split", 4).to_string(), "each", HEAD)
+    );
+    let request = world.request(&id);
+    assert_eq!(request.sides, sides);
+    assert_eq!(request.items, vec![json!("a"), json!("b")]);
+    // One index per item and one per side.
+    assert_eq!(request.indexes.len(), 3);
+}
+
+#[test]
+fn a_fan_of_sides_alone_is_placed_like_one_with_items() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, _id) = placed(&root, &world);
+    let mut seam = slot.seam().unwrap().clone();
+    let mut spec = spread_spec(Vec::new());
+    spec.fan = NodeKey::new("split", 5);
+    spec.sides = vec!["lint".to_string(), "verify".to_string()];
+    spec.keys = vec![NodeKey::new("lint", 0), NodeKey::new("verify", 1)];
+    let placed = seam.place(spec);
+    let Placed::Request(id) = placed else {
+        panic!("kept: {placed:?}");
+    };
+    let request = world.request(&id);
+    assert!(request.items.is_empty());
+    assert_eq!(request.sides, vec!["lint".to_string(), "verify".to_string()]);
+    assert_eq!(request.indexes.len(), 2);
+}
+
+#[test]
+fn a_fan_without_sides_keeps_the_request_id_it_had_before_sides() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, _id) = placed(&root, &world);
+    let mut seam = slot.seam().unwrap().clone();
+    let mut spec = spread_spec(vec![json!("a")]);
+    spec.fan = NodeKey::new("split", 6);
+    let placed = seam.place(spec);
+    let Placed::Request(id) = placed else {
+        panic!("kept: {placed:?}");
+    };
+    let fan = NodeKey::new("split", 6).to_string();
+    assert_eq!(id, request_id(RUN, 1, &fan, "each", HEAD));
+    assert_eq!(id, request_id_with_nodes(RUN, 1, &fan, "each", HEAD, &[]));
+    assert!(world.request(&id).sides.is_empty());
 }
 
 #[test]
