@@ -249,6 +249,10 @@ pub enum TrustError {
     Malformed(String),
     #[error("this machine has no approval key; approve a change or enroll a key first")]
     NoKey,
+    #[error(
+        "agent input is not a person at the keyboard, so it cannot change the trusted approvers"
+    )]
+    NotAPerson,
     #[error("the approval key store is unavailable: {0}")]
     KeyStore(String),
     #[error("cannot change the trusted approvers: {0}")]
@@ -290,7 +294,7 @@ async fn existing_key<S: ApprovalKeyStore + ?Sized>(
 /// which must already be trusted. A key with a valid chain is left as it is. Blocks on files, so
 /// run it off the main thread.
 pub async fn trust_key_line<S: ApprovalKeyStore + ?Sized>(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: &S,
     approvals_dir: &Path,
@@ -298,6 +302,9 @@ pub async fn trust_key_line<S: ApprovalKeyStore + ?Sized>(
     line: &str,
     now: DateTime<Utc>,
 ) -> Result<Trusted, TrustError> {
+    if person.is_refused() {
+        return Err(TrustError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(TrustError::NotAWindow);
     }
@@ -318,13 +325,16 @@ pub async fn trust_key_line<S: ApprovalKeyStore + ?Sized>(
 /// `project: enroll approval key`: makes `approver`'s key when there is none and enrolls it as
 /// the self-signed root when the trusted approvers have no root (see [`enroll_root`]).
 pub async fn enroll_key<S: ApprovalKeyStore + ?Sized>(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: &S,
     approvals_dir: &Path,
     approver: &str,
     now: DateTime<Utc>,
 ) -> Result<Enrollment, TrustError> {
+    if person.is_refused() {
+        return Err(TrustError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(TrustError::NotAWindow);
     }
@@ -338,13 +348,16 @@ pub async fn enroll_key<S: ApprovalKeyStore + ?Sized>(
 /// root, signing the pin with `approver`'s key, which must be that root. The only way to change
 /// the pin.
 pub async fn re_enroll_key<S: ApprovalKeyStore + ?Sized>(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: &S,
     approvals_dir: &Path,
     approver: &str,
     now: DateTime<Utc>,
 ) -> Result<ReEnrolled, TrustError> {
+    if person.is_refused() {
+        return Err(TrustError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(TrustError::NotAWindow);
     }
@@ -356,7 +369,7 @@ pub async fn re_enroll_key<S: ApprovalKeyStore + ?Sized>(
 /// `project: retire approval key`: retires the chained key `key_id` at `now`, with a retirement
 /// entry signed by `approver`'s key, which must be trusted.
 pub async fn retire_key<S: ApprovalKeyStore + ?Sized>(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: &S,
     approvals_dir: &Path,
@@ -364,6 +377,9 @@ pub async fn retire_key<S: ApprovalKeyStore + ?Sized>(
     key_id: &str,
     now: DateTime<Utc>,
 ) -> Result<Retired, TrustError> {
+    if person.is_refused() {
+        return Err(TrustError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(TrustError::NotAWindow);
     }
@@ -579,6 +595,9 @@ pub fn trust_approval_key(
     line: String,
     cx: &App,
 ) -> Task<Result<Trusted, TrustError>> {
+    if person.is_refused() {
+        return Task::ready(Err(TrustError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,
@@ -596,6 +615,9 @@ pub fn enroll_approval_key(
     approver: String,
     cx: &App,
 ) -> Task<Result<Enrollment, TrustError>> {
+    if person.is_refused() {
+        return Task::ready(Err(TrustError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,
@@ -613,6 +635,9 @@ pub fn re_enroll_approval_root(
     approver: String,
     cx: &App,
 ) -> Task<Result<ReEnrolled, TrustError>> {
+    if person.is_refused() {
+        return Task::ready(Err(TrustError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,
@@ -631,6 +656,9 @@ pub fn retire_approval_key(
     key_id: String,
     cx: &App,
 ) -> Task<Result<Retired, TrustError>> {
+    if person.is_refused() {
+        return Task::ready(Err(TrustError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,
