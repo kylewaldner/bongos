@@ -2530,6 +2530,7 @@ dependencies = [
  "bongos_work_model",
  "chrono",
  "command_palette_hooks",
+ "fs",
  "futures 0.3.32",
  "gpui",
  "menu",
