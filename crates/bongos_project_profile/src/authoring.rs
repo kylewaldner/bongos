@@ -234,11 +234,8 @@ pub fn validate_definitions(definitions: &Path, rules: &Rules) -> Vec<Found> {
 
 /// "line 3: reason" as (3, "reason"); a reason with no line is on line 1.
 fn split_line(reason: &str) -> (usize, String) {
-    reason
-        .strip_prefix("line ")
-        .and_then(|rest| rest.split_once(':'))
-        .and_then(|(line, reason)| Some((line.trim().parse().ok()?, reason.trim().to_string())))
-        .unwrap_or((1, reason.to_string()))
+    let (line, reason) = bongos_definitions_check_model::split_line(reason);
+    (line.map_or(1, |line| line as usize), reason)
 }
 
 /// The text of the buffer `validate` shows and the file and 1-based line each row of it names.
