@@ -9,7 +9,8 @@ use std::path::{Component, Path};
 
 use bongos_checks_model::{Finding, NamedSets, Severity, decl, effective_set, flaky, validate};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, DefinitionFolders, LandingCheck, LandingChecks,
+    CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
+    LandingCheck, LandingChecks,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, TASK_FILE};
 use bongos_project_repo_model::{ChangeSummary, DefinitionTree, Problem};
@@ -29,8 +30,16 @@ pub const CHECKS_VALID: &str = "checks-valid";
 /// the setting is read afresh by each run, so a registry that lands while it is off must still
 /// parse.
 pub fn register(cx: &mut App) {
-    DefinitionFolders::register(CHECKS_FOLDER, validate_folder_with_registry, cx);
+    let mut rules = DefinitionRuleSet::new();
+    contribute(&mut rules, &CheckSettings::empty());
+    DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(std::sync::Arc::new(ChecksValid), cx);
+}
+
+/// Adds the `checks` folder to `set`, whatever `settings` say: the validator also parses the
+/// flaky test registry (`checks/flaky.toml`).
+pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+    set.add_folder(CHECKS_FOLDER, validate_folder_with_registry);
 }
 
 /// [`validate_folder`], and the errors of the flaky test registry (`checks/flaky.toml`) with

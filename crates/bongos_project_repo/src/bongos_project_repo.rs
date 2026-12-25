@@ -12,9 +12,11 @@ mod backup;
 mod builtin_checks;
 mod changes;
 mod check_run;
+mod check_settings;
 mod convert;
 mod create;
 mod declared_checks;
+mod definition_rules;
 mod diffs;
 mod document_checks;
 mod git;
@@ -135,6 +137,9 @@ pub use landing::{
     SENT_AS_PULL_REQUEST, UNSAVED_EDITS, WAITING_MASTER_SPLIT, parse_compatibility_line,
     take_compatibility_line,
 };
+pub use builtin_checks::schema_check_files;
+pub use check_settings::CheckSettings;
+pub use definition_rules::DefinitionRuleSet;
 pub use landing_checks::{
     AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,
     FolderValidator, LandingCheck, LandingChecks, LivePrefetch, LiveSources, WorkflowResolver,
