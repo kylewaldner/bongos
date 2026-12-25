@@ -3519,6 +3519,7 @@ mod warm_seam {
                 name: "app".into(),
                 url: self.url.clone(),
                 token_variable: TOKEN_VARIABLE.into(),
+                keep: Vec::new(),
             }
         }
 

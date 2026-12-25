@@ -309,6 +309,7 @@ fn repository_of(request: &WarmRequest) -> Result<Repository, String> {
         name: repository.name.clone(),
         url: repository.url.clone(),
         token_variable: repository.token.clone(),
+        keep: Vec::new(),
     })
 }
 

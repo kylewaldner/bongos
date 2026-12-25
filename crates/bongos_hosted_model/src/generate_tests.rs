@@ -2259,3 +2259,161 @@ fn generate_keyed_cold_line_also_logs_a_failed_restore() {
         "if: steps.bongos-cache-keys.outputs.key-0 == '' || steps.bongos-cache-restore-1.outcome == 'failure' || (steps.bongos-cache-restore-1.outcome == 'success'"
     ));
 }
+
+#[test]
+fn generate_warm_setup_lane_and_fan_restore_a_clone_relative_cache_after_a_place_step() {
+    for (plan, _) in [keyed(), keyed_fan()] {
+        let target = plan.caches[2].clone();
+        assert!(clone_relative(&plan, &target));
+        let n = keyed_index(&plan, &target);
+        let on_plan = plan.with_warm_setup(true);
+        assert!(lane_restores(&on_plan, &target));
+        let files = generate(&on_plan, &options());
+        for file in lane_and_fan(&files) {
+            let blocks = step_blocks(&file.content);
+            let place = blocks
+                .iter()
+                .position(|block| block.contains("name: 'Place cache ci/target'\n"))
+                .unwrap_or_else(|| panic!("{}: {}", file.path, file.content));
+            let word = format!(
+                "github cache-place --project '{PROJECT_DIR}' --profile 'ci' --index {n}\n"
+            );
+            assert!(blocks[place].contains(&word), "{}", blocks[place]);
+            assert!(blocks[place].contains("continue-on-error: true\n"));
+            let id = blocks[place]
+                .lines()
+                .find_map(|line| line.trim().strip_prefix("id: "))
+                .unwrap()
+                .to_string();
+            assert!(id.starts_with("bongos-cache-place-"), "{id}");
+            let restore = &blocks[place + 1];
+            assert!(
+                restore.contains("name: 'Restore cache ci/target'\n"),
+                "{restore}"
+            );
+            assert!(
+                restore.contains(&format!("steps.{id}.outputs.placed == 'true'")),
+                "{restore}"
+            );
+            assert!(restore.contains(&format!("outputs.key-{n}")), "{restore}");
+            assert!(
+                restore.contains(".local/state/bongos/repositories/app/target"),
+                "{restore}"
+            );
+            // The cache outside the clone has no place step and no placed condition.
+            let cargo = blocks
+                .iter()
+                .find(|block| block.contains("name: 'Restore cache ci/cargo'\n"))
+                .unwrap();
+            assert!(!cargo.contains("placed"), "{cargo}");
+            assert!(!file.content.contains("Place cache ci/cargo"));
+            assert_env_keys_unique(file);
+        }
+    }
+}
+
+#[test]
+fn generate_warm_setup_off_lane_and_fan_files_are_byte_identical_to_the_golden_files() {
+    for (golden, (_, files)) in [(GOLDEN_KEYED, keyed()), (GOLDEN_KEYED_FAN, keyed_fan())] {
+        for file in &files {
+            assert!(!file.content.contains("cache-place"), "{}", file.path);
+            assert!(
+                !file.content.contains("bongos-cache-place"),
+                "{}",
+                file.path
+            );
+        }
+        for (path, content) in golden {
+            assert_eq!(&get(&files, path).content, content, "{path}");
+        }
+    }
+    // Setting the flag on and off again changes nothing.
+    let (plan, files) = keyed_fan();
+    let again = generate(
+        &plan.with_warm_setup(true).with_warm_setup(false),
+        &options(),
+    );
+    for file in &files {
+        assert_eq!(
+            get(&again, &file.path).content,
+            file.content,
+            "{}",
+            file.path
+        );
+    }
+}
+
+#[test]
+fn clone_keep_gives_the_clone_relative_paths_the_flag_on_file_restores_per_repository() {
+    let (plan, _) = keyed();
+    let files = generate(&plan.clone().with_warm_setup(true), &options());
+    let lane = &get(&files, &lane_file("implement")).content;
+    let block = step_blocks(lane)
+        .into_iter()
+        .find(|block| block.contains("name: 'Restore cache ci/target'\n"))
+        .unwrap();
+    let clone = "~/.local/state/bongos/repositories/app/";
+    let restored: Vec<String> = block
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix(clone))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(restored, ["target"]);
+    assert_eq!(crate::cache_paths::clone_keep(&plan, "app"), restored);
+    assert!(crate::cache_paths::clone_keep(&plan, "lib").is_empty());
+
+    // A second repository with the warm run of a second profile keeps its own paths only.
+    let mut two = plan;
+    let mut lib = two.repositories[0].clone();
+    lib.name = "lib".into();
+    lib.is_host = false;
+    two.repositories.push(lib);
+    let mut warm = two.warm[0].clone();
+    warm.profile = "web".into();
+    warm.repository = "lib".into();
+    two.warm.push(warm);
+    let mut out = two.caches[2].clone();
+    out.profile = "web".into();
+    out.name = "out".into();
+    out.paths = vec![
+        "dist".into(),
+        "./build/./x".into(),
+        "!dist/tmp".into(),
+        "/opt/x".into(),
+        "{home}/.y".into(),
+        "a/../b".into(),
+    ];
+    two.caches.push(out);
+    assert_eq!(crate::cache_paths::clone_keep(&two, "app"), ["target"]);
+    assert_eq!(
+        crate::cache_paths::clone_keep(&two, "lib"),
+        ["dist", "build/x"]
+    );
+    let (kept, refused) = crate::cache_paths::clone_keep_report(&two, "lib");
+    assert_eq!(kept, ["dist", "build/x"]);
+    assert_eq!(
+        refused,
+        [(
+            "a/../b".to_string(),
+            crate::cache_paths::Refusal::ParentComponent
+        )]
+    );
+}
+
+#[test]
+fn clone_keep_drops_a_path_under_another_kept_path_in_either_order() {
+    for paths in [
+        ["target/debug/deps", "target"],
+        ["target", "target/debug/deps"],
+    ] {
+        let (mut plan, _) = keyed();
+        plan.caches[2].paths = paths.iter().map(|path| path.to_string()).collect();
+        assert_eq!(crate::cache_paths::clone_keep(&plan, "app"), ["target"]);
+    }
+    let (mut plan, _) = keyed();
+    plan.caches[2].paths = vec!["target-x".into(), "target".into(), "./target".into()];
+    assert_eq!(
+        crate::cache_paths::clone_keep(&plan, "app"),
+        ["target-x", "target"]
+    );
+}

@@ -13,6 +13,9 @@
 
 use std::fmt;
 
+use crate::generate::{keyed_paths, warm_repository};
+use crate::plan::HostedPlan;
+
 /// The places a restored cache may be written under, both absolute and without a trailing slash.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Roots {
@@ -138,4 +141,63 @@ pub fn confine(path: &str, roots: &Roots) -> Result<String, Refusal> {
         Some(_) => Ok(normal),
         None => Err(Refusal::OutsideRoots),
     }
+}
+
+/// The paths, relative to the clone of `repository`, that a keyed cache of the plan restores into
+/// that clone: for each keyed cache whose profile's warm repository is `repository`, its relative
+/// paths (an exclusion `!path` is not one), each through [`confine`], normalized. A path that
+/// [`confine`] refuses is left out and comes back with its reason as the second value, for the
+/// caller to log. Pure; it does not read `warm_setup`: such a path matters only where a restore
+/// put it in a folder that holds no valid clone, and no restore of a plan without the flag does.
+pub fn clone_keep_report(
+    plan: &HostedPlan,
+    repository: &str,
+) -> (Vec<String>, Vec<(String, Refusal)>) {
+    // Only relative paths reach `confine` here, which needs no root for them.
+    let roots = Roots {
+        home: "/".to_string(),
+        workspace: None,
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut refused = Vec::new();
+    for cache in &plan.caches {
+        if cache.keyed.is_none()
+            || warm_repository(plan, &cache.profile).is_none_or(|warm| warm.name != repository)
+        {
+            continue;
+        }
+        let in_clone = keyed_paths(plan, cache);
+        for (path, placed) in cache.paths.iter().zip(&in_clone) {
+            // An absolute or home path, and an exclusion, are as written.
+            if path == placed || path.trim().starts_with('!') {
+                continue;
+            }
+            match confine(path, &roots) {
+                Ok(relative) if relative != "." && !kept.contains(&relative) => kept.push(relative),
+                Ok(_) => {}
+                Err(reason) => refused.push((path.clone(), reason)),
+            }
+        }
+    }
+    (drop_nested(kept), refused)
+}
+
+/// `kept` without a path that is under another kept path of the list (the outer one keeps the
+/// whole tree); the order of the rest is as given.
+fn drop_nested(kept: Vec<String>) -> Vec<String> {
+    let under = |inner: &str, outer: &str| {
+        inner != outer
+            && inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    kept.iter()
+        .filter(|path| !kept.iter().any(|other| under(path, other)))
+        .cloned()
+        .collect()
+}
+
+/// [`clone_keep_report`] without the refusals.
+pub fn clone_keep(plan: &HostedPlan, repository: &str) -> Vec<String> {
+    clone_keep_report(plan, repository).0
 }
