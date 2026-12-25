@@ -243,3 +243,30 @@ fn empty_and_odd_input_never_panics() {
     }
     let _ = body_of(&"\u{1f600}".repeat(1000));
 }
+
+#[test]
+fn quoted_secret_values_are_hidden_whole() {
+    assert_eq!(body_of("API_KEY=\"hunter2\""), "API_KEY=[hidden]");
+    assert_eq!(body_of("--password='x'"), "--password=[hidden]");
+    assert_eq!(body_of("TOKEN='x'"), "TOKEN=[hidden]");
+    assert_eq!(body_of("TOKEN=`x`"), "TOKEN=[hidden]");
+    assert_eq!(body_of("TOKEN=\"abc"), "TOKEN=[hidden]");
+    assert_eq!(body_of("TOKEN=\"é\"&a=b"), "TOKEN=[hidden]&a=b");
+    assert_eq!(body_of("TOKEN="), "TOKEN=[hidden]");
+    assert_eq!(body_of("TOKEN=\""), "TOKEN=[hidden]");
+}
+
+#[test]
+fn unquoted_secret_values_end_at_delimiters() {
+    assert_eq!(body_of("token=abc&x=1"), "token=[hidden]&x=1");
+    assert_eq!(body_of("token=abc,x"), "token=[hidden],x");
+    assert_eq!(body_of("token=abc;x"), "token=[hidden];x");
+}
+
+#[test]
+fn invisible_characters_cannot_split_secrets() {
+    assert_eq!(body_of("gh\u{FE0F}p_abc123"), "[hidden]");
+    assert_eq!(body_of("ghp\u{E0041}_abc123"), "[hidden]");
+    assert_eq!(body_of("ghp\u{3164}_abc123"), "[hidden]");
+    assert_eq!(body_of("ghp\u{E0100}_abc123"), "[hidden]");
+}

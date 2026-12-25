@@ -74,3 +74,9 @@ fn failed_reason_keeps_first_line_only() {
         "Delivery failed"
     );
 }
+
+#[test]
+fn failed_reason_drops_invisible_characters() {
+    let reason = Undelivered::Failed("bad\u{202E}thing\u{2028}here".to_string()).reason();
+    assert_eq!(reason, "Delivery failed: badthinghere");
+}

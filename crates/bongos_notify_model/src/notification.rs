@@ -78,9 +78,19 @@ impl Notification {
 
 /// Characters that are invisible or break lines in ways a terminal or
 /// notification daemon may honor: Unicode format and separator characters.
-fn is_invisible(c: char) -> bool {
+pub(crate) fn is_invisible(c: char) -> bool {
     matches!(
         c,
+        '\u{E0001}'
+            | '\u{E0020}'..='\u{E007F}'
+            | '\u{FE00}'..='\u{FE0F}'
+            | '\u{E0100}'..='\u{E01EF}'
+            | '\u{FFF9}'..='\u{FFFB}'
+            | '\u{3164}'
+            | '\u{115F}'
+            | '\u{1160}'
+            | '\u{FFA0}'
+            |
         '\u{200B}'..='\u{200F}'
             | '\u{202A}'..='\u{202E}'
             | '\u{2060}'..='\u{2064}'
@@ -179,7 +189,8 @@ fn is_secret_name(name: &str) -> bool {
 
 /// For every `=` whose preceding name looks secret (`api_key`, `--api-key`,
 /// `TOKEN`), replace the value after it with the hidden marker. The value
-/// ends at `&`, `,`, `;`, a quote or the end of the word.
+/// ends at `&`, `,`, `;`, a quote or the end of the word; a quoted value ends at its
+/// closing quote (or the end of the word) and is hidden with its quotes.
 fn redact_assignments(word: &str) -> String {
     let mut out = String::with_capacity(word.len());
     let mut copied = 0;
@@ -196,9 +207,17 @@ fn redact_assignments(word: &str) -> String {
         if name_len == 0 || !is_secret_name(&word[eq - name_len..eq]) {
             continue;
         }
-        let value_end = word[scan..]
-            .find(is_value_end)
-            .map_or(word.len(), |at| scan + at);
+        let rest = &word[scan..];
+        let value_len = match rest.chars().next() {
+            Some(quote) if matches!(quote, '"' | '\'' | '`') => {
+                let open = quote.len_utf8();
+                rest[open..]
+                    .find(quote)
+                    .map_or(rest.len(), |at| open + at + quote.len_utf8())
+            }
+            _ => rest.find(is_value_end).unwrap_or(rest.len()),
+        };
+        let value_end = scan + value_len;
         out.push_str(&word[copied..scan]);
         out.push_str(HIDDEN);
         copied = value_end;

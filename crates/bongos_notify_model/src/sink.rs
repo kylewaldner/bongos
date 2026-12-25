@@ -1,6 +1,6 @@
 use std::fmt;
 
-use crate::notification::Notification;
+use crate::notification::{Notification, is_invisible};
 
 /// Something that can show a notification to the user.
 pub trait NotificationSink: Send + Sync {
@@ -38,7 +38,7 @@ impl Undelivered {
                     .filter_map(|c| match c {
                         '\n' | '\r' => Some(c),
                         '\t' => Some(' '),
-                        c if c.is_control() => None,
+                        c if c.is_control() || is_invisible(c) => None,
                         c => Some(c),
                     })
                     .collect();
