@@ -1497,15 +1497,28 @@ fn is_outside_home(path: &str) -> bool {
 /// The shell function a clean step with the cache limits on defines: `bongos_under_home <path>`
 /// holds when `<path>` is under `HOME` or `RUNNER_WORKSPACE` and not under `RUNNER_TEMP`, the
 /// roots `cache-place` never marks, so such a path is removed as before, without the marker. A
-/// variable that is empty, `/` or not absolute matches nothing (it is never the pattern `/*`).
+/// variable that is empty, `/` or not absolute matches nothing (it is never the pattern `/*`),
+/// and only a path strictly below a root matches (not the root itself, nor `root/`).
 const UNDER_HOME_FUNCTION: &str = r#"bongos_under_home() {
   case "${RUNNER_TEMP:-}" in /?*) case "$1" in "$RUNNER_TEMP"/*) return 1;; esac;; esac
   for bongos_root in "${HOME:-}" "${RUNNER_WORKSPACE:-}"; do
-    case "$bongos_root" in /?*) case "$1" in "$bongos_root"/*) return 0;; esac;; esac
+    bongos_root="${bongos_root%/}"
+    case "$bongos_root" in /?*) case "$1" in "$bongos_root"/?*) return 0;; esac;; esac
   done
   return 1
 }
 "#;
+
+/// An absolute cache path without repeated `/`, `.` components or a trailing `/`, so a path such
+/// as `/home/runner/.` is the folder `/home/runner` in the clean step.
+fn normalize_absolute(path: &str) -> String {
+    let parts: Vec<&str> = path
+        .trim()
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".")
+        .collect();
+    format!("/{}", parts.join("/"))
+}
 
 /// Whether `cache` needs a `github cache-place` step before its restore to claim its paths: the
 /// cache limits are on and it has an absolute path.
@@ -1606,7 +1619,20 @@ fn keyed_restore_steps(
     };
 
     let mut script = String::new();
-    let words: Vec<Option<String>> = paths.iter().map(|path| shell_path(path)).collect();
+    let words: Vec<Option<String>> = paths
+        .iter()
+        .map(|path| {
+            if marked_only && is_outside_home(path) {
+                let normal = normalize_absolute(path);
+                if normal == "/" {
+                    return None;
+                }
+                shell_path(&normal)
+            } else {
+                shell_path(path)
+            }
+        })
+        .collect();
     if words.iter().flatten().any(|word| word.contains("$HOME")) {
         script.push_str(
             "if [ -z \"${HOME:-}\" ]; then\n  echo \"::warning::HOME is not set; the cache is not cleaned\"\n  exit 0\nfi\n",

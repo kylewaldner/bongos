@@ -2727,3 +2727,83 @@ fn generate_cache_limits_clean_script_still_removes_an_absolute_path_under_the_h
     run(&[], std::slice::from_ref(&bare));
     assert!(exists(&bare));
 }
+
+#[test]
+fn generate_cache_limits_clean_script_normalizes_an_absolute_path_and_matches_strictly_below() {
+    let (plan, _) = keyed();
+    let cache = plan
+        .caches
+        .iter()
+        .find(|cache| cache.name == "cargo")
+        .unwrap();
+    for path in [
+        "/home/runner/",
+        "/home/runner/./",
+        "/home/runner/.",
+        "/home//runner//",
+    ] {
+        let paths = [path.to_string()];
+        let steps = keyed_restore_steps(cache, &paths, 0, 5, "keys", "restore", None, None, true);
+        let script = steps[1].run.clone().unwrap();
+        assert!(
+            script.contains("rm -rf -- '/home/runner'; fi\n"),
+            "{path}: {script}"
+        );
+        assert!(
+            script.contains("bongos_under_home '/home/runner' ||"),
+            "{path}: {script}"
+        );
+        assert!(!script.contains("runner/'"), "{path}: {script}");
+        assert!(!script.contains("runner//"), "{path}: {script}");
+    }
+    // The root itself is never removed.
+    let paths = ["/".to_string(), "/./".to_string()];
+    let steps = keyed_restore_steps(cache, &paths, 0, 5, "keys", "restore", None, None, true);
+    assert!(!steps[1].run.clone().unwrap().contains("rm -rf"));
+    assert!(UNDER_HOME_FUNCTION.contains("\"$bongos_root\"/?*"));
+    assert!(UNDER_HOME_FUNCTION.contains("${bongos_root%/}"));
+}
+
+// The clean script runs in a real `sh`, which only a spawned process gives.
+#[allow(clippy::disallowed_methods)]
+#[test]
+fn generate_cache_limits_clean_script_never_removes_the_home_through_a_trailing_slash() {
+    let (plan, _) = keyed();
+    let cache = plan
+        .caches
+        .iter()
+        .find(|cache| cache.name == "cargo")
+        .unwrap();
+    let scratch = ScratchDir::new("bongos-clean-trailing-slash-test");
+    let home = scratch.filled("home", false);
+    // A function applied to the raw words, as an older script would have, must not match either.
+    for (path, root) in [
+        (format!("{home}/"), home.clone()),
+        (format!("{home}/./"), format!("{home}/")),
+        (format!("{home}/."), home.clone()),
+    ] {
+        let paths = [path.clone()];
+        let steps = keyed_restore_steps(cache, &paths, 0, 5, "keys", "restore", None, None, true);
+        let script = steps[1].run.clone().unwrap();
+        let raw = format!(
+            "{UNDER_HOME_FUNCTION}if bongos_under_home '{path}'; then rm -rf -- '{path}'; fi\n"
+        );
+        let scripts = if path.ends_with('/') && !path.ends_with("./") {
+            vec![script, raw]
+        } else {
+            vec![script]
+        };
+        for script in scripts {
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&script)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", &root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{script}\n{output:?}");
+            assert!(std::path::Path::new(&home).exists(), "{path}: {script}");
+        }
+    }
+}
