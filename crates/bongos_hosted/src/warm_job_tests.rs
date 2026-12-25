@@ -15,8 +15,8 @@ use crate::cache_words::{
 };
 use crate::checkouts::REPOSITORIES_DIR;
 use crate::warm_job::{
-    BASE_VARIABLES, Phase, WARM_PROCESS, WarmRequest, WarmRun, answer_of, build_env, parse_args,
-    run_answer_with, warm_request,
+    BASE_VARIABLES, PROJECT_DIR_ENV, Phase, WARM_PROCESS, WarmRequest, WarmRun, answer_of,
+    build_env, parse_args, run_answer_with, warm_request,
 };
 
 const TOKEN: &str = "tok-5d1f0a-warm-secret-value";
@@ -664,5 +664,245 @@ fn the_arguments_name_a_profile_and_a_phase() {
             .unwrap_err()
             .contains("unknown argument --x")
     );
+    assert_eq!(
+        parse_args(&args("--profile ci --phase install")),
+        Ok(("ci".to_string(), Phase::Install))
+    );
     assert!(WARM_PROCESS.contains("github warm"));
+}
+
+/// A temporary runner for the install phase: an empty `HOME`, a project checkout holding the
+/// profile folder `ci`, and a state directory with the clone folder of the warm repository.
+struct Runner {
+    _temp: tempfile::TempDir,
+    base: PathBuf,
+    home: PathBuf,
+    project: PathBuf,
+}
+
+impl Runner {
+    fn new(profile: &str, files: &[(&str, &str)]) -> Self {
+        let temp = tempfile::tempdir().unwrap();
+        let base = fs::canonicalize(temp.path()).unwrap();
+        // `{base}` in the profile text is the temporary folder that holds `HOME` and the state.
+        let profile = profile.replace("{base}", &base.display().to_string());
+        let home = base.join("home");
+        let project = base.join("project");
+        let folder = project.join("definitions/profiles/ci");
+        fs::create_dir_all(&home).unwrap();
+        fs::create_dir_all(&folder).unwrap();
+        fs::create_dir_all(base.join("state").join(REPOSITORIES_DIR).join("app")).unwrap();
+        fs::write(folder.join("profile.toml"), profile).unwrap();
+        for (path, contents) in files {
+            let path = folder.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, contents).unwrap();
+        }
+        Self {
+            _temp: temp,
+            base,
+            home,
+            project,
+        }
+    }
+
+    fn clone_dir(&self) -> PathBuf {
+        self.base.join("state").join(REPOSITORIES_DIR).join("app")
+    }
+
+    fn run(&self, extra: &[(&str, &str)]) -> (i32, String) {
+        let mut vars = BTreeMap::from([
+            ("HOME".to_string(), self.home.display().to_string()),
+            (
+                PROJECT_DIR_ENV.to_string(),
+                self.project.display().to_string(),
+            ),
+            (
+                "PATH".to_string(),
+                std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".to_string()),
+            ),
+            (SECRET.to_string(), TOKEN.to_string()),
+        ]);
+        for (name, value) in extra {
+            vars.insert(name.to_string(), value.to_string());
+        }
+        let answer = json!({ "request": serde_json::to_value(request("file:///none", Vec::new(), "true")).unwrap() });
+        let mut lines: Vec<String> = Vec::new();
+        let code = run_answer_with(
+            Phase::Install,
+            &answer,
+            &|name| vars.get(name).cloned(),
+            &self.base.join("state"),
+            &self.base.join("bongos-headless"),
+            DELIMITER,
+            Vec::new(),
+            &mut |line| lines.push(line.to_string()),
+        );
+        (code, lines.join("\n"))
+    }
+}
+
+const SCHEMA_LINE: &str = "schema = 1\nname = \"ci\"\n";
+
+#[test]
+fn install_steps_run_in_declared_order_under_a_temp_home() {
+    let profile = format!(
+        "{SCHEMA_LINE}[warm]\nrun = \"true\"\ninstall = [\"second\", \"first\", \"dirs\", \"conf\"]\n\
+[[install]]\nid = \"first\"\nrun_command = {{ script = \"first.sh\" }}\n\
+[[install]]\nid = \"second\"\nrun_command = {{ script = \"second.sh\", args = [\"x y\"] }}\n\
+[[install]]\nid = \"dirs\"\nmake_directory = [\"{{home}}/made/deep\"]\n\
+[[install]]\nid = \"conf\"\nwrite_file = {{ template = \"conf.tpl\", path = \"{{home}}/made/conf\" }}\n"
+    );
+    let runner = Runner::new(
+        &profile,
+        &[
+            (
+                "first.sh",
+                "echo first >> \"$HOME/order\"; pwd > \"$HOME/cwd\"; echo \"$BONGOS_PROFILE\" > \"$HOME/slug\"; echo \"$CARGO_INCREMENTAL\" > \"$HOME/warm-env\"\n",
+            ),
+            ("second.sh", "echo \"second $1\" >> \"$HOME/order\"\n"),
+            ("conf.tpl", "home={home}\n"),
+        ],
+    );
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 0, "{log}");
+    let home = |name: &str| fs::read_to_string(runner.home.join(name)).unwrap();
+    assert_eq!(home("order"), "second x y\nfirst\n");
+    assert_eq!(home("cwd").trim(), runner.clone_dir().display().to_string());
+    assert_eq!(home("slug").trim(), "ci");
+    assert_eq!(home("warm-env").trim(), "0");
+    assert!(runner.home.join("made/deep").is_dir());
+    assert_eq!(
+        home("made/conf"),
+        format!("home={}\n", runner.home.display())
+    );
+}
+
+#[test]
+fn an_unknown_install_entry_fails_naming_it_and_runs_nothing() {
+    let profile = format!(
+        "{SCHEMA_LINE}[warm]\nrun = \"true\"\ninstall = [\"one\", \"ghost-step\"]\n\
+[[install]]\nid = \"one\"\nrun_command = {{ script = \"one.sh\" }}\n"
+    );
+    let runner = Runner::new(&profile, &[("one.sh", "echo ran > \"$HOME/ran\"\n")]);
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("ghost-step"), "{log}");
+    assert!(!runner.home.join("ran").exists());
+}
+
+#[test]
+fn a_planted_secret_and_a_git_variable_are_absent_from_a_steps_environment() {
+    let profile = format!(
+        "{SCHEMA_LINE}[[install]]\nid = \"seen\"\nrun_command = {{ script = \"seen.sh\" }}\n"
+    );
+    let runner = Runner::new(&profile, &[("seen.sh", "env > \"$HOME/seen-env\"\n")]);
+    let (code, log) = runner.run(&[
+        ("OTHER_SECRET", "other-planted-secret"),
+        ("GIT_ASKPASS", "/bin/echo"),
+        ("GIT_CONFIG_GLOBAL", "/nowhere"),
+    ]);
+    assert_eq!(code, 0, "{log}");
+    let seen = fs::read_to_string(runner.home.join("seen-env")).unwrap();
+    assert!(
+        seen.lines().any(|line| line == "BONGOS_PROFILE=ci"),
+        "{seen}"
+    );
+    for planted in [
+        TOKEN,
+        SECRET,
+        "other-planted-secret",
+        "OTHER_SECRET",
+        "GIT_ASKPASS",
+        "GIT_CONFIG_GLOBAL",
+    ] {
+        assert!(!seen.contains(planted), "{planted} in {seen}");
+    }
+}
+
+#[test]
+fn a_secret_bound_step_is_refused_and_nothing_runs() {
+    let profile = format!(
+        "{SCHEMA_LINE}[warm]\nrun = \"true\"\ninstall = [\"before\", \"vars\"]\n\
+[[variable]]\nname = \"API_KEY\"\nscope = \"env\"\nsecret = \"API_SECRET\"\n\
+[[install]]\nid = \"before\"\nrun_command = {{ script = \"before.sh\" }}\n\
+[[install]]\nid = \"vars\"\nset_variable = \"env\"\n"
+    );
+    let runner = Runner::new(&profile, &[("before.sh", "echo ran > \"$HOME/ran\"\n")]);
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("bound to secret API_SECRET"), "{log}");
+    assert!(!log.contains("install step `before`: run"), "{log}");
+    assert!(!runner.home.join("ran").exists());
+}
+
+#[test]
+fn a_make_directory_outside_home_is_refused_and_not_made() {
+    let profile = format!(
+        "{SCHEMA_LINE}[[install]]\nid = \"dir\"\nmake_directory = [\"{{base}}/outside-dir\"]\n"
+    );
+    let runner = Runner::new(&profile, &[]);
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("install step `dir`"), "{log}");
+    assert!(!runner.base.join("outside-dir").exists());
+}
+
+#[test]
+fn a_write_outside_home_is_refused_by_path_dotdot_and_symlink() {
+    let outside = |name: &str| format!("{{home}}/../{name}");
+    for (case, path, link) in [
+        ("absolute", "{base}/absolute-never".to_string(), false),
+        ("dotdot", outside("escaped"), false),
+        ("symlink", "{home}/link/file".to_string(), true),
+    ] {
+        let profile = format!(
+            "{SCHEMA_LINE}[[install]]\nid = \"write\"\nwrite_file = {{ template = \"t.tpl\", path = \"{path}\" }}\n\
+[[install]]\nid = \"dir\"\nmake_directory = [\"{path}-dir\"]\n"
+        );
+        let runner = Runner::new(&profile, &[("t.tpl", "x\n")]);
+        let elsewhere = runner.base.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        if link {
+            std::os::unix::fs::symlink(&elsewhere, runner.home.join("link")).unwrap();
+        }
+        let (code, log) = runner.run(&[]);
+        assert_eq!(code, 1, "{case}: {log}");
+        assert!(log.contains("install step"), "{case}: {log}");
+        assert!(fs::read_dir(&elsewhere).unwrap().next().is_none(), "{case}");
+        assert!(!runner.base.join("escaped").exists(), "{case}");
+        assert!(!runner.base.join("absolute-never").exists(), "{case}");
+    }
+}
+
+#[test]
+fn a_failed_step_fails_the_job_unless_it_continues_on_failure() {
+    let profile = format!(
+        "{SCHEMA_LINE}[[install]]\nid = \"soft\"\nrun_command = {{ script = \"fail.sh\", continue_on_failure = true }}\n\
+[[install]]\nid = \"after\"\nrun_command = {{ script = \"after.sh\" }}\n\
+[[install]]\nid = \"hard\"\nrun_command = {{ script = \"fail.sh\" }}\n\
+[[install]]\nid = \"never\"\nrun_command = {{ script = \"never.sh\" }}\n"
+    );
+    let runner = Runner::new(
+        &profile,
+        &[
+            ("fail.sh", "echo boom; exit 3\n"),
+            ("after.sh", "echo ok > \"$HOME/after\"\n"),
+            ("never.sh", "echo no > \"$HOME/never\"\n"),
+        ],
+    );
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 1, "{log}");
+    assert!(log.contains("install step `hard` failed"), "{log}");
+    assert!(log.contains("exit status 3"), "{log}");
+    assert!(runner.home.join("after").exists());
+    assert!(!runner.home.join("never").exists());
+}
+
+#[test]
+fn a_profile_with_no_install_steps_succeeds_and_says_so() {
+    let runner = Runner::new(SCHEMA_LINE, &[]);
+    let (code, log) = runner.run(&[]);
+    assert_eq!(code, 0, "{log}");
+    assert!(log.contains("no install steps"), "{log}");
 }
