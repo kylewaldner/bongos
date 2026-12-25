@@ -943,7 +943,7 @@ async fn a_bad_request_is_refused_before_anything_is_made(cx: &mut TestAppContex
         .append(append(LOG, "r1", too_large.clone()), cx)
         .await
         .unwrap_err();
-    // With the setting absent the default limit applies.
+    // With the default setting, 4096 bytes, the default limit applies.
     assert_eq!(
         refused,
         RecordRefusal::TooLarge(
@@ -1176,7 +1176,7 @@ async fn a_record_over_the_setting_is_refused_naming_the_log_and_the_limit(
 #[gpui::test]
 async fn changing_the_setting_in_one_app_changes_the_next_answer(cx: &mut TestAppContext) {
     let world = World::new(cx, true, &[]);
-    let fields = sized(3000);
+    let fields = sized(5000);
 
     let refused = world
         .append(append(LOG, "same-id", fields.clone()), cx)
@@ -1184,7 +1184,7 @@ async fn changing_the_setting_in_one_app_changes_the_next_answer(cx: &mut TestAp
         .unwrap_err();
     assert_eq!(
         refused,
-        RecordRefusal::TooLarge(too_large_message(3000, DEFAULT_FIELDS_LIMIT))
+        RecordRefusal::TooLarge(too_large_message(5000, DEFAULT_FIELDS_LIMIT))
     );
     assert!(world.all_changes().is_empty());
 
