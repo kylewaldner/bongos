@@ -2565,6 +2565,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_definitions_check"
+version = "0.1.0"
+dependencies = [
+ "bongos_definitions_check_model",
+ "bongos_project_repo_model",
+ "libc",
+ "tempfile",
+]
+
+[[package]]
 name = "bongos_definitions_check_model"
 version = "0.1.0"
 dependencies = [
