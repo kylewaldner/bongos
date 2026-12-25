@@ -6,6 +6,7 @@
 
 use bongos_forge::{CallOptions, Forge, RepoRef};
 use bongos_hosted::progress::cancel_name;
+use bongos_lanes::github_host::PlanSettings;
 use bongos_project_repo::{ProjectRepo, RecordWrite, SharedWrites};
 use bongos_project_repo_model::authority::RecordKey;
 
@@ -246,11 +247,11 @@ pub struct CancelRead {
 
 /// Lists the live runs of the lane workflows. Blocks; use it off the main thread. `Err` is the
 /// text to show.
-pub fn read_live(repo: &ProjectRepo, budget: bool) -> Result<CancelRead, String> {
+pub fn read_live(repo: &ProjectRepo, settings: PlanSettings) -> Result<CancelRead, String> {
     use bongos_forge::GhForge;
     use bongos_lanes::github_host::actions_call;
 
-    let proposal = crate::set_up::proposal_for(repo, budget)?;
+    let proposal = crate::set_up::proposal_for(repo, settings)?;
     let call = actions_call();
     let kinds: Vec<(String, u32)> = proposal
         .plan
