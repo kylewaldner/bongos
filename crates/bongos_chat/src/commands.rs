@@ -50,7 +50,7 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::actions::chat;
 use crate::cleanup::{Cleanup, claude_conversation_stored, cleanup_verdict};
-use crate::health::agent_title;
+use crate::health::{agent_title, wait_for_probe};
 use crate::launch::extension_section;
 use crate::live_modes::is_open;
 use crate::register::NO_CHAT;
@@ -58,7 +58,7 @@ use crate::scope::{ChatScope, project_repositories, resolve_scope};
 use crate::send::show_toast;
 use crate::{
     ChatHealth, ChatRuntime, ChatStore, ChatsSettings, Health, HealthState, LaunchRequest,
-    PROBE_TIMEOUT, SendError, SendOptions, Sent, send, task_facts,
+    SendError, SendOptions, Sent, send, task_facts,
 };
 
 /// How long a new chat waits for the index to list its record before the panel shows it.
@@ -267,16 +267,13 @@ pub(crate) fn new_chat_on(
         show_toast(workspace, SendError::Off.to_string(), cx);
         return;
     };
-    health.update(cx, |health, cx| health.refresh(cx));
-    if !health.read(cx).is_probing() {
+    let settled = wait_for_probe(&health, cx);
+    if health.read(cx).is_settled() {
         choose_agent(task_id, spec, workspace, window, cx);
         return;
     }
     cx.spawn_in(window, async move |workspace, cx| {
-        let deadline = Instant::now() + PROBE_TIMEOUT + Duration::from_secs(1);
-        while health.read_with(cx, |health, _| health.is_probing()) && Instant::now() < deadline {
-            cx.background_executor().timer(POLL).await;
-        }
+        settled.await;
         workspace
             .update_in(cx, |workspace, window, cx| {
                 choose_agent(task_id, spec, workspace, window, cx)
@@ -823,6 +820,26 @@ pub(crate) async fn discard_unstarted(
 /// Resumes the closed chat `chat_id` in its recorded directory with its recorded session id, with
 /// freshly generated launch files. Refused for an archived chat and when the directory is gone.
 pub(crate) fn resume_chat(
+    chat_id: &str,
+    projects: Vec<Entity<Project>>,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
+    // The launch needs the capabilities the probe reads: wait for it instead of refusing.
+    match ChatHealth::global(cx) {
+        Some(health) if !health.read(cx).is_settled() => {
+            let settled = wait_for_probe(&health, cx);
+            let chat_id = chat_id.to_string();
+            cx.spawn(async move |cx| {
+                settled.await;
+                cx.update(|cx| resume_chat_now(&chat_id, projects, cx))
+                    .await
+            })
+        }
+        _ => resume_chat_now(chat_id, projects, cx),
+    }
+}
+
+fn resume_chat_now(
     chat_id: &str,
     projects: Vec<Entity<Project>>,
     cx: &mut App,

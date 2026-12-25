@@ -998,17 +998,21 @@ impl ChatRuntime {
             .as_ref()
             .map(|health| health.read(cx).env().clone())
             .unwrap_or_default();
-        let caps = request
-            .caps
-            .clone()
-            .or_else(|| {
-                health
-                    .as_ref()
-                    .and_then(|health| health.read(cx).health(agent).chat_caps.clone())
-            })
-            .ok_or_else(|| LaunchError::NotProbed(fix_not_probed(agent)))?;
+        // A program that is not there is said to be missing, whatever was probed.
         let program = find_program(&command.command, &base_env)
-            .ok_or_else(|| LaunchError::NotFound(fix_not_found(agent, &command.command)))?;
+            .ok_or_else(|| LaunchError::NotFound(fix_not_found(agent, &command.command)));
+        let caps = request.caps.clone().or_else(|| {
+            health
+                .as_ref()
+                .and_then(|health| health.read(cx).health(agent).chat_caps.clone())
+        });
+        let Some(caps) = caps else {
+            return Err(match program {
+                Err(not_found) => not_found,
+                Ok(_) => LaunchError::NotProbed(fix_not_probed(agent)),
+            });
+        };
+        let program = program?;
         let runtime_root = self.store.read(cx).dirs().runtime.clone();
         // Kept before the channel is planned, for the relaunch without it (design D9).
         let original = request.clone();

@@ -256,6 +256,29 @@ pub async fn run_probe(
     }
 }
 
+/// How often [`wait_for_probe`] looks again.
+const SETTLE_POLL: Duration = Duration::from_millis(50);
+
+/// Refreshes the health, then resolves once it is settled (see [`ChatHealth::is_settled`]): a launch
+/// that needs the capabilities of a CLI waits for this instead of refusing as "not checked yet".
+/// Gives up after the longest the shell capture and the probes may take.
+pub fn wait_for_probe(health: &Entity<ChatHealth>, cx: &mut App) -> Task<()> {
+    health.update(cx, |health, cx| health.refresh(cx));
+    if health.read(cx).is_settled() {
+        return Task::ready(());
+    }
+    let health = health.clone();
+    cx.spawn(async move |cx| {
+        let deadline = Instant::now()
+            + bongos_shell_env::CAPTURE_TIMEOUT
+            + 3 * PROBE_TIMEOUT
+            + Duration::from_secs(1);
+        while !health.read_with(cx, |health, _| health.is_settled()) && Instant::now() < deadline {
+            cx.background_executor().timer(SETTLE_POLL).await;
+        }
+    })
+}
+
 /// The key of the capability cache: one entry per agent, program and version.
 type CacheKey = (Agent, String, String);
 
@@ -390,6 +413,8 @@ async fn probe_agent(
 
 /// The global health of the agent CLIs. Probes nothing while `chats.enabled` is false.
 pub struct ChatHealth {
+    /// The environment the store was made with; the captured shell environment is added to it.
+    base_env: BTreeMap<String, String>,
     /// Added to the environment of every probe, and the source of the `PATH` to search. Empty means
     /// this process's own.
     env: BTreeMap<String, String>,
@@ -436,17 +461,21 @@ impl ChatHealth {
                 let ShellEnvEvent::Changed { .. } = event;
                 let state = environment.read(cx).state().clone();
                 this.shell = Some(state.status);
-                let vars: BTreeMap<String, String> = state
-                    .vars
-                    .iter()
-                    .map(|(name, value)| (name.clone(), value.clone()))
-                    .collect();
+                // The captured variables win over the ones the store was made with.
+                let mut vars = this.base_env.clone();
+                vars.extend(
+                    state
+                        .vars
+                        .iter()
+                        .map(|(name, value)| (name.clone(), value.clone())),
+                );
                 this.set_env(vars, cx);
                 this.refresh_now(cx);
             })
         });
         let waiting = shell == Some(EnvStatus::Waiting);
         let mut this = Self {
+            base_env: env.clone(),
             env,
             timeout,
             enabled: false,
@@ -502,6 +531,12 @@ impl ChatHealth {
     /// Whether a probe round is running.
     pub fn is_probing(&self) -> bool {
         self.probing.is_some()
+    }
+
+    /// Whether the health says what it will say: chats are off, or no probe round is running and
+    /// the shell environment is not being captured. Before then a CLI has no capabilities yet.
+    pub fn is_settled(&self) -> bool {
+        !self.enabled || (self.probing.is_none() && self.shell != Some(EnvStatus::Waiting))
     }
 
     pub fn stats(&self) -> HealthStats {

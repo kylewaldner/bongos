@@ -974,16 +974,18 @@ pub(super) fn install_waiting_shell_env(
 /// The captured environment: the fake CLIs on the `PATH`.
 pub(super) fn ready_shell_state() -> bongos_shell_env::ShellEnvState {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures");
+    // A captured PATH is a whole one: the fakes are scripts that need `dirname` and the like.
+    let path = format!(
+        "{}:{}",
+        fixtures.to_string_lossy(),
+        std::env::var("PATH").unwrap_or_default()
+    );
     bongos_shell_env::ShellEnvState {
         generation: 1,
         status: bongos_shell_env::EnvStatus::Ready,
         shell: None,
         path: Vec::new(),
-        vars: Arc::new(
-            [("PATH".to_string(), fixtures.to_string_lossy().into_owned())]
-                .into_iter()
-                .collect(),
-        ),
+        vars: Arc::new([("PATH".to_string(), path)].into_iter().collect()),
     }
 }
 
