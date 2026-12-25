@@ -489,6 +489,7 @@ async fn a_failed_take_planned_swap_takes_nothing(_cx: &mut TestAppContext) {
 #[test]
 fn a_record_round_trips_an_item_with_healing() {
     let mut item = Item {
+        scope: None,
         id: "0190item".to_string(),
         queue: QUEUE.to_string(),
         seq: 1,
