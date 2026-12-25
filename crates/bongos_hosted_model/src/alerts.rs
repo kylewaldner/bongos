@@ -41,15 +41,18 @@ pub enum NeedKind {
     DispatchHeld,
     /// A watcher saw something the pass cannot clear by itself.
     WatcherAlert,
+    /// A fix-queue item holds a run that hit the job time limit.
+    TimeLimit,
 }
 
 impl NeedKind {
-    pub const ALL: [NeedKind; 5] = [
+    pub const ALL: [NeedKind; 6] = [
         NeedKind::NeedsYou,
         NeedKind::RepairExhausted,
         NeedKind::VerifyFailed,
         NeedKind::DispatchHeld,
         NeedKind::WatcherAlert,
+        NeedKind::TimeLimit,
     ];
 
     /// The word of the kind, the first part of a need's key.
@@ -60,6 +63,7 @@ impl NeedKind {
             NeedKind::VerifyFailed => "verify-failed",
             NeedKind::DispatchHeld => "dispatch-held",
             NeedKind::WatcherAlert => "watcher",
+            NeedKind::TimeLimit => "time-limit",
         }
     }
 
@@ -127,6 +131,7 @@ impl Need {
                 Some((watcher, run)) => format!("Watcher {watcher}: run {run}"),
                 None => format!("Watcher {subject}"),
             },
+            NeedKind::TimeLimit => format!("Job time limit: {subject}"),
         }
     }
 }
