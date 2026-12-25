@@ -1019,7 +1019,7 @@ async fn the_app_queues_read_check_inputs_from_the_pools_definitions(cx: &mut Te
         .broker
         .set_definitions(Some(definitions.path().to_path_buf()), None);
     let checks = crate::PoolsForChecks::new();
-    checks.insert(project.broker.clone());
+    checks.insert(project.broker);
     cx.update(|cx| {
         crate::QueuesSettings::register(cx);
         cx.set_global(crate::Registration {
