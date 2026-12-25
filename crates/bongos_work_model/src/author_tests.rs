@@ -303,20 +303,41 @@ fn without_comments_and_literals(text: &str) -> String {
 /// a tuple, `impl Fn(PersonAtKeyboard)`, a `where F: Fn(PersonAtKeyboard)` bound, a closure
 /// parameter, a fn pointer, a `type` alias, a `use ... PersonAtKeyboard as Other` rename),
 /// except the occurrences that only make or name the type:
-/// - inside a `use` item, unless followed by `as` (a rename hides the name from this count);
+/// - inside a `use` item (a `use` at an item or statement start, not a `+ use<..>` capture),
+///   unless followed by `as` (a rename hides the name from this count);
 /// - followed by `::` (an associated function or constant, such as `on_this_thread`) or by `{`
 ///   (a struct literal);
 /// - right after `struct`, `enum`, `impl` or `for` (the definition and its impl blocks);
-/// - in a return type: walking back over identifiers, paths, `<`, `&` and lifetimes reaches `->`.
+/// - in a return type: walking back over identifiers, paths, `<`, `&` and lifetimes reaches `->`
+///   (the walk stops at `where`, so a bound after the return type counts).
 fn marker_consumers(code: &str) -> usize {
     const NAME: &str = "PersonAtKeyboard";
     let whole_word = |start: usize, end: usize| {
         !code[..start].ends_with(is_identifier_character)
             && !code[end..].starts_with(is_identifier_character)
     };
+    let ends_with_word = |text: &str, word: &str| {
+        text.strip_suffix(word)
+            .is_some_and(|before| !before.ends_with(is_identifier_character))
+    };
+    // A `use` item starts an item or statement; `+ use<..>` (a precise capture) does not.
+    let starts_item = |start: usize| {
+        let preceding = code[..start].trim_end();
+        if preceding.is_empty() || preceding.ends_with([';', '{', '}', ']']) {
+            return true;
+        }
+        if ends_with_word(preceding, "pub") {
+            return true;
+        }
+        preceding.strip_suffix(')').is_some_and(|inner| {
+            inner
+                .rfind('(')
+                .is_some_and(|open| ends_with_word(inner[..open].trim_end(), "pub"))
+        })
+    };
     let mut use_items = Vec::new();
     for (start, _) in code.match_indices("use") {
-        if whole_word(start, start + 3) {
+        if whole_word(start, start + 3) && starts_item(start) {
             let end = code[start..]
                 .find(';')
                 .map_or(code.len(), |end| start + end);
@@ -350,11 +371,19 @@ fn marker_consumers(code: &str) -> usize {
         if matches!(previous_word, "struct" | "enum" | "impl" | "for") {
             continue;
         }
-        let type_start = preceding.trim_end_matches(|character: char| {
-            is_identifier_character(character)
-                || character.is_whitespace()
-                || matches!(character, ':' | '<' | '&' | '\'')
-        });
+        // Walk back over the type, stopping at `where` (a bound, not the return type).
+        let mut type_start = preceding;
+        loop {
+            let trimmed = type_start.trim_end_matches(|character: char| {
+                character.is_whitespace() || matches!(character, ':' | '<' | '&' | '\'')
+            });
+            let word_start = trimmed.trim_end_matches(is_identifier_character).len();
+            if word_start == trimmed.len() || &trimmed[word_start..] == "where" {
+                type_start = trimmed;
+                break;
+            }
+            type_start = &trimmed[..word_start];
+        }
         if type_start.ends_with("->") {
             continue;
         }
@@ -388,9 +417,13 @@ fn the_marker_census_counts_every_consumer_shape() {
          fn l(f: fn(PersonAtKeyboard) -> u8) {}\n\
          type Alias = Option<PersonAtKeyboard>;\n\
          fn m<'a>(marker: &'a PersonAtKeyboard) {}\n\
-         fn not_counted(x: NotPersonAtKeyboard, y: PersonAtKeyboardish) {}",
+         fn not_counted(x: NotPersonAtKeyboard, y: PersonAtKeyboardish) {}\n\
+         fn n() -> impl Future<Output = ()> + use<> { async {} }\n\
+         fn o(m: PersonAtKeyboard) { x; }\n\
+         pub(crate) use crate::PersonAtKeyboard;\n\
+         fn p<T>() -> u8 where T: Into<PersonAtKeyboard> { 0 }",
     );
-    assert_eq!(marker_consumers(&code), 17);
+    assert_eq!(marker_consumers(&code), 19);
 }
 
 #[test]
