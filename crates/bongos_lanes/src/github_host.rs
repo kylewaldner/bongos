@@ -382,6 +382,8 @@ pub struct PassQueueNames {
     pub links: Vec<String>,
     /// The fix queue, read for the health step while self-healing is on; `None` while it is off.
     pub fix: Option<String>,
+    /// Whether `queues.fix_scope` is on.
+    pub fix_scope: bool,
 }
 
 impl PassQueueNames {

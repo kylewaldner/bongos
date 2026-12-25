@@ -2224,6 +2224,10 @@ pub struct QueuesSettingsContent {
     ///
     /// Default: true
     pub links: Option<bool>,
+    /// Whether a fix carries a note of the scope it was filed for.
+    ///
+    /// Default: false
+    pub fix_scope: Option<bool>,
 }
 
 /// Settings for triggers.

@@ -852,9 +852,12 @@ pub fn install(cx: &mut App) {
     bongos_lanes::github_host::set_pass_queues(
         std::rc::Rc::new(|table, kinds, healing, cx| {
             let links = crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+            let fix_scope =
+                crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope);
             bongos_lanes::github_host::PassQueueNames {
                 links: pass_queues(links, table, kinds),
                 fix: fix_pass_queue(healing),
+                fix_scope,
             }
         }),
         cx,

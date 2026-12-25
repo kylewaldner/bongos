@@ -826,6 +826,7 @@ pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
         .try_global::<RemoteQueues>()
         .and_then(|remotes| remotes.get(project));
     let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+    let fix_scope_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope);
     let tasks = task_graph(project, cx);
     Some(
         Queues::new(QueuesParts {
@@ -837,6 +838,7 @@ pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
         })
         .with_remote(remote)
         .with_links(links_on)
+        .with_fix_scope(fix_scope_on)
         .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) })),
     )
 }
@@ -858,6 +860,7 @@ pub(crate) fn queues_source(
         .unwrap_or_default();
     let remotes = cx.try_global::<RemoteQueues>().cloned();
     let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+    let fix_scope_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope);
     let graph = tasks.then(|| task_graph(project, cx)).flatten();
     let project = project.to_string();
     Some(Arc::new(move || {
@@ -878,6 +881,7 @@ pub(crate) fn queues_source(
             })
             .with_remote(remote)
             .with_links(links_on)
+            .with_fix_scope(fix_scope_on)
             .with_tasks(tasks),
         )
     }))
@@ -904,6 +908,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
     // The task graph as of this command, for the links that name tasks; only read when the
     // command has links.
     let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
+    let fix_scope_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope);
     let tasks = match &command {
         QueueCommand::Push { before, after, .. } | QueueCommand::Link { before, after, .. }
             if !before.is_empty() || !after.is_empty() =>
@@ -933,6 +938,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
     })
     .with_remote(remote.clone())
     .with_links(links_on)
+    .with_fix_scope(fix_scope_on)
     .with_tasks(tasks.map(|graph| -> TasksSource { Arc::new(move || Some(graph.clone())) }));
     let may_attest = peer.may_attest_person();
     match command {
