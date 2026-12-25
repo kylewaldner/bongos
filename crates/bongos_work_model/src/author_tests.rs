@@ -108,25 +108,37 @@ fn another_thread_does_not_see_the_agent_input_scope() {
     assert!(AgentInput::active());
 }
 
-/// Every file outside test code that takes a `PersonAtKeyboard` parameter (by value, `&` or
-/// `&mut`), with how many such parameters it has, relative to the workspace's `crates/`
-/// directory. A marker built while agent input runs is refused; `Context::at_keyboard` and
-/// `Context::proven` author it as the attached agent, and the other direct consumers listed here
-/// refuse a refused marker in later work. The list makes a new consumer visible so it is checked
-/// too.
-const MARKER_PARAMETERS: &[(&str, usize)] = &[
+/// Every file outside test code that names `PersonAtKeyboard` as a consumer (a parameter, field,
+/// alias or other type holding a marker; see `marker_consumers` for the rule), with how many
+/// times, relative to the workspace's `crates/` directory. A marker built while agent input runs
+/// is refused; `Context::at_keyboard` and `Context::proven` author it as the attached agent, and
+/// the other direct consumers listed here refuse a refused marker in later work. The list makes a
+/// new consumer visible so it is checked too.
+const MARKER_CONSUMERS: &[(&str, usize)] = &[
     ("bongos_approvals/src/grants.rs", 2),
     ("bongos_approvals/src/window.rs", 8),
+    // `RealHandoffs` holds the person's marker for a handoff and its `new` parameter.
+    ("bongos_authority/src/commands.rs", 2),
     ("bongos_authority/src/flip.rs", 1),
     ("bongos_authority/src/view.rs", 3),
     ("bongos_project_profile/src/confirmation.rs", 1),
+    ("bongos_project_profile/src/install_review.rs", 1),
     ("bongos_project_profile_ui/src/install_view.rs", 1),
     ("bongos_project_repo/src/master.rs", 2),
-    ("bongos_project_repo/src/quick_edit.rs", 1),
-    ("bongos_unattended/src/deferred_approvals.rs", 1),
-    // `Context::at_keyboard`, which authors a refused marker as the attached agent.
-    ("bongos_work_model/src/commands.rs", 1),
-    ("bongos_workflow/src/deferred_approval.rs", 1),
+    // One marker parameter, and an `Option` attestation that only carries a marker
+    // `Context::at_keyboard` already vetted.
+    ("bongos_project_repo/src/quick_edit.rs", 2),
+    // The `Releaser::Window` marker field and the `release_from_window` parameter.
+    ("bongos_unattended/src/deferred_approvals.rs", 2),
+    // Attestation plumbing: each carries only a marker `Context::at_keyboard` already vetted.
+    ("bongos_work_engine/src/project_repos.rs", 1),
+    ("bongos_work_engine/src/seams.rs", 1),
+    ("bongos_work_engine/src/store.rs", 3),
+    // `Context::at_keyboard`, which authors a refused marker as the attached agent, and the
+    // attestation field it fills.
+    ("bongos_work_model/src/commands.rs", 2),
+    // `DeferredRelease`, a `fn` pointer type taking a marker, and one marker parameter.
+    ("bongos_workflow/src/deferred_approval.rs", 2),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -151,24 +163,19 @@ fn is_test_file(relative: &str) -> bool {
     name.contains("_tests") || name == "tests.rs" || name == "test_support.rs"
 }
 
-/// The source without line comments and without inline `#[cfg(test)] mod ... { ... }` blocks.
+/// The source without comments (`//`, `/* */`, nested), with every string, raw string and char
+/// literal emptied (to `""` and `' '`), and without inline `#[cfg(test)] mod ... { ... }` blocks.
+/// The blocks are cut after the literals are emptied, so a brace in a literal does not count.
 fn non_test_code(text: &str) -> String {
-    let without_comments: String = text
-        .lines()
-        .map(|line| match line.find("//") {
-            Some(index) => &line[..index],
-            None => line,
-        })
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut code = String::new();
-    let mut rest = without_comments.as_str();
+    let code = without_comments_and_literals(text);
+    let mut kept = String::new();
+    let mut rest = code.as_str();
     while let Some(start) = rest.find("#[cfg(test)]") {
-        code.push_str(&rest[..start]);
+        kept.push_str(&rest[..start]);
         let after = &rest[start + "#[cfg(test)]".len()..];
         let trimmed = after.trim_start();
         if !trimmed.starts_with("mod ") {
-            code.push_str("#[cfg(test)]");
+            kept.push_str("#[cfg(test)]");
             rest = after;
             continue;
         }
@@ -197,120 +204,207 @@ fn non_test_code(text: &str) -> String {
         }
         rest = &trimmed[end..];
     }
-    code.push_str(rest);
-    code
+    kept.push_str(rest);
+    kept
 }
 
-/// The index just past the bracket that closes the one at `open`.
-fn closing(code: &str, open: usize, opening: u8, closing: u8) -> Option<usize> {
-    let mut depth = 0usize;
-    for (index, &byte) in code.as_bytes().iter().enumerate().skip(open) {
-        let arrow = closing == b'>' && index > 0 && code.as_bytes()[index - 1] == b'-';
-        if byte == opening {
-            depth += 1;
-        } else if byte == closing && !arrow {
-            depth -= 1;
-            if depth == 0 {
-                return Some(index + 1);
+fn is_identifier_character(character: char) -> bool {
+    character.is_alphanumeric() || character == '_'
+}
+
+/// The source with comments removed and literals emptied; see `non_test_code`.
+fn without_comments_and_literals(text: &str) -> String {
+    let characters: Vec<char> = text.chars().collect();
+    let at = |index: usize| characters.get(index).copied();
+    let mut out = String::new();
+    let mut index = 0;
+    while index < characters.len() {
+        let character = characters[index];
+        let word_start = index == 0 || !is_identifier_character(characters[index - 1]);
+        let raw_prefix = match (character, at(index + 1)) {
+            ('r', Some('"' | '#')) if word_start => Some(1),
+            ('b', Some('r')) if word_start && matches!(at(index + 2), Some('"' | '#')) => Some(2),
+            _ => None,
+        };
+        if character == '/' && at(index + 1) == Some('/') {
+            while index < characters.len() && characters[index] != '\n' {
+                index += 1;
             }
+        } else if character == '/' && at(index + 1) == Some('*') {
+            let mut depth = 0usize;
+            while index < characters.len() {
+                if characters[index] == '/' && at(index + 1) == Some('*') {
+                    depth += 1;
+                    index += 2;
+                } else if characters[index] == '*' && at(index + 1) == Some('/') {
+                    depth -= 1;
+                    index += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    index += 1;
+                }
+            }
+            out.push(' ');
+        } else if let Some(prefix) = raw_prefix {
+            let mut cursor = index + prefix;
+            let mut hashes = 0;
+            while at(cursor) == Some('#') {
+                hashes += 1;
+                cursor += 1;
+            }
+            if at(cursor) != Some('"') {
+                // `r#ident`, a raw identifier.
+                out.push(character);
+                index += 1;
+                continue;
+            }
+            cursor += 1;
+            loop {
+                match at(cursor) {
+                    None => break,
+                    Some('"') if (1..=hashes).all(|n| at(cursor + n) == Some('#')) => {
+                        cursor += 1 + hashes;
+                        break;
+                    }
+                    Some(_) => cursor += 1,
+                }
+            }
+            out.push_str("\"\"");
+            index = cursor;
+        } else if character == '"' {
+            index += 1;
+            while index < characters.len() && characters[index] != '"' {
+                index += if characters[index] == '\\' { 2 } else { 1 };
+            }
+            index += 1;
+            out.push_str("\"\"");
+        } else if character == '\'' && (at(index + 1) == Some('\\') || at(index + 2) == Some('\''))
+        {
+            // A char literal; a lifetime (`'a`) has no closing quote two characters on.
+            index += 1;
+            while index < characters.len() && characters[index] != '\'' {
+                index += if characters[index] == '\\' { 2 } else { 1 };
+            }
+            index += 1;
+            out.push_str("' '");
+        } else {
+            out.push(character);
+            index += 1;
         }
     }
-    None
+    out
 }
 
-/// Whether a parameter list's entry is typed `PersonAtKeyboard`, `&PersonAtKeyboard` or
-/// `&mut PersonAtKeyboard`, under any path.
-fn is_marker_parameter(parameter: &str) -> bool {
-    let Some((_, ty)) = parameter.split_once(':') else {
-        return false;
+/// How many times `code` (already through `non_test_code`) names `PersonAtKeyboard` as a
+/// consumer of a marker. Every whole-word occurrence counts, whatever type it sits in (a
+/// parameter or field typed `PersonAtKeyboard`, `&`/`&mut`, `Option<..>`, `Box<..>`, `Vec<..>`,
+/// a tuple, `impl Fn(PersonAtKeyboard)`, a `where F: Fn(PersonAtKeyboard)` bound, a closure
+/// parameter, a fn pointer, a `type` alias, a `use ... PersonAtKeyboard as Other` rename),
+/// except the occurrences that only make or name the type:
+/// - inside a `use` item, unless followed by `as` (a rename hides the name from this count);
+/// - followed by `::` (an associated function or constant, such as `on_this_thread`) or by `{`
+///   (a struct literal);
+/// - right after `struct`, `enum`, `impl` or `for` (the definition and its impl blocks);
+/// - in a return type: walking back over identifiers, paths, `<`, `&` and lifetimes reaches `->`.
+fn marker_consumers(code: &str) -> usize {
+    const NAME: &str = "PersonAtKeyboard";
+    let whole_word = |start: usize, end: usize| {
+        !code[..start].ends_with(is_identifier_character)
+            && !code[end..].starts_with(is_identifier_character)
     };
-    let ty = ty.trim();
-    let ty = ty.strip_prefix('&').map_or(ty, |ty| {
-        let ty = ty.trim_start();
-        ty.strip_prefix("mut ").unwrap_or(ty).trim_start()
-    });
-    ty.rsplit("::").next() == Some("PersonAtKeyboard")
-}
-
-/// How many function parameters in `code` are typed as a marker.
-fn marker_parameters(code: &str) -> usize {
+    let mut use_items = Vec::new();
+    for (start, _) in code.match_indices("use") {
+        if whole_word(start, start + 3) {
+            let end = code[start..]
+                .find(';')
+                .map_or(code.len(), |end| start + end);
+            use_items.push(start..end);
+        }
+    }
     let mut count = 0;
-    let mut search = 0;
-    while let Some(found) = code[search..].find("fn ") {
-        let start = search + found;
-        search = start + 3;
-        let word_start = start == 0
-            || !(code.as_bytes()[start - 1].is_ascii_alphanumeric()
-                || code.as_bytes()[start - 1] == b'_');
-        if !word_start {
+    for (start, _) in code.match_indices(NAME) {
+        let end = start + NAME.len();
+        if !whole_word(start, end) {
             continue;
         }
-        let mut cursor = search;
-        let bytes = code.as_bytes();
-        while cursor < bytes.len()
-            && (bytes[cursor].is_ascii_alphanumeric() || bytes[cursor] == b'_')
-        {
-            cursor += 1;
-        }
-        if cursor == search {
-            continue;
-        }
-        if bytes.get(cursor) == Some(&b'<') {
-            let Some(after) = closing(code, cursor, b'<', b'>') else {
-                continue;
-            };
-            cursor = after;
-        }
-        if bytes.get(cursor) != Some(&b'(') {
-            continue;
-        }
-        let Some(end) = closing(code, cursor, b'(', b')') else {
-            continue;
-        };
-        let parameters = &code[cursor + 1..end - 1];
-        let mut depth = 0i32;
-        let mut piece = String::new();
-        let mut previous = ' ';
-        for character in parameters.chars().chain([',']) {
-            match character {
-                '(' | '<' | '[' => depth += 1,
-                '>' if previous == '-' => {}
-                ')' | '>' | ']' => depth -= 1,
-                _ => {}
+        let following = code[end..].trim_start();
+        if use_items.iter().any(|item| item.contains(&start)) {
+            let renamed = following
+                .strip_prefix("as")
+                .is_some_and(|rest| rest.starts_with(char::is_whitespace));
+            if renamed {
+                count += 1;
             }
-            previous = character;
-            if character == ',' && depth == 0 {
-                if is_marker_parameter(&piece) {
-                    count += 1;
-                }
-                piece.clear();
-            } else {
-                piece.push(character);
-            }
+            continue;
         }
-        search = end;
+        if following.starts_with("::") || following.starts_with('{') {
+            continue;
+        }
+        let preceding = code[..start].trim_end();
+        let previous_word = preceding
+            .rsplit(|character: char| !is_identifier_character(character))
+            .next()
+            .unwrap_or("");
+        if matches!(previous_word, "struct" | "enum" | "impl" | "for") {
+            continue;
+        }
+        let type_start = preceding.trim_end_matches(|character: char| {
+            is_identifier_character(character)
+                || character.is_whitespace()
+                || matches!(character, ':' | '<' | '&' | '\'')
+        });
+        if type_start.ends_with("->") {
+            continue;
+        }
+        count += 1;
     }
     count
 }
 
 #[test]
-fn the_marker_parameter_census_counts_the_parameter_shapes() {
+fn the_marker_census_counts_every_consumer_shape() {
     let code = non_test_code(
-        "fn a(marker: PersonAtKeyboard) {}\n\
+        "use crate::PersonAtKeyboard;\n\
+         use crate::{Other, PersonAtKeyboard as Marker};\n\
+         pub struct PersonAtKeyboard { refused: bool }\n\
+         impl PersonAtKeyboard { fn new() -> PersonAtKeyboard { PersonAtKeyboard { refused: false } } }\n\
+         impl Clone for PersonAtKeyboard {}\n\
+         fn made() -> Option<bongos_work_model::PersonAtKeyboard> { PersonAtKeyboard::on_this_thread() }\n\
+         fn a(marker: PersonAtKeyboard) {}\n\
          pub fn b<T: Clone>(x: T, marker: &bongos_work_model::PersonAtKeyboard) {}\n\
          fn c(&self, marker: &mut PersonAtKeyboard, other: Option<PersonAtKeyboard>) {}\n\
          // fn d(marker: PersonAtKeyboard) {}\n\
-         struct S { marker: PersonAtKeyboard }\n\
-         #[cfg(test)]\nmod tests { fn e(marker: PersonAtKeyboard) { if true {} } }\n\
-         fn f(marker: PersonAtKeyboard) {}\n\
-         fn g<F: Fn() -> u8>(f: F, marker: PersonAtKeyboard) {}\n\
-         fn h(f: impl Fn() -> u8, marker: &PersonAtKeyboard) {}",
+         /* fn d(marker: PersonAtKeyboard) {} */\n\
+         struct S { marker: PersonAtKeyboard, boxed: Box<PersonAtKeyboard>, all: Vec<PersonAtKeyboard> }\n\
+         #[cfg(test)]\nmod tests { const C: char = '}'; const S: &str = \"}}\"; fn e(marker: PersonAtKeyboard) { if true {} } }\n\
+         fn f(marker: PersonAtKeyboard) { let url = \"http://x\"; let n = \"PersonAtKeyboard\"; }\n\
+         fn g<F: Fn() -> u8>(f: F, marker: (u8, PersonAtKeyboard)) {}\n\
+         fn h(f: impl Fn() -> u8, marker: &PersonAtKeyboard) {}\n\
+         fn i(f: impl FnOnce(PersonAtKeyboard)) {}\n\
+         fn j<F>(f: F) where F: Fn(PersonAtKeyboard) {}\n\
+         fn k() { let run = |m: PersonAtKeyboard| m; }\n\
+         fn l(f: fn(PersonAtKeyboard) -> u8) {}\n\
+         type Alias = Option<PersonAtKeyboard>;\n\
+         fn m<'a>(marker: &'a PersonAtKeyboard) {}\n\
+         fn not_counted(x: NotPersonAtKeyboard, y: PersonAtKeyboardish) {}",
     );
-    assert_eq!(marker_parameters(&code), 6);
+    assert_eq!(marker_consumers(&code), 17);
 }
 
 #[test]
-fn every_marker_parameter_is_in_the_census() {
+fn comments_and_literals_are_removed_but_lifetimes_are_kept() {
+    assert_eq!(
+        without_comments_and_literals(
+            "a(\"x // y\", '\"', '\\'', r#\"\"}\"#, b'{'); /* c /* d */ e */ fn f<'a>(x: &'a u8) {} // z"
+        ),
+        "a(\"\", ' ', ' ', \"\", b' ');   fn f<'a>(x: &'a u8) {} "
+    );
+}
+
+#[test]
+fn every_marker_consumer_is_in_the_census() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
         .expect("the crates directory")
@@ -335,13 +429,13 @@ fn every_marker_parameter_is_in_the_census() {
         if !text.contains("PersonAtKeyboard") {
             continue;
         }
-        let count = marker_parameters(&non_test_code(&text));
+        let count = marker_consumers(&non_test_code(&text));
         if count > 0 {
             found.push((relative, count));
         }
     }
     found.sort();
-    let mut listed: Vec<(String, usize)> = MARKER_PARAMETERS
+    let mut listed: Vec<(String, usize)> = MARKER_CONSUMERS
         .iter()
         .map(|(file, count)| (file.to_string(), *count))
         .collect();
@@ -352,8 +446,8 @@ fn every_marker_parameter_is_in_the_census() {
     }
     assert!(
         found == listed,
-        "the files that take a PersonAtKeyboard parameter changed. Check that each new consumer \
+        "the files that name PersonAtKeyboard as a consumer changed. Check that each new consumer \
          refuses a refused marker (see `PersonAtKeyboard::is_refused`), then set \
-         MARKER_PARAMETERS in crates/bongos_work_model/src/author_tests.rs to:\n{table}"
+         MARKER_CONSUMERS in crates/bongos_work_model/src/author_tests.rs to:\n{table}"
     );
 }
