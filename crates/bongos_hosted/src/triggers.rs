@@ -31,7 +31,7 @@
 //! the record stays claimed. The pass deletes a claimed record once the run that claimed it is not
 //! live, and names it in the pass record.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_project_repo_model::authority::RecordKey;
 use serde::{Deserialize, Serialize};
@@ -79,6 +79,40 @@ pub struct SweepInput<'a> {
     /// The pass's own trigger runs, by run id with the trigger each ran for: the runs that claimed
     /// a firing record, less those a task claim names (the give-back files their stops).
     pub own_runs: &'a BTreeMap<u64, String>,
+    /// The trigger runs a task claim names (today's exclusion from `own_runs`), each with its
+    /// trigger and task: only a time limit of one is filed, since the give-back files the rest.
+    pub claimed_runs: &'a BTreeMap<u64, ClaimedTriggerRun>,
+}
+
+/// A trigger run a task claim names.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClaimedTriggerRun {
+    pub trigger: String,
+    pub task: String,
+}
+
+/// The firing runs of `records` that a task claim names ([`SweepInput::claimed_runs`]).
+pub fn claimed_trigger_runs(records: &Records) -> BTreeMap<u64, ClaimedTriggerRun> {
+    let tasks = crate::health::claimed_run_tasks(records);
+    records
+        .iter()
+        .filter_map(|(key, stored)| {
+            let RecordKey::Hosted(name) = key else {
+                return None;
+            };
+            name.strip_prefix(FIRING_PREFIX)?;
+            let record = FiringRecord::parse(&stored.body)?;
+            let claim = record.claimed?;
+            let task = tasks.get(&claim.run_id)?.clone();
+            Some((
+                claim.run_id.parse::<u64>().ok()?,
+                ClaimedTriggerRun {
+                    trigger: record.trigger,
+                    task,
+                },
+            ))
+        })
+        .collect()
 }
 
 /// The pass's own trigger runs of `records` ([`SweepInput::own_runs`]).
@@ -109,6 +143,11 @@ pub trait TriggerSweep {
     /// answers as [`TriggerSweep::due`].
     fn due_in(&mut self, input: &SweepInput) -> Result<Vec<DueTrigger>, String> {
         self.due(input.now)
+    }
+    /// The runs whose stop could not be filed in the last [`TriggerSweep::due_in`]: their firing
+    /// records stay, so the next pass files them again.
+    fn unfiled_runs(&self) -> BTreeSet<u64> {
+        BTreeSet::new()
     }
 }
 
@@ -203,11 +242,16 @@ impl PassSeams for HostedTriggers<'_> {
             return report;
         }
         let own_runs = own_trigger_runs(input.records);
-        let due = match self.sweep.due_in(&SweepInput {
+        let claimed_runs = claimed_trigger_runs(input.records);
+        let swept = self.sweep.due_in(&SweepInput {
             now: input.now,
             runs: input.runs,
             own_runs: &own_runs,
-        }) {
+            claimed_runs: &claimed_runs,
+        });
+        // A run whose stop failed to file keeps its firing record, so the next pass files it.
+        report.keep_firings = self.sweep.unfiled_runs();
+        let due = match swept {
             Ok(due) => due,
             Err(error) => {
                 report
@@ -364,7 +408,12 @@ pub fn run_firing(
 }
 
 /// The names of the claimed firing records whose claiming run is not in `live_run_ids`.
-pub fn finished_firings(records: &Records, live_run_ids: &[String]) -> Vec<(String, String)> {
+/// A record claimed by a run in `keep` (a run whose stop is not filed yet) stays.
+pub fn finished_firings(
+    records: &Records,
+    live_run_ids: &[String],
+    keep: &BTreeSet<u64>,
+) -> Vec<(String, String)> {
     let mut finished: Vec<(String, String)> = records
         .iter()
         .filter_map(|(key, stored)| {
@@ -373,7 +422,12 @@ pub fn finished_firings(records: &Records, live_run_ids: &[String]) -> Vec<(Stri
             };
             name.strip_prefix(FIRING_PREFIX)?;
             let claim = FiringRecord::parse(&stored.body)?.claimed?;
-            (!live_run_ids.contains(&claim.run_id)).then(|| (name.clone(), stored.version.clone()))
+            let kept = claim
+                .run_id
+                .parse::<u64>()
+                .is_ok_and(|run| keep.contains(&run));
+            (!kept && !live_run_ids.contains(&claim.run_id))
+                .then(|| (name.clone(), stored.version.clone()))
         })
         .collect();
     finished.sort();

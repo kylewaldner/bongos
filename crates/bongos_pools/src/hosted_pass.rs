@@ -505,14 +505,24 @@ impl TriggerSweep for PassSweep {
             now,
             runs: None,
             own_runs: &BTreeMap::new(),
+            claimed_runs: &BTreeMap::new(),
         })
+    }
+
+    fn unfiled_runs(&self) -> BTreeSet<u64> {
+        self.stops.unfiled()
     }
 
     fn due_in(&mut self, input: &SweepInput) -> Result<Vec<DueTrigger>, String> {
         // The pass's own trigger runs that read failed are filed as stops; a listing cut short
         // judges nothing.
         if let Some(runs) = input.runs {
-            self.stops.file(runs, input.own_runs);
+            let claimed = input
+                .claimed_runs
+                .iter()
+                .map(|(run, claimed)| (*run, (claimed.trigger.clone(), claimed.task.clone())))
+                .collect();
+            self.stops.file(runs, input.own_runs, &claimed);
         }
         let now = input.now;
         let at = i64::try_from(now)
@@ -766,6 +776,7 @@ pub fn pass_stop_gate(
     crate::trigger_stops::StopGate {
         sink,
         project_writes,
+        time_limits: crate::trigger_stops::run_reporting(cx),
     }
 }
 
