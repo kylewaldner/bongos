@@ -47,6 +47,7 @@ fn local_queues(writer: &Arc<StateWriter>, text: &str) -> Queues {
         writer: writer.clone(),
         book: book("p", text),
         secret_patterns: vec!["token=[a-z]+".to_string()],
+        item_scrub: None,
         now: clock(),
     })
 }

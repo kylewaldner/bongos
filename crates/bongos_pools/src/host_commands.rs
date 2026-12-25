@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_engine_host::{HostCommands, MOVING_REFUSAL};
+use bongos_lanes::hosted_write_filter::{item_scrub, item_scrub_slot};
 use bongos_lanes_model::{PickGraph, from_work_tree, short_run};
 use bongos_pools_model::{Action, Item, ItemStanding, ItemState, On, PoolTable, TriggerDecl};
 use bongos_project_repo::{AuthoritySystem, PeerIdentity, ProjectRepositorySettings, StateWriter};
@@ -835,6 +836,7 @@ pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
             writer,
             book,
             secret_patterns,
+            item_scrub: item_scrub(cx),
             now: system_clock(),
         })
         .with_remote(remote)
@@ -852,7 +854,7 @@ pub(crate) fn queues_of(project: &str, cx: &App) -> Option<Queues> {
 pub(crate) fn queues_source(
     project: &str,
     tasks: bool,
-    cx: &App,
+    cx: &mut App,
 ) -> Option<crate::self_healing::QueuesSource> {
     let book = queue_book(cx)?;
     let writer = writer_of(project, cx).ok()?;
@@ -860,6 +862,8 @@ pub(crate) fn queues_source(
         .map(|settings| settings.secret_patterns.clone())
         .unwrap_or_default();
     let remotes = cx.try_global::<RemoteQueues>().cloned();
+    // The slot, not what it holds now: a source made before `install` scrubs from then on.
+    let scrub_slot = item_scrub_slot(cx);
     let links_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
     let fix_scope_on = QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope);
     let graph = tasks.then(|| task_graph(project, cx)).flatten();
@@ -878,6 +882,8 @@ pub(crate) fn queues_source(
                 writer: writer.clone(),
                 book: book.clone(),
                 secret_patterns: secret_patterns.clone(),
+                // Read once for each queues this source makes.
+                item_scrub: scrub_slot.get(),
                 now: system_clock(),
             })
             .with_remote(remote)
@@ -935,6 +941,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
         writer,
         book,
         secret_patterns,
+        item_scrub: item_scrub(cx),
         now: system_clock(),
     })
     .with_remote(remote.clone())

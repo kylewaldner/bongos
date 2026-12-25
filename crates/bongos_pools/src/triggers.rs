@@ -671,6 +671,12 @@ pub trait TriggerHost {
             .unwrap_or_default()
     }
 
+    /// The scrub of an item's text, which a hosted job sets; `None` (the default on the desktop)
+    /// when none is set.
+    fn item_scrub(&self, cx: &App) -> Option<Arc<dyn bongos_pools_model::ItemScrub>> {
+        bongos_lanes::hosted_write_filter::item_scrub(cx)
+    }
+
     /// Starts the lanes of `project` with no bound and `unattended` as the start's override (a
     /// `dispatcher` action), handing a window's writer to an engine host first; the reason when
     /// the start fails.
@@ -2564,17 +2570,21 @@ impl Triggers {
                         let writer = settler.writer.upgrade().ok_or_else(|| {
                             "this process no longer writes the project".to_string()
                         })?;
+                        // Read once: the check and the local push use this one (a remote store
+                        // has its own).
+                        let scrub = host.item_scrub(cx);
                         let check = crate::queues::Queues::new(crate::queues::QueuesParts {
                             project: settler.project.clone(),
                             writer,
                             book: queues.book.clone(),
                             secret_patterns: host.secret_patterns(cx),
+                            item_scrub: scrub.clone(),
                             now: queues.now.clone(),
                         });
                         check
                             .check_push(queue, &fields, &crate::queue_links::Links::default())
                             .map_err(|refused| refused.to_string())?;
-                        Ok::<_, String>((fields, (queues.now)()))
+                        Ok::<_, String>((fields, (queues.now)(), scrub))
                     });
                     let fail = |why: String| {
                         let failed = FiringResult::Failed { why };
@@ -2590,7 +2600,7 @@ impl Triggers {
                         (Err(why), _) => fail(why).await,
                         // Under a remote authority the item is pushed onto the remote queue, and
                         // the firing recorded once that push is written.
-                        (Ok((fields, _)), Some(store)) => {
+                        (Ok((fields, _, _)), Some(store)) => {
                             let id = bongos_work_model::new_id();
                             match store.enqueue_with(queue, &id, fields, None, &by).await {
                                 Err(error) => {
@@ -2611,7 +2621,7 @@ impl Triggers {
                                 }
                             }
                         }
-                        (Ok((fields, at)), None) => {
+                        (Ok((fields, at, scrub)), None) => {
                             let pushed = settler.settle_with(&decl.name, &reserved, |tx| {
                                 let item = crate::queues::push_in(
                                     tx,
@@ -2622,6 +2632,7 @@ impl Triggers {
                                     &crate::queue_links::LinkTasks::default(),
                                     &by,
                                     at,
+                                    scrub.as_deref(),
                                 )?;
                                 let pushed = FiringResult::Pushed {
                                     queue: queue.clone(),
