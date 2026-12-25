@@ -235,11 +235,24 @@ fn scope_for(
     task_id: &str,
     chat_type: &str,
     repository: Option<&str>,
+    open_folder: Option<&Path>,
     cx: &App,
 ) -> Result<ChatScope, String> {
     let tree = snapshot(cx)?;
     let repositories = bongos_work::RepositorySource::all(cx);
-    resolve_scope(&tree, task_id, chat_type, &repositories, repository)
+    resolve_scope(&tree, task_id, chat_type, &repositories, repository, open_folder)
+}
+
+/// The first visible folder of a local project: where a new chat runs when its task has no worktree.
+pub(crate) fn open_folder(project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
+    let project = project.read(cx);
+    if !project.is_local() {
+        return None;
+    }
+    project
+        .visible_worktrees(cx)
+        .next()
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
 }
 
 pub(crate) fn snapshot(cx: &App) -> Result<std::sync::Arc<WorkTree>, String> {
@@ -258,7 +271,7 @@ pub(crate) fn new_chat_on(
 ) {
     // A shortcut knows its type: what cannot start is refused before anything is asked.
     if let Some(chat_type) = &spec.chat_type
-        && let Err(message) = scope_for(&task_id, chat_type, None, cx)
+        && let Err(message) = scope_for(&task_id, chat_type, None, open_folder(workspace.project(), cx).as_deref(), cx)
     {
         show_toast(workspace, message, cx);
         return;
@@ -458,7 +471,7 @@ fn configure(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let scope = match scope_for(&task_id, &chat_type, None, cx) {
+    let scope = match scope_for(&task_id, &chat_type, None, open_folder(workspace.project(), cx).as_deref(), cx) {
         Ok(scope) => scope,
         Err(message) => {
             show_toast(workspace, message, cx);
@@ -488,7 +501,7 @@ fn configure(
             0,
             Box::new(move |index, workspace, window, cx| {
                 let repository = &repositories[index];
-                match scope_for(&task_id, &plan.chat_type, Some(repository), cx) {
+                match scope_for(&task_id, &plan.chat_type, Some(repository), open_folder(workspace.project(), cx).as_deref(), cx) {
                     Ok(scope) => ask_name(ChatPlan { scope, ..plan }, workspace, window, cx),
                     Err(message) => show_toast(workspace, message, cx),
                 }
@@ -653,7 +666,7 @@ pub fn start_chat_for_handoff(
     workspace: &Workspace,
     cx: &mut Context<Workspace>,
 ) -> Task<Result<String, String>> {
-    let scope = match scope_for(task_id, chat_type, None, cx) {
+    let scope = match scope_for(task_id, chat_type, None, open_folder(workspace.project(), cx).as_deref(), cx) {
         Ok(scope) => scope,
         Err(message) => return Task::ready(Err(message)),
     };

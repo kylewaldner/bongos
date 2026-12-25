@@ -126,7 +126,7 @@ fn tree_in(temp: &TempDir) -> (PathBuf, WorkTree) {
 fn test_a_task_with_a_worktree_runs_there() {
     let temp = TempDir::new().unwrap();
     let (base, tree) = tree_in(&temp);
-    let scope = resolve_scope(&tree, "t2", "implement", &repositories(&base), None).unwrap();
+    let scope = resolve_scope(&tree, "t2", "implement", &repositories(&base), None, None).unwrap();
     assert_eq!(scope.cwd, base.join("worktrees/spec"));
     assert_eq!(scope.cwd_source, CwdSource::Worktree);
     assert_eq!(
@@ -141,22 +141,22 @@ fn test_a_project_chat_runs_in_the_repository() {
     let temp = TempDir::new().unwrap();
     let (base, tree) = tree_in(&temp);
     let repositories = repositories(&base);
-    let scope = resolve_scope(&tree, "top", "plan", &repositories, None).unwrap();
+    let scope = resolve_scope(&tree, "top", "plan", &repositories, None, None).unwrap();
     assert!(scope.project_chat);
     assert_eq!(scope.scope_dir, base.join("work/projects/invoicing"));
     // The project lists two: the first.
     assert_eq!(scope.cwd, base.join("repos/app"));
     assert_eq!(scope.cwd_source, CwdSource::Repository("app".to_string()));
     // `chat: new with options` can name the other.
-    let docs = resolve_scope(&tree, "top", "plan", &repositories, Some("docs")).unwrap();
+    let docs = resolve_scope(&tree, "top", "plan", &repositories, Some("docs"), None).unwrap();
     assert_eq!(docs.cwd, base.join("repos/docs"));
     // A repository whose checkout is not there leaves the project directory.
     std::fs::remove_dir_all(base.join("repos/app")).unwrap();
-    let gone = resolve_scope(&tree, "top", "plan", &repositories, None).unwrap();
+    let gone = resolve_scope(&tree, "top", "plan", &repositories, None, None).unwrap();
     assert_eq!(gone.cwd, base.join("work/projects/invoicing"));
     assert_eq!(gone.cwd_source, CwdSource::ScopeDir);
     // Without any repository setting, the same.
-    let none = resolve_scope(&tree, "top", "implement", &[], None).unwrap();
+    let none = resolve_scope(&tree, "top", "implement", &[], None, None).unwrap();
     assert_eq!(none.cwd_source, CwdSource::ScopeDir);
 }
 
@@ -166,7 +166,7 @@ fn test_a_group_runs_in_its_directory() {
     let (base, tree) = tree_in(&temp);
     let group = base.join("work/projects/invoicing/tasks/phase");
     for chat_type in ["plan", "implement"] {
-        let scope = resolve_scope(&tree, "g1", chat_type, &repositories(&base), None).unwrap();
+        let scope = resolve_scope(&tree, "g1", chat_type, &repositories(&base), None, None).unwrap();
         assert_eq!(scope.cwd, group, "{chat_type}");
         assert_eq!(scope.scope_dir, group);
         assert_eq!(scope.cwd_source, CwdSource::ScopeDir);
@@ -180,7 +180,7 @@ fn test_implement_without_a_worktree_is_refused() {
     let (base, tree) = tree_in(&temp);
     let repositories = repositories(&base);
     assert_eq!(
-        resolve_scope(&tree, "t1", "implement", &repositories, None),
+        resolve_scope(&tree, "t1", "implement", &repositories, None, None),
         Err(START_FIRST.to_string())
     );
     assert_eq!(
@@ -188,21 +188,134 @@ fn test_implement_without_a_worktree_is_refused() {
         "Start the task first (task: start, C-c w s); implement chats run in its worktree"
     );
     // Other types run in the task directory.
-    let plan = resolve_scope(&tree, "t1", "plan", &repositories, None).unwrap();
+    let plan = resolve_scope(&tree, "t1", "plan", &repositories, None, None).unwrap();
     assert_eq!(
         plan.cwd,
         base.join("work/projects/invoicing/tasks/backfill")
     );
     // A document leaf is not a pull request: implement runs in its directory.
-    let notes = resolve_scope(&tree, "t3", "implement", &repositories, None).unwrap();
+    let notes = resolve_scope(&tree, "t3", "implement", &repositories, None, None).unwrap();
     assert_eq!(notes.cwd_source, CwdSource::ScopeDir);
     // A recorded worktree that is gone is no worktree.
     std::fs::remove_dir_all(base.join("worktrees/spec")).unwrap();
     assert_eq!(
-        resolve_scope(&tree, "t2", "implement", &repositories, None),
+        resolve_scope(&tree, "t2", "implement", &repositories, None, None),
         Err(START_FIRST.to_string())
     );
-    assert!(resolve_scope(&tree, "nope", "plan", &repositories, None).is_err());
+    assert!(resolve_scope(&tree, "nope", "plan", &repositories, None, None).is_err());
+}
+
+/// [`tree_in`] plus a second project `other` listing the repository `ext` (checkout `repos/ext`),
+/// and the folder `open` for the window.
+fn guard_tree_in(temp: &TempDir) -> (PathBuf, WorkTree, Vec<Repository>) {
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let root = seed_tree(&base);
+    let other = root.join("projects/other");
+    write(
+        &other.join("project.toml"),
+        "schema = 1\ntitle = \"Other\"\nrepositories = [\"ext\"]\n",
+    );
+    write(
+        &other.join("task.toml"),
+        &task_toml("o-top", "Other", "kind = \"other\"", ""),
+    );
+    std::fs::create_dir_all(base.join("repos/ext")).unwrap();
+    std::fs::create_dir_all(base.join("open")).unwrap();
+    let mut repositories = repositories(&base);
+    repositories.push(Repository::from(&repository_content(&base, "ext")));
+    (base.clone(), load(&root), repositories)
+}
+
+#[test]
+fn test_a_chat_without_a_worktree_runs_in_the_open_folder() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree) = tree_in(&temp);
+    std::fs::create_dir_all(base.join("open")).unwrap();
+    let open = base.join("open");
+    let repositories = repositories(&base);
+    for (task, chat_type) in [("t1", "plan"), ("g1", "plan"), ("t3", "implement"), ("top", "plan")] {
+        let scope =
+            resolve_scope(&tree, task, chat_type, &repositories, None, Some(&open)).unwrap();
+        assert_eq!(scope.cwd, open, "{task}");
+        assert_eq!(scope.cwd_source, CwdSource::OpenFolder, "{task}");
+    }
+    // The record still belongs to the task.
+    let scope = resolve_scope(&tree, "t1", "plan", &repositories, None, Some(&open)).unwrap();
+    assert_eq!(
+        scope.scope_dir,
+        base.join("work/projects/invoicing/tasks/backfill")
+    );
+}
+
+#[test]
+fn test_a_worktree_beats_the_open_folder_and_implement_is_still_refused() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree) = tree_in(&temp);
+    std::fs::create_dir_all(base.join("open")).unwrap();
+    let open = base.join("open");
+    let repositories = repositories(&base);
+    let scope =
+        resolve_scope(&tree, "t2", "implement", &repositories, None, Some(&open)).unwrap();
+    assert_eq!(scope.cwd, base.join("worktrees/spec"));
+    assert_eq!(scope.cwd_source, CwdSource::Worktree);
+    assert_eq!(
+        resolve_scope(&tree, "t1", "implement", &repositories, None, Some(&open)),
+        Err(START_FIRST.to_string())
+    );
+}
+
+#[test]
+fn test_an_explicit_repository_beats_the_open_folder() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree) = tree_in(&temp);
+    std::fs::create_dir_all(base.join("open")).unwrap();
+    let open = base.join("open");
+    let docs = resolve_scope(
+        &tree,
+        "top",
+        "plan",
+        &repositories(&base),
+        Some("docs"),
+        Some(&open),
+    )
+    .unwrap();
+    assert_eq!(docs.cwd, base.join("repos/docs"));
+    assert_eq!(docs.cwd_source, CwdSource::Repository("docs".to_string()));
+}
+
+#[test]
+fn test_a_missing_open_folder_is_ignored() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree) = tree_in(&temp);
+    let gone = base.join("not-there");
+    let repositories = repositories(&base);
+    let plan = resolve_scope(&tree, "t1", "plan", &repositories, None, Some(&gone)).unwrap();
+    assert_eq!(plan.cwd_source, CwdSource::ScopeDir);
+    assert_eq!(
+        plan.cwd,
+        base.join("work/projects/invoicing/tasks/backfill")
+    );
+    let top = resolve_scope(&tree, "top", "plan", &repositories, None, Some(&gone)).unwrap();
+    assert_eq!(top.cwd, base.join("repos/app"));
+    assert_eq!(top.cwd_source, CwdSource::Repository("app".to_string()));
+}
+
+#[test]
+fn test_an_open_folder_of_another_project_is_not_used() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree, repositories) = guard_tree_in(&temp);
+    let ext = base.join("repos/ext");
+    for task in ["t1", "g1"] {
+        let scope =
+            resolve_scope(&tree, task, "plan", &repositories, None, Some(&ext)).unwrap();
+        assert_eq!(scope.cwd, base.join("repos/app"), "{task}");
+        assert_eq!(scope.cwd_source, CwdSource::Repository("app".to_string()), "{task}");
+    }
+    // A folder of this project's own repository is used.
+    let app = base.join("repos/app");
+    let scope = resolve_scope(&tree, "t1", "plan", &repositories, None, Some(&app)).unwrap();
+    assert_eq!(scope.cwd, app);
+    assert_eq!(scope.cwd_source, CwdSource::OpenFolder);
 }
 
 #[test]
@@ -465,6 +578,15 @@ pub(super) async fn command_window<'a>(
     h: &Harness,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    command_window_in(h, &h.scope, cx).await
+}
+
+/// [`command_window`] with `folder` as the one folder open in the window.
+async fn command_window_in<'a>(
+    h: &Harness,
+    folder: &Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     wait_for_probe(cx).await;
     cx.update(|cx| {
         editor::init(cx);
@@ -482,7 +604,7 @@ pub(super) async fn command_window<'a>(
         ChatRuntime::set_global(h.runtime.clone(), cx);
     });
     let fs = Arc::new(RealFs::new(None, cx.executor()));
-    let project = Project::test(fs, [h.scope.as_path()], cx).await;
+    let project = Project::test(fs, [folder], cx).await;
     let (multi_workspace, cx) = cx.add_window_view(move |window, cx| {
         let multi_workspace = MultiWorkspace::test_new(project, window, cx);
         multi_workspace.workspace().update(cx, |workspace, cx| {
@@ -620,7 +742,7 @@ pub(super) fn plan_for(
         let repositories = <bongos_work::WorkSettings as settings::Settings>::get_global(cx)
             .repositories
             .clone();
-        resolve_scope(&tree, task_id, chat_type, &repositories, None).unwrap()
+        resolve_scope(&tree, task_id, chat_type, &repositories, None, None).unwrap()
     });
     ChatPlan {
         scope,
@@ -1533,6 +1655,27 @@ async fn test_start_chat_on_task_of_type_does_not_ask_the_type(cx: &mut TestAppC
     assert_eq!(record.chat_type, "plan");
     assert_eq!(record.agent, "claude");
     assert!(!toast_shown(&workspace, cx));
+}
+
+#[gpui::test]
+async fn test_a_new_chat_runs_in_the_open_folder_of_the_window(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let open = h.base.join("open-folder");
+    std::fs::create_dir_all(&open).unwrap();
+    let open = std::fs::canonicalize(open).unwrap();
+    let (workspace, cx) = command_window_in(&h, &open, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::start_chat_on_task_of_type("t1".to_string(), "plan", workspace, window, cx)
+    });
+    answer(&workspace, "claude:", cx).await;
+    wait_for(cx, "the chat shown", STARTUP, |cx| {
+        shown(&workspace, cx).is_some()
+    })
+    .await;
+    let id = shown(&workspace, cx).unwrap();
+    let record = read_record(&record_path(&h.scope, &id)).unwrap();
+    assert_eq!(record.cwd, open);
+    assert_eq!(records_in(&h.scope).len(), 1);
 }
 
 /// The context extension the tests install: records what it was asked and answers with `section`.
