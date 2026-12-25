@@ -25,6 +25,7 @@ pub mod completion;
 pub mod consent;
 pub mod deferred_approval;
 pub mod definitions;
+pub mod memory_source;
 pub mod detached;
 pub mod dispatch;
 mod dispatch_agent;

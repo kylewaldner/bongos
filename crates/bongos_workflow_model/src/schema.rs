@@ -762,6 +762,14 @@ const ALLOWED_TYPES: &[&str] = &[
 /// value that is not a string, choice, number or list of strings or numbers is a
 /// [`FieldType::Data`]). This is the only place a schema file is read, at load.
 pub fn document(node: &Node, dir: &Path) -> Result<OutputSchema, Diagnostic> {
+    document_from(node, &crate::source::FsSource::new(dir))
+}
+
+/// [`document`] reading the schema file through `source`, relative to the definition's directory.
+pub fn document_from(
+    node: &Node,
+    source: &dyn crate::source::DefinitionSource,
+) -> Result<OutputSchema, Diagnostic> {
     let fail = |line: usize, message: String| Diagnostic {
         node: Some(node.name.clone()),
         line,
@@ -792,7 +800,7 @@ pub fn document(node: &Node, dir: &Path) -> Result<OutputSchema, Diagnostic> {
             ),
         ));
     }
-    let text = std::fs::read_to_string(dir.join(&file.value)).map_err(|error| {
+    let text = source.read(&file.value).and_then(crate::source::utf8).map_err(|error| {
         fail(
             line,
             format!("cannot read output_schema '{}': {error}", file.value),

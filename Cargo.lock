@@ -4866,6 +4866,7 @@ dependencies = [
  "bongos_builder_model",
  "bongos_chat_engine",
  "bongos_confine",
+ "bongos_definitions_check_model",
  "bongos_forge",
  "bongos_graph_model",
  "bongos_hosted",
