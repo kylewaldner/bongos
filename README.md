@@ -521,8 +521,8 @@ task billing: implement proration for billing | id 0196f1c2-7c1e-7a8b-9d55-2f6c0
   pending again. Tasks are matched by `id` (a line without one is new), so edit the tree `C-c w B` prints, which carries every `id`, rather than a copy that lacks them.
   Reject keeps the file and records it, so it stops waiting; an applied proposal cannot be rejected.
 - **Text proposals.** `task_builder.chat_text_proposals` is what happens to a proposal a chat
-  writes as a text file instead of calling the tool: `accept` (the default) reads it, shows it and
-  waits for you to apply it, and `refuse` rejects it with an error. A text file never applies on
+  writes as a text file instead of calling the tool: `refuse` (the default) rejects it with an
+  error, and `accept` reads it, shows it and waits for you to apply it. A text file never applies on
   its own, whatever its `by` header says: the header grants nothing.
 - **Auto-apply.** A proposal made with `propose_tasks` applies on its own, and is logged in
   the root's history and a toast, when the root lies in the calling chat's own subtree (the chat's

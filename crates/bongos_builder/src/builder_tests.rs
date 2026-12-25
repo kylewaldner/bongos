@@ -96,12 +96,12 @@ async fn proposal_files_get_the_proposal_language_and_notes_txt_plain_text(
 }
 
 #[gpui::test]
-async fn chat_text_proposals_default_to_accept(cx: &mut TestAppContext) {
+async fn chat_text_proposals_default_to_refuse(cx: &mut TestAppContext) {
     use_default_settings(cx);
     cx.update(|cx| {
         assert_eq!(
             TaskBuilderSettings::get_global(cx).chat_text_proposals,
-            settings::ChatTextProposals::Accept
+            settings::ChatTextProposals::Refuse
         );
     });
 }
