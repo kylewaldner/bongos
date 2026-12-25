@@ -87,7 +87,8 @@ pub fn install_window(hosting: WindowHosting, cx: &mut App) {
             match open_state(location, options.clone(), executor.clone())? {
                 OpenedState::Writer(writer) => Ok(OpenedProject::Writer(writer)),
                 OpenedState::Client { client, reader, .. } => {
-                    let events = client.subscribe(Some(vec![HostTopic::State, HostTopic::Notifications]))?;
+                    let events =
+                        client.subscribe(Some(vec![HostTopic::State, HostTopic::Notifications]))?;
                     let changes = state_changes(events, &executor);
                     opener_clients
                         .lock()

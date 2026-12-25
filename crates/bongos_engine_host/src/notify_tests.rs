@@ -118,33 +118,45 @@ async fn a_client_of_every_or_other_topics_is_not_counted(cx: &mut TestAppContex
     let _other_events = other.subscribe(Some(vec![HostTopic::State])).unwrap();
     // A raw client that sends an empty topic list, the wire's "every topic".
     let socket = server.socket().to_path_buf();
-    let mut raw = UnixStream::connect(&socket).unwrap();
-    for message in [
-        ClientMessage::Hello {
-            protocol: PROTOCOL_VERSION,
-            bongos_version: VERSION.to_string(),
-            client: ClientKind::Window,
-        },
-        ClientMessage::Subscribe { topics: Vec::new() },
-        ClientMessage::Request {
-            id: 1,
-            command: HostCommand::Host(HostCtl::Status),
-        },
-    ] {
-        raw.write_all(&encode_line(&message).unwrap()).unwrap();
-    }
-    let mut reader = BufReader::new(raw.try_clone().unwrap());
-    loop {
-        let mut line = String::new();
-        assert!(reader.read_line(&mut line).unwrap() > 0);
-        if let ServerMessage::Reply { id: 1, .. } = serde_json::from_str(&line).unwrap() {
-            break;
+    let (answered, answer) = futures::channel::oneshot::channel();
+    let raw = std::thread::spawn(move || {
+        let mut raw = UnixStream::connect(&socket).unwrap();
+        for message in [
+            ClientMessage::Hello {
+                protocol: PROTOCOL_VERSION,
+                bongos_version: VERSION.to_string(),
+                client: ClientKind::Window,
+            },
+            ClientMessage::Subscribe { topics: Vec::new() },
+            ClientMessage::Request {
+                id: 1,
+                command: HostCommand::Host(HostCtl::Status),
+            },
+        ] {
+            raw.write_all(&encode_line(&message).unwrap()).unwrap();
         }
-    }
+        let mut reader = BufReader::new(raw.try_clone().unwrap());
+        loop {
+            let mut line = String::new();
+            assert!(reader.read_line(&mut line).unwrap() > 0);
+            if let ServerMessage::Reply { id: 1, .. } = serde_json::from_str(&line).unwrap() {
+                break;
+            }
+        }
+        answered.send(()).ok();
+        // Stays connected until the test ends.
+        let mut rest = String::new();
+        while reader.read_line(&mut rest).is_ok_and(|read| read > 0) {}
+    });
+    answer.await.unwrap();
     synced(&all).await;
     synced(&other).await;
     assert_eq!(server.connection_count(), 3);
     assert_eq!(server.notification_clients(), 0);
+    drop(all);
+    drop(other);
+    drop(host);
+    raw.join().unwrap();
 }
 
 #[gpui::test]
@@ -203,9 +215,7 @@ async fn a_notify_reaches_only_the_clients_that_named_notifications(cx: &mut Tes
 }
 
 #[gpui::test]
-async fn the_observe_hook_fires_once_per_event_with_or_without_listeners(
-    cx: &mut TestAppContext,
-) {
+async fn the_observe_hook_fires_once_per_event_with_or_without_listeners(cx: &mut TestAppContext) {
     cx.executor().allow_parking();
     let fixture = fixture();
     let host = start_writer(&fixture, true, cx);
@@ -226,8 +236,14 @@ async fn the_observe_hook_fires_once_per_event_with_or_without_listeners(
     notifications.broadcast(event("listening"));
     notifications.broadcast(event("again"));
     assert_eq!(seen.load(Ordering::SeqCst), 3);
-    assert!(matches!(events.next().await, Some(HostEvent::Notify { .. })));
-    assert!(matches!(events.next().await, Some(HostEvent::Notify { .. })));
+    assert!(matches!(
+        events.next().await,
+        Some(HostEvent::Notify { .. })
+    ));
+    assert!(matches!(
+        events.next().await,
+        Some(HostEvent::Notify { .. })
+    ));
 
     // Without a server nothing is counted and sending is harmless.
     let none = HostNotifications::none();
@@ -292,9 +308,7 @@ async fn subscriptions_survive_a_writer_move_with_no_refused_request(cx: &mut Te
                             let moving = ServerMessage::Event {
                                 event: HostEvent::WriterMoving { to_pid: 2 },
                             };
-                            (&stream)
-                                .write_all(&encode_line(&moving).unwrap())
-                                .unwrap();
+                            (&stream).write_all(&encode_line(&moving).unwrap()).unwrap();
                             stream.shutdown(std::net::Shutdown::Both).unwrap();
                             break;
                         }
@@ -336,11 +350,19 @@ async fn subscriptions_survive_a_writer_move_with_no_refused_request(cx: &mut Te
             (1, vec![HostTopic::State, HostTopic::Writer]),
             (
                 1,
-                vec![HostTopic::State, HostTopic::Writer, HostTopic::Notifications]
+                vec![
+                    HostTopic::State,
+                    HostTopic::Writer,
+                    HostTopic::Notifications
+                ]
             ),
             (
                 2,
-                vec![HostTopic::State, HostTopic::Writer, HostTopic::Notifications]
+                vec![
+                    HostTopic::State,
+                    HostTopic::Writer,
+                    HostTopic::Notifications
+                ]
             ),
         ]
     );
