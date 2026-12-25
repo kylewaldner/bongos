@@ -3151,6 +3151,7 @@ impl<R: Runner> Runtime<R> {
                 spread,
                 work,
                 over,
+                sides: _,
             } => self.choose_width(index, fan, (min, max, local), spread, work, over),
         }
         (true, true)
