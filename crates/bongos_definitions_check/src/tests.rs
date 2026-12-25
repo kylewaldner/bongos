@@ -331,7 +331,9 @@ fn fs_reader_refuses_a_link_and_a_folder_handed_to_it_directly() {
     assert!(FsReader.read(&link, 100).is_err());
     assert!(FsReader.read(&root.join("definitions"), 100).is_err());
     assert_eq!(
-        FsReader.read(&root.join("definitions/a.toml"), 100).expect("read"),
+        FsReader
+            .read(&root.join("definitions/a.toml"), 100)
+            .expect("read"),
         b"x = 1\n"
     );
     assert!(FsReader.read(&root.join("definitions/a.toml"), 3).is_err());

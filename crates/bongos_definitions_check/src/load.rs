@@ -146,7 +146,10 @@ impl Loader<'_> {
     fn walk(&mut self, dir: &Path, key: &str) {
         // The folder may have been swapped for a link since it was inspected.
         if !fs::symlink_metadata(dir).is_ok_and(|metadata| metadata.is_dir()) {
-            self.problem(key.to_string(), "cannot list the folder: it changed or is a link");
+            self.problem(
+                key.to_string(),
+                "cannot list the folder: it changed or is a link",
+            );
             return;
         }
         let entries = match fs::read_dir(dir) {
@@ -230,7 +233,10 @@ impl Loader<'_> {
         // The file may have grown between the size check and the read.
         if bytes.len() as u64 > limit {
             let what = if image { "image" } else { "text file" };
-            self.problem(key, format!("over the {what} limit of {limit} bytes; not read"));
+            self.problem(
+                key,
+                format!("over the {what} limit of {limit} bytes; not read"),
+            );
             return;
         }
         if !image && std::str::from_utf8(&bytes).is_err() {
