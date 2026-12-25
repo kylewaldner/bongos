@@ -2,17 +2,23 @@
 //! apart from the app: a [`DefinitionRuleSet`] is built from a registry or by the owning
 //! crates' `contribute` functions, and answers over any file list without an `App`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
-use bongos_project_repo_model::Problem;
+use bongos_project_repo_model::{Problem, RelPath};
 
-use crate::landing_checks::{CheckRegistry, FolderValidator};
+use crate::landing_checks::{CheckKindParser, CheckRegistry, FolderValidator, WorkflowResolver};
 
 /// The folders of `definitions/` that other features own, each with the validator check 1 runs
 /// over its files, in the order they were added.
 #[derive(Clone, Default)]
 pub struct DefinitionRuleSet {
     folders: Vec<(String, FolderValidator)>,
+    kinds: BTreeMap<String, CheckKindParser>,
+    check_names: Vec<String>,
+    /// The amending checks' names, each with the files under `definitions/` it may write.
+    amending: Vec<(String, Vec<String>)>,
+    workflows: Option<WorkflowResolver>,
 }
 
 impl DefinitionRuleSet {
@@ -41,6 +47,65 @@ impl DefinitionRuleSet {
         self.folder_names().any(|folder| folder == name)
     }
 
+    /// Adds the check kind `name`, parsed by `parse`.
+    pub fn add_kind(&mut self, name: &str, parse: CheckKindParser) {
+        self.kinds.insert(name.to_string(), parse);
+    }
+
+    /// The parser of `kind`: an added one, or the `script` kind this crate ships.
+    pub fn kind(&self, kind: &str) -> Option<CheckKindParser> {
+        self.kinds.get(kind).copied().or_else(|| {
+            (kind == crate::script_check::SCRIPT_KIND)
+                .then_some(crate::script_check::parse_script as CheckKindParser)
+        })
+    }
+
+    /// Adds the name of a registered landing check.
+    pub fn add_check_name(&mut self, name: &str) {
+        self.check_names.push(name.to_string());
+    }
+
+    /// Whether `name` is a registered landing check.
+    pub fn has_check(&self, name: &str) -> bool {
+        self.check_names.iter().any(|known| known == name)
+    }
+
+    /// Adds an amending check named `name`, which may write `stamp_paths` under `definitions/`.
+    pub fn add_amending(&mut self, name: &str, stamp_paths: &[RelPath]) {
+        let paths = stamp_paths
+            .iter()
+            .map(|path| path.as_str().to_string())
+            .collect();
+        self.amending.push((name.to_string(), paths));
+    }
+
+    /// The amending checks' names, in the order they were added.
+    pub fn amending_names(&self) -> impl Iterator<Item = &str> {
+        self.amending.iter().map(|(name, _)| name.as_str())
+    }
+
+    /// The files under `definitions/` the amending checks may write.
+    pub fn stamp_paths(&self) -> Vec<String> {
+        self.amending
+            .iter()
+            .flat_map(|(_, paths)| paths.iter().cloned())
+            .collect()
+    }
+
+    /// Sets the resolver the `references` built-in asks about a todo's workflow outside the
+    /// project's own folder.
+    pub fn set_workflow_resolver(&mut self, resolver: WorkflowResolver) {
+        self.workflows = Some(resolver);
+    }
+
+    /// Whether the workflow `name` resolves outside the project; true while no resolver is set,
+    /// since nothing can be said.
+    pub fn workflow_resolves(&self, name: &str) -> bool {
+        self.workflows
+            .as_ref()
+            .is_none_or(|resolver| resolver(name))
+    }
+
     /// The problems every validator of the folder that holds `path` (relative to `definitions/`)
     /// finds in its `bytes`; none for a file outside every folder.
     pub fn folder_file_problems(&self, path: &str, bytes: &[u8]) -> Vec<Problem> {
@@ -60,6 +125,25 @@ impl From<&CheckRegistry> for DefinitionRuleSet {
     fn from(registry: &CheckRegistry) -> Self {
         Self {
             folders: registry.folders.clone(),
+            kinds: registry.kinds.clone(),
+            check_names: registry
+                .checks
+                .iter()
+                .map(|check| check.name().to_string())
+                .collect(),
+            amending: registry
+                .amending
+                .iter()
+                .map(|check| {
+                    let paths = check
+                        .stamp_paths()
+                        .iter()
+                        .map(|path| path.as_str().to_string())
+                        .collect();
+                    (check.name().to_string(), paths)
+                })
+                .collect(),
+            workflows: registry.workflows.clone(),
         }
     }
 }

@@ -113,7 +113,7 @@ pub use convert::{
 };
 pub use create::MAIN_BRANCH;
 pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
-pub use declared_checks::DeclaredCheck;
+pub use declared_checks::{DeclaredCheck, entry_problems_in_files};
 pub use definition_rules::DefinitionRuleSet;
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use document_checks::{
