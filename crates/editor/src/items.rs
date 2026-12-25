@@ -2325,7 +2325,7 @@ fn deserialize_path_key(path_key: proto::PathKey) -> Option<PathKey> {
     })
 }
 
-fn chunk_search_range(
+pub fn chunk_search_range(
     buffer: BufferSnapshot,
     query: &SearchQuery,
     num_cpus: u32,
