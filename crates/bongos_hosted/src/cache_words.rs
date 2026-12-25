@@ -24,7 +24,7 @@ use std::path::Path;
 use bongos_forge::{CallOptions, Forge, RepoRef, Token};
 use bongos_hosted_model::budget::{self, BudgetCache};
 use bongos_hosted_model::cache_key::{self, KeyError};
-use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV};
+use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV, keyed_paths};
 use bongos_hosted_model::plan::{HostedPlan, KeyedCache, PlanCache};
 use bongos_hosted_model::prune;
 use bongos_project_profile_model::format::{Cache, CacheBudget};
@@ -42,6 +42,9 @@ pub const CACHE_BUDGET_PROCESS: &str =
 /// What `cache-prune` says when it reaches the read mode: it is a process mode of its own.
 pub const CACHE_PRUNE_PROCESS: &str =
     "runs as bongos-headless github cache-prune --project <checkout> --profile <profile>";
+
+/// What `cache-place` says when it reaches the read mode: it is a process mode of its own.
+pub const CACHE_PLACE_PROCESS: &str = "runs as bongos-headless github cache-place --project <checkout> --profile <profile> --index <n>";
 
 /// The variable that names the repository the workflows run in.
 pub const REPOSITORY_ENV: &str = "GITHUB_REPOSITORY";
@@ -137,6 +140,9 @@ pub struct KeyedCacheRequest {
     pub key_files: Vec<String>,
     pub key_files_in: Vec<String>,
     pub restore: Vec<String>,
+    /// The cache's paths as its restore step gives them; only `cache-place` reads them.
+    #[serde(default)]
+    pub paths: Vec<String>,
     /// The cache's namespace, `bongos.<profile>.<cache>.`.
     #[serde(default)]
     pub namespace: String,
@@ -228,6 +234,7 @@ pub fn key_request(plan: &HostedPlan, profile: &str) -> KeyRequest {
                     key_files: keyed.key_files.clone(),
                     key_files_in: keyed.key_files_in.clone(),
                     restore: keyed.restore.clone(),
+                    paths: keyed_paths(plan, cache),
                     namespace: keyed.namespace.clone(),
                     keep: keyed.keep,
                     budget: keyed.budget,
@@ -494,7 +501,7 @@ pub fn run_prune_answer(
     })
 }
 
-fn run_answer_with(
+pub(crate) fn run_answer_with(
     word: &str,
     answer: &Value,
     log: &mut dyn FnMut(&str),

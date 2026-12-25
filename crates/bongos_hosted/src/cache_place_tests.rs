@@ -1,0 +1,203 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use bongos_hosted_model::cache_paths::{Refusal, Roots};
+
+use crate::cache_place::*;
+use crate::cache_words::{KeyRequest, KeyedCacheRequest, RepositoryFailure};
+
+/// A temporary machine: a home, a workspace and a folder outside both.
+struct Machine {
+    dir: tempfile::TempDir,
+}
+
+impl Machine {
+    fn new() -> Machine {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["home", "work", "outside"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+        }
+        Machine { dir }
+    }
+
+    fn path(&self, relative: &str) -> std::path::PathBuf {
+        self.dir.path().join(relative)
+    }
+
+    fn text(&self, relative: &str) -> String {
+        self.path(relative).display().to_string()
+    }
+
+    fn roots(&self) -> Roots {
+        Roots {
+            home: self.text("home"),
+            workspace: Some(self.text("work")),
+        }
+    }
+}
+
+fn paths(paths: &[&str]) -> Vec<String> {
+    paths.iter().map(|path| path.to_string()).collect()
+}
+
+#[test]
+fn a_missing_nested_path_is_created() {
+    let machine = Machine::new();
+    let placement = place(
+        &paths(&["{home}/.cache/tool/registry", "~/.npm"]),
+        &machine.roots(),
+        &StdFs,
+    );
+    assert!(placement.all_placed(), "{placement:?}");
+    assert_eq!(placement.placed.len(), 2);
+    assert!(machine.path("home/.cache/tool/registry").is_dir());
+    assert!(machine.path("home/.npm").is_dir());
+}
+
+#[test]
+fn an_existing_path_is_kept_with_what_it_holds() {
+    let machine = Machine::new();
+    std::fs::create_dir_all(machine.path("home/.cargo/registry")).unwrap();
+    std::fs::write(machine.path("home/.cargo/registry/index"), "kept").unwrap();
+    let placement = place(
+        &paths(&["{home}/.cargo/registry"]),
+        &machine.roots(),
+        &StdFs,
+    );
+    assert!(placement.all_placed(), "{placement:?}");
+    assert_eq!(
+        std::fs::read_to_string(machine.path("home/.cargo/registry/index")).unwrap(),
+        "kept"
+    );
+}
+
+#[test]
+fn an_absolute_path_outside_the_roots_is_refused_and_not_created() {
+    let machine = Machine::new();
+    let target = machine.text("outside/made");
+    let placement = place(std::slice::from_ref(&target), &machine.roots(), &StdFs);
+    assert_eq!(
+        placement.refused,
+        vec![(target, Reason::Confine(Refusal::OutsideRoots))]
+    );
+    assert!(!machine.path("outside/made").exists());
+}
+
+#[test]
+fn a_parent_component_is_refused_and_not_followed() {
+    let machine = Machine::new();
+    let placement = place(
+        &paths(&["{home}/../outside/made"]),
+        &machine.roots(),
+        &StdFs,
+    );
+    assert_eq!(
+        placement.refused,
+        vec![(
+            "{home}/../outside/made".to_string(),
+            Reason::Confine(Refusal::ParentComponent)
+        )]
+    );
+    assert!(!machine.path("outside/made").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_out_of_the_roots_is_refused_and_nothing_is_created_outside() {
+    let machine = Machine::new();
+    std::os::unix::fs::symlink(machine.path("outside"), machine.path("home/link")).unwrap();
+    let placement = place(&paths(&["{home}/link/deep/er"]), &machine.roots(), &StdFs);
+    assert_eq!(placement.refused.len(), 1, "{placement:?}");
+    assert!(matches!(placement.refused[0].1, Reason::SymlinkOut { .. }));
+    assert!(placement.refused[0].1.to_string().contains("symlink"));
+    assert_eq!(
+        std::fs::read_dir(machine.path("outside")).unwrap().count(),
+        0
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_symlink_inside_the_roots_is_allowed() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.path("work/real")).unwrap();
+    std::os::unix::fs::symlink(machine.path("work/real"), machine.path("home/link")).unwrap();
+    let placement = place(&paths(&["{home}/link/deep"]), &machine.roots(), &StdFs);
+    assert!(placement.all_placed(), "{placement:?}");
+    assert!(machine.path("work/real/deep").is_dir());
+}
+
+fn request(paths: Vec<String>) -> KeyRequest {
+    KeyRequest {
+        profile: "ci".to_string(),
+        warm: Err(RepositoryFailure::NoWarmRepository {
+            profile: "ci".to_string(),
+        }),
+        caches: vec![KeyedCacheRequest {
+            name: "cargo".to_string(),
+            paths,
+            ..KeyedCacheRequest::default()
+        }],
+        quota_bytes: 0,
+    }
+}
+
+fn written(machine: &Machine, request: &KeyRequest) -> (String, Vec<String>) {
+    let env_vars = BTreeMap::from([
+        ("HOME".to_string(), machine.text("home")),
+        ("RUNNER_WORKSPACE".to_string(), machine.text("work")),
+        ("GITHUB_OUTPUT".to_string(), machine.text("output")),
+    ]);
+    let env = |name: &str| env_vars.get(name).cloned();
+    let mut lines = Vec::new();
+    let code = run_cache_place(request, 0, &env, &StdFs, &mut |line| {
+        lines.push(line.to_string())
+    });
+    assert_eq!(code, 0);
+    let output = std::fs::read_to_string(Path::new(&machine.text("output"))).unwrap_or_default();
+    (output, lines)
+}
+
+#[test]
+fn placed_is_written_only_when_every_path_was_placed() {
+    let machine = Machine::new();
+    let all = request(paths(&["{home}/.a", "!{home}/.a/skip", "{home}/.b"]));
+    let (output, lines) = written(&machine, &all);
+    assert_eq!(output, "placed=true\n");
+    assert!(lines.is_empty(), "{lines:?}");
+
+    let machine = Machine::new();
+    let target = machine.text("outside/x");
+    let one_bad = request(vec!["{home}/.a".to_string(), target.clone()]);
+    let (output, lines) = written(&machine, &one_bad);
+    assert_eq!(output, "");
+    assert_eq!(
+        lines,
+        vec![format!(
+            "cache `cargo`: path `{target}` refused: {}",
+            Refusal::OutsideRoots
+        )]
+    );
+    // The path before the refused one was still made; it is reused next run.
+    assert!(machine.path("home/.a").is_dir());
+}
+
+#[test]
+fn the_arguments_need_a_profile_and_an_index() {
+    let args = |text: &str| -> Vec<String> { text.split_whitespace().map(String::from).collect() };
+    assert_eq!(
+        parse_args(&args("--profile ci --index 2")).unwrap(),
+        ("ci".to_string(), 2)
+    );
+    assert!(
+        parse_args(&args("--profile ci"))
+            .unwrap_err()
+            .contains("--index")
+    );
+    assert!(
+        parse_args(&args("--index 1"))
+            .unwrap_err()
+            .contains("--profile")
+    );
+    assert!(parse_args(&args("--profile ci --index x")).is_err());
+}

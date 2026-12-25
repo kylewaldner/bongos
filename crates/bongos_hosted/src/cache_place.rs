@@ -1,0 +1,315 @@
+//! `github cache-place --profile <profile> --index <n>`: the folders of one keyed cache, made
+//! ready for its restore without ever touching a place outside the runner's home and workspace.
+//!
+//! A restore writes where a cache's paths say, and those come from the project's profile. Before
+//! the restore step, this word confines each path to the roots ([`confine`]: `..` and an absolute
+//! path under no root are refused), walks what exists of the path with `symlink_metadata`
+//! (a symlink whose target resolves outside every root is refused; one inside the roots is
+//! allowed), and makes the missing folders one level at a time with `create_dir`, checking each
+//! again as a real directory (a symlink or file that appeared in between is refused). A failed
+//! `create_dir` is a path not placed, never a panic. A half-made path is reused by the next run.
+//!
+//! The word runs in two places like `cache-key`: the engine host answers with the
+//! [`KeyRequest`] of the profile ([`answer_of`](crate::cache_words::answer_of)), and the calling
+//! process places the paths of the `n`-th keyed cache (the same `n` as `key-<n>`) with its own
+//! environment and file system. `placed=true` is appended to the file named by
+//! [`OUTPUT_ENV`] only when every path was placed; otherwise nothing is written, so a restore
+//! that depends on it is skipped. Each refusal logs `cache `<name>`: path `<path>` refused: <why>`.
+//! Always exit 0.
+
+use std::fmt;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use bongos_hosted_model::cache_paths::{self, Roots};
+use serde_json::Value;
+
+use crate::cache_words::{KeyRequest, OUTPUT_ENV, append_output, run_answer_with};
+
+/// What a path is, without following a symlink.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Directory,
+    File,
+    Symlink,
+}
+
+/// The file system calls [`place`] makes, so a test can use a fake or a temporary directory.
+pub trait Fs {
+    /// What `path` is, a symlink itself not followed.
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Kind>;
+    /// Makes the one folder `path`; its parent exists.
+    fn create_dir(&self, path: &Path) -> io::Result<()>;
+    /// `path` with every symlink resolved.
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf>;
+}
+
+/// The file system of this machine.
+pub struct StdFs;
+
+impl Fs for StdFs {
+    fn symlink_metadata(&self, path: &Path) -> io::Result<Kind> {
+        let kind = std::fs::symlink_metadata(path)?.file_type();
+        Ok(if kind.is_symlink() {
+            Kind::Symlink
+        } else if kind.is_dir() {
+            Kind::Directory
+        } else {
+            Kind::File
+        })
+    }
+
+    fn create_dir(&self, path: &Path) -> io::Result<()> {
+        std::fs::create_dir(path)
+    }
+
+    fn canonicalize(&self, path: &Path) -> io::Result<PathBuf> {
+        std::fs::canonicalize(path)
+    }
+}
+
+/// Why one path was not placed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reason {
+    /// The path is not confined to the roots.
+    Confine(cache_paths::Refusal),
+    /// The root the path lies under does not exist.
+    RootMissing { root: String },
+    /// A component is a symlink whose target is outside every root, or cannot be resolved.
+    SymlinkOut { component: String },
+    /// A component that must be a folder is a file, or became something else while it was made.
+    NotDirectory { component: String },
+    /// A component could not be read or made.
+    Failed { component: String, error: String },
+}
+
+impl fmt::Display for Reason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Reason::Confine(refusal) => refusal.fmt(f),
+            Reason::RootMissing { root } => write!(f, "the root `{root}` does not exist"),
+            Reason::SymlinkOut { component } => write!(
+                f,
+                "`{component}` is a symlink whose target is outside the runner's home and workspace, or cannot be resolved"
+            ),
+            Reason::NotDirectory { component } => {
+                write!(f, "`{component}` is not a real directory")
+            }
+            Reason::Failed { component, error } => {
+                write!(f, "`{component}` could not be made: {error}")
+            }
+        }
+    }
+}
+
+/// What [`place`] did with each path.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Placement {
+    /// The paths that are ready, as given.
+    pub placed: Vec<String>,
+    /// The paths that are not, as given, with why.
+    pub refused: Vec<(String, Reason)>,
+}
+
+impl Placement {
+    /// Whether every path is ready.
+    pub fn all_placed(&self) -> bool {
+        self.refused.is_empty()
+    }
+}
+
+/// Makes ready each of `paths` (an exclusion, `!path`, is skipped: it names nothing to make).
+/// Nothing is ever created outside `roots`.
+pub fn place(paths: &[String], roots: &Roots, fs: &dyn Fs) -> Placement {
+    let mut placement = Placement::default();
+    for path in paths {
+        if path.trim_start().starts_with('!') {
+            continue;
+        }
+        match place_one(path, roots, fs) {
+            Ok(()) => placement.placed.push(path.clone()),
+            Err(reason) => placement.refused.push((path.clone(), reason)),
+        }
+    }
+    placement
+}
+
+/// The roots as the file system knows them, to compare a resolved symlink with.
+fn canonical_roots(roots: &Roots, fs: &dyn Fs) -> Vec<PathBuf> {
+    roots
+        .all()
+        .into_iter()
+        .map(|root| {
+            fs.canonicalize(Path::new(&root))
+                .unwrap_or(PathBuf::from(root))
+        })
+        .collect()
+}
+
+fn place_one(path: &str, roots: &Roots, fs: &dyn Fs) -> Result<(), Reason> {
+    let confined = cache_paths::confine(path, roots).map_err(Reason::Confine)?;
+    // A relative path is under the clone: the workspace, else the home.
+    let absolute = if confined.starts_with('/') {
+        confined
+    } else {
+        let base = roots.workspace.as_ref().unwrap_or(&roots.home);
+        let base = base.trim_end_matches('/');
+        match confined.as_str() {
+            "." => base.to_string(),
+            relative => format!("{base}/{relative}"),
+        }
+    };
+    let root = roots
+        .containing(&absolute)
+        .ok_or(Reason::Confine(cache_paths::Refusal::OutsideRoots))?;
+    let canonical = canonical_roots(roots, fs);
+    let mut current = PathBuf::from(&root);
+    match fs.symlink_metadata(&current) {
+        Ok(Kind::Directory | Kind::Symlink) => {}
+        _ => return Err(Reason::RootMissing { root }),
+    }
+    let below = absolute.get(root.len()..).unwrap_or_default();
+    let parts: Vec<&str> = below.split('/').filter(|part| !part.is_empty()).collect();
+    for (at, part) in parts.iter().enumerate() {
+        current.push(part);
+        let last = at + 1 == parts.len();
+        let component = current.display().to_string();
+        let kind = match fs.symlink_metadata(&current) {
+            Ok(kind) => kind,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                match fs.create_dir(&current) {
+                    Ok(()) => {}
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+                    Err(error) => {
+                        return Err(Reason::Failed {
+                            component,
+                            error: error.to_string(),
+                        });
+                    }
+                }
+                match fs.symlink_metadata(&current) {
+                    Ok(Kind::Directory) => Kind::Directory,
+                    Ok(_) => return Err(Reason::NotDirectory { component }),
+                    Err(error) => {
+                        return Err(Reason::Failed {
+                            component,
+                            error: error.to_string(),
+                        });
+                    }
+                }
+            }
+            Err(error) => {
+                return Err(Reason::Failed {
+                    component,
+                    error: error.to_string(),
+                });
+            }
+        };
+        match kind {
+            Kind::Directory => {}
+            Kind::File if last => {}
+            Kind::File => return Err(Reason::NotDirectory { component }),
+            Kind::Symlink => match fs.canonicalize(&current) {
+                Ok(target) if canonical.iter().any(|root| target.starts_with(root)) => {}
+                _ => return Err(Reason::SymlinkOut { component }),
+            },
+        }
+    }
+    Ok(())
+}
+
+/// `--profile <profile> --index <n>` of the arguments after `cache-place`.
+pub fn parse_args(args: &[String]) -> Result<(String, usize), String> {
+    let mut profile = None;
+    let mut index = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--profile" => profile = rest.next().cloned(),
+            "--index" => {
+                let value = rest.next().cloned().unwrap_or_default();
+                index = Some(value.parse::<usize>().map_err(|_| {
+                    format!("github cache-place: --index needs a number, not `{value}`")
+                })?);
+            }
+            other => {
+                return Err(format!(
+                    "github cache-place: unknown argument {other}; try --profile <profile> --index <n>"
+                ));
+            }
+        }
+    }
+    let profile = profile
+        .filter(|profile| !profile.trim().is_empty())
+        .ok_or_else(|| "github cache-place needs --profile <profile>".to_string())?;
+    let index = index.ok_or_else(|| "github cache-place needs --index <n>".to_string())?;
+    Ok((profile, index))
+}
+
+/// The roots of this runner from `env`: `HOME` and `RUNNER_WORKSPACE`.
+pub fn roots_of(env: &dyn Fn(&str) -> Option<String>) -> Option<Roots> {
+    let home = env("HOME").filter(|home| home.starts_with('/'))?;
+    let workspace = env("RUNNER_WORKSPACE").filter(|path| path.starts_with('/'));
+    Some(Roots { home, workspace })
+}
+
+/// Places the paths of the `index`-th keyed cache of `request` ([`place`]) and appends
+/// `placed=true` to the file `env` names as [`OUTPUT_ENV`] when every path was placed, nothing
+/// otherwise. Each refusal is a line of `log`. Always 0.
+pub fn run_cache_place(
+    request: &KeyRequest,
+    index: usize,
+    env: &dyn Fn(&str) -> Option<String>,
+    fs: &dyn Fs,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let Some(cache) = request.caches.get(index) else {
+        log(&format!(
+            "github cache-place: profile `{}` has {} keyed caches, no index {index}; nothing placed",
+            request.profile,
+            request.caches.len()
+        ));
+        return 0;
+    };
+    let Some(roots) = roots_of(env) else {
+        log("github cache-place: HOME is not set to an absolute path; nothing placed");
+        return 0;
+    };
+    let placement = place(&cache.paths, &roots, fs);
+    for (path, reason) in &placement.refused {
+        log(&format!(
+            "cache `{}`: path `{path}` refused: {reason}",
+            cache.name
+        ));
+    }
+    if !placement.all_placed() {
+        return 0;
+    }
+    match env(OUTPUT_ENV).filter(|path| !path.is_empty()) {
+        Some(path) => {
+            if let Err(error) = append_output(Path::new(&path), "placed=true\n") {
+                log(&format!(
+                    "github cache-place: the output file could not be written: {error}"
+                ));
+            }
+        }
+        None => log(&format!(
+            "github cache-place: {OUTPUT_ENV} is not set; no output written"
+        )),
+    }
+    0
+}
+
+/// The calling process's half: the engine host's `answer`, then [`run_cache_place`]. A plan that
+/// did not load, or an answer this version cannot read, logs a line, writes nothing and exits 0.
+pub fn run_place_answer(
+    answer: &Value,
+    index: usize,
+    env: &dyn Fn(&str) -> Option<String>,
+    fs: &dyn Fs,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    run_answer_with("cache-place", answer, log, |request, log| {
+        run_cache_place(request, index, env, fs, log)
+    })
+}
