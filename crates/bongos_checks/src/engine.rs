@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bongos_checks_model::decl::{self, CheckDecl};
 use bongos_checks_model::evidence::{
@@ -153,6 +153,10 @@ pub struct PreparedRun {
     /// tree's (a lane's, else bongos's own): a branch job's, which holds none of the job's
     /// withheld secrets. `None` keeps the tree's.
     pub env: Option<Vec<(String, String)>>,
+    /// When the run must have ended, on the engine's clock: a slice's tests not in the registry
+    /// are rerun only when their reruns fit before it ([`crate::flaky_run`]). `None` sets no
+    /// limit.
+    pub rerun_by: Option<Instant>,
 }
 
 impl Refusal {
@@ -285,6 +289,8 @@ struct Plan {
     file_flaky: bool,
     /// [`PreparedRun::env`].
     env: Option<Vec<(String, String)>>,
+    /// [`PreparedRun::rerun_by`].
+    rerun_by: Option<Instant>,
 }
 
 impl Plan {
@@ -318,6 +324,7 @@ impl Plan {
             recorded: self.recorded.clone(),
             file_flaky: self.file_flaky,
             env: self.env.clone(),
+            rerun_by: self.rerun_by,
         }
     }
 }
@@ -907,6 +914,7 @@ impl ChecksEngine {
             recorded: Some(recorded),
             file_flaky: true,
             env: None,
+            rerun_by: None,
         };
         Ok(self.launch(plan, cx))
     }
@@ -1169,6 +1177,7 @@ impl ChecksEngine {
             tree,
             file_flaky: true,
             env: None,
+            rerun_by: None,
         })
     }
 
@@ -1183,6 +1192,7 @@ impl ChecksEngine {
             tree,
             file_flaky,
             env,
+            rerun_by,
         } = prepared;
         let rows = plan_rows(&task, request.checks.as_deref())?;
         let writer = writer_of(&task)?;
@@ -1208,6 +1218,7 @@ impl ChecksEngine {
             recorded: None,
             file_flaky,
             env,
+            rerun_by,
         })
     }
 
@@ -1522,6 +1533,7 @@ async fn classify_failed_row(
         clock: plan.clock.as_ref(),
         hosted: cx.update(|cx| HostedRunner::get(cx)),
         included,
+        rerun_by: plan.rerun_by,
     };
     let project = plan.task.project.location().id.clone();
     let rerun_cx = cx.clone();

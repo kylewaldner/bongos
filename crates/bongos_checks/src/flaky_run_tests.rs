@@ -9,7 +9,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Poll;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bongos_checks_model::decl::{CheckDecl, FlakyDecl, FlakyPolicy};
 use bongos_checks_model::effective::{Declared, Row, Source};
@@ -25,10 +25,11 @@ use tempfile::TempDir;
 use crate::evidence_store::{scan_records, store_record, task_prefix};
 use crate::flaky_history::Included;
 use crate::flaky_run::{
-    BASE_UNAVAILABLE, Classified, FailedRow, NOT_REGISTERED, TREE_CHANGED, budget_reached,
-    cap_first_time, classify_failed, rerun_params,
+    BASE_UNAVAILABLE, Classified, FailedRow, NEAR_LIMIT, NOT_REGISTERED, TREE_CHANGED,
+    budget_reached, cap_first_time, classify_failed, rerun_params,
 };
 use crate::pin::Pin;
+use crate::pools::CheckClock;
 use crate::pools_tests::FakeClock;
 use crate::process::StopHandle;
 use crate::test_support::{commit_everything, fixture_project, record};
@@ -273,9 +274,30 @@ fn classify_slices(
 #[allow(clippy::too_many_arguments)]
 fn classify_on<Fut>(
     fx: &Fixture,
+    settings: (bool, bool, bool),
+    hosted: bool,
+    clock: &FakeClock,
+    decl: &CheckDecl,
+    failed: &EvidenceRecord,
+    stop: &StopHandle,
+    answer: impl FnMut(&Params, &StopHandle) -> Fut,
+) -> (Classified, Vec<(Params, StartedBy)>)
+where
+    Fut: Future<Output = Option<Answer>>,
+{
+    classify_by(
+        fx, settings, hosted, clock, None, decl, failed, stop, answer,
+    )
+}
+
+/// [`classify_on`] with `rerun_by` as the run's limit.
+#[allow(clippy::too_many_arguments)]
+fn classify_by<Fut>(
+    fx: &Fixture,
     (enabled, parameterized, slices): (bool, bool, bool),
     hosted: bool,
     clock: &FakeClock,
+    rerun_by: Option<Instant>,
     decl: &CheckDecl,
     failed: &EvidenceRecord,
     stop: &StopHandle,
@@ -298,6 +320,7 @@ where
             clock,
             hosted,
             included: &Included::All,
+            rerun_by,
         },
         |params, started_by, stop| {
             asked
@@ -1694,5 +1717,175 @@ fn with_slices_on_the_first_time_cap_counts_per_slice_record() {
     for key in [INVOICE, LEDGER, TAX] {
         assert_eq!(*verdict_of(&outcome, key), not_accepted(3, 2));
     }
+    assert_eq!(node_output(&fx)["verdict"], "fail");
+}
+
+// A slice's time limit (`rerun_by`): its new tests are rerun only when their reruns fit.
+
+const MINUTE: Duration = Duration::from_secs(60);
+
+/// [`failed_keys`], stored as having run for `lasted`.
+fn failed_lasting(
+    fx: &Fixture,
+    keys: &[&str],
+    failing: &[&str],
+    lasted: Duration,
+) -> EvidenceRecord {
+    let mut failed = failed_keys(fx, keys, failing);
+    failed.duration_ms = Some(u64::try_from(lasted.as_millis()).unwrap());
+    fx.writer.transact(|tx| store_record(tx, &failed)).unwrap();
+    failed
+}
+
+/// [`classify_slices`] with `task_checks.flaky_slices` on, on `clock`, with the run's limit
+/// `rerun_by`; every rerun passes at once.
+fn classify_limited(
+    fx: &Fixture,
+    clock: &FakeClock,
+    rerun_by: Option<Instant>,
+    failed: &EvidenceRecord,
+) -> (Classified, Vec<(Params, StartedBy)>) {
+    classify_by(
+        fx,
+        (true, true, true),
+        false,
+        clock,
+        rerun_by,
+        &decl(),
+        failed,
+        &StopHandle::default(),
+        |params, _| std::future::ready(if is_base(params) { base_pass() } else { pass() }),
+    )
+}
+
+#[test]
+fn with_slices_on_a_new_flake_is_rerun_when_its_reruns_fit_before_the_limit() {
+    let fx = fixture(Some(REGISTRY));
+    let clock = FakeClock::manual();
+    // Six reruns of a minute each and the two minute grace: eight minutes, within nine.
+    let failed = failed_lasting(&fx, &[INVOICE, LEDGER], &[INVOICE], MINUTE);
+    let rerun_by = Some(clock.now() + 9 * MINUTE);
+    let (classified, asked) = classify_limited(&fx, &clock, rerun_by, &failed);
+    let outcome = written(classified);
+    assert!(matches!(
+        verdict_of(&outcome, INVOICE),
+        TestVerdict::FirstTime { .. }
+    ));
+    assert_eq!(asked.len(), 6);
+    assert!(crate::workflow_node::cleared_verdict(&stored_failed(&fx)).is_some());
+}
+
+#[test]
+fn with_slices_on_near_the_limit_no_new_flake_is_rerun_and_the_slice_fails() {
+    let fx = fixture(Some(REGISTRY));
+    let clock = FakeClock::manual();
+    // Eight minutes needed, seven left.
+    let failed = failed_lasting(&fx, &[RETRY, INVOICE], &[RETRY, INVOICE], MINUTE);
+    let rerun_by = Some(clock.now() + 7 * MINUTE);
+    let (classified, asked) = classify_limited(&fx, &clock, rerun_by, &failed);
+    let outcome = written(classified);
+    assert_eq!(
+        NEAR_LIMIT,
+        "the slice's time limit is near; the rerun was skipped"
+    );
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        TestVerdict::NotAccepted {
+            why: NEAR_LIMIT.to_string()
+        }
+    );
+    // The registered test keeps its own rules: its whole-slice reruns still run.
+    assert_eq!(
+        *verdict_of(&outcome, RETRY),
+        TestVerdict::Known {
+            reruns: vec!["rerun-1".into(), "rerun-2".into(), "rerun-3".into()]
+        }
+    );
+    assert_eq!(asked.len(), 3, "{asked:?}");
+    assert!(
+        asked
+            .iter()
+            .all(|(params, _)| params.items == [RETRY.to_string(), INVOICE.to_string()]),
+        "{asked:?}"
+    );
+    let stored = stored_failed(&fx);
+    assert!(stored.flaky.as_ref().unwrap().blocks_accepting());
+    assert_eq!(crate::workflow_node::cleared_verdict(&stored), None);
+    assert_eq!(node_output(&fx)["verdict"], "fail");
+}
+
+#[test]
+fn with_slices_on_and_no_limit_a_new_flake_is_always_rerun() {
+    let fx = fixture(Some(REGISTRY));
+    let clock = FakeClock::manual();
+    // However long the slice ran, with no limit the reruns run.
+    let failed = failed_lasting(&fx, &[INVOICE, LEDGER], &[INVOICE], 600 * MINUTE);
+    let (classified, asked) = classify_limited(&fx, &clock, None, &failed);
+    let outcome = written(classified);
+    assert!(matches!(
+        verdict_of(&outcome, INVOICE),
+        TestVerdict::FirstTime { .. }
+    ));
+    assert_eq!(asked.len(), 6);
+}
+
+#[test]
+fn with_slices_on_the_rerun_estimate_uses_the_failed_records_duration() {
+    // The same clock and limit: a minute a rerun fits (eight minutes), two do not (fourteen).
+    for (lasted, reruns) in [(MINUTE, 6), (2 * MINUTE, 0)] {
+        let fx = fixture(Some(REGISTRY));
+        let clock = FakeClock::manual();
+        let failed = failed_lasting(&fx, &[INVOICE, LEDGER], &[INVOICE], lasted);
+        let rerun_by = Some(clock.now() + 9 * MINUTE);
+        let (classified, asked) = classify_limited(&fx, &clock, rerun_by, &failed);
+        let outcome = written(classified);
+        assert_eq!(asked.len(), reruns, "{lasted:?}");
+        if reruns == 0 {
+            assert_eq!(
+                *verdict_of(&outcome, INVOICE),
+                TestVerdict::NotAccepted {
+                    why: NEAR_LIMIT.to_string()
+                }
+            );
+        } else {
+            assert!(matches!(
+                verdict_of(&outcome, INVOICE),
+                TestVerdict::FirstTime { .. }
+            ));
+        }
+    }
+}
+
+#[test]
+fn with_slices_on_a_clock_passing_the_limit_mid_phase_still_stops_at_the_budget() {
+    // The estimate (eight minutes) fits the twenty left, but the reruns take longer than the
+    // record did: the tip reruns end at 15 minutes, the first base rerun at 21, past the limit,
+    // and the second is stopped while it runs at the hosted budget's end, 25.
+    let fx = fixture(Some(REGISTRY));
+    let clock = FakeClock::manual();
+    let failed = failed_lasting(&fx, &[INVOICE, LEDGER], &[INVOICE], MINUTE);
+    let rerun_by = Some(clock.now() + 20 * MINUTE);
+    let stops = Rc::new(RefCell::new(Vec::new()));
+    let (classified, asked) = classify_by(
+        &fx,
+        (true, true, true),
+        true,
+        &clock,
+        rerun_by,
+        &decl(),
+        &failed,
+        &StopHandle::default(),
+        timed_reruns(clock.clone(), stops.clone()),
+    );
+    let outcome = written(classified);
+    assert_eq!(asked.len() - base_asked(&asked).len(), 3);
+    assert_eq!(base_asked(&asked).len(), 2);
+    let stops = stops.borrow();
+    assert!(!stops[0].is_stopped());
+    assert!(stops[1].is_stopped(), "the running base rerun is stopped");
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        unclassified(&budget_reached(10))
+    );
     assert_eq!(node_output(&fx)["verdict"], "fail");
 }
