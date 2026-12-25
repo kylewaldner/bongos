@@ -161,6 +161,7 @@ fn failed(run: &str, failure: &str) -> FailedRun {
         lane_claimed: false,
         hosted_run: None,
         time_limits: false,
+        tests: Vec::new(),
     }
 }
 
@@ -476,4 +477,89 @@ fn a_time_limit_is_not_filed_with_the_setting_off() {
     let mut off = limited("job time limit reached");
     off.time_limits = false;
     assert!(stop_facts(&off).is_none());
+}
+
+/// A write filter that reads any word starting `sk-` as a secret.
+struct SecretFilter;
+
+impl bongos_workflow::project_writes::HostedWriteFilter for SecretFilter {
+    fn document_content(&self, content: String) -> String {
+        content
+    }
+
+    fn text(&self, text: &str) -> String {
+        text.split(' ')
+            .map(|word| if word.starts_with("sk-") { "<secret>" } else { word })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// A failed run of the bench reporting `names` as failing tests, with `run_reporting` as given.
+fn failed_with_tests(
+    names: Vec<String>,
+    reporting: bool,
+    filter: bool,
+    cx: &mut TestAppContext,
+) -> Vec<StopFacts> {
+    set_project_writes(cx, true);
+    set_run_reporting(cx, reporting);
+    if filter {
+        cx.update(|cx| {
+            bongos_workflow::project_writes::set_write_filter(Arc::new(SecretFilter), cx)
+        });
+    }
+    let seen = Seen::default();
+    let (bench, run) = bench_with_gate(true, true, &seen, cx);
+    bench.engine.set_failing_tests(&run, names);
+    fail_run(&bench, &run, cx);
+    let filed = seen.lock().unwrap().clone();
+    filed
+}
+
+fn names(count: usize) -> Vec<String> {
+    (0..count).map(|at| format!("check: test (slice {at})")).collect()
+}
+
+#[gpui::test]
+fn a_failed_checks_run_files_its_failing_tests(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(names(2), true, false, cx);
+    assert_eq!(filed.len(), 1);
+    assert_eq!(
+        filed[0].extra.tests,
+        ["check: test (slice 0)", "check: test (slice 1)"]
+    );
+    assert_eq!(filed[0].extra.tests_more, 0);
+}
+
+#[gpui::test]
+fn a_hosted_job_filters_secrets_out_of_the_test_names(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(
+        vec!["check: sk-live-abc123".to_string(), "check: plain".to_string()],
+        true,
+        true,
+        cx,
+    );
+    assert_eq!(filed[0].extra.tests, ["check: <secret>", "check: plain"]);
+}
+
+#[gpui::test]
+fn a_local_run_stores_the_test_names_as_given(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(vec!["check: sk-live-abc123".to_string()], true, false, cx);
+    assert_eq!(filed[0].extra.tests, ["check: sk-live-abc123"]);
+}
+
+#[gpui::test]
+fn seventy_test_names_give_fifty_and_twenty_more(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(names(70), true, false, cx);
+    assert_eq!(filed[0].extra.tests, names(50));
+    assert_eq!(filed[0].extra.tests_more, 20);
+}
+
+#[gpui::test]
+fn run_reporting_off_adds_no_test_field(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(names(3), false, false, cx);
+    assert_eq!(filed.len(), 1);
+    assert!(filed[0].extra.tests.is_empty());
+    assert!(filed[0].extra.is_empty());
 }

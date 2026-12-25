@@ -90,6 +90,8 @@ pub(crate) struct RunEngine {
     held: RefCell<std::collections::VecDeque<Option<oneshot::Receiver<Option<Refusal>>>>>,
     /// The failure of each run that ended failed.
     failures: RefCell<BTreeMap<String, String>>,
+    /// The failing test lines of each run.
+    tests: RefCell<BTreeMap<String, Vec<String>>>,
     /// Who observes the runs' changes.
     observers: RefCell<Vec<Rc<dyn Fn(&WorkflowEvent, &mut App)>>>,
 }
@@ -115,6 +117,11 @@ impl RunEngine {
         self.runs
             .borrow_mut()
             .insert(run.to_string(), (workflow.to_string(), None, status));
+    }
+
+    /// Sets the failing test lines run `run` reports.
+    pub(crate) fn set_failing_tests(&self, run: &str, lines: Vec<String>) {
+        self.tests.borrow_mut().insert(run.to_string(), lines);
     }
 
     pub(crate) fn set(&self, run: &str, status: RunStatus) {
@@ -242,6 +249,10 @@ impl JobEngine for RunEngine {
 
     fn run_failure(&self, run: &str) -> Option<String> {
         self.failures.borrow().get(run).cloned()
+    }
+
+    fn failing_tests(&self, run: &str) -> Vec<String> {
+        self.tests.borrow().get(run).cloned().unwrap_or_default()
     }
 
     fn run_workflow(&self, run: &str) -> Option<String> {
