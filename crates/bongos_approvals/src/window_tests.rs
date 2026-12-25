@@ -20,7 +20,7 @@ use crate::approvers::{FileApprovers, approvers_path, root_pin_path};
 use crate::keys::{ApprovalKeyStore as _, FakeKeyStore, KeyPair};
 use crate::window::{
     Enrollment, ProcessKind, SharedKeyStore, TrustError, Trusted, enroll_key, key_line,
-    parse_key_line, process_signer, show_key_line, trust_key_line,
+    parse_key_line, process_signer, re_enroll_key, retire_key, show_key_line, trust_key_line,
 };
 
 fn clock() -> DateTime<Utc> {
@@ -300,4 +300,462 @@ fn trust_from_a_non_window_context_is_refused() {
         Err(TrustError::NotAWindow)
     );
     assert!(!approvers_path(root.path()).exists());
+}
+
+/// A clock that reads what it was set to.
+struct FixedClock(DateTime<Utc>);
+
+impl crate::grants::Clock for FixedClock {
+    fn now(&self) -> DateTime<Utc> {
+        self.0
+    }
+}
+
+/// A grant host that counts what it is sent and keeps nothing.
+#[derive(Default)]
+struct CountingHost {
+    sent: std::sync::atomic::AtomicUsize,
+}
+
+impl crate::grants::GrantHost for CountingHost {
+    fn send(
+        &self,
+        _command: bongos_project_repo::RepoCommand,
+        _now: DateTime<Utc>,
+    ) -> futures::future::BoxFuture<'static, anyhow::Result<()>> {
+        self.sent.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Box::pin(futures::future::ready(Ok(())))
+    }
+}
+
+fn grant_request() -> crate::grants::GrantRequest {
+    crate::grants::GrantRequest {
+        grant_id: "grant-1".to_string(),
+        project_id: "project-1".to_string(),
+        approver: ROOT_PERSON.to_string(),
+        scope: bongos_approvals_model::GrantScope::Changes(vec!["c1".to_string()]),
+        expires_at: None,
+    }
+}
+
+/// Every kind of process that is not a window.
+fn non_window_kinds() -> Vec<ProcessKind> {
+    ProcessKind::ALL
+        .into_iter()
+        .filter(|kind| *kind != ProcessKind::Window)
+        .collect()
+}
+
+/// Asks every trust change and a grant as a process of `kind`, on `store` and `dir`, and asserts
+/// each is refused as not a window, with nothing sent.
+fn assert_every_trust_change_refused(
+    kind: ProcessKind,
+    store: &Arc<FakeKeyStore>,
+    dir: &Path,
+    now: DateTime<Utc>,
+) {
+    let (line, _) = fresh_line("Ada Lovelace");
+    let person = PersonAtKeyboard::for_test;
+    let trusted = block_on(trust_key_line(
+        person(),
+        kind,
+        &**store,
+        dir,
+        ROOT_PERSON,
+        &line,
+        now,
+    ));
+    assert_eq!(trusted, Err(TrustError::NotAWindow), "trust as {kind:?}");
+    let enrolled = block_on(enroll_key(person(), kind, &**store, dir, ROOT_PERSON, now));
+    assert!(
+        matches!(enrolled, Err(TrustError::NotAWindow)),
+        "enroll as {kind:?}: {enrolled:?}"
+    );
+    let re_enrolled = block_on(re_enroll_key(
+        person(),
+        kind,
+        &**store,
+        dir,
+        ROOT_PERSON,
+        now,
+    ));
+    assert!(
+        matches!(re_enrolled, Err(TrustError::NotAWindow)),
+        "re-enroll as {kind:?}: {re_enrolled:?}"
+    );
+    let retired = block_on(retire_key(
+        person(),
+        kind,
+        &**store,
+        dir,
+        ROOT_PERSON,
+        "some-key-id",
+        now,
+    ));
+    assert!(
+        matches!(retired, Err(TrustError::NotAWindow)),
+        "retire as {kind:?}: {retired:?}"
+    );
+    let host = CountingHost::default();
+    let shared: SharedKeyStore = store.clone();
+    let granted = block_on(crate::grants::grant_approval(
+        person(),
+        kind,
+        shared,
+        dir,
+        &host,
+        &FixedClock(now),
+        grant_request(),
+    ));
+    assert_eq!(
+        granted.map(|_| ()),
+        Err(crate::grants::GrantError::NotAWindow),
+        "grant as {kind:?}"
+    );
+    assert_eq!(
+        host.sent.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "nothing is sent as {kind:?}"
+    );
+}
+
+#[test]
+fn every_kind_but_a_window_has_no_signer_and_is_refused_every_trust_change() {
+    let kinds = non_window_kinds();
+    assert!(kinds.contains(&ProcessKind::Attached), "{kinds:?}");
+    assert_eq!(kinds.len(), ProcessKind::ALL.len() - 1);
+    let now = clock();
+    for kind in kinds {
+        let root = TempDir::new().unwrap();
+        let store = Arc::new(FakeKeyStore::new());
+        // A key that exists, so every refusal is about the kind of process.
+        block_on(store.create(ROOT_PERSON)).unwrap();
+        let shared: SharedKeyStore = store.clone();
+        assert!(
+            process_signer(kind, shared, root.path()).is_none(),
+            "{kind:?} has no signer"
+        );
+        assert_every_trust_change_refused(kind, &store, root.path(), now);
+        assert_eq!(store.created(), 1, "only the test's own key, as {kind:?}");
+        assert_eq!(
+            std::fs::read_dir(root.path()).unwrap().count(),
+            0,
+            "nothing is written as {kind:?}"
+        );
+    }
+}
+
+/// The `.rs` files under `src` of every crate in `crates/`, by path relative to `crates/`, in
+/// order.
+fn crate_sources() -> Vec<(String, String)> {
+    fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                walk(&path, files);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                files.push(path);
+            }
+        }
+    }
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the crates directory");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(crates_dir).unwrap().flatten() {
+        walk(&entry.path().join("src"), &mut files);
+    }
+    files.sort();
+    files
+        .into_iter()
+        .filter_map(|path| {
+            let text = std::fs::read_to_string(&path).ok()?;
+            let relative = path.strip_prefix(crates_dir).ok()?;
+            Some((relative.to_string_lossy().replace('\\', "/"), text))
+        })
+        .collect()
+}
+
+/// The files that hold `pattern`, with how many times each holds it.
+fn census(sources: &[(String, String)], pattern: &str) -> Vec<(String, usize)> {
+    sources
+        .iter()
+        .map(|(path, text)| (path.clone(), text.matches(pattern).count()))
+        .filter(|(_, count)| *count > 0)
+        .collect()
+}
+
+#[test]
+fn only_a_window_start_sets_up_a_signer() {
+    // The patterns are put together so that this file does not hold them.
+    let init = concat!("init_", "window(");
+    let set = concat!("ApprovalSigners", "::set(");
+    let sources = crate_sources();
+    assert!(
+        sources.len() > 100,
+        "the crates were read: {}",
+        sources.len()
+    );
+    assert_eq!(
+        census(&sources, init),
+        vec![
+            ("bongos/src/main.rs".to_string(), 1),
+            ("bongos_approvals/src/window.rs".to_string(), 1),
+        ],
+        "the window start is defined once and called once, by the app's start"
+    );
+    assert_eq!(
+        census(&sources, set),
+        vec![("bongos_approvals/src/window.rs".to_string(), 1)],
+        "only the window start registers the process's signer"
+    );
+}
+
+/// A working copy of `repo` with one edit committed, ready to approve.
+fn edited_copy(repo: &ProjectRepo, now: DateTime<Utc>) -> String {
+    let person = keyboard().author;
+    let copy = block_on(repo.create_working_copy("plan", "work/", &person, now)).unwrap();
+    std::fs::write(copy.path.join("definitions/plan.md"), "the plan\n").unwrap();
+    block_on(
+        repo.git()
+            .commit_all(&copy.path, "edit", &Identity::default()),
+    )
+    .unwrap();
+    copy.change_id
+}
+
+/// Asserts that approving `change_id` in `repo` asks for a signature and writes no row.
+fn assert_needs_signature(repo: &ProjectRepo, change_id: &str, now: DateTime<Utc>) {
+    let error = block_on(repo.approve(change_id, keyboard(), now)).unwrap_err();
+    assert!(
+        error.downcast_ref::<NeedsSignature>().is_some(),
+        "{error:#}"
+    );
+    assert!(repo.approvals(change_id).unwrap().is_empty());
+}
+
+/// Every key command of an app, by the person at the keyboard, asserting each is refused.
+async fn assert_app_commands_refused(cx: &mut gpui::TestAppContext, now: DateTime<Utc>) {
+    let person = PersonAtKeyboard::for_test;
+    let (line, _) = fresh_line("Ada Lovelace");
+    let shown = cx
+        .update(|cx| crate::window::show_approval_key(ROOT_PERSON.to_string(), cx))
+        .await;
+    assert!(shown.is_err(), "{shown:?}");
+    let statement = bongos_approvals_model::ApprovalStatement {
+        project_id: "project-1".into(),
+        change_id: "change-1".into(),
+        author_patch_id: "author-patch".into(),
+        amend_patch_id: "amend-patch".into(),
+        commit: "c0ffee".into(),
+        base: None,
+        adopted: Vec::new(),
+        basis: bongos_approvals_model::Basis::Approve,
+        approver: ROOT_PERSON.into(),
+        key_id: String::new(),
+        method: bongos_approvals_model::Method::Keyring,
+        at: now,
+    };
+    let confirmed = cx
+        .update(|cx| crate::window::confirm_pairing(statement, cx))
+        .await;
+    assert!(confirmed.is_err(), "{confirmed:?}");
+    let keys = cx.update(|cx| crate::window::window_keys(cx).map(|_| ()));
+    assert_eq!(keys, Err(TrustError::NotAWindow));
+    let trusted = cx
+        .update(|cx| crate::window::trust_approval_key(person(), ROOT_PERSON.to_string(), line, cx))
+        .await;
+    assert_eq!(trusted, Err(TrustError::NotAWindow));
+    let enrolled = cx
+        .update(|cx| crate::window::enroll_approval_key(person(), ROOT_PERSON.to_string(), cx))
+        .await;
+    assert!(
+        matches!(enrolled, Err(TrustError::NotAWindow)),
+        "{enrolled:?}"
+    );
+    let re_enrolled = cx
+        .update(|cx| crate::window::re_enroll_approval_root(person(), ROOT_PERSON.to_string(), cx))
+        .await;
+    assert!(
+        matches!(re_enrolled, Err(TrustError::NotAWindow)),
+        "{re_enrolled:?}"
+    );
+    let retired = cx
+        .update(|cx| {
+            crate::window::retire_approval_key(
+                person(),
+                ROOT_PERSON.to_string(),
+                "some-key-id".to_string(),
+                cx,
+            )
+        })
+        .await;
+    assert!(
+        matches!(retired, Err(TrustError::NotAWindow)),
+        "{retired:?}"
+    );
+}
+
+#[gpui::test]
+async fn an_attachable_app_has_no_signer_and_an_approval_needs_a_signature(
+    cx: &mut gpui::TestAppContext,
+) {
+    let kind = cx.update(|cx| {
+        crate::window::init_attached(cx);
+        crate::window::process_kind(cx)
+    });
+    assert_eq!(kind, ProcessKind::Attached);
+    assert!(
+        bongos_project_repo::ApprovalSigners::get().is_none(),
+        "the attachable start registers no signer"
+    );
+    let root = TempDir::new().unwrap();
+    let now = clock();
+    let repo = project(&root);
+    let store = Arc::new(FakeKeyStore::new());
+    let shared: SharedKeyStore = store.clone();
+    let signer = process_signer(kind, shared, &root.path().join("approvals"));
+    assert!(signer.is_none());
+    repo.set_approval_signer(signer);
+    let change_id = edited_copy(&repo, now);
+    assert_needs_signature(&repo, &change_id, now);
+    assert_app_commands_refused(cx, now).await;
+    assert_eq!(store.created(), 0);
+}
+
+#[gpui::test]
+async fn an_attachable_first_start_makes_no_approval_key(cx: &mut gpui::TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let approvals = root.path().join("approvals");
+    let now = clock();
+    let store = Arc::new(FakeKeyStore::new());
+    let kind = cx.update(|cx| {
+        crate::window::init_attached(cx);
+        crate::window::process_kind(cx)
+    });
+
+    let repo = project(&root);
+    let shared: SharedKeyStore = store.clone();
+    repo.set_approval_signer(process_signer(kind, shared, &approvals));
+    let change_id = edited_copy(&repo, now);
+    assert_needs_signature(&repo, &change_id, now);
+    assert_app_commands_refused(cx, now).await;
+    assert_every_trust_change_refused(kind, &store, &approvals, now);
+
+    assert_eq!(store.created(), 0, "no key was made");
+    assert!(store.is_empty(), "the key store holds nothing");
+    assert!(!approvals.exists(), "no approvals directory was made");
+}
+
+/// Every file under `dir` with its contents and modification time, in order.
+fn snapshot(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>, std::time::SystemTime)> {
+    let mut files = Vec::new();
+    let mut pending = vec![dir.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in std::fs::read_dir(&next).unwrap().flatten() {
+            let path = entry.path();
+            let modified = entry.metadata().unwrap().modified().unwrap();
+            if path.is_dir() {
+                pending.push(path.clone());
+                files.push((path, Vec::new(), modified));
+            } else {
+                let contents = std::fs::read(&path).unwrap();
+                files.push((path, contents, modified));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files
+}
+
+#[gpui::test]
+async fn an_attachable_start_leaves_an_existing_approvals_directory_as_it_is(
+    cx: &mut gpui::TestAppContext,
+) {
+    let root = TempDir::new().unwrap();
+    let approvals = root.path().join("approvals");
+    let now = clock();
+    // A window enrolled this machine's key before: the directory holds the chain and its pin.
+    let window_store = FakeKeyStore::new();
+    let enrolled = block_on(enroll_key(
+        PersonAtKeyboard::for_test(),
+        ProcessKind::Window,
+        &window_store,
+        &approvals,
+        ROOT_PERSON,
+        now,
+    ))
+    .unwrap();
+    assert!(matches!(enrolled, Enrollment::Enrolled(_)), "{enrolled:?}");
+    let before = snapshot(&approvals);
+    assert!(!before.is_empty());
+
+    let store = Arc::new(FakeKeyStore::new());
+    let kind = cx.update(|cx| {
+        crate::window::init_attached(cx);
+        crate::window::process_kind(cx)
+    });
+    let repo = project(&root);
+    let shared: SharedKeyStore = store.clone();
+    repo.set_approval_signer(process_signer(kind, shared, &approvals));
+    let change_id = edited_copy(&repo, now);
+    assert_needs_signature(&repo, &change_id, now);
+    assert_app_commands_refused(cx, now).await;
+    assert_every_trust_change_refused(kind, &store, &approvals, now);
+
+    assert_eq!(
+        snapshot(&approvals),
+        before,
+        "the approvals directory is unchanged"
+    );
+    assert_eq!(store.created(), 0);
+}
+
+#[gpui::test]
+fn of_a_window_and_an_attachable_app_only_the_window_signs(
+    window_cx: &mut gpui::TestAppContext,
+    attached_cx: &mut gpui::TestAppContext,
+) {
+    let now = clock();
+    let window_root = TempDir::new().unwrap();
+    let attached_root = TempDir::new().unwrap();
+    let window_approvals = window_root.path().join("approvals");
+    let attached_approvals = attached_root.path().join("approvals");
+    let window_store = Arc::new(FakeKeyStore::new());
+    let attached_store = Arc::new(FakeKeyStore::new());
+
+    let (window_kind, window_signer) = window_cx.update(|cx| {
+        let shared: SharedKeyStore = window_store.clone();
+        let signer = crate::window::window_signer(shared, window_approvals.clone(), cx);
+        (crate::window::process_kind(cx), signer)
+    });
+    let attached_kind = attached_cx.update(|cx| {
+        crate::window::init_attached(cx);
+        crate::window::process_kind(cx)
+    });
+    assert_eq!(window_kind, ProcessKind::Window);
+    assert_eq!(attached_kind, ProcessKind::Attached);
+    assert!(window_signer.is_some());
+    let shared: SharedKeyStore = attached_store.clone();
+    let attached_signer = process_signer(attached_kind, shared, &attached_approvals);
+    assert!(attached_signer.is_none());
+
+    let window_repo = project(&window_root);
+    let attached_repo = project(&attached_root);
+    window_repo.set_approval_signer(window_signer);
+    attached_repo.set_approval_signer(attached_signer);
+    let window_change = edited_copy(&window_repo, now);
+    let attached_change = edited_copy(&attached_repo, now);
+
+    let row = block_on(window_repo.approve(&window_change, keyboard(), now)).unwrap();
+    assert!(row.signed.is_some(), "the window signs");
+    assert_eq!(window_store.created(), 1);
+    assert!(approvers_path(&window_approvals).exists());
+
+    assert_needs_signature(&attached_repo, &attached_change, now);
+    assert_eq!(attached_store.created(), 0);
+    assert!(!attached_approvals.exists());
 }
