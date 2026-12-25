@@ -80,7 +80,15 @@ pub const HEAL_CHECK: &str = "heal-check";
 pub const REBALANCE_VERIFY: &str = "rebalance-verify";
 
 /// The `with` keys a checks node takes.
-const CHECKS_WITH_KEYS: &[&str] = &["checks", "items", "items_from", "item", "repeat", "tree"];
+const CHECKS_WITH_KEYS: &[&str] = &[
+    "checks",
+    "items",
+    "items_from",
+    "item",
+    "repeat",
+    "tree",
+    "set",
+];
 /// The trees a checks node may run on.
 const CHECKS_TREES: &[&str] = &["tip", "base"];
 
@@ -1066,6 +1074,7 @@ impl<'a> Validator<'a> {
                     _ => Some("must be \"<node>.<list field>\""),
                 },
                 "item" => (!value.is_str()).then_some("must be text"),
+                "set" => (!value.is_str()).then_some("must be text"),
                 "repeat" => match value.as_integer() {
                     Some(count) if count >= 1 => None,
                     _ => Some("must be a positive integer"),

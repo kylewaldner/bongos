@@ -206,6 +206,22 @@ fn a_cycle_in_hand_made_children_never_loops() {
 }
 
 #[test]
+fn finds_a_project_by_its_project_toml_id_when_its_top_task_has_another() {
+    let mut tree = tree(vec![leaf("only", Status::Open)]);
+    let live = LiveFacts::default();
+    assert!(from_work_tree(&tree, "project-1", &live).is_none());
+
+    let mut file = bongos_work_model::ProjectFile::new("Project".to_string());
+    file.id = Some("project-1".to_string());
+    tree.projects[0].file = Some(file);
+    assert_ne!(tree.projects[0].task.id(), Some("project-1"));
+    let by_file = from_work_tree(&tree, "project-1", &live).unwrap();
+    let by_slug = from_work_tree(&tree, "p", &live).unwrap();
+    assert_eq!(by_file.top(), by_slug.top());
+    assert_eq!(by_file.top(), &[id(&id_of(&tree, "only"))]);
+}
+
+#[test]
 fn builds_from_a_work_tree() {
     let mut first = with_created(pr_ship("first"), "2026-01-01T00:00:00Z");
     file_mut(&mut first).todos[0].workflow = Some("implement".to_string());

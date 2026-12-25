@@ -58,6 +58,8 @@ pub(crate) fn stateless(world: &World) -> ProjectRepo {
 fn spec(world: &World, tree: &Path, scratch: &Path) -> EphemeralTask {
     EphemeralTask {
         task: Some(TASK.to_string()),
+        subject: None,
+        set: None,
         repo: Some("app".to_string()),
         base_branch: Some("main".to_string()),
         tree: tree.to_path_buf(),

@@ -70,6 +70,20 @@ pub const NOTHING_TO_ANSWER: &str =
 /// The heading a revision comment goes under in the node's prompt.
 pub const REVISION_HEADING: &str = "Revision requested:";
 
+/// What a project run works on and where ([`Lifecycle::project_run`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectRunFacts {
+    /// The project task id of the run's subject.
+    pub project: String,
+    /// The tree the run works in; `None` for a run in its own work directory, or while its tree
+    /// is not made yet.
+    pub path: Option<PathBuf>,
+    /// The repository the run's tree is a worktree of; `None` unless the tree is of a repository.
+    pub repo: Option<PathBuf>,
+    /// The branch the run's branch was made from; `None` unless the tree is of a repository.
+    pub base: Option<String>,
+}
+
 /// What a start runs on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StartSubject {
@@ -1083,7 +1097,12 @@ pub(crate) fn run_repositories(tree: &WorkTree, id: &str) -> Vec<String> {
         .collect()
 }
 
-fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
+fn setup_of(
+    record: &RunToml,
+    tree: &WorkTree,
+    project_dir: &Path,
+    checkouts: &[(String, PathBuf)],
+) -> RunSetup {
     let snapshot = match &record.tree {
         Some(RunTreeRecord::Snapshot { path }) => Some(path.clone()),
         _ => None,
@@ -1101,6 +1120,22 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
                     .or_else(|| record.definitions.clone())
                     .unwrap_or_else(|| project_dir.to_path_buf()),
             }),
+        RunSubject::Task { .. } => None,
+    };
+    // A run with no task names its declared repository now, so placement and adoption agree.
+    let project_repository = match &record.subject {
+        RunSubject::Project { .. } => {
+            let declared = project
+                .as_ref()
+                .and_then(|source| source.project.file.as_ref())
+                .map(|file| file.repositories.as_slice())
+                .unwrap_or_default();
+            Some(crate::fan_placement::declared_repository_of(
+                record.tree.as_ref(),
+                declared,
+                checkouts,
+            ))
+        }
         RunSubject::Task { .. } => None,
     };
     let task_source = match (&record.subject, &record.definitions) {
@@ -1138,6 +1173,7 @@ fn setup_of(record: &RunToml, tree: &WorkTree, project_dir: &Path) -> RunSetup {
             .map(|id| run_repositories(tree, id))
             .unwrap_or_default(),
         repos: record.repos.clone(),
+        project_repository,
         gate: None,
     }
 }
@@ -1225,7 +1261,7 @@ fn snapshot_overlap<'a>(
 }
 
 /// `path` with symlinks resolved as far as it exists; the rest is appended as written.
-fn resolved(path: &Path) -> PathBuf {
+pub(crate) fn resolved(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut existing = path;
     loop {
@@ -1374,6 +1410,9 @@ pub struct Lifecycle<R: Runner> {
     gated: BTreeMap<RunId, Gated>,
     /// The version of this process, recorded on each attempt it creates; tests set another.
     bongos_version: String,
+    /// `work.repositories` as the app has them, each name with its expanded checkout path: where
+    /// a run with no task finds the declared repository of its tree when it is bound.
+    checkouts: Vec<(String, PathBuf)>,
 }
 
 /// A run held for its start preflight ([`Lifecycle::set_gating`]).
@@ -1514,6 +1553,7 @@ impl<R: Runner> Lifecycle<R> {
             gating: false,
             gated: BTreeMap::new(),
             bongos_version: bongos_version::version().to_string(),
+            checkouts: Vec::new(),
         }
     }
 
@@ -1853,6 +1893,12 @@ impl<R: Runner> Lifecycle<R> {
         self.settings = settings;
     }
 
+    /// Takes `work.repositories` (each name with its expanded checkout path), which a later start
+    /// or load of a run with no task reads for the declared repository of its tree.
+    pub fn set_checkouts(&mut self, checkouts: Vec<(String, PathBuf)>) {
+        self.checkouts = checkouts;
+    }
+
     /// The events since the last call, oldest first.
     pub fn take_events(&mut self) -> Vec<WorkflowEvent> {
         std::mem::take(&mut self.events)
@@ -1928,6 +1974,43 @@ impl<R: Runner> Lifecycle<R> {
     /// The task `run` belongs to.
     pub fn task_of(&self, run: &str) -> Option<&str> {
         self.entry(run).ok().map(|entry| entry.task_id.as_str())
+    }
+
+    /// The run and task a detached built-in is adopted for: a project run's task id is empty, so
+    /// its subject has no task, as does a run this does not know.
+    pub(crate) fn node_subject(&self, run: &str) -> crate::builtin_nodes::NodeSubject {
+        crate::builtin_nodes::NodeSubject {
+            run: run.to_string(),
+            task: self
+                .task_of(run)
+                .filter(|task| !task.is_empty())
+                .map(str::to_string),
+        }
+    }
+
+    /// What a project run works on and where; `None` for a task run, or a run it does not know.
+    pub fn project_run(&self, run: &str) -> Option<ProjectRunFacts> {
+        let entry = self.entry(run).ok()?;
+        let bongos_workflow_model::record::RunSubject::Project { id } = &entry.record.subject
+        else {
+            return None;
+        };
+        let (repo, base) = match &entry.record.tree {
+            Some(RunTreeRecord::Repository { repo, base, .. }) => {
+                (Some(repo.clone()), Some(base.clone()))
+            }
+            _ => (None, None),
+        };
+        let path = match &entry.record.tree {
+            Some(RunTreeRecord::Work) => None,
+            _ => Some(entry.worktree.path.clone()).filter(|path| !path.as_os_str().is_empty()),
+        };
+        Some(ProjectRunFacts {
+            project: id.clone(),
+            path,
+            repo,
+            base,
+        })
     }
 
     /// The active run of `task_id`, if any.
@@ -2595,7 +2678,7 @@ impl<R: Runner> Lifecycle<R> {
             pass_limits: request.pass_limits.clone(),
             node_tiers: request.node_tiers.clone(),
         };
-        let mut setup = setup_of(&record, tree, &task.dir);
+        let mut setup = setup_of(&record, tree, &task.dir, &self.checkouts);
         setup.trees = trees;
         let mut entry = RunEntry {
             id: id.clone(),
@@ -2734,7 +2817,7 @@ impl<R: Runner> Lifecycle<R> {
             pass_limits: request.pass_limits.clone(),
             node_tiers: request.node_tiers.clone(),
         };
-        let setup = setup_of(&record, tree, &task.dir);
+        let setup = setup_of(&record, tree, &task.dir, &self.checkouts);
         let mut entry = RunEntry {
             id: id.clone(),
             task_id,
@@ -3615,7 +3698,7 @@ impl<R: Runner> Lifecycle<R> {
             pass_limits: request.pass_limits.clone(),
             node_tiers: request.node_tiers.clone(),
         };
-        let setup = setup_of(&record, tree, &project_dir);
+        let setup = setup_of(&record, tree, &project_dir, &self.checkouts);
         let mut entry = RunEntry {
             id: id.clone(),
             task_id: String::new(),
@@ -4003,7 +4086,7 @@ impl<R: Runner> Lifecycle<R> {
                 worktree
             }
         };
-        let setup = setup_of(&record, tree, &task.dir);
+        let setup = setup_of(&record, tree, &task.dir, &self.checkouts);
         let task_id = record.task_id.clone();
         let spec = RunSpec {
             id: record.id.clone(),

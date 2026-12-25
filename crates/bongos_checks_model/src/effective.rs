@@ -323,6 +323,28 @@ pub fn effective_set(
     set
 }
 
+/// The rows of the named set `name` as one flat list, for a run that belongs to no task: its
+/// `check` and `closing` declarations, a later one of the same name replacing the earlier. It is
+/// not a group. `None` when no set has that name.
+pub fn run_set(sets: &NamedSets, name: &str) -> Option<EffectiveSet> {
+    let named = sets.get(name)?;
+    let source = Source::Set {
+        set: name.to_string(),
+    };
+    let mut rows: Vec<Row> = Vec::new();
+    for decl in named.check.iter().chain(&named.closing) {
+        put(&mut rows, row_of(decl, &named.file, source.clone()), true);
+    }
+    let applicability = if rows.is_empty() {
+        Applicability::NoChecks
+    } else {
+        Applicability::Checks
+    };
+    let mut set = EffectiveSet::empty(name, applicability);
+    set.rows = rows;
+    Some(set)
+}
+
 fn find_chain<'a>(node: &'a DefinitionNode, id: &str, chain: &mut Vec<&'a DefinitionNode>) -> bool {
     chain.push(node);
     if node.definition.id == id {

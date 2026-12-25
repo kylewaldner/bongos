@@ -4,8 +4,8 @@ use crate::decl::CheckDecl;
 use crate::effective::{Declared, Row, Source};
 use crate::evidence::{
     CheckState, Current, EvidenceRecord, Freshness, Origin, Output, Params, PartRecord, RowStatus,
-    Scope, Stale, StartedBy, TreeKind, Variant, freshness, or_accepted, records_of_task,
-    row_status, satisfied,
+    Scope, Stale, StartedBy, TreeKind, Variant, cleared_fail, cleared_node_fail, freshness,
+    or_accepted, records_of_task, row_status, satisfied,
 };
 use crate::flaky::{FlakyOutcome, TestOutcome, TestVerdict};
 use crate::verdict::{NoVerdictReason, Verdict};
@@ -64,6 +64,7 @@ pub(crate) fn record(check: &str, id: &str, scope: Scope) -> EvidenceRecord {
         parts: Vec::new(),
         flaky: None,
         origin: None,
+        project_run: None,
         output: Output::Path("/o".to_string()),
         cut: 0,
     }
@@ -1045,4 +1046,76 @@ fn flaky_a_newer_narrow_pass_does_not_hide_a_regression_from_the_accepting_check
         row_status(&rows[0], &records, &cur, &rows, "t1"),
         RowStatus::Failing
     );
+}
+
+#[test]
+fn a_record_of_a_project_run_satisfies_no_row() {
+    let row = row("");
+    let mut project = record("tests", "1", Scope::Unscoped);
+    project.project_run = Some("run-1".to_string());
+    assert!(!project.counts_for_rows());
+    assert_eq!(
+        status(&row, std::slice::from_ref(&project)),
+        RowStatus::Missing
+    );
+    let plain = record("tests", "2", Scope::Unscoped);
+    assert!(plain.counts_for_rows());
+    assert!(matches!(
+        status(&row, &[project, plain]),
+        RowStatus::Satisfied { .. }
+    ));
+}
+
+// A project run's whole failed record whose flakes all cleared clears its own node, though it
+// satisfies no task row; one run on another host's request still clears nothing.
+#[test]
+fn a_cleared_fail_of_a_project_run_clears_its_node_but_no_row() {
+    let decl = row("").decl;
+    let mut project = flaky_fail(
+        "1",
+        &["t::a", "t::b"],
+        vec![
+            known("t::a", &["r1"]),
+            flaky_test(
+                "t::b",
+                TestVerdict::FirstTime {
+                    tip: vec!["r2".to_string()],
+                    base: vec!["r3".to_string()],
+                },
+            ),
+        ],
+    );
+    project.project_run = Some("run-1".to_string());
+    assert!(!cleared_fail(&decl, &project));
+    assert!(cleared_node_fail(&decl, &project));
+
+    let mut task = project.clone();
+    task.project_run = None;
+    assert!(cleared_fail(&decl, &task));
+    assert!(cleared_node_fail(&decl, &task));
+
+    let mut branch = project;
+    branch.origin = Some(Origin {
+        request: "req-1".to_string(),
+        index: 0,
+        round: 1,
+    });
+    assert!(!cleared_node_fail(&decl, &branch));
+}
+
+#[test]
+fn project_run_round_trips_and_an_old_record_parses_without_it() {
+    let plain = record("tests", "1", Scope::Unscoped);
+    let json = serde_json::to_value(&plain).unwrap();
+    assert!(json.get("project_run").is_none());
+    let back: EvidenceRecord = serde_json::from_value(json).unwrap();
+    assert_eq!(back, plain);
+    assert_eq!(back.project_run, None);
+
+    let mut project = plain.clone();
+    project.project_run = Some("run-1".to_string());
+    let json = serde_json::to_string(&project).unwrap();
+    let back: EvidenceRecord = serde_json::from_str(&json).unwrap();
+    assert_eq!(back, project);
+    assert_eq!(back.digest, plain.digest);
 }

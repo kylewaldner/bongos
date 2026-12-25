@@ -1096,3 +1096,57 @@ async fn one_pass_runs_per_project_and_a_second_ask_goes_over_the_items_again(
     assert_eq!(fixture.repeats.runs(), 10, "the item's repeats ran once");
     assert_eq!(fixture.queue.closes().len(), 1);
 }
+
+/// A newer sighting of the test in project run `r1`: its record names the run's subject, which
+/// has no task to run the repeats on.
+fn project_run_sighting() -> EvidenceRecord {
+    let mut failed = sighting_record();
+    failed.id = "fail-9".to_string();
+    failed.task_id = crate::subject::run_subject("r1");
+    failed.project_run = Some("r1".to_string());
+    failed
+}
+
+#[gpui::test]
+async fn the_closer_skips_a_project_run_sighting_and_verifies_on_the_task_sighting(
+    cx: &mut TestAppContext,
+) {
+    let fixture = fixture();
+    fixture
+        .state
+        .transact(|tx| store_record(tx, &project_run_sighting()).map(|_| ()))
+        .unwrap();
+
+    let ended = fixture.pass(&mut cx.to_async()).await;
+
+    assert_eq!(ended, closed());
+    let runs = fixture.repeats.0.borrow().runs.clone();
+    assert_eq!(runs.len(), 10);
+    assert!(runs.iter().all(|(task, _, _)| task == TASK), "{runs:?}");
+    assert!(!fixture.repo.has_entry());
+}
+
+#[gpui::test]
+async fn only_project_run_sightings_leave_the_item_done_with_no_evidence(cx: &mut TestAppContext) {
+    let fixture = engine_without_sighting(
+        &FakeRepo::new(&registered()),
+        &FakeQueue::with_item(FlakyItemState::Done),
+    );
+    fixture
+        .state
+        .transact(|tx| store_record(tx, &project_run_sighting()).map(|_| ()))
+        .unwrap();
+
+    let ended = fixture.pass(&mut cx.to_async()).await;
+
+    assert_eq!(ended, self::ended(Closing::NoEvidence));
+    assert_eq!(fixture.repeats.runs(), 0);
+    assert_eq!(
+        fixture.queue.notes(),
+        [(ITEM.to_string(), NO_EVIDENCE.to_string())]
+    );
+    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert!(fixture.queue.reopens().is_empty());
+    assert!(fixture.queue.closes().is_empty());
+    assert!(fixture.repo.has_entry());
+}
