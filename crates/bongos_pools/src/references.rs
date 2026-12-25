@@ -17,10 +17,10 @@ use bongos_pools_model::{
     parse_pools, parse_queues, parse_triggers,
 };
 use bongos_project_repo::TreeFiles;
+use bongos_project_repo_model::declared_repositories;
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR,
 };
-use bongos_project_repo_model::declared_repositories;
 use bongos_workflow_model::{Definition, LayerDirs, parse as parse_workflow};
 
 pub const POOLS_FOLDER: &str = "pools";

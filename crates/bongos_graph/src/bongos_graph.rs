@@ -53,7 +53,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{
-    ApprovalHooks, CheckSettings, DefinitionRuleSet, LandingChecks, StateExporters, outcome_problems,
+    ApprovalHooks, CheckSettings, DefinitionRuleSet, LandingChecks, StateExporters,
+    outcome_problems,
 };
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_engine::start_hooks::TaskStartHooks;

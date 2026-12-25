@@ -86,7 +86,10 @@ mod tests {
             "heal-tiers",
             "project-profile",
         ] {
-            assert!(names.contains(&judged), "{judged} is a tree check: {names:?}");
+            assert!(
+                names.contains(&judged),
+                "{judged} is a tree check: {names:?}"
+            );
         }
         for registered in [
             "flaky-registry",

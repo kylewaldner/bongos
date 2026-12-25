@@ -39,7 +39,10 @@ impl<'a> TreeFiles<'a> {
     /// The bytes of the file `path`, relative to `definitions/`, among the definition files and
     /// the files of the registered folders.
     pub fn file(&self, path: &str) -> Option<&'a [u8]> {
-        let files = self.files.iter().map(|(path, bytes)| (path.as_str(), bytes));
+        let files = self
+            .files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes));
         let folder = self
             .folder_files
             .iter()

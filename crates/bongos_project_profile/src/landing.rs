@@ -19,10 +19,10 @@ use bongos_project_profile_model::format::{LaneBinding, Profile, ProfileProblem}
 use bongos_project_profile_model::parse_profile;
 use bongos_project_profile_model::validate::{Rules, validate};
 use bongos_project_repo::{CheckInput, LandingCheck, TreeFiles, TreeProblem};
-use bongos_project_repo_model::{ChangeSummary, Problem};
 use bongos_project_repo_model::FileChange;
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
+use bongos_project_repo_model::{ChangeSummary, Problem};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 

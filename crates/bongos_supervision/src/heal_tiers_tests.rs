@@ -311,7 +311,10 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
 
     let files = OwnedTreeFiles::from_files(
         [
-            ("project.toml", "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n"),
+            (
+                "project.toml",
+                "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n",
+            ),
             (TABLE, ROUTING),
             ("workflows/build/workflow.toml", &definition("heavy")),
         ]

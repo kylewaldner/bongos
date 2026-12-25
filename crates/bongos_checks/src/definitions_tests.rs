@@ -251,10 +251,7 @@ fn the_rule_set_judges_the_task_check_sets_of_a_tree_as_checks_valid_does() {
         "{found:?}"
     );
     assert!(!found[0].machine_dependent);
-    let landing = check_task_sets(
-        &files.view(),
-        Some(&BTreeSet::from(["l1".to_string()])),
-    );
+    let landing = check_task_sets(&files.view(), Some(&BTreeSet::from(["l1".to_string()])));
     assert_eq!(outcome_problems(CHECKS_VALID, &landing), found);
 
     let broken = OwnedTreeFiles::from_files([("task.toml".to_string(), b"= not toml".to_vec())]);

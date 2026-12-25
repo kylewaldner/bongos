@@ -194,7 +194,9 @@ fn named_sets_in(files: &TreeFiles) -> NamedSets {
             path.strip_prefix(&prefix)
                 .is_some_and(|name| !name.contains('/') && name.ends_with(".toml"))
         })
-        .filter_map(|(path, bytes)| Some((path.to_string(), String::from_utf8(bytes.to_vec()).ok()?)))
+        .filter_map(|(path, bytes)| {
+            Some((path.to_string(), String::from_utf8(bytes.to_vec()).ok()?))
+        })
         .collect();
     found.sort();
     NamedSets::parse(found)
@@ -214,7 +216,9 @@ pub(crate) fn task_set_findings(
     let mut found: Vec<String> = Vec::new();
     for node in tree.nodes() {
         let id = node.definition.id.as_str();
-        if touched.is_some_and(|touched| !touched.contains(id)) || !node.definition.extra.contains_key("checks") {
+        if touched.is_some_and(|touched| !touched.contains(id))
+            || !node.definition.extra.contains_key("checks")
+        {
             continue;
         }
         let file = if node.folder.is_empty() {
@@ -223,7 +227,10 @@ pub(crate) fn task_set_findings(
             format!("{}/{TASK_FILE}", node.folder)
         };
         let mut task_findings: Vec<Finding> = Vec::new();
-        match files.text(&file).ok_or("it is not in the tree or is not text") {
+        match files
+            .text(&file)
+            .ok_or("it is not in the tree or is not text")
+        {
             Ok(text) => match decl::parse_file(&file, &text) {
                 Ok(table) => {
                     let mut decls = table.check.clone();

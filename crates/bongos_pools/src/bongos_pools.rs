@@ -148,9 +148,9 @@ pub use queues::{
 };
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{
-    HOSTED_FILE, HealingReference, LANE_TABLE, LANE_TABLE_KEYS, POOLS_FILE, POOLS_FOLDER,
-    QUEUES_FILE, QUEUES_FOLDER, NameResolver, OtherWorkflows, ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER,
-    WorkflowText, items_may_lack_task, read_inputs, reference_problems,
+    HOSTED_FILE, HealingReference, LANE_TABLE, LANE_TABLE_KEYS, NameResolver, OtherWorkflows,
+    POOLS_FILE, POOLS_FOLDER, QUEUES_FILE, QUEUES_FOLDER, ReferenceInputs, TRIGGERS_FILE,
+    TRIGGERS_FOLDER, WorkflowText, items_may_lack_task, read_inputs, reference_problems,
 };
 pub use remote_pools::{
     DEFAULT_LOCK_EXPIRY_SECONDS, HoldView, PoolRecord, PoolView, RemoteHold, RemotePoolStore,
@@ -604,9 +604,8 @@ pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     set.add_check_name(POOL_REFERENCES);
     set.add_tree_check(POOL_REFERENCES, |files, rules| {
         let rules = rules.clone();
-        let other = OtherWorkflows::Resolver(NameResolver::new(move |name| {
-            rules.workflow_resolves(name)
-        }));
+        let other =
+            OtherWorkflows::Resolver(NameResolver::new(move |name| rules.workflow_resolves(name)));
         outcome_problems(POOL_REFERENCES, &reference_outcome(files, other))
     });
     set.add_folder(POOLS_FOLDER, |path, text| {

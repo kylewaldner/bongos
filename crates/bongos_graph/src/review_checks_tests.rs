@@ -439,7 +439,11 @@ fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
         "[graph] require_review must be true or false"
     );
     assert!(!found[0].machine_dependent);
-    let project = bad.view().definitions().and_then(|tree| tree.project).unwrap();
+    let project = bad
+        .view()
+        .definitions()
+        .and_then(|tree| tree.project)
+        .unwrap();
     assert_eq!(
         outcome_problems(GRAPH_SETTINGS_CHECK, &settings_outcome(&project)),
         found
