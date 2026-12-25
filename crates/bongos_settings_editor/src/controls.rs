@@ -156,9 +156,10 @@ pub fn toggle_choice(
     path: &SettingPath,
     choice: &Choice,
     on: bool,
+    default: Option<&Value>,
     cx: &mut App,
 ) {
-    let mut items = match file.read(cx).draft.effective(path, None) {
+    let mut items = match file.read(cx).draft.effective(path, default) {
         Some(Value::Array(items)) => items,
         _ => Vec::new(),
     };
@@ -286,12 +287,14 @@ fn render_value(
                 Some(Value::Array(items)) => items.iter().collect(),
                 _ => Vec::new(),
             };
+            let default = row.current.clone();
             let mut list = v_flex().gap_1();
             for (index, choice) in choices.iter().enumerate() {
                 let on = selected.contains(&&Value::String(choice.value.clone()));
                 let file = file.clone();
                 let path = path.clone();
                 let choice_for_click = choice.clone();
+                let default = default.clone();
                 list = list.child(
                     Checkbox::new(
                         SharedString::from(format!("{id}-{index}")),
@@ -308,6 +311,7 @@ fn render_value(
                             &path,
                             &choice_for_click,
                             *state == ToggleState::Selected,
+                            default.as_ref(),
                             cx,
                         );
                     }),
@@ -494,6 +498,19 @@ pub(crate) fn dropdown(
         .into_any_element()
 }
 
+/// Whether an edit of an input editor to `text` is staged. Not when the text is what the draft
+/// already holds, nor when the row is unset and the text is the default it shows.
+pub(crate) fn should_stage_edit(
+    text: &str,
+    current: Option<&Value>,
+    spec_default: Option<&Value>,
+) -> bool {
+    if text == input_text(current) {
+        return false;
+    }
+    !(current.is_none() && spec_default.is_some() && text == input_text(spec_default))
+}
+
 /// A single-line editor that stages what is typed. It starts with the row's current value, which
 /// for a row with a problem is the raw value of the file; nothing is staged until the user edits.
 pub(crate) fn input_editor(
@@ -510,6 +527,12 @@ pub(crate) fn input_editor(
         let control = control.clone();
         let file = file.clone();
         let path = row.path.clone();
+        // The default an unset row shows: putting it into the editor is not an edit. Taken from
+        // the spec, not from the row at creation, since a reset or a reload can unset the row later.
+        let spec_default: Option<Value> = row
+            .default_value
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok());
         move |window, cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_text(shown, window, cx);
@@ -520,7 +543,7 @@ pub(crate) fn input_editor(
                 }
                 let text = editor.text(cx);
                 let current = crate::nested::current_value(&file.read(cx).draft, &path);
-                if text == input_text(current.as_ref()) {
+                if !should_stage_edit(&text, current.as_ref(), spec_default.as_ref()) {
                     return;
                 }
                 let _ = apply_input(&file, &path, &control, &text, cx);
