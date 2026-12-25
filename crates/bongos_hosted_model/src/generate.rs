@@ -1327,7 +1327,7 @@ pub const CLONES_DIR: &str = "{home}/.local/state/bongos/repositories";
 /// under the job's workspace. The warm, lane and fan files give the same paths, so an entry the
 /// warm job saves is one a lane restores; a lane restores only a cache whose paths are all
 /// outside the clone ([`lane_restores`]). With no warm repository the paths are as written.
-fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
+pub fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
     let Some(repository) = warm_repository(plan, &cache.profile) else {
         return cache.paths.clone();
     };
