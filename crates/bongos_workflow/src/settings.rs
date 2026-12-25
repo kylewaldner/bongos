@@ -67,12 +67,12 @@ pub struct WorkflowsSettings {
     /// (default true).
     pub records: bool,
     /// `workflows.record_limit_bytes`: the most bytes one record entry may hold, clamped to
-    /// [`RECORD_LIMIT_BYTES_MIN`]..=[`RECORD_LIMIT_BYTES_MAX`] (default 4096).
+    /// [`RECORD_LIMIT_BYTES_MIN`]..=[`RECORD_LIMIT_BYTES_MAX`] (default 65536).
     pub record_limit_bytes: u64,
 }
 
 /// The default of `workflows.record_limit_bytes`.
-pub const RECORD_LIMIT_BYTES_DEFAULT: u64 = 4096;
+pub const RECORD_LIMIT_BYTES_DEFAULT: u64 = 65536;
 /// The least `workflows.record_limit_bytes`.
 pub const RECORD_LIMIT_BYTES_MIN: u64 = 1024;
 /// The most `workflows.record_limit_bytes`.
@@ -407,12 +407,12 @@ mod spread_ceiling_tests {
     }
 
     #[test]
-    fn record_limit_bytes_defaults_to_4096() {
-        assert_eq!(with_record_limit(None).record_limit_bytes, 4096);
+    fn record_limit_bytes_defaults_to_65536() {
+        assert_eq!(with_record_limit(None).record_limit_bytes, 65536);
         let content =
             SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap();
-        assert_eq!(content.workflows.unwrap().record_limit_bytes, Some(4096));
-        assert_eq!(WorkflowsSettings::default().record_limit_bytes, 4096);
+        assert_eq!(content.workflows.unwrap().record_limit_bytes, Some(65536));
+        assert_eq!(WorkflowsSettings::default().record_limit_bytes, 65536);
     }
 
     #[test]

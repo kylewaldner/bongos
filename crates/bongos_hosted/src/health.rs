@@ -755,6 +755,13 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         };
         if let Some(error) = unknown {
             held_runs.insert(run.run_id.clone());
+            // The claim is held and the run's end is not known: its firing record stays, so the
+            // pass that learns the run was cut at the limit files the trigger's own facts.
+            if at_time_limit(&*seams, input, (healing, true), &run.run_id)
+                && let Ok(id) = run.run_id.parse::<u64>()
+            {
+                report.keep_firings.insert(id);
+            }
             let at = previous_seen
                 .iter()
                 .find(|entry| entry.task == claim.task && entry.version == claim.version)
