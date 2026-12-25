@@ -5,7 +5,8 @@
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
-use bongos_checks_model::evidence::{EvidenceRecord, Output, StartedBy};
+use bongos_checks_model::decl::CheckDecl;
+use bongos_checks_model::evidence::{EvidenceRecord, Output, StartedBy, cleared_node_fail};
 use bongos_checks_model::flaky::TestVerdict;
 use bongos_checks_model::verdict::Verdict;
 use bongos_workflow::{RunId, RunSection, RunSectionSource, RunSections};
@@ -46,7 +47,21 @@ impl RunSectionSource for ChecksRunSection {
         let records = writer
             .read(|read| scan_records(read, &task_prefix(&run_subject(run))))
             .ok()?;
-        let lines = section_lines(&records);
+        // The checks' declarations, so a fail reads as cleared only when its node's rule clears
+        // it; with none to read, every fail reads as one.
+        let decls: Vec<CheckDecl> = self
+            .engine
+            .read(cx)
+            .run_task_and_writer(run, None, cx)
+            .map(|(task, _)| {
+                task.set
+                    .judged()
+                    .iter()
+                    .map(|row| row.decl.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let lines = section_lines(&records, &decls);
         (!lines.is_empty()).then(|| RunSection {
             title: SECTION_TITLE.to_string(),
             lines,
@@ -56,8 +71,10 @@ impl RunSectionSource for ChecksRunSection {
 
 /// One line per node and check from the newest finished record of each, in the order the checks
 /// first finished (the order of their set). A flaky test's rerun records are not lines of their
-/// own: the run they rerun for carries what they decided, and is the newest one that counts.
-pub fn section_lines(records: &[EvidenceRecord]) -> Vec<String> {
+/// own: the run they rerun for carries what they decided, and is the newest one that counts. A
+/// fail reads as a pass only when it clears its node by the node's own rule
+/// ([`cleared_node_fail`] with the check's declaration in `decls`).
+pub fn section_lines(records: &[EvidenceRecord], decls: &[CheckDecl]) -> Vec<String> {
     let is_rerun = |record: &EvidenceRecord| {
         record
             .variant
@@ -92,16 +109,17 @@ pub fn section_lines(records: &[EvidenceRecord]) -> Vec<String> {
     ordered.sort_by(|a, b| a.0.cmp(b.0));
     ordered
         .into_iter()
-        .map(|(_, node, record)| line(node, record))
+        .map(|(_, node, record)| line(node, record, decls))
         .collect()
 }
 
-fn line(node: &str, record: &EvidenceRecord) -> String {
-    // A fail whose every failing test its reruns cleared passed its node, as the node's result
-    // says; the line says so too.
-    let cleared = record.flaky.as_ref().is_some_and(|outcome| {
-        !record.failing.is_empty() && outcome.clears(&record.failing) && !outcome.blocks_accepting()
-    });
+fn line(node: &str, record: &EvidenceRecord, decls: &[CheckDecl]) -> String {
+    // A fail its reruns cleared passed its node, as the node's result says; the line says so
+    // too, by the same rule.
+    let cleared = decls
+        .iter()
+        .find(|decl| decl.name == record.check)
+        .is_some_and(|decl| cleared_node_fail(decl, record));
     let verdict = match &record.verdict {
         Verdict::Pass => "pass",
         Verdict::Fail if cleared => "pass",

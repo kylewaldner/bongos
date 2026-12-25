@@ -6,6 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
+use bongos_project_repo::ProjectRepo;
 use bongos_workflow::{RunId, WorkflowEngine};
 use gpui::App;
 
@@ -52,11 +53,12 @@ pub trait RunWorktrees: 'static {
     fn project_run(&self, _run: &str, _cx: &App) -> Option<ProjectRunTree> {
         None
     }
-    /// The project id of run `run` as the engine recorded it at the run's start, read without
-    /// the engine's lock on its runs, so a freeze the engine asks for inside its own tick may
-    /// call it; `None` for an unknown run.
-    fn project_of_run(&self, run: &str, cx: &App) -> Option<String> {
-        self.project_run(run, cx).map(|facts| facts.project)
+    /// The project repository of run `run` as the engine placed it at the run's start, read
+    /// without the engine's lock on its runs, so a freeze the engine asks for inside its own
+    /// tick may call it; `None` for an unknown run or one not placed yet. The run's subject (its
+    /// project's top task) has another id than the repository, so this is no lookup by task.
+    fn project_of_run(&self, _run: &str, _cx: &App) -> Option<ProjectRepo> {
+        None
     }
     /// The name of the workflow run `run` runs; `None` for an unknown run.
     fn workflow_of(&self, _run: &str, _cx: &App) -> Option<String> {
@@ -115,8 +117,8 @@ impl RunWorktrees for WorkflowRunWorktrees {
         })
     }
 
-    fn project_of_run(&self, run: &str, cx: &App) -> Option<String> {
-        cx.try_global::<WorkflowEngine>()?.run_project_id(run)
+    fn project_of_run(&self, run: &str, cx: &App) -> Option<ProjectRepo> {
+        cx.try_global::<WorkflowEngine>()?.run_project_repo(run)
     }
 
     fn workflow_of(&self, run: &str, cx: &App) -> Option<String> {

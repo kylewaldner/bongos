@@ -1332,6 +1332,18 @@ impl WorkflowEngine {
             .map(|repo| repo.location().id.clone())
     }
 
+    /// The project repository run `run` was placed in, read without the lock on the runs, so a
+    /// freeze the engine asks for inside its own tick may call it. A project run's subject is
+    /// its project's top task, whose id is not the repository's id: this is the way from a run
+    /// to its repository. `None` until the run was placed.
+    pub fn run_project_repo(&self, run: &str) -> Option<ProjectRepo> {
+        self.projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+            .cloned()
+    }
+
     /// The layers a command on `task` reads: the engine's own, with the project layer of a
     /// new-format task read from its project's verified commit. The layer stays materialized
     /// until the result is dropped. An old-format task, or none, gets the engine's layers as
@@ -1738,6 +1750,12 @@ impl WorkflowEngine {
     ) -> Result<RunId, Refusal> {
         // The runs on disk are loaded before any new one exists, so the load never meets it.
         self.load_runs_once(cx);
+        // A project run's subject is its project's top task. A start naming the project by its
+        // repository's id (`project.toml`'s, as lanes and triggers know it) runs on that task,
+        // whose id is another in a project the product made.
+        if let StartSubject::Project { id } = &mut request.subject {
+            *id = self.project_task_id(tree, id, cx);
+        }
         // A run with no task holds no task, so no other source's run can refuse it.
         let active_run = request.task_id().and_then(|task_id| {
             if LiveModesRegistry::can_start_run(task_id, cx).allowed {
@@ -2973,9 +2991,14 @@ impl WorkflowEngine {
     /// The id a project run on `project` is started with: the id of the loaded project's top
     /// task, found by that id or by its repository's id (a `project.toml` id), else `project`.
     pub fn landing_project(&self, project: &str, cx: &App) -> String {
-        let Some(tree) = self.writes.tree(cx) else {
-            return project.to_string();
-        };
+        match self.writes.tree(cx) {
+            Some(tree) => self.project_task_id(&tree, project, cx),
+            None => project.to_string(),
+        }
+    }
+
+    /// [`Self::landing_project`] in `tree`.
+    fn project_task_id(&self, tree: &WorkTree, project: &str, cx: &App) -> String {
         tree.projects
             .iter()
             .map(|loaded| &loaded.task)
