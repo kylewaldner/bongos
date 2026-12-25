@@ -273,6 +273,7 @@ members = [
     "crates/bongos_prompts_model",
     "crates/bongos_markdown",
     "crates/bongos_markdown_model",
+    "crates/bongos_terminal_capture",
     "crates/bongos_terraform",
     "crates/bongos_undo_tree",
     "crates/bongos_undo_tree_model",
@@ -617,6 +618,7 @@ bongos_prompts = { path = "crates/bongos_prompts" }
 bongos_prompts_model = { path = "crates/bongos_prompts_model" }
 bongos_markdown = { path = "crates/bongos_markdown" }
 bongos_markdown_model = { path = "crates/bongos_markdown_model" }
+bongos_terminal_capture = { path = "crates/bongos_terminal_capture" }
 bongos_terraform = { path = "crates/bongos_terraform" }
 bongos_undo_tree = { path = "crates/bongos_undo_tree" }
 bongos_undo_tree_model = { path = "crates/bongos_undo_tree_model" }
