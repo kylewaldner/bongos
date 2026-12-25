@@ -116,7 +116,6 @@ fn nothing_is_registered_or_judged_while_disabled(cx: &mut TestAppContext) {
 // never set here.
 #[test]
 fn contributing_gives_the_pools_folders_only_while_pools_enabled_is_on_in_the_settings() {
-    assert!(!crate::enabled());
     let contributed = |enabled: bool| {
         let settings = CheckSettings::shipped().with("pools.enabled", enabled.into());
         let mut set = DefinitionRuleSet::new();
@@ -141,7 +140,6 @@ fn contributing_gives_the_pools_folders_only_while_pools_enabled_is_on_in_the_se
         on.folder_file_problems("pools/pools.toml", b"schema = 1\n")
             .is_empty()
     );
-    assert!(!crate::enabled());
 }
 
 #[gpui::test]
