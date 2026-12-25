@@ -431,6 +431,109 @@ pub(crate) fn schema_check(tree: &TreeFacts, registry: &CheckRegistry) -> Vec<Pr
 
 const UNPARSED: &str = "the definitions do not parse (see the schema check)";
 
+/// Check 2 over a tree's paths (from the repository root) and its definition files (relative to
+/// `definitions/`).
+pub(crate) fn no_state_outcome<'p>(
+    paths: impl IntoIterator<Item = &'p str>,
+    files: &[(RelPath, Vec<u8>)],
+) -> CheckOutcome {
+    let texts: Vec<(String, String)> = files
+        .iter()
+        .filter(|(path, _)| path.file_name() == TASK_FILE)
+        .map(|(path, bytes)| {
+            (
+                format!("{DEFINITIONS_DIR}/{}", path.as_str()),
+                String::from_utf8_lossy(bytes).into_owned(),
+            )
+        })
+        .collect();
+    no_state(
+        paths.into_iter().map(|path| -> &str { path }),
+        texts
+            .iter()
+            .map(|(path, text)| (path.as_str(), text.as_str())),
+    )
+}
+
+/// Check 4 over the parsed `tree` whose paths (from the repository root) are `paths`, with the
+/// workflows of the tree's own folder and then those of `rules` resolving a todo's workflow.
+/// Also the workflow names the rule set was asked about and could not resolve. `change` is
+/// master's tree and the change's summary, when there is a master.
+pub(crate) fn references_outcome(
+    tree: &DefinitionTree,
+    change: Option<(&DefinitionTree, &ChangeSummary)>,
+    paths: &[&str],
+    rules: &DefinitionRuleSet,
+) -> (CheckOutcome, Vec<String>) {
+    let prefix = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/");
+    let unresolved = std::cell::RefCell::new(Vec::new());
+    let resolves = |workflow: &str| {
+        let file = format!("{prefix}{workflow}/{WORKFLOW_FILE}");
+        let found = paths.iter().any(|path| *path == file) || rules.workflow_resolves(workflow);
+        if !found {
+            unresolved.borrow_mut().push(workflow.to_string());
+        }
+        found
+    };
+    let outcome = references_in(tree, change, &resolves);
+    (outcome, unresolved.into_inner())
+}
+
+/// Check 7 over `(path from the repository root, bytes)` of the changed files.
+pub(crate) fn size_and_kind_outcome<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    limits: SizeLimits,
+) -> CheckOutcome {
+    size_and_kind(
+        files.into_iter().map(|(path, bytes)| FileFacts {
+            path,
+            len: bytes.len() as u64,
+            head: bytes,
+        }),
+        limits,
+    )
+}
+
+/// Check 8 over `(path from the repository root, bytes)` of the changed files; a file that is not
+/// text is not read.
+pub(crate) fn secrets_outcome<'a>(
+    files: impl IntoIterator<Item = (&'a str, &'a [u8])>,
+    patterns: &[String],
+) -> CheckOutcome {
+    match compile_secret_patterns(patterns) {
+        Ok(patterns) => secrets(
+            files
+                .into_iter()
+                .filter_map(|(path, bytes)| Some((path, std::str::from_utf8(bytes).ok()?))),
+            &patterns,
+            // The schema marks no key secret yet; the patterns are the whole check for now.
+            &[],
+        ),
+        Err(error) => CheckOutcome::no_verdict(error),
+    }
+}
+
+/// The release pin check over the text of `project.toml`, when the tree has one.
+pub(crate) fn release_pin_outcome(project_text: Option<&str>) -> CheckOutcome {
+    match project_text {
+        Some(text) => match bongos_project_repo_model::release::parse(text) {
+            Ok(_) => CheckOutcome::Pass,
+            Err(error) => CheckOutcome::fail(error.to_string()),
+        },
+        None => CheckOutcome::Pass,
+    }
+}
+
+/// The declarations check over the parsed definitions.
+pub(crate) fn declarations_outcome(tree: &DefinitionTree) -> CheckOutcome {
+    let problems = tree
+        .project
+        .as_ref()
+        .map(bongos_project_repo_model::declaration_problems)
+        .unwrap_or_default();
+    CheckOutcome::from_refusals(problems.iter().map(ToString::to_string).collect())
+}
+
 /// Runs the built-in `name`.
 pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
     let facts = input.facts;
@@ -445,52 +548,22 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
                 vec![list.join("; ")]
             })
         }
-        NO_STATE_CHECK => {
-            let texts: Vec<(String, String)> = facts
-                .new
-                .files
-                .iter()
-                .filter(|(path, _)| path.file_name() == TASK_FILE)
-                .map(|(path, bytes)| {
-                    (
-                        format!("{DEFINITIONS_DIR}/{}", path.as_str()),
-                        String::from_utf8_lossy(bytes).into_owned(),
-                    )
-                })
-                .collect();
-            no_state(
-                facts.new.paths(),
-                texts
-                    .iter()
-                    .map(|(path, text)| (path.as_str(), text.as_str())),
-            )
-        }
+        NO_STATE_CHECK => no_state_outcome(facts.new.paths(), &facts.new.files),
         NO_CYCLE_CHECK => match parsed {
             Ok(tree) => no_cycle(tree, &facts.summary),
             Err(_) => CheckOutcome::no_verdict(UNPARSED),
         },
         REFERENCES_CHECK => match parsed {
             Ok(tree) => {
-                let prefix = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/");
-                let in_project = |workflow: &str| {
-                    let file = format!("{prefix}{workflow}/{WORKFLOW_FILE}");
-                    facts.new.paths().any(|path| path == file)
-                };
-                let resolves = |workflow: &str| {
-                    in_project(workflow)
-                        || input
-                            .registry
-                            .workflows
-                            .as_ref()
-                            .is_none_or(|resolver| resolver(workflow))
-                };
+                let paths: Vec<&str> = facts.new.paths().collect();
                 let change = facts
                     .master
                     .definitions
                     .as_ref()
                     .ok()
                     .map(|master| (master, &facts.summary));
-                references_in(tree, change, &resolves)
+                let rules = input.registry.definition_rule_set();
+                references_outcome(tree, change, &paths, &rules).0
             }
             Err(_) => CheckOutcome::no_verdict(UNPARSED),
         },
@@ -514,29 +587,20 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
             }),
             _ => CheckOutcome::no_verdict(UNPARSED),
         },
-        SIZE_AND_KIND_CHECK => size_and_kind(
-            facts.changed.iter().filter_map(|file| {
-                let bytes = file.bytes.as_deref()?;
-                Some(FileFacts {
-                    path: &file.path,
-                    len: bytes.len() as u64,
-                    head: bytes,
-                })
-            }),
+        SIZE_AND_KIND_CHECK => size_and_kind_outcome(
+            facts
+                .changed
+                .iter()
+                .filter_map(|file| Some((file.path.as_str(), file.bytes.as_deref()?))),
             input.size_limits,
         ),
-        SECRETS_CHECK => match compile_secret_patterns(input.secret_patterns) {
-            Ok(patterns) => secrets(
-                facts.changed.iter().filter_map(|file| {
-                    let text = std::str::from_utf8(file.bytes.as_deref()?).ok()?;
-                    Some((file.path.as_str(), text))
-                }),
-                &patterns,
-                // The schema marks no key secret yet; the patterns are the whole check for now.
-                &[],
-            ),
-            Err(error) => CheckOutcome::no_verdict(error),
-        },
+        SECRETS_CHECK => secrets_outcome(
+            facts
+                .changed
+                .iter()
+                .filter_map(|file| Some((file.path.as_str(), file.bytes.as_deref()?))),
+            input.secret_patterns,
+        ),
         PROTECTED_CHANGES_CHECK => {
             let master_project = facts.master.project_text();
             let new_project = facts.new.project_text();
@@ -559,24 +623,11 @@ pub(crate) fn run_builtin(name: &str, input: &BuiltinInput) -> CheckOutcome {
                 input.meta.author.kind(),
             ),
         }),
-        RELEASE_PIN_CHECK => match facts.new.project_text() {
-            Some(text) => match bongos_project_repo_model::release::parse(&text) {
-                Ok(_) => CheckOutcome::Pass,
-                Err(error) => CheckOutcome::fail(error.to_string()),
-            },
-            None => CheckOutcome::Pass,
+        RELEASE_PIN_CHECK => release_pin_outcome(facts.new.project_text().as_deref()),
+        DECLARATIONS_VALID_CHECK => match parsed {
+            Ok(tree) => declarations_outcome(tree),
+            Err(_) => CheckOutcome::no_verdict(UNPARSED),
         },
-        DECLARATIONS_VALID_CHECK => {
-            let problems = match parsed {
-                Ok(tree) => tree
-                    .project
-                    .as_ref()
-                    .map(bongos_project_repo_model::declaration_problems)
-                    .unwrap_or_default(),
-                Err(_) => return CheckOutcome::no_verdict(UNPARSED),
-            };
-            CheckOutcome::from_refusals(problems.iter().map(ToString::to_string).collect())
-        }
         other => CheckOutcome::no_verdict(format!("{other} is not a built-in check")),
     }
 }

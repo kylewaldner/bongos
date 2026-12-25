@@ -208,9 +208,12 @@ pub fn init(cx: &mut App) {
     install(cx);
 }
 
-/// Adds the `watchers`, `healing` and `supervision` folders to `set`, whatever `settings` say
-/// (the folders are validated whether supervision is on or off).
+/// Adds the `watchers`, `healing` and `supervision` folders and the names of the `heal-tiers` and
+/// `compatibility-mark` checks to `set`, whatever `settings` say (the folders are validated
+/// whether supervision is on or off).
 pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+    set.add_check_name(heal_tiers::HEAL_TIERS_CHECK);
+    set.add_check_name(compatibility_mark::COMPATIBILITY_MARK_CHECK);
     set.add_folder(
         watcher_folder::WATCHERS_FOLDER,
         watcher_folder::validate_folder,
