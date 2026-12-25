@@ -50,7 +50,7 @@ use workspace::{MultiWorkspace, Workspace};
 
 use crate::actions::chat;
 use crate::cleanup::{Cleanup, claude_conversation_stored, cleanup_verdict};
-use crate::health::agent_title;
+use crate::health::{agent_title, wait_for_probe};
 use crate::launch::extension_section;
 use crate::live_modes::is_open;
 use crate::register::NO_CHAT;
@@ -823,6 +823,26 @@ pub(crate) async fn discard_unstarted(
 /// Resumes the closed chat `chat_id` in its recorded directory with its recorded session id, with
 /// freshly generated launch files. Refused for an archived chat and when the directory is gone.
 pub(crate) fn resume_chat(
+    chat_id: &str,
+    projects: Vec<Entity<Project>>,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
+    // The launch needs the capabilities the probe reads: wait for it instead of refusing.
+    match ChatHealth::global(cx) {
+        Some(health) if !health.read(cx).is_settled() => {
+            let settled = wait_for_probe(&health, cx);
+            let chat_id = chat_id.to_string();
+            cx.spawn(async move |cx| {
+                settled.await;
+                cx.update(|cx| resume_chat_now(&chat_id, projects, cx))
+                    .await
+            })
+        }
+        _ => resume_chat_now(chat_id, projects, cx),
+    }
+}
+
+fn resume_chat_now(
     chat_id: &str,
     projects: Vec<Entity<Project>>,
     cx: &mut App,
