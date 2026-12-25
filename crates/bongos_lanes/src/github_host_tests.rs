@@ -5234,6 +5234,9 @@ mod alerts_after_pass {
             before: Vec::new(),
             after: Vec::new(),
             link_notes: Vec::new(),
+            areas: Vec::new(),
+            paths: Vec::new(),
+            scope: None,
             healing: Some(Healing {
                 stops: vec![StopEntry {
                     run: stop.run.clone().unwrap_or_default(),
