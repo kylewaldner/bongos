@@ -955,3 +955,43 @@ fn warm_table_fields_and_keyed_profile_names_are_checked() {
     let (_, found) = keyed_errors("My Old Profile", old);
     assert!(found.is_empty(), "{found:?}");
 }
+
+#[test]
+fn the_cache_cap_and_toolchain_key_fields_parse_and_default_to_absent() {
+    let plain = parsed(&with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]"));
+    assert_eq!(plain.cache[0].max_bytes, None);
+    assert!(plain.cache[0].key_toolchain.is_empty());
+    assert!(!plain.to_toml().unwrap().contains("key_toolchain"));
+    let text = with(
+        "[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nmax_bytes = 1000000\n\
+         key_toolchain = [\"rustc --version\", \"cc --version\"]",
+    );
+    let profile = parsed(&text);
+    assert_eq!(profile.cache[0].max_bytes, Some(1_000_000));
+    assert_eq!(
+        profile.cache[0].key_toolchain,
+        ["rustc --version", "cc --version"]
+    );
+    assert!(problems(&text).iter().all(|p| p.warning));
+    assert_eq!(parsed(&profile.to_toml().unwrap()), profile);
+}
+
+#[test]
+fn a_zero_cache_cap_and_an_empty_toolchain_command_are_refused() {
+    let zero = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nmax_bytes = 0");
+    assert_one_error(
+        &problems(&zero),
+        line_of(&zero, "max_bytes = 0"),
+        "cache `a` max_bytes is 0",
+    );
+    for command in ["", "  "] {
+        let text = with(&format!(
+            "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a\"]\nkey_toolchain = [\"{command}\"]"
+        ));
+        assert_one_error(
+            &problems(&text),
+            line_of(&text, "key_toolchain"),
+            "cache `a` key_toolchain command is empty",
+        );
+    }
+}
