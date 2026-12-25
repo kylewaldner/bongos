@@ -1102,3 +1102,33 @@ mod alerts {
         assert!(text.contains("synced 60 min ago"), "{text}");
     }
 }
+
+const FIX_WAIT: &str = "fixes#3 waits: waits for task group Invoice export (area billing)";
+
+fn loaded_with_fix_waits(waits: &[&str]) -> Loaded {
+    let mut loaded = loaded();
+    loaded.budget.pass = Some(PassRecord {
+        fix_waits: waits.iter().map(ToString::to_string).collect(),
+        ..PassRecord::default()
+    });
+    loaded
+}
+
+#[test]
+fn status_names_a_waiting_fix_with_its_group_and_path_and_the_json_mirrors_it() {
+    let loaded = loaded_with_fix_waits(&[FIX_WAIT]);
+    let text = status_text(&loaded, false);
+    assert!(text.contains(&format!("fix {FIX_WAIT}\n")), "{text}");
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(doc["fix_waits"], serde_json::json!([FIX_WAIT]));
+}
+
+#[test]
+fn status_has_no_fix_waits_field_or_line_when_nothing_waits() {
+    for loaded in [loaded(), loaded_with_fix_waits(&[])] {
+        let text = status_text(&loaded, false);
+        assert!(!text.contains("\nfix "), "{text}");
+        let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+        assert!(doc.get("fix_waits").is_none(), "{doc}");
+    }
+}
