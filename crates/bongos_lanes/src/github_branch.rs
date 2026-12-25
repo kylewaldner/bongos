@@ -221,6 +221,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
                     name: repository.name.clone(),
                     url: repository.url.clone(),
                     token_variable: repository.token.clone(),
+                    keep: Vec::new(),
                 })
                 .collect(),
             state_dir: paths::state_dir().clone(),
