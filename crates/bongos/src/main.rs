@@ -234,7 +234,23 @@ fn shell_env_loaded(settled: Shared<Task<()>>, cx: &App) -> oneshot::Receiver<()
 /// removed one left in would come back and every terminal would inherit it.
 fn without_consumed_vars(mut start: StartEnv) -> StartEnv {
     start.0.remove(FORCE_CLI_MODE_ENV_VAR_NAME);
+    start.0.remove(bongos_attach_model::ATTACH_ENV);
     start
+}
+
+/// Reads the attach variable and removes it from the process environment, so no child (agent,
+/// terminal, task) inherits it. Nothing on Windows.
+#[cfg(unix)]
+fn take_attach_env() -> Option<std::ffi::OsString> {
+    let value = std::env::var_os(bongos_attach_model::ATTACH_ENV);
+    // No thread is started yet, the same precedent as `FORCE_CLI_MODE`.
+    unsafe { std::env::remove_var(bongos_attach_model::ATTACH_ENV) };
+    value
+}
+
+#[cfg(not(unix))]
+fn take_attach_env() -> Option<std::ffi::OsString> {
+    None
 }
 
 static STARTUP_TIME: OnceLock<Instant> = OnceLock::new();
@@ -287,12 +303,24 @@ fn main() {
     // own arguments.
     sandbox::run_sandbox_launcher_if_invoked();
 
+    let attach_env = take_attach_env();
+
     #[cfg(unix)]
     util::prevent_root_execution();
 
     run_person_proof_if_invoked();
 
     let args = Args::parse();
+
+    #[cfg(not(target_os = "windows"))]
+    let attach_mode = bongos_attach_model::AttachMode::from_requested(
+        bongos_attach_model::attach_requested(args.agent_attach, attach_env.as_deref()),
+    );
+    #[cfg(target_os = "windows")]
+    let attach_mode = {
+        let _ = attach_env;
+        bongos_attach_model::AttachMode::Off
+    };
 
     // `zed --askpass` Makes zed operate in nc/netcat mode for use with askpass
     #[cfg(not(target_os = "windows"))]
@@ -306,6 +334,13 @@ fn main() {
     // the app's single instance. The engine host runs here, ahead of `--printenv` and the other
     // early exits below, which keep the start for the app when they are given.
     bongos_engine_start::reentry::run_if_invoked(&start_env);
+
+    // `--attach-bridge` is an attach relay for an app that is not attachable: say so and exit.
+    #[cfg(not(target_os = "windows"))]
+    if args.attach_bridge {
+        println!("{}", bongos_attach_model::NOT_ATTACHABLE);
+        std::process::exit(1);
+    }
 
     #[cfg(target_os = "windows")]
     if args.record_etw_trace {
@@ -769,6 +804,7 @@ fn main() {
         bongos_lanes_ui::init(cx);
         bongos_authority::init(cx);
         bongos_scratch::init(cx);
+        bongos_attach::init(cx, attach_mode);
         bongos_mcp::init(
             bongos_mcp::McpDirs {
                 data_dir: paths::data_dir().clone(),
@@ -1855,6 +1891,17 @@ struct Args {
     #[arg(long, hide = true)]
     mcp_bridge: bool,
 
+    /// Start an app an agent can attach to. Everything on screen, including secrets, reaches the
+    /// agent and through it the model provider.
+    #[cfg(not(target_os = "windows"))]
+    #[arg(long, hide = true)]
+    agent_attach: bool,
+
+    /// Relays an agent's attach stdio to the IDE; an app that is not attachable says so and exits.
+    #[cfg(not(target_os = "windows"))]
+    #[arg(long, hide = true)]
+    attach_bridge: bool,
+
     #[arg(long, hide = true)]
     dump_all_actions: bool,
 
@@ -2318,6 +2365,43 @@ fn force_backtrace() {
             std::process::exit(1);
         }
     }));
+}
+
+#[cfg(all(test, unix))]
+mod attach_arg_tests {
+    use super::{Args, take_attach_env};
+    use bongos_attach_model::{ATTACH_ENV, AttachMode, attach_requested};
+    use clap::Parser as _;
+
+    #[test]
+    fn attach_flags_parse_and_default_false() {
+        let none = Args::try_parse_from(["bongos"]).unwrap();
+        assert!(!none.agent_attach && !none.attach_bridge);
+        let flags = Args::try_parse_from(["bongos", "--agent-attach", "--attach-bridge"]).unwrap();
+        assert!(flags.agent_attach && flags.attach_bridge);
+    }
+
+    #[test]
+    fn variable_alone_gives_off() {
+        let env = std::ffi::OsString::from("1");
+        let mode = AttachMode::from_requested(attach_requested(false, Some(env.as_os_str())));
+        assert_eq!(mode, AttachMode::Off);
+    }
+
+    // The only test that mutates the process environment.
+    #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test must observe the environment of a real std child process"
+    )]
+    fn scrubbed_env_is_not_inherited_by_children() {
+        unsafe { std::env::set_var(ATTACH_ENV, "1") };
+        assert_eq!(take_attach_env().as_deref(), Some("1".as_ref()));
+        let out = std::process::Command::new("env").output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains(ATTACH_ENV));
+        assert_eq!(take_attach_env(), None);
+    }
 }
 
 #[cfg(test)]
