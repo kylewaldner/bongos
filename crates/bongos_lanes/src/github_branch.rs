@@ -134,7 +134,13 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
             system.settled().await;
         }
         let engine = engine.context("workflows are off (workflows.enabled)")?;
-        let loaded = load(&repo, true, crate::github_host::job_budget_async(&cx)).await?;
+        let loaded = load(
+            &repo,
+            true,
+            crate::github_host::job_budget_async(&cx),
+            crate::github_host::cache_limits_async(&cx),
+        )
+        .await?;
         let project = repo.location().id.clone();
         let label_env = label_env_of(loaded.plan.kinds.iter().filter_map(|kind| {
             let lane = LaneId::parse(&format!("{}-1", kind.name))?;

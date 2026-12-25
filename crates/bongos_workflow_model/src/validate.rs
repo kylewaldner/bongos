@@ -245,7 +245,7 @@ impl Default for ValidationContext {
             files: BTreeSet::new(),
             spread_limit: None,
             spread_kinds: true,
-            fan_beside: false,
+            fan_beside: true,
         }
     }
 }

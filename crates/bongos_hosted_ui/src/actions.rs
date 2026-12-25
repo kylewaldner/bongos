@@ -133,13 +133,18 @@ fn run(
     };
     let repo = project.repo().clone();
     let job_budget = bongos_lanes::github_host::job_budget(cx);
+    let cache_limits = bongos_lanes::github_host::cache_limits(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let (buffer, view) = cx
             .background_spawn(async move {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs());
-                produce_with_view(command, &RepoSource::new(repo, job_budget), now)
+                produce_with_view(
+                    command,
+                    &RepoSource::new(repo, job_budget, cache_limits),
+                    now,
+                )
             })
             .await;
         workspace
@@ -170,10 +175,13 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
     };
     let repo = project.repo().clone();
     let job_budget = bongos_lanes::github_host::job_budget(cx);
+    let cache_limits = bongos_lanes::github_host::cache_limits(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let for_proposal = repo.clone();
         let proposal = cx
-            .background_spawn(async move { crate::set_up::proposal_for(&for_proposal, job_budget) })
+            .background_spawn(async move {
+                crate::set_up::proposal_for(&for_proposal, job_budget, cache_limits)
+            })
             .await;
         let proposal = match proposal {
             Ok(proposal) => proposal,
@@ -269,11 +277,12 @@ fn regenerate(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     };
     let repo = project.repo().clone();
     let job_budget = bongos_lanes::github_host::job_budget(cx);
+    let cache_limits = bongos_lanes::github_host::cache_limits(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let for_plan = repo.clone();
         let planned = cx
             .background_spawn(async move {
-                let proposal = crate::set_up::proposal_for(&for_plan, job_budget)?;
+                let proposal = crate::set_up::proposal_for(&for_plan, job_budget, cache_limits)?;
                 let plan = crate::regenerate::plan_for(&proposal)?;
                 Ok::<_, String>((proposal, plan))
             })
@@ -357,6 +366,7 @@ fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
     };
     let repo = project.repo().clone();
     let job_budget = bongos_lanes::github_host::job_budget(cx);
+    let cache_limits = bongos_lanes::github_host::cache_limits(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
             workspace
@@ -374,7 +384,7 @@ fn switch(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         let for_read = repo.clone();
         let context = cx
             .background_spawn(async move {
-                let proposal = crate::set_up::proposal_for(&for_read, job_budget)?;
+                let proposal = crate::set_up::proposal_for(&for_read, job_budget, cache_limits)?;
                 crate::switch::read_context(
                     &for_read,
                     proposal,
@@ -471,6 +481,7 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
     };
     let repo = project.repo().clone();
     let job_budget = bongos_lanes::github_host::job_budget(cx);
+    let cache_limits = bongos_lanes::github_host::cache_limits(cx);
     // The run selected in the Runs view, when the view shows one.
     let selected = workspace::buffers::surface::<bongos_workflow_ui::RunsPanel>(workspace, cx)
         .and_then(|panel| panel.read(cx).selected(cx));
@@ -490,7 +501,9 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         };
         let for_live = repo.clone();
         let read = cx
-            .background_spawn(async move { crate::cancel::read_live(&for_live, job_budget) })
+            .background_spawn(async move {
+                crate::cancel::read_live(&for_live, job_budget, cache_limits)
+            })
             .await;
         let read = match read {
             Ok(read) => read,
