@@ -100,7 +100,6 @@ pub struct NavigationHistory {
 pub struct Toolbar {
     pub breadcrumbs: bool,
     pub quick_actions: bool,
-    pub selections_menu: bool,
     pub agent_review: bool,
     pub code_actions: bool,
 }
@@ -317,7 +316,6 @@ impl Settings for EditorSettings {
             toolbar: Toolbar {
                 breadcrumbs: toolbar.breadcrumbs.unwrap(),
                 quick_actions: toolbar.quick_actions.unwrap(),
-                selections_menu: toolbar.selections_menu.unwrap(),
                 agent_review: toolbar.agent_review.unwrap(),
                 code_actions: toolbar.code_actions.unwrap(),
             },
@@ -479,5 +477,30 @@ mod tests {
                 Duration::from_millis(250)
             );
         });
+    }
+
+    fn load_user_text(cx: &mut TestAppContext, text: &str) {
+        init_settings(cx);
+        let default_toolbar = cx.update(|cx| EditorSettings::get_global(cx).toolbar.clone());
+        cx.update(|cx| {
+            let result =
+                cx.update_global::<SettingsStore, _>(|store, cx| store.set_user_settings(text, cx));
+            assert_eq!(result.parse_status, settings::ParseStatus::Success);
+            assert_eq!(
+                result.migration_status,
+                settings::MigrationStatus::NotNeeded
+            );
+            assert_eq!(EditorSettings::get_global(cx).toolbar, default_toolbar);
+        });
+    }
+
+    #[gpui::test]
+    fn test_removed_selections_menu_false_still_loads(cx: &mut TestAppContext) {
+        load_user_text(cx, r#"{ "toolbar": { "selections_menu": false } }"#);
+    }
+
+    #[gpui::test]
+    fn test_removed_selections_menu_true_still_loads(cx: &mut TestAppContext) {
+        load_user_text(cx, r#"{ "toolbar": { "selections_menu": true } }"#);
     }
 }

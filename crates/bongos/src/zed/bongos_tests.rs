@@ -36,6 +36,7 @@ const REMOVED_ACTIONS: &[&str] = &[
     "client::SignIn",
     "client::SignOut",
     "feedback::EmailZed",
+    "editor::ToggleSelectionMenu",
     // Guard entries: these names were removed and catch any future additions of them.
     "agent::ResetOnboarding",
     "edit_prediction::RatePredictions",

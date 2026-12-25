@@ -909,8 +909,6 @@ actions!(
         ToggleReviewCommentsExpanded,
         /// Sends all stored review comments to the Agent panel.
         SendReviewToAgent,
-        /// Toggles the selection menu.
-        ToggleSelectionMenu,
         /// Toggles soft wrap mode.
         ToggleSoftWrap,
         /// Toggles the tab bar display.
