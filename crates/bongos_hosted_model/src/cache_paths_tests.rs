@@ -4,6 +4,7 @@ fn roots() -> Roots {
     Roots {
         home: "/home/runner".to_string(),
         workspace: Some("/home/work".to_string()),
+        ..Roots::default()
     }
 }
 
@@ -36,12 +37,19 @@ fn confine_refuses_each_bad_path_for_its_own_reason() {
         confine("{home}/../x", &roots),
         Err(Refusal::ParentComponent)
     );
-    assert_eq!(confine("/etc/passwd", &roots), Err(Refusal::OutsideRoots));
+    assert_eq!(
+        confine("/etc/passwd", &roots),
+        Err(Refusal::OutsideRoots { roots: vec![] })
+    );
     // A sibling that only shares a prefix of the name is not under the root.
     assert_eq!(
         confine("/home/runner2/x", &roots),
-        Err(Refusal::OutsideRoots)
+        Err(Refusal::OutsideRoots { roots: vec![] })
     );
     assert_eq!(confine("~other/x", &roots).unwrap(), "~other/x");
-    assert!(!Refusal::OutsideRoots.to_string().is_empty());
+    assert!(
+        !Refusal::OutsideRoots { roots: vec![] }
+            .to_string()
+            .is_empty()
+    );
 }

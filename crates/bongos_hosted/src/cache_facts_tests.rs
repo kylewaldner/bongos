@@ -26,6 +26,7 @@ fn request() -> KeyRequest {
             ..KeyedCacheRequest::default()
         }],
         quota_bytes: 0,
+        write_roots: None,
     }
 }
 
