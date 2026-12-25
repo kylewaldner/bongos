@@ -4542,6 +4542,7 @@ dependencies = [
 name = "bongos_terminal_capture"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
  "parking_lot",
 ]
