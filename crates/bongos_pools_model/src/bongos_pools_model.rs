@@ -19,6 +19,7 @@ pub mod links;
 pub mod needs;
 pub mod queue;
 pub mod schedule;
+pub mod scope;
 pub mod source;
 pub mod validate;
 pub mod wait_for;
@@ -89,6 +90,8 @@ mod queue_tests;
 mod schedule_prop_tests;
 #[cfg(test)]
 mod schedule_tests;
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod slot_tests;
 #[cfg(test)]
