@@ -13,7 +13,9 @@ use bongos_project_repo::{
     CheckInput, LandOptions, LandingCheck, LandingEvent, MAIN_BRANCH, ProjectRepo,
 };
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase};
-use bongos_project_repo_model::records::{FIELDS_LIMIT, LogName, MAX_LOGS, Query, RecordLine};
+use bongos_project_repo_model::records::{
+    DEFAULT_FIELDS_LIMIT, LogName, MAX_LOGS, Query, RecordLine, check_size_with, fields_size,
+};
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::project_writes::{
     RECORDS_OFF, RecordAppend, RecordReceipt, RecordRefusal, RecordSink as _, RecordsSource,
@@ -991,7 +993,8 @@ async fn a_segment_past_the_text_limit_is_refused_as_too_large(cx: &mut TestAppC
 #[gpui::test]
 async fn a_bad_request_is_refused_before_anything_is_made(cx: &mut TestAppContext) {
     let world = World::new(cx, true, &[]);
-    let too_large = json!({ "pad": "x".repeat(FIELDS_LIMIT) });
+    record_limit(cx, 4096);
+    let too_large = json!({ "pad": "x".repeat(DEFAULT_FIELDS_LIMIT) });
     let refused = world
         .append(append("Builds", "r1", json!({})), cx)
         .await
@@ -1011,15 +1014,20 @@ async fn a_bad_request_is_refused_before_anything_is_made(cx: &mut TestAppContex
         RecordRefusal::NotObject
     );
     let refused = world
-        .append(append(LOG, "r1", too_large), cx)
+        .append(append(LOG, "r1", too_large.clone()), cx)
         .await
         .unwrap_err();
-    let RecordRefusal::TooLarge(detail) = refused else {
-        panic!("{refused:?}");
-    };
-    assert!(
-        detail.ends_with(&format!("bytes, limit {FIELDS_LIMIT}")),
-        "{detail}"
+    // With the setting at 4096 bytes, that limit applies.
+    assert_eq!(
+        refused,
+        RecordRefusal::TooLarge(
+            check_size_with(
+                &LogName::parse(LOG).unwrap(),
+                &too_large,
+                DEFAULT_FIELDS_LIMIT
+            )
+            .unwrap_err()
+        )
     );
     assert!(world.all_changes().is_empty());
 }
@@ -1142,4 +1150,215 @@ async fn an_unreachable_landing_on_a_hosted_job_reads_without_the_log_name(
         "{shown}"
     );
     assert!(!shown.contains(LOG), "{shown}");
+}
+
+/// Sets `workflows.record_limit_bytes` in the settings the sink reads.
+fn record_limit(cx: &mut TestAppContext, bytes: u64) {
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.workflows.get_or_insert_default().record_limit_bytes = Some(bytes);
+            });
+        });
+    });
+}
+
+/// `fields` of `size` compact JSON bytes: `{"pad":"xxx"}` is 10 bytes around the text.
+fn sized(size: usize) -> Value {
+    json!({ "pad": "x".repeat(size - 10) })
+}
+
+/// The refusal message of fields of `size` bytes against `limit` for the test log.
+fn too_large_message(size: usize, limit: usize) -> String {
+    check_size_with(&LogName::parse(LOG).unwrap(), &sized(size), limit).unwrap_err()
+}
+
+// Promise: a record lands whole and reads back identical (compare-and-swap landing, record found
+// by id) once `workflows.record_limit_bytes` is raised past the default.
+#[gpui::test]
+async fn a_80_kib_record_lands_and_reads_back_identical_with_the_setting_raised(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, true, &[]);
+    record_limit(cx, 131_072);
+    let fields = sized(80 * 1024);
+    assert_eq!(fields_size(&fields), 80 * 1024);
+
+    let receipt = world
+        .append(append(LOG, "big", fields.clone()), cx)
+        .await
+        .unwrap();
+
+    assert_eq!(receipt, RecordReceipt { seq: 1, at: now() });
+    let lines = records_of(&world.segment(LOG, now()).unwrap());
+    assert_eq!(lines.len(), 1);
+    assert_eq!(Value::Object(lines[0].fields.clone()), fields);
+    assert_eq!(state_through(&world.sink, "big", cx).await, Some(receipt));
+    let source = local_source(vec![OpenProject {
+        repo: world.repo.clone(),
+        title: PROJECT_TITLE.to_string(),
+    }]);
+    cx.update(|cx| set_records_source(source, cx));
+    let name = LogName::parse(LOG).unwrap();
+    let read = cx
+        .update(|cx| {
+            cx.spawn(async move |cx| {
+                bongos_workflow::builtin_records::read(&name, Query::default(), now(), cx).await
+            })
+        })
+        .await
+        .unwrap();
+    assert_eq!(read, lines);
+    assert_eq!(world.open_changes(), 0);
+}
+
+// Promise: a record over the setting is refused before anything is made, naming the log and the
+// limit.
+#[gpui::test]
+async fn a_record_over_the_setting_is_refused_naming_the_log_and_the_limit(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new(cx, true, &[]);
+    record_limit(cx, 2048);
+
+    let refused = world
+        .append(append(LOG, "over", sized(2049)), cx)
+        .await
+        .unwrap_err();
+
+    let message = too_large_message(2049, 2048);
+    assert_eq!(
+        message,
+        "record too large for \"builds\": 2049 bytes, limit 2048 (workflows.record_limit_bytes)"
+    );
+    assert_eq!(refused, RecordRefusal::TooLarge(message.clone()));
+    assert_eq!(
+        cx.update(|cx| bongos_workflow::builtin_records::refusal_text(LOG, &refused, cx)),
+        message
+    );
+    assert!(world.all_changes().is_empty());
+    assert_eq!(world.backoffs.get(), 0);
+    // Exactly the limit lands.
+    world
+        .append(append(LOG, "exact", sized(2048)), cx)
+        .await
+        .unwrap();
+}
+
+// Promise: the setting is read at each write, so changing it in a running app changes the next
+// answer with no rebuild.
+#[gpui::test]
+async fn changing_the_setting_in_one_app_changes_the_next_answer(cx: &mut TestAppContext) {
+    let world = World::new(cx, true, &[]);
+    record_limit(cx, 4096);
+    let fields = sized(5000);
+
+    let refused = world
+        .append(append(LOG, "same-id", fields.clone()), cx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        RecordRefusal::TooLarge(too_large_message(5000, DEFAULT_FIELDS_LIMIT))
+    );
+    assert!(world.all_changes().is_empty());
+
+    record_limit(cx, 8192);
+    let receipt = world
+        .append(append(LOG, "same-id", fields.clone()), cx)
+        .await
+        .unwrap();
+    assert_eq!(receipt.seq, 1);
+
+    record_limit(cx, 1024);
+    let refused = world
+        .append(append(LOG, "later", sized(1025)), cx)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        refused,
+        RecordRefusal::TooLarge(too_large_message(1025, 1024))
+    );
+}
+
+// Promise: a hosted job's refusal names the log (as the write filter's `text` gives it) and the
+// sizes, and shows no field value; nothing is written.
+#[gpui::test]
+async fn a_hosted_refusal_names_the_log_and_shows_no_field_value(cx: &mut TestAppContext) {
+    let world = World::new(cx, true, &[]);
+    record_limit(cx, 1024);
+    cx.update(|cx| {
+        bongos_workflow::project_writes::set_write_filter(Arc::new(HidesSecret), cx);
+    });
+    let pad = "p".repeat(2000);
+    let fields = json!({ "note": format!("{SECRET} {pad}"), SECRET: "value-of-the-key" });
+
+    let refused = world
+        .append(append(LOG, "hosted", fields.clone()), cx)
+        .await
+        .unwrap_err();
+
+    let RecordRefusal::TooLarge(message) = &refused else {
+        panic!("{refused:?}");
+    };
+    let size = fields_size(&fields);
+    assert_eq!(
+        message,
+        &format!(
+            "record too large for \"builds\": {size} bytes, limit 1024 (workflows.record_limit_bytes)"
+        )
+    );
+    let shown = cx.update(|cx| bongos_workflow::builtin_records::refusal_text(LOG, &refused, cx));
+    assert_eq!(&shown, message);
+    for hidden in [SECRET, "<secret>", pad.as_str(), "value-of-the-key"] {
+        assert!(!shown.contains(hidden), "{shown}");
+    }
+    assert!(world.all_changes().is_empty());
+}
+
+// Promise: concurrent writers land within RECORD_TRIES, each with its own seq in order (the
+// compare-and-swap on the log), with records far over the default size.
+#[gpui::test]
+async fn five_concurrent_30_kib_appends_land_in_seq_order(cx: &mut TestAppContext) {
+    let world = World::new(cx, false, &[]);
+    record_limit(cx, 65536);
+    let before = world.commits();
+    let mut events = world.repo.landing_events();
+
+    // All five read the empty log and wait for approval at once: each wrote seq 1.
+    let appends: Vec<_> = (1..=5)
+        .map(|n| {
+            let fields = json!({ "writer": n, "pad": "x".repeat(30 * 1024) });
+            world.append(append(LOG, &format!("w{n}"), fields), cx)
+        })
+        .collect();
+    until_waiting(&mut events, 5).await;
+
+    // Approvals open; an append to another log lands and wakes the five held ones.
+    world.approving.store(true, Ordering::SeqCst);
+    world
+        .append(append("wake", "wake-1", json!({})), cx)
+        .await
+        .unwrap();
+    let mut receipts = Vec::new();
+    for append in appends {
+        receipts.push(append.await.unwrap());
+    }
+
+    let mut seqs: Vec<u64> = receipts.iter().map(|receipt| receipt.seq).collect();
+    seqs.sort();
+    assert_eq!(seqs, [1, 2, 3, 4, 5]);
+    let lines = records_of(&world.segment(LOG, now()).unwrap());
+    assert_eq!(
+        lines.iter().map(|line| line.seq).collect::<Vec<_>>(),
+        [1, 2, 3, 4, 5]
+    );
+    for (n, receipt) in receipts.iter().enumerate() {
+        let line = lines.iter().find(|line| line.seq == receipt.seq).unwrap();
+        assert_eq!(line.id, format!("w{}", n + 1));
+        assert_eq!(line.fields["writer"], json!(n + 1));
+        assert_eq!(line.fields["pad"].as_str().unwrap().len(), 30 * 1024);
+    }
+    assert_eq!(world.commits(), before + 6);
+    assert_eq!(world.open_changes(), 0);
 }

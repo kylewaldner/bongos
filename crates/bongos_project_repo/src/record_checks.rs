@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, bail};
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase, Stamp};
-use bongos_project_repo_model::records::{LINE_LIMIT, LogName, MAX_LOGS, RECORD_DIR, RecordLine};
+use bongos_project_repo_model::records::{
+    LogName, MAX_LINE_LIMIT, MAX_LOGS, RECORD_DIR, RecordLine,
+};
 use bongos_project_repo_model::{Author, AuthorKind, author_kind_word};
 use chrono::NaiveDate;
 use futures::FutureExt as _;
@@ -383,9 +385,9 @@ fn appended_line(before: &[u8], after: &[u8], id: &str) -> Result<(), String> {
     if line.contains(&b'\n') {
         return Err("more than one line was added".to_string());
     }
-    if line.len() > LINE_LIMIT {
+    if line.len() > MAX_LINE_LIMIT {
         return Err(format!(
-            "the added line is {} bytes, limit {LINE_LIMIT}",
+            "the added line is {} bytes, limit {MAX_LINE_LIMIT}",
             line.len()
         ));
     }

@@ -621,7 +621,7 @@ set to `false` turns every append and read off, and a record append then fails "
 - **`record-append`** is a built-in step that appends one record to a log. Its `with` keys are
   `name` (the log: 1 to 64 characters of `a-z`, `0-9` and `-`, starting with a letter) and exactly
   one of `fields` (a table) or `json` (a template that renders to a JSON object). The fields may
-  hold at most 4096 bytes; a larger record is refused, and the failure names the log. It answers
+  hold at most `workflows.record_limit_bytes` bytes (65536 by default; 1024 to 1048576); a larger record is refused, and the failure names the log. It answers
   `record`, the `seq` and `at` of the line that landed.
 - **`record-read`** is a built-in step that reads a log back. Its `with` keys are `name` and at
   most one of `last` (the newest n records) or `since` (an RFC 3339 time). It answers `records`,
@@ -2271,6 +2271,27 @@ are all outside the repository clone. Keyed caches are on by default.
 - **Secrets.** A cache path that reaches a secrets path, such as `{home}/.ssh`, is refused when
   the profile loads, because a cache is not scrubbed.
 
+### Run reporting
+
+Three settings are on by default: `github_lanes.run_reporting` (true), `github_lanes.warm_setup`
+(true) and `workflows.record_limit_bytes` (65536). Turn the first two off to go back to the old
+behavior. The generated workflow files change once, when the next push regenerates them
+(`github: regenerate workflows`).
+
+- **Time limits.** A trigger run cut at the job's time limit, by GitHub's `timed_out` or by the job's
+  own deadline a few minutes before it, is filed as one fix item whichever of the trigger and the
+  health pass sees it first, and raises one alert that names the reason.
+- **Failing tests.** A failed checks run's fix item names its failing tests and the slice of the
+  spread each ran in, at most 50; the rest are counted.
+- **`[warm] install`.** The warm job runs this headless install step (no secret, a cleared
+  environment, paths under `$HOME` only) before `run`, so the lanes restore what it installed.
+- **Restores.** A lane places a cache whose path is relative to the clone before it restores the
+  cache. A restore into a clone path that holds no clone yet is held aside while the clone is made
+  and moved back into the clone, so the first checkout keeps the restored output. Under the
+  workspace rule, every other restored path lies outside the project's workspace and `$HOME`.
+- **Record size.** `workflows.record_limit_bytes` is the most bytes one record entry may hold
+  (65536 by default, 1024 to 1048576). A record over it is refused, naming the log and the limit.
+
 ### Hosted self-healing
 
 With self-healing on, a hosted task that stops is never left waiting for a person's computer. Every
@@ -2290,13 +2311,13 @@ off every stop, watcher and trigger behaves as before.
 
   `queue` is required with `enabled`. The queue is declared in `definitions/queues/queues.toml` and
   de-duplicates on the stop's signature; the stops it is filed with name the fields `run`,
-  `workflow`, `task`, `reason`, `class`, `evidence` and `signature`:
+  `workflow`, `task`, `reason`, `class`, `evidence`, `run_name`, `failing_tests` and `signature`:
 
   ```toml
   [[queue]]
   name = "fixes"
   dedupe = "signature"
-  item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text" }, class = { type = "text" }, evidence = { type = "text", optional = true }, signature = { type = "text" } }
+  item = { run = { type = "text", optional = true }, workflow = { type = "text", optional = true }, task = { type = "text", optional = true }, reason = { type = "text" }, class = { type = "text" }, evidence = { type = "text", optional = true }, run_name = { type = "text", optional = true }, failing_tests = { type = "text", optional = true }, signature = { type = "text" } }
   ```
 
   The other keys of `[self_healing]`:

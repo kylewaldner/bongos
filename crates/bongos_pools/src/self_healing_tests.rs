@@ -25,7 +25,7 @@ use crate::self_healing::{
 };
 
 /// A fix queue de-duplicating on `signature`, with the fields a stop is filed with.
-pub(crate) const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { run = { type = \"text\", optional = true }, workflow = { type = \"text\", optional = true }, task = { type = \"text\", optional = true }, reason = { type = \"text\" }, class = { type = \"text\" }, signature = { type = \"text\" }, evidence = { type = \"text\", optional = true } }\ndedupe = \"signature\"\n";
+pub(crate) const FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { run = { type = \"text\", optional = true }, workflow = { type = \"text\", optional = true }, task = { type = \"text\", optional = true }, reason = { type = \"text\" }, class = { type = \"text\" }, signature = { type = \"text\" }, evidence = { type = \"text\", optional = true }, run_name = { type = \"text\", optional = true }, failing_tests = { type = \"text\", optional = true } }\ndedupe = \"signature\"\n";
 
 /// The same queue without `dedupe`.
 const PLAIN_FIXES: &str = "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { reason = { type = \"text\" }, class = { type = \"text\" }, signature = { type = \"text\" } }\n";
@@ -39,6 +39,7 @@ fn stop(run: &str, task: Option<&str>, reason: &str) -> StopFacts {
         class: "task".to_string(),
         source: StopSource::Halt,
         evidence: Some("hosted/evidence-run".to_string()),
+        extra: bongos_hosted_model::healing::StopExtra::default(),
     }
 }
 
@@ -118,6 +119,53 @@ async fn a_stop_files_an_item_with_every_field_and_the_link(_cx: &mut TestAppCon
         ("run-1", "t1", NOW, Some("hosted/evidence-run"))
     );
     assert!(item.is_takeable());
+}
+
+// A time-limit stop writes the run's name and its failing tests (the cut ones as "and N more"),
+// and with a task still writes `task` and links it.
+#[gpui::test]
+async fn a_time_limit_stop_writes_the_run_name_and_failing_tests(_cx: &mut TestAppContext) {
+    let bench = bench();
+    let mut sink = sink(&bench.writer);
+    let lines: Vec<String> = (0..60).map(|n| format!("crate::test_{n}")).collect();
+    let (tests, more) = bongos_hosted_model::healing::cap_tests(&lines);
+    let mut facts =
+        StopFacts::time_limit("77", true, Some("nightly"), Some("t1"), StopSource::Halt);
+    facts.extra.tests = tests;
+    facts.extra.tests_more = more;
+
+    file(&mut sink, &facts);
+
+    let stored = items(&bench.writer);
+    let item = &stored[0];
+    assert_eq!(item.fields["run_name"], "nightly");
+    assert_eq!(item.fields["task"], "t1");
+    assert_eq!(item.fields["signature"], facts.signature());
+    let shown = &item.fields["failing_tests"];
+    assert!(shown.starts_with("crate::test_0\ncrate::test_1\n"));
+    assert!(shown.ends_with("\ncrate::test_49\nand 10 more"), "{shown}");
+    assert_eq!(item.before.len(), 1);
+    assert_eq!(item.before[0].id, "t1");
+    assert!(item.before[0].stopped);
+}
+
+// Lines past the byte bound of the field fold into the "and N more" count.
+#[test]
+fn failing_tests_stay_within_the_field_bound() {
+    let mut facts = stop("r", None, "x");
+    facts.extra.tests = vec!["t".repeat(203); 50];
+    facts.extra.tests_more = 3;
+    let text = crate::self_healing::PoolsStopSink::fields(&facts)
+        .remove("failing_tests")
+        .unwrap();
+    assert!(text.len() < 2600, "{}", text.len());
+    let kept = text.lines().count() - 1;
+    assert_eq!(
+        text.lines().last().unwrap(),
+        format!("and {} more", 53 - kept)
+    );
+    assert!(stop("r", None, "x").extra.tests.is_empty());
+    assert!(!PoolsStopSink::fields(&stop("r", None, "x")).contains_key("failing_tests"));
 }
 
 // A second stop with the same signature folds into the item: one item, two stops, the link once.

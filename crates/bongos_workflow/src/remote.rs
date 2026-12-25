@@ -14,7 +14,7 @@ use crate::WorkflowsSettings;
 use crate::actions::OFF_MESSAGE;
 use crate::engine::WorkflowEngine;
 use crate::lifecycle::{BY_PERSON, Refusal, RunId, StartRequest};
-use bongos_workflow_model::{UnattendedChoice, UnattendedSource};
+use bongos_workflow_model::{FailureReason, UnattendedChoice, UnattendedSource};
 
 /// The commands of the workflow engine a window (or the command line) sends to the writer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -65,7 +65,13 @@ pub struct WorkflowPayload {
     /// `Start` runs unattended (`on`) or attended (`off`) by the starter's choice: the
     /// `--unattended` flag of `bongos run`. `None` is the project's setting.
     pub unattended: Option<OnOff>,
+    /// Why a `Cancel` is asked: `job-time-limit` for the hosted job's deadline. `None` is a
+    /// person's cancel.
+    pub end: Option<String>,
 }
+
+/// The `end` word of a cancel at the hosted job's deadline.
+pub const END_JOB_TIME_LIMIT: &str = "job-time-limit";
 
 /// A yes or no flag as the command line writes it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -293,10 +299,12 @@ pub fn execute(
             .resume(&run, cx)
             .map(|()| "Workflow run resumed".to_string())
             .map_err(refused),
-        WorkflowVerb::Cancel => engine
-            .cancel(&run, cx)
-            .map(|()| "Workflow run cancelled".to_string())
-            .map_err(refused),
+        WorkflowVerb::Cancel => match payload.end.as_deref() {
+            Some(END_JOB_TIME_LIMIT) => engine.cancel_ending(&run, FailureReason::JobTimeLimit, cx),
+            _ => engine.cancel(&run, cx),
+        }
+        .map(|()| "Workflow run cancelled".to_string())
+        .map_err(refused),
         WorkflowVerb::Retry => engine
             .retry(&run, None, payload.fresh, cx)
             .map(|()| "Retrying the failed step".to_string())

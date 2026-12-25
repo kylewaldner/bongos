@@ -2866,6 +2866,10 @@
     // Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
     // several hosted jobs.
     "fan_out_checks": true,
+    // Whether hosted runs report their progress.
+    "run_reporting": true,
+    // Whether a hosted project keeps a warm setup.
+    "warm_setup": true,
     // The headless setup of a hosted project. It names no repository or owner.
     "setup": {
       // Whether the setup runs without a window.
@@ -3012,6 +3016,9 @@
     // Whether a workflow may append to and read the project's record logs. While false, every
     // record append and read is refused "records are off (workflows.records)". On by default.
     "records": true,
+    // The most bytes one record entry may hold. A value outside 1024 to 1048576 is clamped
+    // into that range.
+    "record_limit_bytes": 65536,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
     "run_max_cost_usd": null,

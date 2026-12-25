@@ -704,7 +704,10 @@ impl DetachedBuiltin for ChecksNode {
                 }
             };
             let result = match ended {
-                None => node_result(&results, &records, &decls),
+                None => {
+                    let slice = slice_of(Some(&label), &node_job.key, node_job.items.as_deref());
+                    node_result_in(&results, &records, &decls, slice.as_deref())
+                }
                 Some(Outcome::NoVerdict(summary)) => no_verdict_output(&summary),
                 Some(Outcome::Failed(detail)) => return failed(detail),
             };
@@ -1430,7 +1433,8 @@ impl Worker {
                     .collect()
             })
             .unwrap_or_default();
-        let result = node_result(&job.results, &records, &decls);
+        let slice = slice_of(None, &job.job.key, job.job.items.as_deref());
+        let result = node_result_in(&job.results, &records, &decls, slice.as_deref());
         self.report(&job, Ok(result));
     }
 
@@ -1505,6 +1509,38 @@ pub fn node_result(
     results: &[CheckResult],
     records: &[EvidenceRecord],
     decls: &[CheckDecl],
+) -> Value {
+    node_result_in(results, records, decls, None)
+}
+
+/// The most failing test lines a checks node's output lists; the rest are only counted.
+pub const OUTPUT_TESTS_CAP: usize = 500;
+
+/// The slice a node's failing tests are read in: the detached job's `label`; else the key's
+/// innermost fan-out branch; else the node's items (`with.item` or `with.items`) joined by `, `;
+/// else none.
+pub fn slice_of(label: Option<&str>, key: &NodeKey, items: Option<&[String]>) -> Option<String> {
+    if let Some(label) = label.filter(|label| !label.is_empty()) {
+        return Some(label.to_string());
+    }
+    if let Some((fan, index)) = key.branch.last() {
+        return Some(format!("branch {index} of '{fan}'"));
+    }
+    items
+        .filter(|items| !items.is_empty())
+        .map(|items| items.join(", "))
+}
+
+/// [`node_result`] for a node run in `slice` (see [`slice_of`]). When a check failed, the output
+/// also carries `failing_tests`, one `<check>: <test>` (`<check>: <test> (<slice>)` with a slice)
+/// per failing test of the failed checks' records and their parts, in record order and without
+/// duplicates, at most [`OUTPUT_TESTS_CAP`] of them, and `failing_tests_more` with the count left
+/// out. A node that failed no test writes neither.
+pub fn node_result_in(
+    results: &[CheckResult],
+    records: &[EvidenceRecord],
+    decls: &[CheckDecl],
+    slice: Option<&str>,
 ) -> Value {
     let record_of = |result: &CheckResult| results_record(records, result);
     let cleared_of: Vec<Option<Cleared>> = results
@@ -1638,6 +1674,31 @@ pub fn node_result(
     }
     if !cleared.is_empty() {
         output["cleared"] = json!(cleared);
+    }
+    let mut tests: Vec<String> = Vec::new();
+    for result in results.iter().filter(|r| r.verdict == Verdict::Fail) {
+        let Some(record) = record_of(result) else {
+            continue;
+        };
+        let names = record
+            .failing
+            .iter()
+            .chain(record.parts.iter().flat_map(|part| part.failing.iter()));
+        for name in names {
+            let line = match slice {
+                Some(slice) => format!("{}: {name} ({slice})", record.check),
+                None => format!("{}: {name}", record.check),
+            };
+            if !tests.contains(&line) {
+                tests.push(line);
+            }
+        }
+    }
+    if !tests.is_empty() {
+        let more = tests.len().saturating_sub(OUTPUT_TESTS_CAP);
+        tests.truncate(OUTPUT_TESTS_CAP);
+        output["failing_tests"] = json!(tests);
+        output["failing_tests_more"] = json!(more);
     }
     output
 }

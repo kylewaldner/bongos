@@ -35,17 +35,17 @@ use bongos_project_repo::{
 use bongos_project_repo_model::checks::SIZE_AND_KIND_CHECK;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_project_repo_model::records::{
-    DEFAULT_RETENTION_DAYS, FIELDS_LIMIT, LINE_LIMIT, LogName, MAX_LOGS, RECORD_DIR, RecordLine,
-    RecordsConfig, check_size, expired_segments, fields_size, next_position, segment_path,
+    DEFAULT_RETENTION_DAYS, LogName, MAX_LOGS, RECORD_DIR, RecordLine, RecordsConfig,
+    check_size_with, expired_segments, line_limit, next_position, segment_path,
 };
 use bongos_project_repo_model::{Author, ChangeMeta};
 use bongos_work_model::ProjectFile;
-use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::builtin_records::HOSTED_LOG;
 use bongos_workflow::documents_source::RepoDocumentsSource;
 use bongos_workflow::project_writes::{
     RecordAppend, RecordReceipt, RecordRefusal, RecordSink, RecordsSource,
 };
+use bongos_workflow::{WorkflowsSettings, record_fields_limit};
 use chrono::{DateTime, NaiveDate, SubsecRound as _, Utc};
 use gpui::{App, AsyncApp, Task};
 use serde_json::Value;
@@ -272,10 +272,17 @@ struct Prepared {
     /// What a log line calls the log: its name, or on a hosted job (a write filter is set) the
     /// label [`HOSTED_LOG`], and then no log line carries a field or a reason either.
     label: String,
+    /// The log's name as a refusal shows it: the name, passed through the hosted write filter's
+    /// `text` when one is set.
+    shown: String,
+    /// The `fields` limit (`workflows.record_limit_bytes`) read when the append began; the cap on
+    /// the encoded line follows from it.
+    limit: usize,
 }
 
-/// Refuses an invalid name, fields that are not an object or are too large, and an empty id; the
-/// fields scrubbed by the hosted write filter when one is set.
+/// Refuses an invalid name, fields that are not an object or are too large for
+/// `workflows.record_limit_bytes` (read now), and an empty id; the fields scrubbed by the hosted
+/// write filter when one is set.
 fn prepare(request: RecordAppend, cx: &App) -> Result<Prepared, RecordRefusal> {
     let name = LogName::parse(&request.log).map_err(RecordRefusal::Name)?;
     if !request.fields.is_object() {
@@ -290,15 +297,24 @@ fn prepare(request: RecordAppend, cx: &App) -> Result<Prepared, RecordRefusal> {
         None => name.to_string(),
     };
     // Measured on the fields as given, before any scrubbing, so a local and a hosted job refuse alike.
-    if let Err(reason) = check_size(&name, &request.fields) {
-        match hosted {
-            Some(_) => log::warn!("records: a record of {label} is over its size limit"),
-            None => log::warn!("records: {reason}"),
-        }
-        return Err(RecordRefusal::TooLarge(format!(
-            "{} bytes, limit {FIELDS_LIMIT}",
-            fields_size(&request.fields)
-        )));
+    let limit = record_fields_limit(cx);
+    let shown = match &hosted {
+        Some(filter) => filter.text(name.as_str()),
+        None => name.to_string(),
+    };
+    if let Err(reason) = check_size_with(&name, &request.fields, limit) {
+        // The message names the log and the sizes, never a field.
+        let message = match &hosted {
+            Some(filter) => {
+                log::warn!("records: a record of {label} is over its size limit");
+                filter.text(&reason)
+            }
+            None => {
+                log::warn!("records: {reason}");
+                reason
+            }
+        };
+        return Err(RecordRefusal::TooLarge(message));
     }
     let fields = match &hosted {
         Some(filter) => filter.record_fields(request.fields),
@@ -312,6 +328,8 @@ fn prepare(request: RecordAppend, cx: &App) -> Result<Prepared, RecordRefusal> {
         fields,
         id: request.id,
         label,
+        shown,
+        limit,
     })
 }
 
@@ -468,7 +486,7 @@ async fn try_append(
             change_id,
             receipt,
             subject,
-        }) => land(repo, &change_id, receipt, subject, &append.label, cx).await,
+        }) => land(repo, &change_id, receipt, subject, append, cx).await,
         Err(refusal) => Try::Done(Err(refusal)),
     }
 }
@@ -588,14 +606,16 @@ async fn write_line(
         fields: append.fields.clone(),
     }
     .encode();
-    if line.len() > LINE_LIMIT {
+    let line_cap = line_limit(append.limit);
+    if line.len() > line_cap {
         log::warn!(
-            "records: a record line of {} is {} bytes, limit {LINE_LIMIT}",
+            "records: a record line of {} is {} bytes, limit {line_cap}",
             append.label,
             line.len()
         );
         return Err(RecordRefusal::TooLarge(format!(
-            "line of {} bytes, limit {LINE_LIMIT}",
+            "record too large for \"{}\": line of {} bytes, limit {line_cap}",
+            append.shown,
             line.len()
         )));
     }
@@ -646,7 +666,7 @@ async fn land(
     change_id: &str,
     receipt: RecordReceipt,
     subject: String,
-    label: &str,
+    append: &Prepared,
     cx: &mut AsyncApp,
 ) -> Try {
     let meta = ChangeMeta::new(subject, Author::workflow(RECORDS_WRITER));
@@ -670,7 +690,7 @@ async fn land(
         {
             Try::Lost
         }
-        Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(reasons, label))),
+        Ok(LandingResult::Refused { reasons }) => Try::Done(Err(refusal_of(reasons, append))),
         Ok(LandingResult::NoVerdict { reason }) => {
             Try::Done(Err(RecordRefusal::Unreachable(reason.clone())))
         }
@@ -683,7 +703,8 @@ async fn land(
 /// The refusal of a landing refused for anything but a lost race: the size limit of the segment
 /// is [`RecordRefusal::TooLarge`], the cap on logs [`RecordRefusal::TooManyLogs`], and anything
 /// else (the secrets check, a landing by pull request or without squashing) its own text.
-fn refusal_of(reasons: &[String], label: &str) -> RecordRefusal {
+fn refusal_of(reasons: &[String], append: &Prepared) -> RecordRefusal {
+    let label = append.label.as_str();
     let prefixed = |check: &str| {
         let check = format!("{check}: ");
         reasons.iter().any(|reason| reason.starts_with(&check))
@@ -695,9 +716,10 @@ fn refusal_of(reasons: &[String], label: &str) -> RecordRefusal {
         } else {
             log::warn!("records: {}", reasons.join("; "));
         }
-        return RecordRefusal::TooLarge(
-            "the log's segment for the day is over its size limit".to_string(),
-        );
+        return RecordRefusal::TooLarge(format!(
+            "record too large for \"{}\": the log's segment for the day is over its size limit",
+            append.shown
+        ));
     }
     if prefixed(RECORD_CONFINED_CHECK)
         && reasons

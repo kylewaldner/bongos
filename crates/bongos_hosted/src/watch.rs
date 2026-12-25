@@ -97,6 +97,7 @@ pub fn watch_stop(alert: &WatchAlert) -> StopFacts {
         class: alert.watcher.clone(),
         source: StopSource::Watcher(alert.watcher.clone()),
         evidence: None,
+        extra: bongos_hosted_model::healing::StopExtra::default(),
     }
 }
 

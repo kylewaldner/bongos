@@ -736,6 +736,7 @@ fn a_taskless_branch_clones_and_reads_what_a_task_branch_of_its_repository_does(
         name: name.to_string(),
         url: format!("https://example.com/owner/{name}.git"),
         token_variable: format!("{}_TOKEN", name.to_uppercase()),
+        keep: Vec::new(),
     };
     let repositories = vec![declared("docs"), declared("app")];
     let with_task = FanRequest {

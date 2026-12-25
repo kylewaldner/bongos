@@ -151,6 +151,8 @@ fn enable(on: bool, cx: &mut TestAppContext) {
                 fan_out: false,
                 job_budget: false,
                 fan_out_checks: false,
+                run_reporting: false,
+                warm_setup: false,
                 setup: Default::default(),
             },
             cx,

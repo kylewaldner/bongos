@@ -52,6 +52,44 @@ fn the_size_limit_is_4096_bytes_of_compact_json() {
 }
 
 #[test]
+fn a_project_limit_up_to_1_mib_is_checked_with_its_own_message() {
+    let log = name("runs");
+    let sized = |size: usize| json!({ "k": "x".repeat(size - 8) });
+    assert!(FIELDS_LIMIT_BOUNDS.contains(&1024));
+    assert!(!FIELDS_LIMIT_BOUNDS.contains(&1023));
+    assert!(FIELDS_LIMIT_BOUNDS.contains(&1_048_576));
+    assert!(!FIELDS_LIMIT_BOUNDS.contains(&1_048_577));
+    assert!(FIELDS_LIMIT_BOUNDS.contains(&131_072));
+    assert_eq!(DEFAULT_FIELDS_LIMIT, 4096);
+    assert_eq!(MAX_LINE_LIMIT, 2 * 1_048_576 + 512);
+    assert_eq!(line_limit(4096), 8704);
+    assert!(check_size_with(&log, &sized(65536), 65536).is_ok());
+    assert_eq!(
+        check_size_with(&log, &sized(65537), 65536).unwrap_err(),
+        "record too large for \"runs\": 65537 bytes, limit 65536 (workflows.record_limit_bytes)"
+    );
+}
+
+#[test]
+fn a_line_of_40_kib_decodes_and_one_over_the_largest_line_does_not() {
+    let record = |size: usize| {
+        let mut fields = serde_json::Map::new();
+        fields.insert("k".into(), json!("x".repeat(size)));
+        RecordLine {
+            seq: 1,
+            at: at(2, 3),
+            id: "r1".into(),
+            fields,
+        }
+    };
+    let text = record(40 * 1024).encode();
+    assert!(text.len() > 40 * 1024);
+    assert_eq!(RecordLine::decode(&text).unwrap(), record(40 * 1024));
+    let long = record(MAX_LINE_LIMIT).encode();
+    assert!(RecordLine::decode(&long).is_err());
+}
+
+#[test]
 fn fields_that_are_not_an_object_are_refused() {
     for value in [json!([1]), json!("x"), json!(3), Value::Null] {
         assert!(check_size(&name("runs"), &value).is_err());
@@ -93,7 +131,7 @@ fn a_malformed_line_is_an_error() {
     }
     let long = format!(
         "{{\"seq\":1,\"at\":\"2026-03-02T03:00:00Z\",\"id\":\"{}\",\"fields\":{{}}}}",
-        "a".repeat(LINE_LIMIT)
+        "a".repeat(MAX_LINE_LIMIT)
     );
     assert!(RecordLine::decode(&long).is_err());
 }

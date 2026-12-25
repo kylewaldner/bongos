@@ -931,6 +931,8 @@ pub(crate) struct Inner {
     /// Which part of a hosted project's engines this process is; decides whether the timers are
     /// swept here.
     role: Cell<HostedRole>,
+    /// The hosted run (`BONGOS_HOSTED_RUN_ID`) this engine runs under, when it is a hosted job.
+    pub(crate) hosted_run: RefCell<Option<String>>,
 }
 
 /// The environment variable that names the role of an engine under a runner label.
@@ -1612,6 +1614,7 @@ impl Triggers {
             drained: Cell::new(false),
             stop_gate: RefCell::new(None),
             role: Cell::new(HostedRole::default()),
+            hosted_run: RefCell::new(None),
         }))
     }
 
@@ -1658,6 +1661,11 @@ impl Triggers {
     /// Sets the role of this engine under hosted dispatch; a lane job sweeps no timer.
     pub fn set_hosted_role(&self, role: HostedRole) {
         self.0.role.set(role);
+    }
+
+    /// Sets the hosted run this engine runs under (the job's `BONGOS_HOSTED_RUN_ID`).
+    pub fn set_hosted_run(&self, run: Option<String>) {
+        *self.0.hosted_run.borrow_mut() = run;
     }
 
     pub fn hosted_role(&self) -> HostedRole {

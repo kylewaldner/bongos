@@ -58,7 +58,7 @@ pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
 /// The verbs of the word.
-pub const VERBS: [&str; 14] = [
+pub const VERBS: [&str; 15] = [
     "requirements",
     "status",
     "dispatch",
@@ -71,6 +71,7 @@ pub const VERBS: [&str; 14] = [
     "warm",
     "cache-budget",
     "cache-prune",
+    "cache-place",
     "release",
     "clear-pause",
 ];
@@ -107,6 +108,8 @@ impl Refusal {
 pub struct Loaded {
     /// `github_lanes.enabled`.
     pub enabled: bool,
+    /// `github_lanes.run_reporting`.
+    pub run_reporting: bool,
     /// `definitions/github/github.toml`; the defaults when the project has none.
     pub hosted: HostedSettings,
     pub plan: HostedPlan,
@@ -405,6 +408,10 @@ pub fn answer(
             "github cache-prune {}",
             crate::cache_words::CACHE_PRUNE_PROCESS
         ))),
+        "cache-place" => Err(Refusal::refused(format!(
+            "github cache-place {}",
+            crate::cache_words::CACHE_PLACE_PROCESS
+        ))),
         other => Err(Refusal::usage(format!(
             "github {other} is not a verb; try {}",
             VERBS.join(", ")
@@ -486,6 +493,7 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
     if json {
         let mut doc = serde_json::json!({
             "enabled": loaded.enabled,
+            "run_reporting": loaded.run_reporting,
             "switches": {
                 "dispatch": switches.dispatch,
                 "health_actions": switches.health_actions,

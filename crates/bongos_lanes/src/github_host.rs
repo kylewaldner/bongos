@@ -51,6 +51,7 @@ use bongos_hosted::triggers::{HostedTriggers, TriggerEffects, TriggerSweep};
 use bongos_hosted::verify_job::{RunnerChecks, VerifyInput, run_verify_job};
 use bongos_hosted::watch::WatchSeams;
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::cache_paths::clone_keep_report;
 use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
 use bongos_hosted_model::generate::{ACTIONS_API_ENV, DEFAULT_BRANCH_ENV, GITHUB_TOKEN_ENV};
 use bongos_hosted_model::note::{EndClass, HostedRun};
@@ -117,6 +118,10 @@ fn validate_hosted_folder(path: &std::path::Path, text: &str) -> Vec<Problem> {
             })
             .collect(),
     }
+}
+
+fn run_reporting(cx: &App) -> bool {
+    GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.run_reporting)
 }
 
 fn is_enabled(cx: &App) -> bool {
@@ -833,6 +838,15 @@ pub fn push_branches(triggers_text: &str) -> Vec<bongos_hosted_model::plan::Push
         .collect()
 }
 
+/// The paths of `repository`'s clone that a restored keyed cache holds; a refused path is logged.
+fn lane_clone_keep(plan: &HostedPlan, repository: &str) -> Vec<String> {
+    let (kept, refused) = clone_keep_report(plan, repository);
+    for (path, reason) in refused {
+        log::warn!("github: cache path {path:?} of repository {repository} is not kept: {reason}");
+    }
+    kept
+}
+
 /// `github prepare`: the hosted settings to the observers (the engine-only secrets), the clones
 /// of the declared code repositories under `<state dir>/repositories`, and the credential helper
 /// of the project checkout for the project token.
@@ -870,6 +884,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
                 name: repository.name.clone(),
                 url: repository.url.clone(),
                 token_variable: repository.token.clone(),
+                keep: lane_clone_keep(&loaded.plan, &repository.name),
             })
             .collect();
         let clones = checkouts::prepare(paths::state_dir(), &headless, &repositories)
@@ -1095,6 +1110,7 @@ struct PushTarget {
 }
 
 /// The last run of a task as the give-back read it: what its stop facts are made of.
+#[derive(Clone)]
 pub(crate) struct LastRunRead {
     pub run: String,
     pub workflow: String,
@@ -1104,12 +1120,15 @@ pub(crate) struct LastRunRead {
 /// The facts of the stop a run ended on, from its replayed state: the failure of its end (or
 /// of a step it is held on), and the stop-list item of a blocked step. `None` when the run did
 /// not stop, or its end heals by itself (a lost runner, the job time limit, a cancel, a usage
-/// limit, a stall, an overrun).
+/// limit, a stall, an overrun). With `tests` (the job's scrub, given with
+/// `github_lanes.run_reporting` on) the facts list the failing tests of the run's checks nodes,
+/// each line scrubbed; without it they list none, so a name is never filed unscrubbed.
 pub(crate) fn stop_facts_of(
     task: &str,
     last: &LastRunRead,
+    tests: Option<&Scrub>,
 ) -> Option<bongos_hosted_model::healing::StopFacts> {
-    use bongos_hosted_model::healing::{StopFacts, StopSource};
+    use bongos_hosted_model::healing::{StopExtra, StopFacts, StopSource, cap_tests};
     let state = &last.state;
     if state.cancelled {
         return None;
@@ -1131,6 +1150,13 @@ pub(crate) fn stop_facts_of(
     if StopFacts::is_automatic(&reason) {
         return None;
     }
+    let mut extra = StopExtra::default();
+    if let Some(scrub) = tests {
+        let lines = bongos_workflow_model::failing_tests::of(state);
+        if !lines.is_empty() {
+            (extra.tests, extra.tests_more) = cap_tests(lines.iter().map(|line| scrub.text(line)));
+        }
+    }
     Some(StopFacts {
         run: Some(last.run.clone()),
         workflow: Some(last.workflow.clone()),
@@ -1147,6 +1173,7 @@ pub(crate) fn stop_facts_of(
             "hosted/{}",
             bongos_hosted::evidence::evidence_name(&last.run)
         )),
+        extra,
     })
 }
 
@@ -1162,7 +1189,22 @@ pub fn run_stop_facts(run: &str, cx: &App) -> Option<bongos_hosted_model::healin
         workflow: record.workflow.clone(),
         state: lifecycle.state(run)?,
     };
-    stop_facts_of(&task, &last)
+    stop_facts_of(&task, &last, tests_scrub(cx).as_ref())
+}
+
+/// The scrub the failing tests of a stop are filed through: the job's, with
+/// `github_lanes.run_reporting` on; `None` while it is off or before `github prepare` set the
+/// scrub source, and then no test is filed.
+fn tests_scrub(cx: &App) -> Option<Scrub> {
+    tests_scrub_of(run_reporting(cx), process_scrub)
+}
+
+/// [`tests_scrub`] with the setting `reporting` and the job's `scrub`, asked for only when on.
+pub(crate) fn tests_scrub_of(
+    reporting: bool,
+    scrub: impl FnOnce() -> Result<Scrub, String>,
+) -> Option<Scrub> {
+    reporting.then(|| scrub().ok()).flatten()
 }
 
 /// The newest run of each of `tasks` in the engine's lifecycle, read for the stop facts.
@@ -1236,6 +1278,9 @@ struct HostGiveBack {
     run_id: Option<String>,
     /// The last run of each task, for [`GiveBackSeams::stop_facts`].
     last_runs: BTreeMap<String, LastRunRead>,
+    /// The scrub the stop facts' failing tests go through ([`stop_facts_of`]); `None` with
+    /// `github_lanes.run_reporting` off or no scrub source, and then no test is listed.
+    tests_scrub: Option<Scrub>,
     /// The sink a halted or deferred job's stop is filed through; `None` while self-healing is
     /// off or no sink can be made, and then no stop is filed.
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
@@ -1300,7 +1345,7 @@ impl GiveBackSeams for HostGiveBack {
     }
 
     fn stop_facts(&mut self, task: &str) -> Option<bongos_hosted_model::healing::StopFacts> {
-        stop_facts_of(task, self.last_runs.get(task)?)
+        stop_facts_of(task, self.last_runs.get(task)?, self.tests_scrub.as_ref())
     }
 
     fn files_stops(&self) -> bool {
@@ -1582,6 +1627,7 @@ pub(crate) fn give_back_over(
     held: Result<Option<Held>, String>,
     kept: BTreeMap<String, crate::remote_claims::KeptState>,
     last_runs: BTreeMap<String, LastRunRead>,
+    tests_scrub: Option<Scrub>,
     sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
     triggers: Box<dyn bongos_hosted_model::healing::StopTriggers + Send>,
     evidence: Option<GiveBackEvidence>,
@@ -1604,6 +1650,7 @@ pub(crate) fn give_back_over(
         wants_dispatch: false,
         run_id: None,
         last_runs,
+        tests_scrub,
         sink,
         triggers,
         evidence,
@@ -1648,6 +1695,7 @@ pub(crate) fn record_changed_over(
         wants_dispatch: false,
         run_id: None,
         last_runs: BTreeMap::new(),
+        tests_scrub: None,
         sink: None,
         triggers: Box::new(bongos_hosted_model::healing::NoStopTriggers),
         evidence: None,
@@ -1805,6 +1853,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             (targets, kept)
         });
         let last_runs = cx.update(|cx| last_runs_of(&tasks, cx));
+        let tests_scrub = cx.update(|cx| tests_scrub(cx));
         // Stops are filed only with self-healing on; off, no sink is even asked for.
         let sink = if settings.self_healing.enabled {
             cx.update(|cx| {
@@ -1851,6 +1900,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             pushed: BTreeSet::new(),
             evidence,
             last_runs,
+            tests_scrub,
             remote,
             lane,
             held,
@@ -2242,6 +2292,8 @@ pub(crate) struct EvidenceSource {
     pub last: LastRunRead,
     pub run_toml: Option<std::path::PathBuf>,
     pub events: Option<std::path::PathBuf>,
+    /// Whether the record lists the run's failing tests (`github_lanes.run_reporting`).
+    pub run_reporting: bool,
 }
 
 /// The source of the run `run` in the engine's lifecycle; `None` when the engine does not know it.
@@ -2263,12 +2315,14 @@ fn evidence_source_of(run: &str, cx: &App) -> Option<EvidenceSource> {
         events: lifecycle
             .current_attempt_dir(run)
             .map(|dir| dir.join(bongos_workflow::runtime::EVENTS_FILE)),
+        run_reporting: run_reporting(cx),
     })
 }
 
 /// The plain facts of `source`'s run, read now: its failure (of its end, or of a step it is held
-/// on) and blocked stop item, the text of its `run.toml` and the lines of its events. A file
-/// that cannot be read is empty.
+/// on) and blocked stop item, the text of its `run.toml`, the lines of its events and, with
+/// `github_lanes.run_reporting` on, the failing tests of its checks nodes. A file that cannot be
+/// read is empty.
 pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
     let state = &source.last.state;
     let failure = match &state.ended {
@@ -2301,6 +2355,11 @@ pub(crate) fn evidence_input(source: &EvidenceSource) -> EvidenceInput {
             .filter(|line| !line.trim().is_empty())
             .map(str::to_string)
             .collect(),
+        failing_tests: if source.run_reporting {
+            bongos_workflow_model::failing_tests::of(state)
+        } else {
+            Vec::new()
+        },
     }
 }
 
@@ -2793,6 +2852,26 @@ fn clear_pause(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
     })
 }
 
+/// Whether a run with `state` is live: the engine holds it and it has not ended, as
+/// `run_failure` reads the state. A run the engine does not know (`None`) is not live.
+pub(crate) fn state_is_live(state: Option<&bongos_workflow_model::record::RunState>) -> bool {
+    state.is_some_and(|state| state.ended.is_none())
+}
+
+/// Whether the engine holds run `run` and it has not ended.
+pub fn run_is_live(run: &str, cx: &App) -> bool {
+    let Some(engine) = cx.try_global::<bongos_workflow::WorkflowEngine>() else {
+        return false;
+    };
+    let state = engine.lifecycle().state(run);
+    state_is_live(state.as_ref())
+}
+
+/// The answer of `github run-live`: the message is `{"live": <bool>}`.
+fn run_live_answer(run: &str, cx: &App) -> Value {
+    json!({ "message": json!({ "live": run_is_live(run, cx) }).to_string() })
+}
+
 /// `github cancel-check`: whether `hosted/cancel-<run id>` of this job's hosted run exists, read
 /// fresh from the remote. The answer's message is `{"cancel": <bool>}`. When it exists, the fans
 /// this job placed are ended too ([`crate::fan_seam::FanSeam::cancel_all_now`]); what of that
@@ -3120,6 +3199,9 @@ pub(crate) struct HostHealth {
     pub(crate) project: String,
     /// The hosted setting `approvals.unattended`, which decides which stops only a person can answer.
     pub(crate) unattended_approvals: bool,
+    /// The user setting `github_lanes.run_reporting`: a run at the job time limit is one stop,
+    /// whichever step sees it first.
+    pub(crate) run_reporting: bool,
     /// The sink the step's stops are filed through; `None` while self-healing is off or no sink
     /// can be made, and then no stop is filed.
     pub(crate) sink: Option<Box<dyn bongos_hosted_model::healing::StopSink + Send>>,
@@ -3164,7 +3246,8 @@ pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::En
 /// Every item of a fix queue's record `body`, as the needs of the alert sync read them: named
 /// `<queue>#<seq>` as [`ended_items_of`] names them, with its state, repair depth (1 for a first
 /// repair), whether only a person may take it, the tasks it holds, its last failure's reason
-/// (else why it ended) and how many stops it gathered.
+/// (else why it ended), the reason of the stop it was filed for (its `reason` field) and how many
+/// stops it gathered.
 pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
     use bongos_hosted::alert_needs::{FixItem, FixState};
     use bongos_pools_model::{ItemState, LinkKind};
@@ -3198,7 +3281,10 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
                     .map(|failure| failure.reason.clone())
                     .or_else(|| item.ended.as_ref().map(|ended| ended.why.clone()))
                     .unwrap_or_default(),
+                stop_reason: item.fields.get("reason").cloned().unwrap_or_default(),
                 stops: healing.count.max(healing.stops.len() as u32),
+                run: item.fields.get("run").cloned(),
+                run_name: item.fields.get("run_name").cloned(),
             }
         })
         .collect())
@@ -3281,6 +3367,10 @@ impl HealthSeams for HostHealth {
 
     fn person_must_act(&self, facts: &bongos_hosted_model::healing::StopFacts) -> bool {
         facts.person_must_act(self.unattended_approvals).is_some()
+    }
+
+    fn reports_time_limits(&self) -> bool {
+        self.run_reporting
     }
 
     fn read_fresh(&mut self, keys: &[RecordKey]) -> Result<Records, String> {
@@ -4391,6 +4481,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                     name: repository.name.clone(),
                     url: repository.url.clone(),
                     token_variable: repository.token.clone(),
+                    keep: Vec::new(),
                 })
                 .collect(),
             self_healing: loaded.hosted.self_healing.clone(),
@@ -4455,6 +4546,9 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                 targets,
                 project: project.clone(),
                 unattended_approvals: loaded.hosted.approvals.unattended,
+                run_reporting: cx.update(|cx| {
+                    GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.run_reporting)
+                }),
                 sink: health_sink,
                 retry: remote.retry,
                 executor: cx.background_executor().clone(),
@@ -4520,6 +4614,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let alert_call = options.call.clone();
         let alert_now = options.now;
         let alert_settings = loaded.hosted.clone();
+        let alert_time_limits = seams.health.run_reporting;
         let alert_plan = loaded.plan.clone();
         let alert_origin = loaded.options.project_repository.clone();
         let alert_project = project.clone();
@@ -4563,6 +4658,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                         project_repository: alert_origin.as_ref(),
                         report: &report,
                         read: &fix_items_of,
+                        time_limits: alert_time_limits,
                     })
                 };
                 (report, warm_runs, lines)
@@ -4655,6 +4751,8 @@ pub(crate) struct AfterPass<'a> {
     pub(crate) report: &'a bongos_hosted::dispatch::PassReport,
     /// Reads the items of the fix queue's record body ([`fix_items_of`]).
     pub(crate) read: &'a dyn Fn(&str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String>,
+    /// Whether a run at the job time limit is reported (`github_lanes.run_reporting`).
+    pub(crate) time_limits: bool,
 }
 
 /// The alert sync after a pass: with alerts on, the needs of the pass's read are collected, the
@@ -4872,6 +4970,7 @@ impl NeedInputsOwned<'_> {
             // A pass cut short (a rate limit) planned with a default plan over a partial listing.
             runs_complete: report.failure.is_none(),
             watch_complete: report.seams.watch_complete(),
+            time_limits: self.after.time_limits,
         }
     }
 }
@@ -5486,7 +5585,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
-/// `github cache-key`, `cache-budget` and `cache-prune`: what the keys of a profile's keyed caches are read from
+/// `github cache-key`, `cache-budget`, `cache-prune` and `cache-place`: what the keys of a profile's keyed caches are read from
 /// ([`bongos_hosted::cache_words::KeyRequest`]), taken from the plan. The calling process reads
 /// the tree with the warm repository's token and writes the step's output file from its own
 /// environment: this host may serve several steps and holds neither. A plan that does not load
@@ -5570,7 +5669,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             };
             return verify_job(repo, nonce, cx);
         }
-        "cache-key" | "cache-budget" | "cache-prune" => {
+        "cache-key" | "cache-budget" | "cache-prune" | "cache-place" => {
             let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
                 return Task::ready(Err(anyhow!("github {verb} names no profile")));
             };
@@ -5588,6 +5687,12 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         "evidence" => return evidence_read(repo, payload, cx),
         "healing" => return healing(repo, payload, cx),
         "cancel-check" => return cancel_check(repo, cx),
+        "run-live" => {
+            let Some(run) = payload["run"].as_str() else {
+                return Task::ready(Err(anyhow!("github run-live names no run")));
+            };
+            return Task::ready(Ok(run_live_answer(run, cx)));
+        }
         "release" => return release_task(repo, payload, cx),
         "clear-pause" => return clear_pause(repo, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
@@ -5596,9 +5701,21 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
         _ => {}
     }
     let limits = api_limits(cx);
+    let reporting = run_reporting(cx);
     let budget = job_budget(cx);
     cx.background_spawn(async move {
-        let message = match run(&repo, &verb, &args, true, limits, budget, unix_now()).await {
+        let message = match run(
+            &repo,
+            &verb,
+            &args,
+            true,
+            reporting,
+            limits,
+            budget,
+            unix_now(),
+        )
+        .await
+        {
             Ok(message) => message,
             // A report that found something failing: the text is the answer, the code its exit.
             Err(refusal) if refusal.report => {
@@ -5618,7 +5735,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, release or clear-pause",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, release or clear-pause",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;
@@ -5629,30 +5746,42 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         Err(error) => return Task::ready(Err(error)),
     };
     let limits = api_limits(cx);
+    let reporting = run_reporting(cx);
     let budget = job_budget(cx);
     cx.background_spawn(async move {
-        run(&repo, &verb, &rest, true, limits, budget, unix_now())
-            .await
-            .map_err(|refusal| {
-                anyhow::Error::new(if refusal.report {
-                    ReadExit {
-                        code: refusal.code,
-                        stdout: refusal.message,
-                        stderr: String::new(),
-                    }
-                } else {
-                    ReadExit::message(refusal.code, refusal.message)
-                })
+        run(
+            &repo,
+            &verb,
+            &rest,
+            true,
+            reporting,
+            limits,
+            budget,
+            unix_now(),
+        )
+        .await
+        .map_err(|refusal| {
+            anyhow::Error::new(if refusal.report {
+                ReadExit {
+                    code: refusal.code,
+                    stdout: refusal.message,
+                    stderr: String::new(),
+                }
+            } else {
+                ReadExit::message(refusal.code, refusal.message)
             })
+        })
     })
 }
 
 /// Answers `verb` for `repo`: the authority first, then what the verb reads.
+#[allow(clippy::too_many_arguments)]
 async fn run(
     repo: &ProjectRepo,
     verb: &str,
     args: &[String],
     enabled: bool,
+    run_reporting: bool,
     limits: bongos_hosted::requirements_api::ApiLimits,
     budget: bool,
     now: u64,
@@ -5665,6 +5794,7 @@ async fn run(
             report: false,
         })?;
         loaded.limits = limits;
+        loaded.run_reporting = run_reporting;
         Some(loaded)
     } else {
         None
@@ -5830,14 +5960,26 @@ impl std::error::Error for PlanBuildError {}
 /// stays `unknown`. With `budget` (`github_lanes.job_budget`) the plan's caps are the derived
 /// ones, so the files set up writes and the ones verify expects agree under the budget.
 pub async fn load(repo: &ProjectRepo, enabled: bool, budget: bool) -> Result<Loaded> {
-    load_at(repo, enabled, budget, unix_now(), None).await
+    load_warm(repo, enabled, budget, false).await
 }
 
-/// [`load`] with the caller's clock and the alerts record read from the shared state, if any.
+/// [`load`] with the plan's `warm_setup` set from `github_lanes.warm_setup`, which the caller
+/// reads from the settings.
+pub async fn load_warm(
+    repo: &ProjectRepo,
+    enabled: bool,
+    budget: bool,
+    warm_setup: bool,
+) -> Result<Loaded> {
+    load_at(repo, enabled, budget, warm_setup, unix_now(), None).await
+}
+
+/// [`load_warm`] with the caller's clock and the alerts record read from the shared state, if any.
 pub async fn load_at(
     repo: &ProjectRepo,
     enabled: bool,
     budget: bool,
+    warm_setup: bool,
     now: u64,
     alerts_record: Option<&bongos_hosted_model::alerts::AlertsRecord>,
 ) -> Result<Loaded> {
@@ -5871,7 +6013,8 @@ pub async fn load_at(
     let profiles = profiles_at(repo, &commit).await?;
     let plan = HostedPlan::build_with_budget(&project, &hosted, &lanes, &profiles, budget)
         .map_err(PlanBuildError)?
-        .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await));
+        .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await))
+        .with_warm_setup(warm_setup);
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo
@@ -5901,6 +6044,7 @@ pub async fn load_at(
     let alerts = bongos_hosted::github_words::AlertsView::build(&hosted.alerts, alerts_record);
     Ok(Loaded {
         enabled,
+        run_reporting: false,
         hosted,
         plan,
         options,

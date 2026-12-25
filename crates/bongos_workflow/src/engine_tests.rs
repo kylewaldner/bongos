@@ -104,6 +104,49 @@ fn the_loop_carries_a_one_node_run_to_its_end_and_checks_its_todo(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_cancel_with_an_end_notes_its_reason_and_one_without_notes_none(cx: &mut TestAppContext) {
+    let world = World::new();
+    let linked = attached(&world, sleeping_runner(), cx);
+    let limited = linked.start(with_workflow("single"), cx);
+    let payload = |run: &str, end: Option<&str>| crate::WorkflowPayload {
+        run: Some(run.to_string()),
+        end: end.map(str::to_string),
+        ..Default::default()
+    };
+
+    let answer = cx.update(|cx| {
+        crate::remote::execute(
+            crate::remote::WorkflowVerb::Cancel,
+            payload(&limited, Some("job-time-limit")),
+            false,
+            cx,
+        )
+    });
+    assert_eq!(answer, Ok("Workflow run cancelled".to_string()));
+    advance(cx, 2);
+    assert_eq!(linked.status(&limited), RunStatus::Cancelled);
+    assert_eq!(
+        linked.engine.cancel_reason(&limited),
+        Some(FailureReason::JobTimeLimit)
+    );
+
+    // A person's cancel is today's cancel: no reason is noted.
+    let plain = linked.start(with_workflow("single"), cx);
+    let answer = cx.update(|cx| {
+        crate::remote::execute(
+            crate::remote::WorkflowVerb::Cancel,
+            payload(&plain, None),
+            false,
+            cx,
+        )
+    });
+    assert_eq!(answer, Ok("Workflow run cancelled".to_string()));
+    advance(cx, 2);
+    assert_eq!(linked.status(&plain), RunStatus::Cancelled);
+    assert_eq!(linked.engine.cancel_reason(&plain), None);
+}
+
+#[gpui::test]
 fn quit_stops_the_running_process_before_the_app_goes(cx: &mut TestAppContext) {
     let world = World::new();
     let linked = attached(&world, sleeping_runner(), cx);
@@ -321,6 +364,57 @@ fn the_runs_on_disk_load_once_at_the_first_work_tree(cx: &mut TestAppContext) {
         Err(crate::runtime::RuntimeError::Duplicate(id)) => assert_eq!(id, run),
         other => panic!("expected Duplicate, got {other:?}"),
     }
+}
+
+const FAILING_CHECKS: &str = r#"
+schema = 1
+name = "failing-checks"
+start = "check"
+
+[nodes.check]
+kind = "program"
+use = "checks"
+routes = [
+  { when = { verdict = "pass" }, to = "done" },
+  { when = { verdict = "fail" }, to = "broken" },
+]
+
+[ends.done]
+kind = "success"
+
+[ends.broken]
+kind = "failure"
+reason = "checks failed"
+"#;
+
+#[gpui::test]
+fn a_failed_checks_run_lists_its_failing_tests(cx: &mut TestAppContext) {
+    let world = World::new();
+    write_definition(world.profile(), "failing-checks", FAILING_CHECKS);
+    let run = seed(&world, "failing-checks", |lifecycle, _| {
+        lifecycle.runtime_mut().runner_mut().script(
+            "check",
+            serde_json::json!({
+                "verdict": "fail",
+                "failing": ["test"],
+                "scope": "changed files",
+                "evidence": [],
+                "summary": "one slice failed",
+                "failing_tests": ["check: test (slice)", "check: test (other)"],
+                "failing_tests_more": 3,
+            }),
+        );
+        settle(lifecycle);
+        finish_all(lifecycle);
+    });
+    let linked = linked(&world, FakeRunner::new(), cx);
+    linked.engine.lifecycle().load_runs(&world.tree).unwrap();
+
+    assert_eq!(
+        linked.engine.failing_tests(&run),
+        ["check: test (slice)", "check: test (other)", "and 3 more"]
+    );
+    assert!(linked.engine.failing_tests("no-such-run").is_empty());
 }
 
 /// A project repository value over `folder`; nothing is read from it.

@@ -253,7 +253,8 @@ pub enum RecordRefusal {
     /// The log name is not valid; the text is the rule it broke.
     Name(String),
     /// The fields, the whole line or the log's day segment are over their size limits; the text
-    /// says how far over (`<n> bytes, limit <limit>`).
+    /// is the whole message, naming the log and how far over (`record too large for "<log>":
+    /// <n> bytes, limit <limit> (workflows.record_limit_bytes)`), and never a field value.
     TooLarge(String),
     /// The fields are not a JSON object.
     NotObject,
@@ -271,7 +272,7 @@ impl std::fmt::Display for RecordRefusal {
         match self {
             Self::Off => f.write_str(RECORDS_OFF),
             Self::Name(rule) => f.write_str(rule),
-            Self::TooLarge(detail) => write!(f, "record too large: {detail}"),
+            Self::TooLarge(message) => f.write_str(message),
             Self::NotObject => f.write_str("record fields are not an object"),
             Self::TooManyLogs => write!(f, "too many record logs (at most 100)"),
             Self::Contended => f.write_str("record log is contended, nothing was appended"),

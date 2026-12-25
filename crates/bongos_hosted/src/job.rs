@@ -103,6 +103,10 @@ pub struct JobTiming {
     pub heal_wait: Duration,
     /// `self_healing.enabled`: off, a halt is final at once and no heal is asked about.
     pub self_healing: bool,
+    /// `run_reporting` (`github_lanes.run_reporting`): on, the driver tracks the run its trigger
+    /// started by hand, waits for it before it exits and cancels it with the lane's run. Absent
+    /// reads off.
+    pub run_reporting: bool,
 }
 
 /// How long a halted lane is waited for after its first halted read, with self-healing on, for a
@@ -144,8 +148,19 @@ impl JobTiming {
                     )),
             ),
             self_healing: doc["self_healing"]["enabled"].as_bool().unwrap_or(false),
+            run_reporting: doc["run_reporting"].as_bool().unwrap_or(false),
         }
     }
+}
+
+/// What a trigger job's firing came to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Fired {
+    /// What happened, for the detail file and the job's log (`not fired: ...` when nothing was
+    /// fired).
+    pub text: String,
+    /// The id of the run the trigger started by hand, when the firing started one.
+    pub run: Option<String>,
 }
 
 /// What the driver asks of the engine host. Every method returns the host's answer text, or the
@@ -168,8 +183,13 @@ pub trait JobHost {
     /// Sets the end class of the claim the lane of `kind` holds, so its release writes the note
     /// of `class` ([`crate::finish::mark_end`]).
     fn mark_end(&mut self, kind: &str, class: EndClass) -> Result<String, String>;
-    /// Cancels the workflow run `run`.
-    fn cancel_run(&mut self, run: &str) -> Result<String, String>;
+    /// Cancels the workflow run `run`; `end` is why it ends (the host records it on the run's
+    /// report), `None` a plain cancel. A host that refuses `end` answers an error, and the driver
+    /// then cancels again with `None`.
+    fn cancel_run(&mut self, run: &str, end: Option<EndClass>) -> Result<String, String>;
+    /// Whether the workflow run `run` is live (`github run-live`). The driver counts a failed
+    /// probe as not live.
+    fn run_live(&mut self, run: &str) -> Result<bool, String>;
     /// Asks the host to publish the progress of this engine's live run for `kind`'s lane
     /// ([`crate::progress`]): it writes at most every `progress_seconds`, only when the progress
     /// changed, and never waits for the write budget. Answers what it did, for the detail file.
@@ -193,7 +213,7 @@ pub trait JobHost {
     /// and fires its trigger once ([`crate::triggers::run_firing`]). Answers what happened; a
     /// claim another job won is an answer, not an error. Called once, only for a job started with
     /// a firing, before its lane starts.
-    fn fire_firing(&mut self, firing: &str) -> Result<String, String>;
+    fn fire_firing(&mut self, firing: &str) -> Result<Fired, String>;
     /// The unit the dispatch pass planned for this job's slot (the pick of its start in the pass
     /// record), which the host also hands to the lane so it takes that unit first. Called once,
     /// before the lane starts. `None` when the pass planned none, the record cannot be read, or the
@@ -390,14 +410,19 @@ fn run_started(
             }
         }
     }
+    let mut trigger_run: Option<String> = None;
     if let Some(firing) = &options.firing {
         match host.fire_firing(firing) {
-            Ok(text) => {
+            Ok(Fired { text, run }) => {
                 host.record("firing", &text);
                 if text.starts_with("not fired") {
                     log(&format!("github job: firing: {text}"));
                 } else {
                     log("github job: firing: done (the trigger)");
+                }
+                // The run is tracked in memory only, and only with run reporting on.
+                if timing.run_reporting {
+                    trigger_run = run.filter(|run| !run.is_empty());
                 }
             }
             Err(text) => {
@@ -417,7 +442,8 @@ fn run_started(
     if !start_lanes(host, clock, options, log) {
         return EXIT_NOT_READY;
     }
-    let (code, outcome, pause_until) = watch(host, clock, options, &timing, started, log);
+    let (code, outcome, pause_until) =
+        watch(host, clock, options, &timing, started, trigger_run, log);
     match host.give_back(&options.kind, Caller::End, outcome, pause_until) {
         Ok(text) => {
             host.record("give-back", &text);
@@ -477,9 +503,12 @@ fn watch(
     options: &JobOptions,
     timing: &JobTiming,
     started: Duration,
+    mut trigger_run: Option<String>,
     log: &mut dyn FnMut(&str),
 ) -> (i32, JobOutcome, Option<u64>) {
     let lane = lane_of(&options.kind);
+    // Whether the last probe said the trigger's run is live; the exits wait while it is.
+    let mut trigger_live = false;
     let mut idle_since: Option<Duration> = None;
     let mut stop_sent = false;
     let mut failures = 0;
@@ -517,6 +546,11 @@ fn watch(
                 failures += 1;
                 if failures >= STATUS_FAILURES {
                     log("github job: the lanes' status could not be read; giving up");
+                    if let Some(run) = &trigger_run
+                        && probe_trigger(host, run) == Some(true)
+                    {
+                        cancel_trigger(host, run, Some(EndClass::RunnerLost), log);
+                    }
                     return (EXIT_FAILED, JobOutcome::Ended(EndClass::RunnerLost), None);
                 }
                 clock.sleep(options.poll);
@@ -524,6 +558,15 @@ fn watch(
             }
         };
         let now = clock.now();
+        // The trigger's run, asked about at each tick while it may be live: once it is known
+        // ended it is not asked about again.
+        if let Some(run) = &trigger_run {
+            let probed = probe_trigger(host, run);
+            trigger_live = probed == Some(true);
+            if probed == Some(false) {
+                trigger_run = None;
+            }
+        }
         // The progress of the live run, published by the host when it is due and changed. A
         // failure is recorded and dropped: the next tick publishes the newer state.
         let progress = host.progress(&options.kind).unwrap_or_else(|text| text);
@@ -577,17 +620,26 @@ fn watch(
             };
             if let Some((class, until)) = early {
                 ended = Some((class, until));
+                let live_trigger = trigger_run.as_deref().filter(|_| trigger_live);
                 end_work(
                     host,
                     options,
                     &doc,
                     &lane,
                     class,
-                    given_back_seen,
-                    stop_sent,
+                    EndWork {
+                        given_back: given_back_seen,
+                        stop_sent,
+                        live_trigger,
+                        send_end: timing.run_reporting,
+                    },
                     log,
                 );
                 stop_sent = true;
+                // The trigger's run was cancelled with the lane's: the exits do not wait for it
+                // (the job's deadline bounds every wait).
+                trigger_run = None;
+                trigger_live = false;
             }
         }
         // A halted lane whose run has a heal in flight stays busy until the heal ends, the heal
@@ -628,6 +680,8 @@ fn watch(
             log(&format!("github job: lane {lane} is {}", view.word()));
             last = Some(view);
         }
+        // The exits wait while the trigger's run is live, until the work is ended early.
+        let waiting = trigger_live && ended.is_none();
         let reason = match view {
             LaneView::Halted => {
                 halted = true;
@@ -638,13 +692,18 @@ fn watch(
                 if !stop_sent {
                     // At rest without being asked: stop it anyway, so nothing new starts.
                     send_stop(host, "the lane is at rest", log);
+                    stop_sent = true;
                 }
-                let code = if halted { EXIT_FAILED } else { EXIT_AT_REST };
-                return outcome(code, halted, ended);
+                if !waiting {
+                    let code = if halted { EXIT_FAILED } else { EXIT_AT_REST };
+                    return outcome(code, halted, ended);
+                }
+                None
             }
             LaneView::Idle => {
                 let since = *idle_since.get_or_insert(now);
-                (now.saturating_sub(since) >= timing.idle_exit).then_some("the lane is idle")
+                (!waiting && now.saturating_sub(since) >= timing.idle_exit)
+                    .then_some("the lane is idle")
             }
             LaneView::Busy | LaneView::Starting | LaneView::Healing => {
                 idle_since = None;
@@ -661,10 +720,19 @@ fn watch(
         {
             stop_sent = true;
             if !send_stop(host, reason, log) {
+                if let Some(run) = trigger_run.as_deref().filter(|_| trigger_live) {
+                    // Nothing else ends the trigger's run: the host is about to stop under it.
+                    cancel_trigger(
+                        host,
+                        run,
+                        ended.is_none().then_some(EndClass::RunnerLost),
+                        log,
+                    );
+                }
                 return outcome(EXIT_FAILED, halted, ended);
             }
         }
-        if stop_sent && matches!(view, LaneView::Halted | LaneView::Paused) {
+        if stop_sent && !waiting && matches!(view, LaneView::Halted | LaneView::Paused) {
             // A halted or paused lane keeps its state after the stop: it is at rest.
             let code = if halted { EXIT_FAILED } else { EXIT_AT_REST };
             return outcome(code, halted, ended);
@@ -693,6 +761,18 @@ fn lane_entry<'a>(doc: &'a Value, lane: &str) -> Option<&'a Value> {
         .find(|entry| entry["id"].as_str() == Some(lane))
 }
 
+/// What [`end_work`] knows besides the lane and the class.
+struct EndWork<'a> {
+    /// The early end is the run's own give-back ([`GIVE_BACK_KEY`]).
+    given_back: bool,
+    /// `lanes stop` was sent already.
+    stop_sent: bool,
+    /// The trigger's run when the last probe said it is live.
+    live_trigger: Option<&'a str>,
+    /// Run reporting is on: a time-limit cancel names its `end`.
+    send_end: bool,
+}
+
 /// The class the lane's run gives its task back with ([`GIVE_BACK_KEY`]), when it does; a class
 /// word not known is no give-back.
 fn given_back_class(doc: &Value, lane: &str) -> Option<EndClass> {
@@ -703,23 +783,22 @@ fn given_back_class(doc: &Value, lane: &str) -> Option<EndClass> {
 /// The job's work ended early, at its deadline (`JobTimeLimit`), at a usage limit of its run
 /// (`UsageLimit`), at a cancel record (`Cancelled`) or at its run's own give-back (`given_back`,
 /// with the class the run named): `class` is set for the claim's release, the lane's live run
-/// (as `doc` shows it) is cancelled and the lane stopped, so it comes to rest and the job's
-/// give-back follows. A given-back run's cancel ends it as given back, after the class is set
-/// and before the claim is released. A step the host refuses is recorded; the give-back still
-/// runs.
-#[allow(clippy::too_many_arguments)]
+/// (as `doc` shows it) and the trigger's live run are cancelled and the lane stopped, so it comes
+/// to rest and the job's give-back follows. A given-back run's cancel ends it as given back,
+/// after the class is set and before the claim is released. With run reporting on, the cancels
+/// of the job's own time limit name it as their end; the others are plain cancels. A step the
+/// host refuses is recorded; the give-back still runs.
 fn end_work(
     host: &mut dyn JobHost,
     options: &JobOptions,
     doc: &Value,
     lane: &str,
     class: EndClass,
-    given_back: bool,
-    stop_sent: bool,
+    more: EndWork<'_>,
     log: &mut dyn FnMut(&str),
 ) {
     let (step, stop_reason) = match class {
-        _ if given_back => ("give back", "the lane's run gives its task back"),
+        _ if more.given_back => ("give back", "the lane's run gives its task back"),
         EndClass::UsageLimit => ("usage limit", "the lane's run reached a usage limit"),
         EndClass::Cancelled => ("cancel request", "a cancel record names this run"),
         _ => ("time limit", "the job's time is up"),
@@ -731,15 +810,20 @@ fn end_work(
             log(&format!("github job: the {step} class could not be set"));
         }
     }
-    if !stop_sent {
+    if !more.stop_sent {
         send_stop(host, stop_reason, log);
+    }
+    let end =
+        (more.send_end && !more.given_back && class == EndClass::JobTimeLimit).then_some(class);
+    if let Some(run) = more.live_trigger {
+        cancel_trigger(host, run, end, log);
     }
     let run = lane_entry(doc, lane)
         .and_then(|entry| entry["run"].as_str())
         .filter(|run| !run.is_empty())
         .map(str::to_string);
     if let Some(run) = run {
-        match host.cancel_run(&run) {
+        match cancel_with_end(host, &run, end) {
             Ok(text) => {
                 host.record("cancel", &text);
                 log("github job: the lane's live run was cancelled");
@@ -748,6 +832,52 @@ fn end_work(
                 host.record("cancel", &text);
                 log("github job: the lane's live run could not be cancelled");
             }
+        }
+    }
+}
+
+/// Cancels `run` naming `end`; a host that refuses the `end` is asked again for a plain cancel.
+fn cancel_with_end(
+    host: &mut dyn JobHost,
+    run: &str,
+    end: Option<EndClass>,
+) -> Result<String, String> {
+    match host.cancel_run(run, end) {
+        Err(text) if end.is_some() => {
+            host.record("cancel", &text);
+            host.cancel_run(run, None)
+        }
+        other => other,
+    }
+}
+
+/// Cancels the trigger's run; a failure is recorded and the job goes on.
+fn cancel_trigger(
+    host: &mut dyn JobHost,
+    run: &str,
+    end: Option<EndClass>,
+    log: &mut dyn FnMut(&str),
+) {
+    match cancel_with_end(host, run, end) {
+        Ok(text) => {
+            host.record("cancel trigger run", &text);
+            log("github job: the trigger's live run was cancelled");
+        }
+        Err(text) => {
+            host.record("cancel trigger run", &text);
+            log("github job: the trigger's live run could not be cancelled");
+        }
+    }
+}
+
+/// Whether `run` is live, `None` when the probe failed (recorded; a failed probe counts as not
+/// live).
+fn probe_trigger(host: &mut dyn JobHost, run: &str) -> Option<bool> {
+    match host.run_live(run) {
+        Ok(live) => Some(live),
+        Err(text) => {
+            host.record("run live", &text);
+            None
         }
     }
 }

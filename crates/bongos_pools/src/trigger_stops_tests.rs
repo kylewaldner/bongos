@@ -48,6 +48,56 @@ pub(crate) fn set_project_writes(cx: &mut TestAppContext, on: bool) {
     });
 }
 
+/// Sets `github_lanes.run_reporting` in the settings the gates read (after
+/// [`set_project_writes`] made the store).
+pub(crate) fn set_run_reporting(cx: &mut TestAppContext, on: bool) {
+    cx.update(|cx| {
+        if bongos_project_repo::GithubLanesSettings::try_get(cx).is_none() {
+            bongos_project_repo::GithubLanesSettings::register(cx);
+        }
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.github_lanes.get_or_insert_default().run_reporting = Some(on);
+            });
+        });
+    });
+}
+
+/// Makes the stop sink a recording one that fails while `fail` is set.
+pub(crate) fn set_switch_sink(
+    seen: &Seen,
+    fail: &Arc<std::sync::atomic::AtomicBool>,
+    cx: &mut TestAppContext,
+) {
+    let (seen, fail) = (seen.clone(), fail.clone());
+    cx.update(|cx| {
+        bongos_lanes::github_host::set_stop_sink(
+            Rc::new(move |_, _, _, _| {
+                Some(Box::new(SwitchSink {
+                    seen: seen.clone(),
+                    fail: fail.clone(),
+                }) as Box<dyn StopSink + Send>)
+            }),
+            cx,
+        )
+    });
+}
+
+struct SwitchSink {
+    seen: Seen,
+    fail: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl StopSink for SwitchSink {
+    fn file(&mut self, stop: &StopFacts) -> Result<Filed, String> {
+        Recording {
+            seen: self.seen.clone(),
+            fail: self.fail.load(std::sync::atomic::Ordering::SeqCst),
+        }
+        .file(stop)
+    }
+}
+
 /// Makes the stop sink a recording one into `seen`, and counts the sinks asked for, with the
 /// project each was asked for.
 pub(crate) fn set_recording_sink(seen: &Seen, cx: &mut TestAppContext) -> Arc<Mutex<Vec<String>>> {
@@ -97,6 +147,7 @@ fn gate(seen: &Seen, healing: bool, project_writes: bool, fail: bool) -> StopGat
             }) as Box<dyn StopSink + Send>
         }),
         project_writes,
+        time_limits: false,
     }
 }
 
@@ -108,6 +159,9 @@ fn failed(run: &str, failure: &str) -> FailedRun {
         failure: Some(failure.to_string()),
         trigger: "nightly".to_string(),
         lane_claimed: false,
+        hosted_run: None,
+        time_limits: false,
+        tests: Vec::new(),
     }
 }
 
@@ -290,22 +344,37 @@ fn the_hosted_pass_files_its_own_failed_trigger_run_once() {
     let own = BTreeSet::from([1, 3]);
     let mut done = BTreeSet::new();
 
-    let filed = file_failed_pass_runs(&runs, &own, &mut done, "nightly", || {
-        gate(&seen, true, true, false)
-    });
+    let filed = file_failed_pass_runs(
+        &runs,
+        &own,
+        &mut done,
+        &mut BTreeSet::new(),
+        "nightly",
+        || gate(&seen, true, true, false),
+    );
     assert_eq!(filed.len(), 1);
-    let again = file_failed_pass_runs(&runs, &own, &mut done, "nightly", || {
-        gate(&seen, true, true, false)
-    });
+    let again = file_failed_pass_runs(
+        &runs,
+        &own,
+        &mut done,
+        &mut BTreeSet::new(),
+        "nightly",
+        || gate(&seen, true, true, false),
+    );
     assert!(again.is_empty(), "once per run");
     let recorded = seen.lock().unwrap().clone();
     assert_eq!(recorded.len(), 1);
     assert_eq!(recorded[0].run.as_deref(), Some("1"));
 
     let mut other = BTreeSet::new();
-    let off = file_failed_pass_runs(&runs, &own, &mut other, "nightly", || {
-        gate(&seen, true, false, false)
-    });
+    let off = file_failed_pass_runs(
+        &runs,
+        &own,
+        &mut other,
+        &mut BTreeSet::new(),
+        "nightly",
+        || gate(&seen, true, false, false),
+    );
     assert!(off.is_empty(), "project writes off");
 }
 
@@ -365,4 +434,267 @@ fn the_commit_hosted_settings_are_read_from_the_github_file() {
     assert_eq!(on.self_healing.queue.as_deref(), Some("fixes"));
     assert!(crate::participant::hosted_settings_of(None).is_none());
     assert!(crate::participant::hosted_settings_of(Some("schema = [")).is_none());
+}
+
+fn limited(failure: &str) -> FailedRun {
+    FailedRun {
+        time_limits: true,
+        hosted_run: Some("77".to_string()),
+        ..failed("r", failure)
+    }
+}
+
+// With the setting on a time limit is a stop about the hosted run; every other automatic reason
+// still is not, and a lane's claim still leaves those to the give-back.
+#[test]
+fn only_the_time_limit_is_filed_among_the_automatic_reasons() {
+    let facts = stop_facts(&limited("job time limit reached")).unwrap();
+    assert_eq!(
+        facts.reason,
+        bongos_hosted_model::healing::TIME_LIMIT_REASON
+    );
+    assert_eq!(facts.extra.subject.as_deref(), Some("hosted-run:77"));
+    let mut plain = limited("job-time-limit");
+    plain.hosted_run = None;
+    assert_eq!(
+        stop_facts(&plain).unwrap().extra.subject.as_deref(),
+        Some("run:r")
+    );
+    let mut claimed = limited("job time limit");
+    claimed.lane_claimed = true;
+    assert!(stop_facts(&claimed).is_some(), "a lane never files it");
+    for failure in ["cancelled", "usage limit", "runner lost", "stalled"] {
+        assert!(stop_facts(&limited(failure)).is_none(), "{failure}");
+        let mut claimed = limited(failure);
+        claimed.lane_claimed = true;
+        assert!(stop_facts(&claimed).is_none(), "{failure}");
+    }
+}
+
+// With the setting off a time limit is not filed.
+#[test]
+fn a_time_limit_is_not_filed_with_the_setting_off() {
+    let mut off = limited("job time limit reached");
+    off.time_limits = false;
+    assert!(stop_facts(&off).is_none());
+}
+
+/// A write filter that reads any word starting `sk-` as a secret.
+struct SecretFilter;
+
+impl bongos_workflow::project_writes::HostedWriteFilter for SecretFilter {
+    fn document_content(&self, content: String) -> String {
+        content
+    }
+
+    fn text(&self, text: &str) -> String {
+        text.split(' ')
+            .map(|word| {
+                if word.starts_with("sk-") {
+                    "<secret>"
+                } else {
+                    word
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+}
+
+/// A failed run of the bench reporting `names` as failing tests, with `run_reporting` as given.
+fn failed_with_tests(
+    names: Vec<String>,
+    reporting: bool,
+    filter: bool,
+    cx: &mut TestAppContext,
+) -> Vec<StopFacts> {
+    set_project_writes(cx, true);
+    set_run_reporting(cx, reporting);
+    if filter {
+        cx.update(|cx| {
+            bongos_workflow::project_writes::set_write_filter(Arc::new(SecretFilter), cx)
+        });
+    }
+    let seen = Seen::default();
+    let (bench, run) = bench_with_gate(true, true, &seen, cx);
+    bench.engine.set_failing_tests(&run, names);
+    fail_run(&bench, &run, cx);
+    let filed = seen.lock().unwrap().clone();
+    filed
+}
+
+fn names(count: usize) -> Vec<String> {
+    (0..count)
+        .map(|at| format!("check: test (slice {at})"))
+        .collect()
+}
+
+#[gpui::test]
+fn a_failed_checks_run_files_its_failing_tests(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(names(2), true, false, cx);
+    assert_eq!(filed.len(), 1);
+    assert_eq!(
+        filed[0].extra.tests,
+        ["check: test (slice 0)", "check: test (slice 1)"]
+    );
+    assert_eq!(filed[0].extra.tests_more, 0);
+}
+
+#[gpui::test]
+fn a_hosted_job_filters_secrets_out_of_the_test_names(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(
+        vec![
+            "check: sk-live-abc123".to_string(),
+            "check: plain".to_string(),
+        ],
+        true,
+        true,
+        cx,
+    );
+    assert_eq!(filed[0].extra.tests, ["check: <secret>", "check: plain"]);
+}
+
+#[gpui::test]
+fn a_local_run_stores_the_test_names_as_given(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(vec!["check: sk-live-abc123".to_string()], true, false, cx);
+    assert_eq!(filed[0].extra.tests, ["check: sk-live-abc123"]);
+}
+
+#[gpui::test]
+fn seventy_test_names_give_fifty_and_twenty_more(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(names(70), true, false, cx);
+    assert_eq!(filed[0].extra.tests, names(50));
+    assert_eq!(filed[0].extra.tests_more, 20);
+}
+
+#[gpui::test]
+fn run_reporting_off_adds_no_test_field(cx: &mut TestAppContext) {
+    let filed = failed_with_tests(names(3), false, false, cx);
+    assert_eq!(filed.len(), 1);
+    assert!(filed[0].extra.tests.is_empty());
+    assert!(filed[0].extra.is_empty());
+}
+
+/// A bench whose triggers run under a hosted job (`role`) of the hosted run 77, with the gate's
+/// `time_limits` as given.
+fn hosted_bench(
+    role: crate::HostedRole,
+    time_limits: bool,
+    seen: &Seen,
+    cx: &mut TestAppContext,
+) -> (Bench, String) {
+    set_project_writes(cx, true);
+    set_run_reporting(cx, time_limits);
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    let source: StopGateSource = Rc::new({
+        let seen = seen.clone();
+        move |_| gate(&seen, true, true, false)
+    });
+    bench.triggers.set_stop_gate(source);
+    cx.update(|cx| bench.triggers.observe_runs(cx));
+    bench.at(hours(3));
+    bench.sweep(cx);
+    let run = bench.last_run("nightly");
+    // The role is set after the sweep: a lane job sweeps no timer.
+    bench.triggers.set_hosted_role(role);
+    bench.triggers.set_hosted_run(Some("77".to_string()));
+    (bench, run)
+}
+
+fn cancel_run(
+    bench: &Bench,
+    run: &str,
+    reason: Option<bongos_workflow_model::FailureReason>,
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| bench.engine.cancel_naming(run, reason, cx));
+    cx.run_until_parked();
+}
+
+// A trigger run cancelled with the job time limit is filed as the hosted run's time-limit stop,
+// for a lane's job too, whose give-back never files an automatic reason.
+#[gpui::test]
+fn a_time_limit_cancel_of_a_trigger_run_is_filed_as_the_hosted_run(cx: &mut TestAppContext) {
+    use bongos_workflow_model::FailureReason;
+    for role in [crate::HostedRole::Lane, crate::HostedRole::Dispatcher] {
+        let seen = Seen::default();
+        let (bench, run) = hosted_bench(role, true, &seen, cx);
+        cancel_run(&bench, &run, Some(FailureReason::JobTimeLimit), cx);
+
+        let filed = seen.lock().unwrap().clone();
+        assert_eq!(filed.len(), 1, "{role:?}");
+        assert_eq!(filed[0].extra.subject.as_deref(), Some("hosted-run:77"));
+        assert_eq!(
+            filed[0].reason,
+            bongos_hosted_model::healing::TIME_LIMIT_REASON
+        );
+        assert_eq!(
+            filed[0].source,
+            StopSource::Trigger {
+                trigger: "nightly".to_string()
+            }
+        );
+    }
+}
+
+// The same hosted run's `timed_out` seen by the hosted pass later is the same stop: one item.
+#[gpui::test]
+async fn the_cancel_filing_and_a_later_pass_filing_of_one_run_fold(_cx: &mut TestAppContext) {
+    use crate::trigger_stops::file_claimed_pass_runs;
+    let seen = Seen::default();
+    let cancelled = FailedRun {
+        time_limits: true,
+        hosted_run: Some("77".to_string()),
+        ..failed("trigger-run", "job time limit reached")
+    };
+    let from_cancel = stop_facts(&cancelled).unwrap();
+    let claimed = std::collections::BTreeMap::from([(77, "t1".to_string())]);
+    let filed = file_claimed_pass_runs(
+        &[pass_run(77, "timed_out")],
+        &claimed,
+        &mut BTreeSet::new(),
+        &mut BTreeSet::new(),
+        "nightly",
+        || StopGate {
+            time_limits: true,
+            ..gate(&seen, true, true, false)
+        },
+    );
+    assert_eq!(filed.len(), 1);
+    let from_pass = seen.lock().unwrap()[0].clone();
+    assert_eq!(from_cancel.signature(), from_pass.signature());
+
+    let bench = queue_bench();
+    let mut sink = PoolsStopSink::new(local_queues(&bench.writer, FIXES), "fixes", 20);
+    sink.file(&from_cancel).expect("filed");
+    sink.file(&from_pass).expect("filed");
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].healing.as_ref().unwrap().count, 2);
+}
+
+// A person's cancel names no reason: nothing is filed. Nor is a time-limit cancel with the
+// setting off, nor one of a run no trigger started (the lane's task run).
+#[gpui::test]
+fn other_cancels_file_nothing(cx: &mut TestAppContext) {
+    use bongos_workflow_model::FailureReason;
+    let limit = Some(FailureReason::JobTimeLimit);
+
+    let seen = Seen::default();
+    let (bench, run) = hosted_bench(crate::HostedRole::Lane, true, &seen, cx);
+    cancel_run(&bench, &run, None, cx);
+    assert!(seen.lock().unwrap().is_empty(), "a person's cancel");
+
+    let seen = Seen::default();
+    let (bench, run) = hosted_bench(crate::HostedRole::Lane, false, &seen, cx);
+    cancel_run(&bench, &run, limit, cx);
+    assert!(seen.lock().unwrap().is_empty(), "the setting off");
+
+    let seen = Seen::default();
+    let (bench, _run) = hosted_bench(crate::HostedRole::Lane, true, &seen, cx);
+    bench
+        .engine
+        .insert_run("task-run", "lane", RunStatus::Running);
+    cancel_run(&bench, "task-run", limit, cx);
+    assert!(seen.lock().unwrap().is_empty(), "a run no trigger started");
 }
