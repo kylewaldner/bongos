@@ -329,6 +329,14 @@ pub fn delete_watch(tx: &mut StateTx, signature: &str) -> Result<()> {
     tx.kv(WATCH_NAMESPACE).delete(signature)
 }
 
+pub fn scan_watch(read: &StateRead) -> Result<Vec<(String, WatchRow)>> {
+    scan(read, WATCH_NAMESPACE)
+}
+
+pub fn scan_watch_in(tx: &mut StateTx) -> Result<Vec<(String, WatchRow)>> {
+    scan_in(tx, WATCH_NAMESPACE)
+}
+
 /// Writes the journal of appended history entries; once written, every append is journaled.
 pub fn put_appended(tx: &mut StateTx, row: &AppendedRow) -> Result<()> {
     put(tx, APPENDED_NAMESPACE, APPENDED_KEY, row)

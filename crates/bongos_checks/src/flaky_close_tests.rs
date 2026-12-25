@@ -24,7 +24,10 @@ use crate::flaky_close::{
 use crate::flaky_file::Filer;
 use crate::flaky_guard::{diff, proven, read_facts};
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
-use crate::flaky_state::{ChangeKind, ClosingRow, SliceOf, get_closing, get_proof, put_closing};
+use crate::flaky_state::{
+    ChangeKind, ClosingRow, ClosingSource, SliceOf, WatchRow, get_closing, get_proof, get_watch,
+    put_closing,
+};
 use crate::flaky_writer::{LandOutcome, RegistryRepo};
 use crate::run::Now;
 use crate::test_support::{record, writer};
@@ -262,6 +265,8 @@ struct RepoState {
     proofs: Vec<Arc<StateWriter>>,
     /// Runs once right after the next landing.
     after_land: Option<Box<dyn FnOnce()>>,
+    /// The next read of master waits for this gate.
+    master_gate: Option<oneshot::Receiver<()>>,
 }
 
 #[derive(Clone, Default)]
@@ -302,6 +307,13 @@ impl FakeRepo {
         self.0.borrow_mut().after_land = Some(Box::new(run));
     }
 
+    /// The next read of master waits until the returned sender is used or dropped.
+    fn gate_master(&self) -> oneshot::Sender<()> {
+        let (open, gate) = oneshot::channel();
+        self.0.borrow_mut().master_gate = Some(gate);
+        open
+    }
+
     /// Someone merges every waiting request: master becomes its text.
     fn merge_all(&self) {
         let mut state = self.0.borrow_mut();
@@ -317,9 +329,19 @@ impl RegistryRepo for FakeRepo {
     fn master_registry(
         &self,
         _project: &str,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> Task<Result<Option<String>, String>> {
-        Task::ready(Ok(self.0.borrow().master.clone()))
+        let gate = self.0.borrow_mut().master_gate.take();
+        match gate {
+            None => Task::ready(Ok(self.0.borrow().master.clone())),
+            Some(gate) => {
+                let this = self.clone();
+                cx.spawn(async move |_| {
+                    gate.await.ok();
+                    Ok(this.0.borrow().master.clone())
+                })
+            }
+        }
     }
 
     fn open_copies(
@@ -543,6 +565,10 @@ impl Repeats for FakeRepeats {
                 Ok(Some(record))
             }),
         }
+    }
+
+    fn close_repeats(&self, _project: &str, _check: &str, _cx: &mut App) -> u32 {
+        10
     }
 }
 
@@ -1198,5 +1224,364 @@ fn the_latest_sighting_is_a_project_run_only_when_the_setting_is_on() {
     assert_eq!(
         passed_in_project_runs(10),
         "flaky test passed 10 repeat runs in project runs"
+    );
+}
+
+// Closing through project runs (`flaky_project_close`).
+
+/// Sets `task_checks.flaky_project_close` (with the registry on) in a fresh settings store.
+fn project_close(cx: &mut TestAppContext, on: bool) {
+    use ::settings::{Settings as _, SettingsStore};
+    use gpui::BorrowAppContext as _;
+
+    cx.update(|cx| {
+        let store = SettingsStore::new(cx, &::settings::default_settings());
+        cx.set_global(store);
+        release_channel::init(semver::Version::new(0, 0, 0), cx);
+        crate::settings::TaskChecksSettings::register(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                let checks = content.task_checks.get_or_insert_default();
+                checks.flaky_registry = Some(true);
+                checks.flaky_project_close = Some(on);
+            });
+        });
+    });
+}
+
+/// The node key of slice 1 of the fan `review` in pass 1, and the fan it is of.
+const SLICE: &str = "review[items=2]#1";
+const FAN: &str = "review#1";
+
+/// The test's latest sighting: a slice of fan `review` in project run `r1` that it flaked in.
+fn slice_sighting() -> EvidenceRecord {
+    let mut failed = project_run_sighting();
+    failed.started_by = bongos_checks_model::evidence::StartedBy::Run {
+        run_id: "r1".to_string(),
+        node_key: SLICE.to_string(),
+    };
+    failed
+}
+
+/// Passing slice `n` of fan `review` in a later project run, holding the test: a record id after
+/// the sighting's.
+fn slice_pass(n: u32) -> EvidenceRecord {
+    let run = format!("r{}", n + 1);
+    let mut passed = record(
+        &crate::subject::run_subject(&run),
+        "tree-2",
+        CHECK,
+        &format!("pass-{n:02}"),
+    );
+    passed.project_run = Some(run.clone());
+    passed.started_by = bongos_checks_model::evidence::StartedBy::Run {
+        run_id: run,
+        node_key: "review[items=3]#1".to_string(),
+    };
+    passed.variant.params = Some(Params {
+        items: vec![RETRY.to_string(), "billing::refund".to_string()],
+        repeat_index: None,
+        tree: None,
+        at: None,
+        flaky_rerun: false,
+    });
+    passed
+}
+
+/// An engine with the setting at `on` whose only sighting of the registered, `Done` test is a
+/// project run's slice.
+fn project_fixture(cx: &mut TestAppContext, on: bool) -> Fixture {
+    project_close(cx, on);
+    let fixture = engine_without_sighting(
+        &FakeRepo::new(&registered()),
+        &FakeQueue::with_item(FlakyItemState::Done),
+    );
+    fixture.store(&slice_sighting());
+    fixture
+}
+
+impl Fixture {
+    fn store(&self, record: &EvidenceRecord) {
+        self.state
+            .transact(|tx| store_record(tx, record).map(|_| ()))
+            .unwrap();
+    }
+
+    fn watch(&self) -> Option<WatchRow> {
+        self.state
+            .read(|read| get_watch(read, &signature()))
+            .unwrap()
+    }
+}
+
+fn waiting_note() -> (String, String) {
+    (
+        ITEM.to_string(),
+        "waiting for 10 passing project runs of tests (billing::retry)".to_string(),
+    )
+}
+
+#[gpui::test]
+async fn ten_passing_slice_runs_close_with_the_project_runs_text(cx: &mut TestAppContext) {
+    let fixture = project_fixture(cx, true);
+
+    // The first pass begins the watch after the newest record, counting nothing.
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Watching(0))
+    );
+    let watch = fixture.watch().expect("the watch row");
+    assert_eq!(
+        watch,
+        WatchRow {
+            item: ITEM.to_string(),
+            attempts: 0,
+            check: CHECK.to_string(),
+            slice: Some(SliceOf {
+                fan: FAN.to_string(),
+                key: RETRY.to_string(),
+            }),
+            since: "fail-9".to_string(),
+            passes: Vec::new(),
+        }
+    );
+    assert_eq!(fixture.queue.notes(), [waiting_note()]);
+
+    for n in 1..=10 {
+        fixture.store(&slice_pass(n));
+    }
+    let ended = fixture.pass(&mut cx.to_async()).await;
+
+    assert_eq!(ended, closed());
+    assert_eq!(fixture.repeats.runs(), 0, "no repeat runs on a task");
+    assert!(!fixture.repo.has_entry());
+    assert_eq!(
+        fixture.queue.closes(),
+        [(ITEM.to_string(), passed_in_project_runs(10))]
+    );
+    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Closed, 0));
+    assert_eq!(fixture.watch(), None);
+    assert_eq!(fixture.closing(), None);
+}
+
+#[gpui::test]
+async fn nine_passing_slice_runs_do_not_close(cx: &mut TestAppContext) {
+    let fixture = project_fixture(cx, true);
+    fixture.pass(&mut cx.to_async()).await;
+    for n in 1..=9 {
+        fixture.store(&slice_pass(n));
+    }
+
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Watching(9))
+    );
+    // Counted once: a further pass with nothing new keeps nine.
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Watching(9))
+    );
+    assert_eq!(fixture.watch().unwrap().passes.len(), 9);
+    assert!(fixture.queue.closes().is_empty());
+    assert!(fixture.repo.has_entry());
+    assert_eq!(fixture.repo.landed(), 0);
+    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+    assert_eq!(fixture.closing(), None);
+    assert_eq!(
+        fixture.queue.notes(),
+        [waiting_note()],
+        "the note is written once"
+    );
+}
+
+#[gpui::test]
+async fn a_watched_run_failing_the_test_restarts_the_count(cx: &mut TestAppContext) {
+    let fixture = project_fixture(cx, true);
+    fixture.pass(&mut cx.to_async()).await;
+    for n in 1..=9 {
+        fixture.store(&slice_pass(n));
+    }
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Watching(9))
+    );
+
+    // Run 10 fails the test: the nine passes before it no longer count.
+    let mut failed = slice_pass(10);
+    failed.verdict = Verdict::Fail;
+    failed.failing = vec![RETRY.to_string()];
+    fixture.store(&failed);
+    for n in 11..=19 {
+        fixture.store(&slice_pass(n));
+    }
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Watching(9))
+    );
+    let watch = fixture.watch().expect("the watch row");
+    assert_eq!(watch.since, "pass-10");
+    assert_eq!(watch.item, ITEM);
+    assert!(fixture.queue.closes().is_empty());
+    assert!(fixture.repo.has_entry());
+
+    fixture.store(&slice_pass(20));
+    assert_eq!(fixture.pass(&mut cx.to_async()).await, closed());
+    assert_eq!(
+        fixture.queue.closes(),
+        [(ITEM.to_string(), passed_in_project_runs(10))]
+    );
+    assert_eq!(fixture.watch(), None);
+}
+
+#[gpui::test]
+async fn a_reopened_item_drops_the_watch(cx: &mut TestAppContext) {
+    let fixture = project_fixture(cx, true);
+    fixture.pass(&mut cx.to_async()).await;
+    for n in 1..=4 {
+        fixture.store(&slice_pass(n));
+    }
+    fixture.pass(&mut cx.to_async()).await;
+    assert_eq!(fixture.watch().unwrap().passes.len(), 4);
+
+    // A new sighting reopens the item: the next pass drops the watch.
+    fixture.queue.sight();
+    assert!(fixture.pass(&mut cx.to_async()).await.is_empty());
+    assert_eq!(fixture.watch(), None);
+
+    // Done again with an attempt more: a new watch begins after the newest record.
+    fixture.queue.set_state(FlakyItemState::Done);
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Watching(0))
+    );
+    let watch = fixture.watch().unwrap();
+    assert_eq!((watch.attempts, watch.since.as_str()), (1, "pass-04"));
+    assert!(fixture.queue.closes().is_empty());
+}
+
+#[gpui::test]
+async fn a_crash_after_the_project_runs_closing_row_finishes_on_the_next_pass(
+    cx: &mut TestAppContext,
+) {
+    // What a crash right after the closing row leaves: the row of ten project-run passes, the
+    // watch gone with it in one write, the entry still there.
+    let fixture = project_fixture(cx, true);
+    for n in 1..=10 {
+        fixture.store(&slice_pass(n));
+    }
+    let row = ClosingRow {
+        record_ids: (1..=10).map(|n| format!("pass-{n:02}")).collect(),
+        attempts: 0,
+        item: Some(ITEM.to_string()),
+        sent: None,
+        source: ClosingSource::ProjectRuns,
+    };
+    fixture
+        .state
+        .transact(|tx| put_closing(tx, &signature(), &row))
+        .unwrap();
+
+    let ended = fixture.pass(&mut cx.to_async()).await;
+
+    assert_eq!(ended, closed());
+    assert_eq!(fixture.repo.landed(), 1);
+    assert!(!fixture.repo.has_entry());
+    assert_eq!(
+        fixture.queue.closes(),
+        [(ITEM.to_string(), passed_in_project_runs(10))]
+    );
+    assert_eq!(fixture.closing(), None);
+    assert_eq!(fixture.watch(), None);
+}
+
+#[gpui::test]
+async fn the_guard_accepts_the_project_run_records(cx: &mut TestAppContext) {
+    let fixture = project_fixture(cx, true);
+    fixture.pass(&mut cx.to_async()).await;
+    for n in 1..=10 {
+        fixture.store(&slice_pass(n));
+    }
+    // The removal passes the fake repository's landing guard and is sent as a pull request, so
+    // the closing row and its proof stay to be read.
+    fixture.repo.send_next();
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Waiting)
+    );
+    let ids: Vec<String> = (1..=10).map(|n| format!("pass-{n:02}")).collect();
+    let row = fixture.closing().expect("the closing row stays");
+    assert_eq!(row.record_ids, ids);
+    assert_eq!(row.source, ClosingSource::ProjectRuns);
+    assert_eq!(fixture.watch(), None);
+
+    // The guard proves the removal on those project-run records.
+    let facts = fixture.state.read(read_facts).unwrap();
+    let removed = registered();
+    let differences = diff(Some(&removed), Some(EMPTY)).unwrap();
+    assert!(!differences.is_empty());
+    assert!(
+        differences
+            .iter()
+            .all(|difference| proven(difference, &facts))
+    );
+
+    // Once the request merged, the next pass closes.
+    fixture.repo.merge_all();
+    assert_eq!(fixture.pass(&mut cx.to_async()).await, closed());
+    assert_eq!(fixture.repo.landed(), 1);
+    assert!(!fixture.repo.has_entry());
+}
+
+#[gpui::test]
+async fn with_the_setting_off_a_project_run_sighting_keeps_no_evidence(cx: &mut TestAppContext) {
+    let fixture = project_fixture(cx, false);
+    for n in 1..=10 {
+        fixture.store(&slice_pass(n));
+    }
+
+    let ended = fixture.pass(&mut cx.to_async()).await;
+
+    assert_eq!(ended, self::ended(Closing::NoEvidence));
+    assert_eq!(
+        fixture.queue.notes(),
+        [(ITEM.to_string(), NO_EVIDENCE.to_string())]
+    );
+    assert_eq!(fixture.watch(), None);
+    assert_eq!(fixture.closing(), None);
+    assert!(fixture.repo.has_entry());
+    assert_eq!(fixture.queue.item_now(), (FlakyItemState::Done, 0));
+}
+
+#[gpui::test]
+async fn two_passes_at_once_count_a_record_once(cx: &mut TestAppContext) {
+    let fixture = project_fixture(cx, true);
+    fixture.pass(&mut cx.to_async()).await;
+    for n in 1..=3 {
+        fixture.store(&slice_pass(n));
+    }
+    let open = fixture.repo.gate_master();
+    let first = cx.spawn({
+        let closer = fixture.closer.clone();
+        let state = fixture.state.clone();
+        let queue = fixture.queue.clone();
+        move |mut cx| async move { closer.pass(PROJECT, &state, &queue, &mut cx).await }
+    });
+    cx.run_until_parked();
+
+    // Asked again while the first runs: it goes over the items once more, counting nothing twice.
+    assert!(fixture.pass(&mut cx.to_async()).await.is_empty());
+    open.send(()).ok();
+    let ended = first.await;
+
+    assert_eq!(
+        ended,
+        [
+            (ITEM.to_string(), Closing::Watching(3)),
+            (ITEM.to_string(), Closing::Watching(3)),
+        ]
+    );
+    assert_eq!(
+        fixture.watch().unwrap().passes,
+        ["pass-01", "pass-02", "pass-03"]
     );
 }
