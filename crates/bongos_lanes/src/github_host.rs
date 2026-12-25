@@ -451,6 +451,10 @@ impl Default for StopTriggersHook {
     }
 }
 
+/// Answers whether a give-back writes the changed-file records of the tasks it pushed (the pools
+/// crate, which sits above this one, knows the `queues.fix_scope` setting).
+pub type ChangedRecordsHook = Rc<dyn Fn(&App) -> bool>;
+
 #[derive(Default)]
 struct HostedHooks {
     stop_triggers: StopTriggersHook,
@@ -464,6 +468,7 @@ struct HostedHooks {
     stop_sink: Option<StopSinkFactory>,
     heal_budget: Option<HealBudgetFactory>,
     healing_probe: Option<HealingProbe>,
+    changed_records: Option<ChangedRecordsHook>,
     /// The hosted settings last told to the observers, by project id.
     last: HashMap<String, Option<HostedSettings>>,
     /// The projects whose hosted settings are re-read on every repository event.
@@ -503,6 +508,20 @@ pub fn set_pass_holds(factory: PassHoldsFactory, cx: &mut App) {
 /// crate, which sits above this one, knows the `queues.links` setting).
 pub fn set_pass_queues(factory: PassQueuesFactory, cx: &mut App) {
     cx.default_global::<HostedHooks>().pass_queues = Some(factory);
+}
+
+/// Sets what says whether a give-back writes the changed-file records (the pools crate, which
+/// sits above this one, knows the `queues.fix_scope` setting).
+pub fn set_changed_records(hook: ChangedRecordsHook, cx: &mut App) {
+    cx.default_global::<HostedHooks>().changed_records = Some(hook);
+}
+
+/// Whether a give-back writes the changed-file records: what the hook says, off while none is
+/// set.
+pub fn changed_records_on(cx: &App) -> bool {
+    cx.try_global::<HostedHooks>()
+        .and_then(|hooks| hooks.changed_records.clone())
+        .is_some_and(|hook| hook(cx))
 }
 
 /// Sets what builds the watchers step of the dispatcher pass (the supervision crate, which sits
@@ -1070,6 +1089,9 @@ struct PushTarget {
     work: Option<bongos_work_engine::branch_sync::RunWork>,
     /// What the last snapshot of `work` must not hold: the job's documents view and writes.
     guard: bongos_work_engine::branch_sync::SnapshotGuard,
+    /// The default branch the repository declares, which the changed-file record is listed
+    /// against; `None` when it declares none.
+    base: Option<String>,
 }
 
 /// The last run of a task as the give-back read it: what its stop facts are made of.
@@ -1222,9 +1244,31 @@ struct HostGiveBack {
     /// What the final evidence is written with; `None` while self-healing is off, and then no
     /// evidence is written.
     evidence: Option<GiveBackEvidence>,
+    /// Whether the changed-file records are written (`queues.fix_scope`, read once on the app's
+    /// thread through [`changed_records_on`]).
+    changed_records: bool,
 }
 
 impl GiveBackSeams for HostGiveBack {
+    fn record_changed(&mut self, task: &str) -> Result<bool, String> {
+        if !self.changed_records {
+            return Ok(false);
+        }
+        // A task with no branch in a repository with a URL pushed nothing.
+        let Some(push) = self.targets.get(task) else {
+            return Ok(false);
+        };
+        write_changed_record(
+            self.remote.state.as_ref(),
+            self.remote.retry,
+            &self.waiter,
+            task,
+            &push.target,
+            &push.branch,
+            push.base.as_deref(),
+        )
+    }
+
     fn fire_stop_triggers(
         &mut self,
         facts: &bongos_hosted_model::healing::StopFacts,
@@ -1466,6 +1510,60 @@ impl GiveBackSeams for HostGiveBack {
     }
 }
 
+/// The tries of the changed-file record's swap: the first, then one more after a lost swap
+/// (with a fresh read); no more.
+const CHANGED_RECORD_RETRIES: u32 = 1;
+
+/// Writes `hosted/changed-<task>`: the names `branch` changed since its merge base with the
+/// default branch (`base`, as [`bongos_work_engine::branch_sync::changed_since_base`] reads
+/// it), at the version read in one swap. A swap lost to another writer reads again and tries
+/// once more, never more. A record that already says the same is left alone (`Ok(false)`). A
+/// failed diff or write is the error, for the give-back to report.
+pub(crate) fn write_changed_record(
+    state: &dyn bongos_project_repo::SharedState,
+    retry: RetryPolicy,
+    waiter: &dyn bongos_project_repo::RetryWaiter,
+    task: &str,
+    target: &bongos_work_engine::branch_sync::SyncTarget,
+    branch: &str,
+    base: Option<&str>,
+) -> Result<bool, String> {
+    use bongos_hosted_model::changed::{ChangedRecord, changed_key};
+    let (head, names) = smol::block_on(bongos_work_engine::branch_sync::changed_since_base(
+        target, branch, base,
+    ))
+    .map_err(|error| format!("the changed names could not be listed: {error}"))?;
+    let record = ChangedRecord::new(task, head, names);
+    let body = record.to_body()?;
+    let key = changed_key(task);
+    let policy = RetryPolicy {
+        max: CHANGED_RECORD_RETRIES,
+        ..retry
+    };
+    let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let current = fresh.get(&key);
+            if current.is_some_and(|current| current.body == body) {
+                return bongos_project_repo::Decision::GiveUp;
+            }
+            bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                key: key.clone(),
+                expected: current.map(|current| current.version.clone()),
+                body: Some(body.clone()),
+            }])
+        },
+        policy,
+        waiter,
+    ))
+    .map_err(|error| error.to_string())?;
+    Ok(matches!(
+        outcome,
+        bongos_project_repo::SwapOutcome::Written(_)
+    ))
+}
+
 /// The give-back over this host's seams for a claim already read, with no task branch to push
 /// and no forge to ask: what the give-back verb runs, past what it reads from the app.
 #[cfg(test)]
@@ -1501,8 +1599,52 @@ pub(crate) fn give_back_over(
         sink,
         triggers,
         evidence,
+        changed_records: false,
     };
     bongos_hosted::finish::give_back(&mut seams, request)
+}
+
+/// [`GiveBackSeams::record_changed`] over this host's seams for `task`, pushed to `target`'s
+/// `branch`, with the changed-file records on or off: what the give-back asks once the push
+/// succeeded.
+#[cfg(test)]
+pub(crate) fn record_changed_over(
+    remote: RemoteAuthority,
+    task: &str,
+    target: bongos_work_engine::branch_sync::SyncTarget,
+    branch: &str,
+    changed_records: bool,
+    waiter: crate::remote_claims::ExecutorWaiter,
+) -> Result<bool, String> {
+    let push = PushTarget {
+        target,
+        branch: branch.to_string(),
+        work: None,
+        guard: crate::dispatch_job::snapshot_guard_of(None),
+        base: None,
+    };
+    let mut seams = HostGiveBack {
+        remote,
+        lane: bongos_lanes_model::LaneId::parse("build-1").expect("a lane id"),
+        held: Ok(None),
+        local: Vec::new(),
+        targets: BTreeMap::from([(task.to_string(), push)]),
+        kept: BTreeMap::new(),
+        max_attempts: 3,
+        waiter,
+        forge: GhForge::new(),
+        call: actions_call(),
+        repository: None,
+        wants_refresh: false,
+        wants_dispatch: false,
+        run_id: None,
+        last_runs: BTreeMap::new(),
+        sink: None,
+        triggers: Box::new(bongos_hosted_model::healing::NoStopTriggers),
+        evidence: None,
+        changed_records,
+    };
+    seams.record_changed(task)
 }
 
 /// `github give-back`: [`bongos_hosted::finish::give_back`] for this engine's one lane (the job's
@@ -1638,6 +1780,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                     }
                     (None, _) => crate::dispatch_job::snapshot_guard_of(run_dir.as_deref()),
                 };
+                let base = bongos_work_engine::branch_sync::task_default_branch(task, cx);
                 targets.insert(
                     task.clone(),
                     PushTarget {
@@ -1645,6 +1788,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                         branch,
                         work,
                         guard,
+                        base,
                     },
                 );
             }
@@ -1690,7 +1834,10 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
         let repository = std::env::var("GITHUB_REPOSITORY")
             .ok()
             .and_then(|slug| RepoRef::parse(&slug));
+        // Asked once here, on the app's thread; the seam reads only the answer.
+        let changed_records = cx.update(|cx| changed_records_on(cx));
         let mut seams = HostGiveBack {
+            changed_records,
             evidence,
             last_runs,
             remote,

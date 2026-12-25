@@ -820,6 +820,41 @@ fn the_pass_names_carry_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
     }
 }
 
+// The give-back writes changed-file records only with `queues.fix_scope` on: unregistered and
+// by default the hook says off.
+#[gpui::test]
+fn the_changed_records_hook_follows_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
+    use settings::Settings as _;
+    assert!(!cx.update(|cx| crate::hosted_pass::changed_records(cx)));
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        crate::QueuesSettings::register(cx);
+    });
+    assert!(!cx.update(|cx| crate::hosted_pass::changed_records(cx)));
+    for on in [true, false] {
+        cx.update(|cx| {
+            crate::QueuesSettings::override_global(
+                crate::QueuesSettings {
+                    max_attempts: 3,
+                    failures_kept: 5,
+                    links: false,
+                    fix_scope: on,
+                },
+                cx,
+            );
+            bongos_lanes::github_host::set_changed_records(
+                std::rc::Rc::new(crate::hosted_pass::changed_records),
+                cx,
+            );
+        });
+        assert_eq!(
+            cx.update(|cx| bongos_lanes::github_host::changed_records_on(cx)),
+            on
+        );
+    }
+}
+
 // While self-healing is on the pass also reads the fix queue (`[self_healing] queue`), for the
 // health step's releases, links on or off; off, it reads no queue it did not read before.
 #[test]
