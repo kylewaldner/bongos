@@ -551,8 +551,8 @@ enum QueueWord {
         #[arg(long = "areas", value_name = "tag", value_delimiter = ',')]
         areas: Vec<String>,
         /// Path globs the item touches, comma separated or repeated (`--paths 'crates/foo/**'`):
-        /// it waits on a started task group that changed a file one matches. A hosted pass does
-        /// not check paths.
+        /// it waits on a started task group that changed a file one matches. Local lanes do not
+        /// check paths; a hosted pass checks them against the files a group's jobs pushed.
         #[arg(long = "paths", value_name = "glob", value_delimiter = ',')]
         paths: Vec<String>,
     },
