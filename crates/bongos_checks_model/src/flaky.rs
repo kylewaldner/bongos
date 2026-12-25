@@ -710,16 +710,21 @@ pub struct WatchRow {
 }
 
 /// Whether `record` counts as one pass of `key` toward `watch`: a finished-for-this-test pass of a
-/// project run after `since`, of the same check on the tip tree, not a flaky rerun; for a slice
-/// watch a slice of the same fan that holds `key` (its other items are free), for a whole-run
-/// watch a whole run.
+/// record [`watch_result`] matches.
 pub fn watch_pass(watch: &WatchRow, record: &EvidenceRecord, key: &str) -> bool {
+    watch_result(watch, record, key) == Some(RerunResult::Pass)
+}
+
+/// What `record` showed for `key` when `watch` watches it, `None` when it does not: a project run
+/// after `since`, of the same check on the tip tree, not a flaky rerun; for a slice watch a slice
+/// of the same fan that holds `key` (its other items are free), for a whole-run watch a whole run.
+pub fn watch_result(watch: &WatchRow, record: &EvidenceRecord, key: &str) -> Option<RerunResult> {
     if record.project_run.is_none()
         || record.id.as_str() <= watch.since.as_str()
         || record.check != watch.check
         || record.tree != crate::evidence::TreeKind::Tip
     {
-        return false;
+        return None;
     }
     if record
         .variant
@@ -727,7 +732,7 @@ pub fn watch_pass(watch: &WatchRow, record: &EvidenceRecord, key: &str) -> bool 
         .as_ref()
         .is_some_and(|params| params.flaky_rerun)
     {
-        return false;
+        return None;
     }
     let slice = match &record.started_by {
         crate::evidence::StartedBy::Run { node_key, .. } => {
@@ -748,5 +753,5 @@ pub fn watch_pass(watch: &WatchRow, record: &EvidenceRecord, key: &str) -> bool 
         (None, None) => true,
         _ => false,
     };
-    fits && RerunResult::of(record, key) == RerunResult::Pass
+    fits.then(|| RerunResult::of(record, key))
 }

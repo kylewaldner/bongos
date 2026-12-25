@@ -1395,6 +1395,45 @@ async fn nine_passing_slice_runs_do_not_close(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_watched_run_failing_the_test_restarts_the_count(cx: &mut TestAppContext) {
+    let fixture = project_fixture(cx, true);
+    fixture.pass(&mut cx.to_async()).await;
+    for n in 1..=9 {
+        fixture.store(&slice_pass(n));
+    }
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Watching(9))
+    );
+
+    // Run 10 fails the test: the nine passes before it no longer count.
+    let mut failed = slice_pass(10);
+    failed.verdict = Verdict::Fail;
+    failed.failing = vec![RETRY.to_string()];
+    fixture.store(&failed);
+    for n in 11..=19 {
+        fixture.store(&slice_pass(n));
+    }
+    assert_eq!(
+        fixture.pass(&mut cx.to_async()).await,
+        ended(Closing::Watching(9))
+    );
+    let watch = fixture.watch().expect("the watch row");
+    assert_eq!(watch.since, "pass-10");
+    assert_eq!(watch.item, ITEM);
+    assert!(fixture.queue.closes().is_empty());
+    assert!(fixture.repo.has_entry());
+
+    fixture.store(&slice_pass(20));
+    assert_eq!(fixture.pass(&mut cx.to_async()).await, closed());
+    assert_eq!(
+        fixture.queue.closes(),
+        [(ITEM.to_string(), passed_in_project_runs(10))]
+    );
+    assert_eq!(fixture.watch(), None);
+}
+
+#[gpui::test]
 async fn a_reopened_item_drops_the_watch(cx: &mut TestAppContext) {
     let fixture = project_fixture(cx, true);
     fixture.pass(&mut cx.to_async()).await;

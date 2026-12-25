@@ -464,8 +464,9 @@ impl Closer {
 
     /// Closes `item` through the project runs of `check` that pass `entry`'s test after its
     /// latest sighting, which was a project run's: the first pass writes the watch row (counting
-    /// nothing before it), every pass adds the passes not counted yet, and at `close_repeats` of
-    /// them the closing record is written and the item closes as after repeat runs.
+    /// nothing before it), every pass adds the passes not counted yet, a watched run that fails
+    /// the test restarts the count after it, and at `close_repeats` passes the closing record is
+    /// written and the item closes as after repeat runs.
     #[allow(clippy::too_many_arguments)]
     async fn watch(
         &self,
@@ -516,6 +517,20 @@ impl Closer {
         };
         let note = waiting_for_project_runs(repeats, &row.check, &entry.key);
         self.write_note(queue_name, &item.id, &note, queue).await;
+        // A watched run that failed the key restarts the count after it: the passes before it
+        // say nothing about the fix.
+        let failed = records
+            .iter()
+            .filter(|record| {
+                flaky::watch_result(&row, record, &entry.key) == Some(RerunResult::Fail)
+            })
+            .map(|record| record.id.clone())
+            .max();
+        let reset = failed.is_some();
+        if let Some(failed) = failed {
+            row.passes.retain(|id| id.as_str() > failed.as_str());
+            row.since = failed;
+        }
         let mut passes: Vec<&EvidenceRecord> = records
             .iter()
             .filter(|record| {
@@ -523,7 +538,7 @@ impl Closer {
             })
             .collect();
         passes.sort_by(|a, b| a.id.cmp(&b.id));
-        if !passes.is_empty() {
+        if reset || !passes.is_empty() {
             row.passes
                 .extend(passes.into_iter().map(|record| record.id.clone()));
             if let Err(error) = state.transact(|tx| put_watch(tx, signature, &row)) {
