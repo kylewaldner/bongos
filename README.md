@@ -2400,14 +2400,14 @@ the generated files have no `cache-place` or `cache-fit` step.
   deletes a folder that was not a cache. An absolute path under none of the roots is refused.
 - **What a lane does.** Lanes and fan branches restore a keyed cache and never save one; a lane
   saves only plain caches (those with no `key_files_in`), and its `Save cache` step has no fit
-  condition. A plain cache's `max_bytes` is therefore not enforced in a lane: only the warm job
-  measures a keyed cache.
+  condition. `max_bytes` and `key_toolchain` are refused on a plain cache (they need a keyed one):
+  only the warm job measures a keyed cache.
 - **No globs.** A path with `*`, `?` or `[` is refused in a cache that has `max_bytes` or
   `key_toolchain` ("the cache limits measure plain folders and files, so name them"), since the
   size walk does not expand a glob and would count it as 0 bytes. The profile check does not know
   the setting, so it refuses these whether `cache_limits` is on or off. A plain cache, and a keyed
   cache (`key_files_in`) with neither field, may still use a glob, but the size walk counts it as 0
-  bytes.
+  bytes. (A plain cache cannot set either field.)
 - **Earlier keys.** Caches saved under the earlier key format, which mixed the tools into the
   hash, are not matched; that costs one extra warm run.
 

@@ -15,9 +15,8 @@ use bongos_hosted::fan::{CANCELLED, FanClock, FanGit, FanStore};
 use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{
     FAN_FILE, FanRequest, FanResult, IndexState, branch_job_name, branch_ref, evidence_key,
-    evidence_record, head_ref, mark_dispatched, request_id, request_id_with_nodes, request_id_with_sides,
-    request_record,
-    result_record, round_run_name,
+    evidence_record, head_ref, mark_dispatched, request_id, request_id_with_nodes,
+    request_id_with_sides, request_record, result_record, round_run_name,
 };
 use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::{HostedSettings, WaitPolicy};
@@ -1029,7 +1028,10 @@ fn a_fan_of_sides_alone_is_placed_like_one_with_items() {
     };
     let request = world.request(&id);
     assert!(request.items.is_empty());
-    assert_eq!(request.sides, vec!["lint".to_string(), "verify".to_string()]);
+    assert_eq!(
+        request.sides,
+        vec!["lint".to_string(), "verify".to_string()]
+    );
     assert_eq!(request.indexes.len(), 2);
 }
 
