@@ -41,6 +41,7 @@ pub mod landing;
 pub mod launch_extras;
 pub mod lifecycle;
 pub mod mcp;
+pub mod memory_source;
 pub mod merge_repos;
 pub mod model_routing;
 pub mod node_status;

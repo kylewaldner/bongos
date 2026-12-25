@@ -17,9 +17,10 @@ use bongos_work_model::layout::{WORKFLOWS_DIR, project_dir};
 use bongos_work_model::slug::slugify;
 use bongos_work_model::store::Task;
 use bongos_workflow_model::layers::{self, DEFINITION_FILE};
+use bongos_workflow_model::schema::document_from;
 use bongos_workflow_model::{
-    Definition, Diagnostic, Layer, LayerDirs, Resolved, Severity, ValidationContext, Warning,
-    parse, validate,
+    Definition, DefinitionSource, Diagnostic, FsSource, Layer, LayerDirs, Resolved, Severity,
+    ValidationContext, Warning, parse, source, validate,
 };
 
 /// The work directory under the home directory (`<home>/.bongos`, as `bongos_work::WorkDirs`).
@@ -374,34 +375,6 @@ fn node_prefix(node: Option<&str>) -> String {
     node.map(|node| format!("[{node}] ")).unwrap_or_default()
 }
 
-/// The files under `dir`, relative to it with `/` separators; what `uses` and `prompt` keys may
-/// name. Symbolic links to directories are not followed.
-fn list_files(dir: &Path) -> BTreeSet<String> {
-    fn walk(dir: &Path, prefix: &str, out: &mut BTreeSet<String>) {
-        let Ok(listing) = fs::read_dir(dir) else {
-            return;
-        };
-        for item in listing.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
-            let relative = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            match item.file_type() {
-                Ok(kind) if kind.is_dir() => walk(&item.path(), &relative, out),
-                Ok(_) => {
-                    out.insert(relative);
-                }
-                Err(_) => {}
-            }
-        }
-    }
-    let mut files = BTreeSet::new();
-    walk(dir, "", &mut files);
-    files
-}
-
 /// Parses and validates the definition in `dir`, with the default [`ValidationContext`] and the
 /// files found in `dir`.
 pub fn check_definition(resolved: &Resolved) -> DefinitionReport {
@@ -435,6 +408,18 @@ pub fn check_parsed_in(
     base: ValidationContext,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> (DefinitionReport, Option<Definition>) {
+    check_parsed_from(&FsSource::new(&resolved.dir), resolved, base, adjust)
+}
+
+/// [`check_parsed_in`] reading the definition's files through `source`, rooted at the definition's
+/// directory: `workflow.toml`, the output-schema documents and the file list. Each file is read
+/// once; `resolved` only names the definition in the report.
+pub fn check_parsed_from(
+    source: &dyn DefinitionSource,
+    resolved: &Resolved,
+    base: ValidationContext,
+    adjust: impl FnOnce(&Definition, &mut ValidationContext),
+) -> (DefinitionReport, Option<Definition>) {
     let mut report = DefinitionReport {
         name: resolved.name.clone(),
         layer: resolved.layer,
@@ -444,7 +429,7 @@ pub fn check_parsed_in(
         diagnostics: Vec::new(),
     };
     let file = resolved.dir.join(DEFINITION_FILE);
-    let text = match fs::read_to_string(&file) {
+    let text = match source.read(DEFINITION_FILE).and_then(source::utf8) {
         Ok(text) => text,
         Err(error) => {
             report.load_error = Some(format!("cannot read {}: {error}", file.display()));
@@ -464,7 +449,7 @@ pub fn check_parsed_in(
     let mut from_file = Vec::new();
     for node in &mut definition.nodes {
         if node.output_schema.is_some() && node.output.is_empty() {
-            match bongos_workflow_model::document(node, &resolved.dir) {
+            match document_from(node, source) {
                 Ok(schema) => {
                     from_file.push(node.name.clone());
                     node.output = schema.fields().to_vec();
@@ -475,7 +460,11 @@ pub fn check_parsed_in(
         }
     }
     let mut context = ValidationContext {
-        files: list_files(&resolved.dir),
+        files: source
+            .list("")
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
         ..base
     };
     adjust(&definition, &mut context);
@@ -594,6 +583,71 @@ pub fn validate_definitions_in(
                 .definitions
                 .extend(resolution.resolved.iter().map(check));
         }
+    }
+    Ok(report)
+}
+
+/// A [`DefinitionSource`] seen from a subdirectory of another.
+struct SubSource<'a> {
+    inner: &'a dyn DefinitionSource,
+    prefix: &'a str,
+}
+
+impl DefinitionSource for SubSource<'_> {
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        self.inner.read(&format!("{}/{path}", self.prefix))
+    }
+
+    fn list(&self, dir: &str) -> io::Result<Vec<String>> {
+        if dir.is_empty() {
+            self.inner.list(self.prefix)
+        } else {
+            self.inner.list(&format!("{}/{dir}", self.prefix))
+        }
+    }
+}
+
+/// Checks the definitions held by `source`, under `context`: each immediate directory of the
+/// source's root that holds a `workflow.toml` is one definition, named by its directory (its layer
+/// is [`Layer::Project`]). With `name`, only that directory is checked and a missing one is
+/// [`DefinitionError::NotFound`]. Layers are not resolved and [`ValidationHooks`] do not run,
+/// which take directories on disk. Every file is read once.
+pub fn validate_definitions_from(
+    source: &dyn DefinitionSource,
+    name: Option<&str>,
+    context: &ValidationContext,
+) -> Result<Report, DefinitionError> {
+    let listing = source
+        .list("")
+        .map_err(|error| DefinitionError::Io(PathBuf::new(), error))?;
+    let suffix = format!("/{DEFINITION_FILE}");
+    let mut names: Vec<&str> = listing
+        .iter()
+        .filter_map(|path| path.strip_suffix(&suffix))
+        .filter(|dir| !dir.contains('/'))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    if let Some(name) = name {
+        if !names.contains(&name) {
+            return Err(DefinitionError::NotFound(name.to_string()));
+        }
+        names.retain(|dir| *dir == name);
+    }
+    let mut report = Report::default();
+    for dir in names {
+        let resolved = Resolved {
+            name: dir.to_string(),
+            layer: Layer::Project,
+            dir: PathBuf::from(dir),
+            overrides: Vec::new(),
+        };
+        let view = SubSource {
+            inner: source,
+            prefix: dir,
+        };
+        let (found, _) = check_parsed_from(&view, &resolved, context.clone(), |_, _| {});
+        report.definitions.push(found);
     }
     Ok(report)
 }

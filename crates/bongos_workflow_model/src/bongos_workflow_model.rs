@@ -24,6 +24,7 @@ pub mod record;
 pub mod result;
 pub mod scheduler;
 pub mod schema;
+pub mod source;
 pub mod state_doc;
 pub mod template;
 pub mod unsandboxed;
@@ -53,14 +54,15 @@ pub use scheduler::{
     Command, FreshRetryRefusal, Limits, Plan, check_fresh_retry, plan, resume_set, retry_set, step,
 };
 pub use schema::{
-    OutputSchema, TypedField, TypedResult, TypedValue, check, document, json_schema,
+    OutputSchema, TypedField, TypedResult, TypedValue, check, document, document_from, json_schema,
     json_schema_strict,
 };
+pub use source::{DefinitionSource, FsSource};
 pub use state_doc::StateDoc;
 pub use template::{Scope, TemplateError};
 pub use validate::{
-    Ceilings, Diagnostic, Severity, SpreadLimit, ValidationContext, has_errors,
-    project_subject_problems, validate,
+    Ceilings, DefinitionsContext, Diagnostic, MachineContext, Severity, SpreadLimit,
+    ValidationContext, has_errors, project_subject_problems, validate,
 };
 
 #[cfg(test)]
