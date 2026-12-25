@@ -3151,8 +3151,8 @@ impl<R: Runner> Runtime<R> {
                 spread,
                 work,
                 over,
-                sides: _,
-            } => self.choose_width(index, fan, (min, max, local), spread, work, over),
+                sides,
+            } => self.choose_width(index, fan, (min, max, local), spread, work, (over, sides)),
         }
         (true, true)
     }
@@ -3167,9 +3167,10 @@ impl<R: Runner> Runtime<R> {
         bounds: (u32, u32, u32),
         spread: bool,
         work: Option<Work>,
-        over: String,
+        over: (String, u32),
     ) {
         let (min, max, local) = bounds;
+        let (over, sides) = over;
         let asked = if spread && !self.draining && self.fan_placement.is_some() {
             let run = &self.runs[index];
             let id = run.id.clone();
@@ -3192,7 +3193,8 @@ impl<R: Runner> Runtime<R> {
             None
         };
         let budget = match asked {
-            Some(free) => Budget::Free(free),
+            // The sides start beside the items, so the width is chosen from what they leave free.
+            Some(free) => Budget::Free(free.saturating_sub(sides)),
             None => Budget::Local(local),
         };
         let width = fan_width(min, max, budget, work);
