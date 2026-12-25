@@ -2256,6 +2256,7 @@ mod host_release {
             targets: Default::default(),
             project: "p".to_string(),
             unattended_approvals: false,
+            run_reporting: false,
             sink: None,
             retry: RetryPolicy {
                 max: 3,

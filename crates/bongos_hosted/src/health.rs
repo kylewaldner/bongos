@@ -59,9 +59,11 @@ use bongos_inbox_model::format::{Item, SUPPORTED_VERSION, render};
 use bongos_project_repo_model::authority::{EngineId, LockRecord, RecordKey};
 
 use crate::dispatch::{
-    ClaimSeen, DISPATCHER_ENGINE, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, run_name,
+    ClaimSeen, DISPATCHER_ENGINE, FIRING_PREFIX, PASS_RECORD, PassRecord, Records, SeamInput,
+    SeamReport, run_name,
 };
 use crate::finish::class_word;
+use crate::triggers::FiringRecord;
 
 /// The prefix of a cancel record's name: `hosted/cancel-<run id>`.
 pub const CANCEL_PREFIX: &str = "cancel-";
@@ -118,6 +120,11 @@ pub trait HealthSeams {
     /// same item. Only called when [`HealthSeams::files_stops`] is true.
     fn file_stop(&mut self, _facts: &StopFacts) -> Result<Filed, String> {
         Err("no stop sink".to_string())
+    }
+    /// Whether a run at the job time limit is reported as one stop whichever step sees it first
+    /// (`github_lanes.run_reporting`). By default it is not.
+    fn reports_time_limits(&self) -> bool {
+        false
     }
     /// Whether only a person can answer the stop `facts`, as a filing of it answers
     /// `Filed::person`. The default assumes unattended approvals are off.
@@ -229,6 +236,26 @@ pub fn health_facts(task: &str, run: Option<&str>, stop: HealthStop, class: &str
     }
 }
 
+/// Whether a firing record of `records` is claimed by the job of the hosted run `run_id`: the
+/// run is a trigger run.
+fn firing_names_run(records: &Records, run_id: &str) -> bool {
+    records.iter().any(|(key, stored)| {
+        let RecordKey::Hosted(name) = key else {
+            return false;
+        };
+        name.starts_with(FIRING_PREFIX)
+            && FiringRecord::parse(&stored.body)
+                .and_then(|record| record.claimed)
+                .is_some_and(|claim| claim.run_id == run_id)
+    })
+}
+
+/// The facts of the health stop `stop` of `task` on the hosted run `run` at the job time limit:
+/// those the trigger run's own filing gives, so both fold into one item.
+fn time_limit_facts(task: &str, run: &str, stop: HealthStop) -> StopFacts {
+    StopFacts::time_limit(run, true, None, Some(task), StopSource::Health(stop))
+}
+
 /// `note` held by the fix-queue item `item`: the stop ended as a queued fix.
 fn held_by_item(mut note: HostedNote, item: &str) -> HostedNote {
     note.held_by = Some(item.to_string());
@@ -277,18 +304,22 @@ impl Filings {
     }
 
     /// The claim of `task` (on `run`, if known) left for a person with the health stop `stop`:
-    /// filed while `healing`; today's note `today` is written as well when self-healing is off,
-    /// the filing failed, or only a person can answer the stop.
+    /// filed while `healing`, with the facts of a run at the job time limit when `at_limit`;
+    /// today's note `today` is written as well when self-healing is off, the filing failed, or
+    /// only a person can answer the stop.
     fn left_for_a_person(
         &mut self,
-        healing: bool,
+        (healing, at_limit): (bool, bool),
         seams: &mut dyn HealthSeams,
         report: &mut SeamReport,
         (task, run, stop): (&str, Option<&str>, HealthStop),
         today: String,
     ) {
         let filed = if healing {
-            let facts = health_facts(task, run, stop, HEALTH_CLASS);
+            let facts = match run {
+                Some(run) if at_limit => time_limit_facts(task, run, stop),
+                _ => health_facts(task, run, stop, HEALTH_CLASS),
+            };
             self.file(seams, &facts, task, &mut report.notes)
         } else {
             None
@@ -680,7 +711,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
                 claim.task, claim.engine
             );
             let stop = (claim.task, None, HealthStop::NoRun);
-            filings.left_for_a_person(healing, seams, &mut report, stop, today);
+            filings.left_for_a_person((healing, false), seams, &mut report, stop, today);
             continue;
         };
         let answer = match run.run_id.parse::<u64>() {
@@ -725,7 +756,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
                     Some(run.run_id.as_str()),
                     HealthStop::UnknownRun,
                 );
-                filings.left_for_a_person(healing, seams, &mut report, stop, today);
+                filings.left_for_a_person((healing, false), seams, &mut report, stop, today);
             }
         }
     }
@@ -758,6 +789,16 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
     let mut halted_now: Vec<(String, HostedNote)> = Vec::new();
     let mut remote_error = false;
     for (claim, run, timed_out) in dead {
+        let cancel_recorded = input
+            .records
+            .contains_key(&RecordKey::Hosted(format!("{CANCEL_PREFIX}{}", run.run_id)));
+        // A trigger run cut at the job time limit is filed as the one stop the trigger's own
+        // filing makes, whichever of the two comes first; the claim's task stays in the item.
+        let at_limit = healing
+            && timed_out
+            && !cancel_recorded
+            && seams.reports_time_limits()
+            && firing_names_run(input.records, &run.run_id);
         let key = lane_key(&claim);
         let Some(lane) = input.records.get(&key).or_else(|| lanes.get(&key)) else {
             held_runs.insert(run.run_id.clone());
@@ -770,7 +811,7 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
                 Some(run.run_id.as_str()),
                 HealthStop::LaneRefGone,
             );
-            filings.left_for_a_person(healing, seams, &mut report, stop, today);
+            filings.left_for_a_person((healing, at_limit), seams, &mut report, stop, today);
             continue;
         };
         let names_task = lane
@@ -789,12 +830,9 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
                 Some(run.run_id.as_str()),
                 HealthStop::LaneRefOther,
             );
-            filings.left_for_a_person(healing, seams, &mut report, stop, today);
+            filings.left_for_a_person((healing, at_limit), seams, &mut report, stop, today);
             continue;
         }
-        let cancel_recorded = input
-            .records
-            .contains_key(&RecordKey::Hosted(format!("{CANCEL_PREFIX}{}", run.run_id)));
         let class = if cancel_recorded {
             EndClass::Cancelled
         } else if timed_out {
@@ -818,12 +856,16 @@ pub fn give_back(seams: &mut dyn HealthSeams, input: &SeamInput) -> SeamReport {
         // halted record held by the item: a crash between the two leaves the claim, and the next
         // pass folds into the same item and cedes.
         let filed = if healing && halted {
-            let facts = health_facts(
-                claim.task,
-                Some(&run.run_id),
-                HealthStop::AttemptsReached,
-                class_word(written.class),
-            );
+            let facts = if at_limit {
+                time_limit_facts(claim.task, &run.run_id, HealthStop::AttemptsReached)
+            } else {
+                health_facts(
+                    claim.task,
+                    Some(&run.run_id),
+                    HealthStop::AttemptsReached,
+                    class_word(written.class),
+                )
+            };
             filings.file(seams, &facts, claim.task, &mut report.notes)
         } else {
             None
