@@ -58,7 +58,9 @@ use crate::engine::{ChecksEngine, Refusal, RunChecksRequest, base_text, tip_tree
 use crate::evidence_store::{scan_records, task_prefix};
 use crate::flaky_file::Filer;
 use crate::flaky_seams::{FlakyItemState, FlakyQueue, FlakyQueueRegistry, ItemRef};
-use crate::flaky_state::{ClosingRow, delete_closing, get_closing, put_closing};
+use crate::flaky_state::{
+    ClosingRow, ClosingSource, SliceOf, delete_closing, get_closing, put_closing,
+};
 use crate::flaky_writer::{Applied, RegistryChange};
 use crate::task_git::TaskGit;
 use crate::trees::TaskTreesRegistry;
@@ -74,6 +76,12 @@ pub const NO_EVIDENCE: &str =
 /// Why an item closes after `repeats` passing repeat runs.
 pub fn passed(repeats: usize) -> String {
     format!("flaky test passed {repeats} repeat runs")
+}
+
+/// Why an item closes after `repeats` passing project runs. Used once the watch rows are driven.
+#[allow(dead_code)]
+pub fn passed_in_project_runs(repeats: usize) -> String {
+    format!("flaky test passed {repeats} repeat runs in project runs")
 }
 
 /// Why an item reopens when repeat run `run` of `repeats` failed.
@@ -346,8 +354,11 @@ impl Closer {
         queue: &dyn FlakyQueue,
         cx: &mut AsyncApp,
     ) -> Closing {
-        let Some(task) = latest_sighting_task(state, entry) else {
-            return Closing::NoEvidence;
+        let project_runs = cx.update(|cx| flaky_project_close_on(cx));
+        let task = match latest_sighting(state, entry, project_runs) {
+            Some(Sighting::Task(task)) => task,
+            // A project run's sighting is closed through a watch row, which no pass writes yet.
+            Some(Sighting::ProjectRun { .. }) | None => return Closing::NoEvidence,
         };
         let target = cx
             .update(|cx| self.repeats.target(&task, &entry.check, cx))
@@ -410,6 +421,7 @@ impl Closer {
             attempts: item.attempts,
             item: Some(item.id.clone()),
             sent: None,
+            source: ClosingSource::Tasks,
         };
         if let Err(error) = state.transact(|tx| put_closing(tx, signature, &row)) {
             return Closing::Failed(format!("writing the closing record: {error:#}"));
@@ -546,11 +558,23 @@ impl Closer {
     }
 }
 
-/// The task of the latest sighting of `entry`'s test this state holds evidence of: the newest
-/// record of a task whose flaky outcome names the test as a flake. A project run's record is
-/// skipped: its subject has no task or base branch to run the repeats on. `None` when there is
-/// none.
-fn latest_sighting_task(state: &StateWriter, entry: &Entry) -> Option<String> {
+/// Where the latest sighting of a test was seen.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Sighting {
+    /// A task's record, by task id.
+    Task(String),
+    /// A project run's record: its check and, for a run of one slice of a fan, the slice.
+    ProjectRun {
+        check: String,
+        slice: Option<SliceOf>,
+    },
+}
+
+/// The latest sighting of `entry`'s test this state holds evidence of: the newest record whose
+/// flaky outcome names the test as a flake. A project run's record counts only when
+/// `project_runs` (the setting `flaky_project_close`) is on; otherwise it is skipped, its subject
+/// having no task or base branch to run the repeats on. `None` when there is none.
+pub fn latest_sighting(state: &StateWriter, entry: &Entry, project_runs: bool) -> Option<Sighting> {
     let records = match state.read(|read| scan_records(read, "")) {
         Ok(records) => records,
         Err(error) => {
@@ -558,10 +582,10 @@ fn latest_sighting_task(state: &StateWriter, entry: &Entry) -> Option<String> {
             return None;
         }
     };
-    records
+    let record = records
         .into_iter()
         .filter(|record| {
-            record.project_run.is_none()
+            (project_runs || record.project_run.is_none())
                 && record.flaky.as_ref().is_some_and(|outcome| {
                     outcome.tests.iter().any(|test| {
                         test.check == entry.check
@@ -576,8 +600,24 @@ fn latest_sighting_task(state: &StateWriter, entry: &Entry) -> Option<String> {
                     })
                 })
         })
-        .max_by(|a, b| a.id.cmp(&b.id))
-        .map(|record| record.task_id)
+        .max_by(|a, b| a.id.cmp(&b.id))?;
+    if record.project_run.is_none() {
+        return Some(Sighting::Task(record.task_id));
+    }
+    let slice = match &record.started_by {
+        StartedBy::Run { node_key, .. } => {
+            let (fan, sliced) = flaky::bare_node_key(node_key);
+            sliced.then(|| SliceOf {
+                fan,
+                key: entry.key.clone(),
+            })
+        }
+        _ => None,
+    };
+    Some(Sighting::ProjectRun {
+        check: record.check,
+        slice,
+    })
 }
 
 /// The repeats of the engine: base-kind runs of a task's check, started as a person's run.
@@ -722,6 +762,13 @@ impl Repeats for EngineRepeats {
 fn flaky_on(cx: &App) -> bool {
     use ::settings::Settings as _;
     crate::settings::TaskChecksSettings::try_get(cx).is_some_and(|settings| settings.flaky_registry)
+}
+
+/// Whether `task_checks.flaky_project_close` is on.
+fn flaky_project_close_on(cx: &App) -> bool {
+    use ::settings::Settings as _;
+    crate::settings::TaskChecksSettings::try_get(cx)
+        .is_some_and(|settings| settings.flaky_project_close)
 }
 
 impl ChecksEngine {

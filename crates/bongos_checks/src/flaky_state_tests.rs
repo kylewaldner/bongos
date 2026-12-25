@@ -1,12 +1,12 @@
 use tempfile::TempDir;
 
 use crate::flaky_state::{
-    CLOSING_NAMESPACE, ChangeKind, ClosingRow, HISTORY_NAMESPACE, HistoryRow, PENDING_NAMESPACE,
-    PROOF_NAMESPACE, PendingRow, ProofRow, delete_closing, delete_history, delete_pending,
-    delete_proof, get_closing, get_closing_in, get_history, get_history_in, get_pending,
-    get_pending_in, get_proof, get_proof_in, put_closing, put_history, put_pending, put_proof,
-    scan_closing, scan_closing_in, scan_history, scan_history_in, scan_pending, scan_pending_in,
-    scan_proof, scan_proof_in,
+    CLOSING_NAMESPACE, ChangeKind, ClosingRow, ClosingSource, HISTORY_NAMESPACE, HistoryRow,
+    PENDING_NAMESPACE, PROOF_NAMESPACE, PendingRow, ProofRow, delete_closing, delete_history,
+    delete_pending, delete_proof, get_closing, get_closing_in, get_history, get_history_in,
+    get_pending, get_pending_in, get_proof, get_proof_in, put_closing, put_history, put_pending,
+    put_proof, scan_closing, scan_closing_in, scan_history, scan_history_in, scan_pending,
+    scan_pending_in, scan_proof, scan_proof_in,
 };
 use crate::test_support::writer;
 
@@ -219,4 +219,21 @@ fn a_row_that_does_not_read_names_its_namespace_and_key() {
         "{shown}"
     );
     assert!(store.read(scan_history).is_err());
+}
+
+#[test]
+fn a_closing_row_written_before_sources_reads_as_tasks() {
+    let old = r#"record_ids = ["r1"]
+attempts = 2
+"#;
+    let row: ClosingRow = toml::from_str(old).unwrap();
+    assert_eq!(row.source, ClosingSource::Tasks);
+    let text = toml::to_string(&row).unwrap();
+    assert!(!text.contains("source"), "{text}");
+    let project = ClosingRow {
+        source: ClosingSource::ProjectRuns,
+        ..row
+    };
+    let back: ClosingRow = toml::from_str(&toml::to_string(&project).unwrap()).unwrap();
+    assert_eq!(back.source, ClosingSource::ProjectRuns);
 }
