@@ -1,6 +1,6 @@
 # The release check of every merge into main, on one hosted runner: the optimized Linux tarball, smoke on that binary,
 # the whole test suite in one build and the perf tests. Not to be confused with release.yml, which builds and
-# publishes the release files of a v* tag.
+# publishes the release files of a major tag (vN.0.0) made by hand.
 #
 # One job on ubuntu-22.04 (the release binary must run on systems with an older glibc), in this order so a broken build
 # fails first:
@@ -19,7 +19,8 @@
 # line for each, as the latest GitHub release. The version comes from the existing v* tags and the release notes of the
 # pull requests since the last one (an `- Added` note bumps the minor number, anything else the patch number; the
 # first release is v0.1.0; only the owner changes the major number, by making a tag). The tag is made with this
-# workflow's GITHUB_TOKEN, whose events start no workflow run, so release.yml (on v* tags) does not run for it. A
+# workflow's GITHUB_TOKEN, whose events start no workflow run; and every tag made here has a nonzero minor or patch
+# number, so it never matches release.yml's tag filter (v[0-9]+.0.0, a major tag made by hand) either. A
 # failed or no-verdict check publishes nothing; its tarball stays a 14-day artifact.
 # The decisions and the records are the coordination repository's autopilot/runner/release_job.py (cloned to
 # $RUNNER_TEMP/coord, outside the workspace). With the runner switch release_is_authority off (its default) the job
