@@ -2070,7 +2070,8 @@ fn current_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf>
 }
 
 ///Gets the first project's home directory, or the home directory
-fn first_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
+/// The first folder of the workspace's project, or its parent when that is a file.
+pub fn first_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
     let worktree = workspace.worktrees(cx).next()?.read(cx);
     let worktree_path = worktree.abs_path();
     if worktree.root_entry()?.is_dir() {

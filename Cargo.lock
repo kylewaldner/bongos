@@ -2017,6 +2017,7 @@ dependencies = [
  "bongos_suggest",
  "bongos_supervision",
  "bongos_supervision_ui",
+ "bongos_terminal",
  "bongos_terraform",
  "bongos_unattended",
  "bongos_unattended_model",
@@ -4535,6 +4536,32 @@ dependencies = [
  "settings",
  "tempfile",
  "ui",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_terminal"
+version = "0.1.0"
+dependencies = [
+ "bongos_buffers_core",
+ "bongos_buffers_model",
+ "bongos_chat",
+ "bongos_minibuffer",
+ "bongos_shell_env",
+ "bongos_work",
+ "bongos_work_model",
+ "editor",
+ "gpui",
+ "project",
+ "remote",
+ "rpc",
+ "settings",
+ "tempfile",
+ "terminal",
+ "terminal_view",
+ "theme",
+ "theme_settings",
+ "util",
  "workspace",
 ]
 
