@@ -12,7 +12,8 @@ use bongos_forge::{
 };
 use bongos_hosted::dispatch::VerifyRecord;
 use bongos_hosted::job::JobClock;
-use bongos_hosted::set_up::{Proposal, Writes};
+use bongos_hosted::offline::{HostedRule, OfflineInput, Origin, RULES, refusals_with};
+use bongos_hosted::set_up::{Proposal, Refusal, Writes, propose_with};
 use bongos_hosted::verify_wait::{VerifyKind, VerifyTimes};
 use bongos_hosted_model::generate::{FileTarget, content_hash};
 use bongos_hosted_model::plan::fixtures::{host_is_project, private_with_host};
@@ -140,6 +141,7 @@ fn apply_verifying(
         no_wait,
         clock: step,
         read_record: read,
+        rules: RULES,
     };
     apply_plan_with(
         &ApplyRequest {
@@ -534,12 +536,14 @@ fn a_host_read_that_keeps_failing_exits_1_after_a_bounded_retry() {
         &host,
         &files,
         false,
+        &world.input.offline(),
         &mut SetUpVerify {
             times: times(),
             nonce: "n-down".into(),
             no_wait: false,
             clock: &clock,
             read_record: &mut read,
+            rules: RULES,
         },
     );
     assert_eq!(outcome.kind, VerifyKind::Failed);
@@ -630,6 +634,7 @@ fn a_regenerate_starts_no_verify() {
         no_wait: false,
         clock: &step,
         read_record: &mut read,
+        rules: RULES,
     };
     let output = apply_plan_with(
         &ApplyRequest {
@@ -653,4 +658,85 @@ fn a_regenerate_starts_no_verify() {
     assert!(!has_line(&output, "verify:"), "{output:?}");
     assert_eq!(dispatched(&world), ["n-set-up"]);
     assert_eq!(step.sleeps(), 0);
+}
+
+/// The verify over `offline` with a forge that answers nothing and records every call.
+fn verify_offline(
+    offline: &OfflineInput<'_>,
+    rules: &[HostedRule],
+) -> (bongos_hosted::verify_wait::VerifyOutcome, Vec<String>) {
+    let forge = bongos_forge::FakeForge::new();
+    let clock = StepClock::new();
+    let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
+    let outcome = run_verify(
+        &*forge,
+        &bongos_forge::CallOptions::default(),
+        &RepoRef::parse(PROJECT).unwrap(),
+        &[],
+        false,
+        offline,
+        &mut SetUpVerify {
+            times: times(),
+            nonce: "n-offline".into(),
+            no_wait: false,
+            clock: &clock,
+            read_record: &mut read,
+            rules,
+        },
+    );
+    assert_eq!(clock.sleeps(), 0);
+    let calls = forge
+        .calls()
+        .into_iter()
+        .map(|call| call.method.to_string())
+        .collect();
+    (outcome, calls)
+}
+
+#[test]
+fn verify_refuses_offline_before_any_forge_call() {
+    let world = green(false);
+    let offline = OfflineInput {
+        local_authority: true,
+        origin: Origin::NotGiven,
+        ..world.input.offline()
+    };
+    let (outcome, calls) = verify_offline(&offline, RULES);
+    assert!(calls.is_empty(), "{calls:?}");
+    assert_eq!(outcome.kind, VerifyKind::Failed);
+    assert_eq!(
+        outcome.lines,
+        [format!("verify: REFUSED, {}", Refusal::LocalAuthority)]
+    );
+    assert_eq!(crate::verify::exit_class(outcome.kind).code(), 1);
+}
+
+fn test_rule(_: &OfflineInput<'_>) -> Vec<Refusal> {
+    vec![Refusal::UnknownRepository(
+        "the test rule's repository".into(),
+    )]
+}
+
+#[test]
+fn a_rule_added_to_the_list_shows_in_set_up_verify_and_refusals() {
+    let world = green(true);
+    let mut rules = RULES.to_vec();
+    rules.push(HostedRule {
+        name: "test-rule",
+        check: test_rule,
+    });
+    let expected = Refusal::UnknownRepository("the test rule's repository".into());
+
+    assert!(propose_with(RULES, &world.input).is_ok());
+    assert_eq!(propose_with(&rules, &world.input), Err(expected.clone()));
+
+    assert_eq!(
+        refusals_with(&rules, &world.input.offline()),
+        [expected.clone()]
+    );
+
+    let (outcome, calls) = verify_offline(&world.input.offline(), &rules);
+    assert!(calls.is_empty(), "{calls:?}");
+    assert_eq!(outcome.kind, VerifyKind::Failed);
+    assert_eq!(outcome.lines, [format!("verify: REFUSED, {expected}")]);
 }

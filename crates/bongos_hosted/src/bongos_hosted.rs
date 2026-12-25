@@ -51,6 +51,7 @@ pub mod generate_files;
 pub mod github_words;
 pub mod health;
 pub mod job;
+pub mod offline;
 pub mod progress;
 pub mod requirements;
 pub mod requirements_api;
@@ -99,6 +100,8 @@ mod github_words_tests;
 mod health_tests;
 #[cfg(test)]
 mod job_tests;
+#[cfg(test)]
+mod offline_tests;
 #[cfg(test)]
 mod progress_tests;
 #[cfg(test)]

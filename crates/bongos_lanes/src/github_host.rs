@@ -27,6 +27,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_definitions_check_model::DefinitionFiles;
 use bongos_engine_host::{HostCommands, HostHandler, ReadExit, ReadModes};
 use bongos_forge::{CallOptions, Forge as _, GhForge, RepoRef};
 use bongos_hosted::checkouts::{self, Repository};
@@ -5854,8 +5855,19 @@ pub(crate) async fn push_interval_minutes(repo: &ProjectRepo, commit: &str) -> u
 }
 
 /// The profiles of `repo` at `commit` (`definitions/profiles/<slug>/profile.toml`); one that does
-/// not parse is left out, as the profile crate leaves it out.
+/// not parse is left out, as the profile crate leaves it out ([`load_at`] reads the same files
+/// and parses them in [`plan_from_files`]).
+#[cfg(test)]
 pub(crate) async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<Profile>> {
+    Ok(profile_texts_at(repo, commit)
+        .await?
+        .iter()
+        .filter_map(|(path, text)| parsed_profile(path, text))
+        .collect())
+}
+
+/// The text of each `definitions/profiles/<slug>/profile.toml` of `repo` at `commit`, by path.
+async fn profile_texts_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<(String, String)>> {
     let folder = format!("{DEFINITIONS_DIR}/profiles/");
     let listed = repo
         .git()
@@ -5864,18 +5876,25 @@ pub(crate) async fn profiles_at(repo: &ProjectRepo, commit: &str) -> Result<Vec<
             &["ls-tree", "--name-only", commit, "--", &folder],
         )
         .await?;
-    let mut profiles = Vec::new();
+    let mut texts = Vec::new();
     for entry in listed.lines().filter(|line| !line.trim().is_empty()) {
         let path = format!("{entry}/profile.toml");
-        let Some(text) = file_at(repo, commit, &path).await? else {
-            continue;
-        };
-        match parse_profile(&path, &text) {
-            Ok(profile) => profiles.push(profile),
-            Err(problem) => log::warn!("github: {problem}; the profile is left out"),
+        if let Some(text) = file_at(repo, commit, &path).await? {
+            texts.push((path, text));
         }
     }
-    Ok(profiles)
+    Ok(texts)
+}
+
+/// The profile of `text`; one that does not parse is left out, as the profile crate leaves it out.
+fn parsed_profile(path: &str, text: &str) -> Option<Profile> {
+    match parse_profile(path, text) {
+        Ok(profile) => Some(profile),
+        Err(problem) => {
+            log::warn!("github: {problem}; the profile is left out");
+            None
+        }
+    }
 }
 
 /// The definition hash of each workflow of the project layer of `repo` at `commit`, by its name:
@@ -5953,6 +5972,101 @@ impl std::fmt::Display for PlanBuildError {
 
 impl std::error::Error for PlanBuildError {}
 
+/// The lane table read when the project has none.
+const NO_LANES: &str = "schema = 1\n";
+
+/// The files [`plan_from_files`] reads, from `repo` at `commit`: the hosted settings, the project
+/// file, the lane table, the triggers and every profile, at their checkout-relative paths.
+async fn plan_files_at(repo: &ProjectRepo, commit: &str) -> Result<DefinitionFiles> {
+    let mut files = DefinitionFiles::new();
+    let lanes_path = format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}");
+    for path in [
+        format!("{DEFINITIONS_DIR}/{HOSTED_FILE}"),
+        project_file_path(),
+        lanes_path,
+    ] {
+        if let Some(text) = file_at(repo, commit, &path).await? {
+            files.insert(path, text);
+        }
+    }
+    let triggers = triggers_text_at(repo, commit).await;
+    if !triggers.is_empty() {
+        files.insert(
+            format!("{DEFINITIONS_DIR}/{TRIGGERS_DEFINITIONS_FILE}"),
+            triggers,
+        );
+    }
+    for (path, text) in profile_texts_at(repo, commit).await? {
+        files.insert(path, text);
+    }
+    Ok(files)
+}
+
+/// The hosted plan of `files` (checkout-relative paths, as [`DefinitionFiles`] holds them), under
+/// the job budget with `budget` and with `warm_setup`. Pure: no Git, forge or clock. Fails as
+/// [`load`] fails, with [`PlanBuildError`] when the plan cannot be built.
+pub fn plan_from_files(
+    files: &DefinitionFiles,
+    budget: bool,
+    warm_setup: bool,
+) -> Result<HostedPlan> {
+    hosted_and_plan_from_files(files, budget, warm_setup).map(|(_, plan)| plan)
+}
+
+/// [`plan_from_files`] with the hosted settings it read.
+fn hosted_and_plan_from_files(
+    files: &DefinitionFiles,
+    budget: bool,
+    warm_setup: bool,
+) -> Result<(HostedSettings, HostedPlan)> {
+    let text = |path: &str| {
+        files
+            .read(path)
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+    };
+    let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
+    let hosted = match text(&hosted_path) {
+        Some(text) => HostedSettings::parse(&text).map_err(|problems| {
+            anyhow!(
+                "{hosted_path}: {}",
+                problems
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ")
+            )
+        })?,
+        None => HostedSettings::default(),
+    };
+    let project_path = project_file_path();
+    let project_text =
+        text(&project_path).with_context(|| format!("{project_path} is not in the project"))?;
+    let project: ProjectFile =
+        toml::from_str(&project_text).with_context(|| format!("reading {PROJECT_FILE}"))?;
+    let lanes_path = format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}");
+    let lanes_text = text(&lanes_path).unwrap_or_else(|| NO_LANES.to_string());
+    let lanes = bongos_lanes_model::parse(&lanes_text)
+        .map_err(|error| anyhow!("{lanes_path}: line {}: {}", error.line, error.message))?;
+    let profiles_folder = format!("{DEFINITIONS_DIR}/profiles/");
+    let profiles: Vec<Profile> = files
+        .paths()
+        .into_iter()
+        .filter(|path| {
+            path.strip_prefix(&profiles_folder)
+                .and_then(|rest| rest.strip_suffix("/profile.toml"))
+                .is_some_and(|slug| !slug.is_empty() && !slug.contains('/'))
+        })
+        .filter_map(|path| parsed_profile(path, &text(path)?))
+        .collect();
+    let triggers =
+        text(&format!("{DEFINITIONS_DIR}/{TRIGGERS_DEFINITIONS_FILE}")).unwrap_or_default();
+    let plan = HostedPlan::build_with_budget(&project, &hosted, &lanes, &profiles, budget)
+        .map_err(PlanBuildError)?
+        .with_push_branches(push_branches(&triggers))
+        .with_warm_setup(warm_setup);
+    Ok((hosted, plan))
+}
+
 /// The project's definitions at the commit it shows, as the answers read them, with the
 /// project's profiles and the current hash of each workflow of the project and shipped layers.
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
@@ -5983,37 +6097,8 @@ pub async fn load_at(
     alerts_record: Option<&bongos_hosted_model::alerts::AlertsRecord>,
 ) -> Result<Loaded> {
     let commit = repo.shown_commit().await?.0;
-    let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
-    let hosted = match file_at(repo, &commit, &hosted_path).await? {
-        Some(text) => HostedSettings::parse(&text).map_err(|problems| {
-            anyhow!(
-                "{hosted_path}: {}",
-                problems
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            )
-        })?,
-        None => HostedSettings::default(),
-    };
-    let project_path = project_file_path();
-    let project_text = file_at(repo, &commit, &project_path)
-        .await?
-        .with_context(|| format!("{project_path} is not in the project"))?;
-    let project: ProjectFile =
-        toml::from_str(&project_text).with_context(|| format!("reading {PROJECT_FILE}"))?;
-    let lanes_path = format!("{DEFINITIONS_DIR}/{LANES_FOLDER}/{LANES_FILE}");
-    let lanes_text = file_at(repo, &commit, &lanes_path)
-        .await?
-        .unwrap_or_else(|| "schema = 1\n".to_string());
-    let lanes = bongos_lanes_model::parse(&lanes_text)
-        .map_err(|error| anyhow!("{lanes_path}: line {}: {}", error.line, error.message))?;
-    let profiles = profiles_at(repo, &commit).await?;
-    let plan = HostedPlan::build_with_budget(&project, &hosted, &lanes, &profiles, budget)
-        .map_err(PlanBuildError)?
-        .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await))
-        .with_warm_setup(warm_setup);
+    let files = plan_files_at(repo, &commit).await?;
+    let (hosted, plan) = hosted_and_plan_from_files(&files, budget, warm_setup)?;
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo
