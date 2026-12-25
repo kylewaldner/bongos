@@ -37,6 +37,7 @@ fn fixture(run: &str, head: &str, items: Vec<serde_json::Value>) -> FanRequest {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -700,4 +701,98 @@ fn fan_branch_dropped_withholds_the_alert_token_only_with_alerts_on() {
     let split = branch_dropped(&off, &[], &variables, BranchKind::Program);
     assert!(split.dropped.is_empty());
     assert_eq!(names(&split.kept), ["ALERTS", "NPM_TOKEN"]);
+}
+
+#[test]
+fn fan_request_without_sides_keeps_its_id() {
+    let req = three();
+    assert!(req.sides.is_empty());
+    let old = old_request_id(&req.run, req.attempt, &req.fan, &req.node, &req.head);
+    assert_eq!(req.id(), old);
+    let args = (&req.run, req.attempt, &req.fan, &req.node, &req.head);
+    assert_eq!(
+        request_id_with_sides(args.0, args.1, args.2, args.3, args.4, &[], &[]),
+        request_id_with_nodes(args.0, args.1, args.2, args.3, args.4, &[])
+    );
+    let nodes = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    assert_eq!(
+        request_id_with_sides(args.0, args.1, args.2, args.3, args.4, &nodes, &[]),
+        request_id_with_nodes(args.0, args.1, args.2, args.3, args.4, &nodes)
+    );
+}
+
+#[test]
+fn fan_request_with_sides_gets_another_id() {
+    let base = three();
+    let mut with_sides = three();
+    with_sides.sides = vec!["lint".to_string(), "docs".to_string()];
+    assert_ne!(with_sides.id(), base.id());
+    assert!(is_request_id(&with_sides.id()));
+    let mut other = three();
+    other.sides = vec!["lintd".to_string(), "ocs".to_string()];
+    assert_ne!(other.id(), with_sides.id());
+    let mut fewer = three();
+    fewer.sides = vec!["lint".to_string()];
+    assert_ne!(fewer.id(), with_sides.id());
+}
+
+#[test]
+fn fan_request_differing_in_sides_is_refused() {
+    let mut stored = three();
+    stored.sides = vec!["lint".to_string()];
+    stored.indexes = vec![IndexState::Requested; 4];
+    let mut rewritten = stored.clone();
+    rewritten.sides = vec!["lint".to_string()];
+    assert!(matches!(
+        request(Some(&stored), rewritten),
+        Ok(Requested::Adopted(_))
+    ));
+    // The same id cannot hold another list, so the mismatch is found by field: a request whose
+    // side list changed is told apart from the stored one.
+    let mut other = stored.clone();
+    other.sides = vec!["docs".to_string()];
+    let other_id = other.id();
+    assert_eq!(
+        request(Some(&stored), other).unwrap_err().0,
+        format!("request {other_id} exists with another sides")
+    );
+    // A request with a side but no state for it is not whole.
+    let mut short = three();
+    short.sides = vec!["lint".to_string()];
+    assert!(request(None, short).is_err());
+}
+
+#[test]
+fn fan_request_index_node_of_items_nodes_and_sides() {
+    let mut req = three();
+    assert_eq!(req.index_node(1), Some(("run-suite", Some(&json!("y")))));
+    assert_eq!(req.index_node(3), None);
+    req.nodes = vec!["a".to_string(), "b".to_string(), "c".to_string()];
+    assert_eq!(req.index_node(2), Some(("c", Some(&json!({"z": 3})))));
+    req.sides = vec!["lint".to_string(), "docs".to_string()];
+    assert_eq!(req.index_node(2), Some(("c", Some(&json!({"z": 3})))));
+    assert_eq!(req.index_node(3), Some(("lint", None)));
+    assert_eq!(req.index_node(4), Some(("docs", None)));
+    assert_eq!(req.index_node(5), None);
+    assert_eq!(req.index_node(usize::MAX), None);
+}
+
+#[test]
+fn fan_request_without_sides_leaves_no_key_and_round_trips() {
+    let req = three();
+    let body = req.to_toml_string();
+    assert!(
+        !body.lines().any(|line| line.starts_with("sides")),
+        "sides in {body}"
+    );
+    let parsed = FanRequest::parse(&body).unwrap();
+    assert!(parsed.sides.is_empty());
+    assert_eq!(parsed, req);
+
+    let mut with_sides = three();
+    with_sides.sides = vec!["lint".to_string()];
+    with_sides.indexes = vec![IndexState::Requested; 4];
+    let text = with_sides.to_toml_string();
+    assert!(text.lines().any(|line| line.starts_with("sides")), "{text}");
+    assert_eq!(FanRequest::parse(&text), Ok(with_sides));
 }

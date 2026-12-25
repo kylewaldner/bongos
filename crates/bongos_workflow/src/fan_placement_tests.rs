@@ -1139,6 +1139,7 @@ fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
         started_by: String::new(),
         class: Default::default(),
         nodes: spec.nodes.clone(),
+        sides: Vec::new(),
         task: None,
         results: Default::default(),
         branch: String::new(),
