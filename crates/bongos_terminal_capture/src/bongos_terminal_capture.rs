@@ -52,6 +52,7 @@
 pub mod clock;
 pub mod mark;
 pub mod record;
+pub mod scanner;
 pub mod store;
 
 #[cfg(test)]
@@ -60,6 +61,7 @@ mod store_tests;
 pub use clock::{Clock, FakeClock, LocalTime, SystemClock};
 pub use mark::{Mark, Stream};
 pub use record::{CommandRecord, OutputChunk};
+pub use scanner::{Scanner, encode_mark};
 pub use store::{
     COMMAND_LIMIT_BYTES, CaptureHandle, CaptureStore, HEAD_BYTES, Limits, MAX_RECORDS, TAIL_BYTES,
     TOTAL_LIMIT_BYTES, new_handle, system_handle,
