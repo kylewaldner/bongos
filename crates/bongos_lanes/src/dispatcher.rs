@@ -430,6 +430,11 @@ pub trait JobEngine {
     fn run_workflow(&self, _run: &str) -> Option<String> {
         None
     }
+    /// The failing tests the run's checks nodes reported, one line each. By default the engine
+    /// knows of none.
+    fn failing_tests(&self, _run: &str) -> Vec<String> {
+        Vec::new()
+    }
     /// How many tasks the run's landed graph edits created; `None` for a run the engine does not
     /// know. By default the engine knows of none.
     fn run_created(&self, _run: &str) -> Option<u32> {
@@ -538,6 +543,10 @@ impl JobEngine for WorkflowEngine {
         self.lifecycle()
             .record(run)
             .map(|record| record.workflow.clone())
+    }
+
+    fn failing_tests(&self, run: &str) -> Vec<String> {
+        WorkflowEngine::failing_tests(self, run)
     }
 
     fn run_created(&self, run: &str) -> Option<u32> {
