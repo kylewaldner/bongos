@@ -1,0 +1,168 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: coverage_tests::every_default_line_agrees_with_default_json"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798185949,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_settings_model",
+    "failure_excerpt": "FAIL [   0.602s] ( 988/2432) bongos_settings_model coverage_tests::every_default_line_agrees_with_default_json\nFAIL [   0.602s] ( 988/2432) bongos_settings_model coverage_tests::every_default_line_agrees_with_default_json",
+    "fb": "topic/110-fix-areas-and-fan-sizing",
+    "gate": "test-all",
+    "head": "921909239baebb953d380e95d221abe432fc4dcf",
+    "key": "921909239baebb953d380e95d221abe432fc4dcf+dbf098ace7677a12",
+    "lane": "shard6",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 10.23,
+     "load1": 5.05,
+     "load15": 2.0,
+     "load5": 4.02,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798185833.939,
+     "t": 1798185942.897
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 6.85,
+      "load1": 4.72,
+      "load15": 1.99,
+      "load5": 3.97,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798185946.711
+     },
+     {
+      "cpu_psi_some_avg10": 5.91,
+      "load1": 4.43,
+      "load15": 1.99,
+      "load5": 3.92,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798185949.034
+     }
+    ],
+    "t": 1798185949.0348988,
+    "test": "coverage_tests::every_default_line_agrees_with_default_json",
+    "tip": [
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "activity_indicator",
+  "agent_servers",
+  "anthropic",
+  "bongos_app",
+  "bongos_buffers",
+  "bongos_emacs",
+  "bongos_engine_host",
+  "bongos_markdown",
+  "bongos_notes_model",
+  "bongos_save_flow",
+  "bongos_save_flow_model",
+  "bongos_scratch_model",
+  "bongos_settings_model",
+  "bongos_slack_engine",
+  "bongos_supervision_model",
+  "bongos_supervision_ui",
+  "bongos_undo_tree_model",
+  "bongos_work_model",
+  "cloud_api_client",
+  "cloud_api_types",
+  "debugger_tools",
+  "explorer_command_injector",
+  "git_ui",
+  "gpui_platform",
+  "gpui_util",
+  "http_client",
+  "image_viewer",
+  "menu",
+  "outline",
+  "perf",
+  "project",
+  "project_panel",
+  "reqwest_client",
+  "rpc",
+  "scheduler",
+  "svg_preview",
+  "terminal",
+  "ui",
+  "ui_macros",
+  "zed_env_vars"
+ ],
+ "excerpts": {
+  "coverage_tests::every_default_line_agrees_with_default_json": "        FAIL [   0.602s] ( 988/2432) bongos_settings_model coverage_tests::every_default_line_agrees_with_default_json\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test coverage_tests::every_default_line_agrees_with_default_json ... FAILED\n\n    failures:\n\n    failures:\n        coverage_tests::every_default_line_agrees_with_default_json\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 62 filtered out; finished in 0.59s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'coverage_tests::every_default_line_agrees_with_default_json' (14791) panicked at crates/bongos_settings_model/src/coverage_tests.rs:430:5:\n    {\n        \"queues.fix_scope: says \\\"false\\\", default is true\",\n    }\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [  93.171s] 2432 tests run: 2431 passed, 1 failed, 9 skipped\n        FAIL [   0.602s] ( 988/2432) bongos_settings_model coverage_tests::every_default_line_agrees_with_default_json\nerror: test run failed\ntest-all: FAIL 109s exit=100 passed=2431 failed=1 skipped=9 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261225-080353.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_settings_model",
+   "coverage_tests::every_default_line_agrees_with_default_json"
+  ]
+ ],
+ "flaky_blob": "8076dc66e4f79cccf6a25d7a2be7f60755b7e6e1",
+ "flaky_tests": [],
+ "head": "921909239baebb953d380e95d221abe432fc4dcf",
+ "line": "test-all: FAIL failed=1 passed=2431 343s",
+ "passed": 2431,
+ "per_crate_secs": {
+  "activity_indicator": 0.221,
+  "agent_servers": 0.617,
+  "anthropic": 0.094,
+  "bongos_app": 0.057,
+  "bongos_buffers": 38.158,
+  "bongos_emacs": 72.732,
+  "bongos_engine_host": 3.528,
+  "bongos_markdown": 20.106,
+  "bongos_notes_model": 0.303,
+  "bongos_save_flow": 45.707,
+  "bongos_save_flow_model": 0.049,
+  "bongos_scratch_model": 0.56,
+  "bongos_settings_model": 5.228,
+  "bongos_slack_engine": 3.268,
+  "bongos_supervision_model": 2.259,
+  "bongos_supervision_ui": 3.443,
+  "bongos_undo_tree_model": 0.093,
+  "bongos_work_model": 9.241,
+  "cloud_api_types": 0.084,
+  "git_ui": 26.553,
+  "gpui_util": 0.01,
+  "http_client": 1.515,
+  "outline": 5.488,
+  "project": 30.848,
+  "project_panel": 38.907,
+  "reqwest_client": 0.196,
+  "rpc": 24.126,
+  "scheduler": 0.297,
+  "terminal": 27.765,
+  "ui": 0.477
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51751146058",
+ "secs": {
+  "classify": 6,
+  "compile": 234,
+  "setup": 0,
+  "test": 108
+ },
+ "shard": "6/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "dbf098ace7677a12cfc5b13412e777022bb2784c",
+ "v": 1,
+ "whole_run": false
+}
