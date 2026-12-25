@@ -17,11 +17,16 @@ pub use burst::{BURST_WINDOW, Burst};
 pub use clock::Clock;
 #[cfg(any(test, feature = "test-support"))]
 pub use clock::FakeClock;
+pub use commands::{
+    CommandError, CommandRunner, NotifySendSink, OsascriptSink, notify_send_args, osascript_args,
+};
 pub use decide::{
     DEDUPE_CAPACITY, DEDUPE_WINDOW, Decision, Dedupe, InboxKinds, Policy, Presence, Why, decide,
 };
+pub use deliver::Chain;
 pub use event::{Event, Source, Target};
 #[cfg(any(test, feature = "test-support"))]
 pub use fake::FakeSink;
+pub use mac_plan::{MacPath, MacPermission, MacPlan, mac_plan};
 pub use notification::Notification;
 pub use sink::{NotificationSink, Undelivered};
