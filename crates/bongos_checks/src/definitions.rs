@@ -39,6 +39,8 @@ pub fn register(cx: &mut App) {
 /// Adds the `checks` folder to `set`, whatever `settings` say: the validator also parses the
 /// flaky test registry (`checks/flaky.toml`).
 pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+    set.add_check_name(CHECKS_VALID);
+    set.add_check_name(crate::flaky_guard::FLAKY_REGISTRY);
     set.add_folder(CHECKS_FOLDER, validate_folder_with_registry);
 }
 
