@@ -732,7 +732,7 @@ fn a_rule_added_to_the_list_shows_in_set_up_verify_and_refusals() {
 
     assert_eq!(
         refusals_with(&rules, &world.input.offline()),
-        [expected.clone()]
+        std::slice::from_ref(&expected)
     );
 
     let (outcome, calls) = verify_offline(&world.input.offline(), &rules);
