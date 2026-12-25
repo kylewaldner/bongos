@@ -2498,7 +2498,7 @@ fn generate_cache_limits_clean_script_removes_only_a_marked_path() {
     let (plan, _) = keyed();
     let on = plan.with_cache_limits(true);
     let files = generate(&on, &options());
-    let marked = "if [ -e '/opt/cargo-bin'/.bongos-cache ]; then rm -rf -- '/opt/cargo-bin'; fi\n";
+    let marked = "if bongos_under_home '/opt/cargo-bin' || [ -e '/opt/cargo-bin'/.bongos-cache ]; then rm -rf -- '/opt/cargo-bin'; fi\n";
     for file in lane_and_fan(&files)
         .into_iter()
         .chain(std::iter::once(get(&files, WARM_FILE)))
@@ -2519,8 +2519,11 @@ fn generate_cache_limits_clean_script_removes_only_a_marked_path() {
             "{clean}"
         );
     }
-    // A lane places the absolute path first, and restores only when it was placed.
-    for file in lane_and_fan(&files) {
+    // A lane and the warm job place the absolute path first, and restore only when it was placed.
+    for file in lane_and_fan(&files)
+        .into_iter()
+        .chain(std::iter::once(get(&files, WARM_FILE)))
+    {
         let blocks = step_blocks(&file.content);
         let place = blocks
             .iter()
@@ -2557,6 +2560,7 @@ fn generate_cache_limits_off_files_are_byte_identical_to_the_golden_files() {
         );
         for file in &files {
             assert!(!file.content.contains("/.bongos-cache ]"), "{}", file.path);
+            assert!(!file.content.contains("bongos_under_home"), "{}", file.path);
             assert_eq!(
                 get(&again, &file.path).content,
                 file.content,
@@ -2565,4 +2569,161 @@ fn generate_cache_limits_off_files_are_byte_identical_to_the_golden_files() {
             );
         }
     }
+}
+
+#[test]
+fn generate_cache_limits_warm_job_places_an_absolute_path_before_its_restore() {
+    let (plan, _) = keyed();
+    let files = generate(&plan.with_cache_limits(true), &options());
+    let warm = get(&files, WARM_FILE);
+    let blocks = step_blocks(&warm.content);
+    let at = |name: &str| {
+        blocks
+            .iter()
+            .position(|block| block.contains(&format!("name: '{name}'\n")))
+    };
+    let checkout = at("Warm checkout ci").unwrap_or_else(|| panic!("{}", warm.content));
+    let place = at("Place cache ci/cargo").unwrap_or_else(|| panic!("{}", warm.content));
+    let restore = at("Restore cache ci/cargo").unwrap();
+    // After the clone and the checkout, right before the restore it gates.
+    assert!(checkout < place && place + 1 == restore, "{}", warm.content);
+    assert!(
+        blocks[place].contains("github cache-place"),
+        "{}",
+        blocks[place]
+    );
+    assert!(
+        blocks[place].contains("continue-on-error: true"),
+        "{}",
+        blocks[place]
+    );
+    let id = blocks[place]
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("id: "))
+        .unwrap()
+        .trim_matches('\'')
+        .to_string();
+    assert!(
+        blocks[restore].contains(&format!("steps.{id}.outputs.placed == 'true'")),
+        "{}",
+        blocks[restore]
+    );
+    let miss = &blocks[at("Cache ci/cargo miss").unwrap()];
+    assert!(
+        miss.contains(&format!("steps.{id}.outputs.placed != 'true'")),
+        "{miss}"
+    );
+    // A cache with no absolute path is restored without a place step, as before.
+    assert!(at("Restore cache ci/target").is_some(), "{}", warm.content);
+    assert_eq!(at("Place cache ci/target"), None, "{}", warm.content);
+    assert_env_keys_unique(warm);
+}
+
+/// A folder of its own under the temporary folder, removed when dropped.
+struct ScratchDir(std::path::PathBuf);
+
+impl ScratchDir {
+    fn new(job: &str) -> ScratchDir {
+        let dir = std::env::temp_dir().join(format!("{job}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        ScratchDir(dir)
+    }
+
+    fn text(&self, relative: &str) -> String {
+        self.0.join(relative).display().to_string()
+    }
+
+    /// Makes the folder `relative` with a file in it, and the marker when `marked`.
+    fn filled(&self, relative: &str, marked: bool) -> String {
+        let dir = self.0.join(relative);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("partial"), "x").unwrap();
+        if marked {
+            std::fs::write(dir.join(crate::cache_paths::CACHE_MARKER), "").unwrap();
+        }
+        self.text(relative)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// The clean script runs in a real `sh`, which only a spawned process gives.
+#[allow(clippy::disallowed_methods)]
+#[test]
+fn generate_cache_limits_clean_script_still_removes_an_absolute_path_under_the_home() {
+    let (plan, _) = keyed();
+    let cache = plan
+        .caches
+        .iter()
+        .find(|cache| cache.name == "cargo")
+        .unwrap();
+    let scratch = ScratchDir::new("bongos-clean-script-test");
+    // The runner's layout: the temporary folder is under the workspace's parent, in the home.
+    for folder in ["home/work/app", "home/work/_temp", "mnt"] {
+        std::fs::create_dir_all(scratch.0.join(folder)).unwrap();
+    }
+    let run = |env: &[(&str, String)], paths: &[String]| {
+        let steps = keyed_restore_steps(cache, paths, 0, 5, "keys", "restore", None, None, true);
+        let script = steps[1].run.clone().unwrap();
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg(&script)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{script}\n{output:?}");
+    };
+    let env = [
+        ("HOME", scratch.text("home")),
+        ("RUNNER_WORKSPACE", scratch.text("home/work/app")),
+        ("RUNNER_TEMP", scratch.text("home/work/_temp")),
+    ];
+    let home = scratch.filled("home/.cargo/bin", false);
+    let work = scratch.filled("home/work/app/out", false);
+    let temp_bare = scratch.filled("home/work/_temp/bare", false);
+    let temp_marked = scratch.filled("home/work/_temp/marked", true);
+    let outside_bare = scratch.filled("mnt/bare", false);
+    let outside_marked = scratch.filled("mnt/marked", true);
+    run(
+        &env,
+        &[
+            home.clone(),
+            work.clone(),
+            temp_bare.clone(),
+            temp_marked.clone(),
+            outside_bare.clone(),
+            outside_marked.clone(),
+        ],
+    );
+    let exists = |path: &str| std::path::Path::new(path).exists();
+    // Under the home or the workspace: removed without a marker, as before the limits.
+    assert!(!exists(&home) && !exists(&work));
+    // Under the temporary folder or elsewhere: removed only with the marker.
+    assert!(exists(&temp_bare) && !exists(&temp_marked));
+    assert!(exists(&outside_bare) && !exists(&outside_marked));
+
+    // An empty, `/` or relative root matches nothing, so nothing unmarked is removed.
+    for value in ["", "/", "home"] {
+        let bare = scratch.filled("mnt/bare", false);
+        let home = scratch.filled("home/.cargo/bin", false);
+        let env = [
+            ("HOME", value.to_string()),
+            ("RUNNER_WORKSPACE", value.to_string()),
+            ("RUNNER_TEMP", value.to_string()),
+        ];
+        run(&env, &[bare.clone(), home.clone()]);
+        assert!(exists(&bare) && exists(&home), "{value:?}");
+    }
+    let bare = scratch.filled("mnt/bare", false);
+    run(&[], std::slice::from_ref(&bare));
+    assert!(exists(&bare));
 }

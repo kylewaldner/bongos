@@ -231,6 +231,11 @@ fn place_one(path: &str, roots: &Roots, base: Option<&str>, fs: &dyn Fs) -> Resu
     if parts.contains(&"..") {
         return Err(Reason::Confine(cache_paths::Refusal::ParentComponent));
     }
+    // A claimed path must lie below its root: the temporary folder or a write root itself is
+    // never marked, or a failed restore would remove the whole root.
+    if claims && parts.is_empty() {
+        return Err(Reason::NotACache { path: root });
+    }
     for (at, part) in parts.iter().enumerate() {
         current.push(part);
         let last = at + 1 == parts.len();
@@ -323,6 +328,10 @@ fn claim(dir: &Path, created: bool, fs: &dyn Fs) -> Result<(), Reason> {
         }
     }
     still_a_folder()?;
+    // A known gap: between the checks above and the marker write, another process of the same
+    // user can fill the folder or swap it for a symlink, and the marker still lands (`O_EXCL`
+    // stops only a planted marker name). No portable call checks and writes in one step; the
+    // runner is single-tenant, so such a process could already write anywhere the job can.
     match fs.write_marker(dir) {
         Ok(()) => {}
         // Something took the name in between: only a marker file is one.

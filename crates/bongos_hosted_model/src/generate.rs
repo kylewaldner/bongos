@@ -1494,6 +1494,25 @@ fn is_outside_home(path: &str) -> bool {
     path.trim().starts_with('/')
 }
 
+/// The shell function a clean step with the cache limits on defines: `bongos_under_home <path>`
+/// holds when `<path>` is under `HOME` or `RUNNER_WORKSPACE` and not under `RUNNER_TEMP`, the
+/// roots `cache-place` never marks, so such a path is removed as before, without the marker. A
+/// variable that is empty, `/` or not absolute matches nothing (it is never the pattern `/*`).
+const UNDER_HOME_FUNCTION: &str = r#"bongos_under_home() {
+  case "${RUNNER_TEMP:-}" in /?*) case "$1" in "$RUNNER_TEMP"/*) return 1;; esac;; esac
+  for bongos_root in "${HOME:-}" "${RUNNER_WORKSPACE:-}"; do
+    case "$bongos_root" in /?*) case "$1" in "$bongos_root"/*) return 0;; esac;; esac
+  done
+  return 1
+}
+"#;
+
+/// Whether `cache` needs a `github cache-place` step before its restore to claim its paths: the
+/// cache limits are on and it has an absolute path.
+fn claims_paths(plan: &HostedPlan, cache: &PlanCache) -> bool {
+    plan.cache_limits && cache.paths.iter().any(|path| is_outside_home(path))
+}
+
 /// The step that computes the keys of `profile`'s keyed caches.
 fn cache_keys_step(plan: &HostedPlan, profile: &str, id: &str, condition: Option<&str>) -> Step {
     let mut step = Step::run(
@@ -1540,8 +1559,9 @@ fn cache_place_step(cache: &PlanCache, n: usize, id: &str, condition: Option<&st
 /// `paths` are the cache's paths as [`keyed_paths`] gives them. With `place_id`, the id of a
 /// `github cache-place` step that runs before, the restore runs only when it wrote `placed=true`.
 /// With `marked_only` (the cache limits on), the clean step removes an absolute path (one that
-/// may lie under `RUNNER_TEMP` or a write root) only when it holds the marker `cache-place`
-/// claims it with ([`CACHE_MARKER`](crate::cache_paths::CACHE_MARKER)).
+/// may lie under `RUNNER_TEMP` or a write root) only when, at run time, it is under the home or
+/// the workspace and not the temporary folder ([`UNDER_HOME_FUNCTION`]), or it holds the marker
+/// `cache-place` claims it with ([`CACHE_MARKER`](crate::cache_paths::CACHE_MARKER)).
 #[allow(clippy::too_many_arguments)]
 fn keyed_restore_steps(
     cache: &PlanCache,
@@ -1592,12 +1612,18 @@ fn keyed_restore_steps(
             "if [ -z \"${HOME:-}\" ]; then\n  echo \"::warning::HOME is not set; the cache is not cleaned\"\n  exit 0\nfi\n",
         );
     }
+    let marked = |(path, word): (&String, &Option<String>)| {
+        marked_only && word.is_some() && is_outside_home(path)
+    };
+    if paths.iter().zip(&words).any(marked) {
+        script.push_str(UNDER_HOME_FUNCTION);
+    }
     for (path, word) in paths.iter().zip(&words) {
         match word {
             Some(word) if marked_only && is_outside_home(path) => {
                 let _ = writeln!(
                     script,
-                    "if [ -e {word}/{marker} ]; then rm -rf -- {word}; fi",
+                    "if bongos_under_home {word} || [ -e {word}/{marker} ]; then rm -rf -- {word}; fi",
                     marker = crate::cache_paths::CACHE_MARKER
                 );
             }
@@ -1678,8 +1704,8 @@ fn keyed_cache_steps(plan: &HostedPlan, caches: &[(&PlanCache, Vec<&str>)]) -> V
             restored += 1;
             let extra = (!cache_labels.is_empty()).then(|| label_expression(cache_labels));
             let place_id = format!("bongos-cache-place-{restored}");
-            let places = (plan.warm_setup && clone_relative(plan, cache))
-                || (plan.cache_limits && cache.paths.iter().any(|path| is_outside_home(path)));
+            let places =
+                (plan.warm_setup && clone_relative(plan, cache)) || claims_paths(plan, cache);
             if places {
                 steps.push(cache_place_step(
                     cache,
@@ -2117,6 +2143,17 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
     let mut restore_ids = Vec::new();
     for (index, cache) in caches.iter().enumerate() {
         let restore_id = format!("bongos-cache-restore-{}", index + 1);
+        // With the cache limits on, an absolute path is claimed before the restore, as in a lane.
+        let place_id = format!("bongos-cache-place-{}", index + 1);
+        let places = claims_paths(plan, cache);
+        if places {
+            steps.push(cache_place_step(
+                cache,
+                keyed_index(plan, cache),
+                &place_id,
+                None,
+            ));
+        }
         steps.extend(keyed_restore_steps(
             cache,
             &keyed_paths(plan, cache),
@@ -2125,7 +2162,7 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
             &keys,
             &restore_id,
             None,
-            None,
+            places.then_some(place_id.as_str()),
             plan.cache_limits,
         ));
         restore_ids.push(restore_id);

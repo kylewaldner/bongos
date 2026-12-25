@@ -547,6 +547,30 @@ fn a_non_empty_unmarked_folder_under_a_write_root_is_refused() {
 }
 
 #[test]
+fn a_write_root_or_the_temporary_folder_itself_is_refused_and_not_marked() {
+    let machine = Machine::new();
+    let mnt = machine.text("mnt");
+    let temp = machine.text("temp");
+    let given = [mnt.clone(), format!("{temp}/./"), format!("{mnt}/")];
+    let placement = place(&given, &machine.roots_outside(), &StdFs);
+    assert_eq!(
+        placement.refused,
+        vec![
+            (given[0].clone(), Reason::NotACache { path: mnt.clone() }),
+            (given[1].clone(), Reason::NotACache { path: temp }),
+            (given[2].clone(), Reason::NotACache { path: mnt }),
+        ]
+    );
+    assert!(placement.placed.is_empty());
+    assert!(!machine.path("mnt").join(CACHE_MARKER).exists());
+    assert!(!machine.path("temp").join(CACHE_MARKER).exists());
+    // The home itself is not claimed, so it is placed as before.
+    let home = place(&[machine.text("home")], &machine.roots_outside(), &StdFs);
+    assert!(home.all_placed(), "{home:?}");
+    assert!(!machine.path("home").join(CACHE_MARKER).exists());
+}
+
+#[test]
 fn a_marked_folder_under_a_write_root_is_reused() {
     let machine = Machine::new();
     std::fs::create_dir(machine.path("mnt/target")).unwrap();
