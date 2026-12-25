@@ -224,7 +224,7 @@ fn guard_tree_in(temp: &TempDir) -> (PathBuf, WorkTree, Vec<Repository>) {
     std::fs::create_dir_all(base.join("open")).unwrap();
     let mut repositories = repositories(&base);
     repositories.push(Repository::from(&repository_content(&base, "ext")));
-    (base.clone(), load(&root), repositories)
+    (base, load(&root), repositories)
 }
 
 #[test]
