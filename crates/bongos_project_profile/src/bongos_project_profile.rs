@@ -111,9 +111,11 @@ pub fn init(cx: &mut App) {
 /// The setting that turns project profiles, and with them the `profiles` folder, on.
 const ENABLED_KEY: &str = "project_profile.enabled";
 
-/// Adds the `profiles` folder to `set` while `project_profile.enabled` is on in `settings`.
+/// Adds the `profiles` folder and the name of the `project-profile` check to `set` while
+/// `project_profile.enabled` is on in `settings`.
 pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     if settings.bool_at(ENABLED_KEY, false) {
+        set.add_check_name(landing::CHECK_NAME);
         set.add_folder(definition_files::PROFILES_FOLDER, validate_profiles_folder);
     }
 }

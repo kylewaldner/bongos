@@ -54,6 +54,7 @@ mod state_hooks;
 mod state_ops;
 #[cfg(feature = "test-support")]
 pub mod test_signer;
+mod tree_checks;
 mod working_copies;
 
 pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
@@ -192,6 +193,7 @@ pub use state::{
 pub use state_branch::{SNAPSHOT_INDEX_FILE, state_ref};
 pub use state_hooks::{StateApplyChange, StateApplyHook, StateApplyHooks, TaskTouch};
 pub use state_ops::{SETTABLE_FIELDS, StateOp};
+pub use tree_checks::{TreeCheck, TreeCheckFn, TreeFiles, TreeProblem, contribute_builtins};
 pub use working_copies::{
     AbandonRefused, WorkingCopy, clean_name, fresh_name, generated_name, protect_files,
 };
@@ -288,5 +290,7 @@ mod state_ops_tests;
 mod state_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tree_checks_tests;
 #[cfg(test)]
 mod working_copies_tests;
