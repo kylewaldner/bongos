@@ -8,7 +8,7 @@
 //! `bongos_work` / `focus` (D20) and restored at startup; an id that no longer names a task is
 //! dropped silently.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use bongos_work_model::derive::{self, Shape};
@@ -16,8 +16,8 @@ use bongos_work_model::rules::Place;
 use bongos_work_model::store::WorkTree;
 use db::kvp::KeyValueStore;
 use gpui::{
-    App, AppContext as _, AsyncApp, Context, Entity, Global, Subscription, WeakEntity, Window,
-    WindowHandle,
+    App, AppContext as _, AsyncApp, Context, Entity, Global, SharedString, Subscription,
+    WeakEntity, Window, WindowHandle,
 };
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, OpenMode, PathList, SessionProjects, Workspace};
@@ -78,6 +78,36 @@ pub fn init(cx: &mut App) {
         focus
     });
     cx.set_global(GlobalFocus(focus));
+    workspace::set_root_label_hook(cx, |path, cx| root_label(path, cx));
+}
+
+/// What the window calls the folder `path`, when it is a task's directory named by the task's id:
+/// the project's title for a project's top task, the goal (else the slug) for any other task. `None`
+/// for any other folder, which keeps its folder name.
+fn root_label(path: &Path, cx: &App) -> Option<SharedString> {
+    let id = path.file_name()?.to_str()?;
+    let store = WorkStore::global(cx)?;
+    let tree = store.read(cx).snapshot()?;
+    let project_title = tree
+        .projects
+        .iter()
+        .find(|project| project.task.dir == path && project.task.id() == Some(id))
+        .and_then(|project| project.file.as_ref())
+        .map(|file| file.title.as_str())
+        .filter(|title| !title.is_empty());
+    if let Some(title) = project_title {
+        return Some(SharedString::from(title.to_string()));
+    }
+    let task = tree
+        .tasks()
+        .into_iter()
+        .find(|task| task.dir == path && task.id() == Some(id))?;
+    let goal = task.named_goal();
+    Some(SharedString::from(if goal.is_empty() {
+        task.slug.clone()
+    } else {
+        goal
+    }))
 }
 
 impl Focus {
