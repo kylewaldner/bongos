@@ -79,7 +79,7 @@ pub fn terminal_views(workspace: &Workspace, cx: &App) -> Vec<Entity<TerminalVie
 }
 
 /// Whether `workspace`'s project can run terminals.
-pub(crate) fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
+pub fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
     workspace.project().read(cx).supports_terminal(cx)
 }
 
@@ -505,7 +505,7 @@ pub(crate) fn create_task_terminal(
 }
 
 /// Spawns a shell, on this machine when `local` is set, else where the project runs.
-pub(crate) fn create_shell_terminal(
+pub fn create_shell_terminal(
     project: &Entity<Project>,
     local: bool,
     working_directory: Option<PathBuf>,
