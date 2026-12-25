@@ -1612,11 +1612,11 @@ pub struct GithubLanesSettingsContent {
     pub fan_out_checks: Option<bool>,
     /// Whether hosted runs report their progress.
     ///
-    /// Default: false
+    /// Default: true
     pub run_reporting: Option<bool>,
     /// Whether a hosted project keeps a warm setup.
     ///
-    /// Default: false
+    /// Default: true
     pub warm_setup: Option<bool>,
     /// The headless setup of a hosted project.
     pub setup: Option<GithubLanesSetupSettingsContent>,
@@ -2824,7 +2824,7 @@ pub struct WorkflowsSettingsContent {
     /// The most bytes one record entry may hold. A value outside 1024 to 1048576 is clamped
     /// into that range.
     ///
-    /// Default: 4096
+    /// Default: 65536
     pub record_limit_bytes: Option<u64>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.
