@@ -1218,7 +1218,7 @@ fn work_page_with(
         items
     }
 
-    fn github_lanes_section() -> [SettingsPageItem; 9] {
+    fn github_lanes_section() -> [SettingsPageItem; 10] {
         macro_rules! github_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1280,6 +1280,11 @@ fn work_page_with(
                 "Hosted Job Budget",
                 "Whether fan room, caps and fair dispatch of hosted jobs are all derived from the one caps.hosted_jobs setting.",
                 job_budget
+            ),
+            github_item!(
+                "Cache Limits",
+                "Whether hosted runs apply cache size limits and eviction. Off by default.",
+                cache_limits
             ),
         ]
     }
