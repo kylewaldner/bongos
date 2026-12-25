@@ -105,6 +105,8 @@ pub enum KeyFailure {
     Missing(KeyError),
     /// A `key_toolchain` command failed, timed out or printed nothing.
     Toolchain { cache: String, command: String },
+    /// The clone the `key_toolchain` commands run in is not on the runner, so none was started.
+    NoClone { cache: String, clone: PathBuf },
 }
 
 impl fmt::Display for KeyFailure {
@@ -132,6 +134,11 @@ impl fmt::Display for KeyFailure {
             KeyFailure::Toolchain { cache, command } => {
                 write!(f, "cache `{cache}`: toolchain `{command}` failed; no key")
             }
+            KeyFailure::NoClone { cache, clone } => write!(
+                f,
+                "cache `{cache}`: the clone `{}` does not exist; no toolchain ran and no key",
+                clone.display()
+            ),
         }
     }
 }
@@ -439,6 +446,8 @@ pub trait ToolProcess {
 /// Starts `key_toolchain` commands: [`ProcessToolRunner`], or a fake in tests.
 pub trait ToolRunner {
     fn start(&self, command: &ToolCommand) -> Result<Box<dyn ToolProcess>, String>;
+    /// Whether `path` is a directory, so a command is never started in a missing one.
+    fn is_dir(&self, path: &Path) -> bool;
 }
 
 /// The time a `key_toolchain` command is waited on with: [`SystemToolClock`], or a fake in tests.
@@ -519,6 +528,10 @@ impl ToolRunner for ProcessToolRunner {
             output,
             read: None,
         }))
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        path.is_dir()
     }
 }
 
@@ -601,11 +614,21 @@ impl Toolchain<'_> {
 }
 
 /// The `(command, output sha)` pairs of `cache`'s `key_toolchain` commands, each command's words
-/// joined by one space; the first that gives no output is the failure.
+/// joined by one space; the first that gives no output is the failure. A clone that is not a
+/// directory runs none and is the failure.
 fn toolchain_outputs(
     tools: Option<&Toolchain<'_>>,
     cache: &KeyedCacheRequest,
 ) -> Result<Vec<(String, String)>, KeyFailure> {
+    if let Some(tools) = tools
+        && !cache.key_toolchain.is_empty()
+        && !tools.runner.is_dir(&tools.cwd)
+    {
+        return Err(KeyFailure::NoClone {
+            cache: cache.name.clone(),
+            clone: tools.cwd.clone(),
+        });
+    }
     let mut outputs = Vec::new();
     for command in &cache.key_toolchain {
         let words: Vec<&str> = command.split_whitespace().collect();
@@ -624,6 +647,14 @@ fn toolchain_outputs(
 
 /// The warm repository's clone on a runner, where `key_toolchain` commands run: the warm job's
 /// clone under [`CLONES_DIR`] with this process's `HOME`.
+///
+/// The lane's `cache-key` step reads this directory as it is: it neither clones nor fetches. The
+/// lane runs `cache-key` before `github job` prepares this clone, so on a fresh runner the
+/// directory is missing (every toolchain cache then has no key, a miss; see
+/// [`KeyFailure::NoClone`]) and on a reused runner it may sit at an older commit, whose toolchain
+/// files (a `rust-toolchain.toml`, say) may differ from the tip's. Before the cache limits setting
+/// is turned on for lanes, the lane's step order must make this clone exist and be current when
+/// `cache-key` runs.
 pub fn runner_clone(request: &KeyRequest, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
     let repository = request.warm.as_ref().ok()?;
     let home = env("HOME").filter(|home| !home.is_empty())?;
@@ -706,7 +737,8 @@ pub fn run_cache_key(
 
 /// [`run_cache_key`] with `runner` and `clock` running the caches' `key_toolchain` commands in
 /// the warm repository's clone ([`runner_clone`]), with only [`TOOL_ENV`] of `env`. A cache
-/// without such commands runs none.
+/// without such commands runs none; when the clone is not a directory, none runs and every cache
+/// with such commands has no key.
 pub fn run_cache_key_with(
     forge: &dyn Forge,
     request: &KeyRequest,

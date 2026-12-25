@@ -2,7 +2,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -103,6 +103,8 @@ struct FakeRunner {
     acts: BTreeMap<String, Act>,
     started: RefCell<Vec<ToolCommand>>,
     killed: Rc<Cell<usize>>,
+    /// The directories that exist; `None` when every one does.
+    dirs: Option<Vec<PathBuf>>,
 }
 
 impl FakeRunner {
@@ -114,7 +116,14 @@ impl FakeRunner {
                 .collect(),
             started: RefCell::new(Vec::new()),
             killed: Rc::new(Cell::new(0)),
+            dirs: None,
         }
+    }
+
+    /// The runner with no directory at all.
+    fn without_dirs(mut self) -> Self {
+        self.dirs = Some(Vec::new());
+        self
     }
 
     fn rust(version: &'static str) -> Self {
@@ -156,6 +165,12 @@ impl ToolRunner for FakeRunner {
             act,
             killed: self.killed.clone(),
         }))
+    }
+
+    fn is_dir(&self, path: &Path) -> bool {
+        self.dirs
+            .as_ref()
+            .is_none_or(|dirs| dirs.iter().any(|dir| dir == path))
     }
 }
 
@@ -394,6 +409,36 @@ fn cache_key_toolchain_commands_run_in_the_clone() {
             ("rustc", &version[..], &clone),
             ("cargo", &version[..], &clone)
         ]
+    );
+}
+
+#[test]
+fn cache_key_toolchain_a_missing_clone_starts_nothing_and_gives_no_key() {
+    let runner = FakeRunner::rust("rustc 1.80.0\n").without_dirs();
+    let (written, lines) = Job::new().run(&request(true), &runner, &FakeClock::new());
+    assert!(runner.started.borrow().is_empty());
+    assert_eq!(
+        written,
+        format!("key-0=\nrestore-0<<{DELIMITER}\n{DELIMITER}\n")
+    );
+    let clone = format!("{HOME}/.local/state/bongos/repositories/app");
+    assert!(
+        lines.iter().any(|line| line.contains(&format!(
+            "cache `cargo`: key-0 is empty: cache `cargo`: the clone `{clone}` does not exist"
+        ))),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("failed; no key")),
+        "{lines:?}"
+    );
+
+    // The setting off: no command, so a missing clone changes nothing.
+    let runner = FakeRunner::new(&[]).without_dirs();
+    let (written, _) = Job::new().run(&request(false), &runner, &FakeClock::new());
+    assert!(
+        written.starts_with("key-0=bongos.ci.cargo.a7944472"),
+        "{written}"
     );
 }
 
