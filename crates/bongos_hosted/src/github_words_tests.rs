@@ -360,6 +360,7 @@ fn fan_request(dispatched: u32, requested: u32) -> FanRequest {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
