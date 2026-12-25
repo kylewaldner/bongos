@@ -5,8 +5,8 @@
 use std::cell::Cell;
 use std::collections::BTreeSet;
 use std::rc::Rc;
-use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use bongos_project_repo::{
     ApprovalHook, ApprovalInput, ApprovalOpinion, AutomaticRule, ChangeFilter, ChangeState,
