@@ -977,6 +977,28 @@ fn the_cache_cap_and_toolchain_key_fields_parse_and_default_to_absent() {
 }
 
 #[test]
+fn a_glob_in_the_path_of_a_measured_cache_is_refused() {
+    for extra in [
+        "max_bytes = 5",
+        "key_toolchain = [\"rustc --version\"]",
+        "key_files_in = [\"a\"]\nwriter = \"warm\"",
+    ] {
+        let text = with(&format!(
+            "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a/*\"]\n{extra}"
+        ));
+        let found: Vec<_> = problems(&text).into_iter().filter(|p| !p.warning).collect();
+        assert!(
+            found
+                .iter()
+                .any(|p| p.reason.contains("cache `a` path `{home}/a/*` is a glob")),
+            "{extra}: {found:?}"
+        );
+    }
+    let plain = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a/*\"]");
+    assert!(problems(&plain).iter().all(|p| p.warning));
+}
+
+#[test]
 fn a_zero_cache_cap_and_an_empty_toolchain_command_are_refused() {
     let zero = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nmax_bytes = 0");
     assert_one_error(
