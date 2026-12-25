@@ -161,8 +161,14 @@ mod tests {
     }
 
     #[test]
-    fn project_runs_is_off_by_default() {
-        assert!(!settings_from_user("{}").project_runs);
+    fn project_runs_is_on_by_default() {
+        assert!(settings_from_user("{}").project_runs);
+    }
+
+    #[test]
+    fn project_runs_can_be_turned_off() {
+        let json = r#"{ "task_checks": { "project_runs": false } }"#;
+        assert!(!settings_from_user(json).project_runs);
     }
 
     #[test]
