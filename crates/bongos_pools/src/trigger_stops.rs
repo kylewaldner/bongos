@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use bongos_forge::RunInfo;
 use bongos_hosted_model::HostedSettings;
-use bongos_hosted_model::healing::{Filed, StopFacts, StopSink, StopSource, is_time_limit};
+use bongos_hosted_model::healing::{
+    Filed, StopFacts, StopSink, StopSource, cap_tests, is_time_limit,
+};
 use bongos_pools_model::RunResult;
 use bongos_workflow::WorkflowsSettings;
 use gpui::App;
@@ -48,6 +50,9 @@ pub struct FailedRun {
     pub hosted_run: Option<String>,
     /// Whether a run at the job time limit is filed (`github_lanes.run_reporting`).
     pub time_limits: bool,
+    /// The failing test lines of the run's checks nodes, secrets already removed on a hosted job
+    /// (empty with `github_lanes.run_reporting` off).
+    pub tests: Vec<String>,
 }
 
 /// The reason word of a failure text.
@@ -87,6 +92,10 @@ pub fn stop_facts(failed: &FailedRun) -> Option<StopFacts> {
     if StopFacts::is_automatic(&reason) {
         return None;
     }
+    let mut extra = bongos_hosted_model::healing::StopExtra::default();
+    if !failed.tests.is_empty() {
+        (extra.tests, extra.tests_more) = cap_tests(&failed.tests);
+    }
     Some(StopFacts {
         run: Some(failed.run.clone()),
         workflow: failed.workflow.clone(),
@@ -97,7 +106,7 @@ pub fn stop_facts(failed: &FailedRun) -> Option<StopFacts> {
             trigger: failed.trigger.clone(),
         },
         evidence: None,
-        extra: bongos_hosted_model::healing::StopExtra::default(),
+        extra,
     })
 }
 
@@ -214,6 +223,7 @@ fn file_pass_runs(
             lane_claimed: false,
             hosted_run: Some(run.id.to_string()),
             time_limits: gate.time_limits,
+            tests: Vec::new(),
         };
         match try_file_failed_run(gate, &failed) {
             Ok(Some(item)) => filed.push(item),
