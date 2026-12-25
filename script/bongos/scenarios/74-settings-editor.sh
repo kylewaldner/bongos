@@ -184,9 +184,7 @@ act click_window "$STYLE_DROPDOWN_X" "$STYLE_DROPDOWN_Y"
 act click_window "$STYLE_CHOICE_X" "$STYLE_CHOICE_Y"
 scroll_down
 shot scrolled
-# The switch starts off while the file does not set it, so the first click stages true and the
-# second false.
-act click_window "$BUTTON_X" "$BUTTON_Y"
+# The switch shows its default (on) while the file does not set it, so one click stages false.
 act click_window "$BUTTON_X" "$BUTTON_Y"
 type_number 75
 shot staged

@@ -76,9 +76,9 @@ async fn each_control_kind_stages_the_right_value(cx: &mut TestAppContext) {
         };
         controls::apply_input(&file, &path("ui_font_size"), &number, "20", cx).unwrap();
         controls::select_choice(&file, &path("dropdown"), &choice("dark"), cx);
-        controls::toggle_choice(&file, &path("multi"), &choice("a"), true, cx);
-        controls::toggle_choice(&file, &path("multi"), &choice("b"), true, cx);
-        controls::toggle_choice(&file, &path("multi"), &choice("a"), false, cx);
+        controls::toggle_choice(&file, &path("multi"), &choice("a"), true, None, cx);
+        controls::toggle_choice(&file, &path("multi"), &choice("b"), true, None, cx);
+        controls::toggle_choice(&file, &path("multi"), &choice("a"), false, None, cx);
         let text = Control::Text { kind: None };
         controls::apply_input(&file, &path("theme_name"), &text, "One Dark", cx).unwrap();
         controls::select_variant(&file, &path("variant"), &Control::Text { kind: None }, cx);
@@ -247,4 +247,138 @@ async fn staging_writes_nothing_to_the_file(cx: &mut TestAppContext) {
         file.read_with(cx, |file, _| file.draft.base.clone()),
         original
     );
+}
+
+fn defaults_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "button": { "type": "boolean", "x-label": "Button", "x-section": "Debugger" },
+            "mode": {
+                "type": "string", "enum": ["dark", "light"],
+                "x-label": "Mode", "x-section": "Debugger"
+            },
+            "size": {
+                "type": "integer", "minimum": 6, "maximum": 100,
+                "x-label": "Size", "x-section": "Debugger"
+            },
+            "name": { "type": "string", "x-label": "Name", "x-section": "Debugger" }
+        }
+    })
+}
+
+fn defaults_row(
+    file: &Entity<EditorFile>,
+    label: &str,
+    cx: &mut TestAppContext,
+) -> crate::RowDisplay {
+    let draft = file.read_with(cx, |file, _| file.draft.clone());
+    let defaults = json!({ "button": true, "mode": "light", "size": 16, "name": "zed" });
+    view_model(&defaults_schema(), &defaults, &draft)
+        .row(label)
+        .expect("the row exists")
+        .clone()
+}
+
+#[gpui::test]
+async fn an_unset_default_on_switch_shows_on_and_one_click_stages_off(cx: &mut TestAppContext) {
+    let file = file_with("/controls-default-switch/settings.json", "{}", cx);
+    let row = defaults_row(&file, "Button", cx);
+    assert_eq!(row.current, Some(json!(true)));
+    assert_eq!(row.default_text.as_deref(), Some("default"));
+    assert_eq!(row.default_value.as_deref(), Some("true"));
+    assert!(!row.modified);
+    assert!(!row.can_reset);
+    assert_eq!(row.value, None);
+    let on = row.current == Some(json!(true));
+    cx.update(|cx| controls::set_value(&file, &path("button"), json!(!on), cx));
+    assert_eq!(staged(&file, "button", cx), Some(Staged::Set(json!(false))));
+}
+
+#[gpui::test]
+async fn unset_dropdown_number_and_text_rows_show_their_defaults(cx: &mut TestAppContext) {
+    let file = file_with("/controls-default-inputs/settings.json", "{}", cx);
+    assert_eq!(
+        defaults_row(&file, "Mode", cx).current,
+        Some(json!("light"))
+    );
+    assert_eq!(defaults_row(&file, "Size", cx).current, Some(json!(16)));
+    assert_eq!(defaults_row(&file, "Name", cx).current, Some(json!("zed")));
+    for label in ["Mode", "Size", "Name"] {
+        let row = defaults_row(&file, label, cx);
+        assert_eq!(row.value, None);
+        assert!(!row.can_reset);
+        assert!(!row.modified);
+    }
+}
+
+#[gpui::test]
+async fn a_set_row_shows_the_file_value_not_the_default(cx: &mut TestAppContext) {
+    let file = file_with(
+        "/controls-default-set/settings.json",
+        r#"{ "button": false }"#,
+        cx,
+    );
+    let row = defaults_row(&file, "Button", cx);
+    assert_eq!(row.current, Some(json!(false)));
+    assert_eq!(row.value.as_deref(), Some("false"));
+    assert!(row.can_reset);
+}
+
+#[gpui::test]
+async fn toggling_a_choice_in_an_unset_multi_select_starts_from_the_default(
+    cx: &mut TestAppContext,
+) {
+    let file = file_with("/controls-default-multi/settings.json", "{}", cx);
+    let default = json!(["a", "b"]);
+    cx.update(|cx| {
+        controls::toggle_choice(
+            &file,
+            &path("multi"),
+            &choice("a"),
+            false,
+            Some(&default),
+            cx,
+        )
+    });
+    assert_eq!(staged(&file, "multi", cx), Some(Staged::Set(json!(["b"]))));
+}
+
+#[gpui::test]
+async fn showing_defaults_writes_nothing_to_the_draft(cx: &mut TestAppContext) {
+    let file = file_with("/controls-default-untouched/settings.json", "{}", cx);
+    for label in ["Button", "Mode", "Size", "Name"] {
+        defaults_row(&file, label, cx);
+    }
+    file.read_with(cx, |file, _| {
+        assert!(file.draft.staged.is_empty());
+        assert_eq!(file.draft.effective(&path("button"), None), None);
+    });
+}
+
+#[test]
+fn an_edit_to_the_shown_default_is_not_staged() {
+    let default = json!(16);
+    // A row the file set, then reset or reloaded without the key: the draft has no value and the
+    // editor follows to the default text.
+    assert!(!controls::should_stage_edit("16", None, Some(&default)));
+    // A different typed value is staged.
+    assert!(controls::should_stage_edit("20", None, Some(&default)));
+    // Clearing an unset row's text is the draft's own empty text.
+    assert!(!controls::should_stage_edit("", None, Some(&default)));
+    // A set row's default text is a real edit.
+    assert!(controls::should_stage_edit(
+        "16",
+        Some(&json!(20)),
+        Some(&default)
+    ));
+    // No default: any text is staged.
+    assert!(controls::should_stage_edit("16", None, None));
+    // A text default.
+    assert!(!controls::should_stage_edit(
+        "dark",
+        None,
+        Some(&json!("dark"))
+    ));
 }
