@@ -164,6 +164,10 @@ pub struct KeyRequest {
     /// The cache quota in bytes (`[cache] quota_gb`); only `cache-budget` reads it.
     #[serde(default)]
     pub quota_bytes: u64,
+    /// The owner's `[cache] write_roots`, set only with the cache limits on
+    /// (`github_lanes.cache_limits`); only `cache-place` reads them, and with them `RUNNER_TEMP`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write_roots: Option<Vec<String>>,
 }
 
 /// The key and restore list of one keyed cache.
@@ -242,6 +246,7 @@ pub fn key_request(plan: &HostedPlan, profile: &str) -> KeyRequest {
             })
             .collect(),
         quota_bytes: 0,
+        write_roots: plan.cache_limits.then(|| plan.cache.write_roots.clone()),
     }
 }
 

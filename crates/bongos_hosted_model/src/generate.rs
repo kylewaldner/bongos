@@ -1488,6 +1488,12 @@ fn shell_path(path: &str) -> Option<String> {
     Some(word)
 }
 
+/// Whether cache `path` is written as an absolute path (not `{home}`, `~`, relative or an
+/// exclusion): one that may lie under `RUNNER_TEMP` or a write root, which `cache-place` claims.
+fn is_outside_home(path: &str) -> bool {
+    path.trim().starts_with('/')
+}
+
 /// The step that computes the keys of `profile`'s keyed caches.
 fn cache_keys_step(plan: &HostedPlan, profile: &str, id: &str, condition: Option<&str>) -> Step {
     let mut step = Step::run(
@@ -1533,6 +1539,10 @@ fn cache_place_step(cache: &PlanCache, n: usize, id: &str, condition: Option<&st
 /// says it builds cold. `extra_condition`, an expression, holds for every step when given.
 /// `paths` are the cache's paths as [`keyed_paths`] gives them. With `place_id`, the id of a
 /// `github cache-place` step that runs before, the restore runs only when it wrote `placed=true`.
+/// With `marked_only` (the cache limits on), the clean step removes an absolute path (one that
+/// may lie under `RUNNER_TEMP` or a write root) only when it holds the marker `cache-place`
+/// claims it with ([`CACHE_MARKER`](crate::cache_paths::CACHE_MARKER)).
+#[allow(clippy::too_many_arguments)]
 fn keyed_restore_steps(
     cache: &PlanCache,
     paths: &[String],
@@ -1542,6 +1552,7 @@ fn keyed_restore_steps(
     restore_id: &str,
     extra_condition: Option<&str>,
     place_id: Option<&str>,
+    marked_only: bool,
 ) -> Vec<Step> {
     let key = format!("steps.{key_step_id}.outputs.key-{n}");
     let placed = place_id.map(|id| format!("steps.{id}.outputs.placed == 'true'"));
@@ -1583,6 +1594,13 @@ fn keyed_restore_steps(
     }
     for (path, word) in paths.iter().zip(&words) {
         match word {
+            Some(word) if marked_only && is_outside_home(path) => {
+                let _ = writeln!(
+                    script,
+                    "if [ -e {word}/{marker} ]; then rm -rf -- {word}; fi",
+                    marker = crate::cache_paths::CACHE_MARKER
+                );
+            }
             Some(word) => {
                 let _ = writeln!(script, "rm -rf -- {word}");
             }
@@ -1660,7 +1678,8 @@ fn keyed_cache_steps(plan: &HostedPlan, caches: &[(&PlanCache, Vec<&str>)]) -> V
             restored += 1;
             let extra = (!cache_labels.is_empty()).then(|| label_expression(cache_labels));
             let place_id = format!("bongos-cache-place-{restored}");
-            let places = plan.warm_setup && clone_relative(plan, cache);
+            let places = (plan.warm_setup && clone_relative(plan, cache))
+                || (plan.cache_limits && cache.paths.iter().any(|path| is_outside_home(path)));
             if places {
                 steps.push(cache_place_step(
                     cache,
@@ -1678,6 +1697,7 @@ fn keyed_cache_steps(plan: &HostedPlan, caches: &[(&PlanCache, Vec<&str>)]) -> V
                 &format!("bongos-cache-restore-{restored}"),
                 extra.as_deref(),
                 places.then_some(place_id.as_str()),
+                plan.cache_limits,
             ));
         }
     }
@@ -2106,6 +2126,7 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
             &restore_id,
             None,
             None,
+            plan.cache_limits,
         ));
         restore_ids.push(restore_id);
     }

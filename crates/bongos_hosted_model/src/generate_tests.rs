@@ -2492,3 +2492,77 @@ fn clone_keep_drops_a_path_under_another_kept_path_in_either_order() {
         ["target-x", "target"]
     );
 }
+
+#[test]
+fn generate_cache_limits_clean_script_removes_only_a_marked_path() {
+    let (plan, _) = keyed();
+    let on = plan.with_cache_limits(true);
+    let files = generate(&on, &options());
+    let marked = "if [ -e '/opt/cargo-bin'/.bongos-cache ]; then rm -rf -- '/opt/cargo-bin'; fi\n";
+    for file in lane_and_fan(&files)
+        .into_iter()
+        .chain(std::iter::once(get(&files, WARM_FILE)))
+    {
+        let blocks = step_blocks(&file.content);
+        let clean = blocks
+            .iter()
+            .find(|block| block.contains("name: 'Clean cache ci/cargo'\n"))
+            .unwrap_or_else(|| panic!("{}: {}", file.path, file.content));
+        // The absolute path is removed only with its marker; the home path as before.
+        assert!(clean.contains(marked), "{clean}");
+        assert!(
+            !clean.contains("\n          rm -rf -- '/opt/cargo-bin'\n"),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("rm -rf -- \"$HOME\"'/.cargo/registry'\n"),
+            "{clean}"
+        );
+    }
+    // A lane places the absolute path first, and restores only when it was placed.
+    for file in lane_and_fan(&files) {
+        let blocks = step_blocks(&file.content);
+        let place = blocks
+            .iter()
+            .position(|block| block.contains("name: 'Place cache ci/cargo'\n"))
+            .unwrap_or_else(|| panic!("{}: {}", file.path, file.content));
+        let restore = &blocks[place + 1];
+        assert!(
+            restore.contains("name: 'Restore cache ci/cargo'\n"),
+            "{restore}"
+        );
+        assert!(restore.contains("outputs.placed == 'true'"), "{restore}");
+        let miss = blocks
+            .iter()
+            .find(|block| block.contains("name: 'Cache ci/cargo miss'\n"))
+            .unwrap();
+        assert!(miss.contains("outputs.placed != 'true'"), "{miss}");
+        assert_env_keys_unique(file);
+    }
+    // Paths quoted with spaces and quotes stay one shell word.
+    let word = shell_path("/mnt/a b/it's").unwrap();
+    assert_eq!(word, "'/mnt/a b/it'\\''s'");
+}
+
+#[test]
+fn generate_cache_limits_off_files_are_byte_identical_to_the_golden_files() {
+    for (golden, (plan, files)) in [(GOLDEN_KEYED, keyed()), (GOLDEN_KEYED_FAN, keyed_fan())] {
+        assert!(!plan.cache_limits);
+        for (path, content) in golden {
+            assert_eq!(&get(&files, path).content, content, "{path}");
+        }
+        let again = generate(
+            &plan.with_cache_limits(true).with_cache_limits(false),
+            &options(),
+        );
+        for file in &files {
+            assert!(!file.content.contains("/.bongos-cache ]"), "{}", file.path);
+            assert_eq!(
+                get(&again, &file.path).content,
+                file.content,
+                "{}",
+                file.path
+            );
+        }
+    }
+}
