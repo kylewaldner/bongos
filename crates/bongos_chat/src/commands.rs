@@ -669,6 +669,50 @@ pub fn start_chat_for_handoff(
     start_chat(plan, projects, cx)
 }
 
+/// Like `start_chat_for_handoff`, and also shows the chat in the Chats panel as `chat: new`
+/// does, before the caller sends.
+pub fn start_chat_for_handoff_shown(
+    task_id: &str,
+    agent: Agent,
+    chat_type: &str,
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> Task<Result<String, String>> {
+    let start = start_chat_for_handoff(task_id, agent, chat_type, workspace, cx);
+    let this = cx.weak_entity();
+    let entity_id = cx.entity_id();
+    cx.spawn(async move |_, cx| {
+        let chat_id = start.await?;
+        // Show the chat as `chat: new` does, whether or not the caller's send succeeds later.
+        let window = cx.update(|cx| {
+            cx.windows().into_iter().find(|window| {
+                window
+                    .downcast::<MultiWorkspace>()
+                    .and_then(|multi| multi.read(cx).ok())
+                    .is_some_and(|multi| {
+                        multi
+                            .workspaces()
+                            .any(|workspace| workspace.entity_id() == entity_id)
+                    })
+            })
+        });
+        if let Some(window) = window {
+            let shown = window
+                .update(cx, |_, window, cx| {
+                    let id = chat_id.clone();
+                    window.spawn(cx, async move |cx| {
+                        show_when_indexed(&this, &id, cx).await;
+                    })
+                })
+                .ok();
+            if let Some(shown) = shown {
+                shown.await;
+            }
+        }
+        Ok(chat_id)
+    })
+}
+
 /// Creates the record of `plan` and launches it in the first local project of `projects`.
 /// Resolves to the chat id. When the launch is refused the record, which never ran, is removed
 /// again.

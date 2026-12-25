@@ -111,7 +111,7 @@ impl Io {
         Self {
             send: Rc::new(bongos_chat::send),
             start: Rc::new(|task_id, agent, workspace, cx| {
-                bongos_chat::start_chat_for_handoff(task_id, agent, CHAT_TYPE, workspace, cx)
+                bongos_chat::start_chat_for_handoff_shown(task_id, agent, CHAT_TYPE, workspace, cx)
             }),
         }
     }
