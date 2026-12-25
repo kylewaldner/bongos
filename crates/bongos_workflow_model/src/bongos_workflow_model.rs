@@ -11,6 +11,7 @@
 
 pub mod definition;
 pub mod env;
+pub mod failing_tests;
 pub mod failure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
@@ -64,6 +65,8 @@ pub use validate::{
 mod definition_tests;
 #[cfg(test)]
 mod env_wait_tests;
+#[cfg(test)]
+mod failing_tests_tests;
 #[cfg(test)]
 mod failure_tests;
 #[cfg(test)]
