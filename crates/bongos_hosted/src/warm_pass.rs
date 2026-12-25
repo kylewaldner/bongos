@@ -166,7 +166,9 @@ fn keys_of(
                 .caches_list(pass.call, pass.repo, &namespace)
                 .map(|entries| {
                     // A cache with toolchain commands is keyed under a toolchain tag this pass
-                    // does not read: its entry of any toolchain for these files counts.
+                    // does not read: its entry of any toolchain for these files counts as
+                    // present, so a toolchain change alone starts no warm run before
+                    // `every_hours` is due; only a change of the key files does.
                     entries.iter().any(|entry| {
                         cache_key::same_files_any_toolchain(&namespace, &key, &entry.key)
                     })

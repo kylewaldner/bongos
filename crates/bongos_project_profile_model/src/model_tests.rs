@@ -977,12 +977,8 @@ fn the_cache_cap_and_toolchain_key_fields_parse_and_default_to_absent() {
 }
 
 #[test]
-fn a_glob_in_the_path_of_a_measured_cache_is_refused() {
-    for extra in [
-        "max_bytes = 5",
-        "key_toolchain = [\"rustc --version\"]",
-        "key_files_in = [\"a\"]\nwriter = \"warm\"",
-    ] {
+fn a_glob_in_the_path_of_a_cache_with_a_cap_or_toolchain_commands_is_refused() {
+    for extra in ["max_bytes = 5", "key_toolchain = [\"rustc --version\"]"] {
         let text = with(&format!(
             "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a/*\"]\n{extra}"
         ));
@@ -994,8 +990,18 @@ fn a_glob_in_the_path_of_a_measured_cache_is_refused() {
             "{extra}: {found:?}"
         );
     }
-    let plain = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a/*\"]");
-    assert!(problems(&plain).iter().all(|p| p.warning));
+    // A plain cache and a keyed one with neither surface keep their globs.
+    for extra in ["", "key_files_in = [\"a\"]\nwriter = \"warm\""] {
+        let text = with(&format!(
+            "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a/*\"]\n{extra}"
+        ));
+        assert!(
+            problems(&text)
+                .iter()
+                .all(|p| !p.reason.contains("is a glob")),
+            "{extra}"
+        );
+    }
 }
 
 #[test]

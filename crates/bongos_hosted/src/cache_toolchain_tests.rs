@@ -14,8 +14,10 @@ use bongos_project_profile_model::validate::{Rules, validate};
 
 use crate::cache_words::{
     KeyRequest, OUTPUT_ENV, TOOL_TIMEOUT, ToolClock, ToolCommand, ToolProcess, ToolRunner,
-    Toolchain, key_request, keys_from_forge_with, render_outputs, run_cache_key_with,
+    Toolchain, key_request, keys_from_forge_with, prepare_clone_with, redact_token, render_outputs,
+    run_cache_key_with,
 };
+use crate::checkouts::GitSetup;
 use crate::warm_job;
 
 const TOKEN: &str = "s3cr3t-repository-token-value";
@@ -469,4 +471,63 @@ fn cache_key_toolchain_warm_and_lane_give_equal_keys() {
     // The lane's `cache-key` writes what the warm job's keys render to.
     let (written, _) = Job::new().run(&request, &runner, &clock);
     assert_eq!(written, render_outputs(&warm, DELIMITER));
+}
+
+/// A request whose warm repository `url` is where `prepare_clone_with` clones from.
+fn request_with_url(url: &str) -> KeyRequest {
+    let mut request = request(true);
+    request.warm.as_mut().unwrap().url = url.to_string();
+    request
+}
+
+#[test]
+fn prepare_clone_failure_names_the_clone_and_redacts_the_token() {
+    let temp = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let home = base.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    // The token is part of the missing path, so git's own message repeats it.
+    let url = format!("file://{}/missing-{TOKEN}.git", base.display());
+    let request = request_with_url(&url);
+    let env = |name: &str| match name {
+        "HOME" => Some(home.display().to_string()),
+        "APP_TOKEN" => Some(TOKEN.to_string()),
+        _ => None,
+    };
+    let lookup = |name: &str| env(name).map(std::ffi::OsString::from);
+    let mut setup = GitSetup::new(&lookup);
+    setup.envs = vec![
+        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
+        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
+        ("HOME".into(), home.clone().into_os_string()),
+    ];
+    let error =
+        prepare_clone_with(&request, &env, &base.join("bongos-headless"), &setup).unwrap_err();
+    assert!(
+        error.starts_with("the warm clone was not prepared"),
+        "{error}"
+    );
+    assert!(error.contains("app"), "{error}");
+    let logged = redact_token(&request, &env, error);
+    assert!(!logged.contains(TOKEN), "{logged}");
+}
+
+#[test]
+fn prepare_clone_runs_nothing_without_toolchain_commands() {
+    let mut request = request(false);
+    for cache in &mut request.caches {
+        cache.key_toolchain.clear();
+    }
+    let lookup = |_: &str| None;
+    let setup = GitSetup::new(&lookup);
+    // No git runs and no directory is made: the state dir would hold a clone otherwise.
+    assert!(
+        prepare_clone_with(
+            &request,
+            &|_| Some("/nonexistent-home".into()),
+            Path::new("/x"),
+            &setup
+        )
+        .is_ok()
+    );
 }

@@ -10,9 +10,7 @@
 
 use bongos_forge::{Forge, RepoRef};
 
-use crate::cache_words::{
-    self, KeyFailure, KeyRequest, ProcessToolRunner, SystemToolClock, ToolClock, ToolRunner,
-};
+use crate::cache_words::{self, KeyFailure, KeyRequest, ToolClock, ToolRunner};
 
 /// What one keyed cache came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,25 +38,20 @@ pub fn cache_facts(
     workflow: Option<&RepoRef>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<CacheFactRow> {
-    cache_facts_with(
-        forge,
-        request,
-        workflow,
-        env,
-        &ProcessToolRunner,
-        &SystemToolClock,
-    )
+    cache_facts_with(forge, request, workflow, env, None)
 }
 
-/// [`cache_facts`] with `runner` and `clock` running the caches' `key_toolchain` commands as
-/// `cache-key` runs them, so a toolchain cache shows the key a lane would use.
+/// [`cache_facts`] with `tools`, a runner and clock for the caches' `key_toolchain` commands as
+/// `cache-key` runs them, so a toolchain cache shows the key a lane would use. With none, which
+/// is what [`cache_facts`] gives (it reads on the developer's machine, where no profile command
+/// may run), no command runs and a cache with such commands is `Unavailable`: its key is not
+/// known here.
 pub fn cache_facts_with(
     forge: &dyn Forge,
     request: &KeyRequest,
     workflow: Option<&RepoRef>,
     env: &dyn Fn(&str) -> Option<String>,
-    runner: &dyn ToolRunner,
-    clock: &dyn ToolClock,
+    tools: Option<(&dyn ToolRunner, &dyn ToolClock)>,
 ) -> Vec<CacheFactRow> {
     let secrets: Vec<String> = request
         .warm
@@ -76,7 +69,9 @@ pub fn cache_facts_with(
         })
     };
     let call = cache_words::actions_options(env);
-    let tools = cache_words::toolchain_of(request, env, runner, clock);
+    let tools =
+        tools.and_then(|(runner, clock)| cache_words::toolchain_of(request, env, runner, clock));
+    let run_here = tools.is_some();
     cache_words::keys_from_forge_with(forge, request, env, tools.as_ref())
         .into_iter()
         .map(|outcome| {
@@ -84,6 +79,9 @@ pub fn cache_facts_with(
                 Err(KeyFailure::Missing(error)) => {
                     FactResult::MissingFile(scrub(error.to_string()))
                 }
+                Err(KeyFailure::Toolchain { cache, .. }) if !run_here => FactResult::Unavailable(
+                    format!("cache `{cache}`: toolchain not run here; the key is not known"),
+                ),
                 Err(other) => FactResult::Unavailable(scrub(other.to_string())),
                 Ok(keys) => {
                     let namespace = request

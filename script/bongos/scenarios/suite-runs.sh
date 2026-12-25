@@ -5,8 +5,10 @@
 # scenario 106 (the fake `gh` with the Actions cache API, the cache action stand-in and the warm
 # and lane jobs it plays). The four settings it exercises, `workflows.fan_beside`,
 # `task_checks.flaky_slices`, `task_checks.flaky_project_close` and `github_lanes.cache_limits`, are
-# named nowhere: they are on by default. Every clock and forge is a fake: the scenario controls what
-# its check runners fail and when, and plays the Actions cache itself.
+# named nowhere: they are on by default. Every forge is a fake: the scenario controls what its check
+# runners fail and when, and plays the Actions cache itself. No clock is faked: only the `created`
+# fields of the task and project files it writes (`iso_now`, the real `date`) and the run times
+# the fake `gh` stamps use the real time; nothing asserts on a date.
 #
 # Part one, hosted: a project, Suite Cache, whose warm run saves caches under a write root (see
 # the section's own header). It runs first; its project leaves the window before part two.
@@ -22,8 +24,10 @@
 #      three slices and the side node.
 #   5. slice flake: the slice of `beta::two` fails once, its reruns pass, and the slice is green
 #      with one flaky entry on master and one item in `fixes`; the other slices ran once.
-#   6. project close: the fix runs, the item is done, and after two more project runs that pass
-#      `beta::two` in its slice the item closes and the entry leaves master.
+#   6. project close: the fix runs, the item is done, and after project runs that pass `beta::two`
+#      in its slice the item closes and the entry leaves master. `close_repeats = 2` needs two
+#      counting runs after the item's watch began; the scenario runs three sweeps (2 to 4), so that
+#      one that began before the watch, and does not count, cannot leave it short.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then

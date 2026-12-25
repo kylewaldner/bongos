@@ -681,3 +681,35 @@ fn a_pass_without_the_warm_seam_is_as_before() {
     assert!(record.warm_tips.is_empty());
     assert!(!record.to_toml_string().contains("warm_tips"));
 }
+
+#[test]
+fn an_entry_of_any_toolchain_counts_as_present_but_other_files_or_namespaces_do_not() {
+    let namespace = cache_key::namespace("rust", "deps");
+    let key = key_of("sha-1");
+    let tools = |version: &str| vec![("rustc --version".to_string(), version.to_string())];
+    let under = |version: &str, lock_sha: &str| {
+        cache_key::key_with_tools("rust", "deps", [(LOCK, lock_sha)], &tools(version))
+    };
+    // The same files under two toolchains, and under none.
+    assert!(cache_key::same_files_any_toolchain(
+        &namespace,
+        &key,
+        &under("one", "sha-1")
+    ));
+    assert!(cache_key::same_files_any_toolchain(
+        &namespace,
+        &key,
+        &under("two", "sha-1")
+    ));
+    assert!(cache_key::same_files_any_toolchain(&namespace, &key, &key));
+    // Other files, or another cache's namespace, do not count.
+    assert!(!cache_key::same_files_any_toolchain(
+        &namespace,
+        &key,
+        &under("one", "sha-2")
+    ));
+    let other = cache_key::key_with_tools("rust", "other", [(LOCK, "sha-1")], &tools("one"));
+    assert!(!cache_key::same_files_any_toolchain(
+        &namespace, &key, &other
+    ));
+}

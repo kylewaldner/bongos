@@ -39,6 +39,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::cache_place::{Kind, StdFs};
+use crate::checkouts::GitSetup;
 
 /// What `cache-key` says when it reaches the read mode: it is a process mode of its own.
 pub const CACHE_KEY_PROCESS: &str =
@@ -698,6 +699,22 @@ pub fn toolchain_of<'a>(
 /// prepares its clones, and a fresh runner has none (a reused one an older commit). The clone is
 /// the one `github job` then fetches again. Nothing runs for a request with no such command.
 fn prepare_clone(request: &KeyRequest, env: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+    let headless = std::env::current_exe()
+        .map_err(|error| format!("the warm clone was not prepared: {error}"))?;
+    let lookup = |name: &str| std::env::var_os(name);
+    prepare_clone_with(request, env, &headless, &GitSetup::new(&lookup))
+}
+
+/// [`prepare_clone`] with `headless` as the credential helper's binary and `setup` running git.
+/// A clone that is there is fetched and then moved to the tip of the default branch
+/// ([`crate::checkouts::prepare_at_tip_with`]), which the key files come from, so the commands
+/// read that tip's files.
+pub(crate) fn prepare_clone_with(
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    headless: &Path,
+    setup: &GitSetup<'_>,
+) -> Result<(), String> {
     if request
         .caches
         .iter()
@@ -712,21 +729,38 @@ fn prepare_clone(request: &KeyRequest, env: &dyn Fn(&str) -> Option<String>) -> 
     let Some(state_dir) = clone.parent().and_then(Path::parent) else {
         return Ok(());
     };
-    let headless = std::env::current_exe()
-        .map_err(|error| format!("the warm clone was not prepared: {error}"))?;
     let repositories = [crate::checkouts::Repository {
         name: repository.name.clone(),
         url: repository.url.clone(),
         token_variable: repository.token.clone(),
         keep: Vec::new(),
     }];
-    smol::block_on(crate::checkouts::prepare(
+    smol::block_on(crate::checkouts::prepare_at_tip_with(
         state_dir,
-        &headless,
+        headless,
         &repositories,
+        setup,
     ))
     .map(|_| ())
     .map_err(|error| format!("the warm clone was not prepared: {error}"))
+}
+
+/// `text` with the warm repository's token value replaced by `<redacted>`.
+pub(crate) fn redact_token(
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    text: String,
+) -> String {
+    let secret = request
+        .warm
+        .as_ref()
+        .ok()
+        .and_then(|repository| env(&repository.token))
+        .filter(|value| !value.is_empty());
+    match secret {
+        Some(secret) => text.replace(secret.as_str(), "<redacted>"),
+        None => text,
+    }
 }
 
 /// A delimiter for the multi-line values of the output file, random so no value can end it.
@@ -789,17 +823,10 @@ pub fn run_cache_key(
     log: &mut dyn FnMut(&str),
 ) -> i32 {
     if let Err(text) = prepare_clone(request, env) {
-        let secret = request
-            .warm
-            .as_ref()
-            .ok()
-            .and_then(|repository| env(&repository.token))
-            .filter(|value| !value.is_empty());
-        let text = match secret {
-            Some(secret) => text.replace(secret.as_str(), "<redacted>"),
-            None => text,
-        };
-        log(&format!("{LOG_PREFIX}: {text}"));
+        log(&format!(
+            "{LOG_PREFIX}: {}",
+            redact_token(request, env, text)
+        ));
     }
     run_cache_key_with(
         forge,

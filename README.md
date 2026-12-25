@@ -2402,10 +2402,14 @@ the generated files have no `cache-place` or `cache-fit` step.
   saves only plain caches (those with no `key_files_in`), and its `Save cache` step has no fit
   condition. A plain cache's `max_bytes` is therefore not enforced in a lane: only the warm job
   measures a keyed cache.
-- **No globs.** A path with `*`, `?` or `[` is refused in a cache the limits measure, which is a
-  keyed cache or one with `max_bytes` or `key_toolchain` ("the cache limits measure plain folders
-  and files, so name them"), since the size walk does not expand a glob and would count it as 0
+- **No globs.** A path with `*`, `?` or `[` is refused in a cache that has `max_bytes` or
+  `key_toolchain` ("the cache limits measure plain folders and files, so name them"), since the
+  size walk does not expand a glob and would count it as 0 bytes. The profile check does not know
+  the setting, so it refuses these whether `cache_limits` is on or off. A plain cache, and a keyed
+  cache (`key_files_in`) with neither field, may still use a glob, but the size walk counts it as 0
   bytes.
+- **Earlier keys.** Caches saved under the earlier key format, which mixed the tools into the
+  hash, are not matched; that costs one extra warm run.
 
 ### Run reporting
 
