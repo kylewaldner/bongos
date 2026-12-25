@@ -1,7 +1,10 @@
 use std::collections::HashSet;
 use std::ffi::OsStr;
 
-use serde_json::json;
+use bongos_mcp_model::{
+    Dispatch, DispatchFlags, SessionIdentity, SessionKind, TOOLS, dispatch, dispatch_in,
+};
+use serde_json::{Value, json};
 
 use super::*;
 
@@ -94,6 +97,116 @@ fn attach_tools_are_ten_unique_names() {
     assert!(ATTACH_TOOLS.iter().all(|name| name.starts_with("attach_")));
 }
 
+fn attach_agent() -> SessionIdentity {
+    SessionIdentity {
+        id: "attach".into(),
+        kind: SessionKind::Manual,
+        project: None,
+        task: None,
+        label: "attach agent".into(),
+    }
+}
+
+const READY: DispatchFlags = DispatchFlags {
+    writes_disabled: false,
+    project_writes: false,
+    records: false,
+    initialized: true,
+};
+
+fn reply(dispatch: Dispatch) -> Value {
+    match dispatch {
+        Dispatch::Reply(line) | Dispatch::Initialized(line) => serde_json::from_str(&line).unwrap(),
+        other => panic!("expected a reply, got {other:?}"),
+    }
+}
+
+fn call(name: &str, arguments: Value) -> String {
+    json!({
+        "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": { "name": name, "arguments": arguments },
+    })
+    .to_string()
+}
+
+fn unknown_tool_text(dispatch: Dispatch) -> String {
+    let reply = reply(dispatch);
+    assert_eq!(reply["result"]["isError"], json!(true), "{reply}");
+    reply["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+#[test]
+fn attach_catalog_lists_exactly_the_attach_tools() {
+    let names: Vec<&str> = ATTACH_CATALOG.tools.iter().map(|tool| tool.name).collect();
+    assert_eq!(names, ATTACH_TOOLS);
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+    let listed = reply(dispatch_in(&ATTACH_CATALOG, &list, &attach_agent(), &READY));
+    let listed: Vec<&str> = listed["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed, ATTACH_TOOLS);
+    let initialize = json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize" }).to_string();
+    let fresh = DispatchFlags::default();
+    let answer = reply(dispatch_in(
+        &ATTACH_CATALOG,
+        &initialize,
+        &attach_agent(),
+        &fresh,
+    ));
+    assert_eq!(answer["result"]["serverInfo"]["name"], json!("bongos-app"));
+    assert_ne!(ATTACH_SERVER_NAME, "bongos");
+}
+
+#[test]
+fn attach_catalog_refuses_mcp_tools_and_mcp_catalog_has_no_attach_tool() {
+    for tool in &TOOLS {
+        let text = unknown_tool_text(dispatch_in(
+            &ATTACH_CATALOG,
+            &call(tool.name, json!({})),
+            &attach_agent(),
+            &READY,
+        ));
+        assert!(text.contains("unknown tool"), "{}: {text}", tool.name);
+    }
+    assert!(TOOLS.iter().all(|tool| !tool.name.starts_with("attach_")));
+    for name in ATTACH_TOOLS {
+        let text = unknown_tool_text(dispatch(&call(name, json!({})), &attach_agent(), &READY));
+        assert!(text.contains("unknown tool"), "{name}: {text}");
+    }
+}
+
+#[test]
+fn attach_calls_are_validated_against_their_types() {
+    match dispatch_in(
+        &ATTACH_CATALOG,
+        &call("attach_press_keys", json!({ "keys": "ctrl-x ctrl-f" })),
+        &attach_agent(),
+        &READY,
+    ) {
+        Dispatch::Call { tool, input, .. } => {
+            assert_eq!(tool.name, "attach_press_keys");
+            assert_eq!(input, json!({ "keys": "ctrl-x ctrl-f" }));
+        }
+        other => panic!("expected a call, got {other:?}"),
+    }
+    let text = unknown_tool_text(dispatch_in(
+        &ATTACH_CATALOG,
+        &call("attach_click", json!({ "x": 1.0 })),
+        &attach_agent(),
+        &READY,
+    ));
+    assert!(
+        text.contains("invalid arguments for attach_click"),
+        "{text}"
+    );
+}
+
 #[cfg(unix)]
 mod unix {
     use std::os::unix::net::UnixListener;
@@ -112,6 +225,40 @@ mod unix {
             pid: 1,
             host: false,
         }
+    }
+
+    #[test]
+    fn attach_discovery_ignores_the_mcp_overrides() {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        std::fs::create_dir_all(&run).unwrap();
+        let inputs = inputs(dir.path());
+        assert!(!ATTACH_DISCOVERY.env_overrides);
+        assert_eq!(
+            ATTACH_DISCOVERY.socket_prefix,
+            bongos_mcp_model::SocketKind::Attach.prefix()
+        );
+        let mcp = run.join("mcp-100.sock");
+        std::fs::write(&mcp, b"").unwrap();
+        let socket_env = || Some(mcp.clone().into_os_string());
+        let token_env = || Some("chat-token".to_string());
+        assert!(
+            ATTACH_DISCOVERY
+                .discover(socket_env(), token_env(), &inputs, &|_| true)
+                .is_err()
+        );
+        std::fs::write(run.join(attach_socket_name(100)), b"").unwrap();
+        std::fs::write(run.join(attach_token_name(100)), b"attach-token\n").unwrap();
+        let found = ATTACH_DISCOVERY
+            .discover(socket_env(), token_env(), &inputs, &|_| true)
+            .unwrap();
+        assert_eq!(
+            found,
+            (
+                run.join(attach_socket_name(100)),
+                "attach-token".to_string()
+            )
+        );
     }
 
     #[test]

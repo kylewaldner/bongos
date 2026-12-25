@@ -1,5 +1,6 @@
 //! Where the IDE MCP server listens: one private Unix socket per bongos process,
-//! `<dir>/mcp-<pid>.sock`.
+//! `<dir>/mcp-<pid>.sock`. The engine host's (`mcp-host-<pid>.sock`) and the attach server's
+//! (`attach-<pid>.sock`) sockets follow the same rules in the same directory ([`SocketKind`]).
 //!
 //! `<dir>` is the first usable of `$XDG_RUNTIME_DIR/bongos/` (only when that variable names an
 //! absolute directory the user owns with mode `0700`) and `<bongos data dir>/run/`. When a custom
@@ -70,6 +71,70 @@ impl SocketDirInputs {
         candidates.push(Ok(self.data_dir.join("run")));
         candidates
     }
+
+    /// The kind of socket [`bind_socket`] binds for these inputs: the engine host's when
+    /// [`Self::host`] is set, the IDE MCP server's otherwise.
+    pub fn kind(&self) -> SocketKind {
+        if self.host {
+            SocketKind::Host
+        } else {
+            SocketKind::Mcp
+        }
+    }
+}
+
+/// What a socket in the socket directory serves; it names the socket file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SocketKind {
+    /// The IDE MCP server: `mcp-<pid>.sock`.
+    Mcp,
+    /// The engine host's MCP server: `mcp-host-<pid>.sock`.
+    Host,
+    /// The attach server, through which an agent drives the app's windows: `attach-<pid>.sock`.
+    Attach,
+}
+
+impl SocketKind {
+    /// The file name prefix before the pid.
+    pub fn prefix(self) -> &'static str {
+        match self {
+            SocketKind::Mcp => "mcp-",
+            SocketKind::Host => "mcp-host-",
+            SocketKind::Attach => "attach-",
+        }
+    }
+
+    /// The socket file name of process `pid`: `<prefix><pid>.sock`.
+    pub fn file_name(self, pid: u32) -> String {
+        format!("{}{pid}.sock", self.prefix())
+    }
+
+    /// The pid in a socket file name of this kind, or `None` for any other name.
+    pub fn pid_of(self, name: &str) -> Option<i32> {
+        prefixed_pid(name, self.prefix())
+    }
+
+    /// The pid of a file a sweep before binding this kind may remove. The MCP server and the
+    /// engine host sweep each other's names, as they always did; the attach sweep touches only
+    /// attach sockets, so it never removes a live MCP socket of its own process (and the MCP
+    /// sweep never removes the attach socket of its own process).
+    fn swept_pid(self, name: &str) -> Option<i32> {
+        match self {
+            SocketKind::Mcp | SocketKind::Host => {
+                socket_pid(name).or_else(|| host_socket_pid(name))
+            }
+            SocketKind::Attach => SocketKind::Attach.pid_of(name),
+        }
+    }
+}
+
+/// The pid in `<prefix><pid>.sock`, or `None` for any other name.
+pub(crate) fn prefixed_pid(name: &str, prefix: &str) -> Option<i32> {
+    let digits = name.strip_prefix(prefix)?.strip_suffix(".sock")?;
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    digits.parse::<i32>().ok().filter(|pid| *pid > 0)
 }
 
 /// The socket file name of process `pid`: `mcp-<pid>.sock`.
@@ -141,13 +206,32 @@ pub fn bind_socket(inputs: &SocketDirInputs) -> Result<(PathBuf, UnixListener), 
     bind_socket_with(inputs, &pid_alive)
 }
 
+/// Binds the socket of `kind` (named by [`SocketKind::file_name`] after `inputs.pid`, whatever
+/// `inputs.host` says) by the rules of [`bind_socket`]: the first usable directory, created
+/// `0700`, swept of that kind's stale sockets, and a `0600` socket. Returns the socket path and
+/// the bound listener, or every rule's reason for refusing.
+pub fn bind_socket_as(
+    inputs: &SocketDirInputs,
+    kind: SocketKind,
+) -> Result<(PathBuf, UnixListener), String> {
+    bind_kind_with(inputs, kind, &pid_alive)
+}
+
 fn bind_socket_with(
     inputs: &SocketDirInputs,
     alive: &dyn Fn(i32) -> bool,
 ) -> Result<(PathBuf, UnixListener), String> {
+    bind_kind_with(inputs, inputs.kind(), alive)
+}
+
+fn bind_kind_with(
+    inputs: &SocketDirInputs,
+    kind: SocketKind,
+    alive: &dyn Fn(i32) -> bool,
+) -> Result<(PathBuf, UnixListener), String> {
     let mut causes = Vec::new();
     for candidate in inputs.candidates() {
-        match candidate.and_then(|dir| bind_in(&dir, inputs, alive)) {
+        match candidate.and_then(|dir| bind_in(&dir, inputs, kind, alive)) {
             Ok(bound) => return Ok(bound),
             Err(cause) => causes.push(cause),
         }
@@ -158,13 +242,10 @@ fn bind_socket_with(
 fn bind_in(
     dir: &Path,
     inputs: &SocketDirInputs,
+    kind: SocketKind,
     alive: &dyn Fn(i32) -> bool,
 ) -> Result<(PathBuf, UnixListener), String> {
-    let path = dir.join(if inputs.host {
-        host_socket_file_name(inputs.pid)
-    } else {
-        socket_file_name(inputs.pid)
-    });
+    let path = dir.join(kind.file_name(inputs.pid));
     if path.as_os_str().len() > MAX_SOCKET_PATH_BYTES {
         return Err(format!(
             "{} is longer than {MAX_SOCKET_PATH_BYTES} bytes",
@@ -172,7 +253,7 @@ fn bind_in(
         ));
     }
     prepare_dir(dir, inputs.uid)?;
-    sweep_stale_with(dir, inputs.pid, alive);
+    sweep_kind_with(dir, inputs.pid, kind, alive);
     bind_secure(&path, inputs.uid)
 }
 
@@ -209,21 +290,13 @@ fn secure_socket(path: &Path, uid: u32) -> Result<(), String> {
 
 /// The pid in a socket file name `mcp-<pid>.sock`, or `None` for any other name.
 pub fn socket_pid(name: &str) -> Option<i32> {
-    let digits = name.strip_prefix("mcp-")?.strip_suffix(".sock")?;
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse::<i32>().ok().filter(|pid| *pid > 0)
+    prefixed_pid(name, "mcp-")
 }
 
 /// The pid in an engine host's socket file name `mcp-host-<pid>.sock`, or `None` for any other
 /// name.
 pub fn host_socket_pid(name: &str) -> Option<i32> {
-    let digits = name.strip_prefix("mcp-host-")?.strip_suffix(".sock")?;
-    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse::<i32>().ok().filter(|pid| *pid > 0)
+    prefixed_pid(name, "mcp-host-")
 }
 
 /// Whether a process `pid` exists (`kill(pid, 0)` does not answer `ESRCH`; a process of another
@@ -242,17 +315,31 @@ pub fn sweep_stale(dir: &Path, own_pid: u32) -> Vec<PathBuf> {
     sweep_stale_with(dir, own_pid, &pid_alive)
 }
 
+/// The sweep [`bind_socket_as`] runs before binding `kind`: as [`sweep_stale`], over the names a
+/// sweep for `kind` may remove. The MCP and engine host kinds sweep `mcp-<pid>.sock` and
+/// `mcp-host-<pid>.sock` (what [`sweep_stale`] does); the attach kind sweeps only
+/// `attach-<pid>.sock`. Returns the removed paths.
+pub fn sweep_stale_as(dir: &Path, own_pid: u32, kind: SocketKind) -> Vec<PathBuf> {
+    sweep_kind_with(dir, own_pid, kind, &pid_alive)
+}
+
 fn sweep_stale_with(dir: &Path, own_pid: u32, alive: &dyn Fn(i32) -> bool) -> Vec<PathBuf> {
+    sweep_kind_with(dir, own_pid, SocketKind::Mcp, alive)
+}
+
+fn sweep_kind_with(
+    dir: &Path,
+    own_pid: u32,
+    kind: SocketKind,
+    alive: &dyn Fn(i32) -> bool,
+) -> Vec<PathBuf> {
     let Ok(entries) = fs::read_dir(dir) else {
         return Vec::new();
     };
     let mut removed = Vec::new();
     for entry in entries.flatten() {
         let name = entry.file_name();
-        let Some(pid) = name
-            .to_str()
-            .and_then(|name| socket_pid(name).or_else(|| host_socket_pid(name)))
-        else {
+        let Some(pid) = name.to_str().and_then(|name| kind.swept_pid(name)) else {
             continue;
         };
         if u32::try_from(pid).is_ok_and(|pid| pid == own_pid) || !alive(pid) {
@@ -543,5 +630,140 @@ mod tests {
         assert_eq!(path, base.join("custom/run/mcp-4003.sock"));
         assert_private_socket(&path);
         assert!(!xdg.join("bongos").exists());
+    }
+
+    fn open_as(
+        inputs: &SocketDirInputs,
+        kind: SocketKind,
+    ) -> Result<(PathBuf, UnixListener), String> {
+        bind_kind_with(inputs, kind, &alive)
+    }
+
+    fn private_run_dir(base: &Path) -> PathBuf {
+        let run = base.join("data/run");
+        fs::create_dir_all(&run).unwrap();
+        fs::set_permissions(&run, Permissions::from_mode(0o700)).unwrap();
+        run
+    }
+
+    #[test]
+    fn socket_kinds_name_their_files() {
+        assert_eq!(SocketKind::Mcp.file_name(7), socket_file_name(7));
+        assert_eq!(SocketKind::Host.file_name(7), host_socket_file_name(7));
+        assert_eq!(SocketKind::Attach.file_name(7), "attach-7.sock");
+        assert_eq!(SocketKind::Attach.pid_of("attach-7.sock"), Some(7));
+        for other in [
+            "mcp-7.sock",
+            "mcp-host-7.sock",
+            "attach-0.sock",
+            "attach-x.sock",
+        ] {
+            assert_eq!(SocketKind::Attach.pid_of(other), None, "{other}");
+        }
+        assert_eq!(SocketKind::Mcp.pid_of("attach-7.sock"), None);
+        let (_temp, base) = temp();
+        let mut host = inputs(&base, None, OWN);
+        assert_eq!(host.kind(), SocketKind::Mcp);
+        host.host = true;
+        assert_eq!(host.kind(), SocketKind::Host);
+    }
+
+    #[test]
+    fn attach_socket_is_0600_in_a_0700_dir_made_on_first_use() {
+        let (_temp, base) = temp();
+        let xdg = base.join("xdg");
+        private_dir(&xdg);
+        assert!(!xdg.join("bongos").exists());
+        let (path, _listener) =
+            open_as(&inputs(&base, Some(&xdg), OWN), SocketKind::Attach).unwrap();
+        assert_eq!(path, xdg.join("bongos/attach-4001.sock"));
+        assert_eq!(mode(&xdg.join("bongos")), 0o700);
+        assert_private_socket(&path);
+        // The fallback directory is made 0700 on first use too.
+        assert!(!base.join("data/run").exists());
+        let (path, _listener) = open_as(&inputs(&base, None, OWN), SocketKind::Attach).unwrap();
+        assert_eq!(path, base.join("data/run/attach-4001.sock"));
+        assert_eq!(mode(&base.join("data/run")), 0o700);
+        assert_private_socket(&path);
+    }
+
+    #[test]
+    fn attach_bind_failure_returns_the_reason_and_leaves_the_mcp_socket() {
+        let (_temp, base) = temp();
+        let run = private_run_dir(&base);
+        let (mcp, _mcp_listener) = open(&inputs(&base, None, OWN)).unwrap();
+        // The attach path is taken by a directory, which no sweep removes.
+        fs::create_dir_all(run.join("attach-4001.sock/busy")).unwrap();
+        let cause = open_as(&inputs(&base, None, OWN), SocketKind::Attach).unwrap_err();
+        assert!(cause.contains("cannot bind"), "{cause}");
+        assert!(cause.contains("attach-4001.sock"), "{cause}");
+        assert_private_socket(&mcp);
+        assert!(std::os::unix::net::UnixStream::connect(&mcp).is_ok());
+    }
+
+    #[test]
+    fn attach_sweep_removes_only_stale_attach_sockets() {
+        let (_temp, base) = temp();
+        let dir = base.join("dir");
+        private_dir(&dir);
+        let all = [
+            "attach-4001.sock",
+            "attach-4002.sock",
+            "attach-4003.sock",
+            "attach-abc.sock",
+            "mcp-4001.sock",
+            "mcp-4003.sock",
+            "mcp-host-4003.sock",
+        ];
+        for name in all {
+            fs::write(dir.join(name), "").unwrap();
+        }
+        let mut removed = sweep_kind_with(&dir, OWN, SocketKind::Attach, &alive);
+        removed.sort();
+        assert_eq!(
+            removed,
+            vec![dir.join("attach-4001.sock"), dir.join("attach-4003.sock")]
+        );
+        assert_eq!(
+            names(&dir),
+            vec![
+                "attach-4002.sock",
+                "attach-abc.sock",
+                "mcp-4001.sock",
+                "mcp-4003.sock",
+                "mcp-host-4003.sock"
+            ]
+        );
+        // The MCP sweep, unchanged, never removes an attach socket, even its own pid's.
+        let mut removed = sweep_stale_with(&dir, OWN, &alive);
+        removed.sort();
+        assert_eq!(
+            removed,
+            vec![
+                dir.join("mcp-4001.sock"),
+                dir.join("mcp-4003.sock"),
+                dir.join("mcp-host-4003.sock")
+            ]
+        );
+        assert_eq!(names(&dir), vec!["attach-4002.sock", "attach-abc.sock"]);
+    }
+
+    #[test]
+    fn mcp_and_attach_listeners_bind_different_names_in_one_dir() {
+        let (_temp, base) = temp();
+        let both = inputs(&base, None, OWN);
+        let (attach, _attach) = open_as(&both, SocketKind::Attach).unwrap();
+        // Binding the MCP socket second sweeps its own pid's names, never the attach socket.
+        let (mcp, _mcp) = open(&both).unwrap();
+        assert_ne!(attach, mcp);
+        assert_eq!(attach.parent(), mcp.parent());
+        assert_eq!(
+            names(&base.join("data/run")),
+            vec!["attach-4001.sock", "mcp-4001.sock"]
+        );
+        for path in [&attach, &mcp] {
+            assert_private_socket(path);
+            assert!(std::os::unix::net::UnixStream::connect(path).is_ok());
+        }
     }
 }
