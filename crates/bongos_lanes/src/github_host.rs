@@ -3899,9 +3899,10 @@ fn read_changed(
         .collect();
     found.sort_by_key(|(task, _)| *task);
     for (task, stored) in found {
-        let record = bongos_hosted_model::changed::ChangedRecord::parse(&stored.body).map_err(
-            |error| format!("the changed-file record of {task} could not be read: {error}"),
-        )?;
+        let record =
+            bongos_hosted_model::changed::ChangedRecord::parse(&stored.body).map_err(|error| {
+                format!("the changed-file record of {task} could not be read: {error}")
+            })?;
         out.insert(
             bongos_lanes_model::TaskId::new(task),
             crate::fix_facts::Changed {

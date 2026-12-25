@@ -1340,7 +1340,14 @@ fn a_failed_changed_record_delete_is_noted_and_retried_next_pass() {
         "{:?}",
         report.seams.notes
     );
-    assert!(store.pass_record().unwrap().skipped.iter().any(|seen| seen == note));
+    assert!(
+        store
+            .pass_record()
+            .unwrap()
+            .skipped
+            .iter()
+            .any(|seen| seen == note)
+    );
 
     store.fail_delete = false;
     let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();

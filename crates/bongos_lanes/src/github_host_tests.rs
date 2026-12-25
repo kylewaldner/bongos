@@ -3905,8 +3905,10 @@ fn a_hosted_fix_with_paths_and_no_changed_record_says_its_group_was_not_checked(
     );
     assert_eq!(
         fixes.lines,
-        ["fixes#1 is free for build; paths not checked against task group Group G: no changed \
-          files recorded yet"]
+        [
+            "fixes#1 is free for build; paths not checked against task group Group G: no changed \
+          files recorded yet"
+        ]
     );
     assert!(fixes.stale_changed.is_empty());
 }
@@ -4005,7 +4007,10 @@ fn with_fix_scope_off_changed_records_are_not_read() {
         Default::default(),
         Default::default(),
     );
-    assert_eq!(fixes.lines, ["fixes#1 is free for build; paths not checked here"]);
+    assert_eq!(
+        fixes.lines,
+        ["fixes#1 is free for build; paths not checked here"]
+    );
     assert!(fixes.stale_changed.is_empty());
     let groups = bongos_pools_model::links::TaskFacts::groups_in_flight(
         &crate::fix_facts::GraphFacts::new(&graph),

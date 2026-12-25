@@ -277,7 +277,8 @@ fn path_world(leaf_parked: bool, group_done: bool, glob: &str) -> (PickGraph, Ve
 
 #[test]
 fn a_path_wait_on_a_leaf_record_frees_when_parked_returns_when_unparked_and_frees_when_done() {
-    let record: &[(&str, &[&str], bool)] = &[("g1", &["docs/a.md", "crates/billing/lib.rs"], false)];
+    let record: &[(&str, &[&str], bool)] =
+        &[("g1", &["docs/a.md", "crates/billing/lib.rs"], false)];
     let (g, items) = path_world(false, false, "crates/billing/**");
     let groups = GraphFacts::new(&g)
         .with_changed(Some(
