@@ -962,9 +962,11 @@ fn the_cache_cap_and_toolchain_key_fields_parse_and_default_to_absent() {
     assert_eq!(plain.cache[0].max_bytes, None);
     assert!(plain.cache[0].key_toolchain.is_empty());
     assert!(!plain.to_toml().unwrap().contains("key_toolchain"));
-    let text = with(
-        "[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nmax_bytes = 1000000\n\
-         key_toolchain = [\"rustc --version\", \"cc --version\"]",
+    let (text, found) = keyed_errors(
+        "my-profile",
+        &format!(
+            "{KEYED}max_bytes = 1000000\nkey_toolchain = [\"rustc --version\", \"cc --version\"]\n{WARM}"
+        ),
     );
     let profile = parsed(&text);
     assert_eq!(profile.cache[0].max_bytes, Some(1_000_000));
@@ -972,17 +974,19 @@ fn the_cache_cap_and_toolchain_key_fields_parse_and_default_to_absent() {
         profile.cache[0].key_toolchain,
         ["rustc --version", "cc --version"]
     );
-    assert!(problems(&text).iter().all(|p| p.warning));
+    assert!(found.is_empty(), "{found:?}");
     assert_eq!(parsed(&profile.to_toml().unwrap()), profile);
 }
 
 #[test]
 fn a_glob_in_the_path_of_a_cache_with_a_cap_or_toolchain_commands_is_refused() {
     for extra in ["max_bytes = 5", "key_toolchain = [\"rustc --version\"]"] {
-        let text = with(&format!(
-            "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a/*\"]\n{extra}"
-        ));
-        let found: Vec<_> = problems(&text).into_iter().filter(|p| !p.warning).collect();
+        let (_, found) = keyed_errors(
+            "my-profile",
+            &format!(
+                "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a/*\"]\nkey_files_in = [\"crates\"]\nwriter = \"warm\"\n{extra}\n{WARM}"
+            ),
+        );
         assert!(
             found
                 .iter()
@@ -1006,20 +1010,41 @@ fn a_glob_in_the_path_of_a_cache_with_a_cap_or_toolchain_commands_is_refused() {
 
 #[test]
 fn a_zero_cache_cap_and_an_empty_toolchain_command_are_refused() {
-    let zero = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nmax_bytes = 0");
+    let (zero, found) = keyed_errors("my-profile", &format!("{KEYED}max_bytes = 0\n{WARM}"));
     assert_one_error(
-        &problems(&zero),
+        &found,
         line_of(&zero, "max_bytes = 0"),
-        "cache `a` max_bytes is 0",
+        "cache `c` max_bytes is 0",
     );
     for command in ["", "  "] {
+        let (text, found) = keyed_errors(
+            "my-profile",
+            &format!("{KEYED}key_toolchain = [\"{command}\"]\n{WARM}"),
+        );
+        assert_one_error(
+            &found,
+            line_of(&text, "key_toolchain"),
+            "cache `c` key_toolchain command is empty",
+        );
+    }
+}
+
+#[test]
+fn a_cache_cap_or_toolchain_key_on_a_cache_that_is_not_keyed_is_refused() {
+    for (extra, field) in [
+        ("max_bytes = 1000", "max_bytes"),
+        ("key_toolchain = [\"rustc --version\"]", "key_toolchain"),
+    ] {
         let text = with(&format!(
-            "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a\"]\nkey_toolchain = [\"{command}\"]"
+            "[[cache]]\nname = \"a\"\npaths = [\"{{home}}/a\"]\n{extra}"
         ));
         assert_one_error(
             &problems(&text),
-            line_of(&text, "key_toolchain"),
-            "cache `a` key_toolchain command is empty",
+            line_of(&text, extra),
+            &format!("cache `a` sets `{field}`, which needs a keyed cache (one with key_files_in)"),
         );
     }
+    // An unkeyed cache without either field validates as it always did.
+    let old = with("[[cache]]\nname = \"a\"\npaths = [\"{home}/a\"]\nkey_env = [\"X\"]");
+    assert!(problems(&old).iter().all(|p| p.warning));
 }

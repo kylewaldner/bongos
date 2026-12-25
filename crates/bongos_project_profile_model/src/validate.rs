@@ -364,6 +364,21 @@ impl Check<'_> {
                     );
                 }
             }
+            // Only a keyed cache's save is capped and its key mixes in the toolchain, so on any
+            // other cache these would be ignored without a word.
+            for (field, set) in [
+                ("max_bytes", cache.max_bytes.is_some()),
+                ("key_toolchain", !cache.key_toolchain.is_empty()),
+            ] {
+                if set {
+                    self.error(
+                        &format!("{at}.{field}"),
+                        format!(
+                            "cache `{name}` sets `{field}`, which needs a keyed cache (one with key_files_in)"
+                        ),
+                    );
+                }
+            }
             if cache.writer.is_some() {
                 self.error(
                     &format!("{at}.writer"),
