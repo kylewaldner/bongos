@@ -357,7 +357,7 @@ fn parse_lane(text: Option<&str>) -> Result<LaneId> {
 }
 
 /// The `lanes-status 1` document of this process's project.
-fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
+pub(crate) fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
     let repo = sole_writer_repo(cx).ok();
     let split = repo
         .as_ref()
