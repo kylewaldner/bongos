@@ -955,6 +955,8 @@ impl RunWorker<'_> {
                 .and_then(|value| value.as_str().map(str::to_string))
                 .unwrap_or_default(),
             nodes,
+            // The run's spec names no side nodes, so every index is an item's.
+            sides: Vec::new(),
             task: Some(spec.task_id.clone()).filter(|task| !task.is_empty()),
             results: spec.results.clone(),
             branch: spec.task_branch.clone(),
@@ -1252,9 +1254,14 @@ impl RunWorker<'_> {
                     .get(index as usize)
                     .copied()
                     .unwrap_or(IndexState::Requested);
+                // A side index has no item: its row names its side node.
+                let side = (index as usize)
+                    .checked_sub(fan.items.len())
+                    .and_then(|side| view.sides.get(side))
+                    .map(|node| Value::String(node.clone()));
                 index_progress(
                     index,
-                    fan.items.get(index as usize),
+                    fan.items.get(index as usize).or(side.as_ref()),
                     state,
                     self.ended.get(&(id.to_string(), index)).copied(),
                     jobs.get(&index),
