@@ -1278,9 +1278,6 @@ impl<'a> Validator<'a> {
                 "fan_out.min_per_branch must be at least 1",
             );
         }
-        if fan_out.size.is_some() || fan_out.min_per_branch.is_some() {
-            self.error(Some(name), line, "sized fans are not in effect yet");
-        }
         let min = fan_out.min_width.unwrap_or(1);
         if min == 0 {
             self.error(Some(name), line, "fan_out.min_width must be at least 1");
