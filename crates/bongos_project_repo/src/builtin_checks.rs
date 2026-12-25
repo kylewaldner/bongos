@@ -26,6 +26,7 @@ use bongos_project_repo_model::{
     TaskDefinition, summarize,
 };
 
+use crate::definition_rules::DefinitionRuleSet;
 use crate::git::{Git, TreeEntry};
 use crate::landing_checks::CheckRegistry;
 use crate::protected::{
@@ -353,22 +354,76 @@ pub(crate) struct BuiltinInput<'a> {
     pub(crate) authority_enabled: bool,
 }
 
-/// The paths under `definitions/` check 1 allows besides the known ones: the stamp files of
-/// the amending checks and the registered folders.
-pub(crate) fn allowed_extra(registry: &CheckRegistry) -> Vec<String> {
+/// The files under `definitions/` the amending checks of `registry` may write.
+fn stamp_paths(registry: &CheckRegistry) -> Vec<String> {
     registry
         .amending
         .iter()
         .flat_map(|check| check.stamp_paths())
         .map(|path| path.as_str().to_string())
-        .chain(registry.folders.iter().map(|(name, _)| format!("{name}/")))
         .collect()
 }
 
+/// The paths under `definitions/` check 1 allows besides the known ones: the stamp files of the
+/// amending checks and the folders of `rules`.
+fn allowed_extra(stamp_paths: &[String], rules: &DefinitionRuleSet) -> Vec<String> {
+    stamp_paths
+        .iter()
+        .cloned()
+        .chain(rules.folder_names().map(|name| format!("{name}/")))
+        .collect()
+}
+
+/// The layout and definitions part of check 1, with the folders of `rules` and `stamp_paths` as
+/// the paths allowed besides the known ones.
+fn layout_and_definition_problems<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    files: Vec<(RelPath, Vec<u8>)>,
+    rules: &DefinitionRuleSet,
+    stamp_paths: &[String],
+) -> Vec<Problem> {
+    schema_problems(paths, files, &allowed_extra(stamp_paths, rules))
+}
+
+/// The folder part of check 1: what the validators of `rules` find in `folder_files` (each a
+/// path relative to `definitions/` with its bytes).
+fn folder_problems(folder_files: &[(String, Vec<u8>)], rules: &DefinitionRuleSet) -> Vec<Problem> {
+    folder_files
+        .iter()
+        .flat_map(|(path, bytes)| rules.folder_file_problems(path, bytes))
+        .collect()
+}
+
+/// Check 1 over any file list, with no registry and no app: `paths` are the tree's paths
+/// relative to the repository root, `files` the blobs under `definitions/` (`project.toml` and
+/// the `task.toml` files) with their paths relative to it, `folder_files` the files of the
+/// folders of `rules` in the same terms, and `stamp_paths` the files the amending checks may
+/// write. It finds the layout problems (a folder not in `rules` is unknown), the definitions
+/// that do not parse and what the folder validators find, in that order.
+pub fn schema_check_files<'a>(
+    paths: impl IntoIterator<Item = &'a str>,
+    files: Vec<(RelPath, Vec<u8>)>,
+    folder_files: &[(String, Vec<u8>)],
+    rules: &DefinitionRuleSet,
+    stamp_paths: &[String],
+) -> Vec<Problem> {
+    let mut problems = layout_and_definition_problems(paths, files, rules, stamp_paths);
+    problems.extend(folder_problems(folder_files, rules));
+    problems
+}
+
 /// Check 1 over a tree: its layout and definitions, the project's `[[landing.checks]]`
-/// entries, and the files of the registered folders.
+/// entries, and the files of the registered folders. The rule set is the registry's, and the
+/// problems are those of [`schema_check_files`] with the project's declarations between the
+/// definitions' and the folders'.
 pub(crate) fn schema_check(tree: &TreeFacts, registry: &CheckRegistry) -> Vec<Problem> {
-    let mut problems = schema_problems(tree.paths(), tree.files.clone(), &allowed_extra(registry));
+    let rules = registry.definition_rule_set();
+    let mut problems = layout_and_definition_problems(
+        tree.paths(),
+        tree.files.clone(),
+        &rules,
+        &stamp_paths(registry),
+    );
     if let Ok(definitions) = &tree.definitions
         && let Some(project) = &definitions.project
     {
@@ -380,17 +435,7 @@ pub(crate) fn schema_check(tree: &TreeFacts, registry: &CheckRegistry) -> Vec<Pr
             registry,
         ));
     }
-    for (path, bytes) in &tree.folder_files {
-        let Some((folder, _)) = path.split_once('/') else {
-            continue;
-        };
-        for (name, validator) in &registry.folders {
-            if name == folder {
-                let text = String::from_utf8_lossy(bytes);
-                problems.extend(validator(Path::new(path), &text));
-            }
-        }
-    }
+    problems.extend(folder_problems(&tree.folder_files, &rules));
     problems
 }
 
