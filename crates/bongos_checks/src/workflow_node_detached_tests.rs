@@ -1270,6 +1270,34 @@ async fn joined_verdicts_of_a_project_runs_branches_equal_a_local_subject_run(
 }
 
 #[gpui::test]
+async fn a_task_runs_spread_node_with_a_set_fails_before_any_branch_as_locally(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let (world, _clock, _queue) = run_world(cx);
+    let node = node(&world, cx);
+    let plain = job(&world, &world.tree, &["suite"]).with;
+    let mut with_set = plain.clone();
+    with_set.insert("set".to_string(), toml::Value::String("verify".to_string()));
+
+    let error = cx
+        .update(|cx| node.freeze(&subject(Some(TASK)), "verify", &with_set, cx))
+        .unwrap_err();
+    assert_eq!(error, "`with.set` is for runs without a task");
+    // A task run without `with.set` is frozen as before.
+    assert!(
+        cx.update(|cx| node.freeze(&subject(Some(TASK)), "verify", &plain, cx))
+            .is_ok()
+    );
+    // With the setting off, `with.set` on a task run is not read.
+    set_project_runs(cx, false);
+    assert!(
+        cx.update(|cx| node.freeze(&subject(Some(TASK)), "verify", &with_set, cx))
+            .is_ok()
+    );
+}
+
+#[gpui::test]
 async fn a_project_runs_frozen_history_over_the_threshold_is_not_accepted_as_locally(
     cx: &mut TestAppContext,
 ) {

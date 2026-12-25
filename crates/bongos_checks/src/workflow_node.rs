@@ -740,6 +740,10 @@ impl DetachedBuiltin for ChecksNode {
             && set.is_some()
             && !subject.run.is_empty()
             && TaskChecksSettings::get_global(cx).project_runs;
+        // As the local launch does, a task run's node naming `with.set` fails before any branch.
+        if task_id.is_some() && set.is_some() && TaskChecksSettings::get_global(cx).project_runs {
+            return Err("`with.set` is for runs without a task".to_string());
+        }
         if task_id.is_none() && !project_run {
             return Ok(None);
         }
