@@ -261,6 +261,23 @@ impl Check<'_> {
                     }
                 }
             }
+            if cache.max_bytes == Some(0) {
+                self.error(
+                    &format!("{at}.max_bytes"),
+                    format!(
+                        "cache `{}` max_bytes is 0; it must be at least 1",
+                        cache.name
+                    ),
+                );
+            }
+            for (index, command) in cache.key_toolchain.iter().enumerate() {
+                if command.trim().is_empty() {
+                    self.error(
+                        &format!("{at}.key_toolchain.{index}"),
+                        format!("cache `{}` key_toolchain command is empty", cache.name),
+                    );
+                }
+            }
             self.keyed_cache(&at, cache);
         }
         let keyed = profile.cache.iter().any(|c| !c.key_files_in.is_empty());

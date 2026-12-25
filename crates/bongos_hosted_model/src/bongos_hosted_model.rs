@@ -81,7 +81,7 @@ const ALERTS_KEYS: &[&str] = &[
     "token",
     "update_every_hours",
 ];
-const CACHE_KEYS: &[&str] = &["keyed", "quota_gb", "restore_minutes"];
+const CACHE_KEYS: &[&str] = &["keyed", "quota_gb", "restore_minutes", "write_roots"];
 const APPROVALS_KEYS: &[&str] = &["unattended"];
 const SWITCH_KEYS: &[&str] = &[
     "dispatch",
@@ -420,6 +420,9 @@ pub struct CacheSettings {
     pub quota_gb: u32,
     /// The longest a cache restore may take.
     pub restore_minutes: u32,
+    /// Absolute folders outside the checkout where a cache may be written, normalized (no `.`,
+    /// `..`, repeated or trailing slash).
+    pub write_roots: Vec<String>,
 }
 
 impl Default for CacheSettings {
@@ -428,8 +431,42 @@ impl Default for CacheSettings {
             keyed: true,
             quota_gb: 10,
             restore_minutes: 5,
+            write_roots: Vec::new(),
         }
     }
+}
+
+/// The system folders a cache write root may not be, or lie under.
+pub const SYSTEM_FOLDERS: [&str; 13] = [
+    "/bin", "/boot", "/dev", "/etc", "/lib", "/lib64", "/proc", "/root", "/run", "/sbin", "/sys",
+    "/usr", "/var",
+];
+
+/// The normalized form of a write root (repeated and trailing slashes dropped), or why it is
+/// refused.
+fn normalize_write_root(entry: &str) -> Result<String, String> {
+    if !entry.starts_with('/') {
+        return Err("is not an absolute path".to_string());
+    }
+    let mut parts = Vec::new();
+    for part in entry.split('/') {
+        match part {
+            "" => {}
+            "." | ".." => return Err(format!("has a `{part}` segment")),
+            part => parts.push(part),
+        }
+    }
+    if parts.is_empty() {
+        return Err("is the root folder".to_string());
+    }
+    let path = format!("/{}", parts.join("/"));
+    if let Some(folder) = SYSTEM_FOLDERS
+        .iter()
+        .find(|folder| path == **folder || path.starts_with(&format!("{folder}/")))
+    {
+        return Err(format!("is the system folder {folder} or under it"));
+    }
+    Ok(path)
 }
 
 /// The `[approvals]` table: whether a hosted run answers its own questions.
@@ -937,6 +974,41 @@ impl HostedSettings {
                     if let Some(value) = reader.number(&path, key, item) {
                         *slot = value;
                     }
+                }
+            }
+            if let Some(item) = table.get("write_roots") {
+                let line = index.of(item.span());
+                reader
+                    .positions
+                    .insert("cache.write_roots".to_string(), line);
+                match item.as_array() {
+                    Some(array) => {
+                        for value in array.iter() {
+                            match value.as_str() {
+                                Some(entry) => match normalize_write_root(entry) {
+                                    Ok(path) => cache.write_roots.push(path),
+                                    Err(why) => {
+                                        let line = index.of(value.span());
+                                        reader.report(
+                                            line,
+                                            format!("write_roots entry \"{entry}\" {why}"),
+                                        );
+                                    }
+                                },
+                                None => {
+                                    let line = index.of(value.span());
+                                    reader.report(
+                                        line,
+                                        "wrong type: write_roots must hold strings".to_string(),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                    None => reader.report(
+                        line,
+                        "wrong type: write_roots must be an array of strings".to_string(),
+                    ),
                 }
             }
         }
@@ -1654,6 +1726,7 @@ max_attempts = 3
                 keyed: true,
                 quota_gb: 10,
                 restore_minutes: 5,
+                write_roots: Vec::new(),
             }
         );
         let parsed = HostedSettings::parse(
@@ -1666,6 +1739,7 @@ max_attempts = 3
                 keyed: true,
                 quota_gb: 20,
                 restore_minutes: 7,
+                write_roots: Vec::new(),
             }
         );
     }
@@ -2006,6 +2080,32 @@ max_attempts = 3
             3,
             "owner/name",
         );
+    }
+
+    #[test]
+    fn hosted_write_roots_are_normalized_and_system_folders_refused() {
+        let with = |entry: &str| format!("schema = 1\n[cache]\nwrite_roots = [\"{entry}\"]\n");
+        let parsed = HostedSettings::parse(&with("/mnt//data/")).unwrap();
+        assert_eq!(parsed.cache.write_roots, ["/mnt/data"]);
+        assert_eq!(
+            HostedSettings::parse(&with("/mnt"))
+                .unwrap()
+                .cache
+                .write_roots,
+            ["/mnt"]
+        );
+        for entry in [
+            "/",
+            "//",
+            "/etc/x",
+            "/usr",
+            "/var/",
+            "rel/x",
+            "/mnt/../etc",
+            "/a/./b",
+        ] {
+            assert_error_at(&with(entry), 3, &format!("write_roots entry \"{entry}\""));
+        }
     }
 
     #[test]
