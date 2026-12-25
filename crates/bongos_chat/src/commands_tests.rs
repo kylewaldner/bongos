@@ -971,8 +971,8 @@ pub(super) fn install_waiting_shell_env(
     cx.update(|cx| ShellEnvironment::for_test(waiting, cx))
 }
 
-/// The captured environment: the fake CLIs on the `PATH`.
-pub(super) fn ready_shell_state() -> bongos_shell_env::ShellEnvState {
+/// The captured environment: the fake CLIs on the `PATH`, and the variables the harness gives them.
+pub(super) fn ready_shell_state(h: &Harness) -> bongos_shell_env::ShellEnvState {
     let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures");
     // A captured PATH is a whole one: the fakes are scripts that need `dirname` and the like.
     let path = format!(
@@ -985,7 +985,21 @@ pub(super) fn ready_shell_state() -> bongos_shell_env::ShellEnvState {
         status: bongos_shell_env::EnvStatus::Ready,
         shell: None,
         path: Vec::new(),
-        vars: Arc::new([("PATH".to_string(), path)].into_iter().collect()),
+        vars: Arc::new(
+            [
+                ("PATH".to_string(), path),
+                (
+                    "FAKE_CLI_LOG".to_string(),
+                    h.log.to_string_lossy().into_owned(),
+                ),
+                (
+                    "FAKE_CLI_HOME".to_string(),
+                    h.home.to_string_lossy().into_owned(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
     }
 }
 
@@ -997,7 +1011,7 @@ async fn test_resume_before_the_probe_answers_waits_for_it(cx: &mut TestAppConte
     let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
     // The environment settles: a probe round starts, and its processes have not answered yet.
     environment.update(cx, |environment, cx| {
-        environment.set_state(ready_shell_state(), cx)
+        environment.set_state(ready_shell_state(&h), cx)
     });
     assert!(health.read_with(cx, |health, _| health.is_probing()));
 
@@ -1023,7 +1037,7 @@ async fn test_resume_while_the_shell_environment_is_captured_waits_for_it(cx: &m
     let resumed = cx.update(|cx| resume_chat(&id, projects, cx));
     cx.run_until_parked();
     environment.update(cx, |environment, cx| {
-        environment.set_state(ready_shell_state(), cx)
+        environment.set_state(ready_shell_state(&h), cx)
     });
     let result = resumed.await;
     assert!(result.is_ok(), "{result:?}");

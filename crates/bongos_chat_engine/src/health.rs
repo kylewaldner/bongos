@@ -413,8 +413,6 @@ async fn probe_agent(
 
 /// The global health of the agent CLIs. Probes nothing while `chats.enabled` is false.
 pub struct ChatHealth {
-    /// The environment the store was made with; the captured shell environment is added to it.
-    base_env: BTreeMap<String, String>,
     /// Added to the environment of every probe, and the source of the `PATH` to search. Empty means
     /// this process's own.
     env: BTreeMap<String, String>,
@@ -461,21 +459,17 @@ impl ChatHealth {
                 let ShellEnvEvent::Changed { .. } = event;
                 let state = environment.read(cx).state().clone();
                 this.shell = Some(state.status);
-                // The captured variables win over the ones the store was made with.
-                let mut vars = this.base_env.clone();
-                vars.extend(
-                    state
-                        .vars
-                        .iter()
-                        .map(|(name, value)| (name.clone(), value.clone())),
-                );
+                let vars: BTreeMap<String, String> = state
+                    .vars
+                    .iter()
+                    .map(|(name, value)| (name.clone(), value.clone()))
+                    .collect();
                 this.set_env(vars, cx);
                 this.refresh_now(cx);
             })
         });
         let waiting = shell == Some(EnvStatus::Waiting);
         let mut this = Self {
-            base_env: env.clone(),
             env,
             timeout,
             enabled: false,

@@ -58,7 +58,7 @@ use crate::scope::{ChatScope, project_repositories, resolve_scope};
 use crate::send::show_toast;
 use crate::{
     ChatHealth, ChatRuntime, ChatStore, ChatsSettings, Health, HealthState, LaunchRequest,
-    SendError, SendOptions, Sent, send, task_facts,
+    PROBE_TIMEOUT, SendError, SendOptions, Sent, send, task_facts,
 };
 
 /// How long a new chat waits for the index to list its record before the panel shows it.
@@ -267,13 +267,16 @@ pub(crate) fn new_chat_on(
         show_toast(workspace, SendError::Off.to_string(), cx);
         return;
     };
-    let settled = wait_for_probe(&health, cx);
-    if health.read(cx).is_settled() {
+    health.update(cx, |health, cx| health.refresh(cx));
+    if !health.read(cx).is_probing() {
         choose_agent(task_id, spec, workspace, window, cx);
         return;
     }
     cx.spawn_in(window, async move |workspace, cx| {
-        settled.await;
+        let deadline = Instant::now() + PROBE_TIMEOUT + Duration::from_secs(1);
+        while health.read_with(cx, |health, _| health.is_probing()) && Instant::now() < deadline {
+            cx.background_executor().timer(POLL).await;
+        }
         workspace
             .update_in(cx, |workspace, window, cx| {
                 choose_agent(task_id, spec, workspace, window, cx)

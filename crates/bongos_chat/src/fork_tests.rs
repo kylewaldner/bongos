@@ -134,7 +134,7 @@ async fn test_a_fork_before_the_probe_answers_waits_for_it(cx: &mut TestAppConte
     let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
     // The environment settles: a probe round starts, and its processes have not answered yet.
     environment.update(cx, |environment, cx| {
-        environment.set_state(ready_shell_state(), cx)
+        environment.set_state(ready_shell_state(&h), cx)
     });
     assert!(health.read_with(cx, |health, _| health.is_probing()));
 
