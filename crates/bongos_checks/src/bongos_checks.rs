@@ -50,6 +50,7 @@ pub mod project_run;
 mod retained;
 mod retention;
 pub mod run;
+pub mod run_section;
 pub mod settings;
 pub mod subject;
 pub mod task_git;
@@ -133,6 +134,7 @@ pub fn init(cx: &mut gpui::App) {
     landing::register(&engine, cx);
     flaky_guard::register(&engine, cx);
     workflow_node::ChecksNode::register(&engine, cx);
+    run_section::ChecksRunSection::register(&engine, cx);
     // What a crash left in the scratch folder goes at load. The parts it left running go as the
     // decider (started above) follows each project's store: `ChecksEngine::follow_project`.
     if let Ok(git) = bongos_project_repo::Git::locate() {
@@ -203,6 +205,8 @@ mod process_tests;
 mod project_run_tests;
 #[cfg(test)]
 mod retention_tests;
+#[cfg(test)]
+mod run_section_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]
