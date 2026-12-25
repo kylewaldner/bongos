@@ -1,0 +1,183 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run (in-diff: failed 3 of 3 alone)"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798199431,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_pools",
+    "failure_excerpt": "FAIL [   0.046s] (1901/3617) bongos_pools hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run\nFAIL [   0.046s] (1901/3617) bongos_pools hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run",
+    "fb": "topic/111-hosted-run-reporting",
+    "gate": "test-all",
+    "head": "44b8fcb6e79621fe52ed9f1b25b324a05b30760f",
+    "inside": "crates/bongos_pools/src/hosted_pass_tests.rs (changed by the feature branch) defines the_pass_does_not_file_a_timed_out_run",
+    "key": "44b8fcb6e79621fe52ed9f1b25b324a05b30760f+67877163ad4c4f97",
+    "lane": "shard8",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 20.06,
+     "load1": 5.09,
+     "load15": 2.46,
+     "load5": 4.51,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798199286.839,
+     "t": 1798199420.969
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 13.45,
+      "load1": 4.76,
+      "load15": 2.45,
+      "load5": 4.46,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798199425.48
+     },
+     {
+      "cpu_psi_some_avg10": 10.23,
+      "load1": 4.76,
+      "load15": 2.45,
+      "load5": 4.46,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798199428.702
+     },
+     {
+      "cpu_psi_some_avg10": 9.29,
+      "load1": 4.46,
+      "load15": 2.44,
+      "load5": 4.4,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798199431.917
+     }
+    ],
+    "t": 1798199431.9234006,
+    "test": "hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "bongos_checks_model",
+  "bongos_diagram_share",
+  "bongos_engine_start",
+  "bongos_extensions_model",
+  "bongos_graph_model",
+  "bongos_graph_ui",
+  "bongos_hosted",
+  "bongos_hosted_ui",
+  "bongos_kotlin",
+  "bongos_languages",
+  "bongos_minibuffer",
+  "bongos_navigation_model",
+  "bongos_pools",
+  "bongos_pools_model",
+  "bongos_project_profile_model",
+  "bongos_project_profile_ui",
+  "bongos_settings_import",
+  "bongos_workflow_model",
+  "cli",
+  "client",
+  "command_palette",
+  "command_palette_hooks",
+  "copilot",
+  "derive_refineable",
+  "extensions_ui",
+  "feature_flags_macros",
+  "gpui_shared_string",
+  "inspector_ui",
+  "mistral",
+  "net",
+  "open_path_prompt",
+  "paths",
+  "prompt_store",
+  "refineable",
+  "remote",
+  "settings_ui",
+  "tasks_ui",
+  "telemetry",
+  "vim_mode_setting",
+  "zed_test_extension",
+  "zeta_prompt"
+ ],
+ "excerpts": {
+  "hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run": "        FAIL [   0.046s] (1901/3617) bongos_pools hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run ... FAILED\n\n    failures:\n\n    failures:\n        hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 724 filtered out; finished in 0.03s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run' (19246) panicked at crates/bongos_pools/src/hosted_pass_tests.rs:1398:9:\n    assertion failed: seen.lock().unwrap().is_empty()\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 128.489s] 3617 tests run: 3616 passed, 1 failed, 2 skipped\n        FAIL [   0.046s] (1901/3617) bongos_pools hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run\nerror: test run failed\ntest-all: FAIL 134s exit=100 passed=3616 failed=1 skipped=2 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261225-114806.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_pools",
+   "hosted_pass_tests::fix_queue_pass::the_pass_does_not_file_a_timed_out_run"
+  ]
+ ],
+ "flaky_blob": "8076dc66e4f79cccf6a25d7a2be7f60755b7e6e1",
+ "flaky_tests": [],
+ "head": "44b8fcb6e79621fe52ed9f1b25b324a05b30760f",
+ "line": "test-all: FAIL failed=1 passed=3616 528s",
+ "passed": 3616,
+ "per_crate_secs": {
+  "bongos_checks_model": 1.386,
+  "bongos_diagram_share": 0.209,
+  "bongos_engine_start": 1.326,
+  "bongos_extensions_model": 0.346,
+  "bongos_graph_model": 6.333,
+  "bongos_graph_ui": 3.565,
+  "bongos_hosted": 16.203,
+  "bongos_hosted_ui": 1.294,
+  "bongos_kotlin": 122.142,
+  "bongos_languages": 0.88,
+  "bongos_minibuffer": 88.349,
+  "bongos_navigation_model": 0.084,
+  "bongos_pools": 151.377,
+  "bongos_pools_model": 4.773,
+  "bongos_project_profile_model": 3.069,
+  "bongos_project_profile_ui": 5.911,
+  "bongos_settings_import": 0.347,
+  "bongos_workflow_model": 16.981,
+  "cli": 0.148,
+  "client": 1.212,
+  "command_palette": 12.387,
+  "copilot": 28.806,
+  "extensions_ui": 0.142,
+  "feature_flags_macros": 0.028,
+  "net": 0.034,
+  "open_path_prompt": 2.744,
+  "paths": 0.109,
+  "prompt_store": 0.43,
+  "remote": 0.403,
+  "settings_ui": 25.289,
+  "tasks_ui": 4.245,
+  "zeta_prompt": 1.335
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51779190105",
+ "secs": {
+  "classify": 10,
+  "compile": 394,
+  "setup": 0,
+  "test": 134
+ },
+ "shard": "8/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "67877163ad4c4f97d4e2680e453c51f553044026",
+ "v": 1,
+ "whole_run": false
+}
