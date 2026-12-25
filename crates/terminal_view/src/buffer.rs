@@ -281,14 +281,21 @@ pub fn show_new_terminal_buffer(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<BufferId> {
-    let (project, pane) = {
-        let workspace = workspace.read(cx);
-        (
-            workspace.project().downgrade(),
-            workspace.active_pane().clone(),
-        )
-    };
-    let id = register_terminal_buffer(terminal, Some(project), cx)?;
+    let project = workspace.read(cx).project().downgrade();
+    show_terminal_buffer(terminal, Some(project), workspace, window, cx)
+}
+
+/// Like [`show_new_terminal_buffer`], registering the buffer under `project` (`None` for a
+/// terminal that belongs to no project).
+pub fn show_terminal_buffer(
+    terminal: Entity<Terminal>,
+    project: Option<WeakEntity<Project>>,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<BufferId> {
+    let pane = workspace.read(cx).active_pane().clone();
+    let id = register_terminal_buffer(terminal, project, cx)?;
     live::show(id, workspace, &pane, window, cx);
     Some(id)
 }

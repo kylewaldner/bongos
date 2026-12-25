@@ -758,6 +758,7 @@ fn main() {
         bongos_slack::init(cx);
         bongos_slack::bridge_handler::install(&slack_bridge_program(), cx);
         bongos_notion::init(cx);
+        bongos_terminal::init(cx);
         bongos_notion::init_client(cx);
         bongos_workflow::init(cx);
         bongos_checks::init(cx);
