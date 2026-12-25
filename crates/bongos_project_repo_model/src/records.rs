@@ -16,13 +16,8 @@ use crate::layout::PROJECT_FILE;
 pub const RECORD_DIR: &str = "definitions/records";
 /// The largest `fields` object of one record, as compact JSON bytes.
 pub const DEFAULT_FIELDS_LIMIT: usize = 4096;
-/// The same as [`DEFAULT_FIELDS_LIMIT`], kept under its old name.
-pub const FIELDS_LIMIT: usize = DEFAULT_FIELDS_LIMIT;
 /// The `fields` limit a project may set, in bytes, both ends included.
 pub const FIELDS_LIMIT_BOUNDS: std::ops::RangeInclusive<usize> = DEFAULT_FIELDS_LIMIT..=65536;
-/// The longest encoded line (without its newline) of a log with the default limit. A later step
-/// removes it.
-pub const LINE_LIMIT: usize = 8192;
 /// The longest encoded line (without its newline) for a `fields` limit: room for the escaping
 /// and the `seq`, `at` and `id` keys.
 pub const fn line_limit(limit: usize) -> usize {
@@ -152,8 +147,8 @@ pub fn fields_size(fields: &Value) -> usize {
     fields.to_string().len()
 }
 
-/// Refuses `fields` that are not an object or are over [`FIELDS_LIMIT`] bytes (exactly
-/// [`FIELDS_LIMIT`] is accepted).
+/// Refuses `fields` that are not an object or are over [`DEFAULT_FIELDS_LIMIT`] bytes (exactly
+/// [`DEFAULT_FIELDS_LIMIT`] is accepted).
 pub fn check_size(name: &LogName, fields: &Value) -> Result<(), String> {
     if !fields.is_object() {
         return Err(format!(

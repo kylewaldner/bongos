@@ -353,20 +353,14 @@ async fn json_that_is_not_an_object_is_refused(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn a_refusal_names_the_log_and_contention_has_its_own_reason(cx: &mut TestAppContext) {
     let world = World::new(cx);
-    world.answer(Err(RecordRefusal::TooLarge(
-        "5000 bytes, limit 4096".into(),
-    )));
+    let message =
+        r#"record too large for "audit": 5000 bytes, limit 4096 (workflows.record_limit_bytes)"#;
+    world.answer(Err(RecordRefusal::TooLarge(message.into())));
     let failure = world
         .append(r#"name = "audit", fields = { a = "b" }"#, cx)
         .expect_err("refused");
     assert_eq!(failure.reason, FailureReason::RecordRefused);
-    assert!(failure.detail.contains("audit"), "{failure:?}");
-    assert!(
-        failure
-            .detail
-            .contains("record too large: 5000 bytes, limit 4096"),
-        "{failure:?}"
-    );
+    assert_eq!(failure.detail, message);
 
     world.answer(Err(RecordRefusal::Contended));
     let failure = world

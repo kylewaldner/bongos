@@ -84,6 +84,19 @@ pub fn clamp_record_limit_bytes(value: u64) -> (u64, bool) {
     (clamped, clamped != value)
 }
 
+/// The most bytes the `fields` of one record may hold right now: `workflows.record_limit_bytes`
+/// read at the call (the default while the setting is absent), never above the most a landing
+/// accepts ([`bongos_project_repo_model::records::FIELDS_LIMIT_BOUNDS`]).
+pub fn record_fields_limit(cx: &gpui::App) -> usize {
+    use settings::Settings as _;
+    let bytes = WorkflowsSettings::try_get(cx).map_or(RECORD_LIMIT_BYTES_DEFAULT, |settings| {
+        settings.record_limit_bytes
+    });
+    let (bytes, _) = clamp_record_limit_bytes(bytes);
+    let most = *bongos_project_repo_model::records::FIELDS_LIMIT_BOUNDS.end();
+    usize::try_from(bytes).map_or(most, |bytes| bytes.min(most))
+}
+
 fn record_limit_bytes_from(value: Option<u64>) -> u64 {
     let value = value.unwrap_or(RECORD_LIMIT_BYTES_DEFAULT);
     let (clamped, was_clamped) = clamp_record_limit_bytes(value);
