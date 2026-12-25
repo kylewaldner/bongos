@@ -22,7 +22,7 @@
 //! - The bell setting key is `preferredNotifChannel` = `terminal_bell`, confirmed only by the CLI's
 //!   settings schema; whether a bell reaches a terminal from a `--settings` file is unverified.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::adapter::{
     AgentAdapter, Capabilities, CaptureQuery, Fallback, HiddenFlag, LaunchKind, LaunchPlan,
@@ -41,7 +41,8 @@ pub const HIDDEN_FLAGS: &[HiddenFlag] = &[HiddenFlag {
 /// was exercised or read from that binary's `--help`), plus the `hooks` row: `--settings` hooks
 /// (`SessionStart`, the channel's reports) worked on 2.1.319, and a second row records 2.1.327, the
 /// installed version, as verified. Every row sits at 2.1.319 because earlier versions were not tried, so the
-/// first version that has each one is unknown. Nothing reads this table for a launch yet.
+/// first version that has each one is unknown. The launch code gates on these rows (`--mcp-config`
+/// decides whether a chat gets the MCP server), so a flag it checks must have a row here.
 pub const VERSION_TABLE: VersionTable = VersionTable::new(&[
     VersionRow {
         name: "--append-system-prompt-file",
@@ -85,6 +86,11 @@ pub const VERSION_TABLE: VersionTable = VersionTable::new(&[
     },
     VersionRow {
         name: "--model",
+        min_version: "2.1.319",
+        verified: true,
+    },
+    VersionRow {
+        name: "--mcp-config",
         min_version: "2.1.319",
         verified: true,
     },
@@ -321,12 +327,55 @@ impl AgentAdapter for ClaudeAdapter {
     }
 }
 
-/// The directory name Claude gives a cwd: every `/` and `.` becomes `-`.
+/// The longest directory name Claude uses as is; a longer one is cut and given a hash.
+const MAX_PROJECT_SLUG_LEN: usize = 200;
+
+/// The directory name Claude gives a cwd: every character that is not an ASCII letter or digit
+/// (`/`, `.`, `_`, a space, any non-ASCII character) becomes `-`.
 pub fn project_slug(cwd: &Path) -> String {
     cwd.to_string_lossy()
         .chars()
-        .map(|c| if c == '/' || c == '.' { '-' } else { c })
+        .flat_map(|c| {
+            // Claude's sanitizer is a JS `replace` without `/u`: one `-` per UTF-16 code unit.
+            let (kept, dashes) = if c.is_ascii_alphanumeric() {
+                (Some(c), 0)
+            } else {
+                (None, c.len_utf16())
+            };
+            kept.into_iter().chain(std::iter::repeat_n('-', dashes))
+        })
         .collect()
+}
+
+/// The directories under `projects` that can hold the transcripts of a Claude session run in
+/// `cwd`: the slug's own directory, or for a slug over 200 characters (which Claude cuts and
+/// suffixes with `-<hash>`) every directory named with the first 200 characters and a `-`.
+/// `None` when the path is not UTF-8 or the projects directory cannot be read.
+pub fn project_dirs(projects: &Path, cwd: &Path) -> Option<Vec<PathBuf>> {
+    cwd.to_str()?;
+    let slug = project_slug(cwd);
+    // The slug is ASCII, so its length counts UTF-16 code units.
+    if slug.len() <= MAX_PROJECT_SLUG_LEN {
+        return Some(vec![projects.join(slug)]);
+    }
+    let prefix = format!("{}-", &slug[..MAX_PROJECT_SLUG_LEN]);
+    let mut dirs = Vec::new();
+    for entry in std::fs::read_dir(projects).ok()? {
+        let entry = entry.ok()?;
+        if entry.file_name().to_string_lossy().starts_with(&prefix) {
+            dirs.push(entry.path());
+        }
+    }
+    Some(dirs)
+}
+
+/// The directory name Claude gives a cwd, or `None` when it cannot be known: Claude cuts a name
+/// longer than 200 characters and adds a hash we do not reproduce, and a path that is not UTF-8
+/// is not named by its lossy form.
+pub fn project_slug_known(cwd: &Path) -> Option<String> {
+    cwd.to_str()?;
+    let slug = project_slug(cwd);
+    (slug.len() <= MAX_PROJECT_SLUG_LEN).then_some(slug)
 }
 
 fn transcripts(query: &CaptureQuery) -> Vec<Candidate> {

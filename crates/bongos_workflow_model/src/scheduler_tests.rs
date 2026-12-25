@@ -4,7 +4,9 @@ use crate::definition::{Definition, parse};
 use crate::failure::{Failure, FailureClass, FailureReason};
 use crate::fake::{FakeRunner, Scripted};
 use crate::record::{EndState, Event, NodeKey, RunState, replay};
-use crate::scheduler::{Command, Limits, check_fresh_retry, plan, resume_set, retry_set, step};
+use crate::scheduler::{
+    Command, Limits, auto_fan_items, check_fresh_retry, plan, resume_set, retry_set, step,
+};
 
 fn definition(text: &str) -> Definition {
     parse(text).unwrap()
@@ -1442,6 +1444,17 @@ fn a_resume_never_reruns_a_placed_key() {
     let state = replay(&events);
     assert_eq!(state.placed.len(), 2);
     assert_eq!(resume_set(&state), Vec::<NodeKey>::new());
+}
+
+#[test]
+fn an_auto_fan_expands_into_shard_items() {
+    use crate::schema::TypedValue;
+    let items = auto_fan_items(3);
+    let expected: Vec<TypedValue> = (1..=3)
+        .map(|shard| TypedValue::Data(json!({ "shard": shard, "of": 3 })))
+        .collect();
+    assert_eq!(items, expected);
+    assert!(auto_fan_items(0).is_empty());
 }
 
 /// [`FIXED`] with `spread = true` on its list route.

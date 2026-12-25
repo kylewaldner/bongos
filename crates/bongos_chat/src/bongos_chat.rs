@@ -60,7 +60,7 @@ pub use buffer::{
 pub use cleanup::{Cleanup, KeepReason, cleanup_verdict};
 pub use commands::{
     agent_choices, list_types, offer_resume_and_send, open_chat, start_chat_for_handoff,
-    start_chat_on_task, start_chat_on_task_of_type,
+    start_chat_for_handoff_shown, start_chat_on_task, start_chat_on_task_of_type,
 };
 pub use facts::task_facts;
 pub use layout::PROMPT_PANE_OFF;

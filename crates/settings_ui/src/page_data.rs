@@ -1218,7 +1218,7 @@ fn work_page_with(
         items
     }
 
-    fn github_lanes_section() -> [SettingsPageItem; 6] {
+    fn github_lanes_section() -> [SettingsPageItem; 7] {
         macro_rules! github_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1265,6 +1265,11 @@ fn work_page_with(
                 "Spread Checks Over Hosted Jobs",
                 "Whether the checks of a hosted lane fan out over several GitHub-hosted jobs.",
                 fan_out_checks
+            ),
+            github_item!(
+                "Hosted Job Budget",
+                "Whether fan room, caps and fair dispatch of hosted jobs are all derived from the one caps.hosted_jobs setting.",
+                job_budget
             ),
         ]
     }

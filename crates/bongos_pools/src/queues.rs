@@ -1478,6 +1478,8 @@ pub(crate) fn push_folding_in(
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let folds = dedupe.filter(|dedupe| dedupe.decl.dedupe.is_some());
     let items = if links.is_empty() && folds.is_none() {
@@ -1491,6 +1493,7 @@ pub(crate) fn push_folding_in(
         if !links.is_empty() && !(links.stopped && folded.state == ItemState::Exhausted) {
             add_links(&mut folded, links, &items, tasks, &item.pushed).map_err(LinkRefusal)?;
         }
+        links.scope_onto(&mut folded);
         dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
         if let Some(bid) = dedupe.heal {
             bid.judge(&mut folded, false, &item.pushed.at);
@@ -1501,6 +1504,7 @@ pub(crate) fn push_folding_in(
             folded: true,
         });
     }
+    links.scope_onto(&mut item);
     if !links.is_empty() {
         let added = item.pushed.clone();
         add_links(&mut item, links, &items, tasks, &added).map_err(LinkRefusal)?;
@@ -1785,6 +1789,7 @@ impl Queues {
                 by,
                 Some(dedupe),
                 |item, items, added| {
+                    links.scope_onto(item);
                     if links.is_empty() || (links.stopped && item.state == ItemState::Exhausted) {
                         return Ok(());
                     }
@@ -2611,6 +2616,8 @@ pub struct QueuePulls {
     /// item id: the next pass settles them on the remote again, so the repair decision is made
     /// there ([`QueuePulls::resettle_unsettled`]).
     unsettled: Mutex<BTreeMap<String, BTreeMap<String, Item>>>,
+    /// The fix a hosted job was planned for ([`QueuePulls::set_pick`]), by item id or name.
+    pick: Mutex<Option<String>>,
     /// While set, every read of the items for the links fails (a test's broken store).
     #[cfg(test)]
     pub(crate) fail_link_reads: AtomicBool,
@@ -2649,6 +2656,7 @@ impl QueuePulls {
             waits: Mutex::new(BTreeMap::new()),
             repair: Mutex::new(None),
             unsettled: Mutex::new(BTreeMap::new()),
+            pick: Mutex::new(None),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
         }
@@ -2697,6 +2705,24 @@ impl QueuePulls {
                 .clear();
         }
         changed
+    }
+
+    /// The fix a hosted job was planned for, by item id (or `queue#number`); `None` clears it.
+    /// With `queues.links` on, a free lane takes that item first while it is open in a queue the
+    /// lane pulls and the links let it go; one that is gone (another lane took it), held or not
+    /// readable leaves the pulls as they are.
+    pub fn set_pick(&self, pick: Option<&str>) {
+        *self
+            .pick
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = pick.map(str::to_string);
+    }
+
+    fn pick_of_job(&self) -> Option<String> {
+        self.pick
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// The flag `queues.links` sets, for what reads the pulls without a [`QueuePulls`].
@@ -3030,6 +3056,15 @@ impl QueuePulls {
         }
         // RFC 3339 stamps of one clock order as text.
         candidates.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        // The fix a hosted job was planned for is tried first, still subject to every check below.
+        if let Some(pick) = self.pick_of_job()
+            && let Some(at) = candidates
+                .iter()
+                .position(|candidate| is_planned_fix(candidate.3, &pick))
+        {
+            let planned = candidates.remove(at);
+            candidates.insert(0, planned);
+        }
         let read = tx.as_read();
         let kv = read.kv(QUEUES_NAMESPACE);
         // This store's claims, and under a remote authority the claims of the record read too.
@@ -3131,8 +3166,22 @@ impl QueuePulls {
                 })
                 .map_or((true, String::new()), |at| (false, at))
         };
+        // The queue holding the fix a hosted job was planned for goes first.
+        let pick = self.pick_of_job();
+        let holds_pick = |index: usize| {
+            pick.as_deref().is_some_and(|pick| {
+                cached.get(&pulled[index].1.name).is_some_and(|items| {
+                    items.iter().any(|item| {
+                        is_planned_fix(item, pick)
+                            && item.is_takeable()
+                            && !refused.contains(&item.id)
+                            && cached_plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
+                    })
+                })
+            })
+        };
         let mut order: Vec<usize> = (0..pulled.len()).collect();
-        order.sort_by_cached_key(|&index| (oldest(index), index));
+        order.sort_by_cached_key(|&index| (!holds_pick(index), oldest(index), index));
         let mut room = BTreeMap::new();
         for index in order {
             let (entry, queue) = &pulled[index];
@@ -3939,7 +3988,17 @@ impl QueuePulls {
     }
 }
 
+/// Whether `item` is the fix a hosted job was planned for: `pick` is its id, or its name
+/// (`queue#number`).
+fn is_planned_fix(item: &Item, pick: &str) -> bool {
+    item.id == pick || bongos_pools_model::links::item_name(item) == pick
+}
+
 impl PickExtension for QueuePulls {
+    fn set_planned_pick(&self, pick: Option<&str>) {
+        self.set_pick(pick);
+    }
+
     fn before_pick(&self, tx: &mut StateTx, lane: &LaneId) -> ExtensionPick {
         self.pull(tx, lane, Priority::BeforePicker)
     }

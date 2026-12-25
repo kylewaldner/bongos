@@ -126,6 +126,14 @@ pub enum Placed {
     Request(String),
     /// It stays here, for this reason.
     Kept(String),
+    /// It could not be placed now, for this reason, and waits: nothing is recorded and the
+    /// spread is offered again at the next tick of the runtime. The placement answers it at once
+    /// until its own next try is due, so the runtime's thread is not held at every tick, and
+    /// bounds the wait itself.
+    Wait(String),
+    /// It could not be placed now and the run gives its task back instead of running the fan
+    /// here, as [`FanNews::GiveBack`] does.
+    GiveBack { class: String, reason: String },
 }
 
 /// What a placement heard of the branches it placed.
@@ -159,6 +167,26 @@ pub enum FanNews {
         fan: NodeKey,
         minutes: u64,
     },
+    /// The request `request` of `run` has waited `minutes` for a hosted job and still waits,
+    /// under the wait policy `policy`; nothing changes for its keys.
+    WaitedLong {
+        run: String,
+        request: String,
+        minutes: u64,
+        policy: String,
+    },
+    /// The request `request` of `run` is gone, and none of its branches ran there: the run
+    /// gives its task back with `class` (the word of the hosted end class, such as `fan-waited`
+    /// for a wait that does not count, or the class of a loss past its retries, which counts)
+    /// for `reason`. The runtime holds the give-back ([`crate::runtime::Runtime::given_back`])
+    /// until the run is cancelled by the job that gives it back, whose cancel ends the run as
+    /// given back.
+    GiveBack {
+        run: String,
+        request: String,
+        class: String,
+        reason: String,
+    },
 }
 
 /// Where the runtime places a spreading fan-out ([`crate::runtime::Runtime::set_fan_placement`]).
@@ -179,6 +207,26 @@ pub trait FanPlacement: Send {
     fn adopt(&mut self, fan: Adopt) {
         let _ = fan;
     }
+    /// The width of an auto fan-out of `run` (its task's `repository`) the placement chooses,
+    /// between `min_width` and `max_width`: the free slots, never less than `min_width` (the
+    /// request then waits for its minimum as any placement does). `None` when the placement
+    /// does not choose: the fan then runs at its local width. Called once per fan; the runtime
+    /// keeps the answer in the log.
+    fn auto_width(
+        &mut self,
+        run: &str,
+        repository: &str,
+        min_width: u32,
+        max_width: u32,
+    ) -> Option<u32> {
+        let _ = (run, repository, min_width, max_width);
+        None
+    }
+}
+
+/// The width of an auto fan: the `free` slots, between `min_width` and `max_width`.
+pub fn clamp_width(free: u32, min_width: u32, max_width: u32) -> u32 {
+    free.max(min_width).min(max_width.max(min_width))
 }
 
 /// A fan a run placed before the engine restarted, whose keys are still placed there.
@@ -255,7 +303,7 @@ fn attempt_of(binding: Option<&RunBinding>) -> u32 {
 /// else its checkout's slug.
 ///
 /// [`RunSetup::project_repository`]: crate::runtime::RunSetup::project_repository
-fn repository_of(binding: &RunBinding) -> Result<String, String> {
+pub(crate) fn repository_of(binding: &RunBinding) -> Result<String, String> {
     if let Some(resolved) = &binding.setup.project_repository {
         return resolved.clone();
     }
@@ -764,6 +812,9 @@ pub fn size_check(count: usize, limit: Option<&SpreadLimit>) -> Result<(), Strin
 /// The items the fan `fan` spreads, in branch order: the list its last succeeded result holds
 /// under the `over` of its spreading route.
 pub fn items_of(definition: &Definition, state: &RunState, fan: &NodeKey) -> Vec<Value> {
+    if let Some(width) = state.fan_widths.get(fan) {
+        return bongos_workflow_model::scheduler::auto_fan_values(*width);
+    }
     let Some(result) = state
         .finished
         .iter()

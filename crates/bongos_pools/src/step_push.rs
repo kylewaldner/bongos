@@ -75,6 +75,7 @@ impl QueuePushSink for PoolsQueuePush {
                 before: request.before,
                 after: request.after,
                 stopped: false,
+                ..Links::default()
             };
             let pushed = queues
                 .push_shared_folding(

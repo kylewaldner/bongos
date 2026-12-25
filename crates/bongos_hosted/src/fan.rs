@@ -25,6 +25,15 @@
 //! indexes of a round whose run is still queued) go local after `fan.wait_minutes`, each with
 //! [`News::Waited`]; the queued run is canceled.
 //!
+//! Under the hosted job budget ([`Driver::with_budget`]) those fallbacks follow
+//! `fan.wait_policy`. Under `local` they stay as above. Under `wait` a branch waiting past
+//! `fan.wait_minutes` stays as it is (a queued run is left queued) and [`News::WaitedLong`] is
+//! told once per request. Under `give_back` the request is ended as [`Driver::cancel`] ends it
+//! and [`News::GiveBack`] (class [`EndClass::FanWaited`], which does not count) is told only
+//! once it is gone; a failed end is tried again at the next poll, so the news comes once. A
+//! branch lost past its retries goes local only under `local`; otherwise the run gives back
+//! with the loss's class, which counts.
+//!
 //! [`Driver::cancel`] and [`Driver::cleanup`] swap the request to `canceled` first, then (for a
 //! cancel) cancel each round's run that has not completed, then delete the refs, the results with
 //! their evidence records, and the request.
@@ -39,13 +48,14 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_forge::{CallOptions, Forge, JobInfo, RepoRef, RunInfo};
+use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{
     self, FAN_FILE, Failure, FanRequest, FanResult, IndexState, Requested, branch_job_name,
     branch_ref, evidence_key, evidence_record, head_ref, ref_prefix, request_record, result_record,
     round_run_name,
 };
 use bongos_hosted_model::note::{EndClass, HostedRun};
-use bongos_hosted_model::{FanSettings, HostedSettings};
+use bongos_hosted_model::{FanSettings, HostedSettings, WaitPolicy};
 use bongos_project_repo_model::authority::RecordKey;
 use serde_json::Value;
 
@@ -105,6 +115,8 @@ pub struct FanSpec {
     pub head: String,
     pub repository: String,
     pub label: String,
+    /// The class of the job placing the fan ([`FanRequest::class`]).
+    pub class: WorkClass,
     pub items: Vec<Value>,
     pub inputs: BTreeMap<String, Value>,
     pub upstream: BTreeMap<String, Value>,
@@ -171,12 +183,34 @@ pub enum News {
     /// No hosted job took the branch within `fan.wait_minutes`; it is local now and the
     /// starting job runs it itself.
     Waited { key: BranchKey },
+    /// Under the job budget with `fan.wait_policy = "wait"`: the branch (the first of its
+    /// request found so) has waited `minutes` for a hosted job and still waits. Told once per
+    /// request by this driver; nothing changes for the branch.
+    WaitedLong {
+        key: BranchKey,
+        minutes: u32,
+        policy: WaitPolicy,
+    },
+    /// Under the job budget: the request is gone (every live round's run and the request were
+    /// canceled, then its refs, results and record deleted), and the run gives back with
+    /// `class`: [`EndClass::FanWaited`] when no hosted job took a branch in time under
+    /// `give_back`, or the loss's class when a branch was lost past `fan.retries` and the
+    /// policy is not `local`. `key` names the branch that decided it.
+    GiveBack {
+        key: BranchKey,
+        class: EndClass,
+        reason: String,
+    },
 }
 
 impl News {
     pub fn key(&self) -> &BranchKey {
         match self {
-            News::Finished { key, .. } | News::Returned { key, .. } | News::Waited { key } => key,
+            News::Finished { key, .. }
+            | News::Returned { key, .. }
+            | News::Waited { key }
+            | News::WaitedLong { key, .. }
+            | News::GiveBack { key, .. } => key,
         }
     }
 }
@@ -225,6 +259,8 @@ struct Fan {
     progress: BTreeMap<u32, BranchProgress>,
     /// When this driver first saw each `retry` index waiting, in unix seconds.
     retry_seen: BTreeMap<u32, u64>,
+    /// Whether this driver told [`News::WaitedLong`] for the request.
+    waited_long: bool,
 }
 
 /// What a poll knows of a round's run.
@@ -264,6 +300,21 @@ struct Decided {
     after: Vec<News>,
     /// The queued runs to cancel once `next` landed.
     cancel_runs: BTreeSet<u64>,
+    /// The request gives back: nothing is swapped in, the request is ended, and this
+    /// [`News::GiveBack`] is told once it is gone.
+    give_back: Option<News>,
+}
+
+/// What `decide` does with a branch that waited past `fan.wait_minutes`, or one lost past
+/// `fan.retries`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fallback {
+    /// Take it local (today's behavior, and the budget's `local` policy).
+    Local,
+    /// Leave it as it is and tell [`News::WaitedLong`] once.
+    Wait,
+    /// End the request and tell [`News::GiveBack`].
+    GiveBack,
 }
 
 /// The fan-out driver of one run.
@@ -281,6 +332,11 @@ pub struct Driver<'a> {
     /// evidence records.
     ended_rounds: BTreeMap<String, u32>,
     last_poll: Option<u64>,
+    /// Whether the hosted job budget is on, so `fan.wait_policy` is followed.
+    budget: bool,
+    /// The requests giving back, each with the news told once it is gone; a failed end is
+    /// tried again at the next poll.
+    giving_back: BTreeMap<String, News>,
 }
 
 fn parse_stored<T>(
@@ -346,13 +402,14 @@ fn queued(status: &str) -> bool {
     matches!(status, "queued" | "requested" | "pending" | "waiting")
 }
 
-fn class_text(class: EndClass) -> &'static str {
+pub(crate) fn class_text(class: EndClass) -> &'static str {
     match class {
         // A branch job's time limit is `fan.job_minutes`; the text names the setting to raise.
         EndClass::JobTimeLimit => "job time limit reached (fan.job_minutes)",
         EndClass::Cancelled => "cancelled",
         EndClass::RunnerLost => "runner lost",
         EndClass::UsageLimit => "usage limit",
+        EndClass::FanWaited => "waited for a free hosted job",
     }
 }
 
@@ -389,6 +446,38 @@ impl<'a> Driver<'a> {
             ended: BTreeMap::new(),
             ended_rounds: BTreeMap::new(),
             last_poll: None,
+            budget: false,
+            giving_back: BTreeMap::new(),
+        }
+    }
+
+    /// The driver with the hosted job budget on or off. With it off (the default) a branch
+    /// that waits past `fan.wait_minutes`, or is lost past `fan.retries`, is taken local as
+    /// before; with it on, `fan.wait_policy` decides.
+    pub fn with_budget(mut self, budget: bool) -> Self {
+        self.budget = budget;
+        self
+    }
+
+    /// What a branch that waited too long becomes.
+    fn on_wait(&self) -> Fallback {
+        if !self.budget {
+            return Fallback::Local;
+        }
+        match self.settings.wait_policy {
+            WaitPolicy::Local if self.settings.allow_local => Fallback::Local,
+            // `local` without `allow_local` is refused when the settings are read; a driver
+            // given it anyway never falls back silently.
+            WaitPolicy::Local | WaitPolicy::Wait => Fallback::Wait,
+            WaitPolicy::GiveBack => Fallback::GiveBack,
+        }
+    }
+
+    /// What a branch lost past its retries becomes: local only under `local`.
+    fn on_loss(&self) -> Fallback {
+        match self.on_wait() {
+            Fallback::Local => Fallback::Local,
+            Fallback::Wait | Fallback::GiveBack => Fallback::GiveBack,
         }
     }
 
@@ -409,6 +498,7 @@ impl<'a> Driver<'a> {
             repository: spec.repository,
             label: spec.label,
             created_at: self.clock.now(),
+            class: spec.class,
             branch_list: fan::branch_list(&spec.items),
             indexes: vec![IndexState::Requested; spec.items.len()],
             items: spec.items,
@@ -448,6 +538,7 @@ impl<'a> Driver<'a> {
             runs: BTreeMap::new(),
             progress: BTreeMap::new(),
             retry_seen: BTreeMap::new(),
+            waited_long: false,
         });
         Placed::Request(id)
     }
@@ -535,6 +626,7 @@ impl<'a> Driver<'a> {
             runs: BTreeMap::new(),
             progress: BTreeMap::new(),
             retry_seen: BTreeMap::new(),
+            waited_long: false,
         });
         Ok(items)
     }
@@ -610,17 +702,45 @@ impl<'a> Driver<'a> {
     pub fn poll(&mut self) -> PollReport {
         let now = self.clock.now();
         let period = u64::from(self.settings.poll_seconds);
-        if self.fans.is_empty() || self.last_poll.is_some_and(|last| now < last + period) {
+        if (self.fans.is_empty() && self.giving_back.is_empty())
+            || self.last_poll.is_some_and(|last| now < last + period)
+        {
             return PollReport::default();
         }
         self.last_poll = Some(now);
         let mut report = PollReport::default();
+        self.poll_fans(now, &mut report);
+        self.give_back(&mut report);
+        report.news.sort_by(|a, b| a.key().cmp(b.key()));
+        report
+    }
+
+    /// Ends each request giving back, and tells its [`News::GiveBack`] once it is gone; a
+    /// request whose end failed stays to be ended again at the next poll.
+    fn give_back(&mut self, report: &mut PollReport) {
+        let ids: Vec<String> = self.giving_back.keys().cloned().collect();
+        for id in ids {
+            let failed = self.end(&id, true);
+            if failed.is_empty() {
+                if let Some(news) = self.giving_back.remove(&id) {
+                    report.news.push(news);
+                }
+            } else {
+                report.problems.extend(failed);
+            }
+        }
+    }
+
+    fn poll_fans(&mut self, now: u64, report: &mut PollReport) {
+        if self.fans.is_empty() {
+            return;
+        }
         let keys: Vec<RecordKey> = self.fans.keys().map(|id| request_record(id)).collect();
         let requests = match self.store.read_fresh(&keys) {
             Ok(records) => records,
             Err(error) => {
                 report.problems.push(format!("requests not read: {error}"));
-                return report;
+                return;
             }
         };
         let mut live: Vec<(String, FanRequest, String)> = Vec::new();
@@ -657,11 +777,9 @@ impl<'a> Driver<'a> {
         };
         for (id, request, version) in live {
             self.keep_states(&id, &request);
-            let runs = self.see_runs(&id, &request, listing.as_deref(), &mut report);
-            self.poll_request(&id, request, version, &runs, now, &mut report);
+            let runs = self.see_runs(&id, &request, listing.as_deref(), report);
+            self.poll_request(&id, request, version, &runs, now, report);
         }
-        report.news.sort_by(|a, b| a.key().cmp(b.key()));
-        report
     }
 
     /// The request `id` from `records`, with its version, when it is there and is this fan's.
@@ -839,6 +957,11 @@ impl<'a> Driver<'a> {
             };
             let answered = self.report_results(id, &request, &records, report);
             let decided = self.decide(id, &request, runs, &records, &answered, now, report);
+            if let Some(news) = decided.give_back {
+                // Ended (and told) at the end of this poll, or again at a later one.
+                self.giving_back.entry(id.to_string()).or_insert(news);
+                return;
+            }
             let Some(next) = decided.next else {
                 self.emit(id, decided.after, report);
                 return;
@@ -1107,9 +1230,16 @@ impl<'a> Driver<'a> {
     ) -> Decided {
         let wait = minutes(self.settings.wait_minutes);
         let grace = minutes(self.start_grace_minutes);
+        let on_wait = self.on_wait();
+        let on_loss = self.on_loss();
+        let wait_minutes = self.settings.wait_minutes;
+        let waited_text = || format!("no hosted job took a branch within {wait_minutes} minutes");
         let mut decided = Decided::default();
         let mut next = request.clone();
         let mut cancelled = Vec::new();
+        // The first branch found waiting long under `wait`, and the request's give-back.
+        let mut long: Option<BranchKey> = None;
+        let mut give_back: Option<News> = None;
         for (index, state) in request.indexes.iter().enumerate() {
             let index = index as u32;
             if *state != IndexState::Retry
@@ -1136,12 +1266,26 @@ impl<'a> Driver<'a> {
                         _ => request.created_at,
                     };
                     if now >= since + wait {
-                        match fan::take_local(&next, index) {
-                            Ok(taken) => {
-                                next = taken;
-                                decided.after.push(News::Waited { key });
+                        match on_wait {
+                            Fallback::Local => match fan::take_local(&next, index) {
+                                Ok(taken) => {
+                                    next = taken;
+                                    decided.after.push(News::Waited { key });
+                                }
+                                Err(refused) => report.problems.push(refused.0),
+                            },
+                            // It stays requested (or retry) for a later pass to start.
+                            Fallback::Wait => {
+                                long.get_or_insert(key);
                             }
-                            Err(refused) => report.problems.push(refused.0),
+                            Fallback::GiveBack => {
+                                give_back = Some(News::GiveBack {
+                                    key,
+                                    class: EndClass::FanWaited,
+                                    reason: waited_text(),
+                                });
+                                break;
+                            }
                         }
                     }
                     continue;
@@ -1169,13 +1313,27 @@ impl<'a> Driver<'a> {
                         Some(RunSeen::Listed(run))
                             if queued(&run.status) && now >= dispatched_at + wait =>
                         {
-                            match fan::take_local(&next, index) {
-                                Ok(taken) => {
-                                    next = taken;
-                                    decided.after.push(News::Waited { key });
-                                    decided.cancel_runs.insert(run.id);
+                            match on_wait {
+                                Fallback::Local => match fan::take_local(&next, index) {
+                                    Ok(taken) => {
+                                        next = taken;
+                                        decided.after.push(News::Waited { key });
+                                        decided.cancel_runs.insert(run.id);
+                                    }
+                                    Err(refused) => report.problems.push(refused.0),
+                                },
+                                // The queued run is left queued.
+                                Fallback::Wait => {
+                                    long.get_or_insert(key);
                                 }
-                                Err(refused) => report.problems.push(refused.0),
+                                Fallback::GiveBack => {
+                                    give_back = Some(News::GiveBack {
+                                        key,
+                                        class: EndClass::FanWaited,
+                                        reason: waited_text(),
+                                    });
+                                    break;
+                                }
                             }
                             continue;
                         }
@@ -1207,7 +1365,7 @@ impl<'a> Driver<'a> {
                     Ok(retried) => next = retried,
                     Err(refused) => report.problems.push(refused.0),
                 }
-            } else {
+            } else if on_loss == Fallback::Local {
                 match fan::take_local(&next, index) {
                     Ok(taken) => {
                         next = taken;
@@ -1220,9 +1378,37 @@ impl<'a> Driver<'a> {
                     }
                     Err(refused) => report.problems.push(refused.0),
                 }
+            } else {
+                // The loss counts: a fan that keeps losing its runners ends at `max_attempts`.
+                give_back = Some(News::GiveBack {
+                    key,
+                    class,
+                    reason: format!(
+                        "a branch job was lost past its retries: {}",
+                        class_text(class)
+                    ),
+                });
+                break;
             }
         }
         self.emit(id, cancelled, report);
+        if give_back.is_some() {
+            // Nothing is swapped in: the whole request is ended instead.
+            decided.give_back = give_back;
+            return decided;
+        }
+        if let Some(key) = long
+            && let Some(fan) = self.fans.get_mut(id)
+            && !fan.waited_long
+        {
+            // Told at once: it changes nothing, so it needs no swap to stand.
+            fan.waited_long = true;
+            report.news.push(News::WaitedLong {
+                key,
+                minutes: self.settings.wait_minutes,
+                policy: WaitPolicy::Wait,
+            });
+        }
         if next != *request {
             decided.next = Some(next);
         }

@@ -183,6 +183,53 @@ async fn test_claude_forks_natively_with_a_session_of_its_own(cx: &mut TestAppCo
     assert!(forked.toast().contains("forked from Usage audit"));
 }
 
+/// A same-scope fork of a Claude source recorded under `SESSION`, with Claude's projects directory
+/// there and `transcript` for the session in it or not. Returns the arguments of the fork's start.
+async fn fork_with_projects_dir(transcript: bool, cx: &mut TestAppContext) -> Vec<String> {
+    let h = ready(cx).await;
+    std::fs::create_dir_all(h.home.join(".claude/projects")).unwrap();
+    if transcript {
+        write(
+            &h.home
+                .join(".claude/projects")
+                .join(bongos_chat_model::project_slug(&h.cwd))
+                .join(format!("{SESSION}.jsonl")),
+            "{}\n",
+        );
+    }
+    let source = source(&h, Agent::Claude, cx, |_| {}).await;
+    fork(&h, request(&source, ForkTarget::SameScope), cx)
+        .await
+        .unwrap();
+    wait_for(cx, "the fork to start", STARTUP, |_| {
+        starts(&h, "claude") == 1
+    })
+    .await;
+    last_args(&h, "claude")
+}
+
+#[gpui::test]
+async fn test_a_fork_of_a_session_with_a_transcript_forks_natively(cx: &mut TestAppContext) {
+    let args = fork_with_projects_dir(true, cx).await;
+    let resume = args.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(args[resume + 1], SESSION);
+    assert_eq!(args[resume + 2], "--fork-session");
+}
+
+#[gpui::test]
+async fn test_a_fork_of_a_session_with_no_stored_transcript_does_not_resume_it(
+    cx: &mut TestAppContext,
+) {
+    // Claude's projects directory is there and holds nothing for the source's id: `--resume` of it
+    // would fail, so the fork must not pass it.
+    let args = fork_with_projects_dir(false, cx).await;
+    assert!(
+        !args.windows(2).any(|pair| pair[0] == "--resume"),
+        "{args:?}"
+    );
+    assert!(!args.contains(&"--fork-session".to_string()), "{args:?}");
+}
+
 #[gpui::test]
 async fn test_a_same_scope_fork_copies_the_prompts_file_and_the_directory(cx: &mut TestAppContext) {
     let h = ready(cx).await;

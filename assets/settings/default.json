@@ -2861,6 +2861,8 @@
     "status_refresh_seconds": 60,
     // Whether a hosted lane may fan its work out over several hosted jobs.
     "fan_out": true,
+    // Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
+    "job_budget": true,
     // Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
     // several hosted jobs.
     "fan_out_checks": true,

@@ -163,6 +163,7 @@ pub(crate) fn options(settings: HostedSettings, kinds: &[&str]) -> PassOptions {
         git_ref: "main".into(),
         call: CallOptions::default(),
         queues: Vec::new(),
+        budget: false,
     }
 }
 
@@ -825,6 +826,347 @@ fn a_missing_queue_record_is_absent_from_what_explain_sees() {
     store.put(RecordKey::Queue("q1".into()), "seq = 1\n");
     let (_, queue_keys) = queue_keys_seen(&store, &forge, &["q1", "gone"]);
     assert_eq!(queue_keys, [RecordKey::Queue("q1".into())]);
+}
+
+fn budget_options(settings: HostedSettings, kinds: &[&str]) -> PassOptions {
+    PassOptions {
+        budget: true,
+        ..options(settings, kinds)
+    }
+}
+
+/// An explain that assigns each kind ready work items with the ids given.
+fn items(per_kind: &[(&str, &[&str])]) -> impl Fn(&Records) -> BTreeMap<String, Vec<WorkItem>> {
+    let map: BTreeMap<String, Vec<WorkItem>> = per_kind
+        .iter()
+        .map(|(kind, ids)| {
+            let work = ids
+                .iter()
+                .map(|id| WorkItem {
+                    id: id.to_string(),
+                    ..WorkItem::default()
+                })
+                .collect();
+            (kind.to_string(), work)
+        })
+        .collect();
+    move |_| map.clone()
+}
+
+fn seen(id: &str, at: u64) -> UnitSeen {
+    UnitSeen { id: id.into(), at }
+}
+
+fn picks(entries: &[StartEntry]) -> Vec<Option<String>> {
+    entries.iter().map(|entry| entry.pick.clone()).collect()
+}
+
+#[test]
+fn budget_waiting_seen_keeps_a_first_sighting_across_passes() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut opts = budget_options(settings(&[("build", 1)], true), &["build"]);
+    pass(&store, &forge, &items(&[("build", &["a", "b"])]), &opts).unwrap();
+    let first = store.pass_record().unwrap();
+    assert_eq!(first.waiting_seen, vec![seen("a", NOW), seen("b", NOW)]);
+    assert_eq!(
+        first.waiting,
+        vec![Waiting {
+            id: "b".into(),
+            class: "step".into(),
+            kind: Some("build".into()),
+            since: Some(NOW),
+            reason: "cap of build is full".into(),
+        }]
+    );
+
+    // Two minutes later `a` is taken, `b` still waits and `c` is new.
+    opts.now = NOW + 120;
+    pass(&store, &forge, &items(&[("build", &["b", "c"])]), &opts).unwrap();
+    let second = store.pass_record().unwrap();
+    assert_eq!(
+        second.waiting_seen,
+        vec![seen("b", NOW), seen("c", NOW + 120)]
+    );
+    assert_eq!(
+        second
+            .waiting
+            .iter()
+            .map(|wait| (wait.id.as_str(), wait.since))
+            .collect::<Vec<_>>(),
+        [("c", Some(NOW + 120))]
+    );
+}
+
+#[test]
+fn budget_each_pick_is_recorded_before_dispatch_and_kept_in_pending() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let mut opts = budget_options(settings(&[("build", 2)], true), &["build"]);
+    pass(&store, &forge, &items(&[("build", &["a", "b"])]), &opts).unwrap();
+    {
+        let swaps = store.swaps.borrow();
+        let (writes, dispatches_before) = &swaps[0];
+        assert_eq!(*dispatches_before, 0, "the picks precede every dispatch");
+        let written = PassRecord::parse(&writes[0].body).unwrap();
+        assert_eq!(
+            picks(&written.started),
+            [Some("a".to_string()), Some("b".to_string())]
+        );
+        assert_eq!(picks(&written.pending), picks(&written.started));
+    }
+    assert_eq!(lane_dispatches(&forge), 2);
+
+    // The next pass, before any run shows the starts: the picks stay with their starts.
+    opts.now = NOW + 60;
+    pass(&store, &forge, &items(&[("build", &[])]), &opts).unwrap();
+    let record = store.pass_record().unwrap();
+    assert!(record.started.is_empty());
+    assert_eq!(
+        record
+            .pending
+            .iter()
+            .map(|entry| (entry.slot, entry.pick.clone()))
+            .collect::<Vec<_>>(),
+        [(1, Some("a".to_string())), (2, Some("b".to_string()))]
+    );
+}
+
+#[test]
+fn budget_a_failed_dispatch_clears_its_pick() {
+    let forge = forge();
+    forge.push_workflow_dispatch(Err(ForgeError::Offline));
+    let store = verified_store(&forge, &["build"]);
+    let opts = budget_options(settings(&[("build", 2)], true), &["build"]);
+    let report = pass(&store, &forge, &items(&[("build", &["a", "b"])]), &opts).unwrap();
+    assert_eq!(report.failed.len(), 1);
+    let record = store.pass_record().unwrap();
+    assert_eq!(
+        record
+            .pending
+            .iter()
+            .map(|entry| (entry.slot, entry.pick.clone()))
+            .collect::<Vec<_>>(),
+        [(1, None), (2, Some("b".to_string()))]
+    );
+}
+
+#[test]
+fn budget_live_matches_the_listing() {
+    let forge = FakeForge::new();
+    forge.push_runs_list(Ok(vec![
+        run("bongos build-1", "in_progress"),
+        run("bongos build-2", "queued"),
+        run("bongos build-3", "completed"),
+        run("bongos other-1", "in_progress"),
+    ]));
+    forge.default_runs_list(Ok(Vec::new()));
+    forge.default_workflow_dispatch(Ok(()));
+    forge.default_file_view(Ok(FileContent {
+        text: served(),
+        sha: "s".into(),
+    }));
+    let store = verified_store(&forge, &["build"]);
+    let opts = budget_options(settings(&[("build", 4)], true), &["build"]);
+    pass(&store, &forge, &items(&[("build", &[])]), &opts).unwrap();
+    let record = store.pass_record().unwrap();
+    assert_eq!(record.live, Some(2));
+    assert_eq!(record.fan_live, Some(0));
+}
+
+#[test]
+fn budget_lowered_from_40_to_10_with_30_live_starts_and_cancels_nothing() {
+    let forge = FakeForge::new();
+    let live: Vec<RunInfo> = (1..=30)
+        .map(|slot| run(&format!("bongos build-{slot}"), "in_progress"))
+        .collect();
+    forge.push_runs_list(Ok(live.clone()));
+    forge.push_runs_list(Ok(Vec::new()));
+    forge.push_runs_list(Ok(live));
+    forge.default_runs_list(Ok(Vec::new()));
+    forge.default_workflow_dispatch(Ok(()));
+    forge.default_file_view(Ok(FileContent {
+        text: served(),
+        sha: "s".into(),
+    }));
+    let store = verified_store(&forge, &["build"]);
+    // The job of slot 25, above the new cap of 6, holds a task.
+    let above = lane_key("build", 25).unwrap();
+    store.put(above.clone(), "task = \"t9\"\n");
+    let mut lowered = HostedSettings::parse("schema = 1\n[caps]\nhosted_jobs = 10\n").unwrap();
+    lowered.switches.dispatch = true;
+    let opts = budget_options(lowered.clone(), &["build"]);
+    let work = items(&[("build", &["a", "b", "c", "d", "e"])]);
+    let report = pass(&store, &forge, &work, &opts).unwrap();
+
+    assert!(report.plan.starts.is_empty(), "{:?}", report.plan.starts);
+    assert!(report.started.is_empty());
+    assert_eq!(lane_dispatches(&forge), 0);
+    assert!(report.plan.ghosts.is_empty());
+    assert!(report.seams.canceled.is_empty());
+    assert!(
+        report.records.contains_key(&above),
+        "the lane ref above the cap is read"
+    );
+    let record = store.pass_record().unwrap();
+    assert!(record.canceled.is_empty());
+    assert_eq!(record.live, Some(30));
+
+    // Without the budget only the slots of the cap are read.
+    let opts = options(lowered, &["build"]);
+    let report = pass(&store, &forge, &work, &opts).unwrap();
+    assert!(!report.records.contains_key(&above));
+}
+
+#[test]
+fn budget_off_writes_the_record_as_before() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    pass(&store, &forge, &items(&[("build", &["a", "b"])]), &opts).unwrap();
+    let swaps = store.swaps.borrow();
+    let body = &swaps[0].0[0].body;
+    let table: toml::Table = body.parse().unwrap();
+    let mut keys: Vec<&str> = table.keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "at",
+            "canceled",
+            "gave_back",
+            "pending",
+            "skipped",
+            "started",
+            "timer_started_at"
+        ],
+        "{body}"
+    );
+    for list in ["started", "pending"] {
+        for entry in table[list].as_array().unwrap() {
+            let mut fields: Vec<&str> = entry
+                .as_table()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect();
+            fields.sort_unstable();
+            assert_eq!(fields, ["at", "kind", "slot"], "{body}");
+        }
+    }
+}
+
+fn start_of(kind: &str, slot: u32, at: u64, pick: Option<&str>) -> StartEntry {
+    StartEntry {
+        kind: kind.to_string(),
+        slot,
+        at,
+        firing: None,
+        pick: pick.map(str::to_string),
+    }
+}
+
+/// A store whose pass record holds `pending`.
+fn store_pending(pending: Vec<StartEntry>) -> FakeStore {
+    let store = FakeStore::new(&FakeForge::new());
+    let record = PassRecord {
+        at: NOW,
+        pending,
+        ..PassRecord::default()
+    };
+    store.put(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        &record.to_toml_string(),
+    );
+    store
+}
+
+#[test]
+fn a_hosted_engine_id_names_the_kind_and_slot_of_a_planned_pick() {
+    assert_eq!(
+        engine_kind_slot("hosted-build-2"),
+        Some(("build".to_string(), 2))
+    );
+    assert_eq!(
+        engine_kind_slot("hosted-code-review-10"),
+        Some(("code-review".to_string(), 10))
+    );
+    assert_eq!(engine_kind_slot("hosted-build"), None);
+    assert_eq!(engine_kind_slot("hosted-build-x"), None);
+    assert_eq!(engine_kind_slot("hosted--1"), None);
+    assert_eq!(engine_kind_slot(DISPATCHER_ENGINE), None);
+    assert_eq!(
+        engine_kind_slot(&slot_engine("fix", 3)),
+        Some(("fix".to_string(), 3))
+    );
+}
+
+#[test]
+fn the_planned_pick_of_a_slot_is_that_of_its_pending_start() {
+    let record = PassRecord {
+        pending: vec![
+            start_of("build", 1, NOW, Some("bugs-1")),
+            start_of("build", 2, NOW, Some("task-7")),
+            start_of("review", 1, NOW, Some("other")),
+            start_of("build", 3, NOW, None),
+        ],
+        // A start of an earlier pass this one only reports does not count.
+        started: vec![start_of("build", 4, NOW, Some("started-only"))],
+        ..PassRecord::default()
+    };
+    assert_eq!(pick_for(&record, "build", 1).as_deref(), Some("bugs-1"));
+    assert_eq!(pick_for(&record, "build", 2).as_deref(), Some("task-7"));
+    assert_eq!(pick_for(&record, "review", 1).as_deref(), Some("other"));
+    assert_eq!(pick_for(&record, "build", 3), None);
+    assert_eq!(pick_for(&record, "build", 4), None);
+    assert_eq!(pick_for(&record, "build", 5), None);
+}
+
+#[test]
+fn the_latest_pending_start_of_a_slot_gives_its_planned_pick() {
+    let record = PassRecord {
+        pending: vec![
+            start_of("build", 1, NOW - 600, Some("old")),
+            start_of("build", 1, NOW, Some("new")),
+            start_of("build", 1, NOW - 60, Some("middle")),
+        ],
+        ..PassRecord::default()
+    };
+    assert_eq!(pick_for(&record, "build", 1).as_deref(), Some("new"));
+}
+
+#[test]
+fn the_planned_pick_is_read_from_the_pass_record_of_the_engines_slot() {
+    let store = store_pending(vec![
+        start_of("build", 1, NOW, Some("bugs-12")),
+        start_of("build", 2, NOW, Some("task-7")),
+    ]);
+    assert_eq!(
+        planned_pick_of(&store, "hosted-build-2").as_deref(),
+        Some("task-7")
+    );
+    assert_eq!(*store.reads.borrow(), 1);
+    // No hosted slot: nothing is read.
+    assert_eq!(planned_pick_of(&store, DISPATCHER_ENGINE), None);
+    assert_eq!(*store.reads.borrow(), 1);
+}
+
+#[test]
+fn an_unreadable_pass_record_gives_no_planned_pick() {
+    // The remote cannot be read.
+    let mut store = store_pending(vec![start_of("build", 1, NOW, Some("bugs-12"))]);
+    store.fail_read = true;
+    assert_eq!(planned_pick_of(&store, "hosted-build-1"), None);
+    // A record that is not a pass record.
+    let garbage = store_pending(Vec::new());
+    garbage.put(
+        RecordKey::Hosted(PASS_RECORD.into()),
+        "pending = [[[ not toml",
+    );
+    assert_eq!(planned_pick_of(&garbage, "hosted-build-1"), None);
+    // No record.
+    let empty = FakeStore::new(&FakeForge::new());
+    assert_eq!(planned_pick_of(&empty, "hosted-build-1"), None);
 }
 
 /// Seams whose health and watchers steps answer the given reports.

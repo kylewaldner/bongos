@@ -1,7 +1,7 @@
 use bongos_forge::{CacheEntry, CacheUsage};
 use bongos_project_profile_model::format::CacheBudget;
 
-use crate::budget::*;
+use crate::cache_budget::*;
 
 const QUOTA: u64 = 1000;
 

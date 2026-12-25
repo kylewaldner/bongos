@@ -54,25 +54,27 @@ runner = "ubuntu-latest"
 
 /// The plan of a project whose workflows a repository other than the project repository hosts:
 /// the code repository `app`, the host `workflows`, the hosted kinds `implement` and `finish`, the
-/// project, wake and Actions tokens, and no profile.
-pub fn host_separate_plan() -> Result<HostedPlan, Vec<PlanError>> {
+/// project, wake and Actions tokens, and no profile. With `budget` (`github_lanes.job_budget`)
+/// its caps are the derived ones, as set up builds them.
+pub fn host_separate_plan(budget: bool) -> Result<HostedPlan, Vec<PlanError>> {
     let project = toml::from_str(PROJECT).expect("the example project.toml parses");
     let hosted = HostedSettings::parse(HOSTED).expect("the example github.toml parses");
     let lanes = bongos_lanes_model::parse(LANES).expect("the example lane table parses");
-    HostedPlan::build(&project, &hosted, &lanes, &[])
+    HostedPlan::build_with_budget(&project, &hosted, &lanes, &[], budget)
 }
 
-/// Writes the proposed files of [`host_separate_plan`] for the project repository `project`
-/// under `directory`, with `definitions_commit` (default [`NO_DEFINITIONS_COMMIT`]) in their
-/// headers, and returns the written paths.
+/// Writes the proposed files of [`host_separate_plan`] under `budget` for the project repository
+/// `project` under `directory`, with `definitions_commit` (default [`NO_DEFINITIONS_COMMIT`]) in
+/// their headers, and returns the written paths.
 pub fn generate_files(
     project: &str,
     directory: &Path,
     definitions_commit: Option<&str>,
+    budget: bool,
 ) -> Result<Vec<PathBuf>, String> {
     let input = SetUpInput {
         local_authority: false,
-        plan: host_separate_plan(),
+        plan: host_separate_plan(budget),
         options: GenerateOptions {
             definitions_commit: definitions_commit
                 .unwrap_or(NO_DEFINITIONS_COMMIT)

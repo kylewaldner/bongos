@@ -7,7 +7,8 @@ use std::sync::Arc;
 
 use bongos_forge::{CallOptions, FakeForge, RepoRef};
 use bongos_hosted::dispatch::{
-    DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, Records, SeamInput, SeamReport, Stored,
+    DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, PassStore, PassWrite, Records, SeamInput,
+    SeamReport, Stored,
 };
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_hosted_model::HostedSettings;
@@ -28,10 +29,10 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, HostedQueues, PassWatchRules, RunnerPreflight, graph_with_verdicts, hosted_explain,
-    hosted_view, preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
-    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_fix_lines,
-    with_record_results,
+    HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, graph_with_verdicts,
+    health_step, hosted_explain, hosted_view, pick_under_budget, preflight, prepare, profiles_at,
+    project_workflow_hashes, publish_hosted_view, queue_fixes, set_runner_preflight, task_facts,
+    watcher_files_at, watchers_step, with_fix_lines, with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -293,6 +294,7 @@ fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
         repo: &repo,
         call: &call,
         runs: None,
+        kinds: &[],
     };
 
     let report = watchers_step(Some(&mut watch), &input);
@@ -327,6 +329,154 @@ fn the_watchers_step_judges_hosted_lanes_and_delivers_to_the_remote_inbox() {
             .any(|note| note.contains("could not be read (git failed)")),
         "{failed:?}"
     );
+}
+
+/// A store with no records that refuses every write.
+struct NoStore;
+
+impl PassStore for NoStore {
+    fn read_fresh(&self, _keys: &[RecordKey]) -> Result<Records, String> {
+        Ok(Records::new())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<PassWrite>) -> Result<(), String> {
+        Err("no writes here".into())
+    }
+}
+
+/// A dead-hold step that releases one hold and says one note.
+struct OneRelease;
+
+impl PassHolds for OneRelease {
+    fn release(&mut self, _store: &dyn PassStore, _input: &SeamInput) -> SeamReport {
+        SeamReport {
+            holds_released: vec!["pool gpu: ticket 1 of hosted-build-1 (no live run)".into()],
+            notes: vec!["health: one note".into()],
+            ..SeamReport::default()
+        }
+    }
+}
+
+// The health step's report carries the dead-hold step's releases and notes after the give-backs'.
+#[test]
+fn the_health_step_adds_the_released_holds() {
+    let records = Records::new();
+    let settings = HostedSettings::default();
+    let forge = FakeForge::new();
+    let repo = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let input = SeamInput {
+        records: &records,
+        settings: &settings,
+        report_only: false,
+        now: 1_800_000_000,
+        engine: DISPATCHER_ENGINE,
+        forge: &*forge,
+        repo: &repo,
+        call: &call,
+        runs: None,
+        kinds: &[],
+    };
+    let given = SeamReport {
+        gave_back: vec!["task t1".into()],
+        notes: vec!["health: given".into()],
+        ..SeamReport::default()
+    };
+    let holds: &mut (dyn PassHolds + 'static) = &mut OneRelease;
+
+    let report = health_step(given.clone(), Some(holds), true, &NoStore, &input);
+
+    assert_eq!(report.gave_back, ["task t1"]);
+    assert_eq!(
+        report.holds_released,
+        ["pool gpu: ticket 1 of hosted-build-1 (no live run)"]
+    );
+    assert_eq!(report.notes, ["health: given", "health: one note"]);
+    assert_eq!(
+        health_step(given.clone(), None, true, &NoStore, &input),
+        given
+    );
+}
+
+/// A dead-hold step that counts its calls, over a store that counts its reads and writes.
+#[derive(Default)]
+struct CountedHolds {
+    released: usize,
+}
+
+impl PassHolds for CountedHolds {
+    fn release(&mut self, store: &dyn PassStore, _input: &SeamInput) -> SeamReport {
+        self.released += 1;
+        let _ = store.read_fresh(&[]);
+        SeamReport::default()
+    }
+}
+
+/// A store that counts every read and write it is asked for.
+#[derive(Default)]
+struct CountingStore {
+    calls: std::sync::atomic::AtomicUsize,
+}
+
+impl PassStore for CountingStore {
+    fn read_fresh(&self, _keys: &[RecordKey]) -> Result<Records, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Records::new())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<PassWrite>) -> Result<(), String> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+// With the job budget off the health step never runs the dead-hold step, so it reads and writes
+// nothing on the remote; on, it runs it once.
+#[test]
+fn the_health_step_releases_no_holds_with_the_job_budget_off() {
+    let records = Records::new();
+    let settings = HostedSettings::default();
+    let forge = FakeForge::new();
+    let repo = RepoRef::parse("owner/project").unwrap();
+    let call = CallOptions::default();
+    let input = SeamInput {
+        records: &records,
+        settings: &settings,
+        report_only: false,
+        now: 1_800_000_000,
+        engine: DISPATCHER_ENGINE,
+        forge: &*forge,
+        repo: &repo,
+        call: &call,
+        runs: None,
+        kinds: &[],
+    };
+    let given = SeamReport {
+        gave_back: vec!["task t1".into()],
+        ..SeamReport::default()
+    };
+
+    let mut off = CountedHolds::default();
+    let off_store = CountingStore::default();
+    let report = health_step(given.clone(), Some(&mut off), false, &off_store, &input);
+    assert_eq!(report, given);
+    assert_eq!(off.released, 0);
+    assert_eq!(off_store.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+
+    let mut on = CountedHolds::default();
+    let on_store = CountingStore::default();
+    health_step(given, Some(&mut on), true, &on_store, &input);
+    assert_eq!(on.released, 1);
+    assert_eq!(on_store.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
 }
 
 /// The stops a step fired through its triggers, kept for the test to read.
@@ -382,6 +532,7 @@ fn the_watchers_step_fires_the_project_triggers_once_per_line() {
             repo: &repo,
             call: &call,
             runs: None,
+            kinds: &[],
         };
         watchers_step(Some(&mut watch), &input)
     };
@@ -671,6 +822,8 @@ fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pool
         after: links(after),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     }
 }
 
@@ -910,6 +1063,7 @@ fn a_free_fix_counts_for_the_kind_that_pulls_its_queue_and_starts_a_lane() {
         fans: Vec::new(),
         fan_live: 0,
         fan_cap: 0,
+        fair: None,
     };
     assert_eq!(
         plan(&input).starts,
@@ -1113,6 +1267,7 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
         git_ref: "main".into(),
         call: CallOptions::default(),
         queues: Vec::new(),
+        budget: false,
     };
     let report = bongos_hosted::dispatch::run_pass(
         &Held(records),
@@ -1123,7 +1278,7 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
     )
     .unwrap();
 
-    cx.update(|cx| publish_hosted_view(hosted_view(&report, &[], &settings, &kinds), cx));
+    cx.update(|cx| publish_hosted_view(hosted_view(&report, &[], &settings, &kinds, false), cx));
 
     cx.update(|cx| {
         use crate::dry_run::{HostedWait, HostedWaits};
@@ -1180,15 +1335,15 @@ fn reading_the_hosted_file_sets_and_clears_the_spread_limit() {
     let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
     let parsed = HostedSettings::parse("schema = 1\n").unwrap();
     let (max_branches, setting) = parsed.spread_limit();
-    assert!(settings_of_file_placed(Some("schema = 1\n")).is_some());
+    assert!(settings_of_file_placed(Some("schema = 1\n"), false).is_some());
     let limit = spread_limit().expect("a file sets the limit");
     assert_eq!(limit.max_branches, max_branches);
     assert_eq!(limit.setting, setting);
-    assert_eq!(settings_of_file_placed(None), Some(None));
+    assert_eq!(settings_of_file_placed(None, false), Some(None));
     assert_eq!(spread_limit(), None);
-    settings_of_file_placed(Some("schema = 1\n"));
+    settings_of_file_placed(Some("schema = 1\n"), false);
     assert!(spread_limit().is_some());
-    assert_eq!(settings_of_file_placed(Some("schema = [[[")), None);
+    assert_eq!(settings_of_file_placed(Some("schema = [[["), false), None);
     assert_eq!(spread_limit(), None);
 }
 
@@ -1245,13 +1400,13 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
     struct ResetSpreadLimit;
     impl Drop for ResetSpreadLimit {
         fn drop(&mut self) {
-            settings_of_file_placed(None);
+            settings_of_file_placed(None, false);
         }
     }
     let _reset = ResetSpreadLimit;
     let hosted = "schema = 1\n[fan]\njob_minutes = 180\n";
     assert!(matches!(
-        settings_of_file_placed(Some(hosted)),
+        settings_of_file_placed(Some(hosted), false),
         Some(Some(_))
     ));
     assert_eq!(refusals(150), Vec::<String>::new());
@@ -1263,7 +1418,7 @@ fn a_spread_branch_is_held_to_the_hosted_fan_job_minutes() {
     );
 
     // With no file only the user ceiling applies.
-    assert_eq!(settings_of_file_placed(None), Some(None));
+    assert_eq!(settings_of_file_placed(None, false), Some(None));
     assert_eq!(refusals(200), Vec::<String>::new());
     let over = refusals(400);
     assert_eq!(over.len(), 1, "{over:?}");
@@ -1465,6 +1620,7 @@ fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
         repository: "app".into(),
         label: "ubuntu-24.04".into(),
         created_at: 1,
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         branch_list: branch_list(&items),
         items,
         inputs: Default::default(),
@@ -1537,6 +1693,7 @@ fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
         repository: "app".into(),
         label: "ubuntu-24.04".into(),
         created_at: 1,
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         branch_list: branch_list(&items),
         items,
         inputs: Default::default(),
@@ -1757,6 +1914,7 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
         vec![t1],
         &[("build".to_string(), 1)],
         2,
+        false,
     ))
     .unwrap();
     let view = desktop_hosted_view(
@@ -3205,9 +3363,10 @@ mod endings_in_waits {
         );
         let keys = status_task_keys(self_healing, [TaskId("t1".to_string())]);
         let planned = [("build".to_string(), 1)];
-        let records =
-            futures::executor::block_on(remote_records_with_status(&remote, keys, &planned, 0))
-                .unwrap();
+        let records = futures::executor::block_on(remote_records_with_status(
+            &remote, keys, &planned, 0, false,
+        ))
+        .unwrap();
         bongos_hosted::github_words::LiveCounts::from_records(&planned, 0, &records).endings
     }
 
@@ -3282,6 +3441,368 @@ mod setup_api_limits {
             );
         });
     }
+}
+
+// A free fix is a `Fix` work item with its item id, aged from when it was pushed; a task a lane
+// would take is a `Step` with its task id and no age yet (the pass fills it).
+#[test]
+fn a_free_fix_is_a_fix_item_with_its_id_and_push_time() {
+    use bongos_hosted_model::dispatch::{WorkClass, WorkItem};
+    let records = fixes_records(&[(None, fix(1, &[], &[]))]);
+    let pushed = chrono::DateTime::parse_from_rfc3339("2026-12-21T00:00:00Z")
+        .unwrap()
+        .timestamp() as u64;
+
+    let (explain, _) = links_explain(links_project(false), &["fixes"]);
+    assert_eq!(
+        explain(&records)["build"],
+        vec![WorkItem {
+            id: "item-1".to_string(),
+            class: WorkClass::Fix,
+            since: Some(pushed),
+            ..WorkItem::default()
+        }]
+    );
+
+    let (project, tree) = links_project(true);
+    let b = id_of(&tree, "b");
+    let (explain, _) = links_explain((project, tree), &[]);
+    assert_eq!(
+        explain(&Records::new())["build"],
+        vec![WorkItem {
+            id: b,
+            class: WorkClass::Step,
+            since: None,
+            ..WorkItem::default()
+        }]
+    );
+}
+
+// An assignment whose task has every leaf finished is a `Finish` with the task id; one with an
+// unfinished leaf is a `Step`.
+#[test]
+fn an_assignment_whose_leaves_are_all_finished_is_a_finish_item() {
+    use bongos_hosted_model::dispatch::WorkClass;
+    let assignment = |task: &str| bongos_lanes_model::Assignment {
+        work: bongos_lanes_model::AssignedWork::Leaf {
+            task: TaskId::new(task.to_string()),
+            todo_index: None,
+        },
+        workflow: "implement".to_string(),
+        inputs: Vec::new(),
+        rank: bongos_lanes_model::RankKey { levels: Vec::new() },
+        reason: String::new(),
+        owner_change: Vec::new(),
+        refresh_first: false,
+        refresh: None,
+        run_id: None,
+        unattended: None,
+        exemptions: Vec::new(),
+    };
+    let (open, open_tree) = links_project(true);
+    let finished_tree = tree(vec![bongos_work_model::fixtures::leaf(
+        "a",
+        bongos_work_model::Status::Done,
+    )]);
+    let live = crate::host::live_facts_on_disk(&finished_tree);
+    let finished = bongos_lanes_model::from_work_tree(&finished_tree, "p", &live).unwrap();
+    let a = id_of(&finished_tree, "a");
+    let b = id_of(&open_tree, "b");
+
+    let item = crate::github_host::assignment_item(&finished, &assignment(&a));
+    assert_eq!(
+        (item.id.as_str(), item.class),
+        (a.as_str(), WorkClass::Finish)
+    );
+    let item = crate::github_host::assignment_item(&open.graph, &assignment(&b));
+    assert_eq!(
+        (item.id.as_str(), item.class),
+        (b.as_str(), WorkClass::Step)
+    );
+}
+
+// The pass view's cap waits are the plan's own waits, mapped one to one.
+#[test]
+fn the_pass_view_shows_the_waits_of_the_plan() {
+    use crate::dry_run::HostedWait;
+    use crate::github_host::{hosted_view_of, hosted_view_with, plan_waits};
+    use bongos_hosted_model::dispatch::{Wait, WaitReason};
+    let settings = HostedSettings::parse("schema = 1\n").unwrap();
+    let kinds = vec!["build".to_string()];
+    let waits = vec![
+        Wait {
+            id: "x".into(),
+            kind: Some("build".into()),
+            reason: WaitReason::KindCapFull,
+        },
+        Wait {
+            id: "y".into(),
+            kind: Some("build".into()),
+            reason: WaitReason::LanesRoomFull,
+        },
+        Wait {
+            id: "f".into(),
+            kind: None,
+            reason: WaitReason::FanOutFull,
+        },
+    ];
+    let expected = vec![
+        HostedWait::CapFull {
+            name: "build".into(),
+        },
+        HostedWait::CapFull {
+            name: "total".into(),
+        },
+        HostedWait::FanCapFull {
+            name: "fan-out".into(),
+        },
+    ];
+    assert_eq!(plan_waits(&waits), expected);
+
+    let view = hosted_view_with(std::iter::empty(), &[], &settings, &kinds, Some(&waits));
+    assert_eq!(view.waits[2..], expected, "after the two switch waits");
+    let own = hosted_view_of(std::iter::empty(), &[], &settings, &kinds);
+    assert!(own.waits[2..].is_empty(), "no plan, no cap is full");
+}
+
+// With the job budget on, `hosted_jobs = 40` makes the spread limit and the fan cap 16; off, they
+// are the settings' own.
+#[test]
+fn the_job_budget_sets_the_spread_limit_and_the_fan_cap() {
+    use crate::github_host::{fan_out_of, settings_of_file_placed, spread_limit_of};
+    use bongos_workflow::fan_placement::spread_limit;
+    let _held = SPREAD_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let text = "schema = 1\n[caps]\nhosted_jobs = 40\n";
+    let settings = HostedSettings::parse(text).unwrap();
+
+    assert_eq!(spread_limit_of(&settings, true).0, 16);
+    assert_eq!(fan_out_of(&settings, true), 16);
+    let (written, name) = settings.spread_limit();
+    assert_eq!(
+        spread_limit_of(&settings, false),
+        (written, name.to_string())
+    );
+    assert_eq!(fan_out_of(&settings, false), settings.caps.fan_out);
+
+    settings_of_file_placed(Some(text), true);
+    assert_eq!(spread_limit().unwrap().max_branches, 16);
+    settings_of_file_placed(Some(text), false);
+    assert_eq!(spread_limit().unwrap().max_branches, written);
+}
+
+/// A store that holds a pass record (when it has one) and counts its reads.
+struct PassHeld {
+    record: Option<String>,
+    fails: bool,
+    reads: std::cell::Cell<u32>,
+}
+
+impl PassStore for PassHeld {
+    fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
+        self.reads.set(self.reads.get() + 1);
+        if self.fails {
+            return Err("the remote cannot be reached".into());
+        }
+        Ok(keys
+            .iter()
+            .filter_map(|key| match (key, &self.record) {
+                (RecordKey::Hosted(name), Some(body)) if name == PASS_RECORD => Some((
+                    key.clone(),
+                    Stored {
+                        version: "v1".into(),
+                        body: body.clone(),
+                    },
+                )),
+                _ => None,
+            })
+            .collect())
+    }
+
+    fn list_hosted(&self) -> Result<Vec<String>, String> {
+        Ok(Vec::new())
+    }
+
+    fn swap(&self, _writes: Vec<PassWrite>) -> Result<(), String> {
+        Err("no writes here".into())
+    }
+}
+
+fn pass_with_pick(kind: &str, slot: u32, pick: &str) -> String {
+    PassRecord {
+        pending: vec![bongos_hosted::dispatch::StartEntry {
+            kind: kind.into(),
+            slot,
+            at: 1_800_000_000,
+            firing: None,
+            pick: Some(pick.into()),
+        }],
+        ..PassRecord::default()
+    }
+    .to_toml_string()
+}
+
+#[test]
+fn with_the_job_budget_on_the_job_takes_the_planned_pick_of_its_slot() {
+    let store = PassHeld {
+        record: Some(pass_with_pick("build", 2, "fixes-12")),
+        fails: false,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(
+        pick_under_budget(true, &store, "hosted-build-2").as_deref(),
+        Some("fixes-12")
+    );
+    // A slot the pass planned nothing for takes none.
+    assert_eq!(pick_under_budget(true, &store, "hosted-build-1"), None);
+}
+
+#[test]
+fn with_the_job_budget_off_the_planned_pick_is_ignored_and_the_record_is_not_read() {
+    let store = PassHeld {
+        record: Some(pass_with_pick("build", 2, "fixes-12")),
+        fails: false,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(pick_under_budget(false, &store, "hosted-build-2"), None);
+    assert_eq!(store.reads.get(), 0);
+}
+
+#[test]
+fn an_unreadable_pass_record_leaves_the_job_no_planned_pick() {
+    let failing = PassHeld {
+        record: Some(pass_with_pick("build", 1, "fixes-12")),
+        fails: true,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(pick_under_budget(true, &failing, "hosted-build-1"), None);
+    let garbled = PassHeld {
+        record: Some("pending = [[[".into()),
+        fails: false,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(pick_under_budget(true, &garbled, "hosted-build-1"), None);
+    let missing = PassHeld {
+        record: None,
+        fails: false,
+        reads: std::cell::Cell::new(0),
+    };
+    assert_eq!(pick_under_budget(true, &missing, "hosted-build-1"), None);
+}
+
+/// An extension that keeps the pick it was last told.
+#[derive(Default)]
+struct KeepsPick(std::sync::Mutex<Option<String>>);
+
+impl crate::PickExtension for KeepsPick {
+    fn set_planned_pick(&self, pick: Option<&str>) {
+        *self.0.lock().unwrap() = pick.map(str::to_string);
+    }
+}
+
+#[gpui::test]
+fn setting_the_planned_pick_tells_every_extension_and_the_picks(cx: &mut TestAppContext) {
+    let extension = Arc::new(KeepsPick::default());
+    cx.update(|cx| {
+        crate::PickExtensions::register(extension.clone(), cx);
+        assert_eq!(crate::PlannedPick::current(cx), None);
+        crate::PlannedPick::set(Some("fixes-12".into()), cx);
+        assert_eq!(crate::PlannedPick::current(cx).as_deref(), Some("fixes-12"));
+    });
+    assert_eq!(extension.0.lock().unwrap().as_deref(), Some("fixes-12"));
+    cx.update(|cx| crate::PlannedPick::set(None, cx));
+    assert_eq!(*extension.0.lock().unwrap(), None);
+}
+
+// A fix with an area that a started group shares waits for it in the hosted line; the hosted
+// pass knows no changed files, so a fix with paths says they were not checked.
+#[test]
+fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
+    use bongos_lanes_model::{PickGraph, PickTask, TaskId};
+    let mut running = PickTask::leaf("g1");
+    running.active_run = Some("run".to_string());
+    running.areas = vec!["ui".to_string()];
+    let mut group = PickTask::group("g", &["g1"]);
+    group.name = "Group G".to_string();
+    let graph = PickGraph::new(vec![TaskId::new("g")], vec![group, running]);
+    let (loaded, _) = links_project(false);
+    let queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string()],
+    );
+
+    let mut with_paths = fix(1, &[], &[]);
+    with_paths.areas = vec!["ui".to_string()];
+    with_paths.paths = vec!["crates/foo/**".to_string()];
+    let mut without_paths = fix(2, &[], &[]);
+    without_paths.areas = vec!["ui".to_string()];
+    let records = fixes_records(&[(None, with_paths), (None, without_paths)]);
+
+    let lines = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    )
+    .lines;
+
+    assert_eq!(
+        lines,
+        [
+            "fixes#1 waits: waits for task Group G (area ui); paths not checked here",
+            "fixes#2 waits: waits for task Group G (area ui)",
+        ]
+    );
+    let parked = std::iter::once(TaskId::new("g1")).collect();
+    let lines = queue_fixes(&queues, &records, &graph, parked, Default::default()).lines;
+    assert_eq!(
+        lines,
+        [
+            "fixes#1 is free for build; paths not checked here",
+            "fixes#2 is free for build",
+        ]
+    );
+}
+
+// A leaf a hosted job owns (its claim names a lane on the remote) moves, though the dispatcher's
+// own graph sees no run of it: its group is in flight and a fix sharing its area waits for it,
+// until the leaf parks.
+#[test]
+fn a_hosted_fix_waits_for_a_group_whose_leaf_a_lane_elsewhere_owns() {
+    use bongos_lanes_model::{PickGraph, PickTask, TaskId};
+    let mut claimed = PickTask::leaf("g1");
+    claimed.areas = vec!["billing".to_string()];
+    let mut group = PickTask::group("g", &["g1"]);
+    group.name = "Invoice export".to_string();
+    let graph = PickGraph::new(vec![TaskId::new("g")], vec![group, claimed]);
+    let (loaded, _) = links_project(false);
+    let queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string()],
+    );
+    let mut item = fix(1, &[], &[]);
+    item.areas = vec!["billing".to_string()];
+    let records = fixes_records(&[(None, item)]);
+    let moving = || std::iter::once(TaskId::new("g1")).collect();
+
+    let unseen = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(unseen.lines, ["fixes#1 is free for build"]);
+    let owned = queue_fixes(&queues, &records, &graph, Default::default(), moving());
+    assert_eq!(
+        owned.lines,
+        ["fixes#1 waits: waits for task Invoice export (area billing)"]
+    );
+    let parked = std::iter::once(TaskId::new("g1")).collect();
+    let parked = queue_fixes(&queues, &records, &graph, parked, moving());
+    assert_eq!(parked.lines, ["fixes#1 is free for build"]);
 }
 
 /// The warm step's view of the code repositories in a pass ([`crate::github_host::HostWarm`]):
@@ -3490,6 +4011,7 @@ mod warm_seam {
             git_ref: "main".into(),
             call: bongos_forge::CallOptions::default(),
             queues: Vec::new(),
+            budget: false,
         }
     }
 

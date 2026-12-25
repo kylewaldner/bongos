@@ -252,6 +252,7 @@ fn request() -> FanRequest {
         repository: "app".to_string(),
         label: "ubuntu-24.04".to_string(),
         created_at: 1,
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         branch_list: branch_list(&items),
         indexes: vec![IndexState::Requested; items.len()],
         items,

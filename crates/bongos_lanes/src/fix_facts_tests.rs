@@ -52,6 +52,8 @@ fn item(seq: u64, state: ItemState, before: &[&str]) -> Item {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     }
 }
 
@@ -164,4 +166,68 @@ fn a_before_link_becomes_a_fix_wait_reason() {
             exhausted: false
         }
     );
+}
+
+/// A group "g" of leaves g1 (running, area "ui") and g2, and a fix over area "ui".
+fn group_world(leaf_parked: bool, group_done: bool) -> (PickGraph, Vec<Item>) {
+    let mut running = PickTask::leaf("g1");
+    running.active_run = Some("run".to_string());
+    running.areas = vec!["ui".to_string()];
+    running.parked = leaf_parked;
+    let mut idle = PickTask::leaf("g2");
+    idle.parked = leaf_parked;
+    if group_done {
+        running.state = TaskState::Done;
+        idle.state = TaskState::Done;
+    }
+    let mut group = PickTask::group("g", &["g1", "g2"]);
+    group.name = "Group G".to_string();
+    let g = graph(vec![group, running, idle], &["g"]);
+    let mut fix = item(1, ItemState::Open, &[]);
+    fix.areas = vec!["ui".to_string()];
+    (g, vec![fix])
+}
+
+fn standing(g: &PickGraph, items: &[Item], parked: &[&str]) -> String {
+    let parked = parked.iter().map(|id| TaskId::new(*id)).collect();
+    match &crate::fix_facts::queue_plan_parked(g, items, parked).items["id-1"] {
+        bongos_pools_model::ItemStanding::Pickable => "pickable".to_string(),
+        bongos_pools_model::ItemStanding::Waits(waits) => waits
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(", "),
+        other => format!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_fix_waits_on_a_started_group_whose_leaf_shares_its_area() {
+    let (g, items) = group_world(false, false);
+    assert_eq!(
+        standing(&g, &items, &[]),
+        "waits for task Group G (area ui)"
+    );
+    let groups = GraphFacts::new(&g).groups_in_flight();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].task, "g");
+    assert_eq!(groups[0].changed, None);
+}
+
+#[test]
+fn a_fix_starts_once_the_group_is_done() {
+    let (g, items) = group_world(false, true);
+    assert_eq!(standing(&g, &items, &[]), "pickable");
+}
+
+#[test]
+fn a_fix_starts_once_every_open_leaf_is_parked() {
+    let (g, items) = group_world(true, false);
+    assert_eq!(standing(&g, &items, &[]), "pickable");
+    let (g, items) = group_world(false, false);
+    assert_eq!(
+        standing(&g, &items, &["g1"]),
+        "waits for task Group G (area ui)"
+    );
+    assert_eq!(standing(&g, &items, &["g1", "g2"]), "pickable");
 }

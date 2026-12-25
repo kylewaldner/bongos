@@ -959,6 +959,8 @@ pub(crate) fn put_linked(
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     change(&mut item);
     bench
@@ -1001,6 +1003,78 @@ async fn a_free_fix_goes_to_the_first_free_lane_before_a_ready_task(cx: &mut Tes
 
     assert_eq!(bench.engine.job_tasks(), [""], "the fix, not task a");
     assert_eq!(claimed(&bench.writer)[0].1, "build-1");
+}
+
+/// A lane pulling `fixes` with links `links` and fixes 1 (older) and 2 in it, planned for `pick`;
+/// the bench once its lane picked.
+async fn planned_fixes(
+    cx: &mut TestAppContext,
+    links: bool,
+    pick: Option<&str>,
+    others: impl FnOnce(&LaneBench),
+) -> LaneBench {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let pulls = register_links(cx, &book, links);
+    put_linked(&bench, "fixes", 1, EARLIER, |_| {});
+    put_linked(&bench, "fixes", 2, NOW, |_| {});
+    others(&bench);
+    pulls.set_pick(pick);
+    let _started = bench.start(cx).await;
+    bench
+}
+
+// The fix a hosted job was planned for is taken ahead of an older fix of its queue.
+#[gpui::test]
+async fn the_planned_fix_is_taken_ahead_of_an_older_fix_of_its_queue(cx: &mut TestAppContext) {
+    let bench = planned_fixes(cx, true, Some("fixes-2"), |_| {}).await;
+    assert_eq!(claimed_seqs(&bench), [2]);
+}
+
+// The plan may name the fix as the fix list shows it, `queue#number`.
+#[gpui::test]
+async fn the_planned_fix_may_be_named_by_queue_and_number(cx: &mut TestAppContext) {
+    let bench = planned_fixes(cx, true, Some("fixes#2"), |_| {}).await;
+    assert_eq!(claimed_seqs(&bench), [2]);
+}
+
+// With no plan, the oldest fix goes first as it always did.
+#[gpui::test]
+async fn with_no_planned_fix_the_oldest_fix_goes_first(cx: &mut TestAppContext) {
+    let bench = planned_fixes(cx, true, None, |_| {}).await;
+    assert_eq!(claimed_seqs(&bench), [1]);
+}
+
+// A plan for a fix another lane took leaves the job to the pick it would have made.
+#[gpui::test]
+async fn a_planned_fix_another_lane_took_leaves_the_oldest_fix_first(cx: &mut TestAppContext) {
+    let bench = planned_fixes(cx, true, Some("fixes-3"), |bench| {
+        put_linked(bench, "fixes", 3, NOW, |item| {
+            item.state = ItemState::Claimed;
+            item.claim = Some(bongos_pools_model::Claim {
+                by: bongos_pools_model::ClaimBy::Lane("build-2".to_string()),
+                run: "far".to_string(),
+                since: NOW.to_string(),
+            });
+        });
+    })
+    .await;
+    assert_eq!(item_of(&bench, "fixes", 1).state, ItemState::Claimed);
+    assert_eq!(item_of(&bench, "fixes", 2).state, ItemState::Open);
+}
+
+// A plan for a fix that is in no queue is the same.
+#[gpui::test]
+async fn a_planned_fix_in_no_queue_leaves_the_oldest_fix_first(cx: &mut TestAppContext) {
+    let bench = planned_fixes(cx, true, Some("fixes-9"), |_| {}).await;
+    assert_eq!(claimed_seqs(&bench), [1]);
+}
+
+// With links off the pulls are as they were: the plan does not change what a lane takes.
+#[gpui::test]
+async fn with_links_off_the_planned_fix_changes_nothing(cx: &mut TestAppContext) {
+    let bench = planned_fixes(cx, false, Some("fixes-2"), |_| {}).await;
+    assert_eq!(claimed_seqs(&bench), [1]);
 }
 
 // Each free lane is its own transaction that sees the previous lane's claim: three pickable fixes

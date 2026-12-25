@@ -108,6 +108,8 @@ fn queue_item(seq: u64) -> Item {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     }
 }
 
