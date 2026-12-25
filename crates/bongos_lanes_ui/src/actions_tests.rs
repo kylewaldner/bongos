@@ -74,7 +74,7 @@ fn lanes_settings_are_on_by_default(cx: &mut TestAppContext) {
                 exit_when_idle: false,
                 on_interruption: LanesOnInterruption::Ask,
                 on_last_window_close: LanesOnLastWindowClose::Ask,
-                desktop_notifications: true,
+                desktop_notifications: false,
                 dry_run_limit: 12,
                 staleness_timeout: Duration::from_secs(60),
                 save_max_file_bytes: 10_485_760,
@@ -86,6 +86,22 @@ fn lanes_settings_are_on_by_default(cx: &mut TestAppContext) {
                 },
             }
         );
+    });
+}
+
+#[gpui::test]
+fn desktop_notifications_are_off_by_default(cx: &mut TestAppContext) {
+    use_default_settings(cx);
+    cx.update(|cx| {
+        let content = cx.global::<SettingsStore>().merged_settings();
+        let notifications = content.notifications.clone().expect("defaults define it");
+        assert_eq!(
+            notifications.enabled,
+            Some(false),
+            "the master switch is off"
+        );
+        assert_eq!(notifications.lane_gates, Some(true));
+        assert!(!LanesSettings::get_global(cx).desktop_notifications);
     });
 }
 

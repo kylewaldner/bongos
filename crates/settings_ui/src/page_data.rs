@@ -1357,7 +1357,7 @@ fn work_page_with(
         ]
     }
 
-    fn lanes_section() -> [SettingsPageItem; 10] {
+    fn lanes_section() -> [SettingsPageItem; 9] {
         macro_rules! lanes_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1423,11 +1423,6 @@ fn work_page_with(
                 "What closing the last window does while lanes run in it: ask, keep them running in an engine host, or stop them. Edit in settings.json.",
                 on_last_window_close,
                 unimplemented
-            ),
-            lanes_item!(
-                "Desktop Notifications",
-                "Whether a lane run waiting on a person shows one desktop notification while no window is attached.",
-                desktop_notifications
             ),
             lanes_item!(
                 "Dry Run Limit",
