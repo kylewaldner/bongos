@@ -1199,10 +1199,11 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   mismatch (stop the host with `bongos host stop` when its jobs end, then run the command again).
 - **Settings.** All under `lanes`, user level: `enabled` (true), `reevaluate_interval` (60
   seconds between looks for work), `exit_when_idle` (false), `on_interruption` (`ask`),
-  `on_last_window_close` (`ask`), `desktop_notifications` (true), `dry_run_limit` (12),
+  `on_last_window_close` (`ask`), `dry_run_limit` (12),
   `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760) and `host` with
   `idle_exit_seconds` (300), `start_timeout_seconds` (15), `handover_timeout_seconds` (1800) and
-  `log_max_bytes` (1048576).
+  `log_max_bytes` (1048576). A lane run waiting on a person shows a desktop notification only
+  while `notifications.enabled` (false) and `notifications.lane_gates` (true) are both on.
 - **In the Lanes view.** On the row at point: `enter` opens the run's record (`run.toml`), `t`
   focuses the task, `p` pauses, `c` resumes, `S` stops the lane, `o` adopts, `d` shows a dry run
   and `g` refreshes. A lane job runs in the lane's own trees. `dry-run` and `pick` are served by

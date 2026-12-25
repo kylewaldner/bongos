@@ -102,7 +102,7 @@ pub type Notices = Rc<dyn Fn(&str, &str, &mut App)>;
 
 /// Tells the windows attached to `project`'s writer of `text` with a `HostEvent::Notice`, and,
 /// in the engine host with no window attached, sends one desktop notification (unless
-/// `lanes.desktop_notifications` is off).
+/// `notifications.enabled` or `notifications.lane_gates` is off).
 pub fn host_notice(project: &str, text: &str, cx: &mut App) {
     let event = HostEvent::Notice {
         text: text.to_string(),
