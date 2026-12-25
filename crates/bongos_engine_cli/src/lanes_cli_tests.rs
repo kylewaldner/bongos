@@ -400,6 +400,33 @@ fn a_split_master_shows_in_the_text_and_the_json_and_a_waiting_lane_keeps_its_ta
 }
 
 #[test]
+fn waiting_fixes_show_in_the_text_and_the_json_and_no_waits_leave_both_as_they_were() {
+    let line = "fixes#3 waits: waits for task group Invoice export (area billing)";
+    let with_waits = Fake::new()
+        .with_writer(host_writer())
+        .replying(move |_| {
+            let mut doc = status_doc(false);
+            doc["fix_waits"] = json!([line]);
+            Ok(json!({ "message": "text", "status": doc }))
+        });
+    let text = with_waits.run("lanes status");
+    assert_eq!(text.code, EXIT_DONE, "{text:?}");
+    assert_eq!(
+        text.stdout.lines().last(),
+        Some("fix fixes#3 waits: waits for task group Invoice export (area billing)")
+    );
+    let doc: Value = serde_json::from_str(&with_waits.run("lanes status --json").stdout).unwrap();
+    assert_eq!(doc["fix_waits"], json!([line]));
+
+    let clean = Fake::new()
+        .with_writer(host_writer())
+        .replying(status_replies(false));
+    assert!(!clean.run("lanes status").stdout.contains("fix "));
+    let doc: Value = serde_json::from_str(&clean.run("lanes status --json").stdout).unwrap();
+    assert!(doc.get("fix_waits").is_none());
+}
+
+#[test]
 fn a_status_of_another_schema_is_a_protocol_mismatch() {
     let fake = Fake::new()
         .with_writer(host_writer())

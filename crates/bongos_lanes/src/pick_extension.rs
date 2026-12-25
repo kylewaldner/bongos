@@ -118,6 +118,12 @@ pub trait PickExtension {
         Vec::new()
     }
 
+    /// What each open fix of project `project` waits for, as the last pick planned it (a line
+    /// each, like `fixes#3 waits: after Parser rework`), for the lanes status. Empty by default.
+    fn fix_waits(&self, _project: &str) -> Vec<String> {
+        Vec::new()
+    }
+
     /// The tasks this extension holds from every lane of project `project` now, each with what a
     /// lane waiting on it shows, read from `read` (the lane's own transaction in a pick, so holds
     /// and pick see one state) and from the extension's own cache. Synchronous and never touches
