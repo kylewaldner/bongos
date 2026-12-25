@@ -74,6 +74,8 @@ mod cache_facts_tests;
 #[cfg(test)]
 mod cache_place_tests;
 #[cfg(test)]
+mod cache_toolchain_tests;
+#[cfg(test)]
 mod cache_words_tests;
 #[cfg(test)]
 mod checkouts_tests;

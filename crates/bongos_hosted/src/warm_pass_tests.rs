@@ -100,6 +100,7 @@ fn seams(tip: &str, lock_sha: &str) -> WarmSeams {
                 writer: Some("warm".into()),
                 keep: None,
                 budget: CacheBudget::First,
+                key_toolchain: Vec::new(),
             }),
         }],
         tip: Ok(tip.into()),

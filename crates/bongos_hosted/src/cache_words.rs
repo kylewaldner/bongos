@@ -15,16 +15,23 @@
 //! cache and why; a missing file is never hashed as an empty input. A profile with no keyed cache
 //! writes nothing, and so does a plan that does not load (the number of keyed caches is not
 //! known); both exit 0. No token value reaches the output file or the log.
+//!
+//! Under the cache limits setting a cache's `key_toolchain` commands also enter its key: each runs
+//! without a shell in the warm repository's clone, with only `PATH` and `HOME`, for at most
+//! [`TOOL_TIMEOUT`], and the key and every restore prefix name the toolchain
+//! ([`keyed_outcome`]). A command that fails, times out or prints nothing leaves the key empty.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::io::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use bongos_forge::{CallOptions, Forge, RepoRef, Token};
 use bongos_hosted_model::cache_budget::{self as budget, BudgetCache};
 use bongos_hosted_model::cache_key::{self, KeyError};
-use bongos_hosted_model::generate::{ACTIONS_API_ENV, GITHUB_TOKEN_ENV, keyed_paths};
+use bongos_hosted_model::generate::{ACTIONS_API_ENV, CLONES_DIR, GITHUB_TOKEN_ENV, keyed_paths};
 use bongos_hosted_model::plan::{HostedPlan, KeyedCache, PlanCache};
 use bongos_hosted_model::prune;
 use bongos_project_profile_model::format::{Cache, CacheBudget};
@@ -96,6 +103,8 @@ pub enum KeyFailure {
     Tree { repository: String, error: String },
     /// A key file is missing from the tree, or a key folder holds no file.
     Missing(KeyError),
+    /// A `key_toolchain` command failed, timed out or printed nothing.
+    Toolchain { cache: String, command: String },
 }
 
 impl fmt::Display for KeyFailure {
@@ -120,6 +129,9 @@ impl fmt::Display for KeyFailure {
                 write!(f, "the tree of `{repository}` could not be read: {error}")
             }
             KeyFailure::Missing(error) => error.fmt(f),
+            KeyFailure::Toolchain { cache, command } => {
+                write!(f, "cache `{cache}`: toolchain `{command}` failed; no key")
+            }
         }
     }
 }
@@ -152,6 +164,9 @@ pub struct KeyedCacheRequest {
     /// Which of the run's cache budget the cache takes.
     #[serde(default)]
     pub budget: CacheBudget,
+    /// The commands whose output enters the key; empty unless the cache limits setting is on.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_toolchain: Vec<String>,
 }
 
 /// What the keys of a profile are computed from, taken from the plan by the engine host.
@@ -238,6 +253,11 @@ pub fn key_request(plan: &HostedPlan, profile: &str) -> KeyRequest {
                     namespace: keyed.namespace.clone(),
                     keep: keyed.keep,
                     budget: keyed.budget,
+                    key_toolchain: if plan.cache_limits {
+                        keyed.key_toolchain.clone()
+                    } else {
+                        Vec::new()
+                    },
                 })
             })
             .collect(),
@@ -287,6 +307,17 @@ pub fn keys_from_forge(
     request: &KeyRequest,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<KeyedOutcome> {
+    keys_from_forge_with(forge, request, env, None)
+}
+
+/// [`keys_from_forge`] with `tools` running the caches' `key_toolchain` commands
+/// ([`keyed_outcome`]). With no `tools`, a cache that has such commands has no key.
+pub fn keys_from_forge_with(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    tools: Option<&Toolchain<'_>>,
+) -> Vec<KeyedOutcome> {
     let caches = &request.caches;
     if caches.is_empty() {
         return Vec::new();
@@ -331,26 +362,276 @@ pub fn keys_from_forge(
     caches
         .iter()
         .enumerate()
-        .map(|(index, cache)| {
-            let model = Cache {
-                name: cache.name.clone(),
-                key_files: cache.key_files.clone(),
-                key_files_in: cache.key_files_in.clone(),
-                ..Cache::default()
-            };
-            let keys = cache_key::cache_key(&request.profile, &model, &blobs)
-                .map(|key| CacheKeys {
-                    key,
-                    restore: cache.restore.clone(),
-                })
-                .map_err(KeyFailure::Missing);
-            KeyedOutcome {
-                index,
-                cache: cache.name.clone(),
-                keys,
-            }
-        })
+        .map(|(index, cache)| keyed_outcome(&request.profile, index, cache, &blobs, tools))
         .collect()
+}
+
+/// The key and restore list of `cache`, the `index`-th keyed cache of `profile`, from the blob
+/// shas of one tree by path; the lane's `cache-key` and the warm job both compute keys with it.
+/// A cache with `key_toolchain` commands runs each through `tools` after its key files are found,
+/// and the outputs enter the key and narrow the restore list
+/// ([`cache_key::key_with_tools`], [`cache_key::toolchain_restore`]); a command that fails, times
+/// out or prints nothing, or no `tools`, gives no key.
+pub fn keyed_outcome(
+    profile: &str,
+    index: usize,
+    cache: &KeyedCacheRequest,
+    blobs: &BTreeMap<String, String>,
+    tools: Option<&Toolchain<'_>>,
+) -> KeyedOutcome {
+    let model = Cache {
+        name: cache.name.clone(),
+        key_files: cache.key_files.clone(),
+        key_files_in: cache.key_files_in.clone(),
+        ..Cache::default()
+    };
+    let keys = cache_key::key_files(&model, blobs)
+        .map_err(KeyFailure::Missing)
+        .and_then(|files| {
+            let outputs = toolchain_outputs(tools, cache)?;
+            Ok(CacheKeys {
+                key: cache_key::key_with_tools(profile, &cache.name, files, &outputs),
+                restore: cache_key::toolchain_restore(
+                    &cache_key::namespace(profile, &cache.name),
+                    &cache.restore,
+                    &outputs,
+                ),
+            })
+        });
+    KeyedOutcome {
+        index,
+        cache: cache.name.clone(),
+        keys,
+    }
+}
+
+/// How long one `key_toolchain` command may run before it is killed and the cache has no key.
+pub const TOOL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The most bytes of a `key_toolchain` command's standard output that enter its hash.
+pub const TOOL_OUTPUT_MAX: usize = 64 * 1024;
+
+/// How long the word waits between looks at a running `key_toolchain` command.
+const TOOL_POLL: Duration = Duration::from_millis(20);
+
+/// The only variables of this process a `key_toolchain` command receives.
+pub const TOOL_ENV: [&str; 2] = ["PATH", "HOME"];
+
+/// One `key_toolchain` command as it is started: its words (split on whitespace, no shell), its
+/// working directory and its whole environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToolCommand {
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub env: Vec<(String, String)>,
+}
+
+/// A started `key_toolchain` command.
+pub trait ToolProcess {
+    /// Its captured standard output once it has exited 0, why it failed once it has exited
+    /// otherwise, or `None` while it runs.
+    fn finished(&mut self) -> Option<Result<Vec<u8>, String>>;
+    /// Ends it.
+    fn kill(&mut self);
+}
+
+/// Starts `key_toolchain` commands: [`ProcessToolRunner`], or a fake in tests.
+pub trait ToolRunner {
+    fn start(&self, command: &ToolCommand) -> Result<Box<dyn ToolProcess>, String>;
+}
+
+/// The time a `key_toolchain` command is waited on with: [`SystemToolClock`], or a fake in tests.
+pub trait ToolClock {
+    fn now(&self) -> Instant;
+    /// Waits `pause` before the next look.
+    fn pause(&self, pause: Duration);
+}
+
+/// The system clock: `Instant::now` and a thread sleep.
+pub struct SystemToolClock;
+
+impl ToolClock for SystemToolClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+
+    fn pause(&self, pause: Duration) {
+        std::thread::sleep(pause);
+    }
+}
+
+/// Runs a `key_toolchain` command as a process with only the given environment, no standard
+/// input and its standard error discarded, keeping the first [`TOOL_OUTPUT_MAX`] bytes of its
+/// standard output.
+pub struct ProcessToolRunner;
+
+struct RunningTool {
+    child: smol::process::Child,
+    output: mpsc::Receiver<Result<Vec<u8>, String>>,
+    read: Option<Result<Vec<u8>, String>>,
+}
+
+async fn read_capped(
+    mut stdout: impl smol::io::AsyncRead + Unpin,
+    max: usize,
+) -> Result<Vec<u8>, String> {
+    use smol::io::AsyncReadExt as _;
+    let mut kept = Vec::new();
+    let mut buffer = [0u8; 8192];
+    loop {
+        let read = stdout
+            .read(&mut buffer)
+            .await
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            return Ok(kept);
+        }
+        // Past the limit the output is read and dropped, so the command never blocks on a pipe.
+        let room = max - kept.len();
+        kept.extend_from_slice(&buffer[..read.min(room)]);
+    }
+}
+
+impl ToolRunner for ProcessToolRunner {
+    fn start(&self, command: &ToolCommand) -> Result<Box<dyn ToolProcess>, String> {
+        let mut child = smol::process::Command::new(&command.program)
+            .args(&command.args)
+            .env_clear()
+            .envs(command.env.iter().map(|(name, value)| (name, value)))
+            .current_dir(&command.cwd)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .kill_on_drop(true)
+            .spawn()
+            .map_err(|error| error.to_string())?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| "no standard output".to_string())?;
+        let (send, output) = mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = send.send(smol::block_on(read_capped(stdout, TOOL_OUTPUT_MAX)));
+        });
+        Ok(Box::new(RunningTool {
+            child,
+            output,
+            read: None,
+        }))
+    }
+}
+
+impl ToolProcess for RunningTool {
+    fn finished(&mut self) -> Option<Result<Vec<u8>, String>> {
+        if self.read.is_none() {
+            match self.output.try_recv() {
+                Ok(read) => self.read = Some(read),
+                Err(mpsc::TryRecvError::Empty) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.read = Some(Err("the output was lost".to_string()))
+                }
+            }
+        }
+        let status = match self.child.try_status() {
+            Ok(Some(status)) => status,
+            Ok(None) => return None,
+            Err(error) => return Some(Err(error.to_string())),
+        };
+        let read = self.read.take()?;
+        Some(if status.success() {
+            read
+        } else {
+            Err(format!("exited with {status}"))
+        })
+    }
+
+    fn kill(&mut self) {
+        let _ = self.child.kill();
+    }
+}
+
+/// What runs a cache's `key_toolchain` commands: the runner, the clock its timeout is measured
+/// on, the environment of every command ([`Toolchain::env_of`]) and the clone they run in.
+pub struct Toolchain<'a> {
+    pub runner: &'a dyn ToolRunner,
+    pub clock: &'a dyn ToolClock,
+    pub env: Vec<(String, String)>,
+    pub cwd: PathBuf,
+}
+
+impl Toolchain<'_> {
+    /// The [`TOOL_ENV`] variables `env` holds, and nothing else: never a token.
+    pub fn env_of(env: &dyn Fn(&str) -> Option<String>) -> Vec<(String, String)> {
+        TOOL_ENV
+            .iter()
+            .filter_map(|name| env(name).map(|value| (name.to_string(), value)))
+            .collect()
+    }
+
+    /// The SHA-256 of `command`'s output, or `None` when it cannot start, fails, outlives
+    /// [`TOOL_TIMEOUT`] on the clock (it is then killed) or prints nothing.
+    fn output_sha(&self, words: &[&str]) -> Option<String> {
+        let (program, args) = words.split_first()?;
+        let mut process = self
+            .runner
+            .start(&ToolCommand {
+                program: program.to_string(),
+                args: args.iter().map(|arg| arg.to_string()).collect(),
+                cwd: self.cwd.clone(),
+                env: self.env.clone(),
+            })
+            .ok()?;
+        let deadline = self.clock.now() + TOOL_TIMEOUT;
+        loop {
+            if let Some(result) = process.finished() {
+                let output = result.ok()?;
+                if output.iter().all(u8::is_ascii_whitespace) {
+                    return None;
+                }
+                return Some(cache_key::output_sha(&output));
+            }
+            if self.clock.now() >= deadline {
+                process.kill();
+                return None;
+            }
+            self.clock.pause(TOOL_POLL);
+        }
+    }
+}
+
+/// The `(command, output sha)` pairs of `cache`'s `key_toolchain` commands, each command's words
+/// joined by one space; the first that gives no output is the failure.
+fn toolchain_outputs(
+    tools: Option<&Toolchain<'_>>,
+    cache: &KeyedCacheRequest,
+) -> Result<Vec<(String, String)>, KeyFailure> {
+    let mut outputs = Vec::new();
+    for command in &cache.key_toolchain {
+        let words: Vec<&str> = command.split_whitespace().collect();
+        let text = words.join(" ");
+        let failed = || KeyFailure::Toolchain {
+            cache: cache.name.clone(),
+            command: text.clone(),
+        };
+        let sha = tools
+            .and_then(|tools| tools.output_sha(&words))
+            .ok_or_else(failed)?;
+        outputs.push((text, sha));
+    }
+    Ok(outputs)
+}
+
+/// The warm repository's clone on a runner, where `key_toolchain` commands run: the warm job's
+/// clone under [`CLONES_DIR`] with this process's `HOME`.
+pub fn runner_clone(request: &KeyRequest, env: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let repository = request.warm.as_ref().ok()?;
+    let home = env("HOME").filter(|home| !home.is_empty())?;
+    Some(PathBuf::from(format!(
+        "{}/{}",
+        CLONES_DIR.replace("{home}", &home),
+        repository.name
+    )))
 }
 
 /// A delimiter for the multi-line values of the output file, random so no value can end it.
@@ -412,6 +693,35 @@ pub fn run_cache_key(
     delimiter: &str,
     log: &mut dyn FnMut(&str),
 ) -> i32 {
+    run_cache_key_with(
+        forge,
+        request,
+        env,
+        &ProcessToolRunner,
+        &SystemToolClock,
+        delimiter,
+        log,
+    )
+}
+
+/// [`run_cache_key`] with `runner` and `clock` running the caches' `key_toolchain` commands in
+/// the warm repository's clone ([`runner_clone`]), with only [`TOOL_ENV`] of `env`. A cache
+/// without such commands runs none.
+pub fn run_cache_key_with(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    env: &dyn Fn(&str) -> Option<String>,
+    runner: &dyn ToolRunner,
+    clock: &dyn ToolClock,
+    delimiter: &str,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let tools = runner_clone(request, env).map(|cwd| Toolchain {
+        runner,
+        clock,
+        env: Toolchain::env_of(env),
+        cwd,
+    });
     let secret = request
         .warm
         .as_ref()
@@ -426,7 +736,7 @@ pub fn run_cache_key(
         log(&line);
     };
     let profile = &request.profile;
-    let outcomes = keys_from_forge(forge, request, env);
+    let outcomes = keys_from_forge_with(forge, request, env, tools.as_ref());
     if outcomes.is_empty() {
         say(format!(
             "{LOG_PREFIX}: profile `{profile}` has no keyed cache; nothing written"
@@ -735,6 +1045,7 @@ pub fn run_cache_prune(
                 writer: None,
                 keep: cache.keep,
                 budget: cache.budget,
+                key_toolchain: cache.key_toolchain.clone(),
             }),
         };
         let doomed = prune::plan(&entries, &[declared], &[current]);

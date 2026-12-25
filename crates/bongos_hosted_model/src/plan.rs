@@ -184,6 +184,9 @@ pub struct KeyedCache {
     pub keep: Option<u32>,
     /// Which of the run's cache budget the cache takes.
     pub budget: CacheBudget,
+    /// The commands whose output enters the key (`key_toolchain`); read only under the cache
+    /// limits setting ([`HostedPlan::cache_limits`]).
+    pub key_toolchain: Vec<String>,
 }
 
 /// A profile's `[warm]` run: a scheduled job that keeps its keyed caches warm.
@@ -247,7 +250,7 @@ pub struct HostedPlan {
     /// leaves it off, since the setting is read by the caller.
     pub warm_setup: bool,
     /// Whether the cache limits apply (`github_lanes.cache_limits`); [`HostedPlan::build`] leaves
-    /// it off, since the setting is read by the caller. Nothing reads it yet.
+    /// it off, since the setting is read by the caller.
     pub cache_limits: bool,
 }
 
@@ -1002,6 +1005,7 @@ fn plan_caches(profiles: &[Profile], kinds: &[PlanKind]) -> Vec<PlanCache> {
                     writer: cache.writer.clone(),
                     keep: cache.keep,
                     budget: cache.effective_budget(),
+                    key_toolchain: cache.key_toolchain.clone(),
                 }),
             });
         }
@@ -1660,6 +1664,7 @@ FLAVOR = "fast"
                 writer: Some("implement".into()),
                 keep: Some(3),
                 budget: CacheBudget::Last,
+                key_toolchain: Vec::new(),
             })
         );
         assert_eq!(plan.caches[1].keyed, None);
