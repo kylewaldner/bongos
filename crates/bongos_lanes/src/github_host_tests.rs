@@ -29,10 +29,11 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, graph_with_verdicts,
-    health_step, hosted_explain, hosted_view, pick_under_budget, preflight, prepare, profiles_at,
-    project_workflow_hashes, publish_hosted_view, queue_fixes, set_runner_preflight, task_facts,
-    watcher_files_at, watchers_step, with_fix_lines, with_record_results,
+    HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, free_fix_item,
+    graph_with_verdicts, health_step, hosted_explain, hosted_view, pick_under_budget, preflight,
+    prepare, profiles_at, project_workflow_hashes, publish_hosted_view, queue_fixes,
+    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_fix_lines,
+    with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -806,6 +807,7 @@ fn fix(seq: u64, before: &[(&str, &str)], after: &[(&str, &str)]) -> bongos_pool
             .collect()
     };
     bongos_pools_model::Item {
+        scope: None,
         id: format!("item-{seq}"),
         queue: "fixes".to_string(),
         seq,
@@ -3715,6 +3717,42 @@ fn setting_the_planned_pick_tells_every_extension_and_the_picks(cx: &mut TestApp
 
 // A fix with an area that a started group shares waits for it in the hosted line; the hosted
 // pass knows no changed files, so a fix with paths says they were not checked.
+// A placed fix a group holds does not hold back an unplaced one: the unplaced one is free and
+// its work item carries the mark only while `queues.fix_scope` is on.
+#[test]
+fn an_unplaced_fix_is_free_beside_a_held_placed_one_and_is_marked_only_under_fix_scope() {
+    use bongos_lanes_model::{PickGraph, PickTask, TaskId};
+    let mut running = PickTask::leaf("g1");
+    running.active_run = Some("run".to_string());
+    running.areas = vec!["ui".to_string()];
+    let mut group = PickTask::group("g", &["g1"]);
+    group.name = "Group G".to_string();
+    let graph = PickGraph::new(vec![TaskId::new("g")], vec![group, running]);
+    let (loaded, _) = links_project(false);
+    let queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string()],
+    );
+    let mut placed = fix(1, &[], &[]);
+    placed.areas = vec!["ui".to_string()];
+    let unplaced = fix(2, &[], &[]);
+    let records = fixes_records(&[(None, placed), (None, unplaced)]);
+
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    let ready = &fixes.ready["build"];
+    assert_eq!(ready.len(), 1, "{ready:?}");
+    assert!(!ready[0].placed);
+    assert!(free_fix_item(&ready[0], true).unplaced);
+    assert!(!free_fix_item(&ready[0], false).unplaced);
+}
+
 #[test]
 fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
     use bongos_lanes_model::{PickGraph, PickTask, TaskId};
@@ -3750,8 +3788,8 @@ fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
     assert_eq!(
         lines,
         [
-            "fixes#1 waits: waits for task Group G (area ui); paths not checked here",
-            "fixes#2 waits: waits for task Group G (area ui)",
+            "fixes#1 waits: waits for task group Group G (area ui); paths not checked here",
+            "fixes#2 waits: waits for task group Group G (area ui)",
         ]
     );
     let parked = std::iter::once(TaskId::new("g1")).collect();
@@ -3795,14 +3833,192 @@ fn a_hosted_fix_waits_for_a_group_whose_leaf_a_lane_elsewhere_owns() {
         Default::default(),
     );
     assert_eq!(unseen.lines, ["fixes#1 is free for build"]);
+    assert!(unseen.waits.is_empty());
     let owned = queue_fixes(&queues, &records, &graph, Default::default(), moving());
     assert_eq!(
         owned.lines,
-        ["fixes#1 waits: waits for task Invoice export (area billing)"]
+        ["fixes#1 waits: waits for task group Invoice export (area billing)"]
     );
+    assert_eq!(owned.waits, owned.lines);
     let parked = std::iter::once(TaskId::new("g1")).collect();
     let parked = queue_fixes(&queues, &records, &graph, parked, moving());
     assert_eq!(parked.lines, ["fixes#1 is free for build"]);
+}
+
+/// A started group "g" ("Group G") of leaves g1 (running, area "ui") and g2, a finished leaf
+/// "d", the queues read with `fix_scope`, and a fix over paths `crates/billing/**`.
+fn changed_world(
+    fix_scope: bool,
+) -> (
+    bongos_lanes_model::PickGraph,
+    HostedQueues,
+    bongos_pools_model::Item,
+) {
+    use bongos_lanes_model::{PickGraph, PickTask, TaskId, TaskState};
+    let mut running = PickTask::leaf("g1");
+    running.active_run = Some("run".to_string());
+    running.areas = vec!["ui".to_string()];
+    let mut group = PickTask::group("g", &["g1", "g2"]);
+    group.name = "Group G".to_string();
+    let mut finished = PickTask::leaf("d");
+    finished.state = TaskState::Done;
+    let graph = PickGraph::new(
+        vec![TaskId::new("g"), TaskId::new("d")],
+        vec![group, running, PickTask::leaf("g2"), finished],
+    );
+    let (loaded, _) = links_project(false);
+    let mut queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string()],
+    );
+    queues.fix_scope = fix_scope;
+    let mut item = fix(1, &[], &[]);
+    item.paths = vec!["crates/billing/**".to_string()];
+    (graph, queues, item)
+}
+
+/// Adds the changed-file record of `task` at `version` naming `files`.
+fn put_changed(records: &mut Records, task: &str, version: &str, files: &[&str]) {
+    let record = bongos_hosted_model::changed::ChangedRecord::new(
+        task,
+        "head",
+        files.iter().map(|file| file.to_string()),
+    );
+    records.insert(
+        bongos_hosted_model::changed::changed_key(task),
+        Stored {
+            version: version.to_string(),
+            body: record.to_body().unwrap(),
+        },
+    );
+}
+
+#[test]
+fn a_hosted_fix_with_paths_and_no_changed_record_says_its_group_was_not_checked() {
+    let (graph, queues, item) = changed_world(true);
+    let records = fixes_records(&[(None, item)]);
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(
+        fixes.lines,
+        [
+            "fixes#1 is free for build; paths not checked against task group Group G: no changed \
+          files recorded yet"
+        ]
+    );
+    assert!(fixes.stale_changed.is_empty());
+}
+
+// With a leaf's record naming a file under the fix's glob, the hosted line waits naming the
+// group; a record that cannot be read leaves every group unknown and the line says so.
+#[test]
+fn a_hosted_fix_waits_on_a_leaf_record_and_a_failed_read_says_paths_were_not_checked() {
+    let (graph, queues, item) = changed_world(true);
+    let mut records = fixes_records(&[(None, item)]);
+    put_changed(&mut records, "g1", "c1", &["crates/billing/lib.rs"]);
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(
+        fixes.lines,
+        ["fixes#1 waits: waits for task group Group G (path crates/billing/**)"]
+    );
+    records.insert(
+        bongos_hosted_model::changed::changed_key("g2"),
+        Stored {
+            version: "c2".to_string(),
+            body: "not a record".to_string(),
+        },
+    );
+    let lines = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    )
+    .lines;
+    assert_eq!(lines.len(), 1);
+    assert!(
+        lines[0].starts_with(
+            "fixes#1 is free for build; paths not checked against task groups: the changed-file \
+             record of g2 could not be read"
+        ),
+        "{lines:?}"
+    );
+}
+
+// The records of a finished task and of a task gone from the graph are named stale at the
+// version read; a live leaf's is kept.
+#[test]
+fn a_finished_or_vanished_tasks_changed_record_is_named_stale_at_its_version() {
+    let (graph, queues, item) = changed_world(true);
+    let mut records = fixes_records(&[(None, item)]);
+    put_changed(&mut records, "g1", "c1", &["a.rs"]);
+    put_changed(&mut records, "d", "c2", &["b.rs"]);
+    put_changed(&mut records, "gone", "c3", &["c.rs"]);
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(
+        fixes.stale_changed,
+        [
+            ("d".to_string(), "c2".to_string()),
+            ("gone".to_string(), "c3".to_string())
+        ]
+    );
+    // Named even while `queues.links` reads no queue.
+    let mut unlinked = queues;
+    unlinked.names.clear();
+    let fixes = queue_fixes(
+        &unlinked,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(fixes.stale_changed.len(), 2);
+}
+
+// With `queues.fix_scope` off no record is read: the group's files stay unknown, a path never
+// waits, nothing is named stale and the line keeps today's note.
+#[test]
+fn with_fix_scope_off_changed_records_are_not_read() {
+    let (graph, queues, item) = changed_world(false);
+    let mut records = fixes_records(&[(None, item)]);
+    put_changed(&mut records, "g1", "c1", &["crates/billing/lib.rs"]);
+    put_changed(&mut records, "d", "c2", &["b.rs"]);
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    assert_eq!(
+        fixes.lines,
+        ["fixes#1 is free for build; paths not checked here"]
+    );
+    assert!(fixes.stale_changed.is_empty());
+    let groups = bongos_pools_model::links::TaskFacts::groups_in_flight(
+        &crate::fix_facts::GraphFacts::new(&graph),
+    );
+    assert_eq!(groups[0].changed, None);
+    assert!(!groups[0].truncated);
 }
 
 /// The warm step's view of the code repositories in a pass ([`crate::github_host::HostWarm`]):
@@ -4779,5 +4995,256 @@ mod alerts_after_pass {
             "{lines:?}"
         );
         assert_eq!(store.get(&alerts_key()), None);
+    }
+}
+
+// The changed-file record a give-back writes for a pushed task: the names its branch changed
+// since its merge base with `main`, under `hosted/changed-<task>`, only with the records on.
+mod changed_records {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use bongos_hosted_model::changed::{ChangedRecord, MAX_CHANGED_FILES, changed_key};
+    use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
+    use bongos_work_engine::branch_sync::SyncTarget;
+    use gpui::TestAppContext;
+    use tempfile::TempDir;
+
+    use crate::github_host::{
+        changed_records_on, record_changed_over, set_changed_records, write_changed_record,
+    };
+    use crate::lane_tree_tests::git;
+    use crate::remote_claims::{ExecutorWaiter, RemoteAuthority};
+    use crate::remote_claims_tests::FakeRemote;
+    use crate::test_support::InstantWaiter;
+
+    const TASK: &str = "t1";
+    const BRANCH: &str = "work/t1";
+
+    /// A checkout whose `main` has one commit and whose task branch adds `files` on top, each
+    /// in its own temp dir.
+    struct Checkout {
+        _temp: TempDir,
+        path: PathBuf,
+        head: String,
+    }
+
+    impl Checkout {
+        fn new(files: &[String]) -> Self {
+            let temp = TempDir::new().unwrap();
+            let path = temp.path().canonicalize().unwrap();
+            git(&path, &["init", "-q", "-b", "main"]);
+            std::fs::write(path.join("README"), "one\n").unwrap();
+            git(&path, &["add", "README"]);
+            git(&path, &["commit", "-q", "-m", "one"]);
+            git(&path, &["checkout", "-q", "-b", BRANCH]);
+            for file in files {
+                let at = path.join(file);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, format!("{file}\n")).unwrap();
+            }
+            std::fs::write(path.join("README"), "two\n").unwrap();
+            git(&path, &["add", "-A"]);
+            git(&path, &["commit", "-q", "-m", "two"]);
+            let head = git(&path, &["rev-parse", "HEAD"]);
+            Self {
+                _temp: temp,
+                path,
+                head,
+            }
+        }
+
+        fn target(&self) -> SyncTarget {
+            SyncTarget::new("app", &self.path)
+        }
+    }
+
+    fn names(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("src/f{index:05}.rs"))
+            .collect()
+    }
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy {
+            max: 5,
+            base_delay: std::time::Duration::from_millis(10),
+            max_delay: std::time::Duration::from_millis(40),
+        }
+    }
+
+    fn write(remote: &FakeRemote, target: &SyncTarget) -> Result<bool, String> {
+        write_changed_record(
+            remote,
+            retry(),
+            &InstantWaiter::default(),
+            TASK,
+            target,
+            BRANCH,
+            None,
+        )
+    }
+
+    fn record(remote: &FakeRemote) -> Option<ChangedRecord> {
+        remote
+            .body(&changed_key(TASK))
+            .map(|body| ChangedRecord::parse(&body).unwrap())
+    }
+
+    fn over(
+        remote: &Arc<FakeRemote>,
+        target: SyncTarget,
+        on: bool,
+        cx: &TestAppContext,
+    ) -> Result<bool, String> {
+        let authority = RemoteAuthority {
+            engine: EngineId::new("hosted-changed-1").unwrap(),
+            state: remote.clone(),
+            retry: retry(),
+        };
+        record_changed_over(
+            authority,
+            TASK,
+            target,
+            BRANCH,
+            on,
+            ExecutorWaiter::new(cx.executor()),
+        )
+    }
+
+    fn not_a_repository() -> (TempDir, PathBuf) {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("missing");
+        (temp, path)
+    }
+
+    fn assert_nothing_written(remote: &FakeRemote) {
+        assert_eq!(remote.body(&changed_key(TASK)), None);
+        assert!(remote.swaps.lock().is_empty());
+    }
+
+    #[gpui::test]
+    fn changed_a_give_back_after_a_push_writes_the_record(cx: &mut TestAppContext) {
+        let checkout = Checkout::new(&["src/a.rs".to_string(), "docs/b.md".to_string()]);
+        let remote = Arc::new(FakeRemote::default());
+        assert_eq!(over(&remote, checkout.target(), true, cx), Ok(true));
+        let record = record(&remote).unwrap();
+        assert_eq!(record.task, TASK);
+        assert_eq!(record.head, checkout.head);
+        assert_eq!(record.files, ["README", "docs/b.md", "src/a.rs"]);
+        assert!(!record.truncated);
+        // The first record is made where none was.
+        assert_eq!(remote.swaps.lock()[0][0].expected, None);
+        // A second give-back at the same head finds the same record and writes nothing.
+        assert_eq!(over(&remote, checkout.target(), true, cx), Ok(false));
+        assert_eq!(remote.swaps.lock().len(), 1);
+    }
+
+    #[gpui::test]
+    fn changed_a_newer_push_replaces_the_record_at_the_version_read(cx: &mut TestAppContext) {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = Arc::new(FakeRemote::default());
+        remote.put(
+            changed_key(TASK),
+            ChangedRecord::new(TASK, "old", ["x".to_string()])
+                .to_body()
+                .unwrap(),
+        );
+        let swaps_before = remote.swaps.lock().len();
+        assert_eq!(over(&remote, checkout.target(), true, cx), Ok(true));
+        assert_eq!(record(&remote).unwrap().head, checkout.head);
+        let swaps = remote.swaps.lock();
+        assert_eq!(swaps.len(), swaps_before + 1);
+        assert!(swaps.last().unwrap()[0].expected.is_some());
+    }
+
+    #[gpui::test]
+    fn changed_records_off_write_nothing(cx: &mut TestAppContext) {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = Arc::new(FakeRemote::default());
+        assert_eq!(over(&remote, checkout.target(), false, cx), Ok(false));
+        assert_nothing_written(&remote);
+        assert_eq!(*remote.reads.lock(), 0);
+    }
+
+    #[gpui::test]
+    fn changed_the_hook_unset_reads_as_off_and_set_says_what_it_answers(cx: &mut TestAppContext) {
+        assert!(!cx.update(|cx| changed_records_on(cx)));
+        for on in [true, false] {
+            cx.update(|cx| set_changed_records(std::rc::Rc::new(move |_| on), cx));
+            assert_eq!(cx.update(|cx| changed_records_on(cx)), on);
+        }
+    }
+
+    #[test]
+    fn changed_past_the_cap_the_record_is_truncated() {
+        let checkout = Checkout::new(&names(MAX_CHANGED_FILES + 1));
+        let remote = FakeRemote::default();
+        assert_eq!(write(&remote, &checkout.target()), Ok(true));
+        let record = record(&remote).unwrap();
+        // 2,001 new names and the changed README: the first 2,000 in order are kept.
+        assert_eq!(record.files.len(), MAX_CHANGED_FILES);
+        assert!(record.truncated);
+        assert_eq!(record.files[0], "README");
+        assert_eq!(record.files.last().unwrap(), "src/f01998.rs");
+    }
+
+    #[test]
+    fn changed_a_failed_diff_is_an_error_and_writes_nothing() {
+        let remote = FakeRemote::default();
+        let (_temp, missing) = not_a_repository();
+        let error = write(&remote, &SyncTarget::new("app", &missing)).unwrap_err();
+        assert!(
+            error.starts_with("the changed names could not be listed"),
+            "{error}"
+        );
+        assert_nothing_written(&remote);
+
+        let checkout = Checkout::new(&[]);
+        let error = write_changed_record(
+            &remote,
+            retry(),
+            &InstantWaiter::default(),
+            TASK,
+            &checkout.target(),
+            "no-such-branch",
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("no-such-branch"), "{error}");
+        assert_nothing_written(&remote);
+    }
+
+    #[test]
+    fn changed_a_failed_write_is_an_error() {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = FakeRemote::default();
+        *remote.unreachable.lock() = true;
+        let error = write(&remote, &checkout.target()).unwrap_err();
+        assert!(error.contains("cannot be reached"), "{error}");
+        assert_eq!(remote.swaps.lock().len(), 1, "not tried again");
+    }
+
+    #[test]
+    fn changed_a_lost_swap_rereads_once_and_tries_once_more() {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = FakeRemote::default();
+        *remote.contend.lock() = 1;
+        assert_eq!(write(&remote, &checkout.target()), Ok(true));
+        assert_eq!(remote.swaps.lock().len(), 2);
+        assert_eq!(*remote.reads.lock(), 2);
+        assert!(record(&remote).is_some());
+    }
+
+    #[test]
+    fn changed_a_second_lost_swap_is_the_error_with_no_third_try() {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = FakeRemote::default();
+        *remote.contend.lock() = 2;
+        let error = write(&remote, &checkout.target()).unwrap_err();
+        assert!(error.contains("state contention"), "{error}");
+        assert_eq!(remote.swaps.lock().len(), 2);
+        assert_eq!(*remote.reads.lock(), 2);
+        assert_eq!(record(&remote), None);
     }
 }

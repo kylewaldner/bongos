@@ -2033,3 +2033,63 @@ kind = "success"
     assert_eq!(names("doc"), ["document"]);
     assert_eq!(names("push"), ["item", "duplicate"]);
 }
+
+#[test]
+fn fan_out_size_and_min_per_branch_parse_and_default_to_none() {
+    let old = parse(&mutate("width = 8", "width = 8")).unwrap();
+    let fan_out = old.node("plan").unwrap().routes[0]
+        .fan_out
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (fan_out.size.as_ref(), fan_out.min_per_branch),
+        (None, None)
+    );
+
+    let sized = parse(&auto_text(
+        "spread = true, max_width = 4, size = \"items\", min_per_branch = 2",
+    ))
+    .unwrap();
+    let fan_out = sized.node("plan").unwrap().routes[0]
+        .fan_out
+        .as_ref()
+        .unwrap();
+    assert_eq!(fan_out.size.as_deref(), Some("items"));
+    assert_eq!(fan_out.min_per_branch, Some(2));
+}
+
+#[test]
+fn fan_out_size_refusals() {
+    let fixed = mutate("width = 8", "width = 8, size = \"items\"");
+    assert_error(&fixed, Some("plan"), "fan_out = ", "needs width = \"auto\"");
+    let text_field = auto_text("spread = true, max_width = 4, size = \"design\"");
+    assert_error(
+        &text_field,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.size field 'design' is not a number or a list",
+    );
+    let unknown = auto_text("spread = true, max_width = 4, size = \"nope\"");
+    assert_error(
+        &unknown,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.size names undeclared field 'nope'",
+    );
+    let orphan = auto_text("spread = true, max_width = 4, min_per_branch = 2");
+    assert_error(
+        &orphan,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.min_per_branch needs fan_out.size",
+    );
+    let zero = auto_text("spread = true, max_width = 4, size = \"items\", min_per_branch = 0");
+    assert_error(
+        &zero,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.min_per_branch must be at least 1",
+    );
+    let sized = auto_text("spread = true, max_width = 4, size = \"items\", min_per_branch = 2");
+    assert_no_errors(&sized);
+}

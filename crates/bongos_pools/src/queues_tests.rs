@@ -64,6 +64,7 @@ pub(crate) fn queues(project: &str, writer: &Arc<StateWriter>, book: &QueueBook)
         writer: writer.clone(),
         book: book.clone(),
         secret_patterns: vec!["token=[a-z]+".to_string()],
+        item_scrub: None,
         now: clock(),
     })
 }
@@ -77,6 +78,7 @@ pub(crate) fn items(writer: &StateWriter) -> Vec<Item> {
 /// Writes an item straight into the store, as a push of an earlier commit would have left it.
 pub(crate) fn put_item(writer: &StateWriter, seq: u64, pairs: &[(&str, &str)]) {
     let item = Item {
+        scope: None,
         id: format!("item-{seq}"),
         queue: "fixes".to_string(),
         seq,

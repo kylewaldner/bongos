@@ -42,6 +42,7 @@ use crate::warm_pass::{self, WARM_WORKFLOW, WarmPass, WarmSeam};
 use bongos_forge::{CallOptions, Forge, ForgeError, RepoRef, RunInfo};
 use bongos_hosted_model::alerts::ALERTS_RECORD;
 use bongos_hosted_model::budget::{Derived, derive};
+use bongos_hosted_model::changed::changed_key;
 use bongos_hosted_model::dispatch::{
     FairInput, Firing, Hold, KindInput, LaneRef, ListedRun, PauseInput, Plan, PlanInput,
     RecentStart, RunState, VerifyState, WaitReason, WorkClass, WorkItem, plan, workflow_file,
@@ -216,6 +217,22 @@ pub trait PassSeams {
     fn warm(&mut self) -> Option<&mut dyn WarmSeam> {
         None
     }
+    /// What the plan's fix links leave for the pass to do after its report-only return.
+    fn fix_pass(&mut self) -> FixPass {
+        FixPass::default()
+    }
+}
+
+/// What the fix links' plan leaves for the pass to write after its report-only return.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FixPass {
+    /// The changed-file records to delete, (task, record version): those of tasks finished or
+    /// gone from the graph. Each is deleted alone at its version, so one that a newer write
+    /// replaced fails and keeps the newer record.
+    pub stale_changed: Vec<(String, String)>,
+    /// What each waiting fix waits on, one text per fix (`fixes#3 waits: ...`), for the pass
+    /// record and the status.
+    pub waits: Vec<String>,
 }
 
 /// The seams as they are until each is built: all empty.
@@ -394,6 +411,9 @@ pub struct PassRecord {
     /// still raised ([`SeamReport::stops_fired`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stops_fired: Vec<String>,
+    /// What each waiting fix waits on at this pass, one text per fix.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fix_waits: Vec<String>,
 }
 
 impl PassRecord {
@@ -1484,6 +1504,16 @@ pub fn run_pass(
             }
         }
     }
+    // The stale changed-file records, each deleted alone at the version the plan read; a failed
+    // delete is noted and the next pass, which still sees the record, tries again.
+    let fix_pass = seams.fix_pass();
+    for (task, version) in fix_pass.stale_changed {
+        if let Err(error) = store.delete(vec![(changed_key(&task), version)]) {
+            let note = format!("the changed-file record of {task} was not deleted: {error}");
+            skipped.push(note.clone());
+            report.seams.notes.push(note);
+        }
+    }
     // Each fan the plan started is marked by a swap before the record and before its dispatch:
     // a pass that dies after the mark leaves the indexes `dispatched`, which the driver's grace
     // rule recovers.
@@ -1550,6 +1580,7 @@ pub fn run_pass(
         fan_live,
         warm_tips,
         stops_fired: report.seams.stops_fired.clone(),
+        fix_waits: fix_pass.waits,
     };
     store
         .swap(vec![PassWrite {

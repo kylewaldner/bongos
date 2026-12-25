@@ -77,6 +77,7 @@ fn push(bench: &Bench, test: &str) -> Item {
                 &crate::queue_links::LinkTasks::default(),
                 "kim",
                 "2026-03-01T00:00:00Z".to_string(),
+                None,
             )
         })
         .unwrap()
@@ -95,6 +96,7 @@ fn queues(bench: &Bench, book: QueueBook) -> Queues {
         writer: bench.writer.clone(),
         book,
         secret_patterns: Vec::new(),
+        item_scrub: None,
         now: Arc::new(|| "2026-03-01T01:00:00Z".to_string()),
     })
 }

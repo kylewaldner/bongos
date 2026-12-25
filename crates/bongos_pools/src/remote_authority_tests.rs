@@ -648,6 +648,7 @@ fn desk_remote() -> (Arc<FakeRemote>, Arc<RemoteQueueStore>, RemoteQueues) {
 /// Item `seq` of `queue` with id `<queue>-<seq>`, open, pushed at `at`, changed by `change`.
 fn fix(queue: &str, seq: u64, at: &str, change: impl FnOnce(&mut Item)) -> Item {
     let mut item = Item {
+        scope: None,
         id: format!("{queue}-{seq}"),
         queue: queue.to_string(),
         seq,
@@ -800,6 +801,84 @@ async fn remote_links_two_engines_taking_at_once_never_take_one_item_or_a_fix_af
     let local = items(&bench.writer);
     assert_eq!(local.len(), 1);
     assert_eq!(local[0].id, "fixes-3");
+}
+
+/// A remote `fixes` record of item 1 (unplaced, pushed half an hour before `NOW`) and item 2
+/// (placed, pushed at `NOW`), a lane pulling it with `queues.fix_scope` set to `scope`; the remote once the lane picked.
+async fn scoped_remote(cx: &mut TestAppContext, scope: bool, reachable: bool) -> Arc<FakeRemote> {
+    let bench = LaneBench::new("p", &pulls_table(1, "before_picker", ""), &[]);
+    let book = book("p", FIXES);
+    let (remote, _desk, remotes) = desk_remote();
+    let pulls = register_linked(cx, &book, &remotes);
+    pulls.set_fix_scope(scope);
+    put_record(
+        &remote,
+        "fixes",
+        vec![
+            open(fix("fixes", 1, "2026-03-01T09:30:00Z", |_| {})),
+            open(fix("fixes", 2, NOW, |item| {
+                item.areas = vec!["editor".to_string()]
+            })),
+        ],
+    );
+    remote.set_unreachable(!reachable);
+    let _started = bench.start(cx).await;
+    remote
+}
+
+fn taken_ids(remote: &FakeRemote) -> Vec<String> {
+    record_of(remote, "fixes")
+        .items
+        .iter()
+        .filter(|item| item.holder.is_some())
+        .map(|item| item.item.id.clone())
+        .collect()
+}
+
+// Under a remote authority a placed item goes before an older unplaced one inside the grace.
+#[gpui::test]
+async fn remote_fix_scope_on_takes_the_placed_fix_first(cx: &mut TestAppContext) {
+    let remote = scoped_remote(cx, true, true).await;
+    assert_eq!(taken_ids(&remote), ["fixes-2"]);
+}
+
+// With the setting off the older unplaced item goes first.
+#[gpui::test]
+async fn remote_fix_scope_off_takes_the_older_fix_first(cx: &mut TestAppContext) {
+    let remote = scoped_remote(cx, false, true).await;
+    assert_eq!(taken_ids(&remote), ["fixes-1"]);
+}
+
+// A queue that cannot be read takes nothing, under the setting as without it.
+#[gpui::test]
+async fn remote_fix_scope_on_with_the_queue_unreadable_takes_nothing(cx: &mut TestAppContext) {
+    let remote = scoped_remote(cx, true, false).await;
+    remote.set_unreachable(false);
+    assert!(taken_ids(&remote).is_empty());
+}
+
+// Of two queues, the one holding the placed item is pulled first.
+#[gpui::test]
+async fn remote_fix_scope_on_pulls_the_queue_with_the_placed_fix_first(cx: &mut TestAppContext) {
+    let bench = LaneBench::new("p", &queues_table(1, &["docs", "fixes"]), &[]);
+    let book = book("p", &two_queues());
+    let (remote, _desk, remotes) = desk_remote();
+    let pulls = register_linked(cx, &book, &remotes);
+    pulls.set_fix_scope(true);
+    put_record(
+        &remote,
+        "docs",
+        vec![open(fix("docs", 1, "2026-03-01T09:30:00Z", |_| {}))],
+    );
+    put_record(
+        &remote,
+        "fixes",
+        vec![open(fix("fixes", 1, NOW, |item| {
+            item.paths = vec!["a/**".to_string()]
+        }))],
+    );
+    let _started = bench.start(cx).await;
+    assert_eq!(taken_ids(&remote), ["fixes-1"]);
 }
 
 // The holds read no queue of their own: a pass over three free lanes reads the queue the links

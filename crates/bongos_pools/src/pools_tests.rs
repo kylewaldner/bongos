@@ -66,6 +66,7 @@ fn settings_defaults_match_the_design(cx: &mut TestAppContext) {
         assert_eq!(
             *QueuesSettings::get_global(cx),
             QueuesSettings {
+                fix_scope: true,
                 max_attempts: 3,
                 failures_kept: 10,
                 links: true,

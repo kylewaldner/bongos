@@ -1258,3 +1258,141 @@ fn a_pass_record_without_fired_keys_parses_and_serializes_as_before() {
     );
     assert_eq!(PassRecord::parse(&text), Some(with));
 }
+
+/// Seams whose fix pass names `stale` changed-file records, counting how often it was asked.
+struct StaleChanged {
+    stale: Vec<(String, String)>,
+    waits: Vec<String>,
+    asked: u32,
+}
+
+impl PassSeams for StaleChanged {
+    fn fix_pass(&mut self) -> FixPass {
+        self.asked += 1;
+        FixPass {
+            stale_changed: self.stale.clone(),
+            waits: self.waits.clone(),
+        }
+    }
+}
+
+fn changed_version(store: &FakeStore, task: &str) -> Option<String> {
+    store
+        .records
+        .borrow()
+        .get(&bongos_hosted_model::changed::changed_key(task))
+        .map(|stored| stored.version.clone())
+}
+
+// A finished task's record is deleted at the version the plan read, each alone: one that a newer
+// write replaced keeps the newer record. A report-only pass deletes nothing.
+#[test]
+fn a_stale_changed_record_is_deleted_at_its_version_and_never_by_a_report_only_pass() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    store.put(bongos_hosted_model::changed::changed_key("done"), "{}");
+    store.put(bongos_hosted_model::changed::changed_key("rewritten"), "{}");
+    let done = changed_version(&store, "done").unwrap();
+    let mut seams = StaleChanged {
+        stale: vec![
+            ("rewritten".to_string(), "an older version".to_string()),
+            ("done".to_string(), done.clone()),
+        ],
+        asked: 0,
+        waits: Vec::new(),
+    };
+    let mut opts = options(settings(&[("build", 1)], true), &["build"]);
+    opts.report_only = true;
+    run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert_eq!(seams.asked, 0);
+    assert_eq!(changed_version(&store, "done"), Some(done));
+
+    opts.report_only = false;
+    let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert_eq!(changed_version(&store, "done"), None);
+    assert!(changed_version(&store, "rewritten").is_some());
+    assert!(
+        report
+            .seams
+            .notes
+            .iter()
+            .any(|note| note.starts_with("the changed-file record of rewritten was not deleted")),
+        "{:?}",
+        report.seams.notes
+    );
+}
+
+// A delete that fails is noted, the record stays, and the next pass deletes it.
+#[test]
+fn a_failed_changed_record_delete_is_noted_and_retried_next_pass() {
+    let forge = forge();
+    let mut store = verified_store(&forge, &["build"]);
+    store.put(bongos_hosted_model::changed::changed_key("done"), "{}");
+    let version = changed_version(&store, "done").unwrap();
+    let mut seams = StaleChanged {
+        stale: vec![("done".to_string(), version)],
+        asked: 0,
+        waits: Vec::new(),
+    };
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    store.fail_delete = true;
+    let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert!(changed_version(&store, "done").is_some());
+    let note = "the changed-file record of done was not deleted: the remote cannot be reached";
+    assert!(
+        report.seams.notes.iter().any(|seen| seen == note),
+        "{:?}",
+        report.seams.notes
+    );
+    assert!(
+        store
+            .pass_record()
+            .unwrap()
+            .skipped
+            .iter()
+            .any(|seen| seen == note)
+    );
+
+    store.fail_delete = false;
+    let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert_eq!(changed_version(&store, "done"), None);
+    assert!(!report.seams.notes.iter().any(|seen| seen == note));
+}
+
+#[test]
+fn a_pass_record_without_fix_waits_reads_and_one_with_them_round_trips() {
+    let old = "at = 5\nstarted = []\npending = []\ngave_back = []\ncanceled = []\nskipped = []\n";
+    let record = PassRecord::parse(old).expect("an older record parses");
+    assert!(record.fix_waits.is_empty());
+    assert_eq!(record.to_toml_string(), old, "no field without waits");
+
+    let wait = "fixes#3 waits: waits for task group Invoice export (area billing)";
+    let with = PassRecord {
+        fix_waits: vec![wait.into()],
+        ..record
+    };
+    assert_eq!(PassRecord::parse(&with.to_toml_string()), Some(with));
+}
+
+#[test]
+fn a_pass_writes_the_waits_of_its_fix_pass_into_its_record() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let wait = "fixes#3 waits: waits for task group Invoice export (area billing)";
+    let mut seams = StaleChanged {
+        stale: Vec::new(),
+        asked: 0,
+        waits: vec![wait.to_string()],
+    };
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert_eq!(report.record.unwrap().fix_waits, vec![wait.to_string()]);
+    assert_eq!(
+        store.pass_record().unwrap().fix_waits,
+        vec![wait.to_string()]
+    );
+
+    seams.waits.clear();
+    run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert!(store.pass_record().unwrap().fix_waits.is_empty());
+}

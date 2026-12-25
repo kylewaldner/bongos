@@ -58,6 +58,8 @@ pub struct QueuesSettings {
     pub failures_kept: u32,
     /// Whether queue items link to each other and to what they were made from.
     pub links: bool,
+    /// Whether a fix carries a note of the scope it was filed for.
+    pub fix_scope: bool,
 }
 
 impl Settings for QueuesSettings {
@@ -67,6 +69,7 @@ impl Settings for QueuesSettings {
             max_attempts: queues.max_attempts.expect(DEFINED),
             failures_kept: queues.failures_kept.expect(DEFINED),
             links: queues.links.expect(DEFINED),
+            fix_scope: queues.fix_scope.expect(DEFINED),
         }
     }
 }

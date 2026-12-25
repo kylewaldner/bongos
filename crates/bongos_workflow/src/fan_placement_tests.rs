@@ -1635,6 +1635,127 @@ fn a_local_auto_fan_is_the_smaller_of_its_max_and_the_setting() {
     }
 }
 
+/// The width chosen for a sized fan over `items` with `free` slots (none: no seam answer).
+fn sized_width(items: Value, free: Option<u32>, min_max: &str, limit: u32) -> Vec<u32> {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = free;
+    let text = auto(&format!("{min_max}, size = \"items\""));
+    let limits = Limits {
+        fan_out_width: limit,
+        ..Limits::default()
+    };
+    let mut runner = runner();
+    runner.script("split", json!({ "items": items }));
+    let mut runtime = Runtime::new(limits, runner);
+    if free.is_some() {
+        runtime.set_fan_placement(Box::new(placement));
+    }
+    runtime.add(spec(temp.path(), &text)).unwrap();
+    settle(&mut runtime);
+    chosen(&events(&runtime))
+}
+
+#[test]
+fn a_sized_fan_is_as_wide_as_its_work_when_free_slots_allow() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(8);
+    let text = auto("min_width = 1, max_width = 12, size = \"items\"");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+
+    assert_eq!(chosen(&events(&runtime)), vec![3]);
+    let seam = placement.seam();
+    let expected: Vec<Value> = (1..=3)
+        .map(|shard| json!({ "shard": shard, "of": 3 }))
+        .collect();
+    assert_eq!(seam.specs[0].items, expected);
+}
+
+#[test]
+fn a_sized_fan_is_capped_by_free_slots_and_floored_by_min_width() {
+    let _limit = LimitGuard::none();
+    let items = json!(["a", "b", "c"]);
+    assert_eq!(
+        sized_width(items.clone(), Some(2), "min_width = 2, max_width = 8", 8),
+        vec![2]
+    );
+    assert_eq!(
+        sized_width(items.clone(), Some(1), "min_width = 2, max_width = 8", 8),
+        vec![2]
+    );
+    assert_eq!(
+        sized_width(items, Some(8), "min_width = 1, max_width = 2", 8),
+        vec![2]
+    );
+}
+
+#[test]
+fn a_sized_fan_over_an_empty_list_is_min_width() {
+    let _limit = LimitGuard::none();
+    assert_eq!(
+        sized_width(json!([]), Some(8), "min_width = 2, max_width = 8", 8),
+        vec![2]
+    );
+}
+
+#[test]
+fn a_local_sized_fan_is_clamped_need_against_the_setting() {
+    let _limit = LimitGuard::none();
+    let items = json!(["a", "b", "c"]);
+    for (local, min_max, expected) in [
+        (8u32, "min_width = 1, max_width = 8", 3u32),
+        (2, "min_width = 1, max_width = 8", 2),
+        (2, "min_width = 3, max_width = 8", 3),
+        (8, "min_width = 1, max_width = 2", 2),
+    ] {
+        assert_eq!(
+            sized_width(items.clone(), None, min_max, local),
+            vec![expected],
+            "{local} {min_max}"
+        );
+    }
+}
+
+#[test]
+fn a_resumed_sized_fan_keeps_its_width() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(8);
+    let text = auto("min_width = 1, max_width = 12, size = \"items\"");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+    runtime.quit();
+    drop(runtime);
+
+    placement.seam().width = Some(1);
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    reloaded.set_fan_placement(Box::new(placement.clone()));
+    reloaded.load(spec(temp.path(), &text)).unwrap();
+    settle(&mut reloaded);
+
+    assert_eq!(chosen(&events(&reloaded)), vec![3]);
+    assert_eq!(placement.seam().asks.len(), 1);
+}
+
+#[test]
+fn an_unsized_fan_keeps_the_local_width_unclamped() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let text = auto("min_width = 6, max_width = 8");
+    let limits = Limits {
+        fan_out_width: 4,
+        ..Limits::default()
+    };
+    let mut runtime = Runtime::new(limits, runner());
+    runtime.add(spec(temp.path(), &text)).unwrap();
+    settle(&mut runtime);
+    assert_eq!(chosen(&events(&runtime)), vec![4]);
+}
+
 #[test]
 fn a_local_auto_fan_result_holds_its_items_under_the_over_name() {
     let _limit = LimitGuard::none();

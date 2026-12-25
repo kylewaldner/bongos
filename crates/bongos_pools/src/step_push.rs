@@ -21,7 +21,7 @@ use gpui::{App, Task};
 use settings::Settings as _;
 
 use crate::flaky_queue::{FlakyQueuesFor, app_queues};
-use crate::queue_links::Links;
+use crate::queue_links::{Links, given_scope};
 
 /// Pushes the items of workflow steps onto queues.
 pub struct PoolsQueuePush {
@@ -72,10 +72,12 @@ impl QueuePushSink for PoolsQueuePush {
         };
         cx.foreground_executor().spawn(async move {
             let links = Links {
+                scope: given_scope(&request.areas, &request.paths),
+                areas: request.areas,
+                paths: request.paths,
                 before: request.before,
                 after: request.after,
                 stopped: false,
-                ..Links::default()
             };
             let pushed = queues
                 .push_shared_folding(

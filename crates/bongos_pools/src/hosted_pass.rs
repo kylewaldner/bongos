@@ -690,6 +690,18 @@ pub fn pass_triggers(
     stops: crate::trigger_stops::StopGate,
     background: &gpui::BackgroundExecutor,
 ) -> PassTriggers {
+    pass_triggers_with_store(request, limits, remotes, secret_patterns, stops, background).0
+}
+
+/// [`pass_triggers`], and the remote queue store its pushes go through.
+fn pass_triggers_with_store(
+    request: PassTriggersRequest,
+    limits: TriggerLimits,
+    remotes: BTreeMap<String, PushRemote>,
+    secret_patterns: Vec<String>,
+    stops: crate::trigger_stops::StopGate,
+    background: &gpui::BackgroundExecutor,
+) -> (PassTriggers, Arc<RemoteQueueStore>) {
     let decls = bongos_pools_model::parse_triggers(&request.triggers_text)
         .map(|parsed| parsed.decls)
         .unwrap_or_default();
@@ -722,7 +734,8 @@ pub fn pass_triggers(
         tasks: request.tasks.iter().map(|task| task.id.clone()).collect(),
         secret_patterns,
     };
-    PassTriggers {
+    let store = queues.clone();
+    let triggers = PassTriggers {
         sweep: Box::new(PassSweep {
             project: request.project,
             decls: Arc::new(decls),
@@ -742,7 +755,8 @@ pub fn pass_triggers(
             queues,
             checks,
         }),
-    }
+    };
+    (triggers, store)
 }
 
 /// The gate the pass of `request` files its own failed trigger runs through:
@@ -798,14 +812,16 @@ pub fn install(cx: &mut App) {
                 })
                 .collect();
             let stops = pass_stop_gate(&request, cx);
-            Some(pass_triggers(
+            let (triggers, store) = pass_triggers_with_store(
                 request,
                 limits,
                 remotes,
                 secret_patterns,
                 stops,
                 cx.background_executor(),
-            ))
+            );
+            crate::remote_queues::follow_item_scrub(&store, cx);
+            Some(triggers)
         }),
         cx,
     );
@@ -850,15 +866,32 @@ pub fn install(cx: &mut App) {
         cx,
     );
     bongos_lanes::github_host::set_pass_queues(
-        std::rc::Rc::new(|table, kinds, healing, cx| {
-            let links = crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
-            bongos_lanes::github_host::PassQueueNames {
-                links: pass_queues(links, table, kinds),
-                fix: fix_pass_queue(healing),
-            }
-        }),
+        std::rc::Rc::new(|table, kinds, healing, cx| pass_queue_names(table, kinds, healing, cx)),
         cx,
     );
+    bongos_lanes::github_host::set_changed_records(std::rc::Rc::new(changed_records), cx);
+}
+
+/// Whether a give-back writes the changed-file records of the tasks it pushed: `queues.fix_scope`.
+pub(crate) fn changed_records(cx: &gpui::App) -> bool {
+    crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope)
+}
+
+/// The queues the dispatcher pass reads and the settings it follows, from the settings in `cx`.
+pub(crate) fn pass_queue_names(
+    table: &bongos_lanes_model::LaneTable,
+    kinds: &[String],
+    healing: &bongos_hosted_model::SelfHealing,
+    cx: &gpui::App,
+) -> bongos_lanes::github_host::PassQueueNames {
+    let settings = crate::QueuesSettings::try_get(cx);
+    let links = settings.is_some_and(|settings| settings.links);
+    let fix_scope = settings.is_some_and(|settings| settings.fix_scope);
+    bongos_lanes::github_host::PassQueueNames {
+        links: pass_queues(links, table, kinds),
+        fix: fix_pass_queue(healing),
+        fix_scope,
+    }
 }
 
 /// The queues whose records the hosted dispatcher pass reads for the links of their fixes: every

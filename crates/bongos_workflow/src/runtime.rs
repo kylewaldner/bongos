@@ -72,9 +72,10 @@ use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::state_doc::FrozenBranch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
-    CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure,
-    FailureReason, LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait, Reply,
-    ResumeWhy, RunState, StopOptions, Tokens, WaitAction, WaitKey, record, replay, scheduler,
+    Budget, CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event,
+    Failure, FailureReason, LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait,
+    Reply, ResumeWhy, RunState, StopOptions, Tokens, WaitAction, WaitKey, Work, fan_width, record,
+    replay, scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -3148,8 +3149,9 @@ impl<R: Runner> Runtime<R> {
                 max,
                 local,
                 spread,
+                work,
                 over,
-            } => self.choose_width(index, fan, (min, max, local), spread, over),
+            } => self.choose_width(index, fan, (min, max, local), spread, work, over),
         }
         (true, true)
     }
@@ -3163,6 +3165,7 @@ impl<R: Runner> Runtime<R> {
         fan: NodeKey,
         bounds: (u32, u32, u32),
         spread: bool,
+        work: Option<Work>,
         over: String,
     ) {
         let (min, max, local) = bounds;
@@ -3187,10 +3190,11 @@ impl<R: Runner> Runtime<R> {
         } else {
             None
         };
-        let width = match asked {
-            Some(width) => fan_placement::clamp_width(width, min, max),
-            None => local,
+        let budget = match asked {
+            Some(free) => Budget::Free(free),
+            None => Budget::Local(local),
         };
+        let width = fan_width(min, max, budget, work);
         self.runs[index].append(Event::FanWidthChosen {
             fan,
             width,

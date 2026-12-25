@@ -238,6 +238,30 @@ async fn the_links_are_passed_expanded_and_the_unattended_flag_is_the_runs(
 }
 
 #[gpui::test]
+async fn the_areas_and_paths_are_passed_as_given(cx: &mut TestAppContext) {
+    let world = World::new(cx);
+    world
+        .start(
+            r#"queue = "work", areas = ["editor", "{{inputs.title}}"], paths = ["src/bell.rs"]"#,
+            false,
+        )
+        .unwrap();
+    world.push(cx).expect("pushes");
+    let request = world.only_request();
+    assert_eq!(request.areas, ["editor", "fix the bell"]);
+    assert_eq!(request.paths, ["src/bell.rs"]);
+
+    for with in [
+        r#"queue = "work", areas = "editor""#,
+        r#"queue = "work", paths = [1]"#,
+    ] {
+        let failure = world.start(with, false).expect_err(with);
+        assert_eq!(failure.reason, FailureReason::ProgramResultInvalid);
+    }
+    assert_eq!(world.sink.requests.lock().unwrap().len(), 1);
+}
+
+#[gpui::test]
 async fn a_folded_receipt_is_a_duplicate_and_an_added_one_is_not(cx: &mut TestAppContext) {
     let world = World::new(cx);
     world.answer(Ok(StepPushReceipt::Folded {

@@ -47,6 +47,7 @@ fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 fn item(seq: u64, state: ItemState) -> Item {
     Item {
+        scope: None,
         id: format!("id-{seq}"),
         queue: "fixes".to_string(),
         seq,

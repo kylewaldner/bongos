@@ -186,6 +186,17 @@ pub fn add_usage_limits(doc: &mut Value, limit: &dyn Fn(&str) -> Option<Option<u
     }
 }
 
+/// The key of the document's list of the open fixes that wait, a line each.
+pub const FIX_WAITS_KEY: &str = "fix_waits";
+
+/// Adds [`FIX_WAITS_KEY`] to `doc` with `lines`, only when there are some.
+pub fn add_fix_waits(doc: &mut Value, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    doc[FIX_WAITS_KEY] = json!(lines);
+}
+
 /// The key a lane entry carries while its run gives its task back: `{ "class": <end class
 /// word>, "reason": <text> }`. A lane whose run does not has no such key.
 pub use bongos_hosted::job::GIVE_BACK_KEY;
@@ -336,6 +347,19 @@ mod tests {
         });
         assert_eq!(doc["lanes"][0][USAGE_LIMIT_KEY]["until"], 1_200);
         assert!(doc["lanes"][1].get(USAGE_LIMIT_KEY).is_none());
+    }
+
+    #[test]
+    fn waiting_fixes_are_listed_under_fix_waits_only_when_there_are_some() {
+        let mut doc = status_doc(&status(), &facts(None));
+        let before = doc.clone();
+        add_fix_waits(&mut doc, &[]);
+        assert_eq!(doc, before);
+        assert!(doc.get(FIX_WAITS_KEY).is_none());
+
+        let line = "fixes#3 waits: waits for task group Invoice export (area billing)";
+        add_fix_waits(&mut doc, &[line.to_string()]);
+        assert_eq!(doc[FIX_WAITS_KEY], json!([line]));
     }
 
     #[test]

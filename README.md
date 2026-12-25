@@ -1404,7 +1404,8 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   `pool: release`, `pool: dump`, `hook: show`). Settings, user level: `pools` (`enabled` true,
   `machine_store_dir`, `poll_interval_ms` 1000, `lock_timeout_seconds` 10, `mixed_head_seconds` 60,
   `guard_interval_seconds` 5, `guard_settle_seconds` 5, `guard_script_timeout_seconds` 30, `max_hold`
-  none), `queues` (`max_attempts` 3, `failures_kept` 10, `links` true), `triggers` (`keep_host_alive` false,
+  none), `queues` (`max_attempts` 3, `failures_kept` 10, `links` true, `fix_scope` true, see Fix item
+  areas), `triggers` (`keep_host_alive` false,
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
 - **Fix queue links.** A queue item (a fix) can be linked to tasks and to other items of its own
@@ -1434,6 +1435,51 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   from the declarations after the link was made. Close the item to release it. Update warning: old
   versions ignore links, so a rolling update across machines or lanes that run different versions
   runs linked fixes out of order. Stop and restart every lane and host together (a full restart).
+
+### Fix item areas
+
+A fix item carries the area tags and path globs it touches, so it waits for the work in flight
+that it would collide with and for nothing else. The user setting `queues.fix_scope` (on by
+default) turns this on; with it off no area is derived from a task or changed files, pulls take fixes oldest
+first, no path waits apply and hosted jobs record no changed files. A push still stores a note (the
+areas given, or `none were given`). The push fields and the scrub below work either way.
+
+- **The rule.** One rule places every fix, whoever files it. Areas or paths given by the filer win
+  whole: `bongos queue push fixes --field reason=... --areas billing --paths 'crates/billing/**'`,
+  `with = { areas = [...], paths = [...] }` on a `queue-push` node, or `areas` and `paths` in the
+  agent tool's push. Nothing is derived or merged with them. When none are given, they are derived:
+  the areas are those of the task the failure belongs to (its own and its parents'), and the paths
+  are the `key_inputs` of the failing check. A self-healing stop names its task, a flaky-test
+  sighting its task and check, and a failed trigger run its task (most have none). When neither is
+  known the fix carries no areas. At most 64 areas and 256 paths are kept; the note counts the
+  rest.
+- **The note.** The fix keeps a note of where its lists came from, shown on its queue row: `areas
+  given`, `areas derived from task Invoice export; paths from the inputs of check unit-tests`, or
+  `no areas: ` and why (`the filer did not know them`, `none were given`, `the task graph could not
+  be read`). Two pushes that fold into one item (`dedupe`) keep the first note.
+- **Unplaced fixes.** A fix with neither areas nor paths is unplaced. It never waits for a task
+  group, and it does not start ahead of a fix that has areas or paths until it has waited one aging
+  period (`caps.aging_minutes` of `github.toml` on a hosted pass, 60 minutes for local lanes); then
+  it goes by age. With every fix unplaced the order is oldest first, as before.
+- **Waiting for a group.** A fix waits while a started task group that is not finished has a leaf
+  in one of its areas, and says so (`fixes#3 waits: waits for task group Invoice export (area
+  billing)`). `bongos lanes status` lists these lines under `fix`, and `fix_waits` in `--json`
+  (for a project run on GitHub it does not list waits caused by other jobs' groups);
+  `github status` shows the last pass's, and `fix_waits` in `--json`.
+- **Path waits.** After a hosted job pushes a task's branch it records the files the branch changed
+  since its merge base with the default branch (`hosted/changed-<task>`, at most 2000 names; a
+  longer list meets every path). A fix with paths waits for a started group whose leaves' records
+  name a file one of its globs matches (`(path crates/billing/**)`); until a group has a record the
+  line says `paths not checked against task group <name>: no changed files recorded yet`. The
+  dispatcher's pass deletes the records of tasks that finished or left the graph. Local lanes do not
+  check paths.
+- **Parked groups.** A group whose every open leaf is parked or halted holds no fix, however wide
+  the fix's areas. A fix whose areas were derived from a task never waits for a group that shares a
+  leaf with that task: it is the fix of that task. A fix with given areas waits for any group they
+  meet.
+- **Secrets.** On a hosted job every field, area, path and note of a queue item is scrubbed of the
+  job's secrets before it is written, so a pushed path that holds a token is stored with `<secret>`
+  in its place. Repository names stay.
 
 ## Unattended runs
 
@@ -2026,6 +2072,18 @@ as if they had run in the run.
   runs inside its run. On your own machine, or wherever no placement is installed (local
   authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
   fan-out does.
+- **Sizing a fan by its work.** A fan with `width = "auto"` (see Hosted job budget) can also say how
+  much work it has: `size` names an output field of the fan's source node, a list (its length
+  counts) or a whole number, and `min_per_branch` (at least 1, default 1, needs `size`) is how many
+  units one branch takes. The width is then the work's need, `ceil(count / min_per_branch)`, capped
+  by the jobs free (or, on your own machine, by `workflows.fan_out_width`) and kept between
+  `min_width` and `max_width`. A count of zero, an empty list or a field that is not a whole
+  number gives `min_width`. `fan_out = { over = "shards", to = "test", width = "auto", min_width = 2,
+  max_width = 8, size = "crates", spread = true }` over three crates with eight jobs free runs three
+  branches, `{ shard = 1, of = 3 }` to `{ shard = 3, of = 3 }`; the width is chosen once, so a resumed
+  run keeps it, and the same inputs always split the same. Both keys need `width = "auto"`; `size`
+  must name a list or number field. Neither is protected, since they only narrow a fan below
+  `max_width`.
 
 #### Spreading checks and programs
 
@@ -2153,8 +2211,12 @@ start all at once or not at all, as before.
 - **Areas on fixes.** `bongos queue push fixes --field reason=... --areas billing --paths
   'crates/billing/**'` stores area tags and path globs on the item. While a started task group
   with a leaf in one of those areas has not finished, the fix waits and says so (`waits for task
-  Invoice export (area billing)`); once every open leaf of the group is parked, or it is done, the
-  fix starts. A hosted pass does not check paths and says `paths not checked here`.
+  group Invoice export (area billing)`); once every open leaf of the group is parked, or it is
+  done, the fix starts. A hosted pass checks paths against the files a group's leaves pushed
+  (`hosted/changed-<task>`) only with `queues.fix_scope` on, and otherwise says `paths not checked
+  here`; with it on and no record yet for a group it says `paths not checked against task group
+  <name>: no changed files recorded yet`. A fix whose areas were derived from a task never waits
+  for a group sharing a leaf with that task.
 - **Dead holds.** A pool hold of a hosted job that died (no live or queued run of its slot and no
   start within `timing.start_grace_minutes`, or a newer run in that slot) is released by the
   dispatcher's health step with `health_actions` and `github_lanes.job_budget` on, in one swap with a record

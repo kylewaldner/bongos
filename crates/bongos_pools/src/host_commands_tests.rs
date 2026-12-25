@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_engine_host::{EngineAccess, HostCommands};
+use bongos_pools_model::scope::ScopeSource;
 use bongos_pools_model::{ItemState, PoolKind};
 use bongos_project_repo::StateWriter;
 use bongos_workflow::RunStatus;
@@ -124,6 +125,18 @@ fn a_push_stores_its_areas_and_its_paths() {
     let stored = items(&writer);
     assert_eq!(stored[0].areas, ["editor", "ui"]);
     assert_eq!(stored[0].paths, ["crates/foo/**"]);
+    assert_eq!(stored[0].scope, Some(ScopeSource::Given));
+    assert_eq!(stored[0].scope.as_ref().unwrap().to_string(), "areas given");
+    // A push that names neither list notes that none were given.
+    push(&queues, "y", None, false);
+    let stored = items(&writer);
+    assert!(stored[1].areas.is_empty() && stored[1].paths.is_empty());
+    assert_eq!(
+        stored[1].scope,
+        Some(ScopeSource::Unknown {
+            why: "none were given".to_string()
+        })
+    );
     let sent: QueueCommand = serde_json::from_value(json!({
         "verb": "push", "queue": "fixes", "areas": ["a"], "paths": ["p/**"],
     }))
@@ -977,6 +990,71 @@ async fn the_commands_are_served_under_the_singular_namespaces(cx: &mut TestAppC
         .read(|read| crate::queues::read_all_items(&read.kv(bongos_pools_model::QUEUES_NAMESPACE)))
         .unwrap();
     assert_eq!(items.len(), 1, "a refused push writes nothing");
+}
+
+const CHECKED_PROJECT: &str = r#"
+[[landing.checks]]
+name = "unit"
+run = { check = { name = "unit", run = "unit.sh", key_inputs = ["Cargo.lock", "app/a.toml"] } }
+"#;
+
+// The app's queues of a project (those the flaky sightings are filed through) read its check
+// declarations from the definitions its pools run from, fresh on each read, with the fix scope on
+// by default: a sighting's check gives its key inputs as paths.
+#[gpui::test]
+async fn the_app_queues_read_check_inputs_from_the_pools_definitions(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let machine = TempDir::new().unwrap();
+    let repo = project_with(root.path(), &[(QUEUES_FILE, FIXES)]).await;
+    use_pools_settings(cx, machine.path(), &repo);
+    let world = World::new();
+    let project = world.project(cx, "p", host(1), vec![], vec![]);
+    let definitions = TempDir::new().unwrap();
+    let project_file = definitions
+        .path()
+        .join(bongos_project_repo_model::layout::PROJECT_FILE);
+    std::fs::write(&project_file, CHECKED_PROJECT).unwrap();
+    project
+        .broker
+        .set_definitions(Some(definitions.path().to_path_buf()), None);
+    let checks = crate::PoolsForChecks::new();
+    checks.insert(project.broker);
+    cx.update(|cx| {
+        crate::QueuesSettings::register(cx);
+        cx.set_global(crate::Registration {
+            queues: Some(book("p", FIXES)),
+            checks: Some(checks.clone()),
+            ..Default::default()
+        });
+    });
+
+    let queues = cx
+        .update(|cx| crate::host_commands::queues_of("p", cx))
+        .expect("the project's queues");
+    assert!(queues.fix_scope_on(), "queues.fix_scope is on by default");
+    let facts = queues.scope_facts();
+    let unit = facts.check("unit").expect("the declared check");
+    assert_eq!(unit.paths, ["Cargo.lock", "app/a.toml"]);
+    assert!(facts.check("lint").is_none());
+
+    // The file is read on each call: a check declared since is known to the same queues.
+    std::fs::write(
+        &project_file,
+        CHECKED_PROJECT.replace("\"unit\"", "\"lint\""),
+    )
+    .unwrap();
+    assert_eq!(
+        facts.check("lint").expect("the check declared since").paths,
+        ["Cargo.lock", "app/a.toml"]
+    );
+
+    // A project whose pools are not open has no check declarations.
+    checks.remove("p");
+    let queues = cx
+        .update(|cx| crate::host_commands::queues_of("p", cx))
+        .unwrap();
+    assert!(queues.scope_facts().check("lint").is_none());
 }
 
 fn healing_of(

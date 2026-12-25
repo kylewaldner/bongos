@@ -289,6 +289,7 @@ fn a_record_round_trips_an_item_with_links() {
         added: stamp.clone(),
     };
     let item = Item {
+        scope: None,
         id: "0190item".to_string(),
         queue: QUEUE.to_string(),
         seq: 1,
@@ -488,6 +489,7 @@ async fn a_failed_take_planned_swap_takes_nothing(_cx: &mut TestAppContext) {
 #[test]
 fn a_record_round_trips_an_item_with_healing() {
     let mut item = Item {
+        scope: None,
         id: "0190item".to_string(),
         queue: QUEUE.to_string(),
         seq: 1,
@@ -1517,6 +1519,7 @@ async fn a_remote_reopen_through_the_queues_owes_the_exhaustion_notice(_cx: &mut
             "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { title = { type = \"text\" } }\nmax_attempts = 1\n",
         ),
         secret_patterns: Vec::new(),
+        item_scrub: None,
         now: crate::queues_tests::clock(),
     })
     .with_remote(Some(desk.clone()));

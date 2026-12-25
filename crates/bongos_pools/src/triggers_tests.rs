@@ -292,6 +292,8 @@ pub(crate) struct TestTriggerHost {
     pub(crate) push_remotes: RefCell<BTreeMap<String, crate::trigger_push::PushRemote>>,
     /// How many times a push trigger asked for a repository's remote.
     pub(crate) push_asked: Cell<u32>,
+    /// The scrub of an item's text this host's app has; none by default, as on the desktop.
+    pub(crate) item_scrub: RefCell<Option<Arc<dyn bongos_pools_model::ItemScrub>>>,
 }
 
 impl TestTriggerHost {
@@ -306,6 +308,7 @@ impl TestTriggerHost {
             sent: RefCell::default(),
             push_remotes: RefCell::default(),
             push_asked: Cell::new(0),
+            item_scrub: RefCell::default(),
         }
     }
 }
@@ -320,6 +323,10 @@ impl TriggerHost for TestTriggerHost {
 
     fn project_unattended(&self, _cx: &App) -> bool {
         self.unattended.get()
+    }
+
+    fn item_scrub(&self, _cx: &App) -> Option<Arc<dyn bongos_pools_model::ItemScrub>> {
+        self.item_scrub.borrow().clone()
     }
 
     fn push_remote(&self, repository: &str, _cx: &App) -> Option<crate::trigger_push::PushRemote> {
