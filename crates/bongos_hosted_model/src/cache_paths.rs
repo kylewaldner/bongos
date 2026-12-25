@@ -28,7 +28,7 @@ impl Roots {
     pub fn all(&self) -> Vec<String> {
         let mut roots: Vec<String> = std::iter::once(&self.home)
             .chain(self.workspace.iter())
-            .filter(|root| root.starts_with('/'))
+            .filter(|root| root.starts_with('/') && !has_parent_component(root))
             .map(|root| normalize_absolute(root))
             .filter(|root| root != "/")
             .collect();
@@ -74,6 +74,11 @@ pub fn is_under(path: &str, root: &str) -> bool {
         || path
             .strip_prefix(root)
             .is_some_and(|rest| root.ends_with('/') || rest.starts_with('/'))
+}
+
+/// Whether `path` has a `..` component.
+pub fn has_parent_component(path: &str) -> bool {
+    path.split('/').any(|part| part == "..")
 }
 
 /// `path` with empty and `.` components dropped, keeping a leading slash.

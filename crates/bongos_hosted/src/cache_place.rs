@@ -16,8 +16,8 @@
 //! [`KeyRequest`] of the profile ([`answer_of`](crate::cache_words::answer_of)), and the calling
 //! process places the paths of the `n`-th keyed cache (the same `n` as `key-<n>`) with its own
 //! environment and file system. `placed=true` is appended to the file named by
-//! [`OUTPUT_ENV`] only when at least one path exists and every path was placed; otherwise nothing is written, so a restore
-//! that depends on it is skipped. Each refusal logs `cache `<name>`: path `<path>` refused: <why>`.
+//! [`OUTPUT_ENV`] only when at least one path exists and every path was placed; otherwise
+//! nothing is written, so a restore that depends on it is skipped. Each refusal logs `cache `<name>`: path `<path>` refused: <why>`.
 //! Always exit 0.
 
 use std::fmt;
@@ -166,6 +166,9 @@ fn place_one(path: &str, roots: &Roots, base: Option<&str>, fs: &dyn Fs) -> Resu
             Some(_) => return Err(Reason::Confine(cache_paths::Refusal::OutsideRoots)),
             None => roots.workspace.as_ref().unwrap_or(&roots.home),
         };
+        if cache_paths::has_parent_component(base) {
+            return Err(Reason::Confine(cache_paths::Refusal::ParentComponent));
+        }
         let base = cache_paths::normalize_absolute(base);
         let base = base.trim_end_matches('/');
         match confined.as_str() {
@@ -184,6 +187,9 @@ fn place_one(path: &str, roots: &Roots, base: Option<&str>, fs: &dyn Fs) -> Resu
     }
     let below = absolute.get(root.len()..).unwrap_or_default();
     let parts: Vec<&str> = below.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.contains(&"..") {
+        return Err(Reason::Confine(cache_paths::Refusal::ParentComponent));
+    }
     for (at, part) in parts.iter().enumerate() {
         current.push(part);
         let last = at + 1 == parts.len();

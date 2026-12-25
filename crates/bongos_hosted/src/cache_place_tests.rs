@@ -338,6 +338,67 @@ fn an_empty_list_is_not_placed() {
 }
 
 #[test]
+fn a_base_with_a_parent_component_is_refused_and_nothing_is_created() {
+    let machine = Machine::new();
+    let base = format!("{}/../outside", machine.text("work"));
+    let placement = place_in(&paths(&["made"]), &machine.roots(), Some(&base), &StdFs);
+    assert_eq!(
+        placement.refused[0].1,
+        Reason::Confine(Refusal::ParentComponent)
+    );
+    assert!(!machine.path("outside/made").exists());
+}
+
+#[test]
+fn the_walk_refuses_a_parent_component_on_its_own() {
+    let fs = FakeFs::with(&["/h", "/w"]);
+    let roots = Roots {
+        home: "/h".to_string(),
+        workspace: Some("/w".to_string()),
+    };
+    // An absolute path whose text lies under a root but holds `..` creates nothing.
+    let placement = place(&paths(&["/w/a/../../etc"]), &roots, &fs);
+    assert_eq!(
+        placement.refused[0].1,
+        Reason::Confine(Refusal::ParentComponent)
+    );
+    assert!(fs.symlink_metadata(Path::new("/w/a")).is_err());
+}
+
+#[test]
+fn a_root_with_a_parent_component_is_dropped() {
+    let roots = Roots {
+        home: "/h/../etc".to_string(),
+        workspace: Some("/w".to_string()),
+    };
+    assert_eq!(roots.all(), vec!["/w".to_string()]);
+}
+
+#[test]
+fn run_cache_place_puts_a_relative_path_under_the_github_workspace() {
+    let machine = Machine::new();
+    std::fs::create_dir(machine.path("work/clone")).unwrap();
+    let env_vars = BTreeMap::from([
+        ("HOME".to_string(), machine.text("home")),
+        ("RUNNER_WORKSPACE".to_string(), machine.text("work")),
+        ("GITHUB_WORKSPACE".to_string(), machine.text("work/clone")),
+        ("GITHUB_OUTPUT".to_string(), machine.text("output")),
+    ]);
+    let env = |name: &str| env_vars.get(name).cloned();
+    let mut lines = Vec::new();
+    let code = run_cache_place(&request(paths(&["target"])), 0, &env, &StdFs, &mut |line| {
+        lines.push(line.to_string())
+    });
+    assert_eq!(code, 0);
+    assert!(lines.is_empty(), "{lines:?}");
+    assert!(machine.path("work/clone/target").is_dir());
+    assert_eq!(
+        std::fs::read_to_string(machine.path("output")).unwrap(),
+        "placed=true\n"
+    );
+}
+
+#[test]
 fn a_root_of_slash_is_not_a_root() {
     let roots = Roots {
         home: "/".to_string(),
