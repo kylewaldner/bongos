@@ -142,14 +142,6 @@ impl CheckRegistry {
         }
         self
     }
-
-    /// The parser of `kind`: a registered one, or the `script` kind this crate ships.
-    pub(crate) fn kind(&self, kind: &str) -> Option<CheckKindParser> {
-        self.kinds.get(kind).copied().or_else(|| {
-            (kind == crate::script_check::SCRIPT_KIND)
-                .then_some(crate::script_check::parse_script as CheckKindParser)
-        })
-    }
 }
 
 #[derive(Default)]

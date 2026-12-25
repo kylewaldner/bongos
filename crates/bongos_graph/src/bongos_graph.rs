@@ -52,7 +52,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
-use bongos_project_repo::{ApprovalHooks, LandingChecks, StateExporters};
+use bongos_project_repo::{
+    ApprovalHooks, CheckSettings, DefinitionRuleSet, LandingChecks, StateExporters,
+};
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_engine::start_hooks::TaskStartHooks;
 use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines, ValidationHooks};
@@ -73,6 +75,19 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// Whether graph edits are on now.
 pub fn is_on() -> bool {
     ON.load(Ordering::SeqCst)
+}
+
+/// Adds the names of the landing checks this crate registers and the `rebalance` amending check
+/// with its stamp path to `set`, whatever `settings` say: they are registered in every app.
+pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+    set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
+    set.add_check_name(review_checks::GRAPH_SETTINGS_CHECK);
+    set.add_check_name(repos_check::REPOSITORIES_CHECK);
+    let stamp = bongos_project_repo_model::RelPath::new(rebalance_check::stamp_path());
+    set.add_amending(
+        rebalance_check::REBALANCE_CHECK,
+        &stamp.into_iter().collect::<Vec<_>>(),
+    );
 }
 
 /// Registers the `graph_edits` settings, the approval hook of graph edits and the summary lines
