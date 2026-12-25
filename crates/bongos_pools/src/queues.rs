@@ -73,7 +73,7 @@ use crate::queue_links::{
     LINKS_OFF, LinkRefusal, LinkTasks, Links, TasksSource, add_links, link_refusal,
 };
 use crate::remote_queues::{QueueRecord, RemoteQueueStore};
-use crate::scope_facts::{GraphScopeFacts, ScopeFacts};
+use crate::scope_facts::{ChecksSource, GraphScopeFacts, ScopeFacts};
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
 pub const QUEUE_WORK: &str = "queue";
@@ -1631,6 +1631,8 @@ pub struct Queues {
     fix_scope_on: bool,
     /// The pick graph task links resolve against; with none only items can be linked.
     tasks: Option<TasksSource>,
+    /// The project's check declarations the default facts read; with none no check is known.
+    checks: Option<ChecksSource>,
     /// The facts system filers place a fix by; `None` is the graph of `tasks`.
     scope_facts: Option<Arc<dyn ScopeFacts>>,
     /// The stops an item folded into by a dedupe push keeps.
@@ -1647,6 +1649,7 @@ impl Queues {
             links_on: false,
             fix_scope_on: false,
             tasks: None,
+            checks: None,
             scope_facts: None,
             stops_kept: bongos_pools_model::STOPS_KEPT,
             limits: QueueLimits::default(),
@@ -1706,6 +1709,13 @@ impl Queues {
     /// only items can be linked.
     pub fn with_tasks(mut self, tasks: Option<TasksSource>) -> Queues {
         self.tasks = tasks;
+        self
+    }
+
+    /// Queues whose default scope facts read check declarations from the project text `checks`
+    /// gives; with none (the default) no check is known.
+    pub fn with_checks(mut self, checks: Option<ChecksSource>) -> Queues {
+        self.checks = checks;
         self
     }
 
@@ -2477,7 +2487,9 @@ impl Queues {
     pub fn scope_facts(&self) -> Arc<dyn ScopeFacts> {
         match &self.scope_facts {
             Some(facts) => facts.clone(),
-            None => Arc::new(GraphScopeFacts::new(self.tasks.clone())),
+            None => {
+                Arc::new(GraphScopeFacts::new(self.tasks.clone()).with_checks(self.checks.clone()))
+            }
         }
     }
 
