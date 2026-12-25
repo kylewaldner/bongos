@@ -407,6 +407,7 @@ impl RemoteQueueStore {
         let at = self.now_stamp();
         self.change(queue, "pushing onto", |record| {
             let mut item = Item {
+                scope: None,
                 id: id.to_string(),
                 queue: queue.to_string(),
                 seq: record.sequence,
@@ -678,6 +679,7 @@ impl RemoteQueueStore {
                     if item.state == ItemState::Exhausted && was != ItemState::Exhausted {
                         if rule.files_repair(item) {
                             let mut repair = Item {
+                                scope: None,
                                 id: bongos_work_model::new_id(),
                                 queue: item.queue.clone(),
                                 seq: sequence,

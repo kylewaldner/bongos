@@ -1082,6 +1082,7 @@ pub(crate) mod fix_queue_pass {
             // The queues the pass reads are the factory's: the fix queue while self-healing is on.
             let table = bongos_lanes_model::parse("schema = 1\n").unwrap();
             let names = PassQueueNames {
+                fix_scope: false,
                 links: pass_queues(false, &table, &[]),
                 fix: fix_pass_queue(&settings.self_healing),
             };

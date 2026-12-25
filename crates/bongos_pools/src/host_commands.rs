@@ -433,6 +433,7 @@ pub fn queue_reply(queues: &Queues, command: QueueCommand, may_attest: bool) -> 
                     fields,
                     unattended,
                     Links {
+                        scope: None,
                         before,
                         after,
                         stopped: false,
@@ -961,6 +962,7 @@ fn handle_queue(payload: Value, peer: &PeerIdentity, cx: &mut App) -> Result<Tas
                         fields,
                         unattended,
                         Links {
+                            scope: None,
                             before,
                             after,
                             stopped: false,

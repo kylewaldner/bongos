@@ -26,6 +26,7 @@ fn item(seq: u64, state: ItemState, before: &[&str]) -> Item {
         at: "t0".to_string(),
     };
     Item {
+        scope: None,
         id: format!("id-{seq}"),
         queue: "fixes".to_string(),
         seq,

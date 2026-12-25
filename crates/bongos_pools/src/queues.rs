@@ -1459,6 +1459,7 @@ pub(crate) fn push_folding_in(
     };
     let seq = last + 1;
     let mut item = Item {
+        scope: None,
         id: bongos_work_model::new_id(),
         queue: queue.to_string(),
         seq,
