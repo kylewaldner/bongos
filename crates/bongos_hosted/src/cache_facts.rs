@@ -1,7 +1,7 @@
 //! What `bongos profile verify` shows of each keyed cache: the key it has now and how many entries
 //! the workflow host holds under its name.
 //!
-//! The keys come from [`cache_words::keys_from_forge`], the computation `github cache-key` and the
+//! The keys come from [`cache_words::keys_from_forge_with`], the computation `github cache-key` and the
 //! warm job use, over the same [`KeyRequest`], repository token and `RepoRef`: there is no second
 //! key computation. The entries come from one `caches_list` of the workflow repository with the
 //! Actions credential ([`cache_words::actions_options`]); cache calls stay on the workflow
@@ -10,7 +10,9 @@
 
 use bongos_forge::{Forge, RepoRef};
 
-use crate::cache_words::{self, KeyFailure, KeyRequest};
+use crate::cache_words::{
+    self, KeyFailure, KeyRequest, ProcessToolRunner, SystemToolClock, ToolClock, ToolRunner,
+};
 
 /// What one keyed cache came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -38,6 +40,26 @@ pub fn cache_facts(
     workflow: Option<&RepoRef>,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<CacheFactRow> {
+    cache_facts_with(
+        forge,
+        request,
+        workflow,
+        env,
+        &ProcessToolRunner,
+        &SystemToolClock,
+    )
+}
+
+/// [`cache_facts`] with `runner` and `clock` running the caches' `key_toolchain` commands as
+/// `cache-key` runs them, so a toolchain cache shows the key a lane would use.
+pub fn cache_facts_with(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    workflow: Option<&RepoRef>,
+    env: &dyn Fn(&str) -> Option<String>,
+    runner: &dyn ToolRunner,
+    clock: &dyn ToolClock,
+) -> Vec<CacheFactRow> {
     let secrets: Vec<String> = request
         .warm
         .as_ref()
@@ -54,7 +76,8 @@ pub fn cache_facts(
         })
     };
     let call = cache_words::actions_options(env);
-    cache_words::keys_from_forge(forge, request, env)
+    let tools = cache_words::toolchain_of(request, env, runner, clock);
+    cache_words::keys_from_forge_with(forge, request, env, tools.as_ref())
         .into_iter()
         .map(|outcome| {
             let result = match outcome.keys {
