@@ -4308,6 +4308,7 @@ mod warm_seam {
                 writer: Some("warm".into()),
                 keep: None,
                 budget: CacheBudget::First,
+                key_toolchain: Vec::new(),
             }),
         }
     }

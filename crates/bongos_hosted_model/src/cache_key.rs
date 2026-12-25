@@ -4,6 +4,9 @@
 //! digits of the SHA-256 of its key lines: one `file <path> <git blob sha>` line per key file,
 //! sorted and joined with newlines. Only paths and blob shas enter a key, never an environment
 //! value, so the same tree gives the same key on every runner, in any order the files are listed.
+//! A cache with `key_toolchain` commands (under the cache limits setting) adds one
+//! `tool <command> <sha256 of its output>` line per command and names the toolchain in the key,
+//! `<namespace>t<12 hex>.<32 hex>` ([`key_with_tools`]); with no command the key is as above.
 //!
 //! [`restore_list`] is the prefixes a restore tries when the exact key is missing, [`parse`] reads
 //! a key back (and refuses every other shape, such as the older dash-joined keys), [`key_set`]
@@ -74,13 +77,84 @@ pub fn key<'a>(
     cache: &str,
     files: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> String {
+    key_with_tools(profile, cache, files, &[])
+}
+
+/// The SHA-256 of a toolchain command's output, in hex.
+pub fn output_sha(output: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(output))
+}
+
+/// The sorted `tool <command> <sha256>` lines of `tools`, as `(command, output sha)` pairs.
+fn tool_lines(tools: &[(String, String)]) -> Vec<String> {
+    let mut lines: Vec<String> = tools
+        .iter()
+        .map(|(command, sha)| format!("tool {command} {sha}"))
+        .collect();
+    lines.sort();
+    lines
+}
+
+/// The part of a namespace that names a toolchain: `<namespace>t<12 hex>.`, the hex the first
+/// [`KEY_SET_HEX`] digits of the SHA-256 of the tool lines joined with newlines. With no tool the
+/// namespace alone.
+pub fn toolchain_namespace(namespace: &str, tools: &[(String, String)]) -> String {
+    if tools.is_empty() {
+        return namespace.to_string();
+    }
+    let tag = sha256_hex(&tool_lines(tools).join("\n"));
+    format!("{namespace}t{}.", &tag[..KEY_SET_HEX])
+}
+
+/// The key of a cache from its key files and the outputs of its `key_toolchain` commands, as
+/// `(command, output sha)` pairs. The tool lines enter the hash beside the file lines, and the
+/// key is `<namespace>t<12 hex>.<32 hex>` ([`toolchain_namespace`]). With no tool it is [`key`].
+pub fn key_with_tools<'a>(
+    profile: &str,
+    cache: &str,
+    files: impl IntoIterator<Item = (&'a str, &'a str)>,
+    tools: &[(String, String)],
+) -> String {
     let mut lines: Vec<String> = files
         .into_iter()
         .map(|(path, blob)| format!("file {path} {blob}"))
         .collect();
+    lines.extend(tool_lines(tools));
     lines.sort();
     let hash = sha256_hex(&lines.join("\n"));
-    format!("{}{}", namespace(profile, cache), &hash[..KEY_HEX])
+    format!(
+        "{}{}",
+        toolchain_namespace(&namespace(profile, cache), tools),
+        &hash[..KEY_HEX]
+    )
+}
+
+/// The restore prefixes narrowed to one toolchain: a prefix under the cache's `namespace` moves
+/// under [`toolchain_namespace`], and any other prefix becomes that toolchain namespace, so neither
+/// the exact key nor a fallback crosses toolchains. With no tool the list as given.
+pub fn toolchain_restore(
+    namespace: &str,
+    restore: &[String],
+    tools: &[(String, String)],
+) -> Vec<String> {
+    if tools.is_empty() {
+        return restore.to_vec();
+    }
+    let own = toolchain_namespace(namespace, tools);
+    let mut out: Vec<String> = Vec::new();
+    for prefix in restore {
+        let narrowed = match prefix.strip_prefix(namespace) {
+            Some(rest) => format!("{own}{rest}"),
+            None => own.clone(),
+        };
+        if !out.contains(&narrowed) {
+            out.push(narrowed);
+        }
+    }
+    if out.is_empty() {
+        out.push(own);
+    }
+    out
 }
 
 /// The key of `cache` from a tree's blob shas by path: every `key_files` entry must be in
@@ -91,13 +165,36 @@ pub fn cache_key(
     cache: &Cache,
     blobs: &BTreeMap<String, String>,
 ) -> Result<String, KeyError> {
+    cache_key_with_tools(profile, cache, blobs, &[])
+}
+
+/// [`cache_key`] with the outputs of the cache's `key_toolchain` commands ([`key_with_tools`]).
+pub fn cache_key_with_tools(
+    profile: &str,
+    cache: &Cache,
+    blobs: &BTreeMap<String, String>,
+    tools: &[(String, String)],
+) -> Result<String, KeyError> {
+    Ok(key_with_tools(
+        profile,
+        &cache.name,
+        key_files(cache, blobs)?,
+        tools,
+    ))
+}
+
+/// The key files of `cache` in a tree, by path, as [`cache_key`] reads them.
+pub fn key_files<'a>(
+    cache: &Cache,
+    blobs: &'a BTreeMap<String, String>,
+) -> Result<BTreeMap<&'a str, &'a str>, KeyError> {
     let missing = |file: &str| KeyError::MissingFile {
         cache: cache.name.clone(),
         file: file.to_string(),
     };
     let mut files: BTreeMap<&str, &str> = BTreeMap::new();
     for file in &cache.key_files {
-        let blob = blobs.get(file).ok_or_else(|| missing(file))?;
+        let (file, blob) = blobs.get_key_value(file).ok_or_else(|| missing(file))?;
         files.insert(file, blob);
     }
     for folder in &cache.key_files_in {
@@ -120,7 +217,7 @@ pub fn cache_key(
             return Err(missing(folder));
         }
     }
-    Ok(key(profile, &cache.name, files))
+    Ok(files)
 }
 
 /// The prefixes a restore tries, in order: `restore_prefixes` with a leading `{cache}` expanded
@@ -147,22 +244,31 @@ fn is_name(part: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+fn is_hex(text: &str, len: usize) -> bool {
+    text.len() == len
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 /// Reads a key back into `(profile, cache, hash)`. Only `bongos.<profile>.<cache>.<32 hex>`
-/// with names of `[a-z0-9-]`, 1 to 64 characters, is a key.
+/// with names of `[a-z0-9-]`, 1 to 64 characters, is a key, and so is the same with a toolchain
+/// part `t<12 hex>.` before the hash ([`key_with_tools`]).
 pub fn parse(key: &str) -> Option<(&str, &str, &str)> {
     let rest = key.strip_prefix(KEY_PREFIX)?;
     let mut parts = rest.split('.');
     let profile = parts.next()?;
     let cache = parts.next()?;
-    let hash = parts.next()?;
+    let mut hash = parts.next()?;
+    if let Some(tag) = hash.strip_prefix('t')
+        && is_hex(tag, KEY_SET_HEX)
+    {
+        hash = parts.next()?;
+    }
     if parts.next().is_some() || !is_name(profile) || !is_name(cache) {
         return None;
     }
-    let hex = hash.len() == KEY_HEX
-        && hash
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
-    hex.then_some((profile, cache, hash))
+    is_hex(hash, KEY_HEX).then_some((profile, cache, hash))
 }
 
 /// The name of the keys of every keyed cache of one profile at once: the first 12 hex digits
