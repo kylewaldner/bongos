@@ -52,6 +52,12 @@ pub trait RunWorktrees: 'static {
     fn project_run(&self, _run: &str, _cx: &App) -> Option<ProjectRunTree> {
         None
     }
+    /// The project id of run `run` as the engine recorded it at the run's start, read without
+    /// the engine's lock on its runs, so a freeze the engine asks for inside its own tick may
+    /// call it; `None` for an unknown run.
+    fn project_of_run(&self, run: &str, cx: &App) -> Option<String> {
+        self.project_run(run, cx).map(|facts| facts.project)
+    }
     /// The name of the workflow run `run` runs; `None` for an unknown run.
     fn workflow_of(&self, _run: &str, _cx: &App) -> Option<String> {
         None
@@ -107,6 +113,10 @@ impl RunWorktrees for WorkflowRunWorktrees {
             repo: facts.repo,
             base: facts.base,
         })
+    }
+
+    fn project_of_run(&self, run: &str, cx: &App) -> Option<String> {
+        cx.try_global::<WorkflowEngine>()?.run_project_id(run)
     }
 
     fn workflow_of(&self, run: &str, cx: &App) -> Option<String> {

@@ -55,11 +55,22 @@ impl RunSectionSource for ChecksRunSection {
 }
 
 /// One line per node and check from the newest finished record of each, in the order the checks
-/// first finished (the order of their set).
+/// first finished (the order of their set). A flaky test's rerun records are not lines of their
+/// own: the run they rerun for carries what they decided, and is the newest one that counts.
 pub fn section_lines(records: &[EvidenceRecord]) -> Vec<String> {
+    let is_rerun = |record: &EvidenceRecord| {
+        record
+            .variant
+            .params
+            .as_ref()
+            .is_some_and(|params| params.flaky_rerun)
+    };
     // (node, check) -> (oldest id, newest record)
     let mut groups: BTreeMap<(&str, &str), (&str, &EvidenceRecord)> = BTreeMap::new();
-    for record in records.iter().filter(|record| record.is_finished()) {
+    for record in records
+        .iter()
+        .filter(|record| record.is_finished() && !is_rerun(record))
+    {
         let node = match &record.started_by {
             StartedBy::Run { node_key, .. } => node_key.as_str(),
             _ => "",
@@ -86,8 +97,14 @@ pub fn section_lines(records: &[EvidenceRecord]) -> Vec<String> {
 }
 
 fn line(node: &str, record: &EvidenceRecord) -> String {
+    // A fail whose every failing test its reruns cleared passed its node, as the node's result
+    // says; the line says so too.
+    let cleared = record.flaky.as_ref().is_some_and(|outcome| {
+        !record.failing.is_empty() && outcome.clears(&record.failing) && !outcome.blocks_accepting()
+    });
     let verdict = match &record.verdict {
         Verdict::Pass => "pass",
+        Verdict::Fail if cleared => "pass",
         Verdict::Fail => "fail",
         Verdict::NoVerdict(_) => "no verdict",
     };

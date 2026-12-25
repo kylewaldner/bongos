@@ -1106,8 +1106,10 @@ reason = "checks failed"
   each record naming the run, and is found by run. It satisfies no task row and ticks no task.
 - **The run page.** A run with finished checks shows a Checks section, one line per check and node:
   the verdict, the node key, a flake note, the failing tests, and the output path or `output
-  deleted`, for example `totals: fail (node merge_checks); flaky: known cart::totals_round; failing:
-  cart::totals_tax; output /files/run-0193/totals.out`.
+  deleted`, for example `totals: fail (node merge_checks#1); flaky: known cart::totals_round;
+  failing: cart::totals_tax; output /files/run-0193/totals.out`. A flaky test's reruns are not
+  lines of their own, and a fail whose every failing test was cleared as a flake reads `pass`, as
+  its node passed.
 - **Flakes.** The rate history is the one task runs use, so a test that flakes in project runs
   counts toward the same `rate_percent` threshold. A sighting from a run names the run (`run <id>
   of workflow fix-run`) where a task's names the task. The closer skips such sightings: a project

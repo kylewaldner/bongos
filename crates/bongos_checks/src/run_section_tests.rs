@@ -1,7 +1,7 @@
 //! Tests of the Checks section of a project run's view ([`crate::run_section`]): records written
 //! straight into the project's state, no check process runs.
 
-use bongos_checks_model::evidence::{EvidenceRecord, Output, StartedBy};
+use bongos_checks_model::evidence::{EvidenceRecord, Output, Params, StartedBy};
 use bongos_checks_model::flaky::{FlakyOutcome, TestOutcome, TestVerdict};
 use bongos_checks_model::verdict::Verdict;
 use bongos_workflow::{RunSection, RunSectionSource};
@@ -149,6 +149,32 @@ async fn a_task_run_or_the_setting_off_shows_no_section(cx: &mut TestAppContext)
     set_project_runs(cx, true);
     *world.runs.project_run.borrow_mut() = None;
     assert_eq!(section(&world.engine, cx), None);
+}
+
+// The reruns a flaky test got come after the run they rerun for; the line is still that run's,
+// with its flake notes, and a fail its reruns cleared reads as the pass its node gave.
+#[gpui::test]
+async fn a_flaky_tests_reruns_do_not_hide_the_run_they_rerun_for(cx: &mut TestAppContext) {
+    let world = project_world(cx);
+    let mut failed = made("docs", "01", Verdict::Fail);
+    failed.failing = vec!["t_known".to_string()];
+    failed.flaky = Some(flaky("t_known", TestVerdict::Known { reruns: Vec::new() }));
+    let mut rerun = made("docs", "02", Verdict::Pass);
+    rerun.variant.params = Some(Params {
+        items: vec!["t_known".to_string()],
+        repeat_index: Some(0),
+        tree: None,
+        at: None,
+        flaky_rerun: true,
+    });
+    rerun.output = Output::Path("out/rerun".to_string());
+    store(&world, &[failed, rerun]);
+
+    let section = section(&world.engine, cx).unwrap();
+    assert_eq!(
+        section.lines,
+        ["docs: pass (node verify#1); flaky: known t_known; output out/docs"]
+    );
 }
 
 #[gpui::test]
