@@ -212,7 +212,8 @@ pub(crate) enum Judgment {
         /// Each repository of that key: its name, its tree's directory and its tree id.
         trees: Vec<(String, PathBuf, String)>,
     },
-    Unsatisfied(Satisfaction),
+    /// Some required check lacks a fresh pass; the current state of the rows as judged.
+    Unsatisfied(Satisfaction, Current),
     NoTree,
     /// Something could not be computed; the words say what.
     Failed(String),
@@ -503,8 +504,14 @@ impl ChecksEngine {
             )
             .await
             {
-                Judgment::Pass { .. } => None,
-                Judgment::Unsatisfied(satisfaction) => {
+                Judgment::Pass { current, .. } => {
+                    this.update(cx, |engine, cx| engine.store_current(&task_id, current, cx))
+                        .ok();
+                    None
+                }
+                Judgment::Unsatisfied(satisfaction, current) => {
+                    this.update(cx, |engine, cx| engine.store_current(&task_id, current, cx))
+                        .ok();
                     Some(missing_reason_named(&rows, &satisfaction))
                 }
                 Judgment::NoTree => Some(NO_TREE.to_string()),
@@ -859,9 +866,11 @@ async fn decide_task(
             if still_deciding(this, cx)? && write_done(writer, &decision)? {
                 this.update(cx, |engine, cx| engine.done_written(project, task_id, cx))?;
             }
+            this.update(cx, |engine, cx| engine.store_current(task_id, current, cx))?;
             return Ok(());
         }
-        Judgment::Unsatisfied(satisfaction) => {
+        Judgment::Unsatisfied(satisfaction, current) => {
+            this.update(cx, |engine, cx| engine.store_current(task_id, current, cx))?;
             let count = satisfaction.unsatisfied_count();
             HoldRow {
                 reason: missing_reason(count),
@@ -956,26 +965,18 @@ pub(crate) async fn judge(
         return Judgment::NoTree;
     };
     let mut keys = TreeKeys::default();
-    let mut current = Current::default();
     let mut required_repos: Vec<String> = Vec::new();
-    for row in rows {
-        let required = row.decl.is_required();
-        if required {
-            for repo in check_repos(task, &row.decl) {
-                if !required_repos.contains(&repo) {
-                    required_repos.push(repo);
-                }
+    for row in rows.iter().filter(|row| row.decl.is_required()) {
+        for repo in check_repos(task, &row.decl) {
+            if !required_repos.contains(&repo) {
+                required_repos.push(repo);
             }
-        }
-        match state_of(task, &tree.path, trees, row, pin, &mut keys).await {
-            Ok(state) => {
-                current.checks.insert(row.decl.name.clone(), state);
-            }
-            // An advisory check that cannot be judged only accepts nothing.
-            Err(_) if !required => {}
-            Err(judgment) => return judgment,
         }
     }
+    let current = match current_of(task, &tree.path, trees, rows, pin, &mut keys, None).await {
+        Ok(current) => current,
+        Err(judgment) => return judgment,
+    };
     let Ok(done_trees) = repo_trees(task, &tree.path, trees, required_repos) else {
         return Judgment::NoTree;
     };
@@ -994,7 +995,7 @@ pub(crate) async fn judge(
     };
     let satisfaction = satisfied(rows, &records, &current, &task.task_id);
     if !satisfaction.is_satisfied() {
-        return Judgment::Unsatisfied(satisfaction);
+        return Judgment::Unsatisfied(satisfaction, current);
     }
     let trees = done_trees
         .iter()
@@ -1013,6 +1014,38 @@ pub(crate) async fn judge(
         current,
         trees,
     }
+}
+
+/// What every row of `rows` is now on `task`'s trees (its own at `own_tree`), with the tree
+/// keys computed through `keys`. A row that cannot be judged keeps its state in `keep` when that
+/// is given; otherwise an advisory one has no entry and a required one is the judgment that says
+/// why.
+pub(crate) async fn current_of(
+    task: &TaskChecks,
+    own_tree: &Path,
+    trees: Option<&Rc<dyn TaskTrees>>,
+    rows: &[Row],
+    pin: &Pin,
+    keys: &mut TreeKeys,
+    keep: Option<&Current>,
+) -> Result<Current, Judgment> {
+    let mut current = Current::default();
+    for row in rows {
+        match state_of(task, own_tree, trees, row, pin, keys).await {
+            Ok(state) => {
+                current.checks.insert(row.decl.name.clone(), state);
+            }
+            Err(_) if keep.is_some() => {
+                if let Some(state) = keep.and_then(|keep| keep.checks.get(&row.decl.name)) {
+                    current.checks.insert(row.decl.name.clone(), state.clone());
+                }
+            }
+            // An advisory check that cannot be judged only accepts nothing.
+            Err(_) if !row.decl.is_required() => {}
+            Err(judgment) => return Err(judgment),
+        }
+    }
+    Ok(current)
 }
 
 /// The key of each repository's tree, computed once per judgment. Every key of the judgment

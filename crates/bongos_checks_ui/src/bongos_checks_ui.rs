@@ -6,6 +6,7 @@ mod actions;
 pub mod flaky_view;
 pub mod holds;
 mod section_source;
+mod tree_watch;
 
 pub use actions::{
     ChecksToast, action_types, checks, flaky_action_types, init_palette, register, task,
@@ -32,3 +33,5 @@ mod holds_tests;
 mod host_window_tests;
 #[cfg(test)]
 mod section_source_tests;
+#[cfg(test)]
+mod tree_watch_tests;
