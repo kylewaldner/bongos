@@ -896,3 +896,31 @@ async fn a_profile_worktree_root_wins_over_the_settings_and_reports_the_profile(
         })
     );
 }
+
+#[test]
+fn profile_scope_equals_the_scope_of_a_profile_at() {
+    let profile = parsed(
+        "schema = 1\nname = \"Desk\"\n[drives.fast]\nmount = \"{home}/fast\"\n\
+         [locations]\nws = { path = \"{home}/ws\" }\n[values]\njobs = 4\nflavor = \"fast\"\n",
+    );
+    let at = ProfileAt {
+        profile: &profile,
+        slug: "desk",
+        kinds: None,
+    };
+    let machine = machine();
+    let lane = lane("build", 2);
+    for lane in [None, Some(&lane)] {
+        assert_eq!(
+            bongos_project_profile_model::machine::profile_scope(
+                &profile,
+                "desk",
+                "0123456789abcdef-rest",
+                &machine.home,
+                &machine.host,
+                lane,
+            ),
+            at.scope("0123456789abcdef-rest", &machine, lane)
+        );
+    }
+}

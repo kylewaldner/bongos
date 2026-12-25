@@ -938,28 +938,12 @@ fn set_variable(
 
 /// The environment a command of the profile gets beside the user's.
 fn command_env(plan: &InstallPlan, cx: &InstallContext) -> Vec<(String, String)> {
-    let mut env = vec![
-        ("BONGOS_PROJECT_ID".to_string(), cx.project.clone()),
-        ("BONGOS_PROFILE".to_string(), cx.slug.clone()),
-        (
-            "BONGOS_PROFILE_DIR".to_string(),
-            cx.copy.dir().to_string_lossy().into_owned(),
-        ),
-    ];
-    for (name, value) in &plan.scope.values {
-        let name: String = name
-            .chars()
-            .map(|c| {
-                if c.is_ascii_alphanumeric() {
-                    c.to_ascii_uppercase()
-                } else {
-                    '_'
-                }
-            })
-            .collect();
-        env.push((format!("BONGOS_VALUE_{name}"), value.clone()));
-    }
-    env
+    bongos_project_profile_model::machine::command_env(
+        &cx.project,
+        &cx.slug,
+        &cx.copy.dir().to_string_lossy(),
+        &plan.scope.values,
+    )
 }
 
 fn seconds(duration: Duration) -> String {
