@@ -402,6 +402,7 @@ fn sync_queue_limits(pulls: &QueuePulls, cx: &App) -> bool {
         max_attempts: settings.max_attempts,
         failures_kept: settings.failures_kept,
     });
+    pulls.set_fix_scope(settings.fix_scope);
     pulls.set_links(settings.links)
 }
 

@@ -29,10 +29,11 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, graph_with_verdicts,
-    health_step, hosted_explain, hosted_view, pick_under_budget, preflight, prepare, profiles_at,
-    project_workflow_hashes, publish_hosted_view, queue_fixes, set_runner_preflight, task_facts,
-    watcher_files_at, watchers_step, with_fix_lines, with_record_results,
+    HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, free_fix_item,
+    graph_with_verdicts, health_step, hosted_explain, hosted_view, pick_under_budget, preflight,
+    prepare, profiles_at, project_workflow_hashes, publish_hosted_view, queue_fixes,
+    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_fix_lines,
+    with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -3716,6 +3717,42 @@ fn setting_the_planned_pick_tells_every_extension_and_the_picks(cx: &mut TestApp
 
 // A fix with an area that a started group shares waits for it in the hosted line; the hosted
 // pass knows no changed files, so a fix with paths says they were not checked.
+// A placed fix a group holds does not hold back an unplaced one: the unplaced one is free and
+// its work item carries the mark only while `queues.fix_scope` is on.
+#[test]
+fn an_unplaced_fix_is_free_beside_a_held_placed_one_and_is_marked_only_under_fix_scope() {
+    use bongos_lanes_model::{PickGraph, PickTask, TaskId};
+    let mut running = PickTask::leaf("g1");
+    running.active_run = Some("run".to_string());
+    running.areas = vec!["ui".to_string()];
+    let mut group = PickTask::group("g", &["g1"]);
+    group.name = "Group G".to_string();
+    let graph = PickGraph::new(vec![TaskId::new("g")], vec![group, running]);
+    let (loaded, _) = links_project(false);
+    let queues = HostedQueues::new(
+        vec!["fixes".to_string()],
+        &loaded.table,
+        &["build".to_string()],
+    );
+    let mut placed = fix(1, &[], &[]);
+    placed.areas = vec!["ui".to_string()];
+    let unplaced = fix(2, &[], &[]);
+    let records = fixes_records(&[(None, placed), (None, unplaced)]);
+
+    let fixes = queue_fixes(
+        &queues,
+        &records,
+        &graph,
+        Default::default(),
+        Default::default(),
+    );
+    let ready = &fixes.ready["build"];
+    assert_eq!(ready.len(), 1, "{ready:?}");
+    assert!(!ready[0].placed);
+    assert!(free_fix_item(&ready[0], true).unplaced);
+    assert!(!free_fix_item(&ready[0], false).unplaced);
+}
+
 #[test]
 fn a_hosted_fix_line_names_the_group_and_says_paths_were_not_checked() {
     use bongos_lanes_model::{PickGraph, PickTask, TaskId};
