@@ -8,10 +8,14 @@ use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::{Ceilings, Layer, LayerDirs, Resolved, Severity, ValidationContext};
 use tempfile::TempDir;
 
+use bongos_definitions_check_model::DefinitionFiles;
+use bongos_workflow_model::definition::AgentKind;
+use bongos_workflow_model::{DefinitionSource, FsSource, MachineContext};
+
 use crate::definitions::{
     DEFAULT_NAME, DefinitionError, ShippedFile, definition_path, materialize, new_definition,
     next_free_name, profile_dir, profile_layer_dir, project_layer_dir, shipped_dir,
-    validate_definitions, validate_definitions_in,
+    validate_definitions, validate_definitions_from, validate_definitions_in,
 };
 
 /// A definition whose only node routes to a node that does not exist, so validate reports an
@@ -469,4 +473,181 @@ fn two_loads_of_one_definition_give_equal_nodes_with_the_schema_stored() {
         &serde_json::from_str::<serde_json::Value>(document).unwrap()
     );
     assert_eq!(node.output.len(), 2);
+}
+
+/// A definition whose node takes its output from `schemas/result.json` and may use a GitHub MCP
+/// server; `prompt` is the prompt file it names.
+fn source_fixture(prompt: &str) -> String {
+    format!(
+        "schema = 1\n\
+name = \"triage\"\n\
+start = \"work\"\n\
+\n\
+[nodes.work]\n\
+kind = \"agent\"\n\
+prompt = \"{prompt}\"\n\
+allowed_tools = [\"Read\", \"mcp__github__*\"]\n\
+output_schema = \"schemas/result.json\"\n\
+routes = [{{ to = \"done\" }}]\n\
+\n\
+[ends.done]\n\
+kind = \"success\"\n"
+    )
+}
+
+const RESULT_SCHEMA: &str =
+    r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#;
+
+fn fixture_files(prompt: &str) -> [(&'static str, String); 3] {
+    [
+        ("triage/workflow.toml", source_fixture(prompt)),
+        ("triage/work.md", "Do it\n".to_string()),
+        ("triage/schemas/result.json", RESULT_SCHEMA.to_string()),
+    ]
+}
+
+fn memory_fixture(prompt: &str) -> DefinitionFiles {
+    let mut files = DefinitionFiles::new();
+    for (path, text) in fixture_files(prompt) {
+        files.insert(path, text);
+    }
+    files
+}
+
+fn github_installed() -> MachineContext {
+    MachineContext {
+        mcp_servers: [(
+            AgentKind::Claude,
+            ["github".to_string()].into_iter().collect(),
+        )]
+        .into_iter()
+        .collect(),
+        ..MachineContext::default()
+    }
+}
+
+#[test]
+fn a_filesystem_source_and_a_memory_source_give_equal_reports() {
+    let temp = TempDir::new().unwrap();
+    for (path, text) in fixture_files("missing.md") {
+        let file = temp.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let files = memory_fixture("missing.md");
+    let context = ValidationContext::default();
+    let from_disk = validate_definitions_from(&FsSource::new(temp.path()), None, &context).unwrap();
+    let from_memory = validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        None,
+        &context,
+    )
+    .unwrap();
+    assert_eq!(from_disk, from_memory);
+    assert_eq!(from_disk.definitions.len(), 1);
+    assert!(from_disk.error_count() > 0, "{}", from_disk.render());
+}
+
+#[test]
+fn an_output_schema_document_that_exists_only_in_memory_validates() {
+    let files = memory_fixture("work.md");
+    let context = ValidationContext::default().with_machine(github_installed());
+    let report = validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        Some("triage"),
+        &context,
+    )
+    .unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(files.reads_of("triage/schemas/result.json"), 1);
+}
+
+#[test]
+fn a_missing_prompt_file_is_reported_with_its_line() {
+    let files = memory_fixture("missing.md");
+    let context = ValidationContext::default().with_machine(github_installed());
+    let report = validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        None,
+        &context,
+    )
+    .unwrap();
+    let diagnostics = &report.definitions[0].diagnostics;
+    let found = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message.contains("missing.md"))
+        .unwrap_or_else(|| panic!("{}", report.render()));
+    assert_eq!(found.line, 7, "{}", report.render());
+}
+
+#[test]
+fn an_mcp_server_problem_follows_the_machine_part() {
+    let files = memory_fixture("work.md");
+    let source = crate::memory_source::MemorySource::new(&files);
+    let mentions_server = |context: &ValidationContext| {
+        validate_definitions_from(&source, None, context)
+            .unwrap()
+            .render()
+            .contains("MCP server 'github'")
+    };
+    let bare = ValidationContext::default();
+    assert!(mentions_server(&bare));
+    assert!(!mentions_server(
+        &bare.clone().with_machine(github_installed())
+    ));
+    assert_eq!(bare.machine_part(), MachineContext::default());
+    assert_eq!(
+        ValidationContext::from_parts(bare.definitions_part(), bare.machine_part()),
+        bare
+    );
+}
+
+#[test]
+fn no_file_is_read_twice_in_one_validation() {
+    let files = memory_fixture("work.md");
+    let context = ValidationContext::default().with_machine(github_installed());
+    validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        None,
+        &context,
+    )
+    .unwrap();
+    assert!(files.reads() > 0);
+    for path in files.paths() {
+        assert!(files.reads_of(path) <= 1, "{path} was read twice");
+    }
+    let source = crate::memory_source::MemorySource::new(&files);
+    assert_eq!(
+        source.read("nope").unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+#[test]
+fn a_refusal_text_is_the_same_through_the_source_path() {
+    let temp = TempDir::new().unwrap();
+    write_definition(temp.path(), "broken", BROKEN);
+    let from_disk = validate_definitions_in(
+        &profile_only(temp.path()),
+        Some("broken"),
+        &ValidationContext::default(),
+    )
+    .unwrap();
+    let from_source = validate_definitions_from(
+        &FsSource::new(temp.path()),
+        Some("broken"),
+        &ValidationContext::default(),
+    )
+    .unwrap();
+    assert_eq!(
+        from_disk.definitions[0].first_error(),
+        from_source.definitions[0].first_error()
+    );
+    assert!(from_source.definitions[0].first_error().is_some());
+    let missing = validate_definitions_from(
+        &FsSource::new(temp.path()),
+        Some("nope"),
+        &ValidationContext::default(),
+    );
+    assert!(matches!(missing, Err(DefinitionError::NotFound(_))));
 }
