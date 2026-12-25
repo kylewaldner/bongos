@@ -2565,6 +2565,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_definitions_check_model"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bongos_diagram"
 version = "0.1.0"
 dependencies = [
@@ -3807,6 +3815,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "bongos_confine",
+ "bongos_definitions_check_model",
  "bongos_engine_host",
  "bongos_hosted_model",
  "bongos_lanes",
