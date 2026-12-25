@@ -10,7 +10,9 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use bongos_hosted::finish::{Caller, JobOutcome, class_word};
-use bongos_hosted::job::{HEALING_KEY, JobClock, JobHost, JobOptions, LanesStartError, run_job};
+use bongos_hosted::job::{
+    Fired, HEALING_KEY, JobClock, JobHost, JobOptions, LanesStartError, run_job,
+};
 use bongos_hosted_model::note::EndClass;
 use serde_json::{Value, json};
 
@@ -150,11 +152,16 @@ impl JobHost for CliJobHost<'_> {
         )
     }
 
-    fn cancel_run(&mut self, run: &str) -> Result<String, String> {
+    fn cancel_run(&mut self, run: &str, end: Option<EndClass>) -> Result<String, String> {
         self.run(Command::CancelRun {
             run: run.to_string(),
-            end: None,
+            end: end.map(|class| class_word(class).to_string()),
         })
+    }
+
+    fn run_live(&mut self, run: &str) -> Result<bool, String> {
+        let text = self.github("run-live", json!({ "run": run }))?;
+        Ok(Self::json(&text)?["live"].as_bool().unwrap_or(false))
     }
 
     fn progress(&mut self, kind: &str) -> Result<String, String> {
@@ -175,27 +182,27 @@ impl JobHost for CliJobHost<'_> {
         Ok(Self::json(&text)?["cancel"].as_bool().unwrap_or(false))
     }
 
-    fn fire_firing(&mut self, firing: &str) -> Result<String, String> {
+    fn fire_firing(&mut self, firing: &str) -> Result<Fired, String> {
         let text = self.github("firing", json!({ "firing": firing }))?;
         let answer = Self::json(&text)?;
         if answer["claimed"].as_bool() != Some(true) {
-            return Ok(format!(
-                "not fired: {}",
-                answer["why"].as_str().unwrap_or("not claimed")
-            ));
+            return Ok(Fired {
+                text: format!(
+                    "not fired: {}",
+                    answer["why"].as_str().unwrap_or("not claimed")
+                ),
+                run: None,
+            });
         }
         let trigger = answer["trigger"]
             .as_str()
             .ok_or_else(|| "the claimed firing names no trigger".to_string())?;
-        self.run(extension(
-            "trigger",
-            "fire",
-            json!({
-                "name": trigger,
-                "scheduled": false,
-                "inputs": answer["inputs"].clone(),
-            }),
-        ))
+        let reply = self.run(Command::FireTrigger(json!({
+            "name": trigger,
+            "scheduled": false,
+            "inputs": answer["inputs"].clone(),
+        })))?;
+        Ok(fired_of(&reply))
     }
 
     fn prepare(&mut self) -> Result<String, String> {
@@ -252,6 +259,28 @@ impl JobHost for CliJobHost<'_> {
     }
 }
 
+/// What the writer's JSON reply to a trigger's hand firing says: its message as the text, and the
+/// full id of the run it started when the firing was `claimed`. A reply that is not JSON is the
+/// text itself, with no run.
+fn fired_of(reply: &str) -> Fired {
+    let Ok(answer) = serde_json::from_str::<Value>(reply.trim()) else {
+        return Fired {
+            text: reply.to_string(),
+            run: None,
+        };
+    };
+    let text = match answer["message"].as_str() {
+        Some(message) => message.to_string(),
+        None => reply.to_string(),
+    };
+    let run = (answer["outcome"].as_str() == Some("claimed"))
+        .then(|| answer["run"].as_str())
+        .flatten()
+        .filter(|run| !run.is_empty())
+        .map(str::to_string);
+    Fired { text, run }
+}
+
 /// The word of a job's outcome in the `give-back` payload.
 pub(super) fn outcome_word(outcome: JobOutcome) -> &'static str {
     match outcome {
@@ -266,4 +295,28 @@ pub(super) fn outcome_word(outcome: JobOutcome) -> &'static str {
 fn log_failure(path: &std::path::Path, error: &std::io::Error) {
     let mut err = std::io::stderr().lock();
     writeln!(err, "github job: cannot write {}: {error}", path.display()).ok();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fired_of;
+
+    #[test]
+    fn a_claimed_reply_names_its_run_and_any_other_names_none() {
+        let claimed =
+            r#"{"message":"nightly: firing, run 12","outcome":"claimed","run":"run-12-full"}"#;
+        let fired = fired_of(claimed);
+        assert_eq!(fired.text, "nightly: firing, run 12");
+        assert_eq!(fired.run.as_deref(), Some("run-12-full"));
+        for other in [
+            r#"{"message":"nightly: that slot fired already","outcome":"duplicate"}"#,
+            r#"{"message":"m","outcome":"skipped","why":"w","run":"run-1"}"#,
+            r#"{"message":"m","outcome":"claimed"}"#,
+            r#"{"message":"m","outcome":"claimed","run":""}"#,
+        ] {
+            assert_eq!(fired_of(other).run, None, "{other}");
+        }
+        let plain = fired_of("fired\n");
+        assert_eq!((plain.text.as_str(), plain.run), ("fired\n", None));
+    }
 }

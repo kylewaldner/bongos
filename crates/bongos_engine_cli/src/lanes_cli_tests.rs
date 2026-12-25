@@ -903,6 +903,46 @@ fn a_push_carries_repeated_before_and_after_links() {
 }
 
 #[test]
+fn fire_trigger_sends_the_fire_and_prints_the_whole_reply_as_json() {
+    let fake = Fake::new().with_writer(host_writer()).replying(|_| {
+        Ok(json!({
+            "message": "nightly: firing, run 1234",
+            "outcome": "claimed",
+            "run": "run-1234-full-id",
+        }))
+    });
+    let outcome = run_command(
+        &project("p1", "/work/one"),
+        Command::FireTrigger(json!({ "name": "nightly", "scheduled": false, "inputs": null })),
+        &fake,
+    );
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (namespace, payload) = extension_of(&sent[0]);
+    assert_eq!(
+        (
+            namespace,
+            payload["verb"].as_str(),
+            payload["name"].as_str()
+        ),
+        ("trigger", Some("fire"), Some("nightly"))
+    );
+    let reply: Value = serde_json::from_str(outcome.stdout.trim()).unwrap();
+    assert_eq!(reply["outcome"], "claimed");
+    assert_eq!(reply["run"], "run-1234-full-id");
+
+    // With no writer nothing is fired.
+    let none = Fake::new();
+    let outcome = run_command(
+        &project("p1", "/work/one"),
+        Command::FireTrigger(json!({ "name": "nightly" })),
+        &none,
+    );
+    assert_eq!(outcome.code, EXIT_REFUSED, "{outcome:?}");
+    assert!(none.sent().is_empty());
+}
+
+#[test]
 fn queue_link_names_an_item_or_its_own_run() {
     let mut fake = Fake::new().with_writer(host_writer());
     let outcome = fake.run("queue link fixes#3 --before t1 --after fixes#1 --after t9");
