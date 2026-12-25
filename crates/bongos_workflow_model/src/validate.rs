@@ -1264,6 +1264,23 @@ impl<'a> Validator<'a> {
         if !fan_out.spread {
             self.error(Some(name), line, "width = \"auto\" needs spread = true");
         }
+        if fan_out.min_per_branch.is_some() && fan_out.size.is_none() {
+            self.error(
+                Some(name),
+                line,
+                "fan_out.min_per_branch needs fan_out.size",
+            );
+        }
+        if fan_out.min_per_branch == Some(0) {
+            self.error(
+                Some(name),
+                line,
+                "fan_out.min_per_branch must be at least 1",
+            );
+        }
+        if fan_out.size.is_some() || fan_out.min_per_branch.is_some() {
+            self.error(Some(name), line, "sized fans are not in effect yet");
+        }
         let min = fan_out.min_width.unwrap_or(1);
         if min == 0 {
             self.error(Some(name), line, "fan_out.min_width must be at least 1");
@@ -1394,6 +1411,28 @@ impl<'a> Validator<'a> {
                              (workflows.fan_out_width)"
                         ),
                     );
+                }
+            }
+            if let Some(size) = &fan_out.size {
+                match node.output.iter().find(|field| &field.name == size) {
+                    None => self.error(
+                        Some(name),
+                        line,
+                        format!("fan_out.size names undeclared field '{size}'"),
+                    ),
+                    Some(field)
+                        if !matches!(field.field_type, FieldType::Number | FieldType::List(_)) =>
+                    {
+                        self.error(
+                            Some(name),
+                            line,
+                            format!("fan_out.size field '{size}' is not a number or a list"),
+                        )
+                    }
+                    Some(_) => {}
+                }
+                if fan_out.width != Some(Width::Auto) {
+                    self.error(Some(name), line, "fan_out.size needs width = \"auto\"");
                 }
             }
             if fan_out.width == Some(Width::Auto) {
