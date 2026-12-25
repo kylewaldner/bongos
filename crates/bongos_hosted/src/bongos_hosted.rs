@@ -4,6 +4,7 @@
 //! - [`alert_needs`]: the needs of a pass that only a person can answer, for the person alerts.
 //! - [`alert_sync`]: the sync of person alerts with the issues of the alert repository.
 //! - [`cache_words`]: the keys of a profile's keyed caches, for `github cache-key`.
+//! - [`cache_place`]: the folders of a keyed cache made ready for its restore, for `github cache-place`.
 //! - [`checkouts`]: clones (or fetches) the code repositories a project declares, with a git
 //!   credential helper that reads each repository's token from the environment, never from a
 //!   file.
@@ -36,6 +37,7 @@
 pub mod alert_needs;
 pub mod alert_sync;
 pub mod cache_facts;
+pub mod cache_place;
 pub mod cache_words;
 pub mod checkouts;
 pub mod dispatch;
@@ -69,6 +71,8 @@ mod alert_needs_tests;
 mod alert_sync_tests;
 #[cfg(test)]
 mod cache_facts_tests;
+#[cfg(test)]
+mod cache_place_tests;
 #[cfg(test)]
 mod cache_words_tests;
 #[cfg(test)]

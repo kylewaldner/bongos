@@ -10,6 +10,7 @@ pub mod classify;
 pub mod confirmation;
 pub mod format;
 pub mod layers;
+pub mod machine;
 pub mod manifest;
 pub mod plan;
 pub mod requirements;
@@ -18,6 +19,7 @@ pub mod secret_paths;
 pub mod tokens;
 pub mod uninstall;
 pub mod validate;
+pub mod warm_install;
 
 pub use catalog::{Machine, MatchScore, suggest};
 pub use classify::{ChangeClass, ProfileChange};
@@ -30,6 +32,8 @@ mod classify_tests;
 #[cfg(test)]
 mod confirmation_tests;
 #[cfg(test)]
+mod machine_tests;
+#[cfg(test)]
 mod model_tests;
 #[cfg(test)]
 mod plan_tests;
@@ -41,3 +45,5 @@ mod scheduler_tests;
 mod secret_paths_tests;
 #[cfg(test)]
 mod uninstall_tests;
+#[cfg(test)]
+mod warm_install_tests;

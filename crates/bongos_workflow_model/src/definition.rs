@@ -88,6 +88,34 @@ pub const NO_VERDICT: &str = "no_verdict";
 /// parameterized run, each `<check>: <key> (<item>)`.
 pub const CHECKS_CLEARED: &str = "cleared";
 
+/// The optional field of a checks node's output: the failing tests, each `<check>: <test>` or
+/// `<check>: <test> (<slice>)`.
+pub const CHECKS_FAILING_TESTS: &str = "failing_tests";
+/// The optional field of a checks node's output: how many failing tests `failing_tests` left out.
+pub const CHECKS_FAILING_TESTS_MORE: &str = "failing_tests_more";
+
+/// The optional `failing_tests` field of a checks node's output, on `line`.
+pub fn checks_failing_tests_field(line: usize) -> OutputField {
+    OutputField {
+        name: CHECKS_FAILING_TESTS.to_string(),
+        line,
+        field_type: FieldType::List(ItemType::Text),
+        optional: true,
+        outcome: None,
+    }
+}
+
+/// The optional `failing_tests_more` field of a checks node's output, on `line`.
+pub fn checks_failing_tests_more_field(line: usize) -> OutputField {
+    OutputField {
+        name: CHECKS_FAILING_TESTS_MORE.to_string(),
+        line,
+        field_type: FieldType::Number,
+        optional: true,
+        outcome: None,
+    }
+}
+
 /// The optional `cleared` field of a checks node's output, on `line`.
 pub fn checks_cleared_field(line: usize) -> OutputField {
     OutputField {
@@ -100,7 +128,7 @@ pub fn checks_cleared_field(line: usize) -> OutputField {
 }
 
 /// The fixed output of a checks node, every field on `line`: the five required fields and the
-/// optional `cleared`. A checks node that declares no `output` gets this one when parsed; a
+/// optional `cleared`, `failing_tests` and `failing_tests_more`. A checks node that declares no `output` gets this one when parsed; a
 /// declared one must equal it, or the five required fields alone, to which parsing adds
 /// `cleared`.
 pub fn checks_output(line: usize) -> Vec<OutputField> {
@@ -121,6 +149,8 @@ pub fn checks_output(line: usize) -> Vec<OutputField> {
         field("evidence", FieldType::List(ItemType::Text)),
         field("summary", FieldType::Text),
         checks_cleared_field(line),
+        checks_failing_tests_field(line),
+        checks_failing_tests_more_field(line),
     ]
 }
 
@@ -1438,11 +1468,18 @@ fn convert_node(
         && output.is_empty()
     {
         output = fixed;
-    } else if program == Some(CHECKS_PROGRAM)
-        && !output.iter().any(|field| field.name == CHECKS_CLEARED)
-    {
-        // A checks node declaring its five required fields still reports `cleared`.
-        output.push(checks_cleared_field(line));
+    } else if program == Some(CHECKS_PROGRAM) {
+        // A checks node declaring its five required fields still reports the optional ones.
+        let missing = |output: &[OutputField], name: &str| !output.iter().any(|f| f.name == name);
+        if missing(&output, CHECKS_CLEARED) {
+            output.push(checks_cleared_field(line));
+        }
+        if missing(&output, CHECKS_FAILING_TESTS) {
+            output.push(checks_failing_tests_field(line));
+        }
+        if missing(&output, CHECKS_FAILING_TESTS_MORE) {
+            output.push(checks_failing_tests_more_field(line));
+        }
     }
 
     let outcome_channel = raw

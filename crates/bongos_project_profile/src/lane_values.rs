@@ -175,41 +175,14 @@ impl ProfileAt<'_> {
         machine: &MachineTokens,
         lane: Option<&LaneId>,
     ) -> TokenScope {
-        let profile = self.profile;
-        let mut scope = TokenScope {
-            home: machine.home.clone(),
-            project: project
-                .chars()
-                .filter(char::is_ascii_hexdigit)
-                .take(12)
-                .collect(),
-            profile: self.slug.to_string(),
-            host: machine.host.clone(),
-            lane: lane.map(ToString::to_string),
-            lane_index: lane.map(|lane| lane.index),
-            drives: Default::default(),
-            locations: profile
-                .locations
-                .named
-                .iter()
-                .map(|(name, location)| (name.clone(), location.path.clone()))
-                .collect(),
-            values: profile
-                .values
-                .iter()
-                .map(|(name, value)| (name.clone(), value_text(value)))
-                .collect(),
-        };
-        // A mount path may use the plain tokens (`{home}`), never another drive.
-        scope.drives = profile
-            .drives
-            .iter()
-            .map(|(name, drive)| {
-                let mount = expand(&drive.mount, &scope).unwrap_or_else(|_| drive.mount.clone());
-                (name.clone(), mount)
-            })
-            .collect();
-        scope
+        bongos_project_profile_model::machine::profile_scope(
+            self.profile,
+            self.slug,
+            project,
+            &machine.home,
+            &machine.host,
+            lane,
+        )
     }
 }
 
@@ -329,12 +302,5 @@ fn by_location<'a, T>(map: &'a BTreeMap<String, T>, location: &str) -> Option<&'
         None => map
             .get(location)
             .or_else(|| location.strip_suffix("-base").and_then(|dir| map.get(dir))),
-    }
-}
-
-fn value_text(value: &toml::Value) -> String {
-    match value {
-        toml::Value::String(text) => text.clone(),
-        other => other.to_string(),
     }
 }

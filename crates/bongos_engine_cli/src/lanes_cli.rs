@@ -293,6 +293,13 @@ enum GithubWord {
         #[arg(num_args = 0.., allow_hyphen_values = true)]
         args: Vec<String>,
     },
+    /// Make the folders of one keyed cache of a profile (`--profile <profile> --index <n>`) ready
+    /// for its restore, inside the runner's home and workspace only, and write `placed=true` to
+    /// the step's output file when every path is ready.
+    CachePlace {
+        #[arg(num_args = 0.., allow_hyphen_values = true)]
+        args: Vec<String>,
+    },
     /// Run one phase of a profile's warm job (`--profile <profile> --phase checkout|build`):
     /// clone the warm repository and write its caches' keys to the step's output file, or run
     /// the profile's `[warm]` command in that clone.
@@ -409,6 +416,7 @@ impl GithubWord {
                 GithubWord::Warm { args } => ("warm", args.clone()),
                 GithubWord::CacheBudget { args } => ("cache-budget", args.clone()),
                 GithubWord::CachePrune { args } => ("cache-prune", args.clone()),
+                GithubWord::CachePlace { args } => ("cache-place", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
                 GithubWord::Release { task } => ("release", vec![task.clone()]),
                 GithubWord::ClearPause => ("clear-pause", Vec::new()),
@@ -1012,6 +1020,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             | GithubWord::Warm { .. }
             | GithubWord::CacheBudget { .. }
             | GithubWord::CachePrune { .. }
+            | GithubWord::CachePlace { .. }
             | GithubWord::Finish { .. }
             | GithubWord::Branch { .. }
             | GithubWord::Evidence { .. }
@@ -1133,6 +1142,15 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
     {
         return match bongos_hosted::cache_words::parse_profile_of("cache-prune", args) {
             Ok(profile) => github_dispatch::cache_prune(&project, &profile, env),
+            Err(text) => Outcome::fail(EXIT_USAGE, text),
+        };
+    }
+    if let Word::Github {
+        verb: GithubWord::CachePlace { args },
+    } = &parsed.word
+    {
+        return match bongos_hosted::cache_place::parse_args(args) {
+            Ok((profile, index)) => github_dispatch::cache_place(&project, &profile, index, env),
             Err(text) => Outcome::fail(EXIT_USAGE, text),
         };
     }
@@ -1606,7 +1624,7 @@ fn command_of(word: &Word, env: &dyn Env) -> Command {
         ),
         // Taken by `hosted_setup_cli` before any command is made from this.
         Word::Project { .. } => Command::HostStatus,
-        // `job`, `dispatch`, `verify-job`, `cache-key`, `warm`, `cache-budget`, `cache-prune`, `finish` and `branch` are process modes of their own
+        // `job`, `dispatch`, `verify-job`, `cache-key`, `warm`, `cache-budget`, `cache-prune`, `cache-place`, `finish` and `branch` are process modes of their own
         // (`github_job`, `github_dispatch`, `github_branch`), taken before this. The others answer through the
         // read mode, which asks the project's
         // authority first. `requirements`, `status` and `prepare` are the host commands of the

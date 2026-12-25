@@ -15,9 +15,21 @@ use crate::layout::PROJECT_FILE;
 /// The folder of record logs, from the repository root.
 pub const RECORD_DIR: &str = "definitions/records";
 /// The largest `fields` object of one record, as compact JSON bytes.
-pub const FIELDS_LIMIT: usize = 4096;
-/// The longest encoded line (without its newline) a log may hold.
+pub const DEFAULT_FIELDS_LIMIT: usize = 4096;
+/// The same as [`DEFAULT_FIELDS_LIMIT`], kept under its old name.
+pub const FIELDS_LIMIT: usize = DEFAULT_FIELDS_LIMIT;
+/// The `fields` limit a project may set, in bytes, both ends included.
+pub const FIELDS_LIMIT_BOUNDS: std::ops::RangeInclusive<usize> = DEFAULT_FIELDS_LIMIT..=65536;
+/// The longest encoded line (without its newline) of a log with the default limit. A later step
+/// removes it.
 pub const LINE_LIMIT: usize = 8192;
+/// The longest encoded line (without its newline) for a `fields` limit: room for the escaping
+/// and the `seq`, `at` and `id` keys.
+pub const fn line_limit(limit: usize) -> usize {
+    2 * limit + 512
+}
+/// The longest encoded line any log may hold, whatever its `fields` limit.
+pub const MAX_LINE_LIMIT: usize = line_limit(*FIELDS_LIMIT_BOUNDS.end());
 /// The most logs a project may have.
 pub const MAX_LOGS: usize = 100;
 /// Days a record is kept when the project says nothing.
@@ -94,9 +106,9 @@ impl RecordLine {
     /// Reads one line (a trailing newline is allowed). Any malformed line is an `Err`.
     pub fn decode(line: &str) -> Result<Self, String> {
         let line = line.strip_suffix('\n').unwrap_or(line);
-        if line.len() > LINE_LIMIT {
+        if line.len() > MAX_LINE_LIMIT {
             return Err(format!(
-                "record line too long: {} bytes, limit {LINE_LIMIT}",
+                "record line too long: {} bytes, limit {MAX_LINE_LIMIT}",
                 line.len()
             ));
         }
@@ -149,9 +161,25 @@ pub fn check_size(name: &LogName, fields: &Value) -> Result<(), String> {
         ));
     }
     let size = fields_size(fields);
-    if size > FIELDS_LIMIT {
+    if size > DEFAULT_FIELDS_LIMIT {
         return Err(format!(
-            "record too large for \"{name}\": {size} bytes, limit {FIELDS_LIMIT}"
+            "record too large for \"{name}\": {size} bytes, limit {DEFAULT_FIELDS_LIMIT}"
+        ));
+    }
+    Ok(())
+}
+
+/// Like [`check_size`], with the `fields` limit of the project.
+pub fn check_size_with(name: &LogName, fields: &Value, limit: usize) -> Result<(), String> {
+    if !fields.is_object() {
+        return Err(format!(
+            "record fields for \"{name}\" must be a JSON object"
+        ));
+    }
+    let size = fields_size(fields);
+    if size > limit {
+        return Err(format!(
+            "record too large for \"{name}\": {size} bytes, limit {limit} (workflows.record_limit_bytes)"
         ));
     }
     Ok(())
