@@ -18,8 +18,8 @@ use bongos_pools_model::{On, PoolKind};
 use bongos_project_profile_model::format::{LaneBinding, Profile, ProfileProblem};
 use bongos_project_profile_model::parse_profile;
 use bongos_project_profile_model::validate::{Rules, validate};
-use bongos_project_repo::{CheckInput, LandingCheck};
-use bongos_project_repo_model::ChangeSummary;
+use bongos_project_repo::{CheckInput, LandingCheck, TreeFiles, TreeProblem};
+use bongos_project_repo_model::{ChangeSummary, Problem};
 use bongos_project_repo_model::FileChange;
 use bongos_project_repo_model::checks::{CheckOutcome, CheckPhase};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
@@ -294,6 +294,43 @@ pub fn changed_paths(summary: &ChangeSummary) -> Vec<String> {
         .collect()
 }
 
+/// The errors of every profile of `files` (no warnings), ordered by file and line: what a tree
+/// check reports for a tree on its own, with no master to compare with.
+pub fn error_problems(files: &DefinitionFiles, rules: &Rules) -> Vec<ProfileProblem> {
+    profile_problems(files, rules)
+        .into_iter()
+        .filter(|problem| !problem.warning)
+        .collect()
+}
+
+/// The files of a tree the profile checks read, as text: every file of `files` under the
+/// folders the checks read (a file that is not UTF-8 is left out).
+pub fn definition_files_of(files: &TreeFiles) -> DefinitionFiles {
+    DefinitionFiles::new(files.all_relative().filter_map(|(path, bytes)| {
+        let folder = path.split_once('/')?.0;
+        [PROFILES_FOLDER, LANES_FOLDER, POOLS_FOLDER, TRIGGERS_FOLDER]
+            .contains(&folder)
+            .then_some(())?;
+        Some((path.to_string(), String::from_utf8(bytes.to_vec()).ok()?))
+    }))
+}
+
+/// The problems of `project-profile` over the files of a tree alone: the errors of
+/// [`error_problems`], each as one problem of the file it names.
+pub fn tree_problems(files: &TreeFiles, rules: &Rules) -> Vec<TreeProblem> {
+    error_problems(&definition_files_of(files), rules)
+        .into_iter()
+        .map(|problem| TreeProblem {
+            rule: CHECK_NAME.to_string(),
+            problem: Problem {
+                path: problem.file,
+                reason: format!("line {}: {}", problem.line, problem.reason),
+            },
+            machine_dependent: false,
+        })
+        .collect()
+}
+
 /// What a landing refuses: the errors `after` has in profiles the change touched (a changed
 /// file under `profiles/<slug>/`) that `before` did not have. Warnings never refuse.
 pub fn refusals(
@@ -303,14 +340,12 @@ pub fn refusals(
     rules: &Rules,
 ) -> Vec<ProfileProblem> {
     let touched = touched_slugs(changed);
-    let old: BTreeSet<(String, String)> = profile_problems(before, rules)
+    let old: BTreeSet<(String, String)> = error_problems(before, rules)
         .into_iter()
-        .filter(|problem| !problem.warning)
         .map(|problem| (problem.file, problem.reason))
         .collect();
-    profile_problems(after, rules)
+    error_problems(after, rules)
         .into_iter()
-        .filter(|problem| !problem.warning)
         .filter(|problem| {
             problem
                 .file

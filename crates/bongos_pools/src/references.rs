@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use bongos_checks_model::decl::{NeedEntry, parse_file as parse_check_file};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
@@ -16,7 +17,10 @@ use bongos_pools_model::{
     Action, AllDone, On, PoolDecl, Problem, QueueDecl, TriggerDecl, lane_fields, parse_need,
     parse_pools, parse_queues, parse_triggers,
 };
-use bongos_project_repo_model::layout::{PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR};
+use bongos_project_repo::TreeFiles;
+use bongos_project_repo_model::layout::{
+    DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE, WORKFLOW_FILE, WORKFLOWS_DIR,
+};
 use bongos_project_repo_model::{DefinitionTree, declared_repositories};
 use bongos_workflow_model::{Definition, LayerDirs, parse as parse_workflow};
 
@@ -53,6 +57,10 @@ pub struct ReferenceInputs {
     /// The user's and the shipped workflows by name; `None` when they are not known, and then
     /// every name the project does not define resolves.
     pub other_workflows: Option<BTreeMap<String, WorkflowText>>,
+    /// Whether a name resolves outside the project, when only that is known (and
+    /// `other_workflows` is `None`): a name that does not resolve is missing, one that does
+    /// resolves with a definition that cannot be read here.
+    pub other_resolves: Option<NameResolver>,
     /// Files with check declarations, by path relative to `definitions/`: the `task.toml` of each
     /// task with checks, and the named sets.
     pub check_files: Vec<(String, String)>,
@@ -93,6 +101,7 @@ enum Resolution<'a> {
 struct Workflows {
     project: BTreeMap<String, (String, Option<Definition>)>,
     others: Option<BTreeMap<String, (String, Option<Definition>)>>,
+    other_resolves: Option<NameResolver>,
 }
 
 impl Workflows {
@@ -125,6 +134,7 @@ impl Workflows {
                     })
                     .collect()
             }),
+            other_resolves: inputs.other_resolves.clone(),
         }
     }
 
@@ -139,7 +149,10 @@ impl Workflows {
             return found(entry);
         }
         match &self.others {
-            None => Resolution::Unread,
+            None => match &self.other_resolves {
+                Some(resolver) if !resolver.resolves(name) => Resolution::Missing,
+                _ => Resolution::Unread,
+            },
             Some(others) => others.get(name).map_or(Resolution::Missing, found),
         }
     }
@@ -799,70 +812,119 @@ pub fn reference_problems(inputs: &ReferenceInputs) -> Vec<Problem> {
     out
 }
 
-fn read_or_empty(path: &Path) -> String {
-    std::fs::read_to_string(path).unwrap_or_default()
-}
-
-/// The workflow folders under `dir`, sorted, as `(folder name, text of workflow.toml)`.
-fn workflow_folders(dir: &Path) -> Vec<(String, String)> {
-    let mut found = Vec::new();
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return found;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Some(folder) = path.file_name().and_then(|name| name.to_str()) else {
+/// The workflow folders among `files`, sorted, as `(folder name, text of workflow.toml)`. A
+/// folder whose file is only named by `paths` (a tree that holds no workflow files) has the
+/// empty text, which does not parse and so resolves its name without a definition.
+fn workflow_folders(files: &TreeFiles) -> Vec<(String, String)> {
+    let prefix = format!("{WORKFLOWS_DIR}/");
+    let suffix = format!("/{WORKFLOW_FILE}");
+    let rooted = format!("{DEFINITIONS_DIR}/{prefix}");
+    let mut found: BTreeMap<String, String> = files
+        .paths
+        .iter()
+        .filter_map(|path| path.strip_prefix(&rooted)?.strip_suffix(&suffix))
+        .filter(|folder| !folder.contains('/'))
+        .map(|folder| (folder.to_string(), String::new()))
+        .collect();
+    for (path, _) in files.all_relative() {
+        let Some(folder) = path
+            .strip_prefix(&prefix)
+            .and_then(|rest| rest.strip_suffix(&suffix))
+            .filter(|folder| !folder.contains('/'))
+        else {
             continue;
         };
-        if let Ok(text) = std::fs::read_to_string(path.join(WORKFLOW_FILE)) {
-            found.push((folder.to_string(), text));
+        if let Some(text) = files.text(path) {
+            found.insert(folder.to_string(), text);
         }
     }
-    found.sort();
-    found
+    found.into_iter().collect()
 }
 
-/// Reads the inputs of [`reference_problems`] from a `definitions/` folder. `other_layers` are the
-/// user's and shipped workflow folders; its project layer is ignored, since the project's
-/// workflows are read from `definitions`.
-pub fn read_inputs(definitions: &Path, other_layers: Option<LayerDirs>) -> ReferenceInputs {
-    let project_workflows = workflow_folders(&definitions.join(WORKFLOWS_DIR))
+/// What the workflows outside the project are read from.
+pub enum OtherWorkflows {
+    /// Not known: every name the project does not define resolves.
+    Unknown,
+    /// The user's and shipped workflow folders; their project layer is ignored, since the
+    /// project's workflows are read from the files.
+    Layers(LayerDirs),
+    /// Only whether a name resolves; the definitions cannot be read.
+    Resolver(NameResolver),
+}
+
+/// Whether a workflow name resolves outside the project.
+#[derive(Clone)]
+pub struct NameResolver(Arc<dyn Fn(&str) -> bool + Send + Sync>);
+
+impl NameResolver {
+    pub fn new(resolves: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(resolves))
+    }
+
+    fn resolves(&self, name: &str) -> bool {
+        (self.0)(name)
+    }
+}
+
+impl std::fmt::Debug for NameResolver {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("NameResolver")
+    }
+}
+
+impl PartialEq for NameResolver {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for NameResolver {}
+
+/// Reads the inputs of [`reference_problems`] from the files of a tree of definitions.
+/// `other` says where the user's and shipped workflows come from.
+pub fn read_inputs(files: &TreeFiles, other: OtherWorkflows) -> ReferenceInputs {
+    let project_workflows = workflow_folders(files)
         .into_iter()
         .map(|(folder, text)| WorkflowText {
             label: format!("{WORKFLOWS_DIR}/{folder}"),
             text,
         })
         .collect();
-    let other_workflows = other_layers.map(|mut dirs| {
-        dirs.project = None;
-        bongos_workflow_model::layers::resolve(&dirs)
-            .resolved
-            .into_iter()
-            .filter_map(|resolved| {
-                let text = std::fs::read_to_string(resolved.dir.join(WORKFLOW_FILE)).ok()?;
-                let label = resolved.dir.to_string_lossy().into_owned();
-                Some((resolved.name, WorkflowText { label, text }))
-            })
-            .collect()
-    });
-
-    let mut check_files = Vec::new();
-    let sets = definitions.join("checks").join("sets");
-    if let Ok(entries) = std::fs::read_dir(&sets) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_none_or(|extension| extension != "toml") {
-                continue;
-            }
-            let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
-                continue;
-            };
-            if let Ok(text) = std::fs::read_to_string(&path) {
-                check_files.push((format!("checks/sets/{name}"), text));
-            }
+    let mut other_resolves = None;
+    let other_workflows = match other {
+        OtherWorkflows::Unknown => None,
+        OtherWorkflows::Resolver(resolver) => {
+            other_resolves = Some(resolver);
+            None
         }
-    }
-    let tree = DefinitionTree::parse_dir(definitions).ok();
+        OtherWorkflows::Layers(mut dirs) => {
+            dirs.project = None;
+            Some(
+                bongos_workflow_model::layers::resolve(&dirs)
+                    .resolved
+                    .into_iter()
+                    .filter_map(|resolved| {
+                        let text =
+                            std::fs::read_to_string(resolved.dir.join(WORKFLOW_FILE)).ok()?;
+                        let label = resolved.dir.to_string_lossy().into_owned();
+                        Some((resolved.name, WorkflowText { label, text }))
+                    })
+                    .collect(),
+            )
+        }
+    };
+
+    let mut check_files: Vec<(String, String)> = files
+        .all_relative()
+        .filter(|(path, _)| {
+            path.strip_prefix("checks/sets/")
+                .is_some_and(|name| !name.contains('/') && name.ends_with(".toml"))
+        })
+        .filter_map(|(path, bytes)| {
+            Some((path.to_string(), String::from_utf8(bytes.to_vec()).ok()?))
+        })
+        .collect();
+    let tree = files.definitions();
     let task_ids = tree.as_ref().map(|tree| {
         tree.nodes()
             .into_iter()
@@ -879,32 +941,31 @@ pub fn read_inputs(definitions: &Path, other_layers: Option<LayerDirs>) -> Refer
             } else {
                 format!("{}/{TASK_FILE}", node.folder)
             };
-            if let Ok(text) = std::fs::read_to_string(definitions.join(&file)) {
+            if let Some(text) = files.text(&file) {
                 check_files.push((file, text));
             }
         }
     }
     check_files.sort();
 
+    let text_of = |path: &str| files.text(path).unwrap_or_default();
     ReferenceInputs {
-        pools: read_or_empty(&definitions.join(POOLS_FILE)),
-        queues: read_or_empty(&definitions.join(QUEUES_FILE)),
-        triggers: read_or_empty(&definitions.join(TRIGGERS_FILE)),
-        lanes: read_or_empty(&definitions.join(LANE_TABLE)),
+        pools: text_of(POOLS_FILE),
+        queues: text_of(QUEUES_FILE),
+        triggers: text_of(TRIGGERS_FILE),
+        lanes: text_of(LANE_TABLE),
         project_workflows,
         other_workflows,
+        other_resolves,
         check_files,
         task_ids,
-        repositories: declared_repositories_in(definitions),
-        self_healing: hosted_self_healing(definitions),
+        repositories: files
+            .text(PROJECT_FILE)
+            .and_then(|text| declared_repositories_of(&text)),
+        self_healing: files
+            .text(HOSTED_FILE)
+            .and_then(|text| healing_reference_in(&text)),
     }
-}
-
-/// The `[self_healing]` table of `definitions/github/github.toml`; `None` when the file is
-/// missing or does not parse.
-fn hosted_self_healing(definitions: &Path) -> Option<HealingReference> {
-    let text = std::fs::read_to_string(definitions.join(HOSTED_FILE)).ok()?;
-    healing_reference_in(&text)
 }
 
 pub(crate) fn healing_reference_in(text: &str) -> Option<HealingReference> {
@@ -935,7 +996,12 @@ pub(crate) fn healing_reference_in(text: &str) -> Option<HealingReference> {
 /// does not parse: then a `push` trigger's repository is not judged.
 pub fn declared_repositories_in(definitions: &Path) -> Option<BTreeMap<String, bool>> {
     let text = std::fs::read_to_string(definitions.join(PROJECT_FILE)).ok()?;
-    let project: bongos_work_model::ProjectFile = toml::from_str(&text).ok()?;
+    declared_repositories_of(&text)
+}
+
+/// [`declared_repositories_in`] over the text of the project file.
+pub fn declared_repositories_of(text: &str) -> Option<BTreeMap<String, bool>> {
+    let project: bongos_work_model::ProjectFile = toml::from_str(text).ok()?;
     Some(
         declared_repositories(&project)
             .into_iter()
