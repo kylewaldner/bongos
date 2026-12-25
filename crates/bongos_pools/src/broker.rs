@@ -721,6 +721,15 @@ impl PoolBroker {
         self.shared.guards.borrow().definitions.clone()
     }
 
+    /// The definitions guard scripts run from now, with what keeps that copy on disk: a reader
+    /// that holds the pin can read the folder after the next commit's replaces it here.
+    pub fn pinned_definitions(
+        &self,
+    ) -> Option<(PathBuf, Option<Arc<dyn std::any::Any + Send + Sync>>)> {
+        let guards = self.shared.guards.borrow();
+        Some((guards.definitions.clone()?, guards.pin.clone()))
+    }
+
     /// Whether pool `pool` was declared with `hold_while_waiting`.
     pub fn holds_while_waiting(&self, pool: &str) -> bool {
         self.shared.state.borrow().hold_while_waiting.contains(pool)

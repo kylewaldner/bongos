@@ -789,7 +789,7 @@ fn the_pass_reads_the_pulled_queues_only_while_links_is_on() {
     assert!(pass_queues(true, &table, &[]).is_empty());
 }
 
-// The pass's `fix_scope` follows `queues.fix_scope`: off by default, on when the setting is.
+// The pass's `fix_scope` follows `queues.fix_scope`: on by default, off when the setting is.
 #[gpui::test]
 fn the_pass_names_carry_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
     use settings::Settings as _;
@@ -803,8 +803,8 @@ fn the_pass_names_carry_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
         cx.set_global(store);
         crate::QueuesSettings::register(cx);
     });
-    assert!(!names_of(cx).fix_scope);
-    for on in [true, false] {
+    assert!(names_of(cx).fix_scope);
+    for on in [false, true] {
         cx.update(|cx| {
             crate::QueuesSettings::override_global(
                 crate::QueuesSettings {
@@ -820,8 +820,8 @@ fn the_pass_names_carry_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
     }
 }
 
-// The give-back writes changed-file records only with `queues.fix_scope` on: unregistered and
-// by default the hook says off.
+// The give-back writes changed-file records only with `queues.fix_scope` on: unregistered the
+// hook says off, and by default it says on.
 #[gpui::test]
 fn the_changed_records_hook_follows_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
     use settings::Settings as _;
@@ -831,8 +831,8 @@ fn the_changed_records_hook_follows_the_fix_scope_setting(cx: &mut gpui::TestApp
         cx.set_global(store);
         crate::QueuesSettings::register(cx);
     });
-    assert!(!cx.update(|cx| crate::hosted_pass::changed_records(cx)));
-    for on in [true, false] {
+    assert!(cx.update(|cx| crate::hosted_pass::changed_records(cx)));
+    for on in [false, true] {
         cx.update(|cx| {
             crate::QueuesSettings::override_global(
                 crate::QueuesSettings {
