@@ -144,7 +144,7 @@ mod writer_wiring_tests;
 
 use std::sync::Arc;
 
-use bongos_project_repo::{DefinitionFolders, LandingChecks};
+use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks};
 use gpui::App;
 use settings::{Settings as _, SettingsStore};
 
@@ -208,6 +208,23 @@ pub fn init(cx: &mut App) {
     install(cx);
 }
 
+/// Adds the `watchers`, `healing` and `supervision` folders to `set`, whatever `settings` say
+/// (the folders are validated whether supervision is on or off).
+pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+    set.add_folder(
+        watcher_folder::WATCHERS_FOLDER,
+        watcher_folder::validate_folder,
+    );
+    set.add_folder(
+        supervision_folders::HEALING_FOLDER,
+        supervision_folders::validate_healing,
+    );
+    set.add_folder(
+        supervision_folders::SUPERVISION_FOLDER,
+        supervision_folders::validate_supervision,
+    );
+}
+
 /// What [`init`] does, returning the registered `heal-tiers` check.
 fn install(cx: &mut App) -> HealTiers {
     install_with_switch(cx).0
@@ -217,21 +234,9 @@ fn install(cx: &mut App) -> HealTiers {
 /// checks and hooks read.
 fn install_with_switch(cx: &mut App) -> (HealTiers, Switch) {
     SupervisionSettings::register(cx);
-    DefinitionFolders::register(
-        watcher_folder::WATCHERS_FOLDER,
-        watcher_folder::validate_folder,
-        cx,
-    );
-    DefinitionFolders::register(
-        supervision_folders::HEALING_FOLDER,
-        supervision_folders::validate_healing,
-        cx,
-    );
-    DefinitionFolders::register(
-        supervision_folders::SUPERVISION_FOLDER,
-        supervision_folders::validate_supervision,
-        cx,
-    );
+    let mut rules = DefinitionRuleSet::new();
+    contribute(&mut rules, &CheckSettings::empty());
+    DefinitionFolders::register_all(&rules, cx);
     let check = HealTiers::new();
     check.sync(cx);
     let switch = Switch::new(SupervisionSettings::get_global(cx).enabled);

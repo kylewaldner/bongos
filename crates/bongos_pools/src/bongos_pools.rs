@@ -86,8 +86,8 @@ use bongos_checks::flaky_seams::FlakyQueueRegistry;
 use bongos_engine_host::{HostBusySources, WriterParticipants};
 use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, DefinitionFolders, LandingCheck, LandingChecks,
-    LiveSources,
+    CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
+    LandingCheck, LandingChecks, LiveSources,
 };
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
@@ -262,9 +262,12 @@ fn sync_registration(cx: &mut App) {
         return;
     }
     cx.default_global::<Registration>().registered = true;
-    DefinitionFolders::register(POOLS_FOLDER, validate_pools_folder, cx);
-    DefinitionFolders::register(QUEUES_FOLDER, validate_queues_folder, cx);
-    DefinitionFolders::register(TRIGGERS_FOLDER, validate_triggers_folder, cx);
+    let mut rules = DefinitionRuleSet::new();
+    contribute(
+        &mut rules,
+        &CheckSettings::empty().with(ENABLED_KEY, enabled.into()),
+    );
+    DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(Arc::new(PoolReferences), cx);
     ValidationHooks::register(workflow_reference_diagnostics);
     let goals = TaskGoals::default();
@@ -542,7 +545,21 @@ fn validate_declarations(
     file: &str,
     validate: fn(&str, &str) -> Vec<bongos_pools_model::Problem>,
 ) -> Vec<FolderProblem> {
-    if !enabled() || path != Path::new(file) {
+    if !enabled() {
+        return Vec::new();
+    }
+    declaration_problems(path, text, file, validate)
+}
+
+/// [`validate_declarations`] with no look at whether pools are on: the folders contributed to a
+/// rule set are there only while `pools.enabled` is on in the settings that built it.
+fn declaration_problems(
+    path: &Path,
+    text: &str,
+    file: &str,
+    validate: fn(&str, &str) -> Vec<bongos_pools_model::Problem>,
+) -> Vec<FolderProblem> {
+    if path != Path::new(file) {
         return Vec::new();
     }
     validate(file, text)
@@ -572,6 +589,31 @@ pub fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
         TRIGGERS_FILE,
         bongos_pools_model::validate_triggers,
     )
+}
+
+/// The setting that turns pools, and with them their folders, on.
+const ENABLED_KEY: &str = "pools.enabled";
+
+/// Adds the `pools`, `queues` and `triggers` folders to `set` while `pools.enabled` is on in
+/// `settings`. Their validators read no process state.
+pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
+    if !settings.bool_at(ENABLED_KEY, false) {
+        return;
+    }
+    set.add_folder(POOLS_FOLDER, |path, text| {
+        declaration_problems(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
+    });
+    set.add_folder(QUEUES_FOLDER, |path, text| {
+        declaration_problems(path, text, QUEUES_FILE, bongos_pools_model::validate_queues)
+    });
+    set.add_folder(TRIGGERS_FOLDER, |path, text| {
+        declaration_problems(
+            path,
+            text,
+            TRIGGERS_FILE,
+            bongos_pools_model::validate_triggers,
+        )
+    });
 }
 
 /// The `pool-references` landing check (`InQueue`): [`reference_problems`] over the change's
