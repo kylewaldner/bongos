@@ -116,3 +116,25 @@ fn a_row_shows_the_healing_of_an_item() {
         row(&data, 2)
     );
 }
+
+#[test]
+fn an_unplaced_item_and_a_placed_one_both_show_their_scope_note() {
+    use bongos_pools_model::scope::ScopeSource;
+    let mut data = data(BTreeMap::new());
+    let why = ScopeSource::Unknown {
+        why: "the check names no inputs".to_string(),
+    };
+    data.items[0].scope = Some(why.clone());
+    data.items[1].scope = Some(why);
+    data.items[1].areas = vec!["billing".to_string()];
+    let unplaced = row(&data, 1);
+    assert!(
+        unplaced.ends_with("  scope: no areas: the check names no inputs"),
+        "{unplaced}"
+    );
+    let placed = row(&data, 2);
+    assert!(
+        placed.ends_with("  scope: no areas: the check names no inputs"),
+        "{placed}"
+    );
+}

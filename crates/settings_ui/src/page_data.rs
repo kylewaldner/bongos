@@ -1218,7 +1218,7 @@ fn work_page_with(
         items
     }
 
-    fn github_lanes_section() -> [SettingsPageItem; 8] {
+    fn github_lanes_section() -> [SettingsPageItem; 9] {
         macro_rules! github_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1275,6 +1275,11 @@ fn work_page_with(
                 "Keep a Warm Setup",
                 "Whether a hosted project keeps a warm setup.",
                 warm_setup
+            ),
+            github_item!(
+                "Hosted Job Budget",
+                "Whether fan room, caps and fair dispatch of hosted jobs are all derived from the one caps.hosted_jobs setting.",
+                job_budget
             ),
         ]
     }

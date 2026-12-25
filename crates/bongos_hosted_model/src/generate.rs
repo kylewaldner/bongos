@@ -1977,8 +1977,13 @@ fn fan_body(plan: &HostedPlan) -> String {
         title: Some("branch ${{ matrix.index }}".into()),
         runs_on: "${{ inputs.label }}".into(),
         strategy: Some(format!(
-            "      fail-fast: false\n      max-parallel: {}\n      matrix:\n        index: ${{{{ fromJSON(inputs.indexes) }}}}\n",
-            plan.caps.fan_out
+            "      fail-fast: false\n{}      matrix:\n        index: ${{{{ fromJSON(inputs.indexes) }}}}\n",
+            // Under the job budget each round's matrix holds only admitted indexes.
+            if plan.budget.is_some() {
+                String::new()
+            } else {
+                format!("      max-parallel: {}\n", plan.caps.fan_out)
+            }
         )),
         timeout_minutes: Some(plan.fan.job_minutes),
         env,

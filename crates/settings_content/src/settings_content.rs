@@ -1605,6 +1605,10 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub fan_out: Option<bool>,
+    /// Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
+    ///
+    /// Default: true
+    pub job_budget: Option<bool>,
     /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
     /// several hosted jobs.
     ///
@@ -1834,7 +1838,7 @@ pub struct TaskBuilderSettingsContent {
     /// What to do with a proposal written as a text file by a chat. `accept` reads it, shows it
     /// and waits for you to apply it; `refuse` rejects it with an error.
     ///
-    /// Default: accept
+    /// Default: refuse
     pub chat_text_proposals: Option<ChatTextProposals>,
 }
 
@@ -1845,9 +1849,9 @@ pub struct TaskBuilderSettingsContent {
 #[serde(rename_all = "snake_case")]
 pub enum ChatTextProposals {
     /// Read the proposal, show it and wait for you to apply it.
-    #[default]
     Accept,
     /// Reject the proposal with an error.
+    #[default]
     Refuse,
 }
 
@@ -2228,6 +2232,10 @@ pub struct QueuesSettingsContent {
     ///
     /// Default: true
     pub links: Option<bool>,
+    /// Whether a fix carries a note of the scope it was filed for.
+    ///
+    /// Default: true
+    pub fix_scope: Option<bool>,
 }
 
 /// Settings for triggers.
@@ -3073,6 +3081,10 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: 3
     pub flaky_land_retries: Option<u32>,
+    /// Lets a run with no task run checks nodes that name a check set.
+    ///
+    /// Default: true
+    pub project_runs: Option<bool>,
 }
 
 /// Where the review panes sit.

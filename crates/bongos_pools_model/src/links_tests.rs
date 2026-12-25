@@ -2,7 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::links::{FixHold, FixWait, ItemStanding, TaskFacts, check_links, plan};
+use crate::links::{
+    AreaMeet, FixHold, FixWait, GroupInFlight, ItemStanding, TaskFacts, check_links, glob_matches,
+    plan,
+};
 use crate::queue::{Item, ItemState, Link, LinkKind, LinkNote, Stamp};
 
 #[derive(Debug, Clone, Default)]
@@ -98,6 +101,7 @@ impl TaskFacts for FakeFacts {
 
 pub(crate) fn item(seq: u64, state: ItemState) -> Item {
     Item {
+        scope: None,
         id: format!("id-{seq}"),
         queue: "fixes".to_string(),
         seq,
@@ -117,6 +121,8 @@ pub(crate) fn item(seq: u64, state: ItemState) -> Item {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     }
 }
 
@@ -533,4 +539,140 @@ fn a_started_before_task_yields_a_note() {
 
     fix.before[0].started = true;
     assert_eq!(check_links(&fix, &[], &facts), Ok(Vec::new()));
+}
+
+/// Facts with a fixed list of groups in flight.
+struct Groups(Vec<GroupInFlight>);
+
+impl TaskFacts for Groups {
+    fn exists(&self, _: &str) -> bool {
+        false
+    }
+    fn done(&self, _: &str) -> bool {
+        false
+    }
+    fn started(&self, _: &str) -> bool {
+        false
+    }
+    fn name(&self, _: &str) -> Option<String> {
+        None
+    }
+    fn waits_on(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn leaves(&self, _: &str) -> Vec<String> {
+        Vec::new()
+    }
+    fn groups_in_flight(&self) -> Vec<GroupInFlight> {
+        self.0.clone()
+    }
+}
+
+fn flight(areas: &[&str], changed: Option<&[&str]>, parked: bool) -> GroupInFlight {
+    GroupInFlight {
+        task: "G".to_string(),
+        name: "Parser rework".to_string(),
+        areas: areas.iter().map(|area| area.to_string()).collect(),
+        changed: changed.map(|files| files.iter().map(|file| file.to_string()).collect()),
+        truncated: false,
+        parked,
+    }
+}
+
+fn standing(fix: Item, group: GroupInFlight) -> ItemStanding {
+    plan(&[fix], &Groups(vec![group])).items["id-1"].clone()
+}
+
+#[test]
+fn an_old_item_record_reads_with_no_areas_or_paths() {
+    let written = toml::to_string(&item(1, ItemState::Open)).unwrap();
+    assert!(!written.contains("areas") && !written.contains("paths"));
+    let read: Item = toml::from_str(&written).unwrap();
+    assert!(read.areas.is_empty() && read.paths.is_empty());
+}
+
+#[test]
+fn a_fix_meeting_a_group_by_area_waits_and_names_it() {
+    let mut fix = item(1, ItemState::Open);
+    fix.areas = vec!["editor".to_string(), "parser".to_string()];
+    let got = standing(fix, flight(&["parser", "ui"], None, false));
+    let expected = FixWait::AreaGroup {
+        task: "G".to_string(),
+        name: "Parser rework".to_string(),
+        by: AreaMeet::Area("parser".to_string()),
+    };
+    assert_eq!(got, ItemStanding::Waits(vec![expected.clone()]));
+    assert_eq!(
+        expected.to_string(),
+        "waits for task group Parser rework (area parser)"
+    );
+}
+
+#[test]
+fn a_parked_group_holds_no_fix() {
+    let mut fix = item(1, ItemState::Open);
+    fix.areas = vec!["parser".to_string()];
+    assert_eq!(
+        standing(fix, flight(&["parser"], None, true)),
+        ItemStanding::Pickable
+    );
+}
+
+#[test]
+fn a_path_glob_meets_a_changed_file_and_unknown_changes_never_meet() {
+    let mut fix = item(1, ItemState::Open);
+    fix.paths = vec!["crates/parser/**".to_string()];
+    let got = standing(
+        fix.clone(),
+        flight(&[], Some(&["docs/a.md", "crates/parser/src/lib.rs"]), false),
+    );
+    let ItemStanding::Waits(waits) = got else {
+        panic!("expected a wait, got {got:?}");
+    };
+    assert_eq!(
+        waits[0].to_string(),
+        "waits for task group Parser rework (path crates/parser/**)"
+    );
+    assert_eq!(
+        standing(fix.clone(), flight(&[], None, false)),
+        ItemStanding::Pickable
+    );
+    assert_eq!(
+        standing(fix, flight(&[], Some(&["docs/a.md"]), false)),
+        ItemStanding::Pickable
+    );
+}
+
+#[test]
+fn a_fix_with_no_areas_or_paths_is_unchanged() {
+    let fix = item(1, ItemState::Open);
+    assert_eq!(
+        standing(fix, flight(&["parser"], Some(&["a.rs"]), false)),
+        ItemStanding::Pickable
+    );
+}
+
+// A placed item held by a group does not hold an unplaced one back, and the unplaced one goes
+// while the group is in flight.
+#[test]
+fn a_placed_fix_held_by_a_group_leaves_an_unplaced_one_pickable() {
+    let mut placed = item(1, ItemState::Open);
+    placed.areas = vec!["parser".to_string()];
+    let unplaced = item(2, ItemState::Open);
+    let plan = plan(
+        &[placed, unplaced],
+        &Groups(vec![flight(&["parser"], Some(&["a.rs"]), false)]),
+    );
+    assert!(matches!(plan.items["id-1"], ItemStanding::Waits(_)));
+    assert_eq!(plan.items["id-2"], ItemStanding::Pickable);
+}
+
+#[test]
+fn globs_match_whole_paths() {
+    assert!(glob_matches("a/*.rs", "a/b.rs"));
+    assert!(!glob_matches("a/*.rs", "a/b/c.rs"));
+    assert!(glob_matches("a/**/c.rs", "a/b/c.rs"));
+    assert!(glob_matches("a/**/c.rs", "a/c.rs"));
+    assert!(glob_matches("a/b.rs", "a/b.rs"));
+    assert!(!glob_matches("a/b", "a/b.rs"));
 }

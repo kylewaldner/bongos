@@ -23,6 +23,7 @@ fn fixture(run: &str, head: &str, items: Vec<serde_json::Value>) -> FanRequest {
         repository: "app".to_string(),
         label: "ubuntu-24.04".to_string(),
         created_at: 1_700_000_000,
+        class: crate::dispatch::WorkClass::Step,
         branch_list: branch_list(&items),
         items,
         inputs: BTreeMap::from([("task".to_string(), json!({"title": "x", "none": null}))]),
@@ -495,6 +496,25 @@ fn fan_branch_dropped_drops_repository_and_engine_only_tokens() {
     );
     assert!(split.dropped.is_empty());
     assert_eq!(split.kept.len(), 1);
+}
+
+#[test]
+fn fan_request_without_a_class_is_a_step_and_keeps_its_id() {
+    use crate::dispatch::WorkClass;
+    let request = three();
+    let text = request.to_toml_string();
+    assert!(text.contains("class = \"step\""), "{text}");
+    let old_text: String = text
+        .lines()
+        .filter(|line| !line.starts_with("class ="))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let old = FanRequest::parse(&old_text).unwrap();
+    assert_eq!(old.class, WorkClass::Step);
+    assert_eq!(old.id(), request.id());
+    let mut fix = request.clone();
+    fix.class = WorkClass::Fix;
+    assert_eq!(fix.id(), request.id());
 }
 
 #[test]

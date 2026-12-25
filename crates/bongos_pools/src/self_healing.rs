@@ -16,6 +16,7 @@ use bongos_hosted_model::healing::{
 
 use crate::queue_links::Links;
 use crate::queues::{HealBid, HealSeed, HealVerdict, PushRefused, Pushed, Queues};
+use crate::scope_facts::{scope_links, stop_scope};
 
 /// Who the sink pushes as.
 const FILED_BY: &str = "self-healing";
@@ -150,11 +151,20 @@ impl PoolsStopSink {
             return Err(DEDUPE_REQUIRED.to_string());
         }
         let person = stop.person_must_act(self.unattended_approvals);
-        let links = Links {
+        let mut links = Links {
             before: stop.task.iter().cloned().collect(),
             after: Vec::new(),
             stopped: true,
+            ..Links::default()
         };
+        if self.queues.fix_scope_on() {
+            let facts = self.queues.scope_facts();
+            let graph_open = self.queues.task_graph().is_some();
+            scope_links(
+                &mut links,
+                stop_scope(facts.as_ref(), stop.task.as_deref(), graph_open),
+            );
+        }
         let seed = HealSeed {
             depth: STOP_DEPTH,
             person,

@@ -116,6 +116,11 @@ fn every_event() -> Vec<Event> {
             fan: plan.clone(),
             reason: "no placement seam".to_string(),
         },
+        Event::FanWidthChosen {
+            fan: plan.clone(),
+            width: 5,
+            over: Some("items".to_string()),
+        },
         Event::FanReturned {
             key: NodeKey::new("write", 1).in_branch("plan", 0),
             reason: "the host went away".to_string(),
@@ -1741,4 +1746,61 @@ fn a_spread_log_round_trips_and_replays() {
     ]);
     assert!(kept.fans_handled.contains(&plan));
     assert!(kept.running.is_empty() && kept.placed.is_empty());
+}
+
+fn width_chosen(fan: &NodeKey, width: u32, over: Option<&str>) -> Event {
+    Event::FanWidthChosen {
+        fan: fan.clone(),
+        width,
+        over: over.map(str::to_string),
+    }
+}
+
+fn fan_result(events: &[Event], fan: &NodeKey) -> serde_json::Value {
+    replay(events)
+        .finished
+        .iter()
+        .rev()
+        .find(|finished| &finished.key == fan)
+        .and_then(|finished| finished.result.clone())
+        .unwrap()
+}
+
+#[test]
+fn a_chosen_width_with_over_writes_the_auto_items_into_the_fans_result() {
+    let fan = key("split");
+    let events = [
+        started(&fan, 1),
+        finished(&fan, 1, json!({ "items": ["x"], "other": 1 }), 0.0),
+        width_chosen(&fan, 3, Some("items")),
+    ];
+    let result = fan_result(&events, &fan);
+    assert_eq!(
+        result["items"],
+        serde_json::Value::Array(crate::scheduler::auto_fan_values(3))
+    );
+    assert_eq!(result["other"], json!(1));
+    assert_eq!(replay(&events).fan_widths.get(&fan), Some(&3));
+}
+
+#[test]
+fn a_chosen_width_without_over_leaves_the_result_unchanged() {
+    let fan = key("split");
+    let events = [
+        started(&fan, 1),
+        finished(&fan, 1, json!({ "items": ["x"] }), 0.0),
+        width_chosen(&fan, 3, None),
+    ];
+    assert_eq!(fan_result(&events, &fan), json!({ "items": ["x"] }));
+}
+
+#[test]
+fn the_width_event_round_trips_with_and_without_over() {
+    let fan = key("split");
+    for over in [Some("items"), None] {
+        let event = width_chosen(&fan, 4, over);
+        let line = serde_json::to_string(&event).unwrap();
+        assert_eq!(line.contains("\"over\""), over.is_some());
+        assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
+    }
 }

@@ -1523,6 +1523,81 @@ fn generate_private_names_find_a_group_branch_project_name_only_when_inserted() 
     }
 }
 
+const BUDGET_HOSTED: &str = r#"
+schema = 1
+release_source = "https://example.com/owner/repo/releases"
+trigger_kind = "implement"
+[switches]
+dispatch = true
+[caps]
+hosted_jobs = HOSTED_JOBS
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "job"
+agent = "AGENT_TOKEN"
+"#;
+
+fn budget_fixture(hosted_jobs: u32) -> Fixture {
+    host_is_project().with_hosted(&BUDGET_HOSTED.replace("HOSTED_JOBS", &hosted_jobs.to_string()))
+}
+
+#[test]
+fn generate_job_budget_off_keeps_max_parallel() {
+    let (plan, files) = solo_fan();
+    assert!(plan.budget.is_none());
+    assert!(
+        get(&files, FAN_PATH)
+            .content
+            .contains("      max-parallel: 3\n")
+    );
+}
+
+#[test]
+fn generate_job_budget_on_drops_max_parallel_and_writes_the_fan_file_from_the_derived_fan_out() {
+    let plan = budget_fixture(20).build_with_budget().unwrap();
+    let derived = plan.budget.as_ref().unwrap();
+    assert_eq!(derived.fan_out.number, 8);
+    assert_eq!(plan.caps.fan_out, 8);
+    assert!(plan.has_fan_file());
+    let files = generate(&plan, &options());
+    let fan = get(&files, FAN_PATH);
+    assert!(!fan.content.contains("max-parallel"));
+    assert!(fan.content.contains("fail-fast: false"));
+    assert!(
+        fan.content
+            .contains("index: ${{ fromJSON(inputs.indexes) }}")
+    );
+}
+
+#[test]
+fn generate_job_budget_raising_hosted_jobs_changes_no_generated_file() {
+    let small = budget_fixture(20).build_with_budget().unwrap();
+    let large = budget_fixture(40).build_with_budget().unwrap();
+    assert_ne!(small.caps.fan_out, large.caps.fan_out);
+    assert_eq!(generate(&small, &options()), generate(&large, &options()));
+}
+
+#[test]
+fn generate_job_budget_fan_file_decision_matches_the_derived_fan_out() {
+    for hosted_jobs in [1, 2, 3, 20, 40] {
+        let fixture = budget_fixture(hosted_jobs);
+        let plan = fixture.build_with_budget().unwrap();
+        let names: Vec<String> = plan.kinds.iter().map(|k| k.name.clone()).collect();
+        let derived = crate::budget::derive(&fixture.hosted, &names);
+        assert_eq!(
+            plan.has_fan_file(),
+            derived.fan_out.number > 0,
+            "hosted_jobs {hosted_jobs}"
+        );
+        let files = generate(&plan, &options());
+        assert_eq!(
+            files.iter().any(|f| f.path == FAN_PATH),
+            derived.fan_out.number > 0
+        );
+    }
+}
+
 // ---- keyed caches ----
 
 /// A keyed cache (saved by `implement`, which a lane file ignores), a plain one, and a keyed one

@@ -488,6 +488,12 @@ struct DecisionObservers(Vec<Rc<dyn Fn(&crate::NewDecision, &mut App)>>);
 
 impl Global for DecisionObservers {}
 
+/// `work.repositories` with their expanded checkout paths, as the lifecycle binds a run with no
+/// task to its declared repository ([`Lifecycle::set_checkouts`]).
+fn checkouts_of(cx: &App) -> Vec<(String, PathBuf)> {
+    crate::builtin_run::work_checkouts(cx).into_iter().collect()
+}
+
 /// The files folders of the open project repositories whose state this process reads as a
 /// client: another process holds their writer, and their runs.
 fn files_held_elsewhere(cx: &App) -> Vec<PathBuf> {
@@ -964,6 +970,7 @@ impl WorkflowEngine {
             .is_some_and(|settings| settings.fan_out_checks);
         let mut lifecycle = self.lifecycle();
         lifecycle.set_settings(settings);
+        lifecycle.set_checkouts(checkouts_of(cx));
         lifecycle.runtime_mut().set_graph_edits(graph_edits);
         lifecycle.runtime_mut().set_fan_out_checks(fan_out_checks);
         lifecycle
@@ -994,9 +1001,12 @@ impl WorkflowEngine {
         if !self.ticker.load_pending.swap(false, Ordering::SeqCst) {
             return;
         }
-        let report = self
-            .lifecycle()
-            .load_runs_except(&tree, &files_held_elsewhere(cx));
+        let checkouts = checkouts_of(cx);
+        let report = {
+            let mut lifecycle = self.lifecycle();
+            lifecycle.set_checkouts(checkouts);
+            lifecycle.load_runs_except(&tree, &files_held_elsewhere(cx))
+        };
         match report {
             Ok(report) => {
                 for (path, reason) in &report.skipped {
@@ -1069,11 +1079,9 @@ impl WorkflowEngine {
                 .program
                 .as_deref()
                 .and_then(|program| builtins.get(program));
-            let run_task = self.lifecycle().task_of(&adoption.run).map(str::to_string);
+            let subject = self.lifecycle().node_subject(&adoption.run);
             let task = match builtin {
-                Some(builtin) => {
-                    builtin.adopt(&adoption.key, run_task.as_deref(), &adoption.bundle, cx)
-                }
+                Some(builtin) => builtin.adopt(&adoption.key, &subject, &adoption.bundle, cx),
                 None => gpui::Task::ready(Err(format!(
                     "no built-in '{}' is registered to adopt it",
                     adoption.program.as_deref().unwrap_or_default()
@@ -1328,6 +1336,18 @@ impl WorkflowEngine {
             .map(|repo| repo.location().id.clone())
     }
 
+    /// The project repository run `run` was placed in, read without the lock on the runs, so a
+    /// freeze the engine asks for inside its own tick may call it. A project run's subject is
+    /// its project's top task, whose id is not the repository's id: this is the way from a run
+    /// to its repository. `None` until the run was placed.
+    pub fn run_project_repo(&self, run: &str) -> Option<ProjectRepo> {
+        self.projects
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+            .cloned()
+    }
+
     /// The layers a command on `task` reads: the engine's own, with the project layer of a
     /// new-format task read from its project's verified commit. The layer stays materialized
     /// until the result is dropped. An old-format task, or none, gets the engine's layers as
@@ -1448,10 +1468,7 @@ impl WorkflowEngine {
         &self,
         run: &str,
         node: &NodeKey,
-        queue: String,
-        fields: std::collections::BTreeMap<String, String>,
-        before: Vec<String>,
-        after: Vec<String>,
+        args: crate::project_writes::QueuePushArgs,
         cx: &mut App,
     ) -> gpui::Task<Result<crate::builtin_queue_push::PushOutcome, bongos_workflow_model::Failure>>
     {
@@ -1468,10 +1485,12 @@ impl WorkflowEngine {
                 workflow: binding.workflow.clone(),
                 key: node.clone(),
                 unattended: binding.setup.facts.unattended,
-                queue,
-                fields,
-                before,
-                after,
+                queue: args.queue,
+                fields: args.fields,
+                before: args.before,
+                after: args.after,
+                areas: args.areas,
+                paths: args.paths,
             },
             cx,
         )
@@ -1734,6 +1753,12 @@ impl WorkflowEngine {
     ) -> Result<RunId, Refusal> {
         // The runs on disk are loaded before any new one exists, so the load never meets it.
         self.load_runs_once(cx);
+        // A project run's subject is its project's top task. A start naming the project by its
+        // repository's id (`project.toml`'s, as lanes and triggers know it) runs on that task,
+        // whose id is another in a project the product made.
+        if let StartSubject::Project { id } = &mut request.subject {
+            *id = self.project_task_id(tree, id, cx);
+        }
         // A run with no task holds no task, so no other source's run can refuse it.
         let active_run = request.task_id().and_then(|task_id| {
             if LiveModesRegistry::can_start_run(task_id, cx).allowed {
@@ -1820,6 +1845,7 @@ impl WorkflowEngine {
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_checkouts(checkouts_of(cx));
             lifecycle.set_gating(StartPreflights::any(cx));
             // A test run starts only under the rules loaded now (refused while there are none).
             if request.test_mode {
@@ -2336,6 +2362,7 @@ impl WorkflowEngine {
         let restarted = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_checkouts(checkouts_of(cx));
             lifecycle.restart(run, dirs, commit)
         };
         let restarted = match restarted {
@@ -2690,6 +2717,7 @@ impl WorkflowEngine {
         let result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
+            lifecycle.set_checkouts(checkouts_of(cx));
             command(&mut lifecycle, &self.dirs)
         };
         self.tick_runs(cx);
@@ -2997,9 +3025,14 @@ impl WorkflowEngine {
     /// The id a project run on `project` is started with: the id of the loaded project's top
     /// task, found by that id or by its repository's id (a `project.toml` id), else `project`.
     pub fn landing_project(&self, project: &str, cx: &App) -> String {
-        let Some(tree) = self.writes.tree(cx) else {
-            return project.to_string();
-        };
+        match self.writes.tree(cx) {
+            Some(tree) => self.project_task_id(&tree, project, cx),
+            None => project.to_string(),
+        }
+    }
+
+    /// [`Self::landing_project`] in `tree`.
+    fn project_task_id(&self, tree: &WorkTree, project: &str, cx: &App) -> String {
         tree.projects
             .iter()
             .map(|loaded| &loaded.task)
@@ -3096,14 +3129,20 @@ impl LiveRunIndex {
 /// fails or panics keeps the fan here rather than taking the runs down with it.
 pub(crate) fn app_freeze(
     cx: &mut App,
-) -> impl FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
+) -> impl FnMut(
+    &str,
+    &crate::builtin_nodes::NodeSubject,
+    &str,
+    &toml::Table,
+) -> Result<Option<String>, String>
++ '_ {
     let builtins = crate::builtin_nodes::DetachedBuiltins::global(cx);
-    move |program, task, node, with| {
+    move |program, subject, node, with| {
         let Some(builtin) = builtins.get(program) else {
             return Ok(None);
         };
         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            builtin.freeze(task, node, with, cx)
+            builtin.freeze(subject, node, with, cx)
         }))
         .unwrap_or_else(|_| Err(format!("the freeze of '{program}' failed")))
     }

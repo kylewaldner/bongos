@@ -126,3 +126,49 @@ fn with_no_run_engine_the_last_run_is_unknown(cx: &mut gpui::TestAppContext) {
     let last = cx.update(|cx| last_lane_run(&LaneId::new("build", 1), "run", cx));
     assert_eq!(last, Ok(None));
 }
+
+/// An extension that says which open fixes wait, and for what.
+struct WaitingFixes(Vec<String>);
+
+impl crate::pick_extension::PickExtension for WaitingFixes {
+    fn fix_waits(&self, _project: &str) -> Vec<String> {
+        self.0.clone()
+    }
+}
+
+fn status_doc_with_fix_waits(
+    lines: Vec<String>,
+    cx: &mut gpui::TestAppContext,
+) -> serde_json::Value {
+    use std::sync::Arc;
+
+    use crate::lane_control::LanesStatus;
+    use crate::pick_extension::PickExtensions;
+
+    let status = LanesStatus {
+        phase: None,
+        table_commit: None,
+        table_wait: None,
+        lanes: Vec::new(),
+    };
+    cx.update(|cx| {
+        PickExtensions::register(Arc::new(WaitingFixes(lines)), cx);
+        crate::host::status_document(&status, cx)
+    })
+}
+
+#[gpui::test]
+fn the_status_document_lists_the_waiting_fixes_of_the_extensions(cx: &mut gpui::TestAppContext) {
+    let line = "fixes#3 waits: waits for task group Invoice export (area billing)";
+    let doc = status_doc_with_fix_waits(vec![line.to_string()], cx);
+    assert_eq!(
+        doc[crate::status_doc::FIX_WAITS_KEY],
+        serde_json::json!([line])
+    );
+}
+
+#[gpui::test]
+fn the_status_document_has_no_fix_waits_when_no_fix_waits(cx: &mut gpui::TestAppContext) {
+    let doc = status_doc_with_fix_waits(Vec::new(), cx);
+    assert!(doc.get(crate::status_doc::FIX_WAITS_KEY).is_none(), "{doc}");
+}

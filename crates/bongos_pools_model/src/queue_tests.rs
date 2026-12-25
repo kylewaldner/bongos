@@ -47,6 +47,7 @@ fn fields(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
 
 fn item(seq: u64, state: ItemState) -> Item {
     Item {
+        scope: None,
         id: format!("id-{seq}"),
         queue: "fixes".to_string(),
         seq,
@@ -66,6 +67,8 @@ fn item(seq: u64, state: ItemState) -> Item {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     }
 }
 

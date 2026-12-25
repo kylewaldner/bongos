@@ -25,6 +25,7 @@ use bongos_project_profile_model::format::{CacheBudget, CacheSave};
 use bongos_project_repo_model::{DeclaredRepository, GateRule, declared_repositories, gate_rules};
 use bongos_work_model::ProjectFile;
 
+use crate::budget::{Derived, derive};
 use crate::cache_key;
 use crate::{CacheSettings, Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
 
@@ -227,6 +228,9 @@ pub struct HostedPlan {
     pub release_pin: Option<String>,
     pub switches: Switches,
     pub caps: Caps,
+    /// Under the job budget (`github_lanes.job_budget`): every cap as derived, with its source.
+    /// `caps` and each kind's `cap` then hold the derived numbers.
+    pub budget: Option<Derived>,
     pub timing: Timing,
     /// The `[fan]` table: the branch jobs' length and cache.
     pub fan: FanSettings,
@@ -419,12 +423,24 @@ impl HostedPlan {
         names.into_iter().collect()
     }
 
-    /// Builds the plan, or returns every problem found.
+    /// Builds the plan with the job budget off, or returns every problem found.
     pub fn build(
         project: &ProjectFile,
         hosted: &HostedSettings,
         lanes: &LaneTable,
         profiles: &[Profile],
+    ) -> Result<HostedPlan, Vec<PlanError>> {
+        Self::build_with_budget(project, hosted, lanes, profiles, false)
+    }
+
+    /// Builds the plan; with `budget` (`github_lanes.job_budget`) the caps come from
+    /// [`crate::budget::derive`] instead of the settings as written.
+    pub fn build_with_budget(
+        project: &ProjectFile,
+        hosted: &HostedSettings,
+        lanes: &LaneTable,
+        profiles: &[Profile],
+        budget: bool,
     ) -> Result<HostedPlan, Vec<PlanError>> {
         let hosted_kinds: Vec<&LaneKind> = lanes.kinds.iter().filter(|k| k.is_hosted()).collect();
         if hosted_kinds.is_empty() {
@@ -548,6 +564,23 @@ impl HostedPlan {
             return Err(errors);
         }
 
+        let names: Vec<String> = hosted_kinds.iter().map(|k| k.name.clone()).collect();
+        let derived = budget.then(|| derive(hosted, &names));
+        let mut caps = hosted.caps.clone();
+        if let Some(d) = &derived {
+            caps.account_jobs = d.account.number;
+            caps.reserve_jobs = d.reserve.number;
+            caps.total = d.total.number;
+            caps.fan_out = d.fan_out.number;
+        }
+        let kind_cap = |name: &str| match &derived {
+            Some(d) => d
+                .shares
+                .iter()
+                .find(|(kind, _, _)| kind == name)
+                .map_or_else(|| hosted.caps.kind_cap(name), |(_, _, cap)| *cap),
+            None => hosted.caps.kind_cap(name),
+        };
         let kinds: Vec<PlanKind> = hosted_kinds
             .iter()
             .map(|kind| {
@@ -556,7 +589,7 @@ impl HostedPlan {
                 PlanKind {
                     name: kind.name.clone(),
                     moving_label: label.ends_with(MOVING_LABEL_SUFFIX),
-                    cap: hosted.caps.kind_cap(&kind.name),
+                    cap: kind_cap(&kind.name),
                     profiles: profiles
                         .iter()
                         .filter(|profile| profile.runner.labels.contains(&label))
@@ -599,7 +632,8 @@ impl HostedPlan {
             release_source: hosted.release_source.clone(),
             release_pin: release_pin(project),
             switches: hosted.switches,
-            caps: hosted.caps.clone(),
+            caps,
+            budget: derived,
             timing: hosted.timing.clone(),
             fan: hosted.fan.clone(),
             cache: hosted.cache.clone(),
@@ -1025,6 +1059,25 @@ pub mod fixtures {
     impl Fixture {
         pub fn build(&self) -> Result<HostedPlan, Vec<PlanError>> {
             HostedPlan::build(&self.project, &self.hosted, &self.lanes, &self.profiles)
+        }
+    }
+
+    impl Fixture {
+        /// The plan under the job budget (`github_lanes.job_budget` on).
+        pub fn build_with_budget(&self) -> Result<HostedPlan, Vec<PlanError>> {
+            HostedPlan::build_with_budget(
+                &self.project,
+                &self.hosted,
+                &self.lanes,
+                &self.profiles,
+                true,
+            )
+        }
+
+        /// This fixture with its `github.toml` read from `hosted` instead.
+        pub fn with_hosted(mut self, hosted: &str) -> Fixture {
+            self.hosted = HostedSettings::parse(hosted).expect("fixture github.toml");
+            self
         }
     }
 

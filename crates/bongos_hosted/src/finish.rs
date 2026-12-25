@@ -12,6 +12,10 @@
 //!    with unpushed work. When a claim is held, the final evidence record of the lane's run of
 //!    its task is then written ([`GiveBackSeams::push_evidence`], forced, only with self-healing
 //!    on, never at [`Caller::Start`]); a write that fails is reported in the notes and the release goes on.
+//!    Once every push succeeded, each pushed task's changed-file record `hosted/changed-<task>` is
+//!    written ([`GiveBackSeams::record_changed`], only with `queues.fix_scope` on); a record that
+//!    cannot be written is reported in the notes and the release goes on. A failed push writes
+//!    none.
 //! 2. Release: when the engine's lane still holds a claim, it is released in one
 //!    compare-and-swap, with the class of how the job ended ([`Release`]): the note the release
 //!    writes comes from `note::after` over the note the record holds; a halted or deferred job
@@ -91,6 +95,7 @@ pub fn class_word(class: EndClass) -> &'static str {
         EndClass::Cancelled => "cancelled",
         EndClass::RunnerLost => "runner-lost",
         EndClass::UsageLimit => "usage-limit",
+        EndClass::FanWaited => "fan-waited",
     }
 }
 
@@ -101,6 +106,7 @@ pub fn parse_class(word: &str) -> Option<EndClass> {
         EndClass::Cancelled,
         EndClass::RunnerLost,
         EndClass::UsageLimit,
+        EndClass::FanWaited,
     ]
     .into_iter()
     .find(|class| class_word(*class) == word)
@@ -156,6 +162,13 @@ pub trait GiveBackSeams {
     /// there is such a run and its record changed. Whether a record was written. A failure is
     /// reported by the give-back and never holds the release back.
     fn push_evidence(&mut self, task: &str) -> Result<bool, String>;
+    /// Writes `hosted/changed-<task>`, the names `task`'s branch changed since its merge base
+    /// with the default branch, after its push succeeded: only with `queues.fix_scope` on.
+    /// Whether a record was written. A failure is reported by the give-back and never holds the
+    /// release back. By default nothing is written.
+    fn record_changed(&mut self, _task: &str) -> Result<bool, String> {
+        Ok(false)
+    }
     /// The class of a run's end as the provider reports it; `None` when it cannot be read.
     fn run_class(&mut self, run: &HostedRun) -> Option<EndClass>;
     /// Sets the class of `task`'s release (the `ClaimNotes` seam), so any release of the claim,
@@ -216,6 +229,8 @@ pub struct GaveBack {
     pub pushed: Vec<String>,
     /// Whether the run's final evidence record was written.
     pub evidence_written: bool,
+    /// The tasks whose changed-file record was written.
+    pub changed: Vec<String>,
     /// The task whose claim was released, and how.
     pub released: Option<(String, Release)>,
     /// The pause written, until when.
@@ -235,6 +250,12 @@ impl GaveBack {
         let mut parts = vec![format!("pushed {} task(s)", self.pushed.len())];
         if self.evidence_written {
             parts.push("wrote the evidence".to_string());
+        }
+        if !self.changed.is_empty() {
+            parts.push(format!(
+                "wrote {} changed-file record(s)",
+                self.changed.len()
+            ));
         }
         parts.push(match &self.released {
             Some((_, Release::HeldByFix { item })) => {
@@ -299,7 +320,8 @@ fn release_of(
     let end = |class: EndClass| {
         Release::Note(RunEnd {
             class,
-            usage_limit: class == EndClass::UsageLimit,
+            // A fan that waited for a hosted job gives back uncounted, as a usage limit does.
+            usage_limit: matches!(class, EndClass::UsageLimit | EndClass::FanWaited),
             cancel_recorded: class == EndClass::Cancelled,
         })
     };
@@ -453,6 +475,17 @@ pub fn give_back(
             error,
         })?;
         done.pushed.push(task);
+    }
+    // The changed-file records, only once every push succeeded (a failed push returned above
+    // and writes none): a failure is reported, never a reason to keep the claim.
+    for task in done.pushed.clone() {
+        match seams.record_changed(&task) {
+            Ok(true) => done.changed.push(task),
+            Ok(false) => {}
+            Err(error) => done
+                .notes
+                .push(format!("a changed-file record was not written: {error}")),
+        }
     }
     // The run's final evidence, after its work is pushed and before its claim goes: a failure
     // is reported, never a reason to keep the claim. A start writes none: the run it gives back

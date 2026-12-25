@@ -908,6 +908,8 @@ impl CheckRun {
             parts: Vec::new(),
             flaky: None,
             origin: None,
+            // A project run's subject: its records name the run, so they satisfy no task row.
+            project_run: crate::subject::run_of_subject(&self.task_id).map(str::to_string),
             output: Output::Path(folder.to_string_lossy().into_owned()),
             cut: 0,
         }

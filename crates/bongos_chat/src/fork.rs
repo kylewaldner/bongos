@@ -4,7 +4,7 @@
 //!   `chats/`, runs in the same directory, and keeps the source's `prompts_file` when it has one.
 //! - `chat: fork to task` asks for a task and branches into that task: the record goes in the
 //!   task's `chats/`, `type = implement` (`chat: fork to task as` asks the type), `cwd` is where a
-//!   new chat on that task runs (its worktree when it has one), and there is no `prompts_file`, so
+//!   new chat on that task runs (its worktree, else the open folder, else its repository), and there is no `prompts_file`, so
 //!   the chat points at the task's own `prompts.txt`. The chat is given the task's shared
 //!   artifacts, never the source's.
 //! - The new record has `parent = <source id>` and `fork = "native"` or `"handoff"`.
@@ -36,16 +36,18 @@ use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::actions::chat;
-use crate::cleanup::claude_transcript;
+use crate::cleanup::{claude_conversation_stored, claude_transcript};
 use crate::commands::{
-    chat_name, chats_on, discard_unstarted, list_types, local_projects, show_when_indexed,
-    shown_chat, snapshot,
+    chat_name, chats_on, discard_unstarted, list_types, local_projects, open_folder,
+    show_when_indexed, shown_chat, snapshot,
 };
+use crate::health::wait_for_probe;
 use crate::launch::extension_section;
 use crate::scope::{IMPLEMENT_TYPE, resolve_scope};
 use crate::send::show_toast;
 use crate::{
-    ChatHealth, ChatRuntime, ChatsSettings, LaunchRequest, SendError, fix_not_probed, task_facts,
+    ChatHealth, ChatRuntime, ChatsSettings, HealthState, LaunchRequest, SendError, fix_not_probed,
+    task_facts,
 };
 
 /// How deep under Codex's sessions directory its session files are (`YYYY/MM/DD`).
@@ -129,6 +131,24 @@ pub(crate) fn fork_chat(
     projects: Vec<Entity<Project>>,
     cx: &mut App,
 ) -> Task<Result<Forked, String>> {
+    // The launch needs the capabilities the probe reads: wait for it instead of refusing.
+    match ChatHealth::global(cx) {
+        Some(health) if request.caps.is_none() && !health.read(cx).is_settled() => {
+            let settled = wait_for_probe(&health, cx);
+            cx.spawn(async move |cx| {
+                settled.await;
+                cx.update(|cx| fork_chat_now(request, projects, cx)).await
+            })
+        }
+        _ => fork_chat_now(request, projects, cx),
+    }
+}
+
+fn fork_chat_now(
+    request: ForkRequest,
+    projects: Vec<Entity<Project>>,
+    cx: &mut App,
+) -> Task<Result<Forked, String>> {
     if !ChatsSettings::get_global(cx).enabled {
         return Task::ready(Err(SendError::Off.to_string()));
     }
@@ -151,23 +171,37 @@ pub(crate) fn fork_chat(
         ChatHealth::global(cx).and_then(|health| health.read(cx).health(agent).chat_caps.clone())
     });
     let Some(caps) = caps else {
-        return Task::ready(Err(fix_not_probed(agent)));
+        // A CLI that is not there is said to be missing, not "not checked yet".
+        let not_found = ChatHealth::global(cx)
+            .map(|health| health.read(cx).health(agent).clone())
+            .filter(|health| health.state == HealthState::NotFound);
+        return Task::ready(Err(match not_found {
+            Some(health) => health.fix,
+            None => fix_not_probed(agent),
+        }));
     };
     let tree = match snapshot(cx) {
         Ok(tree) => tree,
         Err(message) => return Task::ready(Err(message)),
     };
     let repositories = bongos_work::RepositorySource::all(cx);
+    let folder = projects.first().and_then(|p| open_folder(p, cx));
     let placement = match &request.target {
         ForkTarget::SameScope => {
             let Some(task_id) = indexed.task_id.clone() else {
                 return Task::ready(Err("This chat is on no task".to_string()));
             };
-            let fallback_cwd =
-                resolve_scope(&tree, &task_id, &cached.chat_type, &repositories, None)
-                    .map(|scope| scope.cwd)
-                    .ok()
-                    .or_else(|| Some(indexed.scope_dir.clone()));
+            let fallback_cwd = resolve_scope(
+                &tree,
+                &task_id,
+                &cached.chat_type,
+                &repositories,
+                None,
+                folder.as_deref(),
+            )
+            .map(|scope| scope.cwd)
+            .ok()
+            .or_else(|| Some(indexed.scope_dir.clone()));
             Placement {
                 scope_dir: indexed.scope_dir.clone(),
                 task_id,
@@ -180,7 +214,14 @@ pub(crate) fn fork_chat(
             let chat_type = chat_type
                 .clone()
                 .unwrap_or_else(|| IMPLEMENT_TYPE.to_string());
-            match resolve_scope(&tree, task_id, &chat_type, &repositories, None) {
+            match resolve_scope(
+                &tree,
+                task_id,
+                &chat_type,
+                &repositories,
+                None,
+                folder.as_deref(),
+            ) {
                 Ok(scope) => Placement {
                     scope_dir: scope.scope_dir,
                     task_id: scope.task_id,
@@ -207,15 +248,24 @@ pub(crate) fn fork_chat(
 
     cx.spawn(async move |cx| {
         let read_home = home.clone();
+        let read_env = env.clone();
         let bg = placement.clone();
         let (record, source, native, handoff, resolved, context, source_session) = cx
             .background_spawn(async move {
                 let source = read_record(&source_path)
                     .map_err(|error| format!("Could not read the chat to fork: {error}"))?;
                 let adapter = adapter_for(agent, agent.as_str());
+                // A Claude session whose conversation is not stored cannot be resumed to fork.
+                let stored = match (agent, source.session_id.as_deref()) {
+                    (bongos_chat_model::Agent::Claude, Some(session)) => {
+                        claude_conversation_stored(&read_home, &read_env, &source.cwd, session)
+                    }
+                    _ => None,
+                };
                 let native = !force_handoff
                     && adapter.shape(&caps).native_fork
-                    && source.session_id.is_some();
+                    && source.session_id.is_some()
+                    && stored != Some(false);
                 let resolved = resolve(
                     &bg.chat_type,
                     agent,

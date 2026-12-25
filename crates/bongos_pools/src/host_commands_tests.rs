@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use bongos_engine_host::{EngineAccess, HostCommands};
+use bongos_pools_model::scope::ScopeSource;
 use bongos_pools_model::{ItemState, PoolKind};
 use bongos_project_repo::StateWriter;
 use bongos_workflow::RunStatus;
@@ -18,7 +19,7 @@ use tempfile::TempDir;
 use crate::broker_tests::{POLL, World, ask, lease, need, pool, watch};
 use crate::host_commands::{
     POOLS_OFF, POOLS_SCHEMA, PoolCommand, QUEUE_ITEMS_SCHEMA, QueueCommand, TRIGGERS_SCHEMA, by_of,
-    pool_reply, queue_reply, trigger_reply,
+    pool_reply, queue_reply, settle, trigger_reply,
 };
 use crate::queue_links_tests::{bench, put, source};
 use crate::queues_tests::{FIXES, book, fields, items, queues};
@@ -43,6 +44,8 @@ fn push(queues: &Queues, text: &str, person: Option<&str>, attest: bool) -> Valu
             unattended: None,
             before: Vec::new(),
             after: Vec::new(),
+            areas: Vec::new(),
+            paths: Vec::new(),
             person: person.map(str::to_string),
         },
         attest,
@@ -98,6 +101,52 @@ fn a_pushed_item_is_in_the_next_list() {
     assert!(refs(&list(&queues, None, Some("done"))).is_empty());
 }
 
+// A push with areas and paths stores both lists on the item.
+#[test]
+fn a_push_stores_its_areas_and_its_paths() {
+    let root = TempDir::new().unwrap();
+    let writer = queue_writer(&root);
+    let queues = queues("p", &writer, &book("p", FIXES));
+    queue_reply(
+        &queues,
+        QueueCommand::Push {
+            queue: "fixes".to_string(),
+            fields: fields(&[("test", "x")]),
+            unattended: None,
+            before: Vec::new(),
+            after: Vec::new(),
+            areas: vec!["editor".to_string(), "ui".to_string()],
+            paths: vec!["crates/foo/**".to_string()],
+            person: None,
+        },
+        false,
+    )
+    .unwrap();
+    let stored = items(&writer);
+    assert_eq!(stored[0].areas, ["editor", "ui"]);
+    assert_eq!(stored[0].paths, ["crates/foo/**"]);
+    assert_eq!(stored[0].scope, Some(ScopeSource::Given));
+    assert_eq!(stored[0].scope.as_ref().unwrap().to_string(), "areas given");
+    // A push that names neither list notes that none were given.
+    push(&queues, "y", None, false);
+    let stored = items(&writer);
+    assert!(stored[1].areas.is_empty() && stored[1].paths.is_empty());
+    assert_eq!(
+        stored[1].scope,
+        Some(ScopeSource::Unknown {
+            why: "none were given".to_string()
+        })
+    );
+    let sent: QueueCommand = serde_json::from_value(json!({
+        "verb": "push", "queue": "fixes", "areas": ["a"], "paths": ["p/**"],
+    }))
+    .unwrap();
+    assert!(matches!(
+        sent,
+        QueueCommand::Push { areas, paths, .. } if areas == ["a"] && paths == ["p/**"]
+    ));
+}
+
 // `by` is the person's name only from a peer that may speak for one; else `cli`.
 #[test]
 fn a_person_is_named_only_by_a_peer_that_may_attest_one() {
@@ -135,6 +184,8 @@ fn a_push_the_queue_refuses_writes_nothing() {
                 unattended: None,
                 before: Vec::new(),
                 after: Vec::new(),
+                areas: Vec::new(),
+                paths: Vec::new(),
                 person: None,
             },
             false,
@@ -350,6 +401,8 @@ fn the_payload_the_command_line_sends_is_read() {
             unattended: Some(false),
             before: Vec::new(),
             after: Vec::new(),
+            areas: Vec::new(),
+            paths: Vec::new(),
             person: None,
         }
     );
@@ -939,6 +992,71 @@ async fn the_commands_are_served_under_the_singular_namespaces(cx: &mut TestAppC
     assert_eq!(items.len(), 1, "a refused push writes nothing");
 }
 
+const CHECKED_PROJECT: &str = r#"
+[[landing.checks]]
+name = "unit"
+run = { check = { name = "unit", run = "unit.sh", key_inputs = ["Cargo.lock", "app/a.toml"] } }
+"#;
+
+// The app's queues of a project (those the flaky sightings are filed through) read its check
+// declarations from the definitions its pools run from, fresh on each read, with the fix scope on
+// by default: a sighting's check gives its key inputs as paths.
+#[gpui::test]
+async fn the_app_queues_read_check_inputs_from_the_pools_definitions(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let machine = TempDir::new().unwrap();
+    let repo = project_with(root.path(), &[(QUEUES_FILE, FIXES)]).await;
+    use_pools_settings(cx, machine.path(), &repo);
+    let world = World::new();
+    let project = world.project(cx, "p", host(1), vec![], vec![]);
+    let definitions = TempDir::new().unwrap();
+    let project_file = definitions
+        .path()
+        .join(bongos_project_repo_model::layout::PROJECT_FILE);
+    std::fs::write(&project_file, CHECKED_PROJECT).unwrap();
+    project
+        .broker
+        .set_definitions(Some(definitions.path().to_path_buf()), None);
+    let checks = crate::PoolsForChecks::new();
+    checks.insert(project.broker);
+    cx.update(|cx| {
+        crate::QueuesSettings::register(cx);
+        cx.set_global(crate::Registration {
+            queues: Some(book("p", FIXES)),
+            checks: Some(checks.clone()),
+            ..Default::default()
+        });
+    });
+
+    let queues = cx
+        .update(|cx| crate::host_commands::queues_of("p", cx))
+        .expect("the project's queues");
+    assert!(queues.fix_scope_on(), "queues.fix_scope is on by default");
+    let facts = queues.scope_facts();
+    let unit = facts.check("unit").expect("the declared check");
+    assert_eq!(unit.paths, ["Cargo.lock", "app/a.toml"]);
+    assert!(facts.check("lint").is_none());
+
+    // The file is read on each call: a check declared since is known to the same queues.
+    std::fs::write(
+        &project_file,
+        CHECKED_PROJECT.replace("\"unit\"", "\"lint\""),
+    )
+    .unwrap();
+    assert_eq!(
+        facts.check("lint").expect("the check declared since").paths,
+        ["Cargo.lock", "app/a.toml"]
+    );
+
+    // A project whose pools are not open has no check declarations.
+    checks.remove("p");
+    let queues = cx
+        .update(|cx| crate::host_commands::queues_of("p", cx))
+        .unwrap();
+    assert!(queues.scope_facts().check("lint").is_none());
+}
+
 fn healing_of(
     count: u32,
     depth: u32,
@@ -993,4 +1111,102 @@ async fn a_list_shows_the_healing_of_an_item(_cx: &mut TestAppContext) {
         shown[3]["text"],
         "a person must act: the branch is protected"
     );
+}
+
+/// An authority system that logs the order of `refresh` and `settled`.
+struct OrderedSystem {
+    engine: bongos_project_repo_model::authority::EngineId,
+    record: bongos_project_repo_model::authority::AuthorityRecord,
+    log: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    refresh_fails: bool,
+}
+
+fn ordered(refresh_fails: bool) -> (Arc<OrderedSystem>, Arc<std::sync::Mutex<Vec<&'static str>>>) {
+    let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let system = Arc::new(OrderedSystem {
+        engine: bongos_project_repo_model::authority::EngineId::new("laptop").unwrap(),
+        record: Default::default(),
+        log: log.clone(),
+        refresh_fails,
+    });
+    (system, log)
+}
+
+impl bongos_project_repo::AuthoritySystem for OrderedSystem {
+    fn engine_id(&self) -> &bongos_project_repo_model::authority::EngineId {
+        &self.engine
+    }
+
+    fn record(&self) -> &bongos_project_repo_model::authority::AuthorityRecord {
+        &self.record
+    }
+
+    fn sentence(&self) -> String {
+        "an ordered system in a test".to_string()
+    }
+
+    fn shared(&self) -> bongos_project_repo::SharedWrites {
+        bongos_project_repo::SharedWrites::InTransaction
+    }
+
+    fn landing(&self) -> bongos_project_repo::LandingRoute {
+        bongos_project_repo::LandingRoute::LocalQueue
+    }
+
+    fn locks(&self) -> Option<Arc<dyn bongos_project_repo::SharedLocks>> {
+        None
+    }
+
+    fn provenance(&self, _namespace: &str) -> bongos_project_repo_model::authority::Provenance {
+        bongos_project_repo_model::authority::Provenance::Cache { at: None }
+    }
+
+    fn approvals_here(&self) -> bool {
+        true
+    }
+
+    fn readiness(
+        &self,
+        _env: &bongos_project_repo::EngineEnvironment,
+    ) -> gpui::Task<Vec<bongos_project_repo::Missing>> {
+        gpui::Task::ready(Vec::new())
+    }
+
+    fn refresh(&self) -> gpui::Task<Result<bongos_project_repo::RefreshReport>> {
+        self.log.lock().unwrap().push("refresh");
+        gpui::Task::ready(if self.refresh_fails {
+            Err(anyhow::anyhow!("the remote is unreachable"))
+        } else {
+            Ok(Default::default())
+        })
+    }
+
+    fn settled(&self) -> gpui::Task<()> {
+        self.log.lock().unwrap().push("settled");
+        gpui::Task::ready(())
+    }
+
+    fn handoff(&self) -> Arc<dyn bongos_project_repo::HandoffSide> {
+        unreachable!("settle does not hand off")
+    }
+}
+
+#[gpui::test]
+async fn settle_refreshes_before_it_waits_for_the_adoption(_cx: &mut TestAppContext) {
+    let (system, log) = ordered(false);
+    settle(Some(system)).await.unwrap();
+    assert_eq!(*log.lock().unwrap(), ["refresh", "settled"]);
+}
+
+#[gpui::test]
+async fn a_failed_refresh_is_returned_and_nothing_waits_after_it(_cx: &mut TestAppContext) {
+    let (system, log) = ordered(true);
+    let error = settle(Some(system)).await.unwrap_err();
+    assert!(format!("{error:#}").contains("the remote is unreachable"));
+    assert_eq!(*log.lock().unwrap(), ["refresh"]);
+}
+
+#[gpui::test]
+async fn settle_without_an_authority_is_ok_at_once(_cx: &mut TestAppContext) {
+    settle(None).await.unwrap();
 }

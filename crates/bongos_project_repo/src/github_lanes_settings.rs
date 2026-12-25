@@ -11,6 +11,8 @@ pub struct GithubLanesSettings {
     pub status_refresh_seconds: u32,
     /// Whether a hosted lane may fan its work out over several hosted jobs.
     pub fan_out: bool,
+    /// Whether hosted jobs are shared out by a budget of the account's concurrent jobs.
+    pub job_budget: bool,
     /// Whether the checks and programs of a hosted lane, alone or mixed in one fan, fan out over
     /// several hosted jobs.
     pub fan_out_checks: bool,
@@ -84,6 +86,7 @@ impl Settings for GithubLanesSettings {
                 .unwrap_or(DEFAULT_STATUS_REFRESH_SECONDS)
                 .max(1),
             fan_out: settings.fan_out.unwrap_or(true),
+            job_budget: settings.job_budget.unwrap_or(true),
             fan_out_checks: settings.fan_out_checks.unwrap_or(true),
             run_reporting: settings.run_reporting.unwrap_or(true),
             warm_setup: settings.warm_setup.unwrap_or(true),
@@ -128,6 +131,7 @@ mod tests {
         let settings = GithubLanesSettings::from_settings(&content);
         assert!(settings.enabled);
         assert!(settings.fan_out);
+        assert!(settings.job_budget);
         assert_eq!(settings.pr_poll_seconds, DEFAULT_PR_POLL_SECONDS);
         assert_eq!(
             settings.status_refresh_seconds,
@@ -191,6 +195,15 @@ mod tests {
         assert!(settings_from(r#"{ "github_lanes": { "enabled": true } }"#).fan_out);
         assert!(
             !settings_from(r#"{ "github_lanes": { "enabled": true, "fan_out": false } }"#).fan_out
+        );
+    }
+
+    #[test]
+    fn job_budget_is_on_by_default_and_can_be_turned_off() {
+        assert!(settings_from(r#"{ "github_lanes": { "enabled": true } }"#).job_budget);
+        assert!(
+            !settings_from(r#"{ "github_lanes": { "enabled": true, "job_budget": false } }"#)
+                .job_budget
         );
     }
 

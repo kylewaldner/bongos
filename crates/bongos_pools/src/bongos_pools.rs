@@ -56,6 +56,7 @@ pub mod remote_pools;
 pub mod remote_queues;
 pub mod remote_triggers;
 pub mod run_release;
+pub mod scope_facts;
 pub mod self_healing;
 mod settings;
 mod shows;
@@ -163,6 +164,7 @@ pub use remote_triggers::{
     MarkOutcome, PendingTip, RemoteFire, RemoteTriggerMarks, TipOutcome, TriggerMark, trigger_key,
 };
 pub use run_release::{HoldLevel, ReleaseFilter, ReleasedHold, reacquire_run, release_run};
+pub use scope_facts::{GraphScopeFacts, ScopeFacts};
 pub use settings::{HooksSettings, PoolsSettings, QueuesSettings, TriggersSettings};
 pub use shows::{
     EffectiveLines, HISTORY_SHOWN, HoldFacts, effective_lines, holds_of, hook_show_text,
@@ -400,6 +402,7 @@ fn sync_queue_limits(pulls: &QueuePulls, cx: &App) -> bool {
         max_attempts: settings.max_attempts,
         failures_kept: settings.failures_kept,
     });
+    pulls.set_fix_scope(settings.fix_scope);
     pulls.set_links(settings.links)
 }
 
@@ -662,7 +665,11 @@ mod hooks_tests;
 #[cfg(test)]
 mod host_commands_tests;
 #[cfg(test)]
+mod hosted_holds_tests;
+#[cfg(test)]
 mod hosted_pass_tests;
+#[cfg(test)]
+mod item_scrub_tests;
 #[cfg(test)]
 mod lanes_tests;
 #[cfg(test)]
@@ -697,6 +704,8 @@ mod remote_queues_tests;
 mod remote_test_support;
 #[cfg(test)]
 mod remote_triggers_tests;
+#[cfg(test)]
+mod scope_facts_tests;
 #[cfg(test)]
 mod self_healing_tests;
 #[cfg(test)]

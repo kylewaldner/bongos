@@ -306,6 +306,7 @@ fn request() -> FanRequest {
         repository: "app".to_string(),
         label: "ubuntu-24.04".to_string(),
         created_at: 1,
+        class: bongos_hosted_model::dispatch::WorkClass::Step,
         branch_list: bongos_hosted_model::fan::branch_list(&items),
         indexes: vec![bongos_hosted_model::fan::IndexState::Requested; items.len()],
         items,
@@ -553,7 +554,7 @@ impl bongos_workflow::builtin_nodes::DetachedBuiltin for FakeBuiltin {
 
     fn freeze(
         &self,
-        _task: Option<&str>,
+        _subject: &bongos_workflow::builtin_nodes::NodeSubject,
         _node: &str,
         _with: &toml::Table,
         _cx: &mut App,
@@ -564,7 +565,7 @@ impl bongos_workflow::builtin_nodes::DetachedBuiltin for FakeBuiltin {
     fn adopt(
         &self,
         _key: &NodeKey,
-        _task: Option<&str>,
+        _subject: &bongos_workflow::builtin_nodes::NodeSubject,
         _bundle: &str,
         _cx: &mut App,
     ) -> Task<std::result::Result<Value, String>> {
@@ -614,6 +615,7 @@ fn builtin_job(root: &Path, deadline: std::time::Duration) -> DetachedBuiltinJob
         with: toml::Table::new(),
         tree: work_dir.join("tree"),
         scratch: work_dir.join("scratch"),
+        run: None,
         task: Some("T-7".to_string()),
         repo: Some("app".to_string()),
         base_branch: Some("main".to_string()),
@@ -725,4 +727,86 @@ fn a_built_in_past_its_deadline_fails_and_its_run_is_dropped(cx: &mut gpui::Test
     let started = builtin.ran.lock().unwrap().len();
     assert_eq!(started, 1);
     assert_eq!(builtin.dropped.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn a_taskless_branch_clones_and_reads_what_a_task_branch_of_its_repository_does() {
+    let root = tempfile::tempdir().unwrap();
+    let declared = |name: &str| Repository {
+        name: name.to_string(),
+        url: format!("https://example.com/owner/{name}.git"),
+        token_variable: format!("{}_TOKEN", name.to_uppercase()),
+    };
+    let repositories = vec![declared("docs"), declared("app")];
+    let with_task = FanRequest {
+        task: Some("T-7".to_string()),
+        branch: "feature/login".to_string(),
+        base_branch: "main".to_string(),
+        ..request()
+    };
+    let taskless = FanRequest {
+        task: None,
+        branch: String::new(),
+        ..with_task.clone()
+    };
+    let state = root.path().join("state");
+    // The same clone of the same declared repository.
+    let clone = clone_of(&state, &repositories, &with_task).unwrap();
+    assert_eq!(
+        clone_of(&state, &repositories, &taskless),
+        Ok(clone.clone())
+    );
+    assert_eq!(clone, checkouts::clone_path(&state, &repositories[1]));
+    // An undeclared name is refused for both: a project's slug never reaches a clone.
+    for request in [&with_task, &taskless] {
+        let slug = FanRequest {
+            repository: "app-project".to_string(),
+            ..request.clone()
+        };
+        assert_eq!(
+            clone_of(&state, &repositories, &slug),
+            Err("the code repository app-project is not declared".to_string())
+        );
+    }
+    // The same definition read from the same materialized project layer.
+    let project = layer_with_ship(root.path(), "project");
+    let layered = || LayerDirs {
+        shipped: Some(layer_with_ship(root.path(), "shipped")),
+        profile: None,
+        project: None,
+    };
+    let commit = "d".repeat(40);
+    let read = |request: &FanRequest| {
+        let read = resolve_in(layered(), Some((project.clone(), commit.clone())), request).unwrap();
+        (read.commit, read.dir, read.definition)
+    };
+    assert_eq!(read(&taskless), read(&with_task));
+    assert_eq!(read(&taskless).1, project.join("ship"));
+    // The node is cut in that clone with the same repository and base; only the task differs.
+    let definition = BranchDefinition {
+        commit: commit.clone(),
+        definition: kinds_definition(),
+        dir: project.join("ship"),
+    };
+    let node = |request: &FanRequest| {
+        detached_node(
+            &definition,
+            &branch_run(request.clone(), "tests", BranchKind::Checks, None),
+            Git::new("git"),
+            clone.clone(),
+            root.path().join("work"),
+            BTreeMap::new(),
+            idle_host(),
+        )
+    };
+    let (task_node, project_node) = (node(&with_task), node(&taskless));
+    assert_eq!(project_node.repository, task_node.repository);
+    assert_eq!(project_node.repo.as_deref(), Some("app"));
+    assert_eq!(project_node.repo, task_node.repo);
+    assert_eq!(project_node.base_branch.as_deref(), Some("main"));
+    assert_eq!(project_node.env, task_node.env);
+    assert_eq!(
+        (project_node.task, task_node.task.as_deref()),
+        (None, Some("T-7"))
+    );
 }

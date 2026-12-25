@@ -793,6 +793,72 @@ fn the_pass_reads_the_pulled_queues_only_while_links_is_on() {
     assert!(pass_queues(true, &table, &[]).is_empty());
 }
 
+// The pass's `fix_scope` follows `queues.fix_scope`: on by default, off when the setting is.
+#[gpui::test]
+fn the_pass_names_carry_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
+    use settings::Settings as _;
+    let table = bongos_lanes_model::parse("schema = 1\n").unwrap();
+    let healing = bongos_hosted_model::SelfHealing::default();
+    let names_of = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| crate::hosted_pass::pass_queue_names(&table, &[], &healing, cx))
+    };
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        crate::QueuesSettings::register(cx);
+    });
+    assert!(names_of(cx).fix_scope);
+    for on in [false, true] {
+        cx.update(|cx| {
+            crate::QueuesSettings::override_global(
+                crate::QueuesSettings {
+                    max_attempts: 3,
+                    failures_kept: 5,
+                    links: false,
+                    fix_scope: on,
+                },
+                cx,
+            );
+        });
+        assert_eq!(names_of(cx).fix_scope, on);
+    }
+}
+
+// The give-back writes changed-file records only with `queues.fix_scope` on: unregistered the
+// hook says off, and by default it says on.
+#[gpui::test]
+fn the_changed_records_hook_follows_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
+    use settings::Settings as _;
+    assert!(!cx.update(|cx| crate::hosted_pass::changed_records(cx)));
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        crate::QueuesSettings::register(cx);
+    });
+    assert!(cx.update(|cx| crate::hosted_pass::changed_records(cx)));
+    for on in [false, true] {
+        cx.update(|cx| {
+            crate::QueuesSettings::override_global(
+                crate::QueuesSettings {
+                    max_attempts: 3,
+                    failures_kept: 5,
+                    links: false,
+                    fix_scope: on,
+                },
+                cx,
+            );
+            bongos_lanes::github_host::set_changed_records(
+                std::rc::Rc::new(crate::hosted_pass::changed_records),
+                cx,
+            );
+        });
+        assert_eq!(
+            cx.update(|cx| bongos_lanes::github_host::changed_records_on(cx)),
+            on
+        );
+    }
+}
+
 // While self-healing is on the pass also reads the fix queue (`[self_healing] queue`), for the
 // health step's releases, links on or off; off, it reads no queue it did not read before.
 #[test]
@@ -806,6 +872,7 @@ fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
     .unwrap();
     let hosted = ["build".to_string()];
     let names = |links: bool, healing: &SelfHealing| PassQueueNames {
+        fix_scope: false,
         links: pass_queues(links, &table, &hosted),
         fix: fix_pass_queue(healing),
     };
@@ -839,7 +906,7 @@ fn the_pass_reads_the_fix_queue_only_while_self_healing_is_on() {
 // queue, its health step finds the item ended, releases the halted task the item held and deletes
 // the evidence the item named. The store, the forge and the step's seams are fakes over one
 // in-memory remote; the queue record is the remote queue store's own.
-mod fix_queue_pass {
+pub(crate) mod fix_queue_pass {
     use std::sync::Arc;
 
     use bongos_forge::{CallOptions, FakeForge, RepoRef};
@@ -871,7 +938,7 @@ mod fix_queue_pass {
 
     /// The pass's store over the remote: reads, lists the `hosted/` records and swaps as the
     /// project's authority does.
-    struct RemoteStore(Arc<FakeRemote>);
+    pub(crate) struct RemoteStore(pub(crate) Arc<FakeRemote>);
 
     impl PassStore for RemoteStore {
         fn read_fresh(&self, keys: &[RecordKey]) -> Result<Records, String> {
@@ -1086,6 +1153,7 @@ mod fix_queue_pass {
             // The queues the pass reads are the factory's: the fix queue while self-healing is on.
             let table = bongos_lanes_model::parse("schema = 1\n").unwrap();
             let names = PassQueueNames {
+                fix_scope: false,
                 links: pass_queues(false, &table, &[]),
                 fix: fix_pass_queue(&settings.self_healing),
             };
@@ -1101,6 +1169,7 @@ mod fix_queue_pass {
                 git_ref: "main".to_string(),
                 call: CallOptions::default(),
                 queues: names.read(),
+                budget: false,
             };
             let forge = FakeForge::new();
             forge.default_runs_list(Ok(Vec::new()));
@@ -1221,6 +1290,7 @@ mod fix_queue_pass {
             git_ref: "main".to_string(),
             call: CallOptions::default(),
             queues: Vec::new(),
+            budget: false,
         };
         let forge = FakeForge::new();
         forge.default_runs_list(Ok(runs));

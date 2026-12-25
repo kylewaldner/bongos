@@ -49,8 +49,8 @@ use settings::Settings as _;
 use workspace::{MultiWorkspace, Workspace};
 
 use crate::actions::chat;
-use crate::cleanup::{Cleanup, cleanup_verdict};
-use crate::health::agent_title;
+use crate::cleanup::{Cleanup, claude_conversation_stored, cleanup_verdict};
+use crate::health::{agent_title, wait_for_probe};
 use crate::launch::extension_section;
 use crate::live_modes::is_open;
 use crate::register::NO_CHAT;
@@ -235,11 +235,31 @@ fn scope_for(
     task_id: &str,
     chat_type: &str,
     repository: Option<&str>,
+    open_folder: Option<&Path>,
     cx: &App,
 ) -> Result<ChatScope, String> {
     let tree = snapshot(cx)?;
     let repositories = bongos_work::RepositorySource::all(cx);
-    resolve_scope(&tree, task_id, chat_type, &repositories, repository)
+    resolve_scope(
+        &tree,
+        task_id,
+        chat_type,
+        &repositories,
+        repository,
+        open_folder,
+    )
+}
+
+/// The first visible folder of a local project: where a new chat runs when its task has no worktree.
+pub(crate) fn open_folder(project: &Entity<Project>, cx: &App) -> Option<PathBuf> {
+    let project = project.read(cx);
+    if !project.is_local() {
+        return None;
+    }
+    project
+        .visible_worktrees(cx)
+        .next()
+        .map(|worktree| worktree.read(cx).abs_path().to_path_buf())
 }
 
 pub(crate) fn snapshot(cx: &App) -> Result<std::sync::Arc<WorkTree>, String> {
@@ -258,7 +278,13 @@ pub(crate) fn new_chat_on(
 ) {
     // A shortcut knows its type: what cannot start is refused before anything is asked.
     if let Some(chat_type) = &spec.chat_type
-        && let Err(message) = scope_for(&task_id, chat_type, None, cx)
+        && let Err(message) = scope_for(
+            &task_id,
+            chat_type,
+            None,
+            open_folder(workspace.project(), cx).as_deref(),
+            cx,
+        )
     {
         show_toast(workspace, message, cx);
         return;
@@ -458,7 +484,13 @@ fn configure(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let scope = match scope_for(&task_id, &chat_type, None, cx) {
+    let scope = match scope_for(
+        &task_id,
+        &chat_type,
+        None,
+        open_folder(workspace.project(), cx).as_deref(),
+        cx,
+    ) {
         Ok(scope) => scope,
         Err(message) => {
             show_toast(workspace, message, cx);
@@ -488,7 +520,13 @@ fn configure(
             0,
             Box::new(move |index, workspace, window, cx| {
                 let repository = &repositories[index];
-                match scope_for(&task_id, &plan.chat_type, Some(repository), cx) {
+                match scope_for(
+                    &task_id,
+                    &plan.chat_type,
+                    Some(repository),
+                    open_folder(workspace.project(), cx).as_deref(),
+                    cx,
+                ) {
                     Ok(scope) => ask_name(ChatPlan { scope, ..plan }, workspace, window, cx),
                     Err(message) => show_toast(workspace, message, cx),
                 }
@@ -653,7 +691,13 @@ pub fn start_chat_for_handoff(
     workspace: &Workspace,
     cx: &mut Context<Workspace>,
 ) -> Task<Result<String, String>> {
-    let scope = match scope_for(task_id, chat_type, None, cx) {
+    let scope = match scope_for(
+        task_id,
+        chat_type,
+        None,
+        open_folder(workspace.project(), cx).as_deref(),
+        cx,
+    ) {
         Ok(scope) => scope,
         Err(message) => return Task::ready(Err(message)),
     };
@@ -667,6 +711,50 @@ pub fn start_chat_for_handoff(
         layout: None,
     };
     start_chat(plan, projects, cx)
+}
+
+/// Like `start_chat_for_handoff`, and also shows the chat in the Chats panel as `chat: new`
+/// does, before the caller sends.
+pub fn start_chat_for_handoff_shown(
+    task_id: &str,
+    agent: Agent,
+    chat_type: &str,
+    workspace: &Workspace,
+    cx: &mut Context<Workspace>,
+) -> Task<Result<String, String>> {
+    let start = start_chat_for_handoff(task_id, agent, chat_type, workspace, cx);
+    let this = cx.weak_entity();
+    let entity_id = cx.entity_id();
+    cx.spawn(async move |_, cx| {
+        let chat_id = start.await?;
+        // Show the chat as `chat: new` does, whether or not the caller's send succeeds later.
+        let window = cx.update(|cx| {
+            cx.windows().into_iter().find(|window| {
+                window
+                    .downcast::<MultiWorkspace>()
+                    .and_then(|multi| multi.read(cx).ok())
+                    .is_some_and(|multi| {
+                        multi
+                            .workspaces()
+                            .any(|workspace| workspace.entity_id() == entity_id)
+                    })
+            })
+        });
+        if let Some(window) = window {
+            let shown = window
+                .update(cx, |_, window, cx| {
+                    let id = chat_id.clone();
+                    window.spawn(cx, async move |cx| {
+                        show_when_indexed(&this, &id, cx).await;
+                    })
+                })
+                .ok();
+            if let Some(shown) = shown {
+                shown.await;
+            }
+        }
+        Ok(chat_id)
+    })
 }
 
 /// Creates the record of `plan` and launches it in the first local project of `projects`.
@@ -783,6 +871,26 @@ pub(crate) fn resume_chat(
     projects: Vec<Entity<Project>>,
     cx: &mut App,
 ) -> Task<Result<(), String>> {
+    // The launch needs the capabilities the probe reads: wait for it instead of refusing.
+    match ChatHealth::global(cx) {
+        Some(health) if !health.read(cx).is_settled() => {
+            let settled = wait_for_probe(&health, cx);
+            let chat_id = chat_id.to_string();
+            cx.spawn(async move |cx| {
+                settled.await;
+                cx.update(|cx| resume_chat_now(&chat_id, projects, cx))
+                    .await
+            })
+        }
+        _ => resume_chat_now(chat_id, projects, cx),
+    }
+}
+
+fn resume_chat_now(
+    chat_id: &str,
+    projects: Vec<Entity<Project>>,
+    cx: &mut App,
+) -> Task<Result<(), String>> {
     let Some(runtime) = ChatRuntime::global(cx) else {
         return Task::ready(Err(SendError::Off.to_string()));
     };
@@ -792,6 +900,10 @@ pub(crate) fn resume_chat(
     };
     let types_root = store.read(cx).types_root(cx);
     let claude_home = runtime.read(cx).home().join(".claude");
+    let home = runtime.read(cx).home().clone();
+    let env = ChatHealth::global(cx)
+        .map(|health| health.read(cx).env().clone())
+        .unwrap_or_default();
     let facts = indexed
         .task_id
         .as_deref()
@@ -804,7 +916,7 @@ pub(crate) fn resume_chat(
     cx.spawn(async move |cx| {
         let scope_dir = indexed.scope_dir.clone();
         let read_path = record_path.clone();
-        let (record, resolved, context) = cx
+        let (record, resolved, context, kind) = cx
             .background_spawn(async move {
                 let record = read_record(&read_path).map_err(|error| error.to_string())?;
                 if record.archived {
@@ -827,7 +939,18 @@ pub(crate) fn resume_chat(
                 let resolved = resolve(&record.chat_type, agent, &types_root, &claude_home)
                     .map_err(|error| format!("The session type `{}`: {error}", record.chat_type))?;
                 let context = context_of(tree.as_deref(), &task_id, &scope_dir)?;
-                Ok((record, resolved, context))
+                // A Claude chat whose id was only reserved by its launch (nothing was ever said)
+                // has no conversation to resume: it starts again under the same id.
+                let kind = match (agent, record.session_id.as_deref()) {
+                    (Agent::Claude, Some(session))
+                        if claude_conversation_stored(&home, &env, &record.cwd, session)
+                            == Some(false) =>
+                    {
+                        LaunchKind::New
+                    }
+                    _ => LaunchKind::Resume,
+                };
+                Ok((record, resolved, context, kind))
             })
             .await?;
 
@@ -843,7 +966,7 @@ pub(crate) fn resume_chat(
                 record_path,
                 scope_dir: indexed.scope_dir,
                 task_id: indexed.task_id,
-                kind: LaunchKind::Resume,
+                kind,
                 context,
                 facts,
                 resolved,

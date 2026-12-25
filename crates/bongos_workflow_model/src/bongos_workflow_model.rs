@@ -15,6 +15,7 @@ pub mod failing_tests;
 pub mod failure;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fake;
+pub mod fan_width;
 pub mod inputs;
 pub mod layers;
 pub mod layout;
@@ -34,6 +35,7 @@ pub use definition::{
 };
 pub use env::{EnvEdit, SecretEnvValue};
 pub use failure::{Failure, FailureClass, FailureReason, FailureWait, same_failure_key};
+pub use fan_width::{Budget, Work, fan_width};
 pub use inputs::{InputValue, resolve, resolve_declared};
 pub use layers::{Layer, LayerDirs, Resolution, Resolved};
 pub use layout::{GraphLayout, LayoutArc, LayoutEdge, LayoutNode, layout};

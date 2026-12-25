@@ -58,9 +58,10 @@ use serde_json::Value;
 
 use crate::definition::{
     Definition, EndKind, FanOut, FieldType, GateWhen, JoinWait, NO_VERDICT, Node, Outcome, Route,
-    Target,
+    Target, Width,
 };
 use crate::failure::{Failure, FailureReason};
+use crate::fan_width::Work;
 use crate::record::{EndState, NodeKey, RunState};
 use crate::schema::{self, TypedResult, TypedValue};
 
@@ -219,6 +220,21 @@ pub enum Command {
     /// keys run elsewhere and count as running) or `FanKept` (they start here as plain keys);
     /// until one of them is in the log the command is given again and the keys do not start.
     Spread { fan: NodeKey, keys: Vec<NodeKey> },
+    /// Choose the width of the auto fan-out instance `fan` once (`FanWidthChosen`): between `min`
+    /// and `max`, or `local` when the fan runs here (`min(max, workflows.fan_out_width)`). Until
+    /// the log holds the width, the fan has no branches and the command is given again.
+    ChooseWidth {
+        fan: NodeKey,
+        min: u32,
+        max: u32,
+        local: u32,
+        /// Whether the route spreads, so a placement may answer.
+        spread: bool,
+        /// The work the fan sizes by, when it has `size`.
+        work: Option<Work>,
+        /// The route's `over` name the items are written under.
+        over: String,
+    },
     /// Hold the run on `key` (`Held`): a checks node gave no verdict and nothing routes it. The
     /// run then waits for a resume, which reruns the key.
     Hold { key: NodeKey, failure: Failure },
@@ -318,6 +334,20 @@ pub struct Plan {
     /// order)`: only with [`Limits::place_spread`], every branch key ready and none started, and
     /// no `FanPlaced` or `FanKept` of the fan in the log. Their keys are also in `ready`.
     pub spreads: Vec<(NodeKey, Vec<NodeKey>)>,
+    /// Auto fan-out instances whose width the log does not hold yet.
+    pub widths: Vec<WidthAsk>,
+}
+
+/// An auto fan-out instance waiting for its width ([`Plan::widths`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WidthAsk {
+    pub fan: NodeKey,
+    pub min: u32,
+    pub max: u32,
+    pub local: u32,
+    pub spread: bool,
+    pub work: Option<Work>,
+    pub over: String,
 }
 
 impl Plan {
@@ -338,6 +368,7 @@ impl Plan {
             && self.held.is_empty()
             && self.merges.is_empty()
             && self.cancelling.is_empty()
+            && self.widths.is_empty()
     }
 
     /// Outcomes promised by the success ends reached and not delivered, with the end promising
@@ -428,6 +459,15 @@ pub fn step(
                 }),
         );
         commands.extend(plan.gates_to_open.iter().cloned().map(Command::OpenGate));
+        commands.extend(plan.widths.iter().map(|ask| Command::ChooseWidth {
+            fan: ask.fan.clone(),
+            min: ask.min,
+            max: ask.max,
+            local: ask.local,
+            spread: ask.spread,
+            work: ask.work,
+            over: ask.over.clone(),
+        }));
         // A spread's keys wait for its placement or its keep: they get no start in this step.
         let spreading: BTreeSet<&NodeKey> =
             plan.spreads.iter().flat_map(|(_, keys)| keys).collect();
@@ -755,6 +795,7 @@ enum Item {
     Sleeping(NodeKey),
     Interrupted(NodeKey),
     Held(NodeKey, Failure),
+    Width(WidthAsk),
     Merge(String, Branch, NodeKey),
     Failed(usize, Failed),
     End(ReachedEnd),
@@ -1045,6 +1086,22 @@ impl<'a> Walk<'a> {
         if let Value::Object(result) = &mut value {
             result.retain(|name, _| !name.starts_with(schema::ENGINE_FIELD_PREFIX));
         }
+        // The chosen width of an auto fan wrote its items (objects) under `over` in the result
+        // (`FanWidthChosen`): they are not what the node's schema types, and an auto fan reads no
+        // items from the typed result, so the schema sees an empty list there.
+        if self.state.fan_widths.contains_key(key)
+            && let Value::Object(result) = &mut value
+        {
+            for fan_out in node
+                .routes
+                .iter()
+                .filter_map(|route| route.fan_out.as_ref())
+            {
+                if fan_out.width == Some(Width::Auto) && result.contains_key(&fan_out.over) {
+                    result.insert(fan_out.over.clone(), Value::Array(Vec::new()));
+                }
+            }
+        }
         let typed = match schema::check(&node.schema, &value) {
             Ok(typed) => typed,
             Err(detail) => {
@@ -1222,11 +1279,39 @@ impl<'a> Walk<'a> {
     }
 
     fn fan_out_items(&mut self, chain: &Chain, typed: &TypedResult, fan_out: &FanOut, time: usize) {
-        let count = match typed.get(&fan_out.over) {
-            Some(TypedValue::List(items)) => items.len(),
-            _ => 0,
+        let auto = fan_out.width == Some(Width::Auto);
+        let width = match fan_out.width {
+            Some(Width::Fixed(width)) => width,
+            Some(Width::Auto) => fan_out.max_width.unwrap_or(self.limits.fan_out_width),
+            None => self.limits.fan_out_width,
+        } as usize;
+        let count = if auto {
+            // The width of an auto fan is chosen once and kept in the log; until then the fan
+            // has no branches.
+            let Some(chosen) = self.state.fan_widths.get(&chain.key) else {
+                let max = fan_out.max_width.unwrap_or(self.limits.fan_out_width);
+                let ask = WidthAsk {
+                    fan: chain.key.clone(),
+                    min: fan_out.min_width.unwrap_or(1),
+                    max,
+                    local: max.min(self.limits.fan_out_width),
+                    spread: fan_out.spread,
+                    work: fan_out.size.as_ref().map(|size| Work {
+                        count: size_count(typed.get(size)),
+                        per_branch: fan_out.min_per_branch.unwrap_or(1),
+                    }),
+                    over: fan_out.over.clone(),
+                };
+                self.push(&chain.scope, Item::Width(ask));
+                return;
+            };
+            auto_fan_items(*chosen).len()
+        } else {
+            match typed.get(&fan_out.over) {
+                Some(TypedValue::List(items)) => items.len(),
+                _ => 0,
+            }
         };
-        let width = fan_out.width.unwrap_or(self.limits.fan_out_width) as usize;
         if count > width {
             let detail = format!(
                 "{count} items in '{}' are over the fan-out width of {width}",
@@ -1498,6 +1583,7 @@ impl<'a> Walk<'a> {
                 Item::Sleeping(key) => plan.sleeping.push(key),
                 Item::Interrupted(key) => plan.interrupted.push(key),
                 Item::Held(key, failure) => plan.held.push((key, failure)),
+                Item::Width(ask) => plan.widths.push(ask),
                 Item::Merge(join, branch, key) => plan.merges.push((join, branch, key)),
                 Item::Failed(time, failure) => failed.push((time, failure)),
                 Item::End(end) => plan.ends.push(end),
@@ -1619,4 +1705,33 @@ fn static_join(definition: &Definition, from: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// The items of an auto fan-out of width `width`: `{ shard = i, of = width }` for `i` in
+/// `1..=width`, written under the fan's `over` name.
+pub fn auto_fan_items(width: u32) -> Vec<TypedValue> {
+    auto_fan_values(width)
+        .into_iter()
+        .map(TypedValue::Data)
+        .collect()
+}
+
+/// [`auto_fan_items`] as the JSON values a placement carries.
+pub fn auto_fan_values(width: u32) -> Vec<Value> {
+    (1..=width)
+        .map(|shard| serde_json::json!({ "shard": shard, "of": width }))
+        .collect()
+}
+
+/// The count a sizing field gives: a list's length, a whole non-negative number itself.
+fn size_count(value: Option<&TypedValue>) -> Option<u64> {
+    match value? {
+        TypedValue::List(items) => Some(items.len() as u64),
+        TypedValue::Number(number)
+            if number.is_finite() && *number >= 0.0 && number.fract() == 0.0 =>
+        {
+            Some(*number as u64)
+        }
+        _ => None,
+    }
 }

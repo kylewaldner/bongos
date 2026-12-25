@@ -13,11 +13,14 @@
 //! `JobTimeLimit` for the claim's release, cancels the lane's live run through the host and stops
 //! the lane; a run the status shows waiting on a usage limit ([`USAGE_LIMIT_KEY`]) is ended the
 //! same way with `UsageLimit`, and its reset time goes to the give-back, which pauses lane starts
-//! until then. At each tick the driver also asks the host to publish the live run's progress
-//! ([`crate::progress`]) and its evidence record ([`crate::evidence`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
+//! until then. A run the status shows giving its task back ([`GIVE_BACK_KEY`], under the hosted
+//! job budget) is ended the same way with the class it names: `FanWaited`, which does not count,
+//! or a lost branch's own class, which does. At each tick the driver also asks the host to
+//! publish the live run's progress ([`crate::progress`]) and its evidence record
+//! ([`crate::evidence`]) and, every [`CANCEL_READ_EVERY`], reads the cancel record
 //! `hosted/cancel-<run id>`; when it is there the run is ended the same way with `Cancelled`, and
-//! the give-back that honors it deletes the record. When the lane is at rest it runs the give-back of [`crate::finish`] (the job's end)
-//! in the host, stops the host and exits.
+//! the give-back that honors it deletes the record. When the lane is at rest it runs the
+//! give-back of [`crate::finish`] (the job's end) in the host, stops the host and exits.
 //!
 //! Idleness is judged from the lane's status alone: a lane that waits with no job (for a task
 //! held elsewhere, or one that waits on a dependency) counts as idle, so such a task does not keep
@@ -43,6 +46,12 @@ use crate::finish::{Caller, JobOutcome};
 /// The key of a lane's entry in `lanes status --json` while its run waits on a usage limit:
 /// `{ "until": <unix seconds or null> }`.
 pub const USAGE_LIMIT_KEY: &str = "usage_limit";
+
+/// The key of a lane's entry in `lanes status --json` while its run gives its task back (its
+/// fan placement asked it to, under the hosted job budget): `{ "class": <end class word>,
+/// "reason": <text> }`, the class being `fan-waited` (not counted) or the class of a branch lost
+/// past its retries (`runner-lost`, `job-time-limit`, counted).
+pub const GIVE_BACK_KEY: &str = "give_back";
 
 /// The key of the answer of `github healing`: `{ "healing": <bool> }`, whether a heal for the run
 /// of the lane is in flight.
@@ -205,6 +214,13 @@ pub trait JobHost {
     /// claim another job won is an answer, not an error. Called once, only for a job started with
     /// a firing, before its lane starts.
     fn fire_firing(&mut self, firing: &str) -> Result<Fired, String>;
+    /// The unit the dispatch pass planned for this job's slot (the pick of its start in the pass
+    /// record), which the host also hands to the lane so it takes that unit first. Called once,
+    /// before the lane starts. `None` when the pass planned none, the record cannot be read, or the
+    /// host takes no plan; the job then takes work as it would without one.
+    fn planned_pick(&mut self, _kind: &str) -> Option<String> {
+        None
+    }
     /// `lanes start --only-kind <kind>`.
     fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError>;
     /// `lanes status --json`.
@@ -418,6 +434,11 @@ fn run_started(
             }
         }
     }
+    if let Some(pick) = host.planned_pick(&options.kind) {
+        // The unit's id stays out of the log, as every task id does.
+        host.record("planned unit", &pick);
+        log("github job: planned unit: set (the lane takes it first)");
+    }
     if !start_lanes(host, clock, options, log) {
         return EXIT_NOT_READY;
     }
@@ -495,6 +516,8 @@ fn watch(
     // How the job's work was ended early (the deadline or a usage limit, the first that came),
     // with a usage limit's reset time.
     let mut ended: Option<(EndClass, Option<u64>)> = None;
+    // Whether that early end is the run's own give-back ([`GIVE_BACK_KEY`]).
+    let mut given_back_seen = false;
     let mut last: Option<LaneView> = None;
     let mut cancel_read_at: Option<Duration> = None;
     // What the host last said of the progress, recorded when it changes.
@@ -575,9 +598,17 @@ fn watch(
             };
         if ended.is_none() {
             let limit = lane_entry(&doc, &lane).and_then(|entry| entry.get(USAGE_LIMIT_KEY));
+            let given_back = given_back_class(&doc, &lane);
             let early = if cancelled {
                 log("github job: a cancel record names this run: giving its task back");
                 Some((EndClass::Cancelled, None))
+            } else if let Some(class) = given_back {
+                log(&format!(
+                    "github job: the lane's run gives its task back ({})",
+                    crate::finish::class_word(class)
+                ));
+                given_back_seen = true;
+                Some((class, None))
             } else if let Some(limit) = limit {
                 log("github job: the lane's run reached a usage limit: giving its task back");
                 Some((EndClass::UsageLimit, limit["until"].as_u64()))
@@ -597,6 +628,7 @@ fn watch(
                     &lane,
                     class,
                     EndWork {
+                        given_back: given_back_seen,
                         stop_sent,
                         live_trigger,
                         send_end: timing.run_reporting,
@@ -731,6 +763,8 @@ fn lane_entry<'a>(doc: &'a Value, lane: &str) -> Option<&'a Value> {
 
 /// What [`end_work`] knows besides the lane and the class.
 struct EndWork<'a> {
+    /// The early end is the run's own give-back ([`GIVE_BACK_KEY`]).
+    given_back: bool,
     /// `lanes stop` was sent already.
     stop_sent: bool,
     /// The trigger's run when the last probe said it is live.
@@ -739,12 +773,21 @@ struct EndWork<'a> {
     send_end: bool,
 }
 
+/// The class the lane's run gives its task back with ([`GIVE_BACK_KEY`]), when it does; a class
+/// word not known is no give-back.
+fn given_back_class(doc: &Value, lane: &str) -> Option<EndClass> {
+    let entry = lane_entry(doc, lane)?.get(GIVE_BACK_KEY)?;
+    crate::finish::parse_class(entry["class"].as_str()?)
+}
+
 /// The job's work ended early, at its deadline (`JobTimeLimit`), at a usage limit of its run
-/// (`UsageLimit`) or by a cancel record (`Cancelled`): `class` is set for the claim's release, the
-/// lane's live run (as `doc` shows it) and the trigger's live run are cancelled and the lane
-/// stopped, so it comes to rest and the job's give-back follows. With run reporting on, the
-/// cancels of a time limit name it as their end; the others are plain cancels. A step the host
-/// refuses is recorded; the give-back still runs.
+/// (`UsageLimit`), at a cancel record (`Cancelled`) or at its run's own give-back (`given_back`,
+/// with the class the run named): `class` is set for the claim's release, the lane's live run
+/// (as `doc` shows it) and the trigger's live run are cancelled and the lane stopped, so it comes
+/// to rest and the job's give-back follows. A given-back run's cancel ends it as given back,
+/// after the class is set and before the claim is released. With run reporting on, the cancels
+/// of the job's own time limit name it as their end; the others are plain cancels. A step the
+/// host refuses is recorded; the give-back still runs.
 fn end_work(
     host: &mut dyn JobHost,
     options: &JobOptions,
@@ -755,6 +798,7 @@ fn end_work(
     log: &mut dyn FnMut(&str),
 ) {
     let (step, stop_reason) = match class {
+        _ if more.given_back => ("give back", "the lane's run gives its task back"),
         EndClass::UsageLimit => ("usage limit", "the lane's run reached a usage limit"),
         EndClass::Cancelled => ("cancel request", "a cancel record names this run"),
         _ => ("time limit", "the job's time is up"),
@@ -769,7 +813,8 @@ fn end_work(
     if !more.stop_sent {
         send_stop(host, stop_reason, log);
     }
-    let end = (more.send_end && class == EndClass::JobTimeLimit).then_some(class);
+    let end = (more.send_end && !more.given_back && class == EndClass::JobTimeLimit)
+        .then_some(class);
     if let Some(run) = more.live_trigger {
         cancel_trigger(host, run, end, log);
     }

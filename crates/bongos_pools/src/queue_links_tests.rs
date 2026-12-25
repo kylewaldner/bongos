@@ -32,6 +32,7 @@ pub(crate) fn links(before: &[&str], after: &[&str]) -> Links {
         before: before.iter().map(|text| text.to_string()).collect(),
         after: after.iter().map(|text| text.to_string()).collect(),
         stopped: false,
+        ..Default::default()
     }
 }
 
@@ -317,6 +318,7 @@ fn references_resolve_by_item_task_id_and_unique_slug() {
         at: NOW.to_string(),
     };
     let mut one = Item {
+        scope: None,
         id: "item-1".to_string(),
         queue: "fixes".to_string(),
         seq: 1,
@@ -333,6 +335,8 @@ fn references_resolve_by_item_task_id_and_unique_slug() {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let items = vec![one.clone(), {
         one.id = "item-3".to_string();
@@ -1043,6 +1047,7 @@ fn links_setting(on: bool, cx: &mut TestAppContext) {
         }
         crate::QueuesSettings::override_global(
             crate::QueuesSettings {
+                fix_scope: false,
                 max_attempts: 3,
                 failures_kept: 5,
                 links: on,
@@ -1156,4 +1161,76 @@ async fn a_task_that_did_not_parse_makes_the_graph_untrusted(cx: &mut TestAppCon
     });
     assert!(trusted_graph(&artifacts, "p", &live).is_ok());
     assert!(trusted_graph(&tree, "q", &live).is_err());
+}
+
+fn plain_item() -> Item {
+    Item {
+        scope: None,
+        id: "item-1".to_string(),
+        queue: "fixes".to_string(),
+        seq: 1,
+        fields: BTreeMap::new(),
+        state: ItemState::Open,
+        attempts: 0,
+        claim: None,
+        failures: Vec::new(),
+        pushed: Stamp {
+            by: "kim".to_string(),
+            at: NOW.to_string(),
+        },
+        ended: None,
+        unattended: None,
+        refused: None,
+        before: Vec::new(),
+        after: Vec::new(),
+        link_notes: Vec::new(),
+        healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
+    }
+}
+
+#[test]
+fn an_old_item_record_without_a_scope_note_reads_as_none() {
+    let mut value = serde_json::to_value(plain_item()).unwrap();
+    assert!(value.as_object_mut().unwrap().remove("scope").is_none());
+    let read: Item = serde_json::from_value(value).unwrap();
+    assert_eq!(read.scope, None);
+}
+
+#[test]
+fn a_scope_note_round_trips_and_none_is_left_out() {
+    use bongos_pools_model::scope::ScopeSource;
+    let mut noted = plain_item();
+    noted.scope = Some(ScopeSource::Derived {
+        task: Some("t1".to_string()),
+        areas_from: Some("Build".to_string()),
+        paths_from: None,
+    });
+    let text = serde_json::to_string(&noted).unwrap();
+    assert!(text.contains("\"scope\""));
+    let back: Item = serde_json::from_str(&text).unwrap();
+    assert_eq!(back, noted);
+}
+
+#[test]
+fn a_fold_keeps_the_first_scope_note() {
+    use bongos_pools_model::scope::ScopeSource;
+    let mut item = plain_item();
+    let given = Links {
+        scope: Some(ScopeSource::Given),
+        ..Links::default()
+    };
+    let unknown = Links {
+        scope: Some(ScopeSource::Unknown {
+            why: "no task".to_string(),
+        }),
+        ..Links::default()
+    };
+    unknown.scope_onto(&mut item);
+    assert_eq!(item.scope, unknown.scope);
+    given.scope_onto(&mut item);
+    assert_eq!(item.scope, unknown.scope, "the first note stays");
+    Links::default().scope_onto(&mut item);
+    assert_eq!(item.scope, unknown.scope, "no note leaves it alone");
 }

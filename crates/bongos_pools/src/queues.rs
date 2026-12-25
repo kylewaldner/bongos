@@ -51,11 +51,13 @@ use bongos_lanes_model::{
     AssignedWork, Assignment, ExtensionTree, JobRecord, LaneId, LaneState, LaneTable, LanesState,
     PickGraph, RankKey, RunSubject, TaskId, short_run,
 };
+use bongos_pools_model::scope::{UNPLACED_GRACE_MINUTES, pull_rank};
 use bongos_pools_model::{
-    Claim, ClaimBy, Ended, ExhaustedAction, Failure, FixWait, Item, ItemRefusal, ItemStanding,
-    ItemState, LinkKind, Priority, PullsEntry, QUEUES_NAMESPACE, QueueDecl, Stamp, UnattendedFrom,
-    check_fields, item_inputs, item_prefix, lane_fields, oldest_takeable, parse_pulls,
-    parse_pulls_entry, parse_queues, queue_unattended, secret_field, seq_key,
+    Claim, ClaimBy, Ended, ExhaustedAction, Failure, FixWait, Item, ItemParts, ItemRefusal,
+    ItemScrub, ItemStanding, ItemState, LinkKind, Priority, PullsEntry, QUEUES_NAMESPACE,
+    QueueDecl, Stamp, UnattendedFrom, check_fields, item_inputs, item_prefix, lane_fields,
+    oldest_takeable, parse_pulls, parse_pulls_entry, parse_queues, queue_unattended,
+    scrub_item_parts, secret_field, seq_key,
 };
 use bongos_project_repo::{
     KvRead, LiveSource, MOVE_CLAIMS_NAMESPACE, StateRead, StateTx, StateWriter,
@@ -72,6 +74,7 @@ use crate::queue_links::{
     LINKS_OFF, LinkRefusal, LinkTasks, Links, TasksSource, add_links, link_refusal,
 };
 use crate::remote_queues::{QueueRecord, RemoteQueueStore};
+use crate::scope_facts::{ChecksSource, GraphScopeFacts, ScopeFacts};
 
 /// The kind of the work a queue item gives a lane (`AssignedWork::Extension`).
 pub const QUEUE_WORK: &str = "queue";
@@ -997,6 +1000,8 @@ pub(crate) fn exhaust_in(
                 &LinkTasks::default(),
                 REPAIR_BY,
                 now.to_string(),
+                // The fields are copied from a stored item, which was scrubbed when it was pushed.
+                None,
             )?;
             let mut repair = pushed;
             mark_repair(&mut repair, item);
@@ -1414,6 +1419,21 @@ impl Dedupe<'_> {
     }
 }
 
+/// `fields` with every value scrubbed; the names stay.
+pub(crate) fn scrub_fields(
+    scrub: &dyn ItemScrub,
+    fields: BTreeMap<String, String>,
+) -> BTreeMap<String, String> {
+    scrub_item_parts(
+        scrub,
+        ItemParts {
+            fields,
+            ..ItemParts::default()
+        },
+    )
+    .fields
+}
+
 /// Writes, in `tx`, an open item with `fields` and `links` at the end of `queue`, pushed by `by`
 /// at `at`, and the queue's sequence number; the fields are not checked here
 /// ([`Queues::check_push`] does). The links are resolved and checked against the queue's items as
@@ -1429,9 +1449,12 @@ pub(crate) fn push_in(
     tasks: &LinkTasks,
     by: &str,
     at: String,
+    scrub: Option<&dyn ItemScrub>,
 ) -> Result<Item> {
-    push_folding_in(tx, queue, fields, unattended, links, tasks, by, at, None)
-        .map(|pushed| pushed.item)
+    push_folding_in(
+        tx, queue, fields, unattended, links, tasks, by, at, None, scrub,
+    )
+    .map(|pushed| pushed.item)
 }
 
 /// [`push_in`], except that with `dedupe` a push whose dedupe field matches a live item of the
@@ -1452,13 +1475,25 @@ pub(crate) fn push_folding_in(
     by: &str,
     at: String,
     dedupe: Option<Dedupe<'_>>,
+    scrub: Option<&dyn ItemScrub>,
 ) -> Result<Pushed> {
+    // The scrub runs before anything is compared or written, so no unscrubbed copy is stored and
+    // two pushes of one input fold alike.
+    let scrubbed_links;
+    let (fields, links) = match scrub {
+        Some(scrub) => {
+            scrubbed_links = links.scrubbed(scrub);
+            (scrub_fields(scrub, fields), &scrubbed_links)
+        }
+        None => (fields, links),
+    };
     let last = match tx.kv(QUEUES_NAMESPACE).get(&seq_key(queue))? {
         Some(toml::Value::Integer(last)) => u64::try_from(last).unwrap_or(0),
         _ => 0,
     };
     let seq = last + 1;
     let mut item = Item {
+        scope: None,
         id: bongos_work_model::new_id(),
         queue: queue.to_string(),
         seq,
@@ -1478,6 +1513,8 @@ pub(crate) fn push_folding_in(
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let folds = dedupe.filter(|dedupe| dedupe.decl.dedupe.is_some());
     let items = if links.is_empty() && folds.is_none() {
@@ -1491,6 +1528,7 @@ pub(crate) fn push_folding_in(
         if !links.is_empty() && !(links.stopped && folded.state == ItemState::Exhausted) {
             add_links(&mut folded, links, &items, tasks, &item.pushed).map_err(LinkRefusal)?;
         }
+        links.scope_onto(&mut folded);
         dedupe.add_stop(&mut folded, &item.fields, &item.pushed.at);
         if let Some(bid) = dedupe.heal {
             bid.judge(&mut folded, false, &item.pushed.at);
@@ -1501,6 +1539,7 @@ pub(crate) fn push_folding_in(
             folded: true,
         });
     }
+    links.scope_onto(&mut item);
     if !links.is_empty() {
         let added = item.pushed.clone();
         add_links(&mut item, links, &items, tasks, &added).map_err(LinkRefusal)?;
@@ -1578,6 +1617,8 @@ pub struct QueuesParts {
     pub book: QueueBook,
     /// The user setting `project_repository.secret_patterns`.
     pub secret_patterns: Vec<String>,
+    /// The scrub of an item's text on a hosted job; `None` on the desktop, which scrubs nothing.
+    pub item_scrub: Option<Arc<dyn ItemScrub>>,
     pub now: Clock,
 }
 
@@ -1620,8 +1661,14 @@ pub struct Queues {
     pub(crate) remote: Option<Arc<RemoteQueueStore>>,
     /// The setting `queues.links`: while off, a push or link with links is refused.
     links_on: bool,
+    /// The setting `queues.fix_scope`: whether a fix carries a scope note.
+    fix_scope_on: bool,
     /// The pick graph task links resolve against; with none only items can be linked.
     tasks: Option<TasksSource>,
+    /// The project's check declarations the default facts read; with none no check is known.
+    checks: Option<ChecksSource>,
+    /// The facts system filers place a fix by; `None` is the graph of `tasks`.
+    scope_facts: Option<Arc<dyn ScopeFacts>>,
     /// The stops an item folded into by a dedupe push keeps.
     stops_kept: usize,
     /// The attempts at an item of a queue that sets no `max_attempts`, and the failures kept.
@@ -1634,7 +1681,10 @@ impl Queues {
             parts,
             remote: None,
             links_on: false,
+            fix_scope_on: false,
             tasks: None,
+            checks: None,
+            scope_facts: None,
             stops_kept: bongos_pools_model::STOPS_KEPT,
             limits: QueueLimits::default(),
         }
@@ -1682,10 +1732,24 @@ impl Queues {
         self
     }
 
+    /// Queues that carry a scope note on fixes (the setting `queues.fix_scope`) when `on`; off by
+    /// default.
+    pub fn with_fix_scope(mut self, on: bool) -> Queues {
+        self.fix_scope_on = on;
+        self
+    }
+
     /// Queues whose task links resolve against the graph `tasks` gives; with none (the default)
     /// only items can be linked.
     pub fn with_tasks(mut self, tasks: Option<TasksSource>) -> Queues {
         self.tasks = tasks;
+        self
+    }
+
+    /// Queues whose default scope facts read check declarations from the project text `checks`
+    /// gives; with none (the default) no check is known.
+    pub fn with_checks(mut self, checks: Option<ChecksSource>) -> Queues {
+        self.checks = checks;
         self
     }
 
@@ -1769,6 +1833,11 @@ impl Queues {
             return self.push_bidding(queue, fields, unattended, links, by, seed, heal);
         };
         let decl = self.checked_decl(queue, &fields, &links)?;
+        // Scrubbed before the dedupe compares and before `scope_onto`, as a local push is.
+        let (fields, links) = match self.parts.item_scrub.as_deref() {
+            Some(scrub) => (scrub_fields(scrub, fields), links.scrubbed(scrub)),
+            None => (fields, links),
+        };
         let tasks = self.link_tasks();
         let dedupe = Dedupe {
             decl: &decl,
@@ -1785,6 +1854,7 @@ impl Queues {
                 by,
                 Some(dedupe),
                 |item, items, added| {
+                    links.scope_onto(item);
                     if links.is_empty() || (links.stopped && item.state == ItemState::Exhausted) {
                         return Ok(());
                     }
@@ -1863,6 +1933,8 @@ impl Queues {
         heal: Option<HealBid<'_>>,
     ) -> Result<Pushed, PushRefused> {
         let parts = &self.parts;
+        // Read once: the push scrubs with the scrub it started with.
+        let scrub = parts.item_scrub.clone();
         let decl = self.checked_decl(queue, &fields, &links)?;
         let tasks = if links.is_empty() {
             LinkTasks::default()
@@ -1889,6 +1961,7 @@ impl Queues {
                     by,
                     at,
                     Some(dedupe),
+                    scrub.as_deref(),
                 )
             })
             .map_err(PushRefused::of_write)?;
@@ -2446,6 +2519,27 @@ impl Queues {
         self.links_on
     }
 
+    /// Whether the setting `queues.fix_scope` was on when these queues were made.
+    pub fn fix_scope_on(&self) -> bool {
+        self.fix_scope_on
+    }
+
+    /// The facts system filers place a fix by: those set with [`Queues::set_scope_facts`], else
+    /// the pick graph of these queues' task source.
+    pub fn scope_facts(&self) -> Arc<dyn ScopeFacts> {
+        match &self.scope_facts {
+            Some(facts) => facts.clone(),
+            None => {
+                Arc::new(GraphScopeFacts::new(self.tasks.clone()).with_checks(self.checks.clone()))
+            }
+        }
+    }
+
+    /// Replaces the scope facts of these queues with `facts`; `None` restores the default.
+    pub fn set_scope_facts(&mut self, facts: Option<Arc<dyn ScopeFacts>>) {
+        self.scope_facts = facts;
+    }
+
     /// The pick graph the task source gives now, if there is a source and it has a graph.
     pub fn task_graph(&self) -> Option<Arc<PickGraph>> {
         self.tasks.as_ref().and_then(|source| source())
@@ -2600,6 +2694,8 @@ pub struct QueuePulls {
     remotes: RemoteQueues,
     /// `queues.links`: pulls follow the items' links (see [`QueuePulls::set_links`]).
     links: Arc<AtomicBool>,
+    /// `queues.fix_scope`: pulls rank placed items first ([`QueuePulls::set_fix_scope`]).
+    fix_scope: AtomicBool,
     /// The remote queues as the last refresh or take read them, which the holds of a remote
     /// project plan over ([`QueuePulls::refresh`]).
     views: RemoteViews,
@@ -2611,6 +2707,8 @@ pub struct QueuePulls {
     /// item id: the next pass settles them on the remote again, so the repair decision is made
     /// there ([`QueuePulls::resettle_unsettled`]).
     unsettled: Mutex<BTreeMap<String, BTreeMap<String, Item>>>,
+    /// The fix a hosted job was planned for ([`QueuePulls::set_pick`]), by item id or name.
+    pick: Mutex<Option<String>>,
     /// While set, every read of the items for the links fails (a test's broken store).
     #[cfg(test)]
     pub(crate) fail_link_reads: AtomicBool,
@@ -2645,10 +2743,12 @@ impl QueuePulls {
             graphs: Mutex::new(BTreeMap::new()),
             remotes: RemoteQueues::default(),
             links: Arc::new(AtomicBool::new(false)),
+            fix_scope: AtomicBool::new(false),
             views: RemoteViews::default(),
             waits: Mutex::new(BTreeMap::new()),
             repair: Mutex::new(None),
             unsettled: Mutex::new(BTreeMap::new()),
+            pick: Mutex::new(None),
             #[cfg(test)]
             fail_link_reads: AtomicBool::new(false),
         }
@@ -2683,6 +2783,12 @@ impl QueuePulls {
         project.is_some_and(|project| self.remotes.get(project).is_some())
     }
 
+    /// Follows `queues.fix_scope`: with it on, a pull takes a placed item (or an unplaced one
+    /// pushed [`UNPLACED_GRACE_MINUTES`] ago) before a younger unplaced one. Off by default.
+    pub fn set_fix_scope(&self, on: bool) {
+        self.fix_scope.store(on, Ordering::SeqCst);
+    }
+
     /// Follows `queues.links`: with it on, a free lane pulls every `pulls` entry before the
     /// picker, takes the oldest item the links let go across the pulled queues, and the live
     /// fixes hold the tasks they come before. With it off the pulls are as they were.
@@ -2697,6 +2803,24 @@ impl QueuePulls {
                 .clear();
         }
         changed
+    }
+
+    /// The fix a hosted job was planned for, by item id (or `queue#number`); `None` clears it.
+    /// With `queues.links` on, a free lane takes that item first while it is open in a queue the
+    /// lane pulls and the links let it go; one that is gone (another lane took it), held or not
+    /// readable leaves the pulls as they are.
+    pub fn set_pick(&self, pick: Option<&str>) {
+        *self
+            .pick
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = pick.map(str::to_string);
+    }
+
+    fn pick_of_job(&self) -> Option<String> {
+        self.pick
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// The flag `queues.links` sets, for what reads the pulls without a [`QueuePulls`].
@@ -2948,6 +3072,17 @@ impl QueuePulls {
         Ok(None)
     }
 
+    /// The time a pull ranks items at, when `queues.fix_scope` is on and the clock reads as a
+    /// date; `None` ranks every item the same.
+    fn rank_now(&self) -> Option<chrono::DateTime<chrono::Utc>> {
+        if !self.fix_scope.load(Ordering::SeqCst) {
+            return None;
+        }
+        chrono::DateTime::parse_from_rfc3339(&(self.now)())
+            .ok()
+            .map(|at| at.with_timezone(&chrono::Utc))
+    }
+
     /// With links on: claims for `lane` the oldest item by its push stamp across every queue of
     /// `pulled` (ties by `pulls` order, then push order) that is takeable, that the links of the
     /// project's items let go (`Pickable` in the plan over the pick's graph, built here in the
@@ -3011,7 +3146,8 @@ impl QueuePulls {
         skip: &BTreeSet<String>,
     ) -> Result<Option<(usize, Item)>> {
         let plan = queue_plan(&context.graph, items);
-        let mut candidates: Vec<(&str, usize, u64, &Item)> = Vec::new();
+        let rank_at = self.rank_now();
+        let mut candidates: Vec<(u8, &str, usize, u64, &Item)> = Vec::new();
         for (index, (_, queue)) in pulled.iter().enumerate() {
             if only.is_some_and(|only| only != index) {
                 continue;
@@ -3021,7 +3157,13 @@ impl QueuePulls {
                     && !skip.contains(&item.id)
                     && plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
                 {
-                    candidates.push((item.pushed.at.as_str(), index, item.seq, item));
+                    candidates.push((
+                        rank_tier(item, rank_at),
+                        item.pushed.at.as_str(),
+                        index,
+                        item.seq,
+                        item,
+                    ));
                 }
             }
         }
@@ -3029,7 +3171,18 @@ impl QueuePulls {
             return Ok(None);
         }
         // RFC 3339 stamps of one clock order as text.
-        candidates.sort_by(|a, b| (a.0, a.1, a.2).cmp(&(b.0, b.1, b.2)));
+        // With `queues.fix_scope` on, a placed item (or an unplaced one past the grace) comes
+        // before a younger unplaced one; the tier is 0 for every item otherwise.
+        candidates.sort_by(|a, b| (a.0, a.1, a.2, a.3).cmp(&(b.0, b.1, b.2, b.3)));
+        // The fix a hosted job was planned for is tried first, still subject to every check below.
+        if let Some(pick) = self.pick_of_job()
+            && let Some(at) = candidates
+                .iter()
+                .position(|candidate| is_planned_fix(candidate.4, &pick))
+        {
+            let planned = candidates.remove(at);
+            candidates.insert(0, planned);
+        }
         let read = tx.as_read();
         let kv = read.kv(QUEUES_NAMESPACE);
         // This store's claims, and under a remote authority the claims of the record read too.
@@ -3045,7 +3198,7 @@ impl QueuePulls {
             })
             .collect();
         let move_claims = read.kv(MOVE_CLAIMS_NAMESPACE);
-        for (_, index, _, item) in candidates {
+        for (_, _, index, _, item) in candidates {
             let (entry, queue) = &pulled[index];
             let has_room =
                 *room
@@ -3115,6 +3268,7 @@ impl QueuePulls {
             .collect();
         let all_cached: Vec<Item> = cached.values().flatten().cloned().collect();
         let cached_plan = queue_plan(&context.graph, &all_cached);
+        let rank_at = self.rank_now();
         let oldest = |index: usize| {
             cached
                 .get(&pulled[index].1.name)
@@ -3126,13 +3280,27 @@ impl QueuePulls {
                                 && !refused.contains(&item.id)
                                 && cached_plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
                         })
-                        .map(|item| item.pushed.at.clone())
+                        .map(|item| (rank_tier(item, rank_at), item.pushed.at.clone()))
                         .min()
                 })
-                .map_or((true, String::new()), |at| (false, at))
+                .map_or((true, 0, String::new()), |(tier, at)| (false, tier, at))
+        };
+        // The queue holding the fix a hosted job was planned for goes first.
+        let pick = self.pick_of_job();
+        let holds_pick = |index: usize| {
+            pick.as_deref().is_some_and(|pick| {
+                cached.get(&pulled[index].1.name).is_some_and(|items| {
+                    items.iter().any(|item| {
+                        is_planned_fix(item, pick)
+                            && item.is_takeable()
+                            && !refused.contains(&item.id)
+                            && cached_plan.items.get(&item.id) == Some(&ItemStanding::Pickable)
+                    })
+                })
+            })
         };
         let mut order: Vec<usize> = (0..pulled.len()).collect();
-        order.sort_by_cached_key(|&index| (oldest(index), index));
+        order.sort_by_cached_key(|&index| (!holds_pick(index), oldest(index), index));
         let mut room = BTreeMap::new();
         for index in order {
             let (entry, queue) = &pulled[index];
@@ -3939,7 +4107,17 @@ impl QueuePulls {
     }
 }
 
+/// Whether `item` is the fix a hosted job was planned for: `pick` is its id, or its name
+/// (`queue#number`).
+fn is_planned_fix(item: &Item, pick: &str) -> bool {
+    item.id == pick || bongos_pools_model::links::item_name(item) == pick
+}
+
 impl PickExtension for QueuePulls {
+    fn set_planned_pick(&self, pick: Option<&str>) {
+        self.set_pick(pick);
+    }
+
     fn before_pick(&self, tx: &mut StateTx, lane: &LaneId) -> ExtensionPick {
         self.pull(tx, lane, Priority::BeforePicker)
     }
@@ -4003,6 +4181,10 @@ impl PickExtension for QueuePulls {
                 }
             }
         }
+    }
+
+    fn fix_waits(&self, project: &str) -> Vec<String> {
+        self.waiting_lines(project)
     }
 
     /// The queue jobs the lanes run, the items free lanes would pull, and each queue's open,
@@ -4668,4 +4850,9 @@ impl LiveSource for QueueClaimsSource {
     fn started(&self, task_id: &str) -> bool {
         self.0.claim_on(task_id).is_some()
     }
+}
+
+/// The tier of `item` in a pull at `now`: [`pull_rank`]'s first part, or 0 when no rank is kept.
+fn rank_tier(item: &Item, now: Option<chrono::DateTime<chrono::Utc>>) -> u8 {
+    now.map_or(0, |now| pull_rank(item, now, UNPLACED_GRACE_MINUTES).0)
 }

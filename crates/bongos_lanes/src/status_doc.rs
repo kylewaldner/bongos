@@ -186,6 +186,35 @@ pub fn add_usage_limits(doc: &mut Value, limit: &dyn Fn(&str) -> Option<Option<u
     }
 }
 
+/// The key of the document's list of the open fixes that wait, a line each.
+pub const FIX_WAITS_KEY: &str = "fix_waits";
+
+/// Adds [`FIX_WAITS_KEY`] to `doc` with `lines`, only when there are some.
+pub fn add_fix_waits(doc: &mut Value, lines: &[String]) {
+    if lines.is_empty() {
+        return;
+    }
+    doc[FIX_WAITS_KEY] = json!(lines);
+}
+
+/// The key a lane entry carries while its run gives its task back: `{ "class": <end class
+/// word>, "reason": <text> }`. A lane whose run does not has no such key.
+pub use bongos_hosted::job::GIVE_BACK_KEY;
+
+/// Adds [`GIVE_BACK_KEY`] to each lane of `doc` whose run `given_back` says gives its task back,
+/// with the class word and the reason.
+pub fn add_give_backs(doc: &mut Value, given_back: &dyn Fn(&str) -> Option<(String, String)>) {
+    let Some(lanes) = doc["lanes"].as_array_mut() else {
+        return;
+    };
+    for entry in lanes {
+        let Some((class, reason)) = entry["run"].as_str().and_then(given_back) else {
+            continue;
+        };
+        entry[GIVE_BACK_KEY] = json!({ "class": class, "reason": reason });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -318,5 +347,29 @@ mod tests {
         });
         assert_eq!(doc["lanes"][0][USAGE_LIMIT_KEY]["until"], 1_200);
         assert!(doc["lanes"][1].get(USAGE_LIMIT_KEY).is_none());
+    }
+
+    #[test]
+    fn waiting_fixes_are_listed_under_fix_waits_only_when_there_are_some() {
+        let mut doc = status_doc(&status(), &facts(None));
+        let before = doc.clone();
+        add_fix_waits(&mut doc, &[]);
+        assert_eq!(doc, before);
+        assert!(doc.get(FIX_WAITS_KEY).is_none());
+
+        let line = "fixes#3 waits: waits for task group Invoice export (area billing)";
+        add_fix_waits(&mut doc, &[line.to_string()]);
+        assert_eq!(doc[FIX_WAITS_KEY], json!([line]));
+    }
+
+    #[test]
+    fn a_run_that_gives_its_task_back_marks_its_lane_with_the_class() {
+        let mut doc = status_doc(&status(), &facts(None));
+        add_give_backs(&mut doc, &|run| {
+            (run == "run-1").then(|| ("fan-waited".to_string(), "no job took it".to_string()))
+        });
+        assert_eq!(doc["lanes"][0][GIVE_BACK_KEY]["class"], "fan-waited");
+        assert_eq!(doc["lanes"][0][GIVE_BACK_KEY]["reason"], "no job took it");
+        assert!(doc["lanes"][1].get(GIVE_BACK_KEY).is_none());
     }
 }

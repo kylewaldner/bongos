@@ -4,14 +4,19 @@
 //! project's top task is a project chat, and its record goes in the project directory. The
 //! working directory, first match wins:
 //! 1. the task's recorded worktree, when it exists (a group has none);
-//! 2. for a project chat, the project's repository (its `repository`, else the one the project
+//! 2. for a project chat, the repository named explicitly (`chat: new with options`);
+//! 3. the first folder open in the window, when it is a directory and does not belong to another
+//!    project (a repository that another project lists and this one does not);
+//! 4. when the open folder belongs to another project, this project's repository: the first it
+//!    lists whose `path` is a directory;
+//! 5. for a project chat, the project's repository (its `repository`, else the one the project
 //!    lists, else the first it lists) at its `path`, when that directory exists;
-//! 3. otherwise the scope directory itself (groups, documents, spikes before start, `other`).
+//! 6. otherwise the scope directory itself (groups, documents, spikes before start, `other`).
 //!
 //! An implement chat on a pull request leaf with no worktree is refused: it would otherwise run in
 //! the task directory, not in the code.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use bongos_work::{Repository, expand_home, find_repository, is_project_top, resolve_repository};
 use bongos_work_model::Kind;
@@ -33,6 +38,8 @@ pub enum CwdSource {
     Worktree,
     /// The repository of this name in `work.repositories`.
     Repository(String),
+    /// The first folder open in the window the chat starts from, when it is not another project's.
+    OpenFolder,
     /// The scope directory.
     ScopeDir,
 }
@@ -61,6 +68,7 @@ pub fn resolve_scope(
     chat_type: &str,
     repositories: &[Repository],
     repository: Option<&str>,
+    open_folder: Option<&Path>,
 ) -> Result<ChatScope, String> {
     let place = Place::locate(tree, task_id)?;
     let task = place.task;
@@ -89,6 +97,30 @@ pub fn resolve_scope(
     if chat_type == IMPLEMENT_TYPE && shape == Shape::Leaf && pull_request {
         return Err(START_FIRST.to_string());
     }
+    let explicit = project_chat.then_some(repository).flatten();
+    if let Some(name) = explicit
+        && let Some(chosen) = find_repository(repositories, name)
+    {
+        let path = expand_home(&chosen.path);
+        if path.is_dir() {
+            return Ok(scope(path, CwdSource::Repository(chosen.name.clone())));
+        }
+    }
+    if let Some(folder) = open_folder.filter(|folder| folder.is_dir()) {
+        if !is_foreign(tree, task_id, repositories, folder) {
+            return Ok(scope(folder.to_path_buf(), CwdSource::OpenFolder));
+        }
+        let own = project_repositories(tree, task_id)
+            .iter()
+            .filter_map(|name| find_repository(repositories, name))
+            .find(|chosen| expand_home(&chosen.path).is_dir());
+        if let Some(chosen) = own {
+            return Ok(scope(
+                expand_home(&chosen.path),
+                CwdSource::Repository(chosen.name.clone()),
+            ));
+        }
+    }
     if project_chat {
         let chosen = match repository {
             Some(name) => find_repository(repositories, name),
@@ -106,6 +138,23 @@ pub fn resolve_scope(
         }
     }
     Ok(scope(task.dir.clone(), CwdSource::ScopeDir))
+}
+
+/// The folder lies in a repository that another project lists and this task's project does not.
+fn is_foreign(tree: &WorkTree, task_id: &str, repositories: &[Repository], folder: &Path) -> bool {
+    let own = project_repositories(tree, task_id);
+    repositories
+        .iter()
+        .filter(|repository| folder.starts_with(expand_home(&repository.path)))
+        .any(|repository| {
+            !own.contains(&repository.name)
+                && tree.projects.iter().any(|project| {
+                    project
+                        .file
+                        .as_ref()
+                        .is_some_and(|file| file.repositories.contains(&repository.name))
+                })
+        })
 }
 
 /// The repositories the project of `task_id` lists, in its order; empty for a one-off.

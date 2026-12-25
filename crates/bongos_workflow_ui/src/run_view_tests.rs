@@ -266,6 +266,7 @@ kind = "success"
         node_status: Default::default(),
         unsandboxed: false,
         unattended: None,
+        sections: Vec::new(),
     };
     let snapshot = Snapshot::build(&data, None);
     assert_eq!(
@@ -674,6 +675,7 @@ kind = "success"
         node_status: Default::default(),
         unsandboxed: false,
         unattended: None,
+        sections: Vec::new(),
     };
     let snapshot = Snapshot::build(&data, None);
     assert_eq!(
@@ -741,6 +743,7 @@ kind = "success"
             value: true,
             source: UnattendedSource::Project,
         }),
+        sections: Vec::new(),
     };
     let snapshot = Snapshot::build(&data, None);
     assert!(

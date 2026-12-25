@@ -256,6 +256,29 @@ pub async fn run_probe(
     }
 }
 
+/// How often [`wait_for_probe`] looks again.
+const SETTLE_POLL: Duration = Duration::from_millis(50);
+
+/// Refreshes the health, then resolves once it is settled (see [`ChatHealth::is_settled`]): a launch
+/// that needs the capabilities of a CLI waits for this instead of refusing as "not checked yet".
+/// Gives up after the longest the shell capture and the probes may take.
+pub fn wait_for_probe(health: &Entity<ChatHealth>, cx: &mut App) -> Task<()> {
+    health.update(cx, |health, cx| health.refresh(cx));
+    if health.read(cx).is_settled() {
+        return Task::ready(());
+    }
+    let health = health.clone();
+    cx.spawn(async move |cx| {
+        let deadline = Instant::now()
+            + bongos_shell_env::CAPTURE_TIMEOUT
+            + 3 * PROBE_TIMEOUT
+            + Duration::from_secs(1);
+        while !health.read_with(cx, |health, _| health.is_settled()) && Instant::now() < deadline {
+            cx.background_executor().timer(SETTLE_POLL).await;
+        }
+    })
+}
+
 /// The key of the capability cache: one entry per agent, program and version.
 type CacheKey = (Agent, String, String);
 
@@ -502,6 +525,12 @@ impl ChatHealth {
     /// Whether a probe round is running.
     pub fn is_probing(&self) -> bool {
         self.probing.is_some()
+    }
+
+    /// Whether the health says what it will say: chats are off, or no probe round is running and
+    /// the shell environment is not being captured. Before then a CLI has no capabilities yet.
+    pub fn is_settled(&self) -> bool {
+        !self.enabled || (self.probing.is_none() && self.shell != Some(EnvStatus::Waiting))
     }
 
     pub fn stats(&self) -> HealthStats {

@@ -134,7 +134,7 @@ pub(crate) fn branch(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Re
             system.settled().await;
         }
         let engine = engine.context("workflows are off (workflows.enabled)")?;
-        let loaded = load(&repo, true).await?;
+        let loaded = load(&repo, true, crate::github_host::job_budget_async(&cx)).await?;
         let project = repo.location().id.clone();
         let label_env = label_env_of(loaded.plan.kinds.iter().filter_map(|kind| {
             let lane = LaneId::parse(&format!("{}-1", kind.name))?;
@@ -385,12 +385,33 @@ struct HostBranch {
     state_dir: PathBuf,
 }
 
+/// The declared code repository of `repositories` that `request` names, by name; an undeclared
+/// name is refused. A request with no task names its repository as a task's does, so it gets the
+/// same one.
+fn declared_in<'a>(
+    repositories: &'a [Repository],
+    request: &FanRequest,
+) -> Result<&'a Repository, String> {
+    repositories
+        .iter()
+        .find(|repository| repository.name == request.repository)
+        .ok_or_else(|| format!("the code repository {} is not declared", request.repository))
+}
+
+/// Where the branch node of `request` clones its code repository under `state_dir`: the clone of
+/// the declared repository it names ([`declared_in`]), whether or not the request has a task.
+fn clone_of(
+    state_dir: &Path,
+    repositories: &[Repository],
+    request: &FanRequest,
+) -> Result<PathBuf, String> {
+    declared_in(repositories, request)
+        .map(|repository| checkouts::clone_path(state_dir, repository))
+}
+
 impl HostBranch {
     fn repository(&self, request: &FanRequest) -> Result<&Repository, String> {
-        self.repositories
-            .iter()
-            .find(|repository| repository.name == request.repository)
-            .ok_or_else(|| format!("the code repository {} is not declared", request.repository))
+        declared_in(&self.repositories, request)
     }
 
     /// An empty work directory for the node, outside every repository.
@@ -688,8 +709,8 @@ impl BranchHost for HostBranch {
             Ok(definition) => definition,
             Err(reason) => return NodeOutcome::Unavailable(reason.clone()),
         };
-        let repository = match self.repository(&run.request) {
-            Ok(repository) => checkouts::clone_path(&self.state_dir, repository),
+        let repository = match clone_of(&self.state_dir, &self.repositories, &run.request) {
+            Ok(path) => path,
             Err(reason) => return NodeOutcome::Unavailable(reason),
         };
         let mut upstream = BTreeMap::new();

@@ -35,6 +35,7 @@ fn queues_declaring(writer: &Arc<StateWriter>, declaration: &str) -> Queues {
         writer: writer.clone(),
         book: book("p", declaration),
         secret_patterns: vec!["token=[a-z]+".to_string()],
+        item_scrub: None,
         now: clock(),
     })
     .with_links(true)
@@ -60,6 +61,8 @@ fn push_of(signature: &str, extra: &[(&str, &str)]) -> StepPush {
         fields,
         before: Vec::new(),
         after: Vec::new(),
+        areas: Vec::new(),
+        paths: Vec::new(),
         unattended: false,
         by: BY.to_string(),
     }
@@ -92,6 +95,31 @@ async fn step_push_adds_a_valid_item(cx: &mut TestAppContext) {
     let stored = items(&bench.writer);
     assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].pushed.by, BY);
+}
+
+// A push that names areas and paths stores both as given with the note "areas given"; a push
+// that names neither notes that none were given.
+#[gpui::test]
+async fn step_push_stores_given_lists_with_a_note(cx: &mut TestAppContext) {
+    let bench = bench();
+    let sink = local_sink(&bench.writer);
+    let mut given = push_of("sig-a", &[]);
+    given.areas = vec!["editor".to_string(), "ui".to_string()];
+    given.paths = vec!["crates/foo/**".to_string()];
+    cx.update(|cx| sink.push(given, cx)).await.unwrap();
+    cx.update(|cx| sink.push(push_of("sig-b", &[]), cx))
+        .await
+        .unwrap();
+
+    let stored = items(&bench.writer);
+    assert_eq!(stored[0].areas, ["editor", "ui"]);
+    assert_eq!(stored[0].paths, ["crates/foo/**"]);
+    assert_eq!(stored[0].scope.as_ref().unwrap().to_string(), "areas given");
+    assert!(stored[1].areas.is_empty() && stored[1].paths.is_empty());
+    assert_eq!(
+        stored[1].scope.as_ref().unwrap().to_string(),
+        "no areas: none were given"
+    );
 }
 
 // An identical push folds into the original, and two at once give one item and one fold.

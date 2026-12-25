@@ -126,7 +126,7 @@ fn tree_in(temp: &TempDir) -> (PathBuf, WorkTree) {
 fn test_a_task_with_a_worktree_runs_there() {
     let temp = TempDir::new().unwrap();
     let (base, tree) = tree_in(&temp);
-    let scope = resolve_scope(&tree, "t2", "implement", &repositories(&base), None).unwrap();
+    let scope = resolve_scope(&tree, "t2", "implement", &repositories(&base), None, None).unwrap();
     assert_eq!(scope.cwd, base.join("worktrees/spec"));
     assert_eq!(scope.cwd_source, CwdSource::Worktree);
     assert_eq!(
@@ -141,22 +141,22 @@ fn test_a_project_chat_runs_in_the_repository() {
     let temp = TempDir::new().unwrap();
     let (base, tree) = tree_in(&temp);
     let repositories = repositories(&base);
-    let scope = resolve_scope(&tree, "top", "plan", &repositories, None).unwrap();
+    let scope = resolve_scope(&tree, "top", "plan", &repositories, None, None).unwrap();
     assert!(scope.project_chat);
     assert_eq!(scope.scope_dir, base.join("work/projects/invoicing"));
     // The project lists two: the first.
     assert_eq!(scope.cwd, base.join("repos/app"));
     assert_eq!(scope.cwd_source, CwdSource::Repository("app".to_string()));
     // `chat: new with options` can name the other.
-    let docs = resolve_scope(&tree, "top", "plan", &repositories, Some("docs")).unwrap();
+    let docs = resolve_scope(&tree, "top", "plan", &repositories, Some("docs"), None).unwrap();
     assert_eq!(docs.cwd, base.join("repos/docs"));
     // A repository whose checkout is not there leaves the project directory.
     std::fs::remove_dir_all(base.join("repos/app")).unwrap();
-    let gone = resolve_scope(&tree, "top", "plan", &repositories, None).unwrap();
+    let gone = resolve_scope(&tree, "top", "plan", &repositories, None, None).unwrap();
     assert_eq!(gone.cwd, base.join("work/projects/invoicing"));
     assert_eq!(gone.cwd_source, CwdSource::ScopeDir);
     // Without any repository setting, the same.
-    let none = resolve_scope(&tree, "top", "implement", &[], None).unwrap();
+    let none = resolve_scope(&tree, "top", "implement", &[], None, None).unwrap();
     assert_eq!(none.cwd_source, CwdSource::ScopeDir);
 }
 
@@ -166,7 +166,8 @@ fn test_a_group_runs_in_its_directory() {
     let (base, tree) = tree_in(&temp);
     let group = base.join("work/projects/invoicing/tasks/phase");
     for chat_type in ["plan", "implement"] {
-        let scope = resolve_scope(&tree, "g1", chat_type, &repositories(&base), None).unwrap();
+        let scope =
+            resolve_scope(&tree, "g1", chat_type, &repositories(&base), None, None).unwrap();
         assert_eq!(scope.cwd, group, "{chat_type}");
         assert_eq!(scope.scope_dir, group);
         assert_eq!(scope.cwd_source, CwdSource::ScopeDir);
@@ -180,7 +181,7 @@ fn test_implement_without_a_worktree_is_refused() {
     let (base, tree) = tree_in(&temp);
     let repositories = repositories(&base);
     assert_eq!(
-        resolve_scope(&tree, "t1", "implement", &repositories, None),
+        resolve_scope(&tree, "t1", "implement", &repositories, None, None),
         Err(START_FIRST.to_string())
     );
     assert_eq!(
@@ -188,21 +189,141 @@ fn test_implement_without_a_worktree_is_refused() {
         "Start the task first (task: start, C-c w s); implement chats run in its worktree"
     );
     // Other types run in the task directory.
-    let plan = resolve_scope(&tree, "t1", "plan", &repositories, None).unwrap();
+    let plan = resolve_scope(&tree, "t1", "plan", &repositories, None, None).unwrap();
     assert_eq!(
         plan.cwd,
         base.join("work/projects/invoicing/tasks/backfill")
     );
     // A document leaf is not a pull request: implement runs in its directory.
-    let notes = resolve_scope(&tree, "t3", "implement", &repositories, None).unwrap();
+    let notes = resolve_scope(&tree, "t3", "implement", &repositories, None, None).unwrap();
     assert_eq!(notes.cwd_source, CwdSource::ScopeDir);
     // A recorded worktree that is gone is no worktree.
     std::fs::remove_dir_all(base.join("worktrees/spec")).unwrap();
     assert_eq!(
-        resolve_scope(&tree, "t2", "implement", &repositories, None),
+        resolve_scope(&tree, "t2", "implement", &repositories, None, None),
         Err(START_FIRST.to_string())
     );
-    assert!(resolve_scope(&tree, "nope", "plan", &repositories, None).is_err());
+    assert!(resolve_scope(&tree, "nope", "plan", &repositories, None, None).is_err());
+}
+
+/// [`tree_in`] plus a second project `other` listing the repository `ext` (checkout `repos/ext`),
+/// and the folder `open` for the window.
+fn guard_tree_in(temp: &TempDir) -> (PathBuf, WorkTree, Vec<Repository>) {
+    let base = std::fs::canonicalize(temp.path()).unwrap();
+    let root = seed_tree(&base);
+    let other = root.join("projects/other");
+    write(
+        &other.join("project.toml"),
+        "schema = 1\ntitle = \"Other\"\nrepositories = [\"ext\"]\n",
+    );
+    write(
+        &other.join("task.toml"),
+        &task_toml("o-top", "Other", "kind = \"other\"", ""),
+    );
+    std::fs::create_dir_all(base.join("repos/ext")).unwrap();
+    std::fs::create_dir_all(base.join("open")).unwrap();
+    let mut repositories = repositories(&base);
+    repositories.push(Repository::from(&repository_content(&base, "ext")));
+    (base, load(&root), repositories)
+}
+
+#[test]
+fn test_a_chat_without_a_worktree_runs_in_the_open_folder() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree) = tree_in(&temp);
+    std::fs::create_dir_all(base.join("open")).unwrap();
+    let open = base.join("open");
+    let repositories = repositories(&base);
+    for (task, chat_type) in [
+        ("t1", "plan"),
+        ("g1", "plan"),
+        ("t3", "implement"),
+        ("top", "plan"),
+    ] {
+        let scope =
+            resolve_scope(&tree, task, chat_type, &repositories, None, Some(&open)).unwrap();
+        assert_eq!(scope.cwd, open, "{task}");
+        assert_eq!(scope.cwd_source, CwdSource::OpenFolder, "{task}");
+    }
+    // The record still belongs to the task.
+    let scope = resolve_scope(&tree, "t1", "plan", &repositories, None, Some(&open)).unwrap();
+    assert_eq!(
+        scope.scope_dir,
+        base.join("work/projects/invoicing/tasks/backfill")
+    );
+}
+
+#[test]
+fn test_a_worktree_beats_the_open_folder_and_implement_is_still_refused() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree) = tree_in(&temp);
+    std::fs::create_dir_all(base.join("open")).unwrap();
+    let open = base.join("open");
+    let repositories = repositories(&base);
+    let scope = resolve_scope(&tree, "t2", "implement", &repositories, None, Some(&open)).unwrap();
+    assert_eq!(scope.cwd, base.join("worktrees/spec"));
+    assert_eq!(scope.cwd_source, CwdSource::Worktree);
+    assert_eq!(
+        resolve_scope(&tree, "t1", "implement", &repositories, None, Some(&open)),
+        Err(START_FIRST.to_string())
+    );
+}
+
+#[test]
+fn test_an_explicit_repository_beats_the_open_folder() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree) = tree_in(&temp);
+    std::fs::create_dir_all(base.join("open")).unwrap();
+    let open = base.join("open");
+    let docs = resolve_scope(
+        &tree,
+        "top",
+        "plan",
+        &repositories(&base),
+        Some("docs"),
+        Some(&open),
+    )
+    .unwrap();
+    assert_eq!(docs.cwd, base.join("repos/docs"));
+    assert_eq!(docs.cwd_source, CwdSource::Repository("docs".to_string()));
+}
+
+#[test]
+fn test_a_missing_open_folder_is_ignored() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree) = tree_in(&temp);
+    let gone = base.join("not-there");
+    let repositories = repositories(&base);
+    let plan = resolve_scope(&tree, "t1", "plan", &repositories, None, Some(&gone)).unwrap();
+    assert_eq!(plan.cwd_source, CwdSource::ScopeDir);
+    assert_eq!(
+        plan.cwd,
+        base.join("work/projects/invoicing/tasks/backfill")
+    );
+    let top = resolve_scope(&tree, "top", "plan", &repositories, None, Some(&gone)).unwrap();
+    assert_eq!(top.cwd, base.join("repos/app"));
+    assert_eq!(top.cwd_source, CwdSource::Repository("app".to_string()));
+}
+
+#[test]
+fn test_an_open_folder_of_another_project_is_not_used() {
+    let temp = TempDir::new().unwrap();
+    let (base, tree, repositories) = guard_tree_in(&temp);
+    let ext = base.join("repos/ext");
+    for task in ["t1", "g1"] {
+        let scope = resolve_scope(&tree, task, "plan", &repositories, None, Some(&ext)).unwrap();
+        assert_eq!(scope.cwd, base.join("repos/app"), "{task}");
+        assert_eq!(
+            scope.cwd_source,
+            CwdSource::Repository("app".to_string()),
+            "{task}"
+        );
+    }
+    // A folder of this project's own repository is used.
+    let app = base.join("repos/app");
+    let scope = resolve_scope(&tree, "t1", "plan", &repositories, None, Some(&app)).unwrap();
+    assert_eq!(scope.cwd, app);
+    assert_eq!(scope.cwd_source, CwdSource::OpenFolder);
 }
 
 #[test]
@@ -465,6 +586,15 @@ pub(super) async fn command_window<'a>(
     h: &Harness,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Workspace>, &'a mut VisualTestContext) {
+    command_window_in(h, &h.scope, cx).await
+}
+
+/// [`command_window`] with `folder` as the one folder open in the window.
+async fn command_window_in<'a>(
+    h: &Harness,
+    folder: &Path,
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     wait_for_probe(cx).await;
     cx.update(|cx| {
         editor::init(cx);
@@ -482,7 +612,7 @@ pub(super) async fn command_window<'a>(
         ChatRuntime::set_global(h.runtime.clone(), cx);
     });
     let fs = Arc::new(RealFs::new(None, cx.executor()));
-    let project = Project::test(fs, [h.scope.as_path()], cx).await;
+    let project = Project::test(fs, [folder], cx).await;
     let (multi_workspace, cx) = cx.add_window_view(move |window, cx| {
         let multi_workspace = MultiWorkspace::test_new(project, window, cx);
         multi_workspace.workspace().update(cx, |workspace, cx| {
@@ -620,7 +750,7 @@ pub(super) fn plan_for(
         let repositories = <bongos_work::WorkSettings as settings::Settings>::get_global(cx)
             .repositories
             .clone();
-        resolve_scope(&tree, task_id, chat_type, &repositories, None).unwrap()
+        resolve_scope(&tree, task_id, chat_type, &repositories, None, None).unwrap()
     });
     ChatPlan {
         scope,
@@ -898,6 +1028,265 @@ async fn test_resume_is_refused_when_the_directory_is_gone(cx: &mut TestAppConte
         .unwrap_err();
     assert!(error.contains("is gone"), "{error}");
     assert_eq!(h.state(&id, cx), ChatState::Closed);
+}
+
+/// Resumes a never-prompted Claude chat whose recorded session id is `session` (the record kept,
+/// as a close with Claude's storage unreadable keeps it), after `prepare` set up Claude's storage.
+/// Returns the arguments of the fake's one start.
+async fn resume_never_prompted(
+    h: &Harness,
+    session: &str,
+    prepare: impl FnOnce(&Harness),
+    cx: &mut TestAppContext,
+) -> Vec<String> {
+    let request = h.request(Agent::Claude, "plan");
+    let id = request.record.id.clone();
+    let mut record = request.record.clone();
+    record.prompted = false;
+    record.session_id = Some(session.to_string());
+    write_record(&request.record_path, &record).unwrap();
+    prepare(h);
+    cx.update(|cx| ChatRuntime::set_global(h.runtime.clone(), cx));
+    // A resume needs the capabilities the first health probe finds.
+    wait_for_probe(cx).await;
+    wait_for(cx, "the chat in the index", STARTUP, |cx| {
+        h.store.read_with(cx, |store, _| store.find(&id).is_some())
+    })
+    .await;
+    let projects = vec![h.project.clone()];
+    cx.update(|cx| resume_chat(&id, projects, cx))
+        .await
+        .unwrap();
+    wait_for(cx, "the fake to start", STARTUP, |_| {
+        h.log_lines("claude").iter().any(|line| line == "start")
+    })
+    .await;
+    let lines = h.log_lines("claude");
+    let start = lines.iter().rposition(|line| line == "start").unwrap();
+    lines[start..]
+        .iter()
+        .filter_map(|line| line.strip_prefix("arg "))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Writes a closed, never-prompted Claude chat for `h` and waits for it in the index. Returns its id.
+async fn closed_claude_chat(h: &Harness, cx: &mut TestAppContext) -> String {
+    let request = h.request(Agent::Claude, "plan");
+    let id = request.record.id.clone();
+    let mut record = request.record.clone();
+    record.prompted = false;
+    record.session_id = Some(NEVER_PROMPTED_SESSION.to_string());
+    write_record(&request.record_path, &record).unwrap();
+    cx.update(|cx| ChatRuntime::set_global(h.runtime.clone(), cx));
+    wait_for(cx, "the chat in the index", STARTUP, |cx| {
+        h.store.read_with(cx, |store, _| store.find(&id).is_some())
+    })
+    .await;
+    id
+}
+
+/// Installs a shell environment that is still being captured. Do it before the harness.
+pub(super) fn install_waiting_shell_env(
+    cx: &mut TestAppContext,
+) -> Entity<bongos_shell_env::ShellEnvironment> {
+    use bongos_shell_env::{EnvStatus, ShellEnvState, ShellEnvironment};
+    let waiting = ShellEnvState {
+        generation: 1,
+        status: EnvStatus::Waiting,
+        shell: None,
+        path: Vec::new(),
+        vars: Arc::new(Default::default()),
+    };
+    cx.update(|cx| ShellEnvironment::for_test(waiting, cx))
+}
+
+/// The captured environment: the fake CLIs on the `PATH`, and the variables the harness gives them.
+pub(super) fn ready_shell_state(h: &Harness) -> bongos_shell_env::ShellEnvState {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures");
+    // A captured PATH is a whole one: the fakes are scripts that need `dirname` and the like.
+    let path = format!(
+        "{}:{}",
+        fixtures.to_string_lossy(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    bongos_shell_env::ShellEnvState {
+        generation: 1,
+        status: bongos_shell_env::EnvStatus::Ready,
+        shell: None,
+        path: Vec::new(),
+        vars: Arc::new(
+            [
+                ("PATH".to_string(), path),
+                (
+                    "FAKE_CLI_LOG".to_string(),
+                    h.log.to_string_lossy().into_owned(),
+                ),
+                (
+                    "FAKE_CLI_HOME".to_string(),
+                    h.home.to_string_lossy().into_owned(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+    }
+}
+
+#[gpui::test]
+async fn test_resume_before_the_probe_answers_waits_for_it(cx: &mut TestAppContext) {
+    let environment = install_waiting_shell_env(cx);
+    let h = harness(cx, true, 60, &[]).await;
+    let id = closed_claude_chat(&h, cx).await;
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    // The environment settles: a probe round starts, and its processes have not answered yet.
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(&h), cx)
+    });
+    assert!(health.read_with(cx, |health, _| health.is_probing()));
+
+    let projects = vec![h.project.clone()];
+    let resumed = cx.update(|cx| resume_chat(&id, projects, cx));
+    let result = resumed.await;
+    assert!(result.is_ok(), "{result:?}");
+    wait_for(cx, "the fake to start", STARTUP, |_| {
+        h.log_lines("claude").iter().any(|line| line == "start")
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn test_resume_while_the_shell_environment_is_captured_waits_for_it(cx: &mut TestAppContext) {
+    let environment = install_waiting_shell_env(cx);
+    let h = harness(cx, true, 60, &[]).await;
+    let id = closed_claude_chat(&h, cx).await;
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    assert_eq!(health.read_with(cx, |health, _| health.stats().rounds), 0);
+
+    let projects = vec![h.project.clone()];
+    let resumed = cx.update(|cx| resume_chat(&id, projects, cx));
+    cx.run_until_parked();
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(&h), cx)
+    });
+    let result = resumed.await;
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[gpui::test]
+async fn test_resume_with_a_missing_cli_says_it_was_not_found(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    wait_for_probe(cx).await;
+    let missing = h.base.join("no-such-claude");
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |content| {
+                let agents = content
+                    .chats
+                    .get_or_insert_default()
+                    .agents
+                    .get_or_insert_default();
+                agents.claude.get_or_insert_default().command =
+                    Some(missing.to_string_lossy().into_owned());
+            });
+        });
+    });
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    wait_for(cx, "claude not found", STARTUP, |cx| {
+        health.read_with(cx, |health, _| {
+            health.health(Agent::Claude).state == HealthState::NotFound
+        })
+    })
+    .await;
+    let id = closed_claude_chat(&h, cx).await;
+    let projects = vec![h.project.clone()];
+    let error = cx
+        .update(|cx| resume_chat(&id, projects, cx))
+        .await
+        .unwrap_err();
+    assert!(error.contains("was not found"), "{error}");
+    assert!(!error.contains("not checked yet"), "{error}");
+}
+
+const NEVER_PROMPTED_SESSION: &str = "8c1e4f8a-0000-4000-8000-000000000003";
+
+fn transcript_of(h: &Harness, session: &str) {
+    write(
+        &h.home
+            .join(".claude/projects")
+            .join(project_slug(&h.cwd))
+            .join(format!("{session}.jsonl")),
+        "{}\n",
+    );
+}
+
+#[gpui::test]
+async fn test_resume_of_a_never_prompted_chat_without_a_transcript_starts_it_under_its_id(
+    cx: &mut TestAppContext,
+) {
+    let h = harness(cx, true, 60, &[]).await;
+    // Claude's projects directory is there and holds nothing for the id: the id was only reserved
+    // by the launch, no conversation was stored, so `--resume` would fail.
+    let args = resume_never_prompted(
+        &h,
+        NEVER_PROMPTED_SESSION,
+        |h| std::fs::create_dir_all(h.home.join(".claude/projects")).unwrap(),
+        cx,
+    )
+    .await;
+    assert!(!args.iter().any(|arg| arg == "--resume"), "{args:?}");
+    let at = args
+        .iter()
+        .position(|arg| arg == "--session-id")
+        .unwrap_or_else(|| panic!("no --session-id in {args:?}"));
+    assert_eq!(args[at + 1], NEVER_PROMPTED_SESSION);
+}
+
+#[gpui::test]
+async fn test_resume_of_a_never_prompted_chat_with_a_transcript_resumes_it(
+    cx: &mut TestAppContext,
+) {
+    let h = harness(cx, true, 60, &[]).await;
+    let args = resume_never_prompted(
+        &h,
+        NEVER_PROMPTED_SESSION,
+        |h| transcript_of(h, NEVER_PROMPTED_SESSION),
+        cx,
+    )
+    .await;
+    let at = args.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(args[at + 1], NEVER_PROMPTED_SESSION);
+    assert!(!args.iter().any(|arg| arg == "--session-id"), "{args:?}");
+}
+
+#[gpui::test]
+async fn test_resume_of_a_never_prompted_chat_resumes_when_claudes_storage_is_unreadable(
+    cx: &mut TestAppContext,
+) {
+    // No `~/.claude/projects`: unsure, so the recorded id is resumed as before.
+    let h = harness(cx, true, 60, &[]).await;
+    let args = resume_never_prompted(&h, NEVER_PROMPTED_SESSION, |_| {}, cx).await;
+    let at = args.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(args[at + 1], NEVER_PROMPTED_SESSION);
+    assert!(!args.iter().any(|arg| arg == "--session-id"), "{args:?}");
+}
+
+#[gpui::test]
+async fn test_resume_of_a_never_prompted_chat_resumes_when_claudes_storage_was_moved(
+    cx: &mut TestAppContext,
+) {
+    // `CLAUDE_CONFIG_DIR` moves the storage, so `~/.claude/projects` says nothing about the id.
+    let h = harness(cx, true, 60, &[("CLAUDE_CONFIG_DIR", "/elsewhere")]).await;
+    let args = resume_never_prompted(
+        &h,
+        NEVER_PROMPTED_SESSION,
+        |h| std::fs::create_dir_all(h.home.join(".claude/projects")).unwrap(),
+        cx,
+    )
+    .await;
+    let at = args.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(args[at + 1], NEVER_PROMPTED_SESSION);
+    assert!(!args.iter().any(|arg| arg == "--session-id"), "{args:?}");
 }
 
 #[gpui::test]
@@ -1276,6 +1665,27 @@ async fn test_start_chat_on_task_of_type_does_not_ask_the_type(cx: &mut TestAppC
     assert!(!toast_shown(&workspace, cx));
 }
 
+#[gpui::test]
+async fn test_a_new_chat_runs_in_the_open_folder_of_the_window(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let open = h.base.join("open-folder");
+    std::fs::create_dir_all(&open).unwrap();
+    let open = std::fs::canonicalize(open).unwrap();
+    let (workspace, cx) = command_window_in(&h, &open, cx).await;
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::start_chat_on_task_of_type("t1".to_string(), "plan", workspace, window, cx)
+    });
+    answer(&workspace, "claude:", cx).await;
+    wait_for(cx, "the chat shown", STARTUP, |cx| {
+        shown(&workspace, cx).is_some()
+    })
+    .await;
+    let id = shown(&workspace, cx).unwrap();
+    let record = read_record(&record_path(&h.scope, &id)).unwrap();
+    assert_eq!(record.cwd, open);
+    assert_eq!(records_in(&h.scope).len(), 1);
+}
+
 /// The context extension the tests install: records what it was asked and answers with `section`.
 struct TestExtension {
     asked: Rc<RefCell<Vec<(String, Option<String>)>>>,
@@ -1607,4 +2017,20 @@ async fn test_a_refused_launch_removes_the_record_only_when_sure_nothing_was_sai
     let kept = records_in(&h.scope);
     assert_eq!(kept.len(), 1);
     assert!(!kept[0].prompted);
+}
+
+#[gpui::test]
+async fn test_handoff_start_shows_the_new_chat_in_the_panel(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    let (workspace, cx) = command_window(&h, cx).await;
+    assert_eq!(shown(&workspace, cx), None);
+    let start = workspace.update(cx, |workspace, cx| {
+        crate::commands::start_chat_for_handoff_shown("t1", Agent::Claude, "plan", workspace, cx)
+    });
+    let id = start.await.unwrap();
+    wait_for(cx, "the handed-off chat shown", STARTUP, |cx| {
+        shown(&workspace, cx).is_some()
+    })
+    .await;
+    assert_eq!(shown(&workspace, cx), Some(id));
 }

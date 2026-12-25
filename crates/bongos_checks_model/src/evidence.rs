@@ -163,6 +163,10 @@ pub struct EvidenceRecord {
     /// `Some` for a run made on another host's request, which never satisfies a row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin: Option<Origin>,
+    /// `Some(run id)` for a run made for a project run rather than a task, which never satisfies
+    /// a row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_run: Option<String>,
     pub output: Output,
     /// Bytes cut from the middle of the output.
     #[serde(default)]
@@ -174,10 +178,10 @@ impl EvidenceRecord {
         self.ended.is_some()
     }
 
-    /// Whether the record can count for or against a task row: neither parameterized nor run
-    /// on another host's request.
+    /// Whether the record can count for or against a task row: neither parameterized, nor run
+    /// on another host's request, nor made for a project run.
     pub fn counts_for_rows(&self) -> bool {
-        self.variant.params.is_none() && self.origin.is_none()
+        self.variant.params.is_none() && self.origin.is_none() && self.project_run.is_none()
     }
 }
 
@@ -265,10 +269,18 @@ fn scope_wide_enough(decl: &CheckDecl, scope: &Scope) -> bool {
 /// with every part present once and ended. `all_parts_pass` also asks every part to have
 /// passed.
 fn whole(decl: &CheckDecl, record: &EvidenceRecord, all_parts_pass: bool) -> bool {
-    if !record.is_finished()
-        || !record.counts_for_rows()
-        || !scope_wide_enough(decl, &record.variant.scope)
-    {
+    whole_counting(decl, record, all_parts_pass, record.counts_for_rows())
+}
+
+/// [`whole`], where `counts` says whether the record counts at all (for a task row, its
+/// [`EvidenceRecord::counts_for_rows`]).
+fn whole_counting(
+    decl: &CheckDecl,
+    record: &EvidenceRecord,
+    all_parts_pass: bool,
+    counts: bool,
+) -> bool {
+    if !record.is_finished() || !counts || !scope_wide_enough(decl, &record.variant.scope) {
         return false;
     }
     let total = record.variant.parts;
@@ -299,6 +311,18 @@ fn whole_pass(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
 /// only cleared keys; a no-verdict part, or a failed part (or record) naming no failing key,
 /// never clears. Its verdict stays a fail; only the row counts it as satisfied.
 pub fn cleared_fail(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
+    cleared_fail_counting(decl, record, record.counts_for_rows())
+}
+
+/// [`cleared_fail`] for the verdict of the checks node whose run made `record`: a project run's
+/// record satisfies no task row, yet its own node's whole run clears as a task run's does. A
+/// parameterized record, or one run on another host's request, still never clears.
+pub fn cleared_node_fail(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
+    let counts = record.variant.params.is_none() && record.origin.is_none();
+    cleared_fail_counting(decl, record, counts)
+}
+
+fn cleared_fail_counting(decl: &CheckDecl, record: &EvidenceRecord, counts: bool) -> bool {
     let Some(outcome) = &record.flaky else {
         return false;
     };
@@ -315,7 +339,7 @@ pub fn cleared_fail(decl: &CheckDecl, record: &EvidenceRecord) -> bool {
         && outcome.clears(&record.failing)
         && !outcome.blocks_accepting()
         && record.parts.iter().all(part_cleared)
-        && whole(decl, record, false)
+        && whole_counting(decl, record, false, counts)
 }
 
 /// The record of `decl`'s check that decides it, on `required_tree` when given: the newest

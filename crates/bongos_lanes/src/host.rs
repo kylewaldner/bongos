@@ -357,7 +357,7 @@ fn parse_lane(text: Option<&str>) -> Result<LaneId> {
 }
 
 /// The `lanes-status 1` document of this process's project.
-fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
+pub(crate) fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
     let repo = sole_writer_repo(cx).ok();
     let split = repo
         .as_ref()
@@ -397,6 +397,18 @@ fn status_document(status: &LanesStatus, cx: &App) -> serde_json::Value {
     crate::status_doc::add_usage_limits(&mut doc, &|run| {
         let state = engine.as_ref()?.lifecycle().state(run)?;
         crate::status_doc::usage_limit_of(&state)
+    });
+    // An open fix whose links keep it waiting says what it waits for.
+    let fix_waits: Vec<String> = PickExtensions::extensions(cx)
+        .iter()
+        .flat_map(|extension| extension.fix_waits(&project))
+        .collect();
+    crate::status_doc::add_fix_waits(&mut doc, &fix_waits);
+    // A hosted job gives the task back for a run whose fan placement asked it to.
+    crate::status_doc::add_give_backs(&mut doc, &|run| {
+        let lifecycle = engine.as_ref()?.lifecycle();
+        let given = lifecycle.runtime().given_back(run)?;
+        Some((given.class.clone(), given.reason.clone()))
     });
     doc
 }

@@ -1146,6 +1146,7 @@ fn checks_with_keys_are_checked() {
         r#"with = { checks = ["tests"], items = ["a", "b"], item = "{{item}}", repeat = 1, tree = "base" }"#,
     ));
     assert_no_errors(&checks_with(""));
+    assert_no_errors(&checks_with(r#"with = { set = "merge" }"#));
     for (with, message) in [
         (
             r#"with = { flavor = "red" }"#,
@@ -1164,6 +1165,7 @@ fn checks_with_keys_are_checked() {
             "`with.items` must be a list of text",
         ),
         (r#"with = { item = 3 }"#, "`with.item` must be text"),
+        (r#"with = { set = 3 }"#, "`with.set` must be text"),
         (
             r#"with = { repeat = 0 }"#,
             "`with.repeat` must be a positive integer",
@@ -1651,6 +1653,54 @@ fn spread_of_one_node_routed_to_the_join_validates() {
     assert_no_errors(&text);
 }
 
+fn auto_text(keys: &str) -> String {
+    mutate("width = 8", &format!("width = \"auto\", {keys}"))
+}
+
+#[test]
+fn auto_width_validates_and_is_refused_when_incomplete() {
+    assert_no_errors(&auto_text("spread = true, max_width = 4"));
+    assert_no_errors(&auto_text("spread = true, min_width = 2, max_width = 4"));
+    let refused = [
+        ("max_width = 4", "width = \"auto\" needs spread = true"),
+        ("spread = true", "width = \"auto\" needs fan_out.max_width"),
+        (
+            "spread = true, min_width = 5, max_width = 4",
+            "fan_out.min_width 5 is above fan_out.max_width 4",
+        ),
+        (
+            "spread = true, min_width = 0, max_width = 4",
+            "fan_out.min_width must be at least 1",
+        ),
+    ];
+    for (keys, message) in refused {
+        assert_error(&auto_text(keys), Some("plan"), "fan_out = ", message);
+    }
+}
+
+#[test]
+fn auto_max_width_is_checked_against_the_spread_limit() {
+    let text = auto_text("spread = true, max_width = 9");
+    assert_error_with(
+        &text,
+        &spread_context(4),
+        Some("plan"),
+        "fan_out = ",
+        "spread: max_width 9 is above the limit 4 (workflows.spread_max_branches)",
+    );
+}
+
+#[test]
+fn width_range_with_a_fixed_width_is_refused() {
+    let text = spread_text("spread = true, max_width = 4", SPREAD_BRANCH);
+    assert_error(
+        &text,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.min_width and fan_out.max_width mean nothing without width = \"auto\"",
+    );
+}
+
 #[test]
 fn spread_refusals() {
     let two_routes = "kind = \"agent\"\nprompt = \"implement_item.md\"\noutput = { again = { type = \"choice\", values = [\"yes\", \"no\"] } }\nroutes = [\n  { when = { again = \"yes\" }, to = \"test\" },\n  { when = { again = \"no\" }, to = \"test\" },\n]";
@@ -2007,4 +2057,64 @@ kind = "success"
     };
     assert_eq!(names("doc"), ["document"]);
     assert_eq!(names("push"), ["item", "duplicate"]);
+}
+
+#[test]
+fn fan_out_size_and_min_per_branch_parse_and_default_to_none() {
+    let old = parse(&mutate("width = 8", "width = 8")).unwrap();
+    let fan_out = old.node("plan").unwrap().routes[0]
+        .fan_out
+        .as_ref()
+        .unwrap();
+    assert_eq!(
+        (fan_out.size.as_ref(), fan_out.min_per_branch),
+        (None, None)
+    );
+
+    let sized = parse(&auto_text(
+        "spread = true, max_width = 4, size = \"items\", min_per_branch = 2",
+    ))
+    .unwrap();
+    let fan_out = sized.node("plan").unwrap().routes[0]
+        .fan_out
+        .as_ref()
+        .unwrap();
+    assert_eq!(fan_out.size.as_deref(), Some("items"));
+    assert_eq!(fan_out.min_per_branch, Some(2));
+}
+
+#[test]
+fn fan_out_size_refusals() {
+    let fixed = mutate("width = 8", "width = 8, size = \"items\"");
+    assert_error(&fixed, Some("plan"), "fan_out = ", "needs width = \"auto\"");
+    let text_field = auto_text("spread = true, max_width = 4, size = \"design\"");
+    assert_error(
+        &text_field,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.size field 'design' is not a number or a list",
+    );
+    let unknown = auto_text("spread = true, max_width = 4, size = \"nope\"");
+    assert_error(
+        &unknown,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.size names undeclared field 'nope'",
+    );
+    let orphan = auto_text("spread = true, max_width = 4, min_per_branch = 2");
+    assert_error(
+        &orphan,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.min_per_branch needs fan_out.size",
+    );
+    let zero = auto_text("spread = true, max_width = 4, size = \"items\", min_per_branch = 0");
+    assert_error(
+        &zero,
+        Some("plan"),
+        "fan_out = ",
+        "fan_out.min_per_branch must be at least 1",
+    );
+    let sized = auto_text("spread = true, max_width = 4, size = \"items\", min_per_branch = 2");
+    assert_no_errors(&sized);
 }

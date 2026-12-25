@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
-    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, JobClock, JobHost, JobOptions, JobTiming,
-    LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, USAGE_LIMIT_KEY,
-    run_job,
+    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, GIVE_BACK_KEY, JobClock, JobHost,
+    JobOptions, JobTiming, LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK,
+    STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
 };
 use crate::progress::WriteResult;
 
@@ -90,6 +90,8 @@ struct FakeHost {
     live: VecDeque<Result<bool, String>>,
     /// A cancel that names an `end` is refused.
     refuse_end: bool,
+    /// The unit the host says the pass planned for the job; asked about only when set.
+    planned: Option<String>,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -307,6 +309,13 @@ impl JobHost for FakeHost {
         })
     }
 
+    fn planned_pick(&mut self, kind: &str) -> Option<String> {
+        assert_eq!(kind, "build");
+        let pick = self.planned.clone()?;
+        self.calls.push("planned pick".to_string());
+        Some(pick)
+    }
+
     fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
         assert_eq!(kind, "build");
         if self.not_ready_starts > 0 {
@@ -442,6 +451,58 @@ fn job_runs_the_steps_in_order_and_stops_an_idle_lane() {
         log.iter().any(|line| line.contains("the lane is idle")),
         "{log:#?}"
     );
+}
+
+#[test]
+fn job_reads_the_planned_unit_before_its_lane_starts_and_keeps_its_id_out_of_the_log() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("idle", None))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        planned: Some("bugs-12-id".to_string()),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    let steps: Vec<&str> = host
+        .calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| ["preflight", "planned pick", "lanes start"].contains(call))
+        .collect();
+    assert_eq!(steps, ["preflight", "planned pick", "lanes start"]);
+    assert!(
+        log.iter().any(|line| line.contains("planned unit")),
+        "{log:#?}"
+    );
+    assert!(
+        log.iter().all(|line| !line.contains("bugs-12-id")),
+        "{log:#?}"
+    );
+    assert!(
+        host.recorded
+            .contains(&"planned unit: bugs-12-id".to_string()),
+        "{:#?}",
+        host.recorded
+    );
+}
+
+#[test]
+fn job_without_a_planned_unit_logs_none_and_starts_its_lane_as_before() {
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("idle", None))]),
+        stopped_after_stop: Some(status("stopped", None)),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(!host.calls.contains(&"planned pick".to_string()));
+    assert!(
+        log.iter().all(|line| !line.contains("planned unit")),
+        "{log:#?}"
+    );
+    assert!(host.calls.contains(&"lanes start".to_string()));
 }
 
 #[test]
@@ -1200,6 +1261,99 @@ fn job_at_a_usage_limit_gives_back_its_task_and_pauses_lane_starts_until_the_res
     assert_eq!(note.class, EndClass::UsageLimit);
     assert_eq!(note.attempts, 0, "a usage limit is not a try");
     assert_no_task_text(&log);
+}
+
+/// Runs a job whose lane's run gives its task back with the class `word`; the calls after the
+/// lane's start, and the released claim's note.
+fn given_back_job(word: &str) -> (Vec<String>, bongos_hosted_model::note::HostedNote) {
+    let mut giving = status("running", Some("run-1"));
+    giving["lanes"][0][GIVE_BACK_KEY] = json!({
+        "class": word,
+        "reason": "request r1: no hosted job took a branch in time",
+    });
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(status("running", Some("run-1"))), Ok(giving)]),
+        // The cancel ends the run as given back: the lane comes to rest.
+        stopped_after_stop: Some(status("paused", None)),
+        seams: Some(crate::finish_tests::Fake::holding(
+            crate::finish_tests::run("7", 1),
+            crate::finish_tests::run("7", 1),
+        )),
+        ..FakeHost::default()
+    };
+    let clock = FakeClock::new();
+    let (code, log) = run(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(clock.now() < Duration::from_secs(10), "{:?}", clock.now());
+    assert_no_task_text(&log);
+    let calls = host
+        .calls
+        .iter()
+        .filter(|call| *call != "lanes status")
+        .skip_while(|call| *call != "lanes start")
+        .cloned()
+        .collect();
+    let seams = host.seams.as_ref().unwrap();
+    assert_eq!(seams.pause, None, "a give-back pauses nothing");
+    let record = seams.record.clone().unwrap();
+    assert_eq!(record.owner, None, "the claim is released");
+    assert!(!record.halted);
+    (calls, record.note.unwrap())
+}
+
+#[test]
+fn job_a_run_given_back_as_fan_waited_releases_its_task_uncounted() {
+    let (calls, note) = given_back_job("fan-waited");
+    assert_eq!(
+        calls,
+        [
+            "lanes start",
+            "mark-end fan-waited",
+            "lanes stop",
+            "cancel run-1",
+            "give-back end fan-waited",
+            "host stop",
+        ]
+    );
+    assert_eq!(note.class, EndClass::FanWaited);
+    assert_eq!(note.attempts, 0, "a fan that waited is not a try");
+}
+
+#[test]
+fn job_a_run_given_back_for_a_lost_branch_counts_with_the_loss_class() {
+    for (word, class) in [
+        ("runner-lost", EndClass::RunnerLost),
+        ("job-time-limit", EndClass::JobTimeLimit),
+    ] {
+        let (calls, note) = given_back_job(word);
+        assert_eq!(
+            calls,
+            [
+                "lanes start".to_string(),
+                format!("mark-end {word}"),
+                "lanes stop".to_string(),
+                "cancel run-1".to_string(),
+                format!("give-back end {word}"),
+                "host stop".to_string(),
+            ]
+        );
+        assert_eq!(note.class, class);
+        assert_eq!(note.attempts, 1, "a loss past the retries counts once");
+    }
+}
+
+#[test]
+fn job_a_give_back_with_a_class_not_known_is_ignored() {
+    let mut giving = status("running", Some("run-1"));
+    giving["lanes"][0][GIVE_BACK_KEY] = json!({ "class": "no-such-class", "reason": "?" });
+    let mut host = FakeHost {
+        statuses: VecDeque::from([Ok(giving), Ok(status("stopped", None))]),
+        ..FakeHost::default()
+    };
+    let (code, log) = run(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert!(!host.calls.iter().any(|call| call.starts_with("mark-end")));
+    assert!(host.calls.contains(&"give-back end at rest".to_string()));
 }
 
 #[test]

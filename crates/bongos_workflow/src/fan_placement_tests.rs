@@ -10,6 +10,7 @@ use bongos_workflow_model::{Event, Limits, NodeKey, SpreadLimit, parse, replay};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::builtin_nodes::NodeSubject;
 use crate::fan_placement::{
     self, Adopt, FanNews, FanPlacement, FanSpec, Placed, set_spread_limit, static_check,
 };
@@ -53,6 +54,10 @@ struct Seam {
     news: Vec<FanNews>,
     cancelled: Vec<String>,
     adopted: Vec<Adopt>,
+    /// The answer to every `auto_width`; none leaves the width to the runtime.
+    width: Option<u32>,
+    /// Each `auto_width` asked, as `(run, min, max)`.
+    asks: Vec<(String, u32, u32)>,
 }
 
 #[derive(Clone, Default)]
@@ -92,6 +97,12 @@ impl FanPlacement for FakePlacement {
 
     fn adopt(&mut self, fan: Adopt) {
         self.seam().adopted.push(fan);
+    }
+
+    fn auto_width(&mut self, run: &str, _repository: &str, min: u32, max: u32) -> Option<u32> {
+        let mut seam = self.seam();
+        seam.asks.push((run.to_string(), min, max));
+        seam.width
     }
 }
 
@@ -791,6 +802,203 @@ fn a_placement_that_fails_keeps_the_fan_and_its_keys_start_here() {
 }
 
 #[test]
+fn a_placement_that_waits_records_nothing_and_is_offered_again_at_the_next_tick() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::Wait("the head was not pushed".to_string()));
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    runtime.tick();
+    runtime.tick();
+    let asked = placement.seam().specs.len();
+    // Over these two ticks the run reaches the spread and offers it once.
+    assert_eq!(asked, 1, "the spread was offered once");
+
+    let waiting = events(&runtime);
+    assert_eq!(kept_reason(&waiting), None, "a wait is not a keep");
+    assert_eq!(placed_count(&waiting), 0);
+    assert!(started_each(&runtime).is_empty(), "no key starts here");
+
+    // Once per tick, not once per round: the next tick offers it once more.
+    runtime.tick();
+    assert_eq!(placement.seam().specs.len(), asked + 1);
+    // The wait is logged once, on the change into waiting, however often it is offered.
+    assert_eq!(runtime.waits_logged(), 1);
+    placement.seam().answer = None;
+    runtime.tick();
+    let placed = events(&runtime);
+    assert_eq!(placed_count(&placed), 1);
+    assert_eq!(kept_reason(&placed), None);
+    assert!(started_each(&runtime).is_empty());
+    assert_eq!(runtime.waits_logged(), 1);
+}
+
+#[test]
+fn a_run_given_back_starts_nothing_more_even_when_its_keys_finish() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "no hosted job took a branch in time".to_string(),
+    });
+    settle(&mut runtime);
+    for index in 0..3 {
+        placement.tell(finished(each(index), "did it"));
+    }
+    settle(&mut runtime);
+
+    let held = events(&runtime);
+    assert!(
+        !held
+            .iter()
+            .any(|event| matches!(event, Event::BranchMerged { .. })),
+        "{held:?}"
+    );
+    assert!(
+        !runtime
+            .runner()
+            .started
+            .iter()
+            .any(|(_, key)| key.node == "gather"),
+        "the join does not start"
+    );
+    assert!(runtime.given_back(RUN).is_some());
+    runtime.cancel(RUN).unwrap();
+    let (state, note) = given_back_end(&events(&runtime)).unwrap();
+    assert_eq!(state, EndState::Failed);
+    assert!(note.starts_with("given back (fan-waited): "), "{note}");
+}
+
+/// The run's `Ended` before its `Cancelled`, with its note.
+fn given_back_end(events: &[Event]) -> Option<(EndState, String)> {
+    let at = events
+        .iter()
+        .position(|event| matches!(event, Event::Cancelled))?;
+    match events.get(at.checked_sub(1)?)? {
+        Event::Ended {
+            state,
+            note: Some(note),
+            ..
+        } => Some((*state, note.clone())),
+        _ => None,
+    }
+}
+
+#[test]
+fn give_back_news_holds_the_run_until_its_cancel_ends_it_as_given_back() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN), None);
+    placement.tell(FanNews::WaitedLong {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        minutes: 30,
+        policy: "wait".to_string(),
+    });
+    let before = events(&runtime);
+    settle(&mut runtime);
+    assert_eq!(events(&runtime), before, "a long wait changes nothing");
+
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "no hosted job took a branch in time".to_string(),
+    });
+    settle(&mut runtime);
+    let given = runtime.given_back(RUN).cloned().unwrap();
+    assert_eq!(given.class, "fan-waited");
+    assert!(given.reason.contains("req-1"), "{}", given.reason);
+    assert_eq!(
+        events(&runtime),
+        before,
+        "nothing is written before the cancel"
+    );
+    assert!(started_each(&runtime).is_empty(), "no branch ran here");
+
+    runtime.cancel(RUN).unwrap();
+    let events = events(&runtime);
+    let (state, note) = given_back_end(&events).unwrap();
+    assert_eq!(state, EndState::Failed);
+    assert!(note.starts_with("given back (fan-waited): "), "{note}");
+    assert!(
+        !replay(&events)
+            .finished
+            .iter()
+            .any(|finished| finished.key.node == "each"),
+        "no branch finished"
+    );
+    assert_eq!(runtime.given_back(RUN), None);
+    assert_eq!(placement.seam().cancelled, vec![RUN.to_string()]);
+}
+
+#[test]
+fn a_give_back_for_a_lost_branch_keeps_the_loss_class() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "runner-lost".to_string(),
+        reason: "branch 1 was lost past its retries".to_string(),
+    });
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN).unwrap().class, "runner-lost");
+    runtime.cancel(RUN).unwrap();
+    let (_, note) = given_back_end(&events(&runtime)).unwrap();
+    assert!(note.starts_with("given back (runner-lost): "), "{note}");
+}
+
+#[test]
+fn a_placement_that_gives_back_starts_no_key_and_offers_the_spread_once() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::GiveBack {
+        class: "fan-waited".to_string(),
+        reason: "the fan was not placed: the head was not pushed".to_string(),
+    });
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+
+    assert_eq!(placement.seam().specs.len(), 1);
+    let events = events(&runtime);
+    assert_eq!(kept_reason(&events), None);
+    assert_eq!(placed_count(&events), 0);
+    assert!(started_each(&runtime).is_empty());
+    assert_eq!(runtime.given_back(RUN).unwrap().class, "fan-waited");
+}
+
+#[test]
+fn give_back_news_of_a_run_not_live_is_dropped() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), SPREAD, Some(&placement));
+    settle(&mut runtime);
+    runtime.cancel(RUN).unwrap();
+    placement.tell(FanNews::GiveBack {
+        run: RUN.to_string(),
+        request: "req-1".to_string(),
+        class: "fan-waited".to_string(),
+        reason: "late".to_string(),
+    });
+    settle(&mut runtime);
+    assert_eq!(runtime.given_back(RUN), None);
+}
+
+#[test]
 fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
@@ -805,6 +1013,24 @@ fn without_a_seam_a_spread_runs_as_a_plain_fan_out() {
         runtime.state(RUN).unwrap().lifecycle(),
         Lifecycle::Ended(EndState::Succeeded)
     );
+}
+
+/// An auto fan of 2 to 8 branches, spreading.
+fn auto(min_max: &str) -> String {
+    SPREAD.replace(
+        "spread = true }",
+        &format!("spread = true, width = \"auto\", {min_max} }}"),
+    )
+}
+
+fn chosen(events: &[Event]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::FanWidthChosen { width, .. } => Some(*width),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `split` spreads a list of three nodes; `unit` and `review` are agents, `lint` a program.
@@ -911,6 +1137,7 @@ fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
         },
         rounds: Vec::new(),
         started_by: String::new(),
+        class: Default::default(),
         nodes: spec.nodes.clone(),
         task: None,
         results: Default::default(),
@@ -1322,6 +1549,247 @@ fn finishes_of(events: &[Event], key: &NodeKey) -> Vec<(Option<Value>, Option<St
 }
 
 #[test]
+fn an_auto_fan_is_placed_at_the_width_the_seam_chose_with_its_items_under_over() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert_eq!(chosen(&events), vec![5]);
+    let seam = placement.seam();
+    assert_eq!(seam.asks, vec![(RUN.to_string(), 2, 8)]);
+    assert_eq!(seam.specs.len(), 1);
+    let spec = &seam.specs[0];
+    assert_eq!(spec.keys, (0..5).map(each).collect::<Vec<_>>());
+    let expected: Vec<Value> = (1..=5)
+        .map(|shard| json!({ "shard": shard, "of": 5 }))
+        .collect();
+    assert_eq!(spec.items, expected);
+    assert_eq!(runtime.state(RUN).unwrap().placed.len(), 5);
+}
+
+#[test]
+fn a_seam_answer_outside_the_bounds_is_clamped() {
+    let _limit = LimitGuard::none();
+    for (answer, expected) in [(1, 2), (20, 8), (5, 5)] {
+        let temp = TempDir::new().unwrap();
+        let placement = FakePlacement::default();
+        placement.seam().width = Some(answer);
+        let text = auto("min_width = 2, max_width = 8");
+        let mut runtime = runtime(temp.path(), &text, Some(&placement));
+        settle(&mut runtime);
+        assert_eq!(chosen(&events(&runtime)), vec![expected]);
+        assert_eq!(placement.seam().specs[0].keys.len(), expected as usize);
+    }
+}
+
+#[test]
+fn a_resumed_run_keeps_its_width_and_does_not_ask_again() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+    runtime.quit();
+    drop(runtime);
+
+    placement.seam().width = Some(3);
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    reloaded.set_fan_placement(Box::new(placement.clone()));
+    reloaded.load(spec(temp.path(), &text)).unwrap();
+    settle(&mut reloaded);
+
+    assert_eq!(chosen(&events(&reloaded)), vec![5]);
+    assert_eq!(placement.seam().asks.len(), 1, "the seam is asked once");
+    assert_eq!(reloaded.state(RUN).unwrap().placed.len(), 5);
+}
+
+#[test]
+fn a_local_auto_fan_is_the_smaller_of_its_max_and_the_setting() {
+    let _limit = LimitGuard::none();
+    for (limit, max, expected) in [(4u32, "max_width = 8", 4usize), (8, "max_width = 3", 3)] {
+        let temp = TempDir::new().unwrap();
+        let text = auto(&format!("min_width = 2, {max}"));
+        let limits = Limits {
+            fan_out_width: limit,
+            ..Limits::default()
+        };
+        let mut runtime = Runtime::new(limits, runner());
+        runtime.add(spec(temp.path(), &text)).unwrap();
+        settle(&mut runtime);
+        assert_eq!(chosen(&events(&runtime)), vec![expected as u32]);
+        assert_eq!(
+            started_each(&runtime),
+            (0..expected as u32).map(each).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            runtime.state(RUN).unwrap().lifecycle(),
+            Lifecycle::Ended(EndState::Succeeded)
+        );
+    }
+}
+
+/// The width chosen for a sized fan over `items` with `free` slots (none: no seam answer).
+fn sized_width(items: Value, free: Option<u32>, min_max: &str, limit: u32) -> Vec<u32> {
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = free;
+    let text = auto(&format!("{min_max}, size = \"items\""));
+    let limits = Limits {
+        fan_out_width: limit,
+        ..Limits::default()
+    };
+    let mut runner = runner();
+    runner.script("split", json!({ "items": items }));
+    let mut runtime = Runtime::new(limits, runner);
+    if free.is_some() {
+        runtime.set_fan_placement(Box::new(placement));
+    }
+    runtime.add(spec(temp.path(), &text)).unwrap();
+    settle(&mut runtime);
+    chosen(&events(&runtime))
+}
+
+#[test]
+fn a_sized_fan_is_as_wide_as_its_work_when_free_slots_allow() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(8);
+    let text = auto("min_width = 1, max_width = 12, size = \"items\"");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+
+    assert_eq!(chosen(&events(&runtime)), vec![3]);
+    let seam = placement.seam();
+    let expected: Vec<Value> = (1..=3)
+        .map(|shard| json!({ "shard": shard, "of": 3 }))
+        .collect();
+    assert_eq!(seam.specs[0].items, expected);
+}
+
+#[test]
+fn a_sized_fan_is_capped_by_free_slots_and_floored_by_min_width() {
+    let _limit = LimitGuard::none();
+    let items = json!(["a", "b", "c"]);
+    assert_eq!(
+        sized_width(items.clone(), Some(2), "min_width = 2, max_width = 8", 8),
+        vec![2]
+    );
+    assert_eq!(
+        sized_width(items.clone(), Some(1), "min_width = 2, max_width = 8", 8),
+        vec![2]
+    );
+    assert_eq!(
+        sized_width(items, Some(8), "min_width = 1, max_width = 2", 8),
+        vec![2]
+    );
+}
+
+#[test]
+fn a_sized_fan_over_an_empty_list_is_min_width() {
+    let _limit = LimitGuard::none();
+    assert_eq!(
+        sized_width(json!([]), Some(8), "min_width = 2, max_width = 8", 8),
+        vec![2]
+    );
+}
+
+#[test]
+fn a_local_sized_fan_is_clamped_need_against_the_setting() {
+    let _limit = LimitGuard::none();
+    let items = json!(["a", "b", "c"]);
+    for (local, min_max, expected) in [
+        (8u32, "min_width = 1, max_width = 8", 3u32),
+        (2, "min_width = 1, max_width = 8", 2),
+        (2, "min_width = 3, max_width = 8", 3),
+        (8, "min_width = 1, max_width = 2", 2),
+    ] {
+        assert_eq!(
+            sized_width(items.clone(), None, min_max, local),
+            vec![expected],
+            "{local} {min_max}"
+        );
+    }
+}
+
+#[test]
+fn a_resumed_sized_fan_keeps_its_width() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(8);
+    let text = auto("min_width = 1, max_width = 12, size = \"items\"");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+    runtime.quit();
+    drop(runtime);
+
+    placement.seam().width = Some(1);
+    let mut reloaded = Runtime::new(Limits::default(), runner());
+    reloaded.set_fan_placement(Box::new(placement.clone()));
+    reloaded.load(spec(temp.path(), &text)).unwrap();
+    settle(&mut reloaded);
+
+    assert_eq!(chosen(&events(&reloaded)), vec![3]);
+    assert_eq!(placement.seam().asks.len(), 1);
+}
+
+#[test]
+fn an_unsized_fan_keeps_the_local_width_unclamped() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let text = auto("min_width = 6, max_width = 8");
+    let limits = Limits {
+        fan_out_width: 4,
+        ..Limits::default()
+    };
+    let mut runtime = Runtime::new(limits, runner());
+    runtime.add(spec(temp.path(), &text)).unwrap();
+    settle(&mut runtime);
+    assert_eq!(chosen(&events(&runtime)), vec![4]);
+}
+
+#[test]
+fn a_local_auto_fan_result_holds_its_items_under_the_over_name() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let text = auto("min_width = 2, max_width = 8");
+    let limits = Limits {
+        fan_out_width: 4,
+        ..Limits::default()
+    };
+    let mut runtime = Runtime::new(limits, runner());
+    runtime.add(spec(temp.path(), &text)).unwrap();
+    settle(&mut runtime);
+    let events = events(&runtime);
+    let width = chosen(&events)[0];
+    let state = replay(&events);
+    let split = NodeKey::new("split", 1);
+    let result = state
+        .finished
+        .iter()
+        .rev()
+        .filter(|finished| finished.key == split && finished.succeeded())
+        .find_map(|finished| finished.result.clone())
+        .unwrap();
+    let expected = bongos_workflow_model::scheduler::auto_fan_values(width);
+    assert_eq!(result["items"], Value::Array(expected.clone()));
+    // The same items a hosted placement carries.
+    let definition = parse(&text).unwrap();
+    assert_eq!(
+        fan_placement::items_of(&definition, &state, &split),
+        expected
+    );
+}
+
+#[test]
 fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
@@ -1423,6 +1891,17 @@ fn returned(key: NodeKey) -> FanNews {
 }
 
 #[test]
+fn a_seam_that_does_not_choose_leaves_the_local_width() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+    assert_eq!(chosen(&events(&runtime)), vec![8]);
+}
+
+#[test]
 fn an_adoption_of_a_returned_key_never_finishes_its_next_try() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
@@ -1518,15 +1997,15 @@ fn a_placed_checks_fan_carries_its_base_branch_and_the_history_frozen_once_per_n
     let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
     runtime.set_fan_out_checks(true);
     runtime.bind(RUN, based_binding(temp.path()));
-    let mut asked: Vec<(String, Option<String>, String, toml::Table)> = Vec::new();
+    let mut asked: Vec<(String, NodeSubject, String, toml::Table)> = Vec::new();
     for _ in 0..8 {
         runtime.tick_with(&mut |program: &str,
-                                task: Option<&str>,
+                                subject: &NodeSubject,
                                 node: &str,
                                 with: &toml::Table| {
             asked.push((
                 program.to_string(),
-                task.map(str::to_string),
+                subject.clone(),
                 node.to_string(),
                 with.clone(),
             ));
@@ -1546,9 +2025,15 @@ fn a_placed_checks_fan_carries_its_base_branch_and_the_history_frozen_once_per_n
     );
     // One distinct checks node, three branches: one freeze.
     assert_eq!(asked.len(), 1);
-    let (program, task, node, with) = &asked[0];
+    let (program, subject, node, with) = &asked[0];
     assert_eq!(program, "checks");
-    assert_eq!(task.as_deref(), Some("task"));
+    assert_eq!(
+        subject,
+        &NodeSubject {
+            run: RUN.to_string(),
+            task: Some("task".to_string()),
+        }
+    );
     assert_eq!(node, "each");
     assert_eq!(with.get("checks"), Some(&toml::Value::from(vec!["unit"])));
 }
@@ -1562,7 +2047,7 @@ fn a_checks_fan_whose_freeze_fails_is_kept_naming_the_node() {
     runtime.set_fan_out_checks(true);
     runtime.bind(RUN, based_binding(temp.path()));
     for _ in 0..8 {
-        runtime.tick_with(&mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+        runtime.tick_with(&mut |_: &str, _: &NodeSubject, _: &str, _: &toml::Table| {
             Err("the task has no checks state".to_string())
         });
     }
@@ -1635,7 +2120,7 @@ fn the_tick_after_graph_edits_end_freezes_a_placed_fan() {
             RUN,
             &split,
             refused(),
-            &mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+            &mut |_: &str, _: &NodeSubject, _: &str, _: &toml::Table| {
                 Ok(Some("[history]\n".to_string()))
             },
         );
@@ -1688,7 +2173,7 @@ impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
 
     fn freeze(
         &self,
-        _task: Option<&str>,
+        _subject: &NodeSubject,
         _node: &str,
         _with: &toml::Table,
         _cx: &mut gpui::App,
@@ -1699,7 +2184,7 @@ impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
     fn adopt(
         &self,
         _key: &NodeKey,
-        _task: Option<&str>,
+        _subject: &NodeSubject,
         _bundle: &str,
         _cx: &mut gpui::App,
     ) -> gpui::Task<Result<Value, String>> {
@@ -1732,4 +2217,240 @@ fn a_fan_whose_freeze_panics_in_the_app_is_kept_naming_the_node(cx: &mut gpui::T
     );
     assert!(placement.seam().specs.is_empty());
     assert_eq!(started_each(&runtime), keys());
+}
+
+/// A detached built-in that records the subject it is frozen for.
+#[derive(Default)]
+struct RecordingFreeze {
+    subjects: Mutex<Vec<NodeSubject>>,
+}
+
+impl crate::builtin_nodes::DetachedBuiltin for Arc<RecordingFreeze> {
+    fn run(
+        &self,
+        _job: crate::builtin_nodes::DetachedBuiltinJob,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<crate::builtin_nodes::DetachedBuiltinOutcome> {
+        unreachable!("only frozen")
+    }
+
+    fn freeze(
+        &self,
+        subject: &NodeSubject,
+        _node: &str,
+        _with: &toml::Table,
+        _cx: &mut gpui::App,
+    ) -> Result<Option<String>, String> {
+        self.subjects.lock().unwrap().push(subject.clone());
+        Ok(Some("[history]\n".to_string()))
+    }
+
+    fn adopt(
+        &self,
+        _key: &NodeKey,
+        _subject: &NodeSubject,
+        _bundle: &str,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<Result<Value, String>> {
+        unreachable!("only frozen")
+    }
+}
+
+#[gpui::test]
+fn the_app_freezes_a_detached_builtin_for_the_run_and_its_task(cx: &mut gpui::TestAppContext) {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    let recording = Arc::new(RecordingFreeze::default());
+    cx.update(|cx| {
+        crate::builtin_nodes::BuiltinNodes::register_detached(
+            "checks",
+            Arc::new(recording.clone()),
+            cx,
+        );
+        for _ in 0..8 {
+            runtime.tick_with(&mut crate::engine::app_freeze(cx));
+        }
+    });
+
+    assert_eq!(
+        *recording.subjects.lock().unwrap(),
+        vec![NodeSubject {
+            run: RUN.to_string(),
+            task: Some("task".to_string()),
+        }]
+    );
+    assert_eq!(placement.seam().specs.len(), 1);
+}
+
+/// [`frozen_binding`] as a run with no task is bound: no task, the base its start named in its
+/// checkout's branch, the project's slug as its checkout's, and `repository` the declared
+/// repository its tree resolved to (or why there is none).
+fn project_binding(root: &Path, repository: Result<String, String>) -> crate::runtime::RunBinding {
+    let mut binding = frozen_binding(root);
+    binding.task_id = String::new();
+    binding.checkout.slug = "app-project".to_string();
+    binding.checkout.branch = Some("main".to_string());
+    binding.setup.repositories = Vec::new();
+    binding.setup.project_repository = Some(repository);
+    binding
+}
+
+/// The spec of the program spread `split` of [`frozen_state`] under `binding`.
+fn program_spec(binding: &crate::runtime::RunBinding) -> Result<FanSpec, String> {
+    let definition = parse(&program_spread()).unwrap();
+    fan_placement::spec_for(
+        RUN,
+        &definition,
+        Some(binding),
+        &frozen_state(),
+        &NodeKey::new("split", 1),
+        &keys(),
+        true,
+    )
+}
+
+/// The fans `binding`'s run would be offered for adoption after a reload, with `split` placed.
+fn adopted_under(binding: &crate::runtime::RunBinding) -> Vec<Adopt> {
+    let placed = Event::FanPlaced {
+        fan: NodeKey::new("split", 1),
+        request: "req-1".to_string(),
+        keys: keys(),
+    };
+    let state = replay(&[Event::Created, placed.clone()]);
+    fan_placement::adoptions(RUN, &[placed], Some(binding), &state)
+}
+
+#[test]
+fn a_project_runs_spec_carries_its_base_and_its_declared_repository_and_adoption_agrees() {
+    let temp = TempDir::new().unwrap();
+    let binding = project_binding(temp.path(), Ok("app".to_string()));
+    let spec = program_spec(&binding).unwrap();
+    assert_eq!(spec.base_branch, "main");
+    assert_eq!(spec.repository, "app");
+    assert_eq!(spec.task_id, "");
+    let adopted = adopted_under(&binding);
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].repository, "app");
+}
+
+#[test]
+fn a_project_run_with_no_declared_repository_keeps_its_fan_and_never_names_its_slug() {
+    let temp = TempDir::new().unwrap();
+    let binding = project_binding(
+        temp.path(),
+        Err(fan_placement::NO_DECLARED_REPOSITORY.to_string()),
+    );
+    assert_eq!(
+        program_spec(&binding).unwrap_err(),
+        "no declared repository matches the run's tree"
+    );
+    let adopted = adopted_under(&binding);
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].repository, "");
+    assert_ne!(adopted[0].repository, binding.checkout.slug);
+}
+
+#[test]
+fn an_auto_fan_of_a_project_run_with_no_declared_repository_keeps_the_local_width_unasked() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    runtime.bind(
+        RUN,
+        project_binding(
+            temp.path(),
+            Err(fan_placement::NO_DECLARED_REPOSITORY.to_string()),
+        ),
+    );
+    settle(&mut runtime);
+    assert_eq!(chosen(&events(&runtime)), vec![8]);
+    assert!(placement.seam().asks.is_empty(), "the seam is never asked");
+}
+
+#[test]
+fn a_task_runs_spec_keeps_its_repository_and_its_tasks_base() {
+    let temp = TempDir::new().unwrap();
+    let mut binding = based_binding(temp.path());
+    assert_eq!(binding.setup.project_repository, None);
+    let spec = program_spec(&binding).unwrap();
+    // The base of its task file, never its checkout's branch.
+    assert_eq!(spec.base_branch, "main");
+    assert_eq!(spec.task_branch, "feature/parser");
+    assert_eq!(spec.repository, binding.checkout.slug);
+    binding.setup.repositories = vec!["app".to_string(), "docs".to_string()];
+    let spec = program_spec(&binding).unwrap();
+    assert_eq!(spec.repository, "app");
+    assert_eq!(adopted_under(&binding)[0].repository, "app");
+}
+
+#[test]
+fn a_run_with_no_task_names_the_declared_repository_of_its_tree() {
+    use bongos_workflow_model::record::RunTreeRecord;
+    use std::path::PathBuf;
+
+    let app = PathBuf::from("/repos/app");
+    let docs = PathBuf::from("/repos/docs");
+    let other = PathBuf::from("/repos/other");
+    let checkouts = vec![
+        ("docs".to_string(), docs.clone()),
+        ("app".to_string(), app.clone()),
+    ];
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+    let on = |repo: &Path| RunTreeRecord::Repository {
+        repo: repo.to_path_buf(),
+        base: "main".to_string(),
+        merge_into: None,
+    };
+    let none = || Err(fan_placement::NO_DECLARED_REPOSITORY.to_string());
+    let of = |tree: Option<&RunTreeRecord>, declared: &[&str], checkouts: &[(String, PathBuf)]| {
+        fan_placement::declared_repository_of(tree, &names(declared), checkouts)
+    };
+
+    // A repository tree takes the entry at its path, whichever the project declares first.
+    assert_eq!(
+        of(Some(&on(&app)), &["docs", "app"], &checkouts),
+        Ok("app".to_string())
+    );
+    assert_eq!(
+        of(Some(&on(&docs)), &["docs", "app"], &checkouts),
+        Ok("docs".to_string())
+    );
+    // At no entry's path: the lone declared repository, else no match.
+    assert_eq!(
+        of(Some(&on(&other)), &["app"], &checkouts),
+        Ok("app".to_string())
+    );
+    assert_eq!(of(Some(&on(&other)), &[], &[]), none());
+    // Several declared and none at its path: refused, naming the path.
+    let refused = of(Some(&on(&other)), &["docs", "app"], &checkouts).unwrap_err();
+    assert!(refused.contains("/repos/other"), "{refused}");
+    assert_ne!(refused, fan_placement::NO_DECLARED_REPOSITORY);
+
+    // A tree with no repository takes only the lone declared repository, never a path match.
+    let existing = RunTreeRecord::Existing { path: app.clone() };
+    let lane = RunTreeRecord::Lane {
+        path: app,
+        run_dir: PathBuf::from("/lanes/one/run"),
+    };
+    for tree in [
+        Some(&existing),
+        Some(&lane),
+        Some(&RunTreeRecord::Work),
+        None,
+    ] {
+        assert_eq!(
+            of(tree, &["app"], &checkouts),
+            Ok("app".to_string()),
+            "{tree:?}"
+        );
+        assert_eq!(of(tree, &["docs", "app"], &checkouts), none(), "{tree:?}");
+        assert_eq!(of(tree, &[], &checkouts), none(), "{tree:?}");
+    }
 }

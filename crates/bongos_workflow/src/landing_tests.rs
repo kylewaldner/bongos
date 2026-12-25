@@ -1368,6 +1368,78 @@ async fn a_project_override_without_the_check_inputs_works_the_same(cx: &mut Tes
 }
 
 #[gpui::test]
+async fn a_project_run_finds_its_repository_though_its_subject_id_is_another(
+    cx: &mut TestAppContext,
+) {
+    // As in a project the product made: the run's subject is the project's top task, whose id
+    // is not the id `project.toml` gives the repository.
+    let setup = setup_files(
+        cx,
+        &[(
+            "workflows/rebalance/workflow.toml",
+            rebalancer(CHECK_INPUTS),
+        )],
+    )
+    .await;
+    cx.run_until_parked();
+    let run = setup.linked.start(rebalance_start(StartedBy::Host), cx);
+    assert_ne!(GROUP, setup.repo.location().id);
+
+    let repo = setup.linked.engine.run_project_repo(&run).unwrap();
+    assert_eq!(repo.location().id, setup.repo.location().id);
+    assert_eq!(
+        setup.linked.engine.run_project_id(&run).as_deref(),
+        Some("project-1")
+    );
+    assert!(
+        setup
+            .linked
+            .engine
+            .run_project_repo("no-such-run")
+            .is_none()
+    );
+    cx.update(|cx| setup.linked.engine.cancel(&run, cx))
+        .unwrap();
+    setup.linked.drive(cx);
+
+    // A start naming the project by its repository's id, as lanes and triggers do, runs on the
+    // project's top task in the same repository.
+    let by_repo = setup.linked.start(
+        StartRequest {
+            workflow: Some("rebalance".to_string()),
+            started_by: StartedBy::Host,
+            ..StartRequest::project("project-1")
+        },
+        cx,
+    );
+    let subject = setup
+        .linked
+        .engine
+        .lifecycle()
+        .record(&by_repo)
+        .unwrap()
+        .subject
+        .clone();
+    assert_eq!(
+        subject,
+        RunSubject::Project {
+            id: GROUP.to_string()
+        }
+    );
+    assert_eq!(
+        setup
+            .linked
+            .engine
+            .run_project_repo(&by_repo)
+            .map(|repo| repo.location().id.clone()),
+        Some("project-1".to_string())
+    );
+    cx.update(|cx| setup.linked.engine.cancel(&by_repo, cx))
+        .unwrap();
+    setup.linked.drive(cx);
+}
+
+#[gpui::test]
 async fn the_shipped_rebalance_workflow_records_the_master_it_was_pinned_to(
     cx: &mut TestAppContext,
 ) {

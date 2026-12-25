@@ -3,7 +3,8 @@
 //!
 //! `with` keys, all expanded (`{{inputs.x}}`, `{{nodes.n.f}}`): `queue` (the queue's name),
 //! `fields` (a table of text values, the item's fields) and the optional lists `before` and
-//! `after` of `queue#seq` links to items the new one precedes or follows.
+//! `after` of `queue#seq` links to items the new one precedes or follows, and the optional lists
+//! `areas` (area tags) and `paths` (path globs or files) the item's change touches.
 //!
 //! The result carries `item` (the item's reference) and `duplicate`: true when the push folded
 //! into an item already on the queue. A refusal fails the try with `QueuePushRefused`; the queue
@@ -56,6 +57,8 @@ pub struct PushRequest {
     pub fields: BTreeMap<String, String>,
     pub before: Vec<String>,
     pub after: Vec<String>,
+    pub areas: Vec<String>,
+    pub paths: Vec<String>,
 }
 
 /// What a push did: the item's reference, and whether it folded into an item already queued.
@@ -88,6 +91,8 @@ pub fn push(request: PushRequest, cx: &mut App) -> Task<Result<PushOutcome, Fail
         fields,
         before,
         after,
+        areas,
+        paths,
     } = request;
     let by = pushed_by(&workflow, &run, &key);
     let filter = write_filter(cx);
@@ -128,6 +133,8 @@ pub fn push(request: PushRequest, cx: &mut App) -> Task<Result<PushOutcome, Fail
             fields,
             before,
             after,
+            areas,
+            paths,
             unattended,
             by,
         },
@@ -275,6 +282,8 @@ impl QueuePushNode {
             fields,
             before: links("before")?,
             after: links("after")?,
+            areas: links("areas")?,
+            paths: links("paths")?,
         })
     }
 }

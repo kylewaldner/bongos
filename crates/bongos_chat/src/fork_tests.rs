@@ -14,8 +14,8 @@ use bongos_chat_model::{
 use gpui::TestAppContext;
 
 use crate::commands_tests::{
-    add_tasks, answer, command_window, dispatch, has_modal, records_in, show_chat, shown,
-    toast_shown,
+    add_tasks, answer, command_window, dispatch, has_modal, install_waiting_shell_env,
+    ready_shell_state, records_in, show_chat, shown, toast_shown,
 };
 use crate::fork::{ForkRequest, ForkTarget, Forked, fork_chat, fork_label};
 use crate::runtime_tests::{Harness, STARTUP, claude_caps, codex_caps, harness, wait_for, write};
@@ -127,6 +127,28 @@ fn spec_scope(h: &Harness) -> PathBuf {
 }
 
 #[gpui::test]
+async fn test_a_fork_before_the_probe_answers_waits_for_it(cx: &mut TestAppContext) {
+    let environment = install_waiting_shell_env(cx);
+    let h = ready(cx).await;
+    let source = source(&h, Agent::Claude, cx, |_| {}).await;
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    // The environment settles: a probe round starts, and its processes have not answered yet.
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(&h), cx)
+    });
+    assert!(health.read_with(cx, |health, _| health.is_probing()));
+
+    let mut asked = request(&source, ForkTarget::SameScope);
+    asked.caps = None;
+    let projects = vec![h.project.clone()];
+    let result = cx
+        .update(|cx| fork_chat(asked, projects, cx))
+        .await
+        .map(|forked| forked.chat_id);
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[gpui::test]
 async fn test_a_fork_leaves_the_source_record_byte_identical(cx: &mut TestAppContext) {
     let h = ready(cx).await;
     let source = source(&h, Agent::Claude, cx, |_| {}).await;
@@ -181,6 +203,53 @@ async fn test_claude_forks_natively_with_a_session_of_its_own(cx: &mut TestAppCo
     assert_eq!(args[id + 1], own);
     assert_eq!(h.state(&forked.chat_id, cx), ChatState::Running);
     assert!(forked.toast().contains("forked from Usage audit"));
+}
+
+/// A same-scope fork of a Claude source recorded under `SESSION`, with Claude's projects directory
+/// there and `transcript` for the session in it or not. Returns the arguments of the fork's start.
+async fn fork_with_projects_dir(transcript: bool, cx: &mut TestAppContext) -> Vec<String> {
+    let h = ready(cx).await;
+    std::fs::create_dir_all(h.home.join(".claude/projects")).unwrap();
+    if transcript {
+        write(
+            &h.home
+                .join(".claude/projects")
+                .join(bongos_chat_model::project_slug(&h.cwd))
+                .join(format!("{SESSION}.jsonl")),
+            "{}\n",
+        );
+    }
+    let source = source(&h, Agent::Claude, cx, |_| {}).await;
+    fork(&h, request(&source, ForkTarget::SameScope), cx)
+        .await
+        .unwrap();
+    wait_for(cx, "the fork to start", STARTUP, |_| {
+        starts(&h, "claude") == 1
+    })
+    .await;
+    last_args(&h, "claude")
+}
+
+#[gpui::test]
+async fn test_a_fork_of_a_session_with_a_transcript_forks_natively(cx: &mut TestAppContext) {
+    let args = fork_with_projects_dir(true, cx).await;
+    let resume = args.iter().position(|arg| arg == "--resume").unwrap();
+    assert_eq!(args[resume + 1], SESSION);
+    assert_eq!(args[resume + 2], "--fork-session");
+}
+
+#[gpui::test]
+async fn test_a_fork_of_a_session_with_no_stored_transcript_does_not_resume_it(
+    cx: &mut TestAppContext,
+) {
+    // Claude's projects directory is there and holds nothing for the source's id: `--resume` of it
+    // would fail, so the fork must not pass it.
+    let args = fork_with_projects_dir(false, cx).await;
+    assert!(
+        !args.windows(2).any(|pair| pair[0] == "--resume"),
+        "{args:?}"
+    );
+    assert!(!args.contains(&"--fork-session".to_string()), "{args:?}");
 }
 
 #[gpui::test]

@@ -4,24 +4,31 @@
 //! holders of those pools with their liveness and enclosure, and the wait-for graph that refuses
 //! a deadlocking request; queue items, the check of a push's fields, `pulls` entries and the
 //! unattended choice of an item's run; the links between items and tasks, which items a pull may
-//! pick and the check that refuses a deadlocking link.
+//! pick and the check that refuses a deadlocking link; the judgment of which holds of hosted job
+//! slots are dead because their slot has no live run.
 //!
 //! This crate is plain Rust: no gpui, no store, no file access. A missing file is the empty text.
 
 pub mod condition;
+pub mod dead_holds;
 pub mod decl;
 pub mod dedupe;
 pub mod grant;
 pub mod holder;
+pub mod item_scrub;
 pub mod links;
 pub mod needs;
 pub mod queue;
 pub mod schedule;
+pub mod scope;
 pub mod source;
 pub mod validate;
 pub mod wait_for;
 
 pub use condition::{ConditionView, Edge, Observation, TaskFacts, edge, evaluate, observe};
+pub use dead_holds::{
+    DeadHold, DeadReason, PoolHold, SLOT_ENGINE_PREFIX, SlotRuns, judge as judge_dead_holds,
+};
 pub use decl::{
     Action, AllDone, ExhaustedAction, FieldType, Guard, GuardCheck, ItemField, LaneFields, On,
     Parsed, PoolDecl, PoolKind, PoolScope, QueueDecl, RUN_SOURCES, RunResult, TriggerDecl,
@@ -38,6 +45,7 @@ pub use holder::{
     Holder, HolderLabel, HolderPath, HostRef, Level, OwnerKey, Probe, ProcRef, Pruned, alive,
     prune, waiter_alive,
 };
+pub use item_scrub::{ItemParts, ItemScrub, scrub_item_parts};
 pub use links::{FixHold, FixPlan, FixWait, ItemStanding, check_links, plan};
 pub use needs::{Need, NeedMode, parse_need};
 pub use queue::{
@@ -61,6 +69,8 @@ pub use wait_for::{
 #[cfg(test)]
 mod condition_tests;
 #[cfg(test)]
+mod dead_holds_tests;
+#[cfg(test)]
 mod decl_tests;
 #[cfg(test)]
 mod dedupe_tests;
@@ -70,6 +80,8 @@ mod grant_prop_tests;
 mod grant_tests;
 #[cfg(test)]
 mod holder_tests;
+#[cfg(test)]
+mod item_scrub_tests;
 #[cfg(test)]
 mod links_prop_tests;
 #[cfg(test)]
@@ -82,6 +94,8 @@ mod queue_tests;
 mod schedule_prop_tests;
 #[cfg(test)]
 mod schedule_tests;
+#[cfg(test)]
+mod scope_tests;
 #[cfg(test)]
 mod slot_tests;
 #[cfg(test)]

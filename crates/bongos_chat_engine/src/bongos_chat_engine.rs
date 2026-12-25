@@ -28,7 +28,7 @@ pub use channel_server::{ChannelServer, MAX_SOCKET_PATH_BYTES, ReportHandler, So
 pub use health::{
     ChatHealth, ChatHealthEvent, Health, HealthState, HealthStats, MIN_REFRESH_INTERVAL,
     PROBE_TIMEOUT, find_program, fix_logged_out, fix_login_unchecked, fix_not_found,
-    fix_not_probed,
+    fix_not_probed, wait_for_probe,
 };
 pub use launch::{
     CLAUDE_SETTINGS_FILE, CODEX_INSTRUCTIONS_FILE, CONTEXT_FILE, ChatLaunchExtras, ChatLaunchInfo,

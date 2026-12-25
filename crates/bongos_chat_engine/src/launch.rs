@@ -204,17 +204,24 @@ pub fn has_launch_extras(cx: &App) -> bool {
 }
 
 /// What the seam adds to a launch of `info`, or `None` when no seam is installed, the CLI takes no
-/// `--mcp-config`, or the seam says no (logged).
+/// `--mcp-config` (logged), or the seam says no (logged).
 #[doc(hidden)]
 pub fn launch_extras(
     info: &ChatLaunchInfo,
     caps: &Capabilities,
     cx: &mut App,
 ) -> Option<LaunchExtras> {
-    if info.agent != Agent::Claude || !caps.has_flag("--mcp-config") {
+    if info.agent != Agent::Claude {
         return None;
     }
     let seam = cx.try_global::<GlobalLaunchExtras>()?.0.clone();
+    if !caps.has_flag("--mcp-config") {
+        log::warn!(
+            "chats: {} starts without the MCP server: this claude lacks --mcp-config",
+            info.chat_id
+        );
+        return None;
+    }
     let extras = seam
         .prepare(info, cx)
         .and_then(|extras| extras.check().map(|()| extras));

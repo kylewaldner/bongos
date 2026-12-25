@@ -46,10 +46,13 @@ pub mod owed;
 mod pin;
 pub mod pools;
 pub mod process;
+pub mod project_run;
 mod retained;
 mod retention;
 pub mod run;
+pub mod run_section;
 pub mod settings;
+pub mod subject;
 pub mod task_git;
 mod task_source;
 mod task_tree;
@@ -98,10 +101,12 @@ pub use pools::{
     PoolRequest, PoolWait, WaitStatus,
 };
 pub use process::{PartOutcome, PartScope, PartSpec, PartStart, ProcessRole, StopHandle, run_part};
+pub use project_run::{NO_CODE_TREE, TREE_NOT_MADE};
 pub use run::{CheckRun, LiveState, RunTree};
 pub use settings::TaskChecksSettings;
+pub use subject::{RUN_SUBJECT_PREFIX, run_of_subject, run_subject};
 pub use task_source::{TaskChecks, TaskSource, WorkTaskSource};
-pub use task_tree::{RunWorktrees, TaskTree, WorkflowRunWorktrees};
+pub use task_tree::{ProjectRunTree, RunWorktrees, TaskTree, WorkflowRunWorktrees};
 pub use tree_key::{TreeError, TreeKey, combine_trees, key_inputs_digest, tree_key};
 pub use trees::{EnvBase, SecondTree, SecondTreeLease, TaskTrees, TaskTreesRegistry};
 pub use workflow_node::{ChecksNode, ChecksNodeStatus, NodeJob, node_result};
@@ -129,6 +134,7 @@ pub fn init(cx: &mut gpui::App) {
     landing::register(&engine, cx);
     flaky_guard::register(&engine, cx);
     workflow_node::ChecksNode::register(&engine, cx);
+    run_section::ChecksRunSection::register(&engine, cx);
     // What a crash left in the scratch folder goes at load. The parts it left running go as the
     // decider (started above) follows each project's store: `ChecksEngine::follow_project`.
     if let Ok(git) = bongos_project_repo::Git::locate() {
@@ -196,7 +202,11 @@ mod pools_tests;
 #[cfg(test)]
 mod process_tests;
 #[cfg(test)]
+mod project_run_tests;
+#[cfg(test)]
 mod retention_tests;
+#[cfg(test)]
+mod run_section_tests;
 #[cfg(test)]
 mod run_tests;
 #[cfg(test)]

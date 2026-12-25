@@ -49,6 +49,7 @@ pub(crate) fn local_queues(writer: &Arc<StateWriter>, text: &str) -> Queues {
         writer: writer.clone(),
         book: book("p", text),
         secret_patterns: Vec::new(),
+        item_scrub: None,
         now: clock(),
     })
     .with_tasks(Some(source()))

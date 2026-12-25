@@ -24,7 +24,10 @@ use std::sync::Arc;
 use bongos_lanes::GraphFacts;
 use bongos_lanes_model::{LiveFacts, PickGraph, from_work_tree};
 use bongos_pools_model::links::{TaskFacts, item_name};
-use bongos_pools_model::{Item, ItemState, Link, LinkKind, QUEUES_NAMESPACE, Stamp, check_links};
+use bongos_pools_model::{
+    Item, ItemParts, ItemScrub, ItemState, Link, LinkKind, QUEUES_NAMESPACE, Stamp, check_links,
+    scrub_item_parts,
+};
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::DefinitionTree;
 use bongos_work_model::store::WorkTree;
@@ -46,9 +49,73 @@ pub struct Links {
     /// Marks every task in `before` as stopped: the item is the fix of that task's stop, so the
     /// task is held by it whether or not it has started. Set only by the fix-queue sink.
     pub stopped: bool,
+    /// Area tags the item touches (`--areas`): it waits on a started task group with a leaf in
+    /// one of them.
+    pub areas: Vec<String>,
+    /// Path globs the item touches (`--paths`): it waits on a started task group that changed a
+    /// file one matches (checked only where the files are known).
+    pub paths: Vec<String>,
+    /// The scope note of the item (`queues.fix_scope`); an item keeps the first note it gets.
+    pub scope: Option<bongos_pools_model::scope::ScopeSource>,
+}
+
+/// The scope note of a push that names its own lists: "areas given" when either list has an entry,
+/// else unknown with the reason "none were given". The lists themselves are stored as given.
+pub fn given_scope(
+    areas: &[String],
+    paths: &[String],
+) -> Option<bongos_pools_model::scope::ScopeSource> {
+    use bongos_pools_model::scope::{ScopeHint, scope};
+    Some(
+        scope(&ScopeHint {
+            given_areas: areas.to_vec(),
+            given_paths: paths.to_vec(),
+            unknown: Some("none were given".to_string()),
+            ..ScopeHint::default()
+        })
+        .source,
+    )
 }
 
 impl Links {
+    /// Adds `areas` and `paths` of these links to `item`, each once, and the scope note when the
+    /// item has none.
+    pub fn scope_onto(&self, item: &mut bongos_pools_model::Item) {
+        for area in &self.areas {
+            if !item.areas.contains(area) {
+                item.areas.push(area.clone());
+            }
+        }
+        for path in &self.paths {
+            if !item.paths.contains(path) {
+                item.paths.push(path.clone());
+            }
+        }
+        if item.scope.is_none() {
+            item.scope = self.scope.clone();
+        }
+    }
+
+    /// These links with `scrub` applied to the texts they give an item: its areas, paths and
+    /// scope note. What the links name (`before`, `after`) is a reference, not text.
+    pub fn scrubbed(&self, scrub: &dyn ItemScrub) -> Links {
+        let parts = scrub_item_parts(
+            scrub,
+            ItemParts {
+                fields: BTreeMap::new(),
+                areas: self.areas.clone(),
+                paths: self.paths.clone(),
+                scope: self.scope.clone(),
+            },
+        );
+        Links {
+            areas: parts.areas,
+            paths: parts.paths,
+            scope: parts.scope,
+            ..self.clone()
+        }
+    }
+
     /// No link at all.
     pub fn is_empty(&self) -> bool {
         self.before.is_empty() && self.after.is_empty()

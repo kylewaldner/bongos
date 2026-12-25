@@ -163,8 +163,25 @@ pub struct StepPush {
     pub fields: BTreeMap<String, String>,
     pub before: Vec<String>,
     pub after: Vec<String>,
+    /// Area tags the item's change touches, as given.
+    #[serde(default)]
+    pub areas: Vec<String>,
+    /// Path globs or files the item's change touches, as given.
+    #[serde(default)]
+    pub paths: Vec<String>,
     pub unattended: bool,
     pub by: String,
+}
+
+/// What a step names to push: the queue, the fields and the lists, as given.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct QueuePushArgs {
+    pub queue: String,
+    pub fields: BTreeMap<String, String>,
+    pub before: Vec<String>,
+    pub after: Vec<String>,
+    pub areas: Vec<String>,
+    pub paths: Vec<String>,
 }
 
 /// What a push did.

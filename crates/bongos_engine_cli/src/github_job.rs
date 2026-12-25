@@ -213,6 +213,12 @@ impl JobHost for CliJobHost<'_> {
         self.github("preflight", json!({}))
     }
 
+    fn planned_pick(&mut self, kind: &str) -> Option<String> {
+        // A host that cannot answer (or an older one) leaves the lane to take work as it did.
+        let text = self.github("planned-pick", json!({ "kind": kind })).ok()?;
+        Self::json(&text).ok()?["pick"].as_str().map(str::to_string)
+    }
+
     fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
         self.run(Command::Start(json!({
             "until": null,

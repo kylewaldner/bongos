@@ -46,7 +46,7 @@ use std::sync::Arc;
 
 use bongos_forge::RunInfo;
 use bongos_hosted::checkouts::{Repository, credential_helper};
-use bongos_hosted::dispatch::PassWrite;
+use bongos_hosted::dispatch::{PassStore, PassWrite, SeamInput, SeamReport};
 use bongos_hosted::triggers::{
     DueTrigger, SweepInput, TipClaim, TriggerAction, TriggerEffects, TriggerSweep,
 };
@@ -55,6 +55,7 @@ use bongos_pools_model::{
     effective_schedule, evaluate, secret_field,
 };
 use bongos_project_repo::{ProjectRepositorySettings, RecordWrite};
+use bongos_project_repo_model::authority::RecordKey;
 use bongos_project_repo_model::checks::compile_secret_patterns;
 use bongos_project_repo_model::declared_repositories;
 use bongos_work_model::ProjectFile;
@@ -700,6 +701,18 @@ pub fn pass_triggers(
     stops: crate::trigger_stops::StopGate,
     background: &gpui::BackgroundExecutor,
 ) -> PassTriggers {
+    pass_triggers_with_store(request, limits, remotes, secret_patterns, stops, background).0
+}
+
+/// [`pass_triggers`], and the remote queue store its pushes go through.
+fn pass_triggers_with_store(
+    request: PassTriggersRequest,
+    limits: TriggerLimits,
+    remotes: BTreeMap<String, PushRemote>,
+    secret_patterns: Vec<String>,
+    stops: crate::trigger_stops::StopGate,
+    background: &gpui::BackgroundExecutor,
+) -> (PassTriggers, Arc<RemoteQueueStore>) {
     let decls = bongos_pools_model::parse_triggers(&request.triggers_text)
         .map(|parsed| parsed.decls)
         .unwrap_or_default();
@@ -732,7 +745,8 @@ pub fn pass_triggers(
         tasks: request.tasks.iter().map(|task| task.id.clone()).collect(),
         secret_patterns,
     };
-    PassTriggers {
+    let store = queues.clone();
+    let triggers = PassTriggers {
         sweep: Box::new(PassSweep {
             project: request.project,
             decls: Arc::new(decls),
@@ -752,7 +766,8 @@ pub fn pass_triggers(
             queues,
             checks,
         }),
-    }
+    };
+    (triggers, store)
 }
 
 /// The gate the pass of `request` files its own failed trigger runs through:
@@ -809,14 +824,16 @@ pub fn install(cx: &mut App) {
                 })
                 .collect();
             let stops = pass_stop_gate(&request, cx);
-            Some(pass_triggers(
+            let (triggers, store) = pass_triggers_with_store(
                 request,
                 limits,
                 remotes,
                 secret_patterns,
                 stops,
                 cx.background_executor(),
-            ))
+            );
+            crate::remote_queues::follow_item_scrub(&store, cx);
+            Some(triggers)
         }),
         cx,
     );
@@ -851,16 +868,42 @@ pub fn install(cx: &mut App) {
         }),
         cx,
     );
-    bongos_lanes::github_host::set_pass_queues(
-        std::rc::Rc::new(|table, kinds, healing, cx| {
-            let links = crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.links);
-            bongos_lanes::github_host::PassQueueNames {
-                links: pass_queues(links, table, kinds),
-                fix: fix_pass_queue(healing),
+    bongos_lanes::github_host::set_pass_holds(
+        std::rc::Rc::new(|request, cx| {
+            if !crate::PoolsSettings::get_global(cx).enabled {
+                return None;
             }
+            Some(Box::new(pass_holds(&request.pools_text)))
         }),
         cx,
     );
+    bongos_lanes::github_host::set_pass_queues(
+        std::rc::Rc::new(|table, kinds, healing, cx| pass_queue_names(table, kinds, healing, cx)),
+        cx,
+    );
+    bongos_lanes::github_host::set_changed_records(std::rc::Rc::new(changed_records), cx);
+}
+
+/// Whether a give-back writes the changed-file records of the tasks it pushed: `queues.fix_scope`.
+pub(crate) fn changed_records(cx: &gpui::App) -> bool {
+    crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope)
+}
+
+/// The queues the dispatcher pass reads and the settings it follows, from the settings in `cx`.
+pub(crate) fn pass_queue_names(
+    table: &bongos_lanes_model::LaneTable,
+    kinds: &[String],
+    healing: &bongos_hosted_model::SelfHealing,
+    cx: &gpui::App,
+) -> bongos_lanes::github_host::PassQueueNames {
+    let settings = crate::QueuesSettings::try_get(cx);
+    let links = settings.is_some_and(|settings| settings.links);
+    let fix_scope = settings.is_some_and(|settings| settings.fix_scope);
+    bongos_lanes::github_host::PassQueueNames {
+        links: pass_queues(links, table, kinds),
+        fix: fix_pass_queue(healing),
+        fix_scope,
+    }
 }
 
 /// The queues whose records the hosted dispatcher pass reads for the links of their fixes: every
@@ -893,4 +936,403 @@ pub fn fix_pass_queue(healing: &bongos_hosted_model::SelfHealing) -> Option<Stri
         .queue
         .clone()
         .filter(|name| crate::remote_queues::queue_key(name).is_ok())
+}
+
+/// The start of the name of a released dead hold's decision record
+/// (`hosted/released-<pool>-<engine>-<ticket>-<since>`).
+pub const RELEASED_PREFIX: &str = "released-";
+
+/// How many decision records of released holds are kept; the oldest beyond them are deleted.
+pub const RELEASED_KEPT: usize = 50;
+
+/// The body of `hosted/released-<pool>-<engine>-<ticket>-<since>`: a dead hold the pass released,
+/// and why.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReleasedRecord {
+    pub pool: String,
+    pub engine: String,
+    pub ticket: u64,
+    /// When the hold was granted, in unix milliseconds.
+    pub since: u64,
+    pub reason: String,
+    /// The slot's run the pass judged from: `run <id> (<status>)`, or `no run`.
+    pub run: String,
+    /// When the pass released it, in unix seconds.
+    pub at: u64,
+}
+
+/// The decision record of the release of `engine`'s hold `ticket` of `pool`, granted at `since`
+/// (unix milliseconds), when the name can be a record. Each engine counts its own tickets, and a
+/// later job of the same slot starts its count again, so the key names the engine and the grant
+/// time as well: no two holds share a key, and the create-only write never meets an older record.
+pub fn released_key(pool: &str, engine: &str, ticket: u64, since: u64) -> Option<RecordKey> {
+    RecordKey::Hosted(format!("{RELEASED_PREFIX}{pool}-{engine}-{ticket}-{since}"))
+        .validated()
+        .ok()
+}
+
+/// Whether `engine` is the slot engine (`hosted-<kind>-<slot>`) of a kind in `kinds`: only those
+/// slots' runs are listed, so only their holds are judged.
+fn listed_slot(engine: &str, kinds: &[String]) -> bool {
+    engine
+        .strip_prefix(bongos_pools_model::SLOT_ENGINE_PREFIX)
+        .and_then(|rest| rest.rsplit_once('-'))
+        .is_some_and(|(kind, slot)| {
+            slot.parse::<u32>().is_ok() && kinds.iter().any(|listed| listed == kind)
+        })
+}
+
+/// The dead-hold step of the dispatcher pass over the declared project pools: a hold of a hosted
+/// job's engine (`hosted-<kind>-<slot>`) whose run is gone stays on the remote, so the pass judges
+/// the holds of those engines ([`bongos_pools_model::judge_dead_holds`]) and releases the dead.
+/// Only the slots of the pass's hosted kinds are judged, since only their runs are listed.
+///
+/// - Each dead hold is released with one swap of two writes: the pool record without the hold, at
+///   the version read, and a create-only decision record ([`ReleasedRecord`]). A lost or failed
+///   swap leaves both for the next pass; a job releasing its own hold, or a person's release,
+///   changes the record's version, so the pass's swap loses.
+/// - No declared pool, or no pool record, reads nothing more and writes nothing. A failed read or
+///   a run listing cut short judges nothing.
+/// - With `health_actions` off or under `--report` nothing is written: the holds it would release
+///   are named in the notes.
+/// - The newest [`RELEASED_KEPT`] decision records are kept; older ones are deleted at their
+///   version.
+pub struct PassDeadHolds {
+    /// The declared pools of project scope.
+    pub pools: Vec<String>,
+}
+
+/// The dead-hold step over the project pools the pools file `pools_text` declares.
+pub fn pass_holds(pools_text: &str) -> PassDeadHolds {
+    let pools = bongos_pools_model::parse_pools(pools_text)
+        .map(|parsed| parsed.decls)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|decl| decl.scope == bongos_pools_model::PoolScope::Project)
+        .map(|decl| decl.name)
+        .collect();
+    PassDeadHolds { pools }
+}
+
+/// One pool's record as read.
+struct ReadPool {
+    key: RecordKey,
+    version: String,
+    record: crate::remote_pools::PoolRecord,
+}
+
+/// The engine of the slot a lane run's name (`bongos <kind>-<slot>`) names.
+fn run_engine(run: &RunInfo) -> Option<String> {
+    let rest = run.name.strip_prefix("bongos ")?;
+    Some(format!("{}{rest}", bongos_pools_model::SLOT_ENGINE_PREFIX))
+}
+
+/// What the pass's listing and its previous record say of each slot's runs: `None` when the
+/// listing was cut short. A live run whose creation time cannot be read counts as created at the
+/// epoch, so it keeps every hold of its slot.
+fn slot_runs(input: &SeamInput) -> Option<Vec<bongos_pools_model::SlotRuns>> {
+    use bongos_hosted::dispatch::{PASS_RECORD, PassRecord, run_created, run_state, slot_engine};
+    use bongos_hosted_model::dispatch::RunState;
+    use bongos_pools_model::{SlotRuns, Timestamp};
+    let runs = input.runs?;
+    let mut slots: BTreeMap<String, SlotRuns> = BTreeMap::new();
+    fn slot(slots: &mut BTreeMap<String, SlotRuns>, engine: String) -> &mut SlotRuns {
+        slots.entry(engine.clone()).or_insert(SlotRuns {
+            engine,
+            live_run_created_at: None,
+            recent_start: None,
+        })
+    }
+    for run in runs {
+        let Some(engine) = run_engine(run) else {
+            continue;
+        };
+        if run_state(&run.status) == RunState::Completed {
+            continue;
+        }
+        let created = Timestamp(run_created(run).unwrap_or(0).saturating_mul(1000));
+        let entry = slot(&mut slots, engine);
+        entry.live_run_created_at = entry.live_run_created_at.max(Some(created));
+    }
+    let previous = input
+        .records
+        .get(&RecordKey::Hosted(PASS_RECORD.to_string()))
+        .and_then(|stored| PassRecord::parse(&stored.body))
+        .unwrap_or_default();
+    for start in previous.pending.iter().chain(&previous.started) {
+        let engine = slot_engine(&start.kind, start.slot);
+        let at = Timestamp(start.at.saturating_mul(1000));
+        let entry = slot(&mut slots, engine);
+        entry.recent_start = entry.recent_start.max(Some(at));
+    }
+    Some(slots.into_values().collect())
+}
+
+/// The run of `engine`'s slot a decision record names: its newest live run, else its newest
+/// listed run.
+fn run_evidence(engine: &str, runs: Option<&[RunInfo]>) -> String {
+    use bongos_hosted::dispatch::{run_created, run_state};
+    use bongos_hosted_model::dispatch::RunState;
+    let of_slot: Vec<&RunInfo> = runs
+        .unwrap_or_default()
+        .iter()
+        .filter(|run| run_engine(run).as_deref() == Some(engine))
+        .collect();
+    let live = of_slot
+        .iter()
+        .filter(|run| run_state(&run.status) != RunState::Completed)
+        .max_by_key(|run| (run_created(run), run.id));
+    match live.or_else(|| of_slot.iter().max_by_key(|run| run.id)) {
+        Some(run) => format!("run {} ({})", run.id, run.status),
+        None => "no run".to_string(),
+    }
+}
+
+/// One line naming a dead hold.
+fn dead_line(dead: &bongos_pools_model::DeadHold) -> String {
+    format!(
+        "pool {}: ticket {} of {} ({})",
+        dead.pool,
+        dead.ticket,
+        dead.engine,
+        dead.reason.text()
+    )
+}
+
+impl PassDeadHolds {
+    /// The declared pools' records, read fresh: `Err` when the read fails or a record cannot be
+    /// read (then nothing is judged).
+    fn read_pools(&self, store: &dyn PassStore) -> Result<BTreeMap<String, ReadPool>, String> {
+        let keyed: Vec<(String, RecordKey)> = self
+            .pools
+            .iter()
+            .filter_map(|pool| Some((pool.clone(), crate::remote_pools::pool_key(pool).ok()?)))
+            .collect();
+        if keyed.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let keys: Vec<RecordKey> = keyed.iter().map(|(_, key)| key.clone()).collect();
+        let mut read = store.read_fresh(&keys)?;
+        let mut pools = BTreeMap::new();
+        for (pool, key) in keyed {
+            let Some(stored) = read.remove(&key) else {
+                continue;
+            };
+            let record = toml::from_str(&stored.body)
+                .map_err(|error| format!("reading the record of pool {pool}: {error}"))?;
+            pools.insert(
+                pool,
+                ReadPool {
+                    key,
+                    version: stored.version,
+                    record,
+                },
+            );
+        }
+        Ok(pools)
+    }
+
+    /// Deletes the oldest decision records beyond [`RELEASED_KEPT`], each at its version.
+    fn trim(store: &dyn PassStore, report: &mut SeamReport) {
+        let names: Vec<String> = match store.list_hosted() {
+            Ok(names) => names
+                .into_iter()
+                .filter(|name| name.starts_with(RELEASED_PREFIX))
+                .collect(),
+            Err(error) => {
+                report.notes.push(format!(
+                    "health: listing the released holds failed: {error}"
+                ));
+                return;
+            }
+        };
+        if names.len() <= RELEASED_KEPT {
+            return;
+        }
+        let keys: Vec<RecordKey> = names
+            .iter()
+            .map(|name| RecordKey::Hosted(name.clone()))
+            .collect();
+        let read = match store.read_fresh(&keys) {
+            Ok(read) => read,
+            Err(error) => {
+                report.notes.push(format!(
+                    "health: reading the released holds failed: {error}"
+                ));
+                return;
+            }
+        };
+        // Newest first; a record that cannot be read is the oldest.
+        let mut records: Vec<((u64, u64, String), RecordKey, String)> = read
+            .into_iter()
+            .map(|(key, stored)| {
+                let (at, since) = toml::from_str::<ReleasedRecord>(&stored.body)
+                    .map_or((0, 0), |record| (record.at, record.since));
+                ((at, since, key.ref_name()), key, stored.version)
+            })
+            .collect();
+        records.sort_by(|a, b| b.0.cmp(&a.0));
+        let old: Vec<(RecordKey, String)> = records
+            .into_iter()
+            .skip(RELEASED_KEPT)
+            .map(|(_, key, version)| (key, version))
+            .collect();
+        if old.is_empty() {
+            return;
+        }
+        if let Err(error) = store.delete(old) {
+            report.notes.push(format!(
+                "health: deleting the oldest released holds failed: {error}"
+            ));
+        }
+    }
+}
+
+impl bongos_lanes::github_host::PassHolds for PassDeadHolds {
+    fn release(&mut self, store: &dyn PassStore, input: &SeamInput) -> SeamReport {
+        let mut report = SeamReport::default();
+        let mut pools = match self.read_pools(store) {
+            Ok(pools) => pools,
+            Err(error) => {
+                report.notes.push(format!(
+                    "health: reading the pool records failed: {error}; no hold is judged"
+                ));
+                return report;
+            }
+        };
+        if pools.is_empty() {
+            return report;
+        }
+        let holds: Vec<bongos_pools_model::PoolHold> = pools
+            .iter()
+            .flat_map(|(pool, read)| {
+                read.record
+                    .holds
+                    .iter()
+                    .filter(|hold| listed_slot(hold.engine.as_str(), input.kinds))
+                    .map(|hold| bongos_pools_model::PoolHold {
+                        pool: pool.clone(),
+                        engine: hold.engine.to_string(),
+                        ticket: hold.hold.ticket,
+                        since: hold.hold.since,
+                    })
+            })
+            .collect();
+        let slots = slot_runs(input);
+        let grace = input.settings.timing.start_grace_minutes.saturating_mul(60);
+        let skew =
+            u32::try_from(bongos_hosted::dispatch::START_CLOCK_SKEW_SECONDS).unwrap_or(u32::MAX);
+        let now = bongos_pools_model::Timestamp(input.now.saturating_mul(1000));
+        let dead = bongos_pools_model::judge_dead_holds(&holds, slots.as_deref(), now, grace, skew);
+        if dead.is_empty() {
+            return report;
+        }
+        let acting = input.settings.switches.health_actions && !input.report_only;
+        if !acting {
+            let why_not = if input.report_only {
+                "--report"
+            } else {
+                "health_actions is off"
+            };
+            for dead in &dead {
+                report.notes.push(format!(
+                    "health: would release hold {} ({why_not})",
+                    dead_line(dead)
+                ));
+            }
+            return report;
+        }
+        for dead in &dead {
+            let line = dead_line(dead);
+            // A pool whose swap lost or failed waits for the next pass.
+            let Some(read) = pools.get(&dead.pool) else {
+                continue;
+            };
+            let mut record = read.record.clone();
+            let before = record.holds.len();
+            record.holds.retain(|hold| {
+                !(hold.engine.as_str() == dead.engine && hold.hold.ticket == dead.ticket)
+            });
+            if record.holds.len() == before {
+                continue;
+            }
+            let Some(decision_key) =
+                released_key(&dead.pool, &dead.engine, dead.ticket, dead.since.0)
+            else {
+                report.notes.push(format!(
+                    "health: hold {line} is dead, but its release cannot be recorded"
+                ));
+                continue;
+            };
+            let decision = ReleasedRecord {
+                pool: dead.pool.clone(),
+                engine: dead.engine.clone(),
+                ticket: dead.ticket,
+                since: dead.since.0,
+                reason: dead.reason.text(),
+                run: run_evidence(&dead.engine, input.runs),
+                at: input.now,
+            };
+            let bodies = toml::to_string(&record)
+                .and_then(|pool_body| Ok((pool_body, toml::to_string(&decision)?)));
+            let (pool_body, decision_body) = match bodies {
+                Ok(bodies) => bodies,
+                Err(error) => {
+                    report
+                        .notes
+                        .push(format!("health: releasing hold {line}: {error}"));
+                    continue;
+                }
+            };
+            let key = read.key.clone();
+            let swapped = store.swap(vec![
+                PassWrite {
+                    key: key.clone(),
+                    expected: Some(read.version.clone()),
+                    body: pool_body,
+                },
+                PassWrite {
+                    key: decision_key,
+                    expected: None,
+                    body: decision_body,
+                },
+            ]);
+            match swapped {
+                Ok(()) => {
+                    report.holds_released.push(line);
+                    // The pool's next dead hold is released from the record as it is now.
+                    let fresh = store
+                        .read_fresh(std::slice::from_ref(&key))
+                        .ok()
+                        .and_then(|mut read| read.remove(&key))
+                        .and_then(|stored| {
+                            let record = toml::from_str(&stored.body).ok()?;
+                            Some(ReadPool {
+                                key: key.clone(),
+                                version: stored.version,
+                                record,
+                            })
+                        });
+                    match fresh {
+                        Some(fresh) => {
+                            pools.insert(dead.pool.clone(), fresh);
+                        }
+                        None => {
+                            pools.remove(&dead.pool);
+                        }
+                    }
+                }
+                Err(error) => {
+                    report.notes.push(format!(
+                        "health: hold {line} was not released ({error}); the next pass tries again"
+                    ));
+                    pools.remove(&dead.pool);
+                }
+            }
+        }
+        if !report.holds_released.is_empty() {
+            Self::trim(store, &mut report);
+        }
+        report
+    }
 }

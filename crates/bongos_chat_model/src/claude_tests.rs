@@ -297,6 +297,59 @@ fn the_project_slug_replaces_slashes_and_dots() {
         project_slug(Path::new("/run/media/a.b/c")),
         "-run-media-a-b-c"
     );
+    // Claude's directory name for a cwd also replaces `_`, spaces and non-ASCII characters.
+    assert_eq!(
+        project_slug(Path::new("/home/me/my_project")),
+        "-home-me-my-project"
+    );
+    assert_eq!(
+        project_slug(Path::new("/home/me/my project")),
+        "-home-me-my-project"
+    );
+    assert_eq!(
+        project_slug(Path::new("/home/m\u{e9}/\u{65e5}\u{672c}")),
+        "-home-m----"
+    );
+    // A character outside the BMP is two UTF-16 code units, so two dashes.
+    assert_eq!(
+        project_slug(Path::new("/home/me/\u{1f600}x")),
+        "-home-me---x"
+    );
+}
+
+#[test]
+fn a_long_cwd_is_looked_up_by_the_slug_prefix() {
+    let projects = TempDir::new().unwrap();
+    let cwd = format!("/{}", "a".repeat(250));
+    let prefix = format!("-{}-", "a".repeat(199));
+    let hashed = projects.path().join(format!("{prefix}abc123"));
+    fs::create_dir_all(&hashed).unwrap();
+    fs::create_dir_all(projects.path().join("-other-project")).unwrap();
+    let dirs = project_dirs(projects.path(), Path::new(&cwd)).unwrap();
+    assert_eq!(dirs, vec![hashed.clone()]);
+    assert!(!hashed.join("s.jsonl").exists());
+    fs::write(hashed.join("s.jsonl"), "{}").unwrap();
+    assert!(dirs[0].join("s.jsonl").exists());
+    // A missing projects directory cannot be told from "not stored".
+    assert_eq!(
+        project_dirs(&projects.path().join("missing"), Path::new(&cwd)),
+        None
+    );
+}
+
+#[test]
+fn the_project_slug_is_unknown_for_a_name_claude_would_cut_and_hash() {
+    assert_eq!(
+        project_slug_known(Path::new("/run/media/a.b/c")).as_deref(),
+        Some("-run-media-a-b-c")
+    );
+    let long = format!("/{}", "a".repeat(200));
+    assert_eq!(project_slug_known(Path::new(&long)), None);
+    let at_the_limit = format!("/{}", "a".repeat(199));
+    assert_eq!(
+        project_slug_known(Path::new(&at_the_limit)).unwrap().len(),
+        200
+    );
 }
 
 fn transcript(home: &TempDir, cwd: &str, id: &str) {
@@ -388,10 +441,60 @@ fn the_claude_table_has_every_row_at_the_known_good_version() {
             "--session-id",
             "--name",
             "--model",
+            "--mcp-config",
         ] {
             assert!(caps.has_flag(flag), "{flag} at {version}");
         }
     }
+}
+
+/// Every flag name a source file gates on with `has_flag("...")` or `has_flag(CONST)`.
+fn gated_flags(source: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = source;
+    while let Some(at) = rest.find("has_flag(") {
+        rest = &rest[at + "has_flag(".len()..];
+        let Some(end) = rest.find(')') else { break };
+        let arg = rest[..end].trim();
+        if let Some(literal) = arg.strip_prefix('"').and_then(|a| a.strip_suffix('"')) {
+            found.push(literal.to_string());
+        } else if !arg.is_empty() && arg.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
+            let declaration = format!("const {arg}: &str = \"");
+            if let Some(start) = source.find(&declaration) {
+                let value = &source[start + declaration.len()..];
+                if let Some(close) = value.find('"') {
+                    found.push(value[..close].to_string());
+                }
+            }
+        }
+    }
+    found
+}
+
+#[test]
+fn every_flag_the_launch_code_gates_on_is_a_version_table_row() {
+    let caps = claude_table_caps(Some("2.1.327 (Claude Code)"));
+    let mut total = 0;
+    for (file, source) in [
+        ("claude.rs", include_str!("claude.rs")),
+        (
+            "launch.rs",
+            include_str!("../../bongos_chat_engine/src/launch.rs"),
+        ),
+        (
+            "runtime.rs",
+            include_str!("../../bongos_chat/src/runtime.rs"),
+        ),
+    ] {
+        for flag in gated_flags(source) {
+            total += 1;
+            assert!(
+                caps.has_flag(&flag),
+                "{file} gates on {flag}, which has no VERSION_TABLE row"
+            );
+        }
+    }
+    assert!(total > 0, "no has_flag gates found in any source");
 }
 
 #[test]

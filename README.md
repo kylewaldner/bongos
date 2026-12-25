@@ -521,8 +521,8 @@ task billing: implement proration for billing | id 0196f1c2-7c1e-7a8b-9d55-2f6c0
   pending again. Tasks are matched by `id` (a line without one is new), so edit the tree `C-c w B` prints, which carries every `id`, rather than a copy that lacks them.
   Reject keeps the file and records it, so it stops waiting; an applied proposal cannot be rejected.
 - **Text proposals.** `task_builder.chat_text_proposals` is what happens to a proposal a chat
-  writes as a text file instead of calling the tool: `accept` (the default) reads it, shows it and
-  waits for you to apply it, and `refuse` rejects it with an error. A text file never applies on
+  writes as a text file instead of calling the tool: `refuse` (the default) rejects it with an
+  error, and `accept` reads it, shows it and waits for you to apply it. A text file never applies on
   its own, whatever its `by` header says: the header grants nothing.
 - **Auto-apply.** A proposal made with `propose_tasks` applies on its own, and is logged in
   the root's history and a toast, when the root lies in the calling chat's own subtree (the chat's
@@ -1041,6 +1041,91 @@ item = "fixes#12"          # the fix-queue item that tracks it
   closing, and the commands are hidden. `task_checks.flaky_land_retries` (3) is how often a landing
   of the file is retried after master moved.
 
+### Checks in runs without a task
+
+A workflow run that works on the project and not on a task (a fix run, a rebalance) can run
+checks too. Its `checks` node names a set in `with.set`; the set is read at the project's master,
+never from the run's tree, and its checks run in the run's worktree (or in a fan branch's).
+
+```toml
+# definitions/checks/sets/merge.toml (whole-suite.toml is the same shape)
+[[check]]
+name = "unit"
+run = "checks/run-unit"
+result_file = true
+flaky = { tip_reruns = 3 }
+
+[[closing]]
+name = "integration"
+run = "checks/run-integration"
+scope = "all"
+```
+
+```toml
+# a workflow definition, fix-run.toml
+schema = 1
+name = "fix-run"
+start = "fix"
+
+[nodes.fix]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "merge_checks" }]
+
+[nodes.merge_checks]
+kind = "program"
+use = "checks"
+with = { set = "merge" }
+routes = [
+  { when = { verdict = "pass" }, to = "suite_checks" },
+  { when = { verdict = "fail" }, to = "broken" },
+]
+
+[nodes.suite_checks]
+kind = "program"
+use = "checks"
+with = { set = "whole-suite" }
+routes = [
+  { when = { verdict = "pass" }, to = "done" },
+  { when = { verdict = "fail" }, to = "broken" },
+]
+
+[ends.done]
+kind = "success"
+
+[ends.broken]
+kind = "failure"
+reason = "checks failed"
+```
+
+- **Sets.** `with.set` names a set in `definitions/checks/sets/<name>.toml`; both its `check` and
+  its `closing` entries count. A missing set
+  fails the node, and so does `with.set` on a run that has a task. `with.checks` and the other
+  `with` keys work as in a task run.
+- **The subject.** Evidence is recorded under the subject `run-<run id>` in the project's state,
+  each record naming the run, and is found by run. It satisfies no task row and ticks no task.
+- **The run page.** A run with finished checks shows a Checks section, one line per check and node:
+  the verdict, the node key, a flake note, the failing tests, and the output path or `output
+  deleted`, for example `totals: fail (node merge_checks#1); flaky: known cart::totals_round;
+  failing: cart::totals_tax; output /files/run-0193/totals.out`. A flaky test's reruns are not
+  lines of their own, and a fail whose every failing test was cleared as a flake reads `pass`, as
+  its node passed.
+- **Flakes.** The rate history is the one task runs use, so a test that flakes in project runs
+  counts toward the same `rate_percent` threshold. A sighting from a run names the run (`run <id>
+  of workflow fix-run`) where a task's names the task. The closer skips such sightings: a project
+  run's sighting never verifies a task's fix, and an item with only project-run sightings is left
+  `Done` with a note that this engine holds no evidence of one.
+- **Spread branches.** A taskless fan that spreads its checks runs in hosted jobs as a task's
+  does. The branch clones the project's declared code repository whose path is the run's tree (the
+  only one when the project declares one), with that repository's token and the same reach as a
+  task branch's. With no match the fan stays inside the run.
+- **Give the run a repository.** Start the run on a `Repository` tree so it has a base branch. A
+  run without a base cannot rerun a test at the base commit, so a first-time flake is classified
+  unclassified and fails the row.
+- **Setting.** `task_checks.project_runs` is on by default. Set it to `false` to restore the old
+  behavior: a checks node of a run with no task gives no verdict ("the run's task is not known"),
+  and the run page shows no Checks section.
+
 ## Lanes
 
 A lane is a worker that takes one job at a time from a project's tasks and runs a workflow on it, so
@@ -1319,7 +1404,8 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   `pool: release`, `pool: dump`, `hook: show`). Settings, user level: `pools` (`enabled` true,
   `machine_store_dir`, `poll_interval_ms` 1000, `lock_timeout_seconds` 10, `mixed_head_seconds` 60,
   `guard_interval_seconds` 5, `guard_settle_seconds` 5, `guard_script_timeout_seconds` 30, `max_hold`
-  none), `queues` (`max_attempts` 3, `failures_kept` 10, `links` true), `triggers` (`keep_host_alive` false,
+  none), `queues` (`max_attempts` 3, `failures_kept` 10, `links` true, `fix_scope` true, see Fix item
+  areas), `triggers` (`keep_host_alive` false,
   `scheduled_tolerance_minutes` 30, `history_limit` 50, `preflight_timeout_seconds` 120) and `hooks`
   (`timeout_seconds` 900, `output_tail_kb` 16).
 - **Fix queue links.** A queue item (a fix) can be linked to tasks and to other items of its own
@@ -1349,6 +1435,51 @@ nothing has no pool, queue, trigger or hook, and nothing waits. The words need `
   from the declarations after the link was made. Close the item to release it. Update warning: old
   versions ignore links, so a rolling update across machines or lanes that run different versions
   runs linked fixes out of order. Stop and restart every lane and host together (a full restart).
+
+### Fix item areas
+
+A fix item carries the area tags and path globs it touches, so it waits for the work in flight
+that it would collide with and for nothing else. The user setting `queues.fix_scope` (on by
+default) turns this on; with it off no area is derived from a task or changed files, pulls take fixes oldest
+first, no path waits apply and hosted jobs record no changed files. A push still stores a note (the
+areas given, or `none were given`). The push fields and the scrub below work either way.
+
+- **The rule.** One rule places every fix, whoever files it. Areas or paths given by the filer win
+  whole: `bongos queue push fixes --field reason=... --areas billing --paths 'crates/billing/**'`,
+  `with = { areas = [...], paths = [...] }` on a `queue-push` node, or `areas` and `paths` in the
+  agent tool's push. Nothing is derived or merged with them. When none are given, they are derived:
+  the areas are those of the task the failure belongs to (its own and its parents'), and the paths
+  are the `key_inputs` of the failing check. A self-healing stop names its task, a flaky-test
+  sighting its task and check, and a failed trigger run its task (most have none). When neither is
+  known the fix carries no areas. At most 64 areas and 256 paths are kept; the note counts the
+  rest.
+- **The note.** The fix keeps a note of where its lists came from, shown on its queue row: `areas
+  given`, `areas derived from task Invoice export; paths from the inputs of check unit-tests`, or
+  `no areas: ` and why (`the filer did not know them`, `none were given`, `the task graph could not
+  be read`). Two pushes that fold into one item (`dedupe`) keep the first note.
+- **Unplaced fixes.** A fix with neither areas nor paths is unplaced. It never waits for a task
+  group, and it does not start ahead of a fix that has areas or paths until it has waited one aging
+  period (`caps.aging_minutes` of `github.toml` on a hosted pass, 60 minutes for local lanes); then
+  it goes by age. With every fix unplaced the order is oldest first, as before.
+- **Waiting for a group.** A fix waits while a started task group that is not finished has a leaf
+  in one of its areas, and says so (`fixes#3 waits: waits for task group Invoice export (area
+  billing)`). `bongos lanes status` lists these lines under `fix`, and `fix_waits` in `--json`
+  (for a project run on GitHub it does not list waits caused by other jobs' groups);
+  `github status` shows the last pass's, and `fix_waits` in `--json`.
+- **Path waits.** After a hosted job pushes a task's branch it records the files the branch changed
+  since its merge base with the default branch (`hosted/changed-<task>`, at most 2000 names; a
+  longer list meets every path). A fix with paths waits for a started group whose leaves' records
+  name a file one of its globs matches (`(path crates/billing/**)`); until a group has a record the
+  line says `paths not checked against task group <name>: no changed files recorded yet`. The
+  dispatcher's pass deletes the records of tasks that finished or left the graph. Local lanes do not
+  check paths.
+- **Parked groups.** A group whose every open leaf is parked or halted holds no fix, however wide
+  the fix's areas. A fix whose areas were derived from a task never waits for a group that shares a
+  leaf with that task: it is the fix of that task. A fix with given areas waits for any group they
+  meet.
+- **Secrets.** On a hosted job every field, area, path and note of a queue item is scrubbed of the
+  job's secrets before it is written, so a pushed path that holds a token is stored with `<secret>`
+  in its place. Repository names stay.
 
 ## Unattended runs
 
@@ -1915,9 +2046,11 @@ as if they had run in the run.
   `over_limit = "inside"`, which keeps such a fan inside the run. `over_limit` needs `spread`.
 - **The size limit.** The spread limit is `min(fan.max_branches, caps.fan_out, caps.total)` of
   `github.toml`, and the error names the setting that set it. A fan wider than it runs inside the
-  run. The dispatcher starts a fan's branch jobs all at once or not at all: while `caps.fan_out` or
-  the total cannot hold every waiting branch of a fan, none of them starts and the Lanes view and
-  the dry run say `fan-out waits: cap fan-out is full`.
+  run. Under the job budget (see Hosted job budget, on by default) the dispatcher starts as many
+  of a fan's branch jobs as there is room for and the rest in later rounds, which may start while
+  the first round still runs. With `github_lanes.job_budget` off it starts them all at once or not
+  at all: while `caps.fan_out` or the total cannot hold every waiting branch of a fan, none of them
+  starts and the Lanes view and the dry run say `fan-out waits: cap fan-out is full`.
 - **Settings.** In `github.toml`, `[caps] fan_out` (8) is the most branch jobs live at once; 0
   turns spreading off. `[fan]` holds `max_branches` (16, the widest one fan may be), `wait_minutes`
   (30, how long the run waits for its branches; a request whose run is gone is cleaned up after
@@ -1939,6 +2072,18 @@ as if they had run in the run.
   runs inside its run. On your own machine, or wherever no placement is installed (local
   authority, `switches.dispatch` off, `caps.fan_out` 0), a spread fan runs inside the run as any
   fan-out does.
+- **Sizing a fan by its work.** A fan with `width = "auto"` (see Hosted job budget) can also say how
+  much work it has: `size` names an output field of the fan's source node, a list (its length
+  counts) or a whole number, and `min_per_branch` (at least 1, default 1, needs `size`) is how many
+  units one branch takes. The width is then the work's need, `ceil(count / min_per_branch)`, capped
+  by the jobs free (or, on your own machine, by `workflows.fan_out_width`) and kept between
+  `min_width` and `max_width`. A count of zero, an empty list or a field that is not a whole
+  number gives `min_width`. `fan_out = { over = "shards", to = "test", width = "auto", min_width = 2,
+  max_width = 8, size = "crates", spread = true }` over three crates with eight jobs free runs three
+  branches, `{ shard = 1, of = 3 }` to `{ shard = 3, of = 3 }`; the width is chosen once, so a resumed
+  run keeps it, and the same inputs always split the same. Both keys need `width = "auto"`; `size`
+  must name a list or number field. Neither is protected, since they only narrow a fan below
+  `max_width`.
 
 #### Spreading checks and programs
 
@@ -1996,6 +2141,103 @@ run.
   An unregistered failing test fails its branch and the run, with that branch's evidence.
 - **Kept local.** A checks branch whose `with.items_from` names an earlier node's list keeps its
   whole fan inside the run, as the branch job cannot read the run's state.
+
+### Hosted job budget
+
+One number says how many hosted jobs a project may run at once, and every cap, share and fan
+limit follows from it. The user setting `github_lanes.job_budget` (on by default, "Hosted Job
+Budget" in the settings editor) turns it on; with it off every cap is read as written and fans
+start all at once or not at all, as before.
+
+- **The one setting.** In `github.toml`, `[caps] hosted_jobs = 40` counts every job bongos starts:
+  lane jobs, fan branch jobs and the reserve for the dispatcher, timer and verify jobs. It is at
+  least 1 and may not be above a written `account_jobs`. Without it the caps keep their defaults
+  and only the fan room is derived (from `account_jobs`). A cap you write always wins over the
+  derived one, and `github status` says which is which.
+- **What derives.** Division rounds down; N is `hosted_jobs`.
+
+  | Cap | Key | Derived | N = 20 | N = 40 |
+  |---|---|---|---|---|
+  | reserve | `caps.reserve_jobs` | N / 5 | 4 | 8 |
+  | total | `caps.total` | N - reserve | 16 | 32 |
+  | fan-out cap | `caps.fan_out` | total / 2, at least 1 | 8 | 16 |
+  | widest fan | `fan.max_branches` | total | 16 | 32 |
+  | spread limit | none | the smallest of the three above | 8 | 16 |
+  | fan room | `caps.fan_room` | N / 4, at most `fan_out`, at least 1 when total is 2 or more | 5 | 10 |
+  | a kind's share | `caps.kind.<kind>` | `"rest"` | 11 | 22 |
+
+  `fan.wait_minutes` (30) and `caps.aging_minutes` (60) are not derived. Raising `hosted_jobs`
+  starts more lanes and wider fans and changes no generated file; the dispatcher is the only
+  limit.
+- **Shares.** The fan room is kept for fans; lanes share the rest of the total. A kind's share in
+  `[caps.kind]` is a number (that many jobs, as before), `{ min = 2 }` (at least 2, and it may grow
+  into what the others leave) or `"rest"` (what fixed shares and minimums leave, which may be 0).
+  An unwritten kind takes `"rest"`. Written shares and a fan room that do not fit the total are
+  kept as written and `github status` warns (`kind shares 12 and fan room 5 are above total 16;
+  fans may wait on lanes`); a derived fan room is cut so fixed shares fit, with a warning.
+
+  ```toml
+  [caps]
+  hosted_jobs = 40
+  [caps.kind]
+  implement = "rest"
+  review = { min = 2 }
+  deploy = 1
+  ```
+- **The fair rule.** Each pass starts work in one order: fixes, then finishes and release checks,
+  then steps; oldest first; one class up per `caps.aging_minutes` (60) waited, so a step behind a
+  stream of fixes still starts. A unit whose own cap is full is skipped; the first lane unit that
+  finds no room ends lane starts for that pass, so nothing later passes it. The job a start
+  dispatches takes the unit that won it: the fix item or task the pass picked, unless another lane
+  took it meanwhile. Lowering `hosted_jobs` never cancels a job: with 30 running and a budget of 10
+  nothing new starts until fewer than 10 run.
+- **Partial fans.** A fan takes the fan room first, then any lane room left once every lane unit
+  of the pass was served, always within `caps.fan_out`. It starts as many branches as fit and the
+  rest wait as `requested` for a later round, which may start while the first round's run is still
+  going. An older wide fan starts, in part, before a later small one.
+- **The wait policy.** `[fan] wait_policy` says what a run does when its branches wait past
+  `wait_minutes`: `"wait"` (the default) keeps waiting and logs it once, `"give_back"` cancels
+  the fan and gives the task back without counting an attempt, and `"local"` runs the branches on
+  the lane job's own runner, which needs `allow_local = true`. A branch lost past `retries` gives
+  the task back (counted) unless the policy is `"local"`. Under `"wait"` and `"give_back"` no
+  branch ever runs on the driver's runner; a waiting run still ends at `timing.job_minutes`.
+- **`width = "auto"`.** A spread fan can size itself: `fan_out = { over = "shards", to = "test",
+  width = "auto", min_width = 2, max_width = 8, spread = true }`. The width is chosen once, when the
+  fan starts, from the jobs free at the last pass, between `min_width` (1) and `max_width`
+  (required, within the spread limit); with too few free the fan starts at `min_width` and waits.
+  Its items are `{ shard = 1..w, of = w }`, written under `over`. On your own machine the width is
+  the smaller of `max_width` and `workflows.fan_out_width`, which the local setting may hold below
+  `min_width`.
+- **Areas on fixes.** `bongos queue push fixes --field reason=... --areas billing --paths
+  'crates/billing/**'` stores area tags and path globs on the item. While a started task group
+  with a leaf in one of those areas has not finished, the fix waits and says so (`waits for task
+  group Invoice export (area billing)`); once every open leaf of the group is parked, or it is
+  done, the fix starts. A hosted pass checks paths against the files a group's leaves pushed
+  (`hosted/changed-<task>`) only with `queues.fix_scope` on, and otherwise says `paths not checked
+  here`; with it on and no record yet for a group it says `paths not checked against task group
+  <name>: no changed files recorded yet`. A fix whose areas were derived from a task never waits
+  for a group sharing a leaf with that task.
+- **Dead holds.** A pool hold of a hosted job that died (no live or queued run of its slot and no
+  start within `timing.start_grace_minutes`, or a newer run in that slot) is released by the
+  dispatcher's health step with `health_actions` and `github_lanes.job_budget` on, in one swap with a record
+  `hosted/released-<pool>-<engine>-<ticket>-<since>` (`<since>` is when the hold was granted, in
+  unix milliseconds) naming the reason and the run evidence. The newest
+  50 records are kept. `github dispatch --report` only says what it would release.
+- **Status.** `github status` (and `--json`, under `"budget"`) shows the budget and how many jobs
+  run, every cap with its source, each kind's share, the order, the wait policy, what waits and
+  why, the holds released and any warning:
+
+  ```
+  budget: 40 hosted jobs (caps.hosted_jobs), 12 running: 28 left
+  share implement: rest, 22 now
+  order: fixes, then finishes and release checks, then steps; oldest first; one class up per 60 minutes waited
+  fan wait: keep waiting after 30 minutes (fan.wait_policy)
+  waits: fan f2a9 (step, 4 min): total is full
+  ```
+- **When the setting turns on.** `bongos-fan.yml` changes once: the `max-parallel` line goes, since
+  the dispatcher now limits each round. `github status` says `fan file: regeneration pending`
+  until `github: regenerate workflows` writes it; then run the verify job again, as dispatch waits
+  for a verify of the changed file. Turning the setting off changes it back the same way.
 
 ### Warm caches
 

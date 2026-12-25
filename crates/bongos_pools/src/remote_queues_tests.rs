@@ -289,6 +289,7 @@ fn a_record_round_trips_an_item_with_links() {
         added: stamp.clone(),
     };
     let item = Item {
+        scope: None,
         id: "0190item".to_string(),
         queue: QUEUE.to_string(),
         seq: 1,
@@ -308,6 +309,8 @@ fn a_record_round_trips_an_item_with_links() {
         after: vec![link(LinkKind::Task, "0190next", false)],
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let mut item = item;
     item.push_note("linked", "2026-03-02T09:00:00Z");
@@ -486,6 +489,7 @@ async fn a_failed_take_planned_swap_takes_nothing(_cx: &mut TestAppContext) {
 #[test]
 fn a_record_round_trips_an_item_with_healing() {
     let mut item = Item {
+        scope: None,
         id: "0190item".to_string(),
         queue: QUEUE.to_string(),
         seq: 1,
@@ -505,6 +509,8 @@ fn a_record_round_trips_an_item_with_healing() {
         after: Vec::new(),
         link_notes: Vec::new(),
         healing: None,
+        areas: Vec::new(),
+        paths: Vec::new(),
     };
     let plain = QueueRecord {
         sequence: 1,
@@ -679,6 +685,7 @@ async fn push_deduped_linked(
         before: before.iter().map(|link| link.to_string()).collect(),
         after: after.iter().map(|link| link.to_string()).collect(),
         stopped: false,
+        ..Default::default()
     };
     let tasks = crate::queue_links::LinkTasks::default();
     store
@@ -1512,6 +1519,7 @@ async fn a_remote_reopen_through_the_queues_owes_the_exhaustion_notice(_cx: &mut
             "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { title = { type = \"text\" } }\nmax_attempts = 1\n",
         ),
         secret_patterns: Vec::new(),
+        item_scrub: None,
         now: crate::queues_tests::clock(),
     })
     .with_remote(Some(desk.clone()));
