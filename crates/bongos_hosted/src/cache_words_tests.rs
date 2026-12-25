@@ -14,7 +14,7 @@ use crate::cache_words::{
     CacheKeys, KeyFailure, KeyRequest, Measured, OUTPUT_ENV, RepositoryFailure, SizeFs, answer_of,
     key_request, keys_from_forge, measure, parse_profile, parse_profile_index_of, parse_profile_of,
     render_outputs, run_answer, run_budget_answer, run_cache_budget, run_cache_fit, run_cache_key,
-    run_cache_prune, run_fit_answer, run_prune_answer,
+    run_cache_prune, run_fit_answer, run_prune_answer, whole_seconds,
 };
 
 const TOKEN: &str = "s3cr3t-repository-token-value";
@@ -1264,4 +1264,101 @@ fn cache_fit_parses_its_profile_and_index() {
             .unwrap_err()
             .contains("github cache-fit: --index needs a number")
     );
+}
+
+fn entry_at(id: u64, key: String, size: u64, created_at: &str) -> CacheEntry {
+    let mut made = entry(id, key, size);
+    made.created_at = created_at.to_string();
+    made
+}
+
+#[test]
+fn cache_fit_whole_seconds_drops_only_a_well_formed_fraction() {
+    assert_eq!(
+        whole_seconds("2019-01-24T22:45:36.000Z"),
+        "2019-01-24T22:45:36Z"
+    );
+    assert_eq!(
+        whole_seconds("2019-01-24T22:45:36.1234567Z"),
+        "2019-01-24T22:45:36Z"
+    );
+    for same in [
+        "2019-01-24T22:45:36Z",
+        "2019-01-24T22:45:36.Z",
+        "2019-01-24T22:45:36.12",
+        "2019-01-24T22:45:36.1aZ",
+        "2019-01-24T22:45:36+01:00",
+        "garbage",
+        "",
+        "é2019-01-24T22:45:36.000Z",
+    ] {
+        assert_eq!(whole_seconds(same), same);
+    }
+}
+
+#[test]
+fn cache_fit_evicts_fractional_second_entries_oldest_first_ties_to_the_smaller_id() {
+    let job = fit_job();
+    let forge = full_forge();
+    forge.seed_cache(entry(1, cargo_key(), 3 * GIB));
+    forge.seed_cache(entry(2, npm_key(), 3 * GIB));
+    forge.seed_cache(entry_at(
+        7,
+        versioned("cargo", 7),
+        GIB,
+        "2026-01-05T00:00:00.900Z",
+    ));
+    forge.seed_cache(entry_at(
+        3,
+        versioned("npm", 3),
+        GIB,
+        "2026-01-05T00:00:00.100Z",
+    ));
+    forge.seed_cache(entry_at(
+        9,
+        versioned("cargo", 9),
+        GIB,
+        "2026-01-04T00:00:00.000Z",
+    ));
+    let (code, lines) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::Last, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=true\n", "{lines:?}");
+    assert_eq!(deletes(&forge), ["9", "3"]);
+}
+
+#[test]
+fn cache_fit_a_malformed_created_at_is_never_evicted() {
+    let job = fit_job();
+    let forge = full_forge();
+    forge.seed_cache(entry(1, cargo_key(), 3 * GIB));
+    forge.seed_cache(entry(2, npm_key(), 3 * GIB));
+    for (id, text) in [(3, "garbage"), (4, "2026-01-05T00:00:00.Z"), (5, "")] {
+        forge.seed_cache(entry_at(id, versioned("cargo", id), GIB, text));
+    }
+    let (code, _) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::First, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert!(deletes(&forge).is_empty());
+}
+
+#[test]
+fn cache_fit_a_zero_quota_deletes_nothing_and_the_cap_alone_answers() {
+    let job = fit_job();
+    let forge = full_quota_forge();
+    let mut request = fit_request(CacheBudget::Last, None);
+    request.quota_bytes = 0;
+    let (code, lines) = fit(&job, &forge, &request, &Disk::cargo(0));
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=true\n", "{lines:?}");
+    assert!(deletes(&forge).is_empty());
+    assert!(lines.iter().any(|line| line.contains("the quota is 0")));
 }

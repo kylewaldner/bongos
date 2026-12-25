@@ -1284,6 +1284,22 @@ pub fn run_cache_fit(
     0
 }
 
+/// `YYYY-MM-DDTHH:MM:SS.<digits>Z` as the 20-character `YYYY-MM-DDTHH:MM:SSZ` that
+/// [`budget::evict`] orders by; any other text is returned unchanged.
+pub(crate) fn whole_seconds(created_at: &str) -> String {
+    let bytes = created_at.as_bytes();
+    let fractional = bytes.len() >= 22
+        && bytes[19] == b'.'
+        && bytes[20..bytes.len() - 1].iter().all(u8::is_ascii_digit)
+        && bytes[bytes.len() - 1] == b'Z'
+        && created_at.is_char_boundary(19);
+    if fractional {
+        format!("{}Z", &created_at[..19])
+    } else {
+        created_at.to_string()
+    }
+}
+
 /// Whether `cache`, `size` bytes and under its cap, saves once the oldest entries are evicted.
 fn fit_after_eviction(
     forge: &dyn Forge,
@@ -1300,6 +1316,9 @@ fn fit_after_eviction(
         ));
         true
     };
+    if request.quota_bytes == 0 {
+        return cap_alone("the quota is 0".into());
+    }
     let (slug, call) = match actions_call(env) {
         Ok(target) => target,
         Err(error) => return cap_alone(error),
@@ -1332,7 +1351,7 @@ fn fit_after_eviction(
                         entries.push(budget::EvictEntry {
                             id: entry.id,
                             key: entry.key,
-                            created_at: entry.created_at,
+                            created_at: whole_seconds(&entry.created_at),
                             bytes: entry.size_in_bytes,
                             declared: true,
                         });
