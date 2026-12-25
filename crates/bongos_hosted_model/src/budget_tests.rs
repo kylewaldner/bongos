@@ -102,3 +102,69 @@ fn budget_newest_size_takes_the_newest_entry_ties_by_larger_id() {
     let tied = [entry(9, 5, 900), entry(4, 5, 400)];
     assert_eq!(newest_size(&tied), Some(900));
 }
+
+fn evictable(id: u64, key: &str, created_at: &str, bytes: u64) -> EvictEntry {
+    EvictEntry {
+        id,
+        key: key.to_string(),
+        created_at: created_at.to_string(),
+        bytes,
+        declared: true,
+    }
+}
+
+#[test]
+fn the_default_cap_is_half_the_quota_and_a_larger_max_is_clamped() {
+    let half = quota_bytes(10) / 2;
+    assert_eq!(cap_bytes(None, 10), half);
+    assert_eq!(cap_bytes(Some(1000), 10), 1000);
+    assert_eq!(cap_bytes(Some(half + 1), 10), half);
+    assert_eq!(cap_bytes(Some(u64::MAX), 10), half);
+}
+
+#[test]
+fn eviction_deletes_oldest_first_by_time_text_then_id_until_under_ninety_percent() {
+    let entries = [
+        evictable(5, "c", &at(3), 100),
+        evictable(9, "b", &at(1), 100),
+        evictable(2, "a", &at(1), 100),
+        evictable(7, "d", &at(2), 100),
+    ];
+    // 1000 quota: 950 needs to drop below 900, so one entry; 950 + 200 needs three.
+    assert_eq!(evict(&entries, 950, QUOTA, 0, &[]), vec![2]);
+    assert_eq!(evict(&entries, 950, QUOTA, 200, &[]), vec![2, 9, 7]);
+    // Exactly 90% is not under 90%.
+    assert_eq!(evict(&entries, 900, QUOTA, 0, &[]), vec![2]);
+    assert!(evict(&entries, 899, QUOTA, 0, &[]).is_empty());
+}
+
+#[test]
+fn eviction_never_takes_a_protected_key() {
+    let entries = [
+        evictable(1, "keep", &at(1), 500),
+        evictable(2, "other", &at(2), 500),
+    ];
+    let protect = ["keep".to_string()];
+    assert_eq!(evict(&entries, 1000, QUOTA, 0, &protect), vec![2]);
+    let both = ["keep".to_string(), "other".to_string()];
+    assert!(evict(&entries, 1000, QUOTA, 0, &both).is_empty());
+}
+
+#[test]
+fn eviction_never_takes_undeclared_caches_or_times_that_are_not_fixed_width_utc() {
+    let mut undeclared = evictable(1, "x", &at(1), 500);
+    undeclared.declared = false;
+    let entries = [
+        undeclared,
+        evictable(2, "y", "2026-01-01T01:00:00+00:00", 500),
+        evictable(3, "z", "2026-01-01T01:00:00", 500),
+        evictable(4, "w", "2026-1-1T01:00:00Z", 500),
+        evictable(5, "v", &at(5), 500),
+    ];
+    assert_eq!(evict(&entries, 1000, QUOTA, 0, &[]), vec![5]);
+}
+
+#[test]
+fn no_entries_evicts_nothing() {
+    assert!(evict(&[], 5000, QUOTA, 100, &[]).is_empty());
+}
