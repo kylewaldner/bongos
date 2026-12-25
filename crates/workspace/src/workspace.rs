@@ -35,6 +35,7 @@ pub mod workspace_error;
 mod workspace_settings;
 
 pub use bongos_buffers_model::{ModeName, ShowRule};
+pub use buffers::{root_label, set_root_label_hook};
 pub use multi_workspace::{
     CloseWindowGuard, MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NewThread,
     NextProject, NextThread, PreviousProject, PreviousThread, ProjectGroup, ProjectGroupKey,
@@ -6253,12 +6254,12 @@ impl Workspace {
         let mut title = String::new();
 
         for (i, worktree) in project.visible_worktrees(cx).enumerate() {
-            let name = worktree.read(cx).root_name_str();
+            let name = root_label(worktree.read(cx), cx);
 
             if i > 0 {
                 title.push_str(", ");
             }
-            title.push_str(name);
+            title.push_str(&name);
         }
 
         if title.is_empty() {
@@ -6268,13 +6269,11 @@ impl Workspace {
         let active_project_path = self.active_item(cx).and_then(|item| item.project_path(cx));
 
         if let Some(path) = active_project_path.as_ref() {
-            let filename = path.path.file_name().or_else(|| {
-                Some(
-                    project
-                        .worktree_for_id(path.worktree_id, cx)?
-                        .read(cx)
-                        .root_name_str(),
-                )
+            let filename = path.path.file_name().map(SharedString::from).or_else(|| {
+                Some(root_label(
+                    project.worktree_for_id(path.worktree_id, cx)?.read(cx),
+                    cx,
+                ))
             });
 
             if let Some(filename) = filename {
