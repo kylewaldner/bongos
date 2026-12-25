@@ -4183,6 +4183,10 @@ impl PickExtension for QueuePulls {
         }
     }
 
+    fn fix_waits(&self, project: &str) -> Vec<String> {
+        self.waiting_lines(project)
+    }
+
     /// The queue jobs the lanes run, the items free lanes would pull, and each queue's open,
     /// refused and exhausted items, as the claims mirror last read them, of `project` only.
     fn explain(&self, project: &str, state: &LanesState, table: &LaneTable) -> Vec<String> {

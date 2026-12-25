@@ -503,6 +503,11 @@ fn status_text(doc: &Value) -> String {
         .ok();
         writeln!(out, "{row}").ok();
     }
+    for wait in doc["fix_waits"].as_array().into_iter().flatten() {
+        if let Some(wait) = wait.as_str() {
+            writeln!(out, "fix {wait}").ok();
+        }
+    }
     out.trim_end().to_string()
 }
 

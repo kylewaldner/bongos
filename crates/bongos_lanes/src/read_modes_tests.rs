@@ -108,6 +108,25 @@ fn the_status_text_names_each_lane_and_a_split_master() {
 }
 
 #[test]
+fn the_status_text_names_each_waiting_fix_after_the_lanes() {
+    let mut doc = json!({
+        "header": {
+            "dispatcher": "running", "lanes": 1, "running": 0, "idle": 1, "waiting": 0,
+            "paused": 0, "stopped": 0, "halted": 0,
+        },
+        "lanes": [{ "id": "build-1", "state": "idle", "task": null, "jobs_done": 0 }],
+    });
+    let plain = status_text(&doc);
+    assert!(!plain.contains("fix "));
+    doc["fix_waits"] = json!(["fixes#3 waits: waits for task group Invoice export (area billing)"]);
+    let text = status_text(&doc);
+    assert_eq!(
+        text,
+        format!("{plain}\nfix fixes#3 waits: waits for task group Invoice export (area billing)")
+    );
+}
+
+#[test]
 fn the_status_text_says_what_a_waiting_run_waits_on_the_environment_for() {
     use bongos_workflow::lifecycle::RunStatus;
     use bongos_workflow_model::record::{EnvWait, WaitAction};

@@ -1252,6 +1252,13 @@ async fn the_dry_run_lists_a_held_task_and_the_fix_that_waits(_cx: &mut TestAppC
             "fixes#2 waits: after Parser rework",
         ]
     );
+    assert_eq!(
+        bongos_lanes::PickExtension::fix_waits(&pulls, "p"),
+        ["fixes#2 waits: after Parser rework"]
+    );
+    assert!(bongos_lanes::PickExtension::fix_waits(&pulls, "other").is_empty());
+    pulls.set_links(false);
+    assert!(bongos_lanes::PickExtension::fix_waits(&pulls, "p").is_empty());
 }
 
 // With links on an entry that names `after_picker` is pulled before the picker all the same and
