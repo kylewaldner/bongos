@@ -23,12 +23,14 @@ pub struct Roots {
 }
 
 impl Roots {
-    /// The roots, longest first, each normalized.
+    /// The roots, longest first, each normalized. A root of `/` (a `HOME` of `/`) is dropped: it would
+    /// allow everything.
     pub fn all(&self) -> Vec<String> {
         let mut roots: Vec<String> = std::iter::once(&self.home)
             .chain(self.workspace.iter())
             .filter(|root| root.starts_with('/'))
             .map(|root| normalize_absolute(root))
+            .filter(|root| root != "/")
             .collect();
         roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
         roots
@@ -75,7 +77,7 @@ pub fn is_under(path: &str, root: &str) -> bool {
 }
 
 /// `path` with empty and `.` components dropped, keeping a leading slash.
-fn normalize_absolute(path: &str) -> String {
+pub fn normalize_absolute(path: &str) -> String {
     let rest = normalize_relative(path);
     if rest == "." {
         "/".to_string()

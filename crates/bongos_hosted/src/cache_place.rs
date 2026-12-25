@@ -8,12 +8,15 @@
 //! allowed), and makes the missing folders one level at a time with `create_dir`, checking each
 //! again as a real directory (a symlink or file that appeared in between is refused). A failed
 //! `create_dir` is a path not placed, never a panic. A half-made path is reused by the next run.
+//! A relative path is under the clone (`GITHUB_WORKSPACE`, else the current directory), which must
+//! itself lie inside a root. The check precedes the later restore, which follows whatever is on
+//! disk then; this is one job with no locks.
 //!
 //! The word runs in two places like `cache-key`: the engine host answers with the
 //! [`KeyRequest`] of the profile ([`answer_of`](crate::cache_words::answer_of)), and the calling
 //! process places the paths of the `n`-th keyed cache (the same `n` as `key-<n>`) with its own
 //! environment and file system. `placed=true` is appended to the file named by
-//! [`OUTPUT_ENV`] only when every path was placed; otherwise nothing is written, so a restore
+//! [`OUTPUT_ENV`] only when at least one path exists and every path was placed; otherwise nothing is written, so a restore
 //! that depends on it is skipped. Each refusal logs `cache `<name>`: path `<path>` refused: <why>`.
 //! Always exit 0.
 
@@ -121,12 +124,18 @@ impl Placement {
 /// Makes ready each of `paths` (an exclusion, `!path`, is skipped: it names nothing to make).
 /// Nothing is ever created outside `roots`.
 pub fn place(paths: &[String], roots: &Roots, fs: &dyn Fs) -> Placement {
+    place_in(paths, roots, None, fs)
+}
+
+/// [`place`] with the folder a relative path is under (`base`; the workspace, else the home, when
+/// `None`). A base outside every root refuses each relative path.
+pub fn place_in(paths: &[String], roots: &Roots, base: Option<&str>, fs: &dyn Fs) -> Placement {
     let mut placement = Placement::default();
     for path in paths {
         if path.trim_start().starts_with('!') {
             continue;
         }
-        match place_one(path, roots, fs) {
+        match place_one(path, roots, base, fs) {
             Ok(()) => placement.placed.push(path.clone()),
             Err(reason) => placement.refused.push((path.clone(), reason)),
         }
@@ -146,13 +155,18 @@ fn canonical_roots(roots: &Roots, fs: &dyn Fs) -> Vec<PathBuf> {
         .collect()
 }
 
-fn place_one(path: &str, roots: &Roots, fs: &dyn Fs) -> Result<(), Reason> {
+fn place_one(path: &str, roots: &Roots, base: Option<&str>, fs: &dyn Fs) -> Result<(), Reason> {
     let confined = cache_paths::confine(path, roots).map_err(Reason::Confine)?;
     // A relative path is under the clone: the workspace, else the home.
     let absolute = if confined.starts_with('/') {
         confined
     } else {
-        let base = roots.workspace.as_ref().unwrap_or(&roots.home);
+        let base = match base {
+            Some(base) if base.starts_with('/') => base,
+            Some(_) => return Err(Reason::Confine(cache_paths::Refusal::OutsideRoots)),
+            None => roots.workspace.as_ref().unwrap_or(&roots.home),
+        };
+        let base = cache_paths::normalize_absolute(base);
         let base = base.trim_end_matches('/');
         match confined.as_str() {
             "." => base.to_string(),
@@ -246,7 +260,8 @@ pub fn parse_args(args: &[String]) -> Result<(String, usize), String> {
     Ok((profile, index))
 }
 
-/// The roots of this runner from `env`: `HOME` and `RUNNER_WORKSPACE`.
+/// The roots of this runner from `env`: `HOME` and `RUNNER_WORKSPACE` (a `/` root is refused when
+/// they are compared).
 pub fn roots_of(env: &dyn Fn(&str) -> Option<String>) -> Option<Roots> {
     let home = env("HOME").filter(|home| home.starts_with('/'))?;
     let workspace = env("RUNNER_WORKSPACE").filter(|path| path.starts_with('/'));
@@ -275,7 +290,15 @@ pub fn run_cache_place(
         log("github cache-place: HOME is not set to an absolute path; nothing placed");
         return 0;
     };
-    let placement = place(&cache.paths, &roots, fs);
+    let base = env("GITHUB_WORKSPACE")
+        .filter(|path| path.starts_with('/'))
+        .or_else(|| env("PWD").filter(|path| path.starts_with('/')))
+        .or_else(|| {
+            std::env::current_dir()
+                .ok()
+                .map(|dir| dir.display().to_string())
+        });
+    let placement = place_in(&cache.paths, &roots, base.as_deref(), fs);
     for (path, reason) in &placement.refused {
         log(&format!(
             "cache `{}`: path `{path}` refused: {reason}",
@@ -283,6 +306,13 @@ pub fn run_cache_place(
         ));
     }
     if !placement.all_placed() {
+        return 0;
+    }
+    if placement.placed.is_empty() {
+        log(&format!(
+            "cache `{}`: the cache lists no paths; nothing placed",
+            cache.name
+        ));
         return 0;
     }
     match env(OUTPUT_ENV).filter(|path| !path.is_empty()) {
