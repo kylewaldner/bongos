@@ -1,0 +1,20 @@
+[package]
+name = "bongos_definitions_check"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_definitions_check.rs"
+doctest = false
+
+[dependencies]
+bongos_definitions_check_model.workspace = true
+bongos_project_repo_model.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
