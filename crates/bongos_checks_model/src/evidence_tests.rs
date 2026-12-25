@@ -4,8 +4,8 @@ use crate::decl::CheckDecl;
 use crate::effective::{Declared, Row, Source};
 use crate::evidence::{
     CheckState, Current, EvidenceRecord, Freshness, Origin, Output, Params, PartRecord, RowStatus,
-    Scope, Stale, StartedBy, TreeKind, Variant, freshness, or_accepted, records_of_task,
-    row_status, satisfied,
+    Scope, Stale, StartedBy, TreeKind, Variant, cleared_fail, cleared_node_fail, freshness,
+    or_accepted, records_of_task, row_status, satisfied,
 };
 use crate::flaky::{FlakyOutcome, TestOutcome, TestVerdict};
 use crate::verdict::{NoVerdictReason, Verdict};
@@ -1064,6 +1064,43 @@ fn a_record_of_a_project_run_satisfies_no_row() {
         status(&row, &[project, plain]),
         RowStatus::Satisfied { .. }
     ));
+}
+
+// A project run's whole failed record whose flakes all cleared clears its own node, though it
+// satisfies no task row; one run on another host's request still clears nothing.
+#[test]
+fn a_cleared_fail_of_a_project_run_clears_its_node_but_no_row() {
+    let decl = row("").decl;
+    let mut project = flaky_fail(
+        "1",
+        &["t::a", "t::b"],
+        vec![
+            known("t::a", &["r1"]),
+            flaky_test(
+                "t::b",
+                TestVerdict::FirstTime {
+                    tip: vec!["r2".to_string()],
+                    base: vec!["r3".to_string()],
+                },
+            ),
+        ],
+    );
+    project.project_run = Some("run-1".to_string());
+    assert!(!cleared_fail(&decl, &project));
+    assert!(cleared_node_fail(&decl, &project));
+
+    let mut task = project.clone();
+    task.project_run = None;
+    assert!(cleared_fail(&decl, &task));
+    assert!(cleared_node_fail(&decl, &task));
+
+    let mut branch = project;
+    branch.origin = Some(Origin {
+        request: "req-1".to_string(),
+        index: 0,
+        round: 1,
+    });
+    assert!(!cleared_node_fail(&decl, &branch));
 }
 
 #[test]

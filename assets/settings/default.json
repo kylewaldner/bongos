@@ -3557,8 +3557,9 @@
     // How many times the registry file's landing is tried again after master moved under it,
     // before the registry writer gives up.
     "flaky_land_retries": 3,
-    // Lets a run with no task run checks nodes that name a check set.
-    "project_runs": false,
+    // Lets a run with no task run checks nodes that name a check set. Set false to give a
+    // taskless checks node no verdict.
+    "project_runs": true,
   },
   "confinement": {
     // Run agent steps inside the sandbox (writes only to the job tree, scratch, declared

@@ -1,7 +1,7 @@
 //! Tests of the Checks section of a project run's view ([`crate::run_section`]): records written
 //! straight into the project's state, no check process runs.
 
-use bongos_checks_model::evidence::{EvidenceRecord, Output, StartedBy};
+use bongos_checks_model::evidence::{EvidenceRecord, Output, Params, Scope, StartedBy};
 use bongos_checks_model::flaky::{FlakyOutcome, TestOutcome, TestVerdict};
 use bongos_checks_model::verdict::Verdict;
 use bongos_workflow::{RunSection, RunSectionSource};
@@ -10,7 +10,7 @@ use gpui::{BorrowAppContext as _, Entity, TestAppContext};
 use crate::engine::ChecksEngine;
 use crate::engine_tests::World;
 use crate::evidence_store::store_record;
-use crate::project_run_tests::{PROJECT, facts};
+use crate::project_run_tests::{PROJECT, add_sets, facts};
 use crate::run_section::{ChecksRunSection, SECTION_TITLE};
 use crate::subject::run_subject;
 use crate::test_support::record;
@@ -149,6 +149,68 @@ async fn a_task_run_or_the_setting_off_shows_no_section(cx: &mut TestAppContext)
     set_project_runs(cx, true);
     *world.runs.project_run.borrow_mut() = None;
     assert_eq!(section(&world.engine, cx), None);
+}
+
+// The reruns a flaky test got come after the run they rerun for; the line is still that run's,
+// with its flake notes, and a fail its reruns cleared reads as the pass its node gave.
+#[gpui::test]
+async fn a_flaky_tests_reruns_do_not_hide_the_run_they_rerun_for(cx: &mut TestAppContext) {
+    let world = project_world(cx);
+    add_sets(&world, &DOCS_SET);
+    let failed = cleared_docs_fail();
+    let mut rerun = made("docs", "02", Verdict::Pass);
+    rerun.variant.params = Some(Params {
+        items: vec!["t_known".to_string()],
+        repeat_index: Some(0),
+        tree: None,
+        at: None,
+        flaky_rerun: true,
+    });
+    rerun.output = Output::Path("out/rerun".to_string());
+    store(&world, &[failed, rerun]);
+
+    let section = section(&world.engine, cx).unwrap();
+    assert_eq!(
+        section.lines,
+        ["docs: pass (node verify#1); flaky: known t_known; output out/docs"]
+    );
+}
+
+/// The set declaring `docs`, unscoped, at the project's master.
+const DOCS_SET: [(&str, &str); 1] = [(
+    "docs",
+    "[[check]]\nname = \"docs\"\nrun = \"checks/check-log\"\n",
+)];
+
+/// A whole unscoped fail of `docs` whose one failing test is a known flake: it clears its node.
+fn cleared_docs_fail() -> EvidenceRecord {
+    let mut failed = made("docs", "01", Verdict::Fail);
+    failed.variant.scope = Scope::Unscoped;
+    failed.failing = vec!["t_known".to_string()];
+    let mut outcome = flaky("t_known", TestVerdict::Known { reruns: Vec::new() });
+    outcome.tests[0].check = "docs".to_string();
+    failed.flaky = Some(outcome);
+    failed
+}
+
+// The page reads a fail as cleared by the node's own rule: a flaky outcome made at another pin
+// clears no node, so the fail still reads as a fail, and so does one with no declaration to read.
+#[gpui::test]
+async fn a_fail_its_node_does_not_clear_still_reads_fail(cx: &mut TestAppContext) {
+    let world = project_world(cx);
+    let failed = cleared_docs_fail();
+    store(&world, std::slice::from_ref(&failed));
+    let fail_line = "docs: fail (node verify#1); flaky: known t_known; output out/docs";
+    assert_eq!(section(&world.engine, cx).unwrap().lines, [fail_line]);
+
+    add_sets(&world, &DOCS_SET);
+    let mut other_pin = failed;
+    other_pin.id = "02".to_string();
+    if let Some(outcome) = other_pin.flaky.as_mut() {
+        outcome.pin_commit = "c0".to_string();
+    }
+    store(&world, &[other_pin]);
+    assert_eq!(section(&world.engine, cx).unwrap().lines, [fail_line]);
 }
 
 #[gpui::test]

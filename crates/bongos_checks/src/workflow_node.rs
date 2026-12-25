@@ -44,7 +44,7 @@ use std::time::Duration;
 use bongos_checks_model::bundle::{BundleOutput, EvidenceBundle, Fit};
 use bongos_checks_model::decl::{CheckDecl, FlakyPolicy};
 use bongos_checks_model::evidence::{
-    EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind, cleared_fail,
+    EvidenceRecord, Origin, Output, Params, Scope, StartedBy, TreeKind, cleared_node_fail,
 };
 use bongos_checks_model::flaky::{self, FlakeHistory, Registry};
 use bongos_checks_model::section::Live;
@@ -1493,7 +1493,8 @@ fn refused(refusal: &Refusal, set: Option<&str>) -> Launch {
 /// there was no verdict, or how many checks passed.
 ///
 /// A fail whose flaky reruns cleared it counts as a pass: a parameterized one ([`cleared_verdict`])
-/// and a whole run whose record clears (`cleared_fail`, with the check's decl in `decls`). The
+/// and a whole run whose record clears (`cleared_node_fail`, with the check's decl in `decls`,
+/// so a project run's own record clears its node though it satisfies no task row). The
 /// flaky note goes in `summary` and each cleared test in the optional `cleared` list, as
 /// `<check>: <key> (<items>)` for a parameterized run and `<check>: <key>` for a whole one.
 pub fn node_result(
@@ -1515,7 +1516,7 @@ pub fn node_result(
         result.verdict == Verdict::Fail
             && record_of(result)
                 .zip(decls.iter().find(|decl| decl.name == result.check))
-                .is_some_and(|(record, decl)| cleared_fail(decl, record))
+                .is_some_and(|(record, decl)| cleared_node_fail(decl, record))
     };
     let cleared_flags: Vec<bool> = results
         .iter()
@@ -1649,7 +1650,7 @@ pub struct Cleared {
 
 /// The cleared flakes of `record` when it is a parameterized fail whose flaky outcome clears every
 /// failing test; `None` for anything else, a whole run included (`node_result` clears a whole run
-/// itself through `cleared_fail`).
+/// itself through `cleared_node_fail`).
 pub fn cleared_verdict(record: &EvidenceRecord) -> Option<Cleared> {
     let params = record.variant.params.as_ref()?;
     let outcome = record.flaky.as_ref()?;

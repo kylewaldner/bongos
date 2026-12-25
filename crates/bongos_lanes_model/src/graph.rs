@@ -482,14 +482,16 @@ fn visit(
 // From the Work store
 // ---------------------------------------------------------------------------------------------
 
-/// Builds the view of the project whose top group has id (or slug) `project` from a Work store
-/// snapshot and the host's live facts. `None` when no project matches. A task whose `task.toml`
-/// never parsed has no id and is left out with everything under it.
+/// Builds the view of the project whose top group has id (or slug) `project`, or whose
+/// `project.toml` has id `project` (in a project the product made the two ids differ), from a
+/// Work store snapshot and the host's live facts. `None` when no project matches. A task whose
+/// `task.toml` never parsed has no id and is left out with everything under it.
 pub fn from_work_tree(tree: &WorkTree, project: &str, live: &LiveFacts) -> Option<PickGraph> {
-    let found = tree
-        .projects
-        .iter()
-        .find(|candidate| candidate.task.id() == Some(project) || candidate.slug == project)?;
+    let found = tree.projects.iter().find(|candidate| {
+        candidate.task.id() == Some(project)
+            || candidate.slug == project
+            || candidate.file.as_ref().and_then(|file| file.id.as_deref()) == Some(project)
+    })?;
     let mut tasks = Vec::new();
     let top = derive::child_order(&found.task)
         .into_iter()

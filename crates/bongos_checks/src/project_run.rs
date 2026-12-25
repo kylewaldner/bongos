@@ -144,8 +144,13 @@ impl ChecksEngine {
     /// The subject of project run `run` as a task with no tree, and the writer of its project's
     /// checks state: what freezing a branch's rate history or adopting its records needs. Its
     /// rows are the set `set` at the project's master, or with `None` every named set's checks
-    /// (the first set naming a check gives its row). Refused as [`Self::run_writer`] refuses,
-    /// and when the named set does not exist.
+    /// (the first set naming a check gives its row). Refused when the engine placed `run` in no
+    /// project repository, its project has no state store, and when the named set does not
+    /// exist. The run's project is read without the workflow engine's lock on its runs
+    /// ([`RunWorktrees::project_of_run`]): the engine asks for the freeze of a spread fan while it
+    /// holds that lock, and taking it again here would never return.
+    ///
+    /// [`RunWorktrees::project_of_run`]: crate::task_tree::RunWorktrees::project_of_run
     pub fn run_task_and_writer(
         &self,
         run: &str,
@@ -153,7 +158,13 @@ impl ChecksEngine {
         cx: &App,
     ) -> Result<(TaskChecks, Arc<StateWriter>), Refusal> {
         let subject = run_subject(run);
-        let project = self.run_project(run, &subject, cx)?;
+        let project = self
+            .runs
+            .project_of_run(run, cx)
+            .ok_or_else(|| Refusal::NotPrepared {
+                task: subject.clone(),
+                why: "it is not a placed project run".to_string(),
+            })?;
         let writer = writer_of_project(&project, subject.clone())?;
         let sets = named_sets(&master_definitions(&project));
         let rows = match set {
