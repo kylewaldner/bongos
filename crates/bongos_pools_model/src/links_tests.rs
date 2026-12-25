@@ -651,6 +651,21 @@ fn a_fix_with_no_areas_or_paths_is_unchanged() {
     );
 }
 
+// A placed item held by a group does not hold an unplaced one back, and the unplaced one goes
+// while the group is in flight.
+#[test]
+fn a_placed_fix_held_by_a_group_leaves_an_unplaced_one_pickable() {
+    let mut placed = item(1, ItemState::Open);
+    placed.areas = vec!["parser".to_string()];
+    let unplaced = item(2, ItemState::Open);
+    let plan = plan(
+        &[placed, unplaced],
+        &Groups(vec![flight(&["parser"], Some(&["a.rs"]), false)]),
+    );
+    assert!(matches!(plan.items["id-1"], ItemStanding::Waits(_)));
+    assert_eq!(plan.items["id-2"], ItemStanding::Pickable);
+}
+
 #[test]
 fn globs_match_whole_paths() {
     assert!(glob_matches("a/*.rs", "a/b.rs"));

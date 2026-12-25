@@ -3743,6 +3743,8 @@ pub(crate) struct HostedQueues {
     pub(crate) pulls: BTreeMap<String, BTreeSet<String>>,
     /// The fix lines of the last plan, for the pass's report.
     pub(crate) lines: Arc<std::sync::Mutex<Vec<String>>>,
+    /// Whether `queues.fix_scope` is on: a free fix then says whether it is placed.
+    pub(crate) fix_scope: bool,
 }
 
 impl HostedQueues {
@@ -3771,6 +3773,7 @@ impl HostedQueues {
             names,
             pulls,
             lines: Arc::default(),
+            fix_scope: false,
         }
     }
 }
@@ -3796,6 +3799,8 @@ pub(crate) struct FreeFix {
     pub(crate) id: String,
     /// When it was pushed, in unix seconds; `None` when its stamp is not a date.
     pub(crate) pushed_at: Option<u64>,
+    /// Whether the item names an area or a path (see `bongos_pools_model::scope::placed`).
+    pub(crate) placed: bool,
 }
 
 /// What the links of the read queues say for one plan.
@@ -3895,6 +3900,7 @@ pub(crate) fn queue_fixes(
                         .push(FreeFix {
                             id: item.id.clone(),
                             pushed_at,
+                            placed: bongos_pools_model::scope::placed(item),
                         });
                 }
                 if !kinds.is_empty() {
@@ -3911,12 +3917,14 @@ pub(crate) fn queue_fixes(
     fixes
 }
 
-/// The work item of a free fix: a `Fix`, aged from when it was pushed.
-pub(crate) fn free_fix_item(fix: &FreeFix) -> WorkItem {
+/// The work item of a free fix: a `Fix`, aged from when it was pushed. With `fix_scope` on it
+/// is `unplaced` when the item names no area and no path.
+pub(crate) fn free_fix_item(fix: &FreeFix, fix_scope: bool) -> WorkItem {
     WorkItem {
         id: fix.id.clone(),
         class: WorkClass::Fix,
         since: fix.pushed_at,
+        unplaced: fix_scope && !fix.placed,
         ..WorkItem::default()
     }
 }
@@ -4081,7 +4089,7 @@ pub(crate) fn hosted_explain(
                         .get(kind)
                         .into_iter()
                         .flatten()
-                        .map(free_fix_item),
+                        .map(|fix| free_fix_item(fix, queues.fix_scope)),
                 );
                 (kind.clone(), items)
             })
@@ -4309,7 +4317,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             })
             .unwrap_or_default();
         let read_queues = queue_names.read();
-        let queues = HostedQueues::new(queue_names.links, &lanes.table, &kinds);
+        let mut queues = HostedQueues::new(queue_names.links, &lanes.table, &kinds);
+        queues.fix_scope = queue_names.fix_scope;
         let fix_lines = queues.lines.clone();
         let explain = hosted_explain(
             lanes,
