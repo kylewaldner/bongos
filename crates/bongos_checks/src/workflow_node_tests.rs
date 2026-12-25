@@ -1474,3 +1474,173 @@ async fn a_project_run_node_waits_while_its_subject_has_checks_running(cx: &mut 
     assert_eq!(state(&runtime, 1).ended, Some((EndState::Succeeded, None)));
     assert_eq!(verify_result(&runtime, 1)["verdict"], "pass");
 }
+
+/// A fan-out over `split`'s `items`, whose branch runs the checks node `verify` with `with`.
+fn fan_with(with: &str) -> Definition {
+    parse(&format!(
+        r#"
+schema = 1
+name = "fan"
+start = "split"
+
+[nodes.split]
+kind = "agent"
+prompt = "split.md"
+output = {{ items = {{ type = "list", of = "text" }}, scope = {{ type = "text" }} }}
+routes = [{{ fan_out = {{ over = "items", to = "verify" }} }}]
+
+[nodes.verify]
+kind = "program"
+use = "checks"
+with = {{ {with} }}
+routes = [{{ to = "done" }}]
+
+[ends.done]
+kind = "success"
+"#
+    ))
+    .unwrap()
+}
+
+/// The state after `split` finished with items `a` and `b` and scope `billing`.
+fn split_state() -> RunState {
+    RunState {
+        finished: vec![bongos_workflow_model::record::FinishedNode {
+            key: NodeKey::new("split", 1),
+            try_number: 1,
+            result: Some(serde_json::json!({"items": ["a", "b"], "scope": "billing"})),
+            failure: None,
+            cost_usd: 0.0,
+            turns: None,
+            elapsed_ms: 0,
+            session_id: None,
+            tokens: None,
+            stop: Default::default(),
+            had_start: true,
+        }],
+        ..RunState::default()
+    }
+}
+
+/// Reads the `with` of branch `index` of `verify` in `definition` over `split_state`.
+fn read_branch(
+    definition: &Definition,
+    index: u32,
+) -> Result<crate::workflow_node::NodeJob, Failure> {
+    let state = split_state();
+    let key = NodeKey::new("verify", 1).in_branch("split", index);
+    crate::workflow_node::NodeJob::read(&bongos_workflow::BuiltinStart {
+        run: "run",
+        definition,
+        state: &state,
+        key: &key,
+        try_number: 1,
+        binding: None,
+        facts: Default::default(),
+        permit: Default::default(),
+        mode: Default::default(),
+        unattended_approvals: false,
+    })
+}
+
+#[test]
+fn a_local_checks_node_renders_node_results_and_the_item_in_its_with() {
+    let definition = fan_with(r#"item = "{{item}} {{nodes.split.scope}}""#);
+    let job = read_branch(&definition, 1).unwrap();
+    assert_eq!(job.items, Some(vec!["b billing".to_string()]));
+}
+
+#[test]
+fn a_local_checks_node_fails_on_an_unknown_name_in_its_with() {
+    let definition = fan_with(r#"item = "{{nodes.nope.x}}""#);
+    let failure = read_branch(&definition, 0).unwrap_err();
+    assert_eq!(failure.reason, FailureReason::ProgramResultInvalid);
+    assert!(
+        failure.detail.contains("`with` cannot be expanded"),
+        "{failure:?}"
+    );
+}
+
+#[test]
+fn a_local_checks_node_refuses_a_rendered_value_holding_braces() {
+    let definition = fan_with(r#"item = "{{item}}""#);
+    let mut state = split_state();
+    state.finished[0].result = Some(serde_json::json!({"items": ["{{x}}"], "scope": "s"}));
+    let key = NodeKey::new("verify", 1).in_branch("split", 0);
+    let failure = crate::workflow_node::NodeJob::read(&bongos_workflow::BuiltinStart {
+        run: "run",
+        definition: &definition,
+        state: &state,
+        key: &key,
+        try_number: 1,
+        binding: None,
+        facts: Default::default(),
+        permit: Default::default(),
+        mode: Default::default(),
+        unattended_approvals: false,
+    })
+    .unwrap_err();
+    assert!(failure.detail.contains("holds '{{'"), "{failure:?}");
+}
+
+#[test]
+fn a_local_checks_node_keeps_the_error_for_an_item_a_key_without_a_fan_out_lacks() {
+    let definition = fan_with(r#"item = "{{item}}""#);
+    let state = split_state();
+    let key = NodeKey::new("verify", 1);
+    let failure = crate::workflow_node::NodeJob::read(&bongos_workflow::BuiltinStart {
+        run: "run",
+        definition: &definition,
+        state: &state,
+        key: &key,
+        try_number: 1,
+        binding: None,
+        facts: Default::default(),
+        permit: Default::default(),
+        mode: Default::default(),
+        unattended_approvals: false,
+    })
+    .unwrap_err();
+    assert!(
+        failure
+            .detail
+            .contains("`with.item` names the fan-out item, but this key has none"),
+        "{failure:?}"
+    );
+}
+
+#[gpui::test]
+async fn a_local_render_and_a_detached_read_of_it_give_the_same_items(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new(cx, true);
+    let definition = fan_with(r#"item = "{{item}} {{nodes.split.scope}}""#);
+    let local = read_branch(&definition, 0).unwrap();
+
+    // The hosted path renders the node's `with` with the same renderer before the job is read.
+    let state = split_state();
+    let key = NodeKey::new("verify", 1).in_branch("split", 0);
+    let start = bongos_workflow::BuiltinStart {
+        run: "run",
+        definition: &definition,
+        state: &state,
+        key: &key,
+        try_number: 1,
+        binding: None,
+        facts: Default::default(),
+        permit: Default::default(),
+        mode: Default::default(),
+        unattended_approvals: false,
+    };
+    let with = bongos_workflow::builtin_nodes::render_builtin_with(
+        &start,
+        &definition.node("verify").unwrap().with,
+        Some("a"),
+    )
+    .unwrap();
+    let mut job = crate::workflow_node_detached_tests::job(&world, &world.tree, &[]);
+    job.with = with;
+    job.item = Some("a".to_string());
+    let detached = crate::workflow_node::NodeJob::read_detached(&job).unwrap();
+    assert_eq!(detached.items, local.items);
+    assert_eq!(local.items, Some(vec!["a billing".to_string()]));
+}

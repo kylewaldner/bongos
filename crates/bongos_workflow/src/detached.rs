@@ -239,7 +239,7 @@ fn scope_of(request: &DetachedNode) -> Scope {
 
 /// Whether a rendered value holds `{{`: the node runners render a value again, so a value that
 /// brings its own `{{name}}` would be read as a template there.
-fn holds_reference(value: &toml::Value) -> bool {
+pub(crate) fn holds_reference(value: &toml::Value) -> bool {
     match value {
         toml::Value::String(text) => text.contains("{{"),
         toml::Value::Array(items) => items.iter().any(holds_reference),
@@ -248,7 +248,7 @@ fn holds_reference(value: &toml::Value) -> bool {
     }
 }
 
-const BRACES_REASON: &str =
+pub(crate) const BRACES_REASON: &str =
     "a value given to the node holds '{{', which the node would read as a template";
 
 fn copy_dir(from: &Path, to: &Path) -> std::io::Result<()> {
