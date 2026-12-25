@@ -3131,6 +3131,7 @@ dependencies = [
  "bongos_emacs_model",
  "bongos_isearch_model",
  "bongos_minibuffer",
+ "bongos_search_backend",
  "buffer_diff",
  "command_palette_hooks",
  "editor",
@@ -4162,6 +4163,21 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_search_backend"
+version = "0.1.0"
+dependencies = [
+ "bongos_isearch_model",
+ "buffer_diff",
+ "futures 0.3.32",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "project",
+ "settings",
+ "util",
 ]
 
 [[package]]
