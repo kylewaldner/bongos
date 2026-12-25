@@ -6,7 +6,7 @@ use crate::evidence_tests::record;
 use crate::flaky::{
     ClassifyInput, FlakeHistory, ItemStatus, PlanInput, Registry, Rerun, RerunPlan, RerunResult,
     SliceOf, TestVerdict, WatchRow, classify, over_threshold, parse, plan_reruns, rows, signature,
-    watch_pass,
+    watch_pass, watch_result,
 };
 use crate::verdict::Verdict;
 
@@ -611,4 +611,16 @@ fn a_flaky_rerun_record_does_not_count_toward_a_watch() {
     let mut rerun = slice_pass(&["x"]);
     rerun.variant.params.as_mut().unwrap().flaky_rerun = true;
     assert!(!watch_pass(&slice, &rerun, "x"));
+}
+
+#[test]
+fn a_watched_record_failing_the_key_is_a_fail_of_the_watch() {
+    let slice = watch(Some(("review#1", "x")));
+    let mut fail = slice_pass(&["x"]);
+    fail.verdict = Verdict::Fail;
+    fail.failing = keys(&["x"]);
+    assert_eq!(watch_result(&slice, &fail, "x"), Some(RerunResult::Fail));
+    assert!(!watch_pass(&slice, &fail, "x"));
+    fail.check = "smoke".to_string();
+    assert_eq!(watch_result(&slice, &fail, "x"), None, "another check");
 }

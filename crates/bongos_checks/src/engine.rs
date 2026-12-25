@@ -1347,6 +1347,9 @@ impl ChecksEngine {
             check: check.to_string(),
             verdict: verdict.clone(),
         });
+        // A project run's pass may count toward closing a flaky test's item.
+        let writer = self.active.get(task_id).map(|run| run.writer.clone());
+        self.flaky_count_project_run(task_id, writer, cx);
     }
 }
 
