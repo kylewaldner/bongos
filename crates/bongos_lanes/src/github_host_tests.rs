@@ -4260,3 +4260,29 @@ mod alerts_after_pass {
         assert_eq!(store.get(&alerts_key()), None);
     }
 }
+
+mod run_live {
+    use bongos_workflow_model::record::{EndState, RunState};
+    use gpui::TestAppContext;
+
+    use crate::github_host::{run_is_live, state_is_live};
+
+    // The answer of `github run-live` is read from the run's state: live with a state and no end,
+    // not live once it ended, not live when the engine does not know the run.
+    #[test]
+    fn a_run_is_live_until_it_ends_and_an_unknown_run_is_not() {
+        let live = RunState::default();
+        let ended = RunState {
+            ended: Some((EndState::Failed, None)),
+            ..RunState::default()
+        };
+        assert!(state_is_live(Some(&live)));
+        assert!(!state_is_live(Some(&ended)));
+        assert!(!state_is_live(None));
+    }
+
+    #[gpui::test]
+    fn with_no_engine_a_run_is_not_live(cx: &mut TestAppContext) {
+        assert!(!cx.update(|cx| run_is_live("run-1", cx)));
+    }
+}

@@ -30,6 +30,7 @@ use std::rc::Rc;
 use bongos_pools_model::On;
 use bongos_pools_model::decl::RunResult;
 use bongos_workflow::{RunStatus, WorkflowEvent};
+use bongos_workflow_model::FailureReason;
 use gpui::{App, Task};
 
 use crate::queues::{
@@ -111,7 +112,12 @@ impl Triggers {
         }
         self.settle_consumed(run, state, cx);
         if state == RunStatus::Failed {
-            self.file_failed_run(run, cx);
+            self.file_failed_run(run, None, cx);
+        } else if state == RunStatus::Cancelled
+            && self.0.parts.engine.cancel_reason(run) == Some(FailureReason::JobTimeLimit)
+        {
+            // A cancel at the job's deadline is the time-limit stop the run ended with.
+            self.file_failed_run(run, Some(FailureReason::JobTimeLimit.to_string()), cx);
         }
         if matches!(state, RunStatus::Succeeded | RunStatus::Failed) {
             self.fire_run_ended(run, state, cx);
@@ -140,7 +146,8 @@ impl Triggers {
     /// holds a lane claim (this engine is a lane job) is left to the lane's give-back. The gate is
     /// read here, and the filing runs on the background executor: a sink over a remote authority
     /// blocks on its queue, which must not happen on this thread. A failure is logged there.
-    fn file_failed_run(&self, run: &str, cx: &mut App) {
+    /// `failure` is the failure to file when the engine holds none for the run (a cancel).
+    fn file_failed_run(&self, run: &str, failure: Option<String>, cx: &mut App) {
         let Some(source) = self.0.stop_gate.borrow().clone() else {
             return;
         };
@@ -152,11 +159,11 @@ impl Triggers {
             run: run.to_string(),
             workflow: engine.run_workflow(run),
             task: None,
-            failure: engine.run_failure(run),
+            failure: engine.run_failure(run).or(failure),
             trigger,
             lane_claimed: self.hosted_role() == crate::HostedRole::Lane,
             hosted_run: (self.hosted_role() != crate::HostedRole::Unhosted)
-                .then(|| std::env::var(bongos_hosted_model::note::RUN_ID_ENV).ok())
+                .then(|| self.0.hosted_run.borrow().clone())
                 .flatten(),
             time_limits: false,
             tests: Vec::new(),

@@ -358,6 +358,7 @@ fn the_window_and_the_word_agree_on_one_read() {
     );
     let loaded = Loaded {
         enabled: true,
+        run_reporting: false,
         hosted: fixture.hosted.clone(),
         plan,
         options: PresenceOptions::default(),

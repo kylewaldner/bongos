@@ -567,6 +567,7 @@ impl PoolsParticipant {
             triggers.set_hosted_role(crate::HostedRole::from_value(
                 std::env::var(crate::HOSTED_ROLE_VARIABLE).ok().as_deref(),
             ));
+            triggers.set_hosted_run(std::env::var(bongos_hosted_model::note::RUN_ID_ENV).ok());
             triggers
         });
         Some((book, make))

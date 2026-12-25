@@ -1456,8 +1456,12 @@ enum Command {
     },
     /// A read mode of the app binary, whatever holds the writer.
     Read(Vec<String>),
-    /// Cancels a workflow run in the live writer; with none, nothing is changed.
-    CancelRun(String),
+    /// Cancels a workflow run in the live writer; with none, nothing is changed. `end` is the
+    /// word of why the run ends (`job-time-limit`); `None` is a plain cancel.
+    CancelRun {
+        run: String,
+        end: Option<String>,
+    },
 }
 
 /// What an extension command does with no process holding the writer.
@@ -2007,11 +2011,18 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             outcome
         }
         Command::Read(args) => read_outcome(env, project, &args),
-        Command::CancelRun(run) => match writer {
+        Command::CancelRun { run, end } => match writer {
             Some(writer) => send(
                 env,
                 &writer,
-                host_command("workflow", "cancel", json!({ "run": run })),
+                host_command(
+                    "workflow",
+                    "cancel",
+                    match end {
+                        Some(end) => json!({ "run": run, "end": end }),
+                        None => json!({ "run": run }),
+                    },
+                ),
                 |reply| message_of(&reply),
             ),
             None => Outcome::fail(
