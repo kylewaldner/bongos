@@ -156,9 +156,10 @@ pub fn toggle_choice(
     path: &SettingPath,
     choice: &Choice,
     on: bool,
+    default: Option<&Value>,
     cx: &mut App,
 ) {
-    let mut items = match file.read(cx).draft.effective(path, None) {
+    let mut items = match file.read(cx).draft.effective(path, default) {
         Some(Value::Array(items)) => items,
         _ => Vec::new(),
     };
@@ -286,12 +287,14 @@ fn render_value(
                 Some(Value::Array(items)) => items.iter().collect(),
                 _ => Vec::new(),
             };
+            let default = row.current.clone();
             let mut list = v_flex().gap_1();
             for (index, choice) in choices.iter().enumerate() {
                 let on = selected.contains(&&Value::String(choice.value.clone()));
                 let file = file.clone();
                 let path = path.clone();
                 let choice_for_click = choice.clone();
+                let default = default.clone();
                 list = list.child(
                     Checkbox::new(
                         SharedString::from(format!("{id}-{index}")),
@@ -308,6 +311,7 @@ fn render_value(
                             &path,
                             &choice_for_click,
                             *state == ToggleState::Selected,
+                            default.as_ref(),
                             cx,
                         );
                     }),
@@ -510,6 +514,8 @@ pub(crate) fn input_editor(
         let control = control.clone();
         let file = file.clone();
         let path = row.path.clone();
+        // The default an unset row shows: putting it into the editor is not an edit.
+        let shown_default = row.value.is_none().then(|| row.current.clone()).flatten();
         move |window, cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_text(shown, window, cx);
@@ -521,6 +527,12 @@ pub(crate) fn input_editor(
                 let text = editor.text(cx);
                 let current = crate::nested::current_value(&file.read(cx).draft, &path);
                 if text == input_text(current.as_ref()) {
+                    return;
+                }
+                if current.is_none()
+                    && shown_default.is_some()
+                    && text == input_text(shown_default.as_ref())
+                {
                     return;
                 }
                 let _ = apply_input(&file, &path, &control, &text, cx);

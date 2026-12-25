@@ -215,7 +215,10 @@ fn row_display(
         // What `controls::can_reset` asks, without parsing the file again.
         can_reset: value.is_some(),
         restart: spec.meta.restart,
-        current: value.clone(),
+        current: value.clone().or_else(|| match &spec.default {
+            DefaultShown::Value(default) => Some(default.clone()),
+            DefaultShown::Follows(_) | DefaultShown::Missing => None,
+        }),
         label: spec.label.clone(),
         description: spec.description.clone(),
         default_text: value.is_none().then(|| DEFAULT_TEXT.to_string()),
