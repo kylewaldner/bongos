@@ -354,16 +354,6 @@ pub(crate) struct BuiltinInput<'a> {
     pub(crate) authority_enabled: bool,
 }
 
-/// The files under `definitions/` the amending checks of `registry` may write.
-fn stamp_paths(registry: &CheckRegistry) -> Vec<String> {
-    registry
-        .amending
-        .iter()
-        .flat_map(|check| check.stamp_paths())
-        .map(|path| path.as_str().to_string())
-        .collect()
-}
-
 /// The paths under `definitions/` check 1 allows besides the known ones: the stamp files of the
 /// amending checks and the folders of `rules`.
 fn allowed_extra(stamp_paths: &[String], rules: &DefinitionRuleSet) -> Vec<String> {
@@ -422,12 +412,12 @@ pub(crate) fn schema_check(tree: &TreeFacts, registry: &CheckRegistry) -> Vec<Pr
         tree.paths(),
         tree.files.clone(),
         &rules,
-        &stamp_paths(registry),
+        &rules.stamp_paths(),
     );
     if let Ok(definitions) = &tree.definitions
         && let Some(project) = &definitions.project
     {
-        let amending: Vec<&str> = registry.amending.iter().map(|check| check.name()).collect();
+        let amending: Vec<&str> = rules.amending_names().collect();
         problems.extend(landing_declaration_problems(project, &amending));
         problems.extend(approval_policy_problems(project));
         problems.extend(crate::declared_checks::entry_problems(

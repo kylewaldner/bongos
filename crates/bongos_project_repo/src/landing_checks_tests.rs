@@ -746,3 +746,87 @@ fn a_folder_missing_from_the_rule_set_is_refused_by_the_file_list_form() {
         ]
     );
 }
+
+/// The fixture project's definitions with `extra` appended to `project.toml`.
+fn definitions_with_project_extra(extra: &str) -> Vec<(bongos_project_repo_model::RelPath, Vec<u8>)> {
+    crate::test_support::fixture_definitions()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with("project.toml") || path.ends_with("task.toml"))
+        .map(|(path, text)| {
+            let text = if path == "project.toml" {
+                format!("{text}{extra}")
+            } else {
+                text
+            };
+            (
+                bongos_project_repo_model::RelPath::new(path).unwrap(),
+                text.into_bytes(),
+            )
+        })
+        .collect()
+}
+
+const UNKNOWN_KIND_ENTRIES: &str = "\n[[landing.checks]]\nname = \"lint\"\nrun = { nope = \"x\" }\n\n[[landing.checks]]\nname = \"ghost\"\n";
+
+#[test]
+fn the_file_list_form_of_the_entry_check_equals_the_registry_form() {
+    let files = definitions_with_project_extra(UNKNOWN_KIND_ENTRIES);
+    let registry = CheckRegistry::default();
+    let tree = bongos_project_repo_model::DefinitionTree::parse_files(files.clone()).unwrap();
+    let from_registry = crate::declared_checks::entry_problems(tree.project.as_ref(), &registry);
+    let from_files =
+        crate::entry_problems_in_files(&files, &registry.definition_rule_set());
+    let shown: Vec<String> = from_registry.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        vec![
+            "project.toml: landing check lint: unknown check kind nope".to_string(),
+            "project.toml: landing check ghost: names no check bongos knows and has no run"
+                .to_string(),
+        ]
+    );
+    assert_eq!(from_files, from_registry);
+}
+
+#[test]
+fn a_landing_check_entry_with_an_unknown_kind_is_refused_by_the_rule_set() {
+    let files = definitions_with_project_extra(UNKNOWN_KIND_ENTRIES);
+    let mut rules = DefinitionRuleSet::new();
+    rules.add_check_name("ghost");
+    let problems = crate::entry_problems_in_files(&files, &rules);
+    let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        vec!["project.toml: landing check lint: unknown check kind nope".to_string()]
+    );
+}
+
+#[test]
+fn the_stamp_paths_of_amending_checks_in_the_rule_set_are_admitted() {
+    let tree = rule_tree();
+    let stamp = bongos_project_repo_model::RelPath::new("notes/stamp.json").unwrap();
+    let mut rules = DefinitionRuleSet::new();
+    rules.add_amending("stamper", &[stamp]);
+    let paths = || tree.paths().chain(["definitions/notes/stamp.json"]);
+    let without = schema_check_files(paths(), tree.files.clone(), &[], &rules, &[]);
+    assert!(
+        without
+            .iter()
+            .any(|problem| problem.path == "notes/stamp.json"),
+        "{without:?}"
+    );
+    assert_eq!(rules.stamp_paths(), vec!["notes/stamp.json".to_string()]);
+    let admitted = schema_check_files(
+        paths(),
+        tree.files.clone(),
+        &[],
+        &rules,
+        &rules.stamp_paths(),
+    );
+    assert!(
+        admitted
+            .iter()
+            .all(|problem| problem.path != "notes/stamp.json"),
+        "{admitted:?}"
+    );
+}
