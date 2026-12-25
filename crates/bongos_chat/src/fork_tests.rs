@@ -14,8 +14,8 @@ use bongos_chat_model::{
 use gpui::TestAppContext;
 
 use crate::commands_tests::{
-    add_tasks, answer, command_window, dispatch, has_modal, records_in, show_chat, shown,
-    toast_shown,
+    add_tasks, answer, command_window, dispatch, has_modal, install_waiting_shell_env,
+    ready_shell_state, records_in, show_chat, shown, toast_shown,
 };
 use crate::fork::{ForkRequest, ForkTarget, Forked, fork_chat, fork_label};
 use crate::runtime_tests::{Harness, STARTUP, claude_caps, codex_caps, harness, wait_for, write};
@@ -124,6 +124,28 @@ fn runtime_file(h: &Harness, id: &str, name: &str) -> String {
 
 fn spec_scope(h: &Harness) -> PathBuf {
     h.root.join("projects/billing/tasks/spec")
+}
+
+#[gpui::test]
+async fn test_a_fork_before_the_probe_answers_waits_for_it(cx: &mut TestAppContext) {
+    let environment = install_waiting_shell_env(cx);
+    let h = ready(cx).await;
+    let source = source(&h, Agent::Claude, cx, |_| {}).await;
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    // The environment settles: a probe round starts, and its processes have not answered yet.
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(&h), cx)
+    });
+    assert!(health.read_with(cx, |health, _| health.is_probing()));
+
+    let mut asked = request(&source, ForkTarget::SameScope);
+    asked.caps = None;
+    let projects = vec![h.project.clone()];
+    let result = cx
+        .update(|cx| fork_chat(asked, projects, cx))
+        .await
+        .map(|forked| forked.chat_id);
+    assert!(result.is_ok(), "{result:?}");
 }
 
 #[gpui::test]

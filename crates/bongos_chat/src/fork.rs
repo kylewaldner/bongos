@@ -41,11 +41,13 @@ use crate::commands::{
     chat_name, chats_on, discard_unstarted, list_types, local_projects, show_when_indexed,
     shown_chat, snapshot,
 };
+use crate::health::wait_for_probe;
 use crate::launch::extension_section;
 use crate::scope::{IMPLEMENT_TYPE, resolve_scope};
 use crate::send::show_toast;
 use crate::{
-    ChatHealth, ChatRuntime, ChatsSettings, LaunchRequest, SendError, fix_not_probed, task_facts,
+    ChatHealth, ChatRuntime, ChatsSettings, HealthState, LaunchRequest, SendError, fix_not_probed,
+    task_facts,
 };
 
 /// How deep under Codex's sessions directory its session files are (`YYYY/MM/DD`).
@@ -129,6 +131,24 @@ pub(crate) fn fork_chat(
     projects: Vec<Entity<Project>>,
     cx: &mut App,
 ) -> Task<Result<Forked, String>> {
+    // The launch needs the capabilities the probe reads: wait for it instead of refusing.
+    match ChatHealth::global(cx) {
+        Some(health) if request.caps.is_none() && !health.read(cx).is_settled() => {
+            let settled = wait_for_probe(&health, cx);
+            cx.spawn(async move |cx| {
+                settled.await;
+                cx.update(|cx| fork_chat_now(request, projects, cx)).await
+            })
+        }
+        _ => fork_chat_now(request, projects, cx),
+    }
+}
+
+fn fork_chat_now(
+    request: ForkRequest,
+    projects: Vec<Entity<Project>>,
+    cx: &mut App,
+) -> Task<Result<Forked, String>> {
     if !ChatsSettings::get_global(cx).enabled {
         return Task::ready(Err(SendError::Off.to_string()));
     }
@@ -151,7 +171,14 @@ pub(crate) fn fork_chat(
         ChatHealth::global(cx).and_then(|health| health.read(cx).health(agent).chat_caps.clone())
     });
     let Some(caps) = caps else {
-        return Task::ready(Err(fix_not_probed(agent)));
+        // A CLI that is not there is said to be missing, not "not checked yet".
+        let not_found = ChatHealth::global(cx)
+            .map(|health| health.read(cx).health(agent).clone())
+            .filter(|health| health.state == HealthState::NotFound);
+        return Task::ready(Err(match not_found {
+            Some(health) => health.fix,
+            None => fix_not_probed(agent),
+        }));
     };
     let tree = match snapshot(cx) {
         Ok(tree) => tree,

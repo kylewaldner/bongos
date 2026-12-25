@@ -10,6 +10,7 @@ use bongos_workflow_model::{Event, Limits, NodeKey, SpreadLimit, parse, replay};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
+use crate::builtin_nodes::NodeSubject;
 use crate::fan_placement::{
     self, Adopt, FanNews, FanPlacement, FanSpec, Placed, set_spread_limit, static_check,
 };
@@ -1756,6 +1757,39 @@ fn an_unsized_fan_keeps_the_local_width_unclamped() {
 }
 
 #[test]
+fn a_local_auto_fan_result_holds_its_items_under_the_over_name() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let text = auto("min_width = 2, max_width = 8");
+    let limits = Limits {
+        fan_out_width: 4,
+        ..Limits::default()
+    };
+    let mut runtime = Runtime::new(limits, runner());
+    runtime.add(spec(temp.path(), &text)).unwrap();
+    settle(&mut runtime);
+    let events = events(&runtime);
+    let width = chosen(&events)[0];
+    let state = replay(&events);
+    let split = NodeKey::new("split", 1);
+    let result = state
+        .finished
+        .iter()
+        .rev()
+        .filter(|finished| finished.key == split && finished.succeeded())
+        .find_map(|finished| finished.result.clone())
+        .unwrap();
+    let expected = bongos_workflow_model::scheduler::auto_fan_values(width);
+    assert_eq!(result["items"], Value::Array(expected.clone()));
+    // The same items a hosted placement carries.
+    let definition = parse(&text).unwrap();
+    assert_eq!(
+        fan_placement::items_of(&definition, &state, &split),
+        expected
+    );
+}
+
+#[test]
 fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
@@ -1963,15 +1997,15 @@ fn a_placed_checks_fan_carries_its_base_branch_and_the_history_frozen_once_per_n
     let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
     runtime.set_fan_out_checks(true);
     runtime.bind(RUN, based_binding(temp.path()));
-    let mut asked: Vec<(String, Option<String>, String, toml::Table)> = Vec::new();
+    let mut asked: Vec<(String, NodeSubject, String, toml::Table)> = Vec::new();
     for _ in 0..8 {
         runtime.tick_with(&mut |program: &str,
-                                task: Option<&str>,
+                                subject: &NodeSubject,
                                 node: &str,
                                 with: &toml::Table| {
             asked.push((
                 program.to_string(),
-                task.map(str::to_string),
+                subject.clone(),
                 node.to_string(),
                 with.clone(),
             ));
@@ -1991,9 +2025,15 @@ fn a_placed_checks_fan_carries_its_base_branch_and_the_history_frozen_once_per_n
     );
     // One distinct checks node, three branches: one freeze.
     assert_eq!(asked.len(), 1);
-    let (program, task, node, with) = &asked[0];
+    let (program, subject, node, with) = &asked[0];
     assert_eq!(program, "checks");
-    assert_eq!(task.as_deref(), Some("task"));
+    assert_eq!(
+        subject,
+        &NodeSubject {
+            run: RUN.to_string(),
+            task: Some("task".to_string()),
+        }
+    );
     assert_eq!(node, "each");
     assert_eq!(with.get("checks"), Some(&toml::Value::from(vec!["unit"])));
 }
@@ -2007,7 +2047,7 @@ fn a_checks_fan_whose_freeze_fails_is_kept_naming_the_node() {
     runtime.set_fan_out_checks(true);
     runtime.bind(RUN, based_binding(temp.path()));
     for _ in 0..8 {
-        runtime.tick_with(&mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+        runtime.tick_with(&mut |_: &str, _: &NodeSubject, _: &str, _: &toml::Table| {
             Err("the task has no checks state".to_string())
         });
     }
@@ -2080,7 +2120,7 @@ fn the_tick_after_graph_edits_end_freezes_a_placed_fan() {
             RUN,
             &split,
             refused(),
-            &mut |_: &str, _: Option<&str>, _: &str, _: &toml::Table| {
+            &mut |_: &str, _: &NodeSubject, _: &str, _: &toml::Table| {
                 Ok(Some("[history]\n".to_string()))
             },
         );
@@ -2133,7 +2173,7 @@ impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
 
     fn freeze(
         &self,
-        _task: Option<&str>,
+        _subject: &NodeSubject,
         _node: &str,
         _with: &toml::Table,
         _cx: &mut gpui::App,
@@ -2144,7 +2184,7 @@ impl crate::builtin_nodes::DetachedBuiltin for PanickingFreeze {
     fn adopt(
         &self,
         _key: &NodeKey,
-        _task: Option<&str>,
+        _subject: &NodeSubject,
         _bundle: &str,
         _cx: &mut gpui::App,
     ) -> gpui::Task<Result<Value, String>> {
@@ -2177,4 +2217,240 @@ fn a_fan_whose_freeze_panics_in_the_app_is_kept_naming_the_node(cx: &mut gpui::T
     );
     assert!(placement.seam().specs.is_empty());
     assert_eq!(started_each(&runtime), keys());
+}
+
+/// A detached built-in that records the subject it is frozen for.
+#[derive(Default)]
+struct RecordingFreeze {
+    subjects: Mutex<Vec<NodeSubject>>,
+}
+
+impl crate::builtin_nodes::DetachedBuiltin for Arc<RecordingFreeze> {
+    fn run(
+        &self,
+        _job: crate::builtin_nodes::DetachedBuiltinJob,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<crate::builtin_nodes::DetachedBuiltinOutcome> {
+        unreachable!("only frozen")
+    }
+
+    fn freeze(
+        &self,
+        subject: &NodeSubject,
+        _node: &str,
+        _with: &toml::Table,
+        _cx: &mut gpui::App,
+    ) -> Result<Option<String>, String> {
+        self.subjects.lock().unwrap().push(subject.clone());
+        Ok(Some("[history]\n".to_string()))
+    }
+
+    fn adopt(
+        &self,
+        _key: &NodeKey,
+        _subject: &NodeSubject,
+        _bundle: &str,
+        _cx: &mut gpui::App,
+    ) -> gpui::Task<Result<Value, String>> {
+        unreachable!("only frozen")
+    }
+}
+
+#[gpui::test]
+fn the_app_freezes_a_detached_builtin_for_the_run_and_its_task(cx: &mut gpui::TestAppContext) {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = runtime(temp.path(), &checks_spread(), Some(&placement));
+    runtime.set_fan_out_checks(true);
+    runtime.bind(RUN, based_binding(temp.path()));
+    let recording = Arc::new(RecordingFreeze::default());
+    cx.update(|cx| {
+        crate::builtin_nodes::BuiltinNodes::register_detached(
+            "checks",
+            Arc::new(recording.clone()),
+            cx,
+        );
+        for _ in 0..8 {
+            runtime.tick_with(&mut crate::engine::app_freeze(cx));
+        }
+    });
+
+    assert_eq!(
+        *recording.subjects.lock().unwrap(),
+        vec![NodeSubject {
+            run: RUN.to_string(),
+            task: Some("task".to_string()),
+        }]
+    );
+    assert_eq!(placement.seam().specs.len(), 1);
+}
+
+/// [`frozen_binding`] as a run with no task is bound: no task, the base its start named in its
+/// checkout's branch, the project's slug as its checkout's, and `repository` the declared
+/// repository its tree resolved to (or why there is none).
+fn project_binding(root: &Path, repository: Result<String, String>) -> crate::runtime::RunBinding {
+    let mut binding = frozen_binding(root);
+    binding.task_id = String::new();
+    binding.checkout.slug = "app-project".to_string();
+    binding.checkout.branch = Some("main".to_string());
+    binding.setup.repositories = Vec::new();
+    binding.setup.project_repository = Some(repository);
+    binding
+}
+
+/// The spec of the program spread `split` of [`frozen_state`] under `binding`.
+fn program_spec(binding: &crate::runtime::RunBinding) -> Result<FanSpec, String> {
+    let definition = parse(&program_spread()).unwrap();
+    fan_placement::spec_for(
+        RUN,
+        &definition,
+        Some(binding),
+        &frozen_state(),
+        &NodeKey::new("split", 1),
+        &keys(),
+        true,
+    )
+}
+
+/// The fans `binding`'s run would be offered for adoption after a reload, with `split` placed.
+fn adopted_under(binding: &crate::runtime::RunBinding) -> Vec<Adopt> {
+    let placed = Event::FanPlaced {
+        fan: NodeKey::new("split", 1),
+        request: "req-1".to_string(),
+        keys: keys(),
+    };
+    let state = replay(&[Event::Created, placed.clone()]);
+    fan_placement::adoptions(RUN, &[placed], Some(binding), &state)
+}
+
+#[test]
+fn a_project_runs_spec_carries_its_base_and_its_declared_repository_and_adoption_agrees() {
+    let temp = TempDir::new().unwrap();
+    let binding = project_binding(temp.path(), Ok("app".to_string()));
+    let spec = program_spec(&binding).unwrap();
+    assert_eq!(spec.base_branch, "main");
+    assert_eq!(spec.repository, "app");
+    assert_eq!(spec.task_id, "");
+    let adopted = adopted_under(&binding);
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].repository, "app");
+}
+
+#[test]
+fn a_project_run_with_no_declared_repository_keeps_its_fan_and_never_names_its_slug() {
+    let temp = TempDir::new().unwrap();
+    let binding = project_binding(
+        temp.path(),
+        Err(fan_placement::NO_DECLARED_REPOSITORY.to_string()),
+    );
+    assert_eq!(
+        program_spec(&binding).unwrap_err(),
+        "no declared repository matches the run's tree"
+    );
+    let adopted = adopted_under(&binding);
+    assert_eq!(adopted.len(), 1);
+    assert_eq!(adopted[0].repository, "");
+    assert_ne!(adopted[0].repository, binding.checkout.slug);
+}
+
+#[test]
+fn an_auto_fan_of_a_project_run_with_no_declared_repository_keeps_the_local_width_unasked() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    runtime.bind(
+        RUN,
+        project_binding(
+            temp.path(),
+            Err(fan_placement::NO_DECLARED_REPOSITORY.to_string()),
+        ),
+    );
+    settle(&mut runtime);
+    assert_eq!(chosen(&events(&runtime)), vec![8]);
+    assert!(placement.seam().asks.is_empty(), "the seam is never asked");
+}
+
+#[test]
+fn a_task_runs_spec_keeps_its_repository_and_its_tasks_base() {
+    let temp = TempDir::new().unwrap();
+    let mut binding = based_binding(temp.path());
+    assert_eq!(binding.setup.project_repository, None);
+    let spec = program_spec(&binding).unwrap();
+    // The base of its task file, never its checkout's branch.
+    assert_eq!(spec.base_branch, "main");
+    assert_eq!(spec.task_branch, "feature/parser");
+    assert_eq!(spec.repository, binding.checkout.slug);
+    binding.setup.repositories = vec!["app".to_string(), "docs".to_string()];
+    let spec = program_spec(&binding).unwrap();
+    assert_eq!(spec.repository, "app");
+    assert_eq!(adopted_under(&binding)[0].repository, "app");
+}
+
+#[test]
+fn a_run_with_no_task_names_the_declared_repository_of_its_tree() {
+    use bongos_workflow_model::record::RunTreeRecord;
+    use std::path::PathBuf;
+
+    let app = PathBuf::from("/repos/app");
+    let docs = PathBuf::from("/repos/docs");
+    let other = PathBuf::from("/repos/other");
+    let checkouts = vec![
+        ("docs".to_string(), docs.clone()),
+        ("app".to_string(), app.clone()),
+    ];
+    let names = |names: &[&str]| -> Vec<String> { names.iter().map(|n| n.to_string()).collect() };
+    let on = |repo: &Path| RunTreeRecord::Repository {
+        repo: repo.to_path_buf(),
+        base: "main".to_string(),
+        merge_into: None,
+    };
+    let none = || Err(fan_placement::NO_DECLARED_REPOSITORY.to_string());
+    let of = |tree: Option<&RunTreeRecord>, declared: &[&str], checkouts: &[(String, PathBuf)]| {
+        fan_placement::declared_repository_of(tree, &names(declared), checkouts)
+    };
+
+    // A repository tree takes the entry at its path, whichever the project declares first.
+    assert_eq!(
+        of(Some(&on(&app)), &["docs", "app"], &checkouts),
+        Ok("app".to_string())
+    );
+    assert_eq!(
+        of(Some(&on(&docs)), &["docs", "app"], &checkouts),
+        Ok("docs".to_string())
+    );
+    // At no entry's path: the lone declared repository, else no match.
+    assert_eq!(
+        of(Some(&on(&other)), &["app"], &checkouts),
+        Ok("app".to_string())
+    );
+    assert_eq!(of(Some(&on(&other)), &[], &[]), none());
+    // Several declared and none at its path: refused, naming the path.
+    let refused = of(Some(&on(&other)), &["docs", "app"], &checkouts).unwrap_err();
+    assert!(refused.contains("/repos/other"), "{refused}");
+    assert_ne!(refused, fan_placement::NO_DECLARED_REPOSITORY);
+
+    // A tree with no repository takes only the lone declared repository, never a path match.
+    let existing = RunTreeRecord::Existing { path: app.clone() };
+    let lane = RunTreeRecord::Lane {
+        path: app,
+        run_dir: PathBuf::from("/lanes/one/run"),
+    };
+    for tree in [
+        Some(&existing),
+        Some(&lane),
+        Some(&RunTreeRecord::Work),
+        None,
+    ] {
+        assert_eq!(
+            of(tree, &["app"], &checkouts),
+            Ok("app".to_string()),
+            "{tree:?}"
+        );
+        assert_eq!(of(tree, &["docs", "app"], &checkouts), none(), "{tree:?}");
+        assert_eq!(of(tree, &[], &checkouts), none(), "{tree:?}");
+    }
 }

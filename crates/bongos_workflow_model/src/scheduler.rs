@@ -232,6 +232,8 @@ pub enum Command {
         spread: bool,
         /// The work the fan sizes by, when it has `size`.
         work: Option<Work>,
+        /// The route's `over` name the items are written under.
+        over: String,
     },
     /// Hold the run on `key` (`Held`): a checks node gave no verdict and nothing routes it. The
     /// run then waits for a resume, which reruns the key.
@@ -345,6 +347,7 @@ pub struct WidthAsk {
     pub local: u32,
     pub spread: bool,
     pub work: Option<Work>,
+    pub over: String,
 }
 
 impl Plan {
@@ -463,6 +466,7 @@ pub fn step(
             local: ask.local,
             spread: ask.spread,
             work: ask.work,
+            over: ask.over.clone(),
         }));
         // A spread's keys wait for its placement or its keep: they get no start in this step.
         let spreading: BTreeSet<&NodeKey> =
@@ -1082,6 +1086,22 @@ impl<'a> Walk<'a> {
         if let Value::Object(result) = &mut value {
             result.retain(|name, _| !name.starts_with(schema::ENGINE_FIELD_PREFIX));
         }
+        // The chosen width of an auto fan wrote its items (objects) under `over` in the result
+        // (`FanWidthChosen`): they are not what the node's schema types, and an auto fan reads no
+        // items from the typed result, so the schema sees an empty list there.
+        if self.state.fan_widths.contains_key(key)
+            && let Value::Object(result) = &mut value
+        {
+            for fan_out in node
+                .routes
+                .iter()
+                .filter_map(|route| route.fan_out.as_ref())
+            {
+                if fan_out.width == Some(Width::Auto) && result.contains_key(&fan_out.over) {
+                    result.insert(fan_out.over.clone(), Value::Array(Vec::new()));
+                }
+            }
+        }
         let typed = match schema::check(&node.schema, &value) {
             Ok(typed) => typed,
             Err(detail) => {
@@ -1280,6 +1300,7 @@ impl<'a> Walk<'a> {
                         count: size_count(typed.get(size)),
                         per_branch: fan_out.min_per_branch.unwrap_or(1),
                     }),
+                    over: fan_out.over.clone(),
                 };
                 self.push(&chain.scope, Item::Width(ask));
                 return;

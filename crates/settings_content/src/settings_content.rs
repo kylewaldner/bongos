@@ -3068,6 +3068,10 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: 3
     pub flaky_land_retries: Option<u32>,
+    /// Lets a run with no task run checks nodes that name a check set.
+    ///
+    /// Default: true
+    pub project_runs: Option<bool>,
 }
 
 /// Where the review panes sit.

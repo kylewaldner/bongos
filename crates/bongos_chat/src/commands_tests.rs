@@ -940,6 +940,144 @@ async fn resume_never_prompted(
         .collect()
 }
 
+/// Writes a closed, never-prompted Claude chat for `h` and waits for it in the index. Returns its id.
+async fn closed_claude_chat(h: &Harness, cx: &mut TestAppContext) -> String {
+    let request = h.request(Agent::Claude, "plan");
+    let id = request.record.id.clone();
+    let mut record = request.record.clone();
+    record.prompted = false;
+    record.session_id = Some(NEVER_PROMPTED_SESSION.to_string());
+    write_record(&request.record_path, &record).unwrap();
+    cx.update(|cx| ChatRuntime::set_global(h.runtime.clone(), cx));
+    wait_for(cx, "the chat in the index", STARTUP, |cx| {
+        h.store.read_with(cx, |store, _| store.find(&id).is_some())
+    })
+    .await;
+    id
+}
+
+/// Installs a shell environment that is still being captured. Do it before the harness.
+pub(super) fn install_waiting_shell_env(
+    cx: &mut TestAppContext,
+) -> Entity<bongos_shell_env::ShellEnvironment> {
+    use bongos_shell_env::{EnvStatus, ShellEnvState, ShellEnvironment};
+    let waiting = ShellEnvState {
+        generation: 1,
+        status: EnvStatus::Waiting,
+        shell: None,
+        path: Vec::new(),
+        vars: Arc::new(Default::default()),
+    };
+    cx.update(|cx| ShellEnvironment::for_test(waiting, cx))
+}
+
+/// The captured environment: the fake CLIs on the `PATH`, and the variables the harness gives them.
+pub(super) fn ready_shell_state(h: &Harness) -> bongos_shell_env::ShellEnvState {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("test-fixtures");
+    // A captured PATH is a whole one: the fakes are scripts that need `dirname` and the like.
+    let path = format!(
+        "{}:{}",
+        fixtures.to_string_lossy(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    bongos_shell_env::ShellEnvState {
+        generation: 1,
+        status: bongos_shell_env::EnvStatus::Ready,
+        shell: None,
+        path: Vec::new(),
+        vars: Arc::new(
+            [
+                ("PATH".to_string(), path),
+                (
+                    "FAKE_CLI_LOG".to_string(),
+                    h.log.to_string_lossy().into_owned(),
+                ),
+                (
+                    "FAKE_CLI_HOME".to_string(),
+                    h.home.to_string_lossy().into_owned(),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+    }
+}
+
+#[gpui::test]
+async fn test_resume_before_the_probe_answers_waits_for_it(cx: &mut TestAppContext) {
+    let environment = install_waiting_shell_env(cx);
+    let h = harness(cx, true, 60, &[]).await;
+    let id = closed_claude_chat(&h, cx).await;
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    // The environment settles: a probe round starts, and its processes have not answered yet.
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(&h), cx)
+    });
+    assert!(health.read_with(cx, |health, _| health.is_probing()));
+
+    let projects = vec![h.project.clone()];
+    let resumed = cx.update(|cx| resume_chat(&id, projects, cx));
+    let result = resumed.await;
+    assert!(result.is_ok(), "{result:?}");
+    wait_for(cx, "the fake to start", STARTUP, |_| {
+        h.log_lines("claude").iter().any(|line| line == "start")
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn test_resume_while_the_shell_environment_is_captured_waits_for_it(cx: &mut TestAppContext) {
+    let environment = install_waiting_shell_env(cx);
+    let h = harness(cx, true, 60, &[]).await;
+    let id = closed_claude_chat(&h, cx).await;
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    assert_eq!(health.read_with(cx, |health, _| health.stats().rounds), 0);
+
+    let projects = vec![h.project.clone()];
+    let resumed = cx.update(|cx| resume_chat(&id, projects, cx));
+    cx.run_until_parked();
+    environment.update(cx, |environment, cx| {
+        environment.set_state(ready_shell_state(&h), cx)
+    });
+    let result = resumed.await;
+    assert!(result.is_ok(), "{result:?}");
+}
+
+#[gpui::test]
+async fn test_resume_with_a_missing_cli_says_it_was_not_found(cx: &mut TestAppContext) {
+    let h = harness(cx, true, 60, &[]).await;
+    wait_for_probe(cx).await;
+    let missing = h.base.join("no-such-claude");
+    cx.update(|cx| {
+        SettingsStore::update_global(cx, |store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |content| {
+                let agents = content
+                    .chats
+                    .get_or_insert_default()
+                    .agents
+                    .get_or_insert_default();
+                agents.claude.get_or_insert_default().command =
+                    Some(missing.to_string_lossy().into_owned());
+            });
+        });
+    });
+    let health = cx.update(|cx| crate::ChatHealth::global(cx).unwrap());
+    wait_for(cx, "claude not found", STARTUP, |cx| {
+        health.read_with(cx, |health, _| {
+            health.health(Agent::Claude).state == HealthState::NotFound
+        })
+    })
+    .await;
+    let id = closed_claude_chat(&h, cx).await;
+    let projects = vec![h.project.clone()];
+    let error = cx
+        .update(|cx| resume_chat(&id, projects, cx))
+        .await
+        .unwrap_err();
+    assert!(error.contains("was not found"), "{error}");
+    assert!(!error.contains("not checked yet"), "{error}");
+}
+
 const NEVER_PROMPTED_SESSION: &str = "8c1e4f8a-0000-4000-8000-000000000003";
 
 fn transcript_of(h: &Harness, session: &str) {

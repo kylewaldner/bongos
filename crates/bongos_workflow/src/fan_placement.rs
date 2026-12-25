@@ -42,6 +42,7 @@ use serde_json::Value;
 
 pub use bongos_workflow_model::SpreadLimit;
 
+use crate::builtin_nodes::NodeSubject;
 use crate::dispatch_agent::object_result;
 use crate::lifecycle::{RUN_FILE, definition_copy_dir};
 use crate::reports::QUESTION_FIELD;
@@ -104,6 +105,7 @@ pub struct FanSpec {
     /// The task's branch (the branch its checkout is on); empty for a run with no binding.
     pub task_branch: String,
     /// The task's primary repository (the first of its repositories), else its checkout's slug;
+    /// for a run with no task the declared repository its tree is in ([`declared_repository_of`]);
     /// empty for a run with no binding.
     pub repository: String,
     /// The task's base branch (its `base`); empty when it names none or the run has no binding.
@@ -279,7 +281,11 @@ pub(crate) fn adoptions(
             branch: binding
                 .map(|binding| binding.worktree.branch.clone())
                 .unwrap_or_default(),
-            repository: binding.map(repository_of).unwrap_or_default(),
+            // A fan placed under a repository is adopted under the same one: the binding keeps
+            // what placement read.
+            repository: binding
+                .and_then(|binding| repository_of(binding).ok())
+                .unwrap_or_default(),
         })
         .collect()
 }
@@ -291,19 +297,70 @@ fn attempt_of(binding: Option<&RunBinding>) -> u32 {
         .unwrap_or(1)
 }
 
-/// The task's primary repository (the first of its repositories), else its checkout's slug.
-pub(crate) fn repository_of(binding: &RunBinding) -> String {
-    binding
+/// The code repository the run's hosted branches clone: for a run with no task, the declared
+/// repository its binding resolved ([`RunSetup::project_repository`]), or why there is none, so
+/// its fan stays here; for a task run its primary repository (the first of its repositories),
+/// else its checkout's slug.
+///
+/// [`RunSetup::project_repository`]: crate::runtime::RunSetup::project_repository
+pub(crate) fn repository_of(binding: &RunBinding) -> Result<String, String> {
+    if let Some(resolved) = &binding.setup.project_repository {
+        return resolved.clone();
+    }
+    Ok(binding
         .setup
         .repositories
         .first()
         .cloned()
-        .unwrap_or_else(|| binding.checkout.slug.clone())
+        .unwrap_or_else(|| binding.checkout.slug.clone()))
+}
+
+/// Why the fan of a run with no task stays here when no declared repository matches its tree.
+pub const NO_DECLARED_REPOSITORY: &str = "no declared repository matches the run's tree";
+
+/// The declared code repository a run with no task in `tree` works in, which its hosted
+/// branches clone: for a repository tree, the entry of `checkouts` (`work.repositories`, each
+/// name with its expanded path) whose path is the tree's `repo`; else, and for any tree with no
+/// `repo`, the project's only repository of `declared` when it declares exactly one. With no
+/// match the reason is [`NO_DECLARED_REPOSITORY`], never the project's slug; a repository tree
+/// of a project that declares several, none at its path, is refused naming the path.
+pub(crate) fn declared_repository_of(
+    tree: Option<&bongos_workflow_model::record::RunTreeRecord>,
+    declared: &[String],
+    checkouts: &[(String, std::path::PathBuf)],
+) -> Result<String, String> {
+    use bongos_workflow_model::record::RunTreeRecord;
+    let single = || match declared {
+        [only] => Ok(only.clone()),
+        _ => Err(NO_DECLARED_REPOSITORY.to_string()),
+    };
+    let Some(RunTreeRecord::Repository { repo, .. }) = tree else {
+        return single();
+    };
+    let wanted = crate::lifecycle::resolved(repo);
+    if let Some((name, _)) = checkouts
+        .iter()
+        .find(|(_, path)| path == repo || crate::lifecycle::resolved(path) == wanted)
+    {
+        return Ok(name.clone());
+    }
+    if declared.len() > 1 {
+        return Err(format!(
+            "the run's repository {} is none of the project's declared repositories ({})",
+            repo.display(),
+            declared.join(", ")
+        ));
+    }
+    single()
 }
 
 /// The base branch of the run's task: the `base` of its file as the work tree joined it, else
-/// of the `task.toml` in its directory; empty when it names none or the file is not read.
+/// of the `task.toml` in its directory; empty when it names none or the file is not read. A run
+/// with no task has the base its start named, in its checkout's branch.
 fn base_branch_of(binding: &RunBinding) -> String {
+    if binding.setup.project_repository.is_some() {
+        return binding.checkout.branch.clone().unwrap_or_default();
+    }
     let base = match &binding.setup.task_source {
         Some(source) => source.file.base.clone(),
         None => {
@@ -468,6 +525,7 @@ pub(crate) fn spec_for(
         .and_then(|binding| std::fs::read_to_string(binding.run_dir.join(RUN_FILE)).ok())
         .and_then(|text| RunToml::parse(&text).ok());
     let attempt = attempt_of(binding);
+    let repository = binding.map(repository_of).transpose()?.unwrap_or_default();
     Ok(FanSpec {
         run: run.to_string(),
         attempt,
@@ -495,7 +553,7 @@ pub(crate) fn spec_for(
         branch: branch.run_branch,
         task_id: branch.task_id,
         task_branch: branch.branch,
-        repository: binding.map(repository_of).unwrap_or_default(),
+        repository,
         base_branch: binding.map(base_branch_of).unwrap_or_default(),
         frozen: BTreeMap::new(),
         started_by: binding
@@ -677,18 +735,18 @@ fn freeze(
 }
 
 /// Freezes what the branches of a detached built-in node need before they are placed: given the
-/// node's program (its `use`), the run's task, the node and its `with`, the answer of that
+/// node's program (its `use`), the run and its task, the node and its `with`, the answer of that
 /// program's [`crate::builtin_nodes::DetachedBuiltin::freeze`].
 pub type Freeze<'a> =
-    dyn FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + 'a;
+    dyn FnMut(&str, &NodeSubject, &str, &toml::Table) -> Result<Option<String>, String> + 'a;
 
 /// A [`Freeze`] for a runtime ticked with no app to freeze in: a node running one of the
 /// `detached` built-ins cannot be frozen, so its fan stays here rather than being placed with
 /// nothing frozen; a node running any other program freezes nothing.
 pub fn freeze_without_app(
     detached: &BTreeSet<String>,
-) -> impl FnMut(&str, Option<&str>, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
-    move |program, _task, _node, _with| {
+) -> impl FnMut(&str, &NodeSubject, &str, &toml::Table) -> Result<Option<String>, String> + '_ {
+    move |program, _subject, _node, _with| {
         if detached.contains(program) {
             Err(format!(
                 "'{program}' is a detached built-in and there is no app to freeze it in"
@@ -707,7 +765,10 @@ pub fn frozen_of(
     spec: &FanSpec,
     freeze: &mut Freeze,
 ) -> Result<BTreeMap<String, String>, String> {
-    let task = Some(spec.task_id.as_str()).filter(|task| !task.is_empty());
+    let subject = NodeSubject {
+        run: spec.run.clone(),
+        task: Some(spec.task_id.clone()).filter(|task| !task.is_empty()),
+    };
     let mut frozen = BTreeMap::new();
     let mut asked: Vec<&str> = Vec::new();
     for name in &spec.nodes {
@@ -721,7 +782,7 @@ pub fn frozen_of(
         let Some(program) = node.program() else {
             continue;
         };
-        match freeze(program, task, name, &node.with) {
+        match freeze(program, &subject, name, &node.with) {
             Ok(Some(text)) => {
                 frozen.insert(name.clone(), text);
             }

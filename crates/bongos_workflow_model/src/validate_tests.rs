@@ -1121,6 +1121,7 @@ fn checks_with_keys_are_checked() {
         r#"with = { checks = ["tests"], items = ["a", "b"], item = "{{item}}", repeat = 1, tree = "base" }"#,
     ));
     assert_no_errors(&checks_with(""));
+    assert_no_errors(&checks_with(r#"with = { set = "merge" }"#));
     for (with, message) in [
         (
             r#"with = { flavor = "red" }"#,
@@ -1139,6 +1140,7 @@ fn checks_with_keys_are_checked() {
             "`with.items` must be a list of text",
         ),
         (r#"with = { item = 3 }"#, "`with.item` must be text"),
+        (r#"with = { set = 3 }"#, "`with.set` must be text"),
         (
             r#"with = { repeat = 0 }"#,
             "`with.repeat` must be a positive integer",

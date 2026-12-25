@@ -253,6 +253,11 @@ pub struct RunSetup {
     /// run's record keeps it (`RunToml::repos`): where the `merge` node merges each of them. Empty
     /// for a lane run, whose further repositories were started branch-only.
     pub repos: Vec<record::RepoTree>,
+    /// For a run with no task, the declared code repository its hosted branches clone, resolved
+    /// from its tree, the project's repositories and `work.repositories` when the run was bound
+    /// ([`crate::fan_placement::declared_repository_of`]), or why there is none. Placement and
+    /// adoption on reload both read it. `None` for a task run.
+    pub project_repository: Option<Result<String, String>>,
     /// What the run's gates are matched on against the project's `[[gates]]` rules; `None` when
     /// the run's record was not read, and then every gate asks.
     pub gate: Option<GateFacts>,
@@ -3145,7 +3150,8 @@ impl<R: Runner> Runtime<R> {
                 local,
                 spread,
                 work,
-            } => self.choose_width(index, fan, (min, max, local), spread, work),
+                over,
+            } => self.choose_width(index, fan, (min, max, local), spread, work, over),
         }
         (true, true)
     }
@@ -3160,23 +3166,26 @@ impl<R: Runner> Runtime<R> {
         bounds: (u32, u32, u32),
         spread: bool,
         work: Option<Work>,
+        over: String,
     ) {
         let (min, max, local) = bounds;
         let asked = if spread && !self.draining && self.fan_placement.is_some() {
             let run = &self.runs[index];
             let id = run.id.clone();
-            let repository = run
-                .binding
-                .as_ref()
-                .map(fan_placement::repository_of)
-                .unwrap_or_default();
-            self.fan_placement.as_mut().and_then(|placement| {
-                // A placement that fails leaves the fan at its local width.
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    placement.auto_width(&id, &repository, min, max)
-                }))
-                .ok()
-                .flatten()
+            // A run whose repository does not resolve keeps its fan here at the local width.
+            let repository = match run.binding.as_ref() {
+                Some(binding) => fan_placement::repository_of(binding).ok(),
+                None => Some(String::new()),
+            };
+            repository.and_then(|repository| {
+                self.fan_placement.as_mut().and_then(|placement| {
+                    // A placement that fails leaves the fan at its local width.
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        placement.auto_width(&id, &repository, min, max)
+                    }))
+                    .ok()
+                    .flatten()
+                })
             })
         } else {
             None
@@ -3186,7 +3195,11 @@ impl<R: Runner> Runtime<R> {
             None => Budget::Local(local),
         };
         let width = fan_width(min, max, budget, work);
-        self.runs[index].append(Event::FanWidthChosen { fan, width });
+        self.runs[index].append(Event::FanWidthChosen {
+            fan,
+            width,
+            over: Some(over),
+        });
     }
 
     /// Offers the spread `fan` of run `index` (branch keys `keys`) to the placement: placed, its

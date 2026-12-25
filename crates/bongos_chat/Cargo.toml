@@ -49,6 +49,7 @@ bongos_chat_engine = { workspace = true, features = ["test-support"] }
 bongos_emacs.workspace = true
 bongos_minibuffer.workspace = true
 bongos_navigation.workspace = true
+bongos_shell_env = { workspace = true, features = ["test-support"] }
 bongos_window = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }

@@ -31,7 +31,7 @@ use crate::pools::CheckPoolsRegistry;
 use crate::pools_tests::{FakeClock, FakePool};
 use crate::settings::TaskChecksSettings;
 use crate::task_source::{TaskChecks, TaskSource, effective_set_in};
-use crate::task_tree::{RunWorktrees, TaskTree};
+use crate::task_tree::{ProjectRunTree, RunWorktrees, TaskTree};
 use crate::test_support::{
     commit_everything, definition_toml, fixture_project, init_git_repo, write_file,
 };
@@ -69,6 +69,8 @@ pub(crate) struct FakeSource {
     tasks: RefCell<std::collections::BTreeMap<String, TaskChecks>>,
     /// Whether the tasks' project is open by its id ([`World::open_project`]); off, none is.
     open: Cell<bool>,
+    /// The open project repository of each project task ([`World::open_project_task`]).
+    project_tasks: RefCell<std::collections::BTreeMap<String, ProjectRepo>>,
 }
 
 impl TaskSource for FakeSource {
@@ -93,6 +95,10 @@ impl TaskSource for FakeSource {
             .take(1)
             .collect()
     }
+
+    fn project_of_task(&self, task_id: &str, _: &gpui::App) -> Option<ProjectRepo> {
+        self.project_tasks.borrow().get(task_id).cloned()
+    }
 }
 
 /// The workflow engine's answers, set by the test; it is only ever asked.
@@ -103,6 +109,14 @@ pub(crate) struct FakeRuns {
     asked: Cell<u32>,
     /// The worktree of every fan-out branch.
     pub(crate) branch: RefCell<Option<PathBuf>>,
+    /// What every project run works on.
+    pub(crate) project_run: RefCell<Option<ProjectRunTree>>,
+    /// The project repository the engine placed every run in.
+    pub(crate) placed: RefCell<Option<ProjectRepo>>,
+    /// The task every run works on when set, in place of `l1`: `Some(None)` is no task.
+    pub(crate) task: RefCell<Option<Option<String>>>,
+    /// The workflow every run runs, when set.
+    pub(crate) workflow: RefCell<Option<String>>,
 }
 
 impl RunWorktrees for FakeRuns {
@@ -115,13 +129,28 @@ impl RunWorktrees for FakeRuns {
         self.ended.borrow().clone()
     }
 
-    /// Every workflow run works on the task `l1`.
+    /// Every workflow run works on the task `l1`, unless the test set another answer.
     fn task_of(&self, _: &str, _: &gpui::App) -> Option<String> {
-        Some(TASK.to_string())
+        self.task
+            .borrow()
+            .clone()
+            .unwrap_or_else(|| Some(TASK.to_string()))
     }
 
     fn branch_worktree(&self, _: &str, _: &str, _: u32, _: &gpui::App) -> Option<PathBuf> {
         self.branch.borrow().clone()
+    }
+
+    fn project_run(&self, _: &str, _: &gpui::App) -> Option<ProjectRunTree> {
+        self.project_run.borrow().clone()
+    }
+
+    fn project_of_run(&self, _: &str, _: &gpui::App) -> Option<ProjectRepo> {
+        self.placed.borrow().clone()
+    }
+
+    fn workflow_of(&self, _: &str, _: &gpui::App) -> Option<String> {
+        self.workflow.borrow().clone()
     }
 }
 
@@ -331,6 +360,16 @@ impl World {
     /// reads its master's registry and lands its changes there.
     pub(crate) fn open_project(&self) {
         self.source.open.set(true);
+    }
+
+    /// Opens the world's project as the repository of project task `task_id`, and the one the
+    /// engine placed every run in.
+    pub(crate) fn open_project_task(&self, task_id: &str) {
+        self.source
+            .project_tasks
+            .borrow_mut()
+            .insert(task_id.to_string(), self.repo.clone());
+        *self.runs.placed.borrow_mut() = Some(self.repo.clone());
     }
 
     /// Changes what the engine knows of task `l1`.
@@ -1691,8 +1730,10 @@ pub(crate) fn owed_in(cx: &mut TestAppContext, writer: &StateWriter) -> Recordin
         group: None,
         task: TASK.to_string(),
         run: None,
+        run_name: None,
         evidence: "earlier".to_string(),
         earlier: Vec::new(),
+        earlier_labels: Default::default(),
         first_time: false,
         note: None,
         queue: Some("fixes".to_string()),
