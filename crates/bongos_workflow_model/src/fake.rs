@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::definition::Definition;
 use crate::failure::{Failure, FailureReason};
+use crate::fan_width::{Budget, fan_width};
 use crate::record::{EndState, Event, NodeKey, RunState, next_try, replay};
 use crate::scheduler::{self, Command, Limits};
 
@@ -221,9 +222,16 @@ impl FakeRunner {
                 failure: failure.clone(),
                 note: None,
             }),
-            Command::ChooseWidth { fan, local, .. } => self.events.push(Event::FanWidthChosen {
+            Command::ChooseWidth {
+                fan,
+                min,
+                max,
+                local,
+                work,
+                ..
+            } => self.events.push(Event::FanWidthChosen {
                 fan: fan.clone(),
-                width: *local,
+                width: fan_width(*min, *max, Budget::Local(*local), *work),
             }),
             // There is nowhere to place a spread: it is kept, and its keys start here.
             Command::Spread { fan, .. } => self.events.push(Event::FanKept {

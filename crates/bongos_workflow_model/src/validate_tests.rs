@@ -2088,11 +2088,6 @@ fn fan_out_size_refusals() {
         "fan_out = ",
         "fan_out.min_per_branch must be at least 1",
     );
-    let valid_for_later = auto_text("spread = true, max_width = 4, size = \"items\"");
-    assert_error(
-        &valid_for_later,
-        Some("plan"),
-        "fan_out = ",
-        "sized fans are not in effect yet",
-    );
+    let sized = auto_text("spread = true, max_width = 4, size = \"items\", min_per_branch = 2");
+    assert_no_errors(&sized);
 }

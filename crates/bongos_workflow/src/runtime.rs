@@ -72,9 +72,10 @@ use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::state_doc::FrozenBranch;
 use bongos_workflow_model::unsandboxed::{self, Mode, Permit};
 use bongos_workflow_model::{
-    CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event, Failure,
-    FailureReason, LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait, Reply,
-    ResumeWhy, RunState, StopOptions, Tokens, WaitAction, WaitKey, record, replay, scheduler,
+    Budget, CannotArrive, ClearedBy, Command, DeferredStart, Definition, EnvEdit, EnvWait, Event,
+    Failure, FailureReason, LaneRef, Limits, NodeKey, PrereqCleared, PrereqReport, PrereqWait,
+    Reply, ResumeWhy, RunState, StopOptions, Tokens, WaitAction, WaitKey, Work, fan_width, record,
+    replay, scheduler,
 };
 use futures::channel::oneshot;
 use serde_json::Value;
@@ -3143,7 +3144,8 @@ impl<R: Runner> Runtime<R> {
                 max,
                 local,
                 spread,
-            } => self.choose_width(index, fan, (min, max, local), spread),
+                work,
+            } => self.choose_width(index, fan, (min, max, local), spread, work),
         }
         (true, true)
     }
@@ -3151,7 +3153,14 @@ impl<R: Runner> Runtime<R> {
     /// Chooses the width of the auto fan `fan` of run `index` once and records it
     /// (`FanWidthChosen`): the placement's answer when the fan spreads and a placement is set,
     /// else `local` (`min(max_width, workflows.fan_out_width)`). `bounds` is `(min, max, local)`.
-    fn choose_width(&mut self, index: usize, fan: NodeKey, bounds: (u32, u32, u32), spread: bool) {
+    fn choose_width(
+        &mut self,
+        index: usize,
+        fan: NodeKey,
+        bounds: (u32, u32, u32),
+        spread: bool,
+        work: Option<Work>,
+    ) {
         let (min, max, local) = bounds;
         let asked = if spread && !self.draining && self.fan_placement.is_some() {
             let run = &self.runs[index];
@@ -3172,10 +3181,11 @@ impl<R: Runner> Runtime<R> {
         } else {
             None
         };
-        let width = match asked {
-            Some(width) => fan_placement::clamp_width(width, min, max),
-            None => local,
+        let budget = match asked {
+            Some(free) => Budget::Free(free),
+            None => Budget::Local(local),
         };
+        let width = fan_width(min, max, budget, work);
         self.runs[index].append(Event::FanWidthChosen { fan, width });
     }
 

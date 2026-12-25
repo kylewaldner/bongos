@@ -61,6 +61,7 @@ use crate::definition::{
     Target, Width,
 };
 use crate::failure::{Failure, FailureReason};
+use crate::fan_width::Work;
 use crate::record::{EndState, NodeKey, RunState};
 use crate::schema::{self, TypedResult, TypedValue};
 
@@ -229,6 +230,8 @@ pub enum Command {
         local: u32,
         /// Whether the route spreads, so a placement may answer.
         spread: bool,
+        /// The work the fan sizes by, when it has `size`.
+        work: Option<Work>,
     },
     /// Hold the run on `key` (`Held`): a checks node gave no verdict and nothing routes it. The
     /// run then waits for a resume, which reruns the key.
@@ -341,6 +344,7 @@ pub struct WidthAsk {
     pub max: u32,
     pub local: u32,
     pub spread: bool,
+    pub work: Option<Work>,
 }
 
 impl Plan {
@@ -458,6 +462,7 @@ pub fn step(
             max: ask.max,
             local: ask.local,
             spread: ask.spread,
+            work: ask.work,
         }));
         // A spread's keys wait for its placement or its keep: they get no start in this step.
         let spreading: BTreeSet<&NodeKey> =
@@ -1271,6 +1276,10 @@ impl<'a> Walk<'a> {
                     max,
                     local: max.min(self.limits.fan_out_width),
                     spread: fan_out.spread,
+                    work: fan_out.size.as_ref().map(|size| Work {
+                        count: size_count(typed.get(size)),
+                        per_branch: fan_out.min_per_branch.unwrap_or(1),
+                    }),
                 };
                 self.push(&chain.scope, Item::Width(ask));
                 return;
@@ -1691,4 +1700,17 @@ pub fn auto_fan_values(width: u32) -> Vec<Value> {
     (1..=width)
         .map(|shard| serde_json::json!({ "shard": shard, "of": width }))
         .collect()
+}
+
+/// The count a sizing field gives: a list's length, a whole non-negative number itself.
+fn size_count(value: Option<&TypedValue>) -> Option<u64> {
+    match value? {
+        TypedValue::List(items) => Some(items.len() as u64),
+        TypedValue::Number(number)
+            if number.is_finite() && *number >= 0.0 && number.fract() == 0.0 =>
+        {
+            Some(*number as u64)
+        }
+        _ => None,
+    }
 }
