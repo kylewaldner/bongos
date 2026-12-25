@@ -4782,3 +4782,254 @@ mod alerts_after_pass {
         assert_eq!(store.get(&alerts_key()), None);
     }
 }
+
+// The changed-file record a give-back writes for a pushed task: the names its branch changed
+// since its merge base with `main`, under `hosted/changed-<task>`, only with the records on.
+mod changed_records {
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use bongos_hosted_model::changed::{ChangedRecord, MAX_CHANGED_FILES, changed_key};
+    use bongos_project_repo_model::authority::{EngineId, RetryPolicy};
+    use bongos_work_engine::branch_sync::SyncTarget;
+    use gpui::TestAppContext;
+    use tempfile::TempDir;
+
+    use crate::github_host::{
+        changed_records_on, record_changed_over, set_changed_records, write_changed_record,
+    };
+    use crate::lane_tree_tests::git;
+    use crate::remote_claims::{ExecutorWaiter, RemoteAuthority};
+    use crate::remote_claims_tests::FakeRemote;
+    use crate::test_support::InstantWaiter;
+
+    const TASK: &str = "t1";
+    const BRANCH: &str = "work/t1";
+
+    /// A checkout whose `main` has one commit and whose task branch adds `files` on top, each
+    /// in its own temp dir.
+    struct Checkout {
+        _temp: TempDir,
+        path: PathBuf,
+        head: String,
+    }
+
+    impl Checkout {
+        fn new(files: &[String]) -> Self {
+            let temp = TempDir::new().unwrap();
+            let path = temp.path().canonicalize().unwrap();
+            git(&path, &["init", "-q", "-b", "main"]);
+            std::fs::write(path.join("README"), "one\n").unwrap();
+            git(&path, &["add", "README"]);
+            git(&path, &["commit", "-q", "-m", "one"]);
+            git(&path, &["checkout", "-q", "-b", BRANCH]);
+            for file in files {
+                let at = path.join(file);
+                std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+                std::fs::write(at, format!("{file}\n")).unwrap();
+            }
+            std::fs::write(path.join("README"), "two\n").unwrap();
+            git(&path, &["add", "-A"]);
+            git(&path, &["commit", "-q", "-m", "two"]);
+            let head = git(&path, &["rev-parse", "HEAD"]);
+            Self {
+                _temp: temp,
+                path,
+                head,
+            }
+        }
+
+        fn target(&self) -> SyncTarget {
+            SyncTarget::new("app", &self.path)
+        }
+    }
+
+    fn names(count: usize) -> Vec<String> {
+        (0..count)
+            .map(|index| format!("src/f{index:05}.rs"))
+            .collect()
+    }
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy {
+            max: 5,
+            base_delay: std::time::Duration::from_millis(10),
+            max_delay: std::time::Duration::from_millis(40),
+        }
+    }
+
+    fn write(remote: &FakeRemote, target: &SyncTarget) -> Result<bool, String> {
+        write_changed_record(
+            remote,
+            retry(),
+            &InstantWaiter::default(),
+            TASK,
+            target,
+            BRANCH,
+            None,
+        )
+    }
+
+    fn record(remote: &FakeRemote) -> Option<ChangedRecord> {
+        remote
+            .body(&changed_key(TASK))
+            .map(|body| ChangedRecord::parse(&body).unwrap())
+    }
+
+    fn over(
+        remote: &Arc<FakeRemote>,
+        target: SyncTarget,
+        on: bool,
+        cx: &TestAppContext,
+    ) -> Result<bool, String> {
+        let authority = RemoteAuthority {
+            engine: EngineId::new("hosted-changed-1").unwrap(),
+            state: remote.clone(),
+            retry: retry(),
+        };
+        record_changed_over(
+            authority,
+            TASK,
+            target,
+            BRANCH,
+            on,
+            ExecutorWaiter::new(cx.executor()),
+        )
+    }
+
+    fn not_a_repository() -> (TempDir, PathBuf) {
+        let temp = TempDir::new().unwrap();
+        let path = temp.path().join("missing");
+        (temp, path)
+    }
+
+    fn assert_nothing_written(remote: &FakeRemote) {
+        assert_eq!(remote.body(&changed_key(TASK)), None);
+        assert!(remote.swaps.lock().is_empty());
+    }
+
+    #[gpui::test]
+    fn changed_a_give_back_after_a_push_writes_the_record(cx: &mut TestAppContext) {
+        let checkout = Checkout::new(&["src/a.rs".to_string(), "docs/b.md".to_string()]);
+        let remote = Arc::new(FakeRemote::default());
+        assert_eq!(over(&remote, checkout.target(), true, cx), Ok(true));
+        let record = record(&remote).unwrap();
+        assert_eq!(record.task, TASK);
+        assert_eq!(record.head, checkout.head);
+        assert_eq!(record.files, ["README", "docs/b.md", "src/a.rs"]);
+        assert!(!record.truncated);
+        // The first record is made where none was.
+        assert_eq!(remote.swaps.lock()[0][0].expected, None);
+        // A second give-back at the same head finds the same record and writes nothing.
+        assert_eq!(over(&remote, checkout.target(), true, cx), Ok(false));
+        assert_eq!(remote.swaps.lock().len(), 1);
+    }
+
+    #[gpui::test]
+    fn changed_a_newer_push_replaces_the_record_at_the_version_read(cx: &mut TestAppContext) {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = Arc::new(FakeRemote::default());
+        remote.put(
+            changed_key(TASK),
+            ChangedRecord::new(TASK, "old", ["x".to_string()])
+                .to_body()
+                .unwrap(),
+        );
+        let swaps_before = remote.swaps.lock().len();
+        assert_eq!(over(&remote, checkout.target(), true, cx), Ok(true));
+        assert_eq!(record(&remote).unwrap().head, checkout.head);
+        let swaps = remote.swaps.lock();
+        assert_eq!(swaps.len(), swaps_before + 1);
+        assert!(swaps.last().unwrap()[0].expected.is_some());
+    }
+
+    #[gpui::test]
+    fn changed_records_off_write_nothing(cx: &mut TestAppContext) {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = Arc::new(FakeRemote::default());
+        assert_eq!(over(&remote, checkout.target(), false, cx), Ok(false));
+        assert_nothing_written(&remote);
+        assert_eq!(*remote.reads.lock(), 0);
+    }
+
+    #[gpui::test]
+    fn changed_the_hook_unset_reads_as_off_and_set_says_what_it_answers(cx: &mut TestAppContext) {
+        assert!(!cx.update(|cx| changed_records_on(cx)));
+        for on in [true, false] {
+            cx.update(|cx| set_changed_records(std::rc::Rc::new(move |_| on), cx));
+            assert_eq!(cx.update(|cx| changed_records_on(cx)), on);
+        }
+    }
+
+    #[test]
+    fn changed_past_the_cap_the_record_is_truncated() {
+        let checkout = Checkout::new(&names(MAX_CHANGED_FILES + 1));
+        let remote = FakeRemote::default();
+        assert_eq!(write(&remote, &checkout.target()), Ok(true));
+        let record = record(&remote).unwrap();
+        // 2,001 new names and the changed README: the first 2,000 in order are kept.
+        assert_eq!(record.files.len(), MAX_CHANGED_FILES);
+        assert!(record.truncated);
+        assert_eq!(record.files[0], "README");
+        assert_eq!(record.files.last().unwrap(), "src/f01998.rs");
+    }
+
+    #[test]
+    fn changed_a_failed_diff_is_an_error_and_writes_nothing() {
+        let remote = FakeRemote::default();
+        let (_temp, missing) = not_a_repository();
+        let error = write(&remote, &SyncTarget::new("app", &missing)).unwrap_err();
+        assert!(
+            error.starts_with("the changed names could not be listed"),
+            "{error}"
+        );
+        assert_nothing_written(&remote);
+
+        let checkout = Checkout::new(&[]);
+        let error = write_changed_record(
+            &remote,
+            retry(),
+            &InstantWaiter::default(),
+            TASK,
+            &checkout.target(),
+            "no-such-branch",
+            None,
+        )
+        .unwrap_err();
+        assert!(error.contains("no-such-branch"), "{error}");
+        assert_nothing_written(&remote);
+    }
+
+    #[test]
+    fn changed_a_failed_write_is_an_error() {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = FakeRemote::default();
+        *remote.unreachable.lock() = true;
+        let error = write(&remote, &checkout.target()).unwrap_err();
+        assert!(error.contains("cannot be reached"), "{error}");
+        assert_eq!(remote.swaps.lock().len(), 1, "not tried again");
+    }
+
+    #[test]
+    fn changed_a_lost_swap_rereads_once_and_tries_once_more() {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = FakeRemote::default();
+        *remote.contend.lock() = 1;
+        assert_eq!(write(&remote, &checkout.target()), Ok(true));
+        assert_eq!(remote.swaps.lock().len(), 2);
+        assert_eq!(*remote.reads.lock(), 2);
+        assert!(record(&remote).is_some());
+    }
+
+    #[test]
+    fn changed_a_second_lost_swap_is_the_error_with_no_third_try() {
+        let checkout = Checkout::new(&["src/a.rs".to_string()]);
+        let remote = FakeRemote::default();
+        *remote.contend.lock() = 2;
+        let error = write(&remote, &checkout.target()).unwrap_err();
+        assert!(error.contains("state contention"), "{error}");
+        assert_eq!(remote.swaps.lock().len(), 2);
+        assert_eq!(*remote.reads.lock(), 2);
+        assert_eq!(record(&remote), None);
+    }
+}

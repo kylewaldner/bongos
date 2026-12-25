@@ -853,6 +853,12 @@ pub fn install(cx: &mut App) {
         std::rc::Rc::new(|table, kinds, healing, cx| pass_queue_names(table, kinds, healing, cx)),
         cx,
     );
+    bongos_lanes::github_host::set_changed_records(std::rc::Rc::new(changed_records), cx);
+}
+
+/// Whether a give-back writes the changed-file records of the tasks it pushed: `queues.fix_scope`.
+pub(crate) fn changed_records(cx: &gpui::App) -> bool {
+    crate::QueuesSettings::try_get(cx).is_some_and(|settings| settings.fix_scope)
 }
 
 /// The queues the dispatcher pass reads and the settings it follows, from the settings in `cx`.
