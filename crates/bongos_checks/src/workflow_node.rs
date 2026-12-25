@@ -623,7 +623,7 @@ impl DetachedBuiltin for ChecksNode {
             scratch: job.scratch,
             history: job.frozen,
         };
-        let prepared = match detached_task::open(spec, cx) {
+        let mut prepared = match detached_task::open(spec, cx) {
             Ok(prepared) => prepared,
             Err(Refusal::NotPrepared { why, .. }) => {
                 return Task::ready(failed(format!("{label} cannot run checks: {why}")));
@@ -647,6 +647,9 @@ impl DetachedBuiltin for ChecksNode {
             .collect();
         let evidence_bytes = self.evidence_bytes.load(Ordering::Relaxed);
         cx.spawn(async move |cx| {
+            // The cut, on the engine's clock: a slice's new tests are rerun only when their
+            // reruns fit before it.
+            prepared.rerun_by = Some(clock.now() + limit);
             let mut timer = clock.sleep(limit).fuse();
             let mut cut = false;
             let mut results: Vec<CheckResult> = Vec::new();
