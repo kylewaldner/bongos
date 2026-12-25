@@ -1962,6 +1962,8 @@ dependencies = [
  "audio",
  "bongos_app",
  "bongos_approvals",
+ "bongos_attach",
+ "bongos_attach_model",
  "bongos_authority",
  "bongos_avy",
  "bongos_buffers",
