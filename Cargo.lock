@@ -3242,6 +3242,7 @@ dependencies = [
  "anyhow",
  "bongos_checks",
  "bongos_confine",
+ "bongos_definitions_check_model",
  "bongos_engine_host",
  "bongos_forge",
  "bongos_hosted",
