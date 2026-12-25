@@ -1382,12 +1382,15 @@ pub(crate) mod fix_queue_pass {
         assert!(asked.lock().unwrap().is_empty());
     }
 
-    // A run that timed out ended automatically (`job-time-limit`): it is not a stop.
+    // With run reporting off a run that timed out ended automatically (`job-time-limit`): it is
+    // not a stop. (Run reporting is on by default and files it; see
+    // `a_timed_out_pass_run_is_filed_once`.)
     #[gpui::test]
     fn the_pass_does_not_file_a_timed_out_run(cx: &mut gpui::TestAppContext) {
         let seen = crate::trigger_stops_tests::Seen::default();
         crate::trigger_stops_tests::set_recording_sink(&seen, cx);
         crate::trigger_stops_tests::set_project_writes(cx, true);
+        crate::trigger_stops_tests::set_run_reporting(cx, false);
         let remote = Arc::new(FakeRemote::default());
         claimed_firing(&remote, "nightly", 42);
         trigger_pass(
