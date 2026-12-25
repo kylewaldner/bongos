@@ -127,6 +127,7 @@ impl Bench {
             stops: crate::trigger_stops::PassStops::new(crate::trigger_stops::StopGate {
                 sink: None,
                 project_writes: false,
+                time_limits: false,
             }),
         };
         (sweep, asked)
@@ -596,6 +597,7 @@ fn a_run_ended_trigger_fires_once_per_ended_run() {
                 now: 1,
                 runs: Some(runs),
                 own_runs: &BTreeMap::new(),
+                claimed_runs: &BTreeMap::new(),
             })
             .unwrap()
     };
@@ -607,6 +609,7 @@ fn a_run_ended_trigger_fires_once_per_ended_run() {
                 now: 1,
                 runs: None,
                 own_runs: &BTreeMap::new(),
+                claimed_runs: &BTreeMap::new(),
             })
             .unwrap()
             .is_empty()
@@ -1327,5 +1330,113 @@ mod fix_queue_pass {
             None,
             "the timed-out run still ended its firing"
         );
+    }
+
+    fn claimed_task(remote: &FakeRemote, run: u64) {
+        remote.put(
+            RecordKey::Task("t1".to_string()),
+            &format!(
+                "lane = \"trigger-1\"\nengine = \"hosted-trigger-1\"\n\
+                 [run]\nrun_id = \"{run}\"\nattempt = 1\nurl = \"u\"\n"
+            ),
+        );
+    }
+
+    // With run reporting on, a pass run at the job time limit is filed once as that stop, and a
+    // second pass after the good filing files nothing.
+    #[gpui::test]
+    fn a_timed_out_pass_run_is_filed_once(cx: &mut gpui::TestAppContext) {
+        let seen = crate::trigger_stops_tests::Seen::default();
+        crate::trigger_stops_tests::set_recording_sink(&seen, cx);
+        crate::trigger_stops_tests::set_project_writes(cx, true);
+        crate::trigger_stops_tests::set_run_reporting(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        claimed_firing(&remote, "nightly", 42);
+        let runs = vec![super::run(42, "completed", Some("timed_out"))];
+        trigger_pass(&remote, runs.clone(), cx);
+        let filed = seen.lock().unwrap().clone();
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0].reason, "job time limit reached");
+        assert_eq!(filed[0].extra.subject.as_deref(), Some("hosted-run:42"));
+        assert_eq!(
+            remote.body(&bongos_hosted::triggers::firing_key("nightly-42")),
+            None
+        );
+        trigger_pass(&remote, runs, cx);
+        assert_eq!(seen.lock().unwrap().len(), 1, "a second pass files nothing");
+    }
+
+    // A sink that errs keeps the firing record, and the next pass files the run and deletes it.
+    #[gpui::test]
+    fn a_failed_filing_keeps_the_firing_record_until_it_is_filed(cx: &mut gpui::TestAppContext) {
+        let seen = crate::trigger_stops_tests::Seen::default();
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::trigger_stops_tests::set_switch_sink(&seen, &fail, cx);
+        crate::trigger_stops_tests::set_project_writes(cx, true);
+        crate::trigger_stops_tests::set_run_reporting(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        claimed_firing(&remote, "nightly", 42);
+        let runs = vec![super::run(42, "completed", Some("timed_out"))];
+        let key = bongos_hosted::triggers::firing_key("nightly-42");
+        trigger_pass(&remote, runs.clone(), cx);
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(remote.body(&key).is_some(), "kept for the next pass");
+        trigger_pass(&remote, runs.clone(), cx);
+        assert!(remote.body(&key).is_some(), "kept while the sink errs");
+        fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        trigger_pass(&remote, runs, cx);
+        assert_eq!(seen.lock().unwrap().len(), 1);
+        assert_eq!(remote.body(&key), None, "deleted once filed");
+    }
+
+    // With run reporting off a sink error keeps nothing: the firing record is deleted as before.
+    #[gpui::test]
+    fn a_failed_filing_keeps_nothing_with_run_reporting_off(cx: &mut gpui::TestAppContext) {
+        let seen = crate::trigger_stops_tests::Seen::default();
+        let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        crate::trigger_stops_tests::set_switch_sink(&seen, &fail, cx);
+        crate::trigger_stops_tests::set_project_writes(cx, true);
+        crate::trigger_stops_tests::set_run_reporting(cx, false);
+        let remote = Arc::new(FakeRemote::default());
+        claimed_firing(&remote, "nightly", 42);
+        let runs = vec![super::run(42, "completed", Some("failure"))];
+        trigger_pass(&remote, runs, cx);
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(
+            remote.body(&bongos_hosted::triggers::firing_key("nightly-42")),
+            None,
+            "nothing is kept"
+        );
+    }
+
+    // A trigger run a task claim names is filed with its task when it timed out, and not when it
+    // failed otherwise.
+    #[gpui::test]
+    fn a_claimed_trigger_run_is_filed_only_at_the_time_limit(cx: &mut gpui::TestAppContext) {
+        let seen = crate::trigger_stops_tests::Seen::default();
+        crate::trigger_stops_tests::set_recording_sink(&seen, cx);
+        crate::trigger_stops_tests::set_project_writes(cx, true);
+        crate::trigger_stops_tests::set_run_reporting(cx, true);
+        let remote = Arc::new(FakeRemote::default());
+        claimed_firing(&remote, "nightly", 43);
+        claimed_task(&remote, 43);
+        trigger_pass(
+            &remote,
+            vec![super::run(43, "completed", Some("failure"))],
+            cx,
+        );
+        assert!(seen.lock().unwrap().is_empty(), "the give-back files it");
+
+        claimed_firing(&remote, "nightly", 44);
+        claimed_task(&remote, 44);
+        trigger_pass(
+            &remote,
+            vec![super::run(44, "completed", Some("timed_out"))],
+            cx,
+        );
+        let filed = seen.lock().unwrap().clone();
+        assert_eq!(filed.len(), 1, "{filed:?}");
+        assert_eq!(filed[0].task.as_deref(), Some("t1"));
+        assert_eq!(filed[0].extra.subject.as_deref(), Some("hosted-run:44"));
     }
 }
