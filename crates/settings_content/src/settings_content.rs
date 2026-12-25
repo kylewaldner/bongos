@@ -1622,6 +1622,10 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub warm_setup: Option<bool>,
+    /// Whether hosted runs apply the cache limits.
+    ///
+    /// Default: false
+    pub cache_limits: Option<bool>,
     /// The headless setup of a hosted project.
     pub setup: Option<GithubLanesSetupSettingsContent>,
 }
@@ -2834,6 +2838,10 @@ pub struct WorkflowsSettingsContent {
     ///
     /// Default: 65536
     pub record_limit_bytes: Option<u64>,
+    /// Whether a fan-out may place its branches beside the run's own worktree.
+    ///
+    /// Default: false
+    pub fan_beside: Option<bool>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.
     ///
@@ -3085,6 +3093,14 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: true
     pub project_runs: Option<bool>,
+    /// Whether a check may be split into flaky slices.
+    ///
+    /// Default: false
+    pub flaky_slices: Option<bool>,
+    /// Whether closing a project runs the flaky registry close.
+    ///
+    /// Default: false
+    pub flaky_project_close: Option<bool>,
 }
 
 /// Where the review panes sit.
