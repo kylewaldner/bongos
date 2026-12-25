@@ -107,8 +107,10 @@ pub fn toolchain_namespace(namespace: &str, tools: &[(String, String)]) -> Strin
 }
 
 /// The key of a cache from its key files and the outputs of its `key_toolchain` commands, as
-/// `(command, output sha)` pairs. The tool lines enter the hash beside the file lines, and the
-/// key is `<namespace>t<12 hex>.<32 hex>` ([`toolchain_namespace`]). With no tool it is [`key`].
+/// `(command, output sha)` pairs. The 32 hex digits hash the file lines alone and the tool lines
+/// enter the toolchain tag, so the key is `<namespace>t<12 hex>.<32 hex>`
+/// ([`toolchain_namespace`]) and the files part is the same as the key with no tool
+/// ([`same_files_any_toolchain`]). With no tool it is [`key`].
 pub fn key_with_tools<'a>(
     profile: &str,
     cache: &str,
@@ -119,7 +121,6 @@ pub fn key_with_tools<'a>(
         .into_iter()
         .map(|(path, blob)| format!("file {path} {blob}"))
         .collect();
-    lines.extend(tool_lines(tools));
     lines.sort();
     let hash = sha256_hex(&lines.join("\n"));
     format!(
@@ -127,6 +128,26 @@ pub fn key_with_tools<'a>(
         toolchain_namespace(&namespace(profile, cache), tools),
         &hash[..KEY_HEX]
     )
+}
+
+/// Whether `entry` is `key` (a key computed with no tool, `<namespace><32 hex>`) or the key of the
+/// same files under some toolchain, `<namespace>t<12 hex>.<32 hex>`. The warm dispatcher reads
+/// no toolchain, so this is how it finds the entry a warm run of any toolchain saved.
+pub fn same_files_any_toolchain(namespace: &str, key: &str, entry: &str) -> bool {
+    if entry == key {
+        return true;
+    }
+    let (Some(files), Some(rest)) = (key.strip_prefix(namespace), entry.strip_prefix(namespace))
+    else {
+        return false;
+    };
+    let Some((tag, entry_files)) = rest.strip_prefix('t').and_then(|rest| rest.split_once('.'))
+    else {
+        return false;
+    };
+    tag.len() == KEY_SET_HEX
+        && tag.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && entry_files == files
 }
 
 /// The restore prefixes narrowed to one toolchain: a prefix under the cache's `namespace` moves
