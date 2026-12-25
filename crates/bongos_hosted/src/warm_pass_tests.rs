@@ -101,6 +101,7 @@ fn seams(tip: &str, lock_sha: &str) -> WarmSeams {
                 keep: None,
                 budget: CacheBudget::First,
                 key_toolchain: Vec::new(),
+                max_bytes: None,
             }),
         }],
         tip: Ok(tip.into()),

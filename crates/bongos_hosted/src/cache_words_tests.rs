@@ -9,10 +9,12 @@ use bongos_project_profile_model::format::{Cache, CacheBudget};
 use bongos_project_profile_model::validate::{Rules, validate};
 use serde_json::json;
 
+use crate::cache_place::Kind;
 use crate::cache_words::{
-    CacheKeys, KeyFailure, KeyRequest, OUTPUT_ENV, RepositoryFailure, answer_of, key_request,
-    keys_from_forge, parse_profile, parse_profile_of, render_outputs, run_answer,
-    run_budget_answer, run_cache_budget, run_cache_key, run_cache_prune, run_prune_answer,
+    CacheKeys, KeyFailure, KeyRequest, Measured, OUTPUT_ENV, RepositoryFailure, SizeFs, answer_of,
+    key_request, keys_from_forge, measure, parse_profile, parse_profile_index_of, parse_profile_of,
+    render_outputs, run_answer, run_budget_answer, run_cache_budget, run_cache_fit, run_cache_key,
+    run_cache_prune, run_fit_answer, run_prune_answer,
 };
 
 const TOKEN: &str = "s3cr3t-repository-token-value";
@@ -835,5 +837,431 @@ fn cache_budget_and_prune_parse_their_profile() {
         parse_profile_of("cache-prune", &[])
             .unwrap_err()
             .contains("github cache-prune needs --profile")
+    );
+}
+
+const GIB: u64 = 1024 * 1024 * 1024;
+const HOME: &str = "/home/runner";
+
+/// A file system held in memory: what each path is and its size.
+#[derive(Default)]
+struct Disk {
+    entries: BTreeMap<std::path::PathBuf, (Kind, u64)>,
+    looked: RefCell<Vec<std::path::PathBuf>>,
+}
+
+impl Disk {
+    fn with(mut self, path: &str, kind: Kind, bytes: u64) -> Self {
+        self.entries.insert(path.into(), (kind, bytes));
+        self
+    }
+
+    /// The cargo cache's folder holding one file of `bytes`.
+    fn cargo(bytes: u64) -> Self {
+        Disk::default()
+            .with("/home/runner/.cargo/registry", Kind::Directory, 0)
+            .with("/home/runner/.cargo/registry/index", Kind::File, bytes)
+    }
+}
+
+impl SizeFs for Disk {
+    fn entry(&self, path: &std::path::Path) -> std::io::Result<(Kind, u64)> {
+        self.looked.borrow_mut().push(path.to_path_buf());
+        self.entries
+            .get(path)
+            .copied()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+    }
+
+    fn read_dir(&self, path: &std::path::Path) -> std::io::Result<Vec<std::path::PathBuf>> {
+        Ok(self
+            .entries
+            .keys()
+            .filter(|child| child.parent() == Some(path))
+            .cloned()
+            .collect())
+    }
+}
+
+/// [`request`] with a 10 GiB quota, the budget of the cargo cache and its `max_bytes`.
+fn fit_request(budget: CacheBudget, max_bytes: Option<u64>) -> KeyRequest {
+    let mut request = request();
+    request.quota_bytes = 10 * GIB;
+    request.caches[0].budget = budget;
+    request.caches[0].max_bytes = max_bytes;
+    request
+}
+
+/// A job of [`actions_job`] with a home.
+fn fit_job() -> Job {
+    let mut job = actions_job();
+    job.vars.insert("HOME".to_string(), HOME.to_string());
+    job
+}
+
+fn fit(job: &Job, forge: &FakeForge, request: &KeyRequest, disk: &Disk) -> (i32, Vec<String>) {
+    let mut lines = Vec::new();
+    let lookup = job.lookup();
+    let code = run_cache_fit(forge, request, 0, &lookup, disk, &mut |line| {
+        lines.push(line.to_string())
+    });
+    (code, lines)
+}
+
+fn deletes(forge: &FakeForge) -> Vec<String> {
+    forge
+        .calls()
+        .into_iter()
+        .filter(|call| call.method == "cache_delete")
+        .map(|call| call.args[1].clone())
+        .collect()
+}
+
+/// The forge of [`full_forge`] whose usage is 9 GiB of a 10 GiB quota: the current cargo and npm
+/// keys of 4 GiB each and one old cargo entry of 1 GiB.
+fn full_quota_forge() -> std::sync::Arc<FakeForge> {
+    let forge = full_forge();
+    forge.seed_cache(entry(1, versioned("cargo", 1), GIB));
+    forge.seed_cache(entry(2, cargo_key(), 4 * GIB));
+    forge.seed_cache(entry(3, npm_key(), 4 * GIB));
+    forge
+}
+
+#[test]
+fn cache_fit_over_the_cap_is_not_saved_with_the_exact_message() {
+    let job = fit_job();
+    let forge = full_quota_forge();
+    let disk = Disk::cargo(60)
+        .with("/home/runner/.cargo/registry/more", Kind::File, 50)
+        .with("/home/runner/.cargo/registry/later", Kind::File, 1);
+    let (code, lines) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::First, Some(100)),
+        &disk,
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=false\n");
+    assert!(
+        lines.contains(
+            &"github cache-fit: cache `cargo`: over max_bytes (100 bytes); not saved".to_string()
+        ),
+        "{lines:?}"
+    );
+    assert!(deletes(&forge).is_empty());
+    assert_no_secret(&job, &lines);
+}
+
+#[test]
+fn cache_fit_measure_follows_no_symlink_and_stops_past_the_cap() {
+    let disk = Disk::cargo(10)
+        .with("/home/runner/.cargo/registry/link", Kind::Symlink, 0)
+        .with("/home/runner/.cargo/registry/link/huge", Kind::File, 1000);
+    let paths = vec![std::path::PathBuf::from("/home/runner/.cargo/registry")];
+    assert_eq!(measure(&paths, 100, &disk), Measured::Under(10));
+    assert!(
+        !disk
+            .looked
+            .borrow()
+            .iter()
+            .any(|path| path.ends_with("huge")),
+        "{:?}",
+        disk.looked.borrow()
+    );
+    // Past the cap the walk stops: the files after the first one over it are never looked at.
+    let disk = Disk::default()
+        .with("/a", Kind::Directory, 0)
+        .with("/a/1", Kind::File, 60)
+        .with("/a/2", Kind::File, 60)
+        .with("/a/3", Kind::File, 60);
+    assert_eq!(measure(&["/a".into()], 100, &disk), Measured::Over);
+    assert!(disk.looked.borrow().len() < 4, "{:?}", disk.looked.borrow());
+    // A path that does not exist counts nothing.
+    assert_eq!(
+        measure(&["/missing".into()], 0, &Disk::default()),
+        Measured::Under(0)
+    );
+}
+
+#[test]
+fn cache_fit_still_too_big_after_eviction_saves_a_first_cache_and_not_a_last_one() {
+    for (budget, saved) in [(CacheBudget::Last, false), (CacheBudget::First, true)] {
+        let job = fit_job();
+        let forge = full_quota_forge();
+        // 9 GiB used and 1 GiB incoming: evicting the old 1 GiB entry leaves 9 GiB, not under 90%.
+        let (code, lines) = fit(&job, &forge, &fit_request(budget, None), &Disk::cargo(GIB));
+        assert_eq!(code, 0);
+        assert_eq!(job.output(), format!("fit-0={saved}\n"), "{lines:?}");
+        assert_eq!(deletes(&forge), ["1"]);
+        // The current keys are never evicted.
+        assert_eq!(ids(&forge), [2, 3]);
+        assert!(
+            lines.iter().any(|line| line.contains("do not fit")),
+            "{lines:?}"
+        );
+    }
+}
+
+#[test]
+fn cache_fit_evicts_oldest_first_until_it_fits_and_never_a_current_key() {
+    let job = fit_job();
+    let forge = full_forge();
+    // The current cargo key is the oldest entry; the others are old versions.
+    forge.seed_cache(entry(1, cargo_key(), 5 * GIB));
+    forge.seed_cache(entry(2, versioned("npm", 2), GIB));
+    forge.seed_cache(entry(3, versioned("cargo", 3), GIB));
+    forge.seed_cache(entry(4, versioned("npm", 4), GIB));
+    forge.seed_cache(entry(99, "setup-node-linux-npm-abc".into(), GIB));
+    // 9 GiB used, 1 GiB incoming: two oldest evictable entries go (8 GiB < 9 GiB).
+    let (code, lines) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::Last, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=true\n", "{lines:?}");
+    assert_eq!(deletes(&forge), ["2", "3"]);
+    assert_eq!(ids(&forge), [1, 4, 99]);
+}
+
+#[test]
+fn cache_fit_an_empty_cache_store_saves_a_cache_under_its_cap() {
+    let job = fit_job();
+    let forge = full_forge();
+    let (code, _) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::Last, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=true\n");
+    assert!(deletes(&forge).is_empty());
+}
+
+#[test]
+fn cache_fit_unknown_usage_deletes_nothing_and_the_cap_alone_answers() {
+    for budget in [CacheBudget::First, CacheBudget::Last] {
+        let job = fit_job();
+        let forge = full_quota_forge();
+        forge.fail_once("cache_usage", ForgeError::Offline);
+        let (code, lines) = fit(&job, &forge, &fit_request(budget, None), &Disk::cargo(GIB));
+        assert_eq!(code, 0);
+        // Under its cap, the fit says yes whatever the budget.
+        assert_eq!(job.output(), "fit-0=true\n");
+        assert!(deletes(&forge).is_empty(), "{:?}", forge.calls());
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("usage could not be read")
+                    && line.contains("nothing evicted")),
+            "{lines:?}"
+        );
+    }
+    // The `last` cache still does not save with an unknown usage: the budget rule says so.
+    let caches = [
+        bongos_hosted_model::cache_budget::BudgetCache {
+            budget: CacheBudget::First,
+            newest_size: None,
+        },
+        bongos_hosted_model::cache_budget::BudgetCache {
+            budget: CacheBudget::Last,
+            newest_size: Some(1),
+        },
+    ];
+    assert_eq!(
+        bongos_hosted_model::cache_budget::decide(None, 10 * GIB, &caches),
+        [true, false]
+    );
+}
+
+#[test]
+fn cache_fit_a_failed_list_or_unknown_key_deletes_nothing() {
+    let job = fit_job();
+    let forge = full_quota_forge();
+    forge.fail_once("caches_list", ForgeError::Offline);
+    let (code, lines) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::Last, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=true\n");
+    assert!(deletes(&forge).is_empty());
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("could not be listed")),
+        "{lines:?}"
+    );
+    let mut job = fit_job();
+    job.vars.remove("APP_TOKEN");
+    let forge = full_quota_forge();
+    let (code, lines) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::Last, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=true\n");
+    assert!(deletes(&forge).is_empty());
+    assert!(
+        lines.iter().any(|line| line.contains("is not known")),
+        "{lines:?}"
+    );
+}
+
+#[test]
+fn cache_fit_a_not_found_delete_counts_as_deleted() {
+    // 9 GiB used, 1 GiB incoming: evicting the old 2 GiB entry makes room (8 GiB < 9 GiB).
+    let forge_of = || {
+        let forge = full_forge();
+        forge.seed_cache(entry(1, versioned("cargo", 1), 2 * GIB));
+        forge.seed_cache(entry(2, cargo_key(), 4 * GIB));
+        forge.seed_cache(entry(3, npm_key(), 3 * GIB));
+        forge
+    };
+    let job = fit_job();
+    let forge = forge_of();
+    forge.fail_once("cache_delete", ForgeError::NotFound);
+    let (code, lines) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::Last, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=true\n", "{lines:?}");
+    assert!(
+        lines.iter().any(|line| line.contains("already deleted")),
+        "{lines:?}"
+    );
+    // A delete that failed otherwise frees nothing: the `last` cache does not fit this run.
+    let job = fit_job();
+    let forge = forge_of();
+    forge.fail_once("cache_delete", ForgeError::Other("boom".into()));
+    let (code, lines) = fit(
+        &job,
+        &forge,
+        &fit_request(CacheBudget::Last, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=false\n");
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.contains("the next run evicts again")),
+        "{lines:?}"
+    );
+    assert_eq!(ids(&forge), [1, 2, 3]);
+}
+
+#[test]
+fn cache_fit_exits_zero_on_every_forge_failure_and_leaves_the_verdict_alone() {
+    // PRD 24: the word never fails its step, whatever the provider answers.
+    for method in [
+        "repo_view",
+        "tree",
+        "cache_usage",
+        "caches_list",
+        "cache_delete",
+    ] {
+        for disk in [Disk::cargo(GIB), Disk::cargo(6 * GIB)] {
+            let job = fit_job();
+            let forge = full_quota_forge();
+            if method == "repo_view" {
+                forge.push_repo_view(Err(ForgeError::Offline));
+            } else {
+                forge.fail_once(method, ForgeError::Offline);
+            }
+            let (code, lines) = fit(&job, &forge, &fit_request(CacheBudget::First, None), &disk);
+            assert_eq!(code, 0, "{method}: {lines:?}");
+            assert_no_secret(&job, &lines);
+        }
+    }
+    // No repository, no home, an index out of range, a plan that did not load: still 0.
+    let mut job = fit_job();
+    job.vars.remove("GITHUB_REPOSITORY");
+    let (code, _) = fit(
+        &job,
+        &full_quota_forge(),
+        &fit_request(CacheBudget::First, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "fit-0=true\n");
+    let mut job = fit_job();
+    job.vars.remove("HOME");
+    let (code, _) = fit(
+        &job,
+        &full_quota_forge(),
+        &fit_request(CacheBudget::First, None),
+        &Disk::cargo(GIB),
+    );
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "");
+    let job = fit_job();
+    let lookup = job.lookup();
+    let forge = full_quota_forge();
+    let code = run_cache_fit(
+        &*forge,
+        &fit_request(CacheBudget::First, None),
+        7,
+        &lookup,
+        &Disk::default(),
+        &mut |_| {},
+    );
+    assert_eq!(code, 0);
+    let answer = answer_of(Err(&"bad".to_string()), "ci", 10);
+    let code = run_fit_answer(&*forge, &answer, 0, &lookup, &Disk::default(), &mut |_| {});
+    assert_eq!(code, 0);
+    assert_eq!(job.output(), "");
+    assert!(deletes(&forge).is_empty());
+}
+
+#[test]
+fn cache_fit_reads_max_bytes_only_under_the_cache_limits() {
+    let text = PROFILE.replace(
+        "writer = \"warm\"\n[[cache]]\nname = \"plain\"",
+        "writer = \"warm\"\nmax_bytes = 1000\n[[cache]]\nname = \"plain\"",
+    );
+    assert_ne!(text, PROFILE);
+    let plan = plan_of(&text, true);
+    assert_eq!(key_request(&plan, "ci").caches[0].max_bytes, None);
+    let answer = answer_of(Ok(&plan), "ci", 10);
+    assert!(answer["request"]["caches"][0].get("max_bytes").is_none());
+    let plan = plan.with_cache_limits(true);
+    assert_eq!(key_request(&plan, "ci").caches[0].max_bytes, Some(1000));
+    let answer = answer_of(Ok(&plan), "ci", 10);
+    assert_eq!(answer["request"]["caches"][0]["max_bytes"], json!(1000));
+}
+
+#[test]
+fn cache_fit_parses_its_profile_and_index() {
+    assert_eq!(
+        parse_profile_index_of(
+            "cache-fit",
+            &[
+                "--profile".into(),
+                "ci".into(),
+                "--index".into(),
+                "1".into()
+            ]
+        ),
+        Ok(("ci".to_string(), 1))
+    );
+    assert!(
+        parse_profile_index_of("cache-fit", &["--profile".into(), "ci".into()])
+            .unwrap_err()
+            .contains("github cache-fit needs --index")
+    );
+    assert!(
+        parse_profile_index_of("cache-fit", &["--index".into(), "x".into()])
+            .unwrap_err()
+            .contains("github cache-fit: --index needs a number")
     );
 }

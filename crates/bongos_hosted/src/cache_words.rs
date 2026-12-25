@@ -23,7 +23,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Write as _;
+use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
@@ -37,6 +37,8 @@ use bongos_hosted_model::prune;
 use bongos_project_profile_model::format::{Cache, CacheBudget};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+use crate::cache_place::{Kind, StdFs};
 
 /// What `cache-key` says when it reaches the read mode: it is a process mode of its own.
 pub const CACHE_KEY_PROCESS: &str =
@@ -52,6 +54,10 @@ pub const CACHE_PRUNE_PROCESS: &str =
 
 /// What `cache-place` says when it reaches the read mode: it is a process mode of its own.
 pub const CACHE_PLACE_PROCESS: &str = "runs as bongos-headless github cache-place --project <checkout> --profile <profile> --index <n>";
+
+/// What `cache-fit` says when it reaches the read mode: it is a process mode of its own.
+pub const CACHE_FIT_PROCESS: &str =
+    "runs as bongos-headless github cache-fit --project <checkout> --profile <profile> --index <n>";
 
 /// The variable that names the repository the workflows run in.
 pub const REPOSITORY_ENV: &str = "GITHUB_REPOSITORY";
@@ -174,6 +180,10 @@ pub struct KeyedCacheRequest {
     /// The commands whose output enters the key; empty unless the cache limits setting is on.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub key_toolchain: Vec<String>,
+    /// The most bytes the cache may take, when declared; `None` unless the cache limits setting
+    /// is on. Only `cache-fit` reads it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
 }
 
 /// What the keys of a profile are computed from, taken from the plan by the engine host.
@@ -265,6 +275,7 @@ pub fn key_request(plan: &HostedPlan, profile: &str) -> KeyRequest {
                     } else {
                         Vec::new()
                     },
+                    max_bytes: keyed.max_bytes.filter(|_| plan.cache_limits),
                 })
             })
             .collect(),
@@ -843,6 +854,20 @@ pub fn run_prune_answer(
     })
 }
 
+/// [`run_answer`] for `cache-fit`: the `index`-th keyed cache measured with `fs`.
+pub fn run_fit_answer(
+    forge: &dyn Forge,
+    answer: &Value,
+    index: usize,
+    env: &dyn Fn(&str) -> Option<String>,
+    fs: &dyn SizeFs,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    run_answer_with("cache-fit", answer, log, |request, log| {
+        run_cache_fit(forge, request, index, env, fs, log)
+    })
+}
+
 pub(crate) fn run_answer_with(
     word: &str,
     answer: &Value,
@@ -1078,6 +1103,7 @@ pub fn run_cache_prune(
                 keep: cache.keep,
                 budget: cache.budget,
                 key_toolchain: cache.key_toolchain.clone(),
+                max_bytes: cache.max_bytes,
             }),
         };
         let doomed = prune::plan(&entries, &[declared], &[current]);
@@ -1106,6 +1132,292 @@ pub fn run_cache_prune(
         ));
     }
     0
+}
+
+/// What `cache-fit` reads of the file system, never following a symlink, so a test can use a fake.
+pub trait SizeFs {
+    /// What `path` is, a symlink itself not followed, and its length in bytes (a file's size).
+    fn entry(&self, path: &Path) -> io::Result<(Kind, u64)>;
+    /// The paths of the entries of the folder `path`.
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>>;
+}
+
+impl SizeFs for StdFs {
+    fn entry(&self, path: &Path) -> io::Result<(Kind, u64)> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        let kind = metadata.file_type();
+        Ok(if kind.is_symlink() {
+            (Kind::Symlink, 0)
+        } else if kind.is_dir() {
+            (Kind::Directory, 0)
+        } else {
+            (Kind::File, metadata.len())
+        })
+    }
+
+    fn read_dir(&self, path: &Path) -> io::Result<Vec<PathBuf>> {
+        std::fs::read_dir(path)?
+            .map(|entry| entry.map(|entry| entry.path()))
+            .collect()
+    }
+}
+
+/// The size of a cache's paths, as far as [`measure`] counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Measured {
+    /// The bytes of every file under the paths: at most the cap.
+    Under(u64),
+    /// More than the cap; counting stopped there.
+    Over,
+}
+
+/// The bytes of the files under `paths`, walked without following a symlink (a symlink counts
+/// nothing), counting stopped as soon as the total passes `cap`. A path that does not exist, or
+/// an entry that cannot be read, counts nothing.
+pub fn measure(paths: &[PathBuf], cap: u64, fs: &dyn SizeFs) -> Measured {
+    let mut total: u64 = 0;
+    let mut pending: Vec<PathBuf> = paths.iter().rev().cloned().collect();
+    while let Some(path) = pending.pop() {
+        match fs.entry(&path) {
+            Ok((Kind::File, bytes)) => {
+                total = total.saturating_add(bytes);
+                if total > cap {
+                    return Measured::Over;
+                }
+            }
+            Ok((Kind::Directory, _)) => {
+                if let Ok(children) = fs.read_dir(&path) {
+                    pending.extend(children);
+                }
+            }
+            Ok((Kind::Symlink, _)) | Err(_) => {}
+        }
+    }
+    Measured::Under(total)
+}
+
+/// A cache path as this runner names it: `{home}` or a leading `~` is `home`, a relative path is
+/// under `base`. An exclusion (`!path`) or an empty path is `None`.
+fn runner_path(path: &str, home: &str, base: &str) -> Option<PathBuf> {
+    let path = path.trim();
+    if path.is_empty() || path.starts_with('!') {
+        return None;
+    }
+    let home = home.trim_end_matches('/');
+    let mut expanded = path.to_string();
+    for lead in ["{home}", "~"] {
+        if let Some(rest) = path.strip_prefix(lead)
+            && (rest.is_empty() || rest.starts_with('/'))
+        {
+            expanded = format!("{home}{rest}");
+            break;
+        }
+    }
+    let expanded = expanded.replace("{home}", home);
+    if expanded.starts_with('/') {
+        Some(PathBuf::from(expanded))
+    } else {
+        Some(Path::new(base).join(expanded))
+    }
+}
+
+/// `github cache-fit --index <n>`: whether the `index`-th keyed cache of `request` fits, as one
+/// append of `fit-<n>=true|false` to the file `env` names as [`OUTPUT_ENV`]. The cache's paths are
+/// measured ([`measure`]) against its cap ([`budget::cap_bytes`]); a cache over it is not saved.
+/// Under it, the oldest entries of the profile's declared caches are deleted ([`budget::evict`];
+/// never a current key, read as `cache-prune` reads them) until the usage and this cache's size
+/// fall under 90% of the quota. Still too big after that, a `last` cache is not saved and a
+/// `first` one is. A usage, list or current key that cannot be read deletes nothing, and the cap
+/// alone answers. A failed delete is logged and left for the next run; a delete that finds the
+/// entry gone counts as deleted. Nothing is written when the cache or `HOME` is not known, which
+/// the save reads as fit. Always 0.
+pub fn run_cache_fit(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    index: usize,
+    env: &dyn Fn(&str) -> Option<String>,
+    fs: &dyn SizeFs,
+    log: &mut dyn FnMut(&str),
+) -> i32 {
+    let mut say = redacting(env, request, log, "github cache-fit");
+    let Some(cache) = request.caches.get(index) else {
+        say(format!(
+            "profile `{}` has {} keyed caches, no index {index}; nothing written",
+            request.profile,
+            request.caches.len()
+        ));
+        return 0;
+    };
+    let Some(home) = env("HOME").filter(|home| home.starts_with('/')) else {
+        say("HOME is not set to an absolute path; nothing measured, nothing written".into());
+        return 0;
+    };
+    let base = env("GITHUB_WORKSPACE")
+        .filter(|path| path.starts_with('/'))
+        .or_else(|| env("PWD").filter(|path| path.starts_with('/')))
+        .unwrap_or_else(|| home.clone());
+    let quota_gb = u32::try_from(request.quota_bytes / budget::BYTES_PER_GB).unwrap_or(u32::MAX);
+    let cap = budget::cap_bytes(cache.max_bytes, quota_gb);
+    let paths: Vec<PathBuf> = cache
+        .paths
+        .iter()
+        .filter_map(|path| runner_path(path, &home, &base))
+        .collect();
+    let fit = match measure(&paths, cap, fs) {
+        Measured::Over => {
+            say(format!(
+                "cache `{}`: over max_bytes ({cap} bytes); not saved",
+                cache.name
+            ));
+            false
+        }
+        Measured::Under(size) => fit_after_eviction(forge, request, cache, size, env, &mut say),
+    };
+    match env(OUTPUT_ENV).filter(|path| !path.is_empty()) {
+        Some(path) => {
+            if let Err(error) = append_output(Path::new(&path), &format!("fit-{index}={fit}\n")) {
+                say(format!("the output file could not be written: {error}"));
+            }
+        }
+        None => say(format!("{OUTPUT_ENV} is not set; no output written")),
+    }
+    0
+}
+
+/// Whether `cache`, `size` bytes and under its cap, saves once the oldest entries are evicted.
+fn fit_after_eviction(
+    forge: &dyn Forge,
+    request: &KeyRequest,
+    cache: &KeyedCacheRequest,
+    size: u64,
+    env: &dyn Fn(&str) -> Option<String>,
+    say: &mut dyn FnMut(String),
+) -> bool {
+    let name = &cache.name;
+    let mut cap_alone = |why: String| {
+        say(format!(
+            "cache `{name}`: {why}; nothing evicted, under its cap it saves"
+        ));
+        true
+    };
+    let (slug, call) = match actions_call(env) {
+        Ok(target) => target,
+        Err(error) => return cap_alone(error),
+    };
+    let mut protect = Vec::new();
+    for outcome in keys_from_forge(forge, request, env) {
+        match outcome.keys {
+            Ok(keys) => protect.push(keys.key),
+            Err(failure) => {
+                return cap_alone(format!(
+                    "the current key of cache `{}` is not known ({failure})",
+                    outcome.cache
+                ));
+            }
+        }
+    }
+    let used = match forge.cache_usage(&call, &slug) {
+        Ok(usage) => usage.active_caches_size_in_bytes,
+        Err(error) => return cap_alone(format!("the cache usage could not be read ({error})")),
+    };
+    let mut entries: Vec<budget::EvictEntry> = Vec::new();
+    for declared in &request.caches {
+        if declared.namespace.is_empty() {
+            return cap_alone(format!("cache `{}` names no namespace", declared.name));
+        }
+        match forge.caches_list(&call, &slug, &declared.namespace) {
+            Ok(listed) => {
+                for entry in listed {
+                    if entries.iter().all(|known| known.id != entry.id) {
+                        entries.push(budget::EvictEntry {
+                            id: entry.id,
+                            key: entry.key,
+                            created_at: entry.created_at,
+                            bytes: entry.size_in_bytes,
+                            declared: true,
+                        });
+                    }
+                }
+            }
+            Err(error) => {
+                return cap_alone(format!(
+                    "the entries of cache `{}` could not be listed ({error})",
+                    declared.name
+                ));
+            }
+        }
+    }
+    let doomed = budget::evict(&entries, used, request.quota_bytes, size, &protect);
+    let mut freed: u64 = 0;
+    for id in &doomed {
+        let bytes = entries
+            .iter()
+            .find(|entry| entry.id == *id)
+            .map_or(0, |entry| entry.bytes);
+        match forge.cache_delete(&call, &slug, *id) {
+            Ok(()) => freed = freed.saturating_add(bytes),
+            Err(bongos_forge::ForgeError::NotFound) => {
+                freed = freed.saturating_add(bytes);
+                say(format!("cache `{name}`: entry {id} was already deleted"));
+            }
+            Err(error) => say(format!(
+                "cache `{name}`: entry {id} could not be deleted ({error}); the next run evicts again"
+            )),
+        }
+    }
+    let after = u128::from(used.saturating_sub(freed)) + u128::from(size);
+    if after * 10 < u128::from(request.quota_bytes) * 9 {
+        say(format!(
+            "cache `{name}`: {size} bytes fit after evicting {} entries ({freed} bytes)",
+            doomed.len()
+        ));
+        return true;
+    }
+    match cache.budget {
+        CacheBudget::First => {
+            say(format!(
+                "cache `{name}`: {size} bytes do not fit under 90% of the quota after evicting {} entries; a first cache saves",
+                doomed.len()
+            ));
+            true
+        }
+        CacheBudget::Last => {
+            say(format!(
+                "cache `{name}`: {size} bytes do not fit under 90% of the quota after evicting {} entries; not saved",
+                doomed.len()
+            ));
+            false
+        }
+    }
+}
+
+/// `--profile <profile> --index <n>` of the arguments after the word `cache-place` or
+/// `cache-fit`.
+pub fn parse_profile_index_of(word: &str, args: &[String]) -> Result<(String, usize), String> {
+    let mut profile = None;
+    let mut index = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--profile" => profile = rest.next().cloned(),
+            "--index" => {
+                let value = rest.next().cloned().unwrap_or_default();
+                index = Some(value.parse::<usize>().map_err(|_| {
+                    format!("github {word}: --index needs a number, not `{value}`")
+                })?);
+            }
+            other => {
+                return Err(format!(
+                    "github {word}: unknown argument {other}; try --profile <profile> --index <n>"
+                ));
+            }
+        }
+    }
+    let profile = profile
+        .filter(|profile| !profile.trim().is_empty())
+        .ok_or_else(|| format!("github {word} needs --profile <profile>"))?;
+    let index = index.ok_or_else(|| format!("github {word} needs --index <n>"))?;
+    Ok((profile, index))
 }
 
 /// The profile of `--profile <profile>` in the arguments after `cache-key`.

@@ -240,30 +240,7 @@ fn place_one(path: &str, roots: &Roots, base: Option<&str>, fs: &dyn Fs) -> Resu
 
 /// `--profile <profile> --index <n>` of the arguments after `cache-place`.
 pub fn parse_args(args: &[String]) -> Result<(String, usize), String> {
-    let mut profile = None;
-    let mut index = None;
-    let mut rest = args.iter();
-    while let Some(arg) = rest.next() {
-        match arg.as_str() {
-            "--profile" => profile = rest.next().cloned(),
-            "--index" => {
-                let value = rest.next().cloned().unwrap_or_default();
-                index = Some(value.parse::<usize>().map_err(|_| {
-                    format!("github cache-place: --index needs a number, not `{value}`")
-                })?);
-            }
-            other => {
-                return Err(format!(
-                    "github cache-place: unknown argument {other}; try --profile <profile> --index <n>"
-                ));
-            }
-        }
-    }
-    let profile = profile
-        .filter(|profile| !profile.trim().is_empty())
-        .ok_or_else(|| "github cache-place needs --profile <profile>".to_string())?;
-    let index = index.ok_or_else(|| "github cache-place needs --index <n>".to_string())?;
-    Ok((profile, index))
+    crate::cache_words::parse_profile_index_of("cache-place", args)
 }
 
 /// The roots of this runner from `env`: `HOME` and `RUNNER_WORKSPACE` (a `/` root is refused when

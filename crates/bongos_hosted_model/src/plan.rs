@@ -187,6 +187,9 @@ pub struct KeyedCache {
     /// The commands whose output enters the key (`key_toolchain`); read only under the cache
     /// limits setting ([`HostedPlan::cache_limits`]).
     pub key_toolchain: Vec<String>,
+    /// The most bytes the cache may take (`max_bytes`), when declared; read only under the cache
+    /// limits setting.
+    pub max_bytes: Option<u64>,
 }
 
 /// A profile's `[warm]` run: a scheduled job that keeps its keyed caches warm.
@@ -1006,6 +1009,7 @@ fn plan_caches(profiles: &[Profile], kinds: &[PlanKind]) -> Vec<PlanCache> {
                     keep: cache.keep,
                     budget: cache.effective_budget(),
                     key_toolchain: cache.key_toolchain.clone(),
+                    max_bytes: cache.max_bytes,
                 }),
             });
         }
@@ -1665,6 +1669,7 @@ FLAVOR = "fast"
                 keep: Some(3),
                 budget: CacheBudget::Last,
                 key_toolchain: Vec::new(),
+                max_bytes: None,
             })
         );
         assert_eq!(plan.caches[1].keyed, None);

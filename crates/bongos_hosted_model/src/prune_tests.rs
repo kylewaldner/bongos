@@ -50,6 +50,7 @@ fn declared(profile: &str, name: &str, keyed: bool, keep: Option<u32>) -> PlanCa
             keep,
             budget: CacheBudget::First,
             key_toolchain: Vec::new(),
+            max_bytes: None,
         }),
     }
 }
