@@ -546,3 +546,90 @@ fn prepare_keep_removes_a_symlink_without_following_it() {
     assert!(folder.join("README").exists());
     assert!(!fixture.state_dir().join("cache-hold/app").exists());
 }
+
+#[test]
+fn prepare_keep_holds_the_outer_of_nested_kept_paths_in_either_order() {
+    for keep in [
+        ["target/debug/deps", "target"],
+        ["target", "target/debug/deps"],
+    ] {
+        let fixture = Fixture::new();
+        let (url, _) = fixture.bare("app");
+        restored_into_a_missing_clone(&fixture, "app", "target/debug/deps", "deps");
+        restored_into_a_missing_clone(&fixture, "app", "target/debug/other", "other");
+        let mut app = fixture.repository("app", &url);
+        app.keep = keep.iter().map(|path| path.to_string()).collect();
+        fixture.prepare(&[app]).unwrap();
+
+        let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+        assert_eq!(
+            fs::read_to_string(clone.join("target/debug/deps/file")).unwrap(),
+            "deps"
+        );
+        assert_eq!(
+            fs::read_to_string(clone.join("target/debug/other/file")).unwrap(),
+            "other"
+        );
+        assert!(!fixture.state_dir().join("cache-hold/app").exists());
+    }
+}
+
+#[test]
+fn prepare_keep_holds_a_repeated_kept_path_once() {
+    let fixture = Fixture::new();
+    let (url, _) = fixture.bare("app");
+    restored_into_a_missing_clone(&fixture, "app", "target", "built");
+    let mut app = fixture.repository("app", &url);
+    app.keep = vec!["target".to_string(), "./target".to_string()];
+    fixture.prepare(&[app]).unwrap();
+
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    assert_eq!(
+        fs::read_to_string(clone.join("target/file")).unwrap(),
+        "built"
+    );
+}
+
+#[test]
+fn prepare_keep_ignores_paths_that_leave_the_clone_or_are_the_clone() {
+    let fixture = Fixture::new();
+    let (url, _) = fixture.bare("app");
+    let outside = fixture.base.join("outside");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("file"), "precious").unwrap();
+    restored_into_a_missing_clone(&fixture, "app", "stale", "stale");
+    let mut app = fixture.repository("app", &url);
+    app.keep = vec![
+        "..".to_string(),
+        "../..".to_string(),
+        outside.to_str().unwrap().to_string(),
+        ".".to_string(),
+        String::new(),
+    ];
+    fixture.prepare(&[app]).unwrap();
+
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    assert_eq!(
+        fs::read_to_string(outside.join("file")).unwrap(),
+        "precious"
+    );
+    assert!(clone.join("README").exists());
+    assert!(!clone.join("stale").exists());
+    assert!(!fixture.state_dir().join("cache-hold/app").exists());
+}
+
+#[test]
+fn prepare_keep_does_not_keep_a_regular_file_at_the_kept_path() {
+    let fixture = Fixture::new();
+    let (url, _) = fixture.bare("app");
+    let folder = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("target"), "a file").unwrap();
+    let mut app = fixture.repository("app", &url);
+    app.keep = vec!["target".to_string()];
+    fixture.prepare(&[app]).unwrap();
+
+    assert!(folder.join("README").exists());
+    assert!(!folder.join("target").exists());
+    assert!(!fixture.state_dir().join("cache-hold/app").exists());
+}

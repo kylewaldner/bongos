@@ -1341,13 +1341,13 @@ pub fn keyed_paths(plan: &HostedPlan, cache: &PlanCache) -> Vec<String> {
         .collect()
 }
 
-/// Whether a lane or fan file restores keyed `cache`: only when none of its paths is under the
-/// warm repository's clone. A limit of the lane and fan files: `github job` and `github branch`
-/// prepare that clone themselves, and preparing removes a folder that is not a git clone, so a
-/// relative path restored there before them would be downloaded and thrown away. A cache with a
-/// relative path is restored and saved by the warm job only (its `restore` rows, keys and pruning
-/// are the same), and a lane restores the caches outside the repository clone. A cache with one
-/// such path is left out of the lane and fan files whole: an entry's version is all its paths.
+/// Whether a lane or fan file restores keyed `cache`. With the warm setup kept (`warm_setup`) it
+/// always does: a `github cache-place` step comes first and makes the folders of a clone-relative
+/// path, and `github job` and `github branch` keep those paths when they prepare the clone
+/// (`clone_keep`). Without it, only when none of its paths is under the warm repository's clone:
+/// preparing removes a folder that is not a git clone, so a relative path restored there would be
+/// downloaded and thrown away. Such a cache is then restored and saved by the warm job only, and
+/// is left out of the lane and fan files whole: an entry's version is all its paths.
 fn lane_restores(plan: &HostedPlan, cache: &PlanCache) -> bool {
     plan.warm_setup || !clone_relative(plan, cache)
 }

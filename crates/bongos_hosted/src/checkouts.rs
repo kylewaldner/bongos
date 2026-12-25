@@ -360,13 +360,23 @@ fn hold_kept(clone: &Path, hold: &Path, keep: &[String]) -> Vec<(usize, PathBuf)
         ));
         return held;
     }
+    let plain: Vec<Option<PathBuf>> = keep.iter().map(|path| plain_relative(path)).collect();
     for (index, relative) in keep.iter().enumerate() {
-        let Some(relative) = plain_relative(relative) else {
+        let Some(relative) = plain[index].clone() else {
             note(&format!(
                 "kept path {relative:?} does not stay inside the clone; not kept"
             ));
             continue;
         };
+        // A path under another kept path (or equal to an earlier one) goes with the outer one.
+        let covered = plain.iter().enumerate().any(|(other, outer)| {
+            outer.as_ref().is_some_and(|outer| {
+                relative.starts_with(outer) && (*outer != relative || other < index)
+            })
+        });
+        if covered {
+            continue;
+        }
         let from = clone.join(&relative);
         let real = fs::symlink_metadata(&from).is_ok_and(|metadata| metadata.is_dir());
         if !real || !parents_are_real(clone, &relative) {

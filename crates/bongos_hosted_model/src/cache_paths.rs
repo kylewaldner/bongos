@@ -179,7 +179,22 @@ pub fn clone_keep_report(
             }
         }
     }
-    (kept, refused)
+    (drop_nested(kept), refused)
+}
+
+/// `kept` without a path that is under another kept path of the list (the outer one keeps the
+/// whole tree); the order of the rest is as given.
+fn drop_nested(kept: Vec<String>) -> Vec<String> {
+    let under = |inner: &str, outer: &str| {
+        inner != outer
+            && inner
+                .strip_prefix(outer)
+                .is_some_and(|rest| rest.starts_with('/'))
+    };
+    kept.iter()
+        .filter(|path| !kept.iter().any(|other| under(path, other)))
+        .cloned()
+        .collect()
 }
 
 /// [`clone_keep_report`] without the refusals.

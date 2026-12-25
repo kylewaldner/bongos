@@ -2399,3 +2399,21 @@ fn clone_keep_gives_the_clone_relative_paths_the_flag_on_file_restores_per_repos
         )]
     );
 }
+
+#[test]
+fn clone_keep_drops_a_path_under_another_kept_path_in_either_order() {
+    for paths in [
+        ["target/debug/deps", "target"],
+        ["target", "target/debug/deps"],
+    ] {
+        let (mut plan, _) = keyed();
+        plan.caches[2].paths = paths.iter().map(|path| path.to_string()).collect();
+        assert_eq!(crate::cache_paths::clone_keep(&plan, "app"), ["target"]);
+    }
+    let (mut plan, _) = keyed();
+    plan.caches[2].paths = vec!["target-x".into(), "target".into(), "./target".into()];
+    assert_eq!(
+        crate::cache_paths::clone_keep(&plan, "app"),
+        ["target-x", "target"]
+    );
+}
