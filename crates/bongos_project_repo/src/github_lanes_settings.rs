@@ -20,6 +20,8 @@ pub struct GithubLanesSettings {
     pub run_reporting: bool,
     /// Whether a hosted project keeps a warm setup.
     pub warm_setup: bool,
+    /// Whether hosted runs apply the cache limits. Nothing reads it yet.
+    pub cache_limits: bool,
     /// The headless setup of a hosted project.
     pub setup: GithubLanesSetup,
 }
@@ -90,6 +92,7 @@ impl Settings for GithubLanesSettings {
             fan_out_checks: settings.fan_out_checks.unwrap_or(true),
             run_reporting: settings.run_reporting.unwrap_or(true),
             warm_setup: settings.warm_setup.unwrap_or(true),
+            cache_limits: settings.cache_limits.unwrap_or(false),
             setup: {
                 let setup = settings.setup.unwrap_or_default();
                 GithubLanesSetup {

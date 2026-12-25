@@ -5971,7 +5971,7 @@ pub async fn load_warm(
     budget: bool,
     warm_setup: bool,
 ) -> Result<Loaded> {
-    load_at(repo, enabled, budget, warm_setup, unix_now(), None).await
+    load_at(repo, enabled, budget, warm_setup, false, unix_now(), None).await
 }
 
 /// [`load_warm`] with the caller's clock and the alerts record read from the shared state, if any.
@@ -5980,6 +5980,7 @@ pub async fn load_at(
     enabled: bool,
     budget: bool,
     warm_setup: bool,
+    cache_limits: bool,
     now: u64,
     alerts_record: Option<&bongos_hosted_model::alerts::AlertsRecord>,
 ) -> Result<Loaded> {
@@ -6014,7 +6015,8 @@ pub async fn load_at(
     let plan = HostedPlan::build_with_budget(&project, &hosted, &lanes, &profiles, budget)
         .map_err(PlanBuildError)?
         .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await))
-        .with_warm_setup(warm_setup);
+        .with_warm_setup(warm_setup)
+        .with_cache_limits(cache_limits);
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo

@@ -5614,3 +5614,79 @@ mod changed_records {
         assert_eq!(record(&remote), None);
     }
 }
+
+/// The four settings that gate later work: all off by default, read when set, and carried to the
+/// hosted plan and the validation context.
+mod gate_flag_tests {
+    use bongos_checks::TaskChecksSettings;
+    use bongos_hosted_model::plan::HostedPlan;
+    use bongos_project_repo::GithubLanesSettings;
+    use bongos_workflow::WorkflowsSettings;
+    use bongos_workflow_model::ValidationContext;
+    use futures::executor::block_on;
+    use settings::{RootUserSettings as _, Settings as _, SettingsContent};
+    use tempfile::TempDir;
+
+    use super::{GITHUB_AUTHORITY, project};
+    use crate::github_host::load_at;
+
+    fn shipped() -> SettingsContent {
+        SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap()
+    }
+
+    fn flags(content: &SettingsContent) -> [bool; 4] {
+        [
+            WorkflowsSettings::from_settings(content).fan_beside,
+            TaskChecksSettings::from_settings(content).flaky_slices,
+            TaskChecksSettings::from_settings(content).flaky_project_close,
+            GithubLanesSettings::from_settings(content).cache_limits,
+        ]
+    }
+
+    #[test]
+    fn the_four_gate_settings_default_off() {
+        assert_eq!(flags(&shipped()), [false; 4]);
+        assert!(!HostedPlan::default().cache_limits);
+        assert!(!WorkflowsSettings::default().fan_beside);
+        assert!(!ValidationContext::default().fan_beside);
+    }
+
+    #[test]
+    fn the_four_gate_settings_overrides_are_read() {
+        let mut content = shipped();
+        content.workflows.as_mut().unwrap().fan_beside = Some(true);
+        content.task_checks.as_mut().unwrap().flaky_slices = Some(true);
+        assert_eq!(flags(&content), [true, true, false, false]);
+        content.task_checks.as_mut().unwrap().flaky_project_close = Some(true);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(true);
+        assert_eq!(flags(&content), [true; 4]);
+    }
+
+    #[test]
+    fn the_hosted_plan_cache_limits_flag_follows_the_setting() {
+        let root = TempDir::new().unwrap();
+        let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+        let mut content = shipped();
+        let off = GithubLanesSettings::from_settings(&content).cache_limits;
+        let plan = block_on(load_at(&repo, true, false, false, off, 0, None))
+            .unwrap()
+            .plan;
+        assert!(!plan.cache_limits);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(true);
+        let on = GithubLanesSettings::from_settings(&content).cache_limits;
+        let plan = block_on(load_at(&repo, true, false, false, on, 0, None))
+            .unwrap()
+            .plan;
+        assert!(plan.cache_limits);
+    }
+
+    #[test]
+    fn the_validation_context_fan_beside_flag_follows_the_setting() {
+        let mut content = shipped();
+        let off = WorkflowsSettings::from_settings(&content);
+        assert!(!off.validation_context_with(None).fan_beside);
+        content.workflows.as_mut().unwrap().fan_beside = Some(true);
+        let on = WorkflowsSettings::from_settings(&content);
+        assert!(on.validation_context_with(None).fan_beside);
+    }
+}
