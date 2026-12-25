@@ -103,6 +103,8 @@ impl Refusal {
 pub struct Loaded {
     /// `github_lanes.enabled`.
     pub enabled: bool,
+    /// `github_lanes.run_reporting`.
+    pub run_reporting: bool,
     /// `definitions/github/github.toml`; the defaults when the project has none.
     pub hosted: HostedSettings,
     pub plan: HostedPlan,
@@ -383,6 +385,7 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
     if json {
         let mut doc = serde_json::json!({
             "enabled": loaded.enabled,
+            "run_reporting": loaded.run_reporting,
             "switches": {
                 "dispatch": switches.dispatch,
                 "health_actions": switches.health_actions,

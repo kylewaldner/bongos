@@ -179,6 +179,9 @@ pub struct WorkflowEngine {
     cancelling: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
     /// The attempts whose run-end landing (the sink's `before_end`) is in flight here.
     landing_ends: Arc<Mutex<BTreeSet<(RunId, u32)>>>,
+    /// Why a run was cancelled, for the cancels that name one ([`Self::cancel_ending`]). Memory
+    /// only: no record carries it.
+    cancel_reasons: Arc<Mutex<BTreeMap<RunId, FailureReason>>>,
 }
 
 /// How often the engine's loop ticks the runs.
@@ -548,6 +551,7 @@ impl WorkflowEngine {
             resettle: Arc::default(),
             cancelling: Arc::default(),
             landing_ends: Arc::default(),
+            cancel_reasons: Arc::default(),
         }
     }
 
@@ -2180,6 +2184,37 @@ impl WorkflowEngine {
         self.act(cx, |lifecycle, _| lifecycle.cancel(run))?;
         Self::graph_edits_stopped(run, cx);
         Ok(())
+    }
+
+    /// Cancels `run` as [`Self::cancel`] does, after noting `reason` in memory for
+    /// [`Self::cancel_reason`]. The note is dropped when the cancel is refused.
+    pub fn cancel_ending(
+        &self,
+        run: &RunId,
+        reason: FailureReason,
+        cx: &mut App,
+    ) -> Result<(), Refusal> {
+        self.cancel_reasons
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(run.clone(), reason);
+        let outcome = self.cancel(run, cx);
+        if outcome.is_err() {
+            self.cancel_reasons
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(run);
+        }
+        outcome
+    }
+
+    /// The reason [`Self::cancel_ending`] noted for `run`, if any.
+    pub fn cancel_reason(&self, run: &str) -> Option<FailureReason> {
+        self.cancel_reasons
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(run)
+            .copied()
     }
 
     /// For a run whose run-end landing is in flight here: marks its attempt cancelling and tells

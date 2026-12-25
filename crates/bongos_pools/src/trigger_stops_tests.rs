@@ -574,3 +574,127 @@ fn run_reporting_off_adds_no_test_field(cx: &mut TestAppContext) {
     assert!(filed[0].extra.tests.is_empty());
     assert!(filed[0].extra.is_empty());
 }
+
+/// A bench whose triggers run under a hosted job (`role`) of the hosted run 77, with the gate's
+/// `time_limits` as given.
+fn hosted_bench(
+    role: crate::HostedRole,
+    time_limits: bool,
+    seen: &Seen,
+    cx: &mut TestAppContext,
+) -> (Bench, String) {
+    let bench = Bench::new("p", &file(&[nightly("")]), cx);
+    let source: StopGateSource = Rc::new({
+        let seen = seen.clone();
+        move |_| StopGate {
+            time_limits,
+            ..gate(&seen, true, true, false)
+        }
+    });
+    bench.triggers.set_stop_gate(source);
+    bench.triggers.set_hosted_role(role);
+    bench.triggers.set_hosted_run(Some("77".to_string()));
+    cx.update(|cx| bench.triggers.observe_runs(cx));
+    bench.at(hours(3));
+    bench.sweep(cx);
+    let run = bench.last_run("nightly");
+    (bench, run)
+}
+
+fn cancel_run(
+    bench: &Bench,
+    run: &str,
+    reason: Option<bongos_workflow_model::FailureReason>,
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| bench.engine.cancel_naming(run, reason, cx));
+    cx.run_until_parked();
+}
+
+// A trigger run cancelled with the job time limit is filed as the hosted run's time-limit stop,
+// for a lane's job too, whose give-back never files an automatic reason.
+#[gpui::test]
+fn a_time_limit_cancel_of_a_trigger_run_is_filed_as_the_hosted_run(cx: &mut TestAppContext) {
+    use bongos_workflow_model::FailureReason;
+    for role in [crate::HostedRole::Lane, crate::HostedRole::Dispatcher] {
+        let seen = Seen::default();
+        let (bench, run) = hosted_bench(role, true, &seen, cx);
+        cancel_run(&bench, &run, Some(FailureReason::JobTimeLimit), cx);
+
+        let filed = seen.lock().unwrap().clone();
+        assert_eq!(filed.len(), 1, "{role:?}");
+        assert_eq!(filed[0].extra.subject.as_deref(), Some("hosted-run:77"));
+        assert_eq!(
+            filed[0].reason,
+            bongos_hosted_model::healing::TIME_LIMIT_REASON
+        );
+        assert_eq!(
+            filed[0].source,
+            StopSource::Trigger {
+                trigger: "nightly".to_string()
+            }
+        );
+    }
+}
+
+// The same hosted run's `timed_out` seen by the hosted pass later is the same stop: one item.
+#[gpui::test]
+async fn the_cancel_filing_and_a_later_pass_filing_of_one_run_fold(_cx: &mut TestAppContext) {
+    use crate::trigger_stops::file_claimed_pass_runs;
+    let seen = Seen::default();
+    let cancelled = FailedRun {
+        time_limits: true,
+        hosted_run: Some("77".to_string()),
+        ..failed("trigger-run", "job time limit reached")
+    };
+    let from_cancel = stop_facts(&cancelled).unwrap();
+    let claimed = std::collections::BTreeMap::from([(77, "t1".to_string())]);
+    let filed = file_claimed_pass_runs(
+        &[pass_run(77, "timed_out")],
+        &claimed,
+        &mut BTreeSet::new(),
+        &mut BTreeSet::new(),
+        "nightly",
+        || StopGate {
+            time_limits: true,
+            ..gate(&seen, true, true, false)
+        },
+    );
+    assert_eq!(filed.len(), 1);
+    let from_pass = seen.lock().unwrap()[0].clone();
+    assert_eq!(from_cancel.signature(), from_pass.signature());
+
+    let bench = queue_bench();
+    let mut sink = PoolsStopSink::new(local_queues(&bench.writer, FIXES), "fixes", 20);
+    sink.file(&from_cancel).expect("filed");
+    sink.file(&from_pass).expect("filed");
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].healing.as_ref().unwrap().count, 2);
+}
+
+// A person's cancel names no reason: nothing is filed. Nor is a time-limit cancel with the
+// setting off, nor one of a run no trigger started (the lane's task run).
+#[gpui::test]
+fn other_cancels_file_nothing(cx: &mut TestAppContext) {
+    use bongos_workflow_model::FailureReason;
+    let limit = Some(FailureReason::JobTimeLimit);
+
+    let seen = Seen::default();
+    let (bench, run) = hosted_bench(crate::HostedRole::Lane, true, &seen, cx);
+    cancel_run(&bench, &run, None, cx);
+    assert!(seen.lock().unwrap().is_empty(), "a person's cancel");
+
+    let seen = Seen::default();
+    let (bench, run) = hosted_bench(crate::HostedRole::Lane, false, &seen, cx);
+    cancel_run(&bench, &run, limit, cx);
+    assert!(seen.lock().unwrap().is_empty(), "the setting off");
+
+    let seen = Seen::default();
+    let (bench, _run) = hosted_bench(crate::HostedRole::Lane, true, &seen, cx);
+    bench
+        .engine
+        .insert_run("task-run", "lane", RunStatus::Running);
+    cancel_run(&bench, "task-run", limit, cx);
+    assert!(seen.lock().unwrap().is_empty(), "a run no trigger started");
+}

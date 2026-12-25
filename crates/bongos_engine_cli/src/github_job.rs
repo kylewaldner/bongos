@@ -151,7 +151,10 @@ impl JobHost for CliJobHost<'_> {
     }
 
     fn cancel_run(&mut self, run: &str) -> Result<String, String> {
-        self.run(Command::CancelRun(run.to_string()))
+        self.run(Command::CancelRun {
+            run: run.to_string(),
+            end: None,
+        })
     }
 
     fn progress(&mut self, kind: &str) -> Result<String, String> {
