@@ -7,6 +7,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_checks::flaky_seams::{FlakyItemState, FlakyQueue, ItemRef, Sighting};
+use bongos_pools_model::scope::ScopeSource;
 use bongos_pools_model::{ItemState, QUEUES_NAMESPACE, seq_key};
 use bongos_project_repo::StateWriter;
 use bongos_project_repo_model::authority::RetryPolicy;
@@ -778,4 +779,148 @@ async fn a_write_of_the_queues_by_another_runs_the_app_fix_queues_callbacks(
     cx.update(crate::flaky_queue::queues_written);
     assert_eq!(app_calls.get(), 2);
     assert_eq!(other_calls.get(), 0);
+}
+
+const SCOPED_PROJECT: &str = r#"
+[[landing.checks]]
+name = "unit"
+run = { check = { name = "unit", run = "unit.sh", key_inputs = ["Cargo.lock", "app/a.toml", "Cargo.lock"] } }
+
+[[landing.checks]]
+name = "bare"
+run = { check = { name = "bare", run = "bare.sh" } }
+"#;
+
+/// A fix queue with the fix scope on, over a graph whose `t1` has the area `net` and a project
+/// declaring the checks `unit` (with key inputs) and `bare` (with none).
+fn scoped(writer: &Arc<StateWriter>, cx: &mut TestAppContext) -> PoolsFlakyQueue {
+    let writer = writer.clone();
+    cx.update(|cx| {
+        PoolsFlakyQueue::new(
+            Rc::new(move |_queue: &str, _cx: &App| {
+                let mut leaf = bongos_lanes_model::PickTask::leaf("t1");
+                leaf.name = "Build".to_string();
+                leaf.areas = vec!["net".to_string()];
+                let graph = Arc::new(bongos_lanes_model::PickGraph::new(
+                    vec![bongos_lanes_model::TaskId::new("t1")],
+                    vec![leaf],
+                ));
+                Ok(local_queues(&writer, FLAKY_FIXES)
+                    .with_fix_scope(true)
+                    .with_tasks(Some(Arc::new(move || Some(graph.clone()))))
+                    .with_checks(Some(Arc::new(|| Some(SCOPED_PROJECT.to_string())))))
+            }),
+            cx,
+        )
+    })
+}
+
+fn sighting_of(check: &str, task: &str, signature: &str) -> Sighting {
+    Sighting {
+        check: check.to_string(),
+        task: task.to_string(),
+        ..sighting(signature, "run-1")
+    }
+}
+
+fn derived(task: Option<&str>, areas: Option<&str>, check: Option<&str>) -> ScopeSource {
+    ScopeSource::Derived {
+        task: task.map(str::to_string),
+        areas_from: areas.map(str::to_string),
+        paths_from: check.map(str::to_string),
+    }
+}
+
+#[gpui::test]
+async fn a_sighting_of_a_check_with_key_inputs_files_its_paths_and_the_task_areas(
+    cx: &mut TestAppContext,
+) {
+    let bench = bench();
+    let queue = scoped(&bench.writer, cx);
+    queue
+        .file("fixes", &sighting_of("unit", "t1", "sig-a"))
+        .await
+        .unwrap();
+    let stored = items(&bench.writer);
+    assert_eq!(stored[0].areas, ["net"]);
+    assert_eq!(stored[0].paths, ["Cargo.lock", "app/a.toml"]);
+    assert_eq!(
+        stored[0].scope,
+        Some(derived(Some("t1"), Some("Build"), Some("unit")))
+    );
+}
+
+#[gpui::test]
+async fn a_sighting_of_a_check_without_key_inputs_files_areas_only(cx: &mut TestAppContext) {
+    let bench = bench();
+    let queue = scoped(&bench.writer, cx);
+    queue
+        .file("fixes", &sighting_of("bare", "t1", "sig-a"))
+        .await
+        .unwrap();
+    let stored = items(&bench.writer);
+    assert_eq!(stored[0].areas, ["net"]);
+    assert!(stored[0].paths.is_empty());
+    assert_eq!(
+        stored[0].scope,
+        Some(derived(Some("t1"), Some("Build"), None))
+    );
+}
+
+#[gpui::test]
+async fn a_sighting_of_an_unknown_check_files_the_task_areas_only(cx: &mut TestAppContext) {
+    let bench = bench();
+    let queue = scoped(&bench.writer, cx);
+    queue
+        .file("fixes", &sighting_of("nope", "t1", "sig-a"))
+        .await
+        .unwrap();
+    let stored = items(&bench.writer);
+    assert_eq!(stored[0].areas, ["net"]);
+    assert!(stored[0].paths.is_empty());
+    assert_eq!(
+        stored[0].scope,
+        Some(derived(Some("t1"), Some("Build"), None))
+    );
+}
+
+// The task is a field of the item, not a link, so the push is not refused for a task the graph
+// lacks (as one that links it would be); only the task's areas are missing.
+#[gpui::test]
+async fn a_sighting_naming_an_unknown_task_is_filed_with_the_check_paths_only(
+    cx: &mut TestAppContext,
+) {
+    let bench = bench();
+    let queue = scoped(&bench.writer, cx);
+    queue
+        .file("fixes", &sighting_of("unit", "gone", "sig-a"))
+        .await
+        .unwrap();
+    let stored = items(&bench.writer);
+    assert!(stored[0].areas.is_empty());
+    assert_eq!(stored[0].paths, ["Cargo.lock", "app/a.toml"]);
+    assert_eq!(stored[0].scope, Some(derived(None, None, Some("unit"))));
+}
+
+#[gpui::test]
+async fn a_folded_sighting_keeps_the_note_of_the_first(cx: &mut TestAppContext) {
+    let bench = bench();
+    let queue = scoped(&bench.writer, cx);
+    queue
+        .file("fixes", &sighting_of("unit", "t1", "sig-a"))
+        .await
+        .unwrap();
+    let second = queue
+        .file("fixes", &sighting_of("bare", "gone", "sig-a"))
+        .await
+        .unwrap();
+    assert_eq!(second.sightings, 2);
+    let stored = items(&bench.writer);
+    assert_eq!(stored.len(), 1);
+    assert_eq!(stored[0].areas, ["net"]);
+    assert_eq!(stored[0].paths, ["Cargo.lock", "app/a.toml"]);
+    assert_eq!(
+        stored[0].scope,
+        Some(derived(Some("t1"), Some("Build"), Some("unit")))
+    );
 }
