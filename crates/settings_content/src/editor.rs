@@ -1086,6 +1086,38 @@ pub struct SearchSettingsContent {
     pub regex: Option<bool>,
     /// Whether to center the cursor on each search match when navigating.
     pub center_on_match: Option<bool>,
+    /// How buffer search looks: `interactive`, the clickable search bar with buttons, or `emacs`,
+    /// the bare search in the minibuffer strip. Takes effect for the next search.
+    ///
+    /// Default: emacs
+    #[schemars(extend("x-label" = "Search style", "x-hidden" = "being built"))]
+    pub style: Option<SearchStyle>,
+}
+
+/// How buffer search looks.
+///
+/// Default: emacs
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    PartialEq,
+    Eq,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchStyle {
+    /// The clickable search bar with buttons.
+    Interactive,
+    /// The bare search in the minibuffer strip.
+    #[default]
+    Emacs,
 }
 
 /// Whether to allow drag and drop text selection in buffer.
