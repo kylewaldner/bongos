@@ -3148,7 +3148,8 @@ impl<R: Runner> Runtime<R> {
                 max,
                 local,
                 spread,
-            } => self.choose_width(index, fan, (min, max, local), spread),
+                over,
+            } => self.choose_width(index, fan, (min, max, local), spread, over),
         }
         (true, true)
     }
@@ -3156,7 +3157,14 @@ impl<R: Runner> Runtime<R> {
     /// Chooses the width of the auto fan `fan` of run `index` once and records it
     /// (`FanWidthChosen`): the placement's answer when the fan spreads and a placement is set,
     /// else `local` (`min(max_width, workflows.fan_out_width)`). `bounds` is `(min, max, local)`.
-    fn choose_width(&mut self, index: usize, fan: NodeKey, bounds: (u32, u32, u32), spread: bool) {
+    fn choose_width(
+        &mut self,
+        index: usize,
+        fan: NodeKey,
+        bounds: (u32, u32, u32),
+        spread: bool,
+        over: String,
+    ) {
         let (min, max, local) = bounds;
         let asked = if spread && !self.draining && self.fan_placement.is_some() {
             let run = &self.runs[index];
@@ -3183,7 +3191,11 @@ impl<R: Runner> Runtime<R> {
             Some(width) => fan_placement::clamp_width(width, min, max),
             None => local,
         };
-        self.runs[index].append(Event::FanWidthChosen { fan, width });
+        self.runs[index].append(Event::FanWidthChosen {
+            fan,
+            width,
+            over: Some(over),
+        });
     }
 
     /// Offers the spread `fan` of run `index` (branch keys `keys`) to the placement: placed, its

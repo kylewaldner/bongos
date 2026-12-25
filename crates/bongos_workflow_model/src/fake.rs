@@ -221,9 +221,12 @@ impl FakeRunner {
                 failure: failure.clone(),
                 note: None,
             }),
-            Command::ChooseWidth { fan, local, .. } => self.events.push(Event::FanWidthChosen {
+            Command::ChooseWidth {
+                fan, local, over, ..
+            } => self.events.push(Event::FanWidthChosen {
                 fan: fan.clone(),
                 width: *local,
+                over: Some(over.clone()),
             }),
             // There is nowhere to place a spread: it is kept, and its keys start here.
             Command::Spread { fan, .. } => self.events.push(Event::FanKept {

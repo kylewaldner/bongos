@@ -1636,6 +1636,39 @@ fn a_local_auto_fan_is_the_smaller_of_its_max_and_the_setting() {
 }
 
 #[test]
+fn a_local_auto_fan_result_holds_its_items_under_the_over_name() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let text = auto("min_width = 2, max_width = 8");
+    let limits = Limits {
+        fan_out_width: 4,
+        ..Limits::default()
+    };
+    let mut runtime = Runtime::new(limits, runner());
+    runtime.add(spec(temp.path(), &text)).unwrap();
+    settle(&mut runtime);
+    let events = events(&runtime);
+    let width = chosen(&events)[0];
+    let state = replay(&events);
+    let split = NodeKey::new("split", 1);
+    let result = state
+        .finished
+        .iter()
+        .rev()
+        .filter(|finished| finished.key == split && finished.succeeded())
+        .find_map(|finished| finished.result.clone())
+        .unwrap();
+    let expected = bongos_workflow_model::scheduler::auto_fan_values(width);
+    assert_eq!(result["items"], Value::Array(expected.clone()));
+    // The same items a hosted placement carries.
+    let definition = parse(&text).unwrap();
+    assert_eq!(
+        fan_placement::items_of(&definition, &state, &split),
+        expected
+    );
+}
+
+#[test]
 fn a_bundle_is_adopted_before_its_finish_and_the_adopted_result_is_recorded() {
     let _limit = LimitGuard::none();
     let temp = TempDir::new().unwrap();
