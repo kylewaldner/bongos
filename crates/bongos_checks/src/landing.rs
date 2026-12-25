@@ -503,6 +503,7 @@ async fn run_landing(
             let failed = FailedRow {
                 enabled: true,
                 parameterized: plan.settings.flaky_parameterized,
+                slices: plan.settings.flaky_slices,
                 decl: &plan.decl,
                 pin: &pin,
                 writer: &plan.writer,

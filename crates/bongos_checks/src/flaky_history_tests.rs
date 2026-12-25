@@ -213,6 +213,7 @@ fn classify(
         FailedRow {
             enabled: true,
             parameterized: false,
+            slices: false,
             decl,
             pin: &fx.pin,
             writer: &fx.writer,

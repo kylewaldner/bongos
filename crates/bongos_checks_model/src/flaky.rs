@@ -313,6 +313,17 @@ impl FlakyOutcome {
     /// The short note for a passing run, such as `pass, 3 flaky (2 rerun and passed, 1 first
     /// time)`. Empty when no test was flaky.
     pub fn note(&self) -> String {
+        self.note_worded("first time")
+    }
+
+    /// [`Self::note`] for a cleared slice of a parameterized run, whose first-time flakes are
+    /// filed as a whole run's are: such as `pass, 1 flaky (first-time flake, filed)`.
+    pub fn slice_note(&self) -> String {
+        self.note_worded("first-time flake, filed")
+    }
+
+    /// The note, with `first_time` naming the first-time flakes.
+    fn note_worded(&self, first_time: &str) -> String {
         let count = |wanted: fn(&TestVerdict) -> bool| {
             self.tests
                 .iter()
@@ -328,7 +339,7 @@ impl FlakyOutcome {
         }
         let kinds: Vec<(usize, &str)> = [
             (rerun, "rerun and passed"),
-            (first, "first time"),
+            (first, first_time),
             (not_rerun, "not rerun"),
         ]
         .into_iter()

@@ -21,9 +21,16 @@
 //! the params [`rerun_params`] builds (`items: [key]`, or a parameterized record's own items,
 //! `repeat_index`, `tree: Tip`, `flaky_rerun`), so it satisfies nothing itself and is never
 //! classified. Its result is read only from the record the engine just wrote
-//! ([`RerunResult::of`]), never from its output. A parameterized record judges only its
-//! registered tests (lookup by check and key, whatever the shard); a test not in the registry is
-//! not accepted, so the record keeps failing.
+//! ([`RerunResult::of`]), never from its output. A parameterized record's registered tests are
+//! looked up by check and key, whatever the shard, and rerun with the whole slice. With
+//! `task_checks.flaky_slices` off it judges only those; a test not in the registry is not
+//! accepted, so the record keeps failing. With it on, each test not in the registry gets the tip
+//! and base reruns a whole run's does, alone ([`rerun_params_alone`], `items: [key]`). A pass of
+//! such a rerun counts only when the slice's own items name the key ([`rerun_result`]): a record
+//! lists no tests that ran and its scope only echoes the items asked for, so a check whose items
+//! are shard names could run nothing for `items: [key]` and pass. Otherwise the pass is
+//! inconclusive, the test unclassified and the record keeps failing. The first-time cap counts
+//! per record, so per slice.
 //! A rerun on another tree than the failed record's makes the test unclassified, "the tree
 //! changed while rerunning", and no further rerun runs.
 //!
@@ -95,6 +102,9 @@ pub(crate) struct FailedRow<'a> {
     pub enabled: bool,
     /// `task_checks.flaky_parameterized`: a parameterized record is classified too.
     pub parameterized: bool,
+    /// `task_checks.flaky_slices`: a parameterized record's tests not in the registry are judged
+    /// too, each rerun alone, as a whole run's are.
+    pub slices: bool,
     pub decl: &'a CheckDecl,
     /// The pin the run started with; the registry is read from it.
     pub pin: &'a Pin,
@@ -195,7 +205,10 @@ where
             test.verdict = TestVerdict::Unclassified {
                 why: TREE_CHANGED.to_string(),
             };
-        } else if parameterized && registry.lookup(&record.check, &test.key).is_none() {
+        } else if parameterized
+            && !failed.slices
+            && registry.lookup(&record.check, &test.key).is_none()
+        {
             test.verdict = TestVerdict::NotAccepted {
                 why: NOT_REGISTERED.to_string(),
             };
@@ -242,14 +255,16 @@ fn classifiable(record: &EvidenceRecord, parameterized: bool) -> bool {
         && record.flaky.is_none()
 }
 
-/// Why a test not in the registry is not accepted when a parameterized run failed it: only
-/// registered tests are judged there, so the record keeps failing.
+/// Why a test not in the registry is not accepted when a parameterized run failed it with
+/// `task_checks.flaky_slices` off: only registered tests are judged there, so the record keeps
+/// failing.
 pub const NOT_REGISTERED: &str =
     "not in the registry; a parameterized run accepts only registered tests";
 
-/// The params of one rerun of `key` of a record whose params are `parent`: with none, `key` alone;
-/// with some, the parent's items unchanged (a shard is not a test key, so the whole shard runs
-/// again and only `key` is judged). Always marked as a flaky rerun, so it is never classified.
+/// The params of one rerun of `key` of a record whose params are `parent`: with none, `key` alone
+/// ([`rerun_params_alone`]); with some, the parent's items unchanged (a shard is not a test key,
+/// so the whole shard runs again and only `key` is judged). Always marked as a flaky rerun, so it
+/// is never classified.
 pub(crate) fn rerun_params(
     parent: Option<&Params>,
     key: &str,
@@ -257,16 +272,91 @@ pub(crate) fn rerun_params(
     tree: TreeKind,
     at: Option<String>,
 ) -> Params {
-    let items = match parent {
-        None => vec![key.to_string()],
-        Some(parent) => parent.items.clone(),
-    };
+    match parent {
+        None => rerun_params_alone(key, repeat_index, tree, at),
+        Some(parent) => Params {
+            items: parent.items.clone(),
+            repeat_index: Some(repeat_index),
+            tree: Some(tree),
+            at,
+            flaky_rerun: true,
+        },
+    }
+}
+
+/// The params of one rerun of `key` alone (`items: [key]`), the form a whole run's rerun takes;
+/// with `task_checks.flaky_slices` on, a parameterized record's test not in the registry is rerun
+/// so too. Its pass counts for such a test only when the slice's own items name `key`
+/// ([`rerun_result`]); otherwise it is inconclusive, so the test is unclassified and the record
+/// keeps failing. Always marked as a flaky rerun, so it is never classified.
+pub(crate) fn rerun_params_alone(
+    key: &str,
+    repeat_index: u32,
+    tree: TreeKind,
+    at: Option<String>,
+) -> Params {
     Params {
-        items,
+        items: vec![key.to_string()],
         repeat_index: Some(repeat_index),
         tree: Some(tree),
         at,
         flaky_rerun: true,
+    }
+}
+
+/// The params of the rerun of `key` of `failed`'s record: a registered test of a parameterized
+/// record reruns the whole slice ([`rerun_params`]); with `task_checks.flaky_slices` on, a test
+/// of one not in the registry reruns alone ([`rerun_params_alone`]).
+fn rerun_params_for(
+    failed: &FailedRow<'_>,
+    registry: &Registry,
+    key: &str,
+    repeat_index: u32,
+    tree: TreeKind,
+    at: Option<String>,
+) -> Params {
+    if reruns_alone_in_slice(failed, registry, key) {
+        rerun_params_alone(key, repeat_index, tree, at)
+    } else {
+        let parent = failed.record.variant.params.as_ref();
+        rerun_params(parent, key, repeat_index, tree, at)
+    }
+}
+
+/// Whether `key` of `failed`'s record is rerun alone although the record is a slice: with
+/// `task_checks.flaky_slices` on, a test of a parameterized record not in the registry.
+fn reruns_alone_in_slice(failed: &FailedRow<'_>, registry: &Registry, key: &str) -> bool {
+    let record = failed.record;
+    record.variant.params.is_some()
+        && failed.slices
+        && registry.lookup(&record.check, key).is_none()
+}
+
+/// What the rerun record `ran` of `key` of `failed`'s record shows ([`RerunResult::of`]), except
+/// that a pass of a slice's test rerun alone ([`reruns_alone_in_slice`]) counts only when the
+/// failed slice's own items name `key`. A record carries no list of the tests that ran, and its
+/// scope only echoes the items asked for, so a check whose items are shard names could run no
+/// test for `items: [key]` and still pass; the slice naming `key` among its items is the only
+/// evidence that `key` is an item the check runs. Without it the pass is inconclusive, so the
+/// test is unclassified and the slice keeps failing. A whole run's and a registered test's
+/// reruns are read as [`RerunResult::of`] reads them.
+fn rerun_result(
+    failed: &FailedRow<'_>,
+    registry: &Registry,
+    ran: &EvidenceRecord,
+    key: &str,
+) -> RerunResult {
+    let result = RerunResult::of(ran, key);
+    let named = failed
+        .record
+        .variant
+        .params
+        .as_ref()
+        .is_some_and(|params| params.items.iter().any(|item| item == key));
+    if result == RerunResult::Pass && reruns_alone_in_slice(failed, registry, key) && !named {
+        RerunResult::Inconclusive
+    } else {
+        result
     }
 }
 
@@ -275,10 +365,16 @@ fn next_index(done: usize) -> u32 {
     u32::try_from(done).unwrap_or(u32::MAX).saturating_add(1)
 }
 
-/// Whether the reruns judge `key`: every failing test of a whole run, only the registered ones of
-/// a parameterized run.
-fn judged(record: &EvidenceRecord, registry: &Registry, key: &str) -> bool {
-    record.variant.params.is_none() || registry.lookup(&record.check, key).is_some()
+/// Whether the reruns judge `key`: every failing test of a whole run; of a parameterized run the
+/// registered ones, and with `slices` (`task_checks.flaky_slices`) every one, unless the record is
+/// itself a flaky rerun.
+fn judged(record: &EvidenceRecord, registry: &Registry, key: &str, slices: bool) -> bool {
+    match &record.variant.params {
+        None => true,
+        Some(params) => {
+            (slices && !params.flaky_rerun) || registry.lookup(&record.check, key).is_some()
+        }
+    }
 }
 
 /// The registry in `pin`; `None` when the pin has no registry file or it is invalid (a file with
@@ -386,18 +482,13 @@ where
             return Some(tips);
         }
         let Some(key) = record.failing.iter().find(|key| {
-            judged(record, registry, key) && plans.get(*key).is_some_and(|plan| plan.tip > 0)
+            judged(record, registry, key, failed.slices)
+                && plans.get(*key).is_some_and(|plan| plan.tip > 0)
         }) else {
             return Some(tips);
         };
         let done = tips.reruns.get(key).map_or(0, Vec::len);
-        let params = rerun_params(
-            record.variant.params.as_ref(),
-            key,
-            next_index(done),
-            TreeKind::Tip,
-            None,
-        );
+        let params = rerun_params_for(failed, registry, key, next_index(done), TreeKind::Tip, None);
         let ran = rerun(
             params.clone(),
             record.started_by.clone(),
@@ -423,7 +514,7 @@ where
                 id: ran.id.clone(),
                 result: if ran.check == record.check && ran.variant.params.as_ref() == Some(&params)
                 {
-                    RerunResult::of(ran, key)
+                    rerun_result(failed, registry, ran, key)
                 } else {
                     RerunResult::Inconclusive
                 },
@@ -468,7 +559,8 @@ where
         }
         let plans = plan(record, registry, policy, history, tip, &done);
         let Some(key) = record.failing.iter().find(|key| {
-            judged(record, registry, key) && plans.get(*key).is_some_and(|plan| plan.base > 0)
+            judged(record, registry, key, failed.slices)
+                && plans.get(*key).is_some_and(|plan| plan.base > 0)
         }) else {
             break;
         };
@@ -479,8 +571,9 @@ where
             break;
         }
         let count = done.get(key).map_or(0, Vec::len);
-        let params = rerun_params(
-            record.variant.params.as_ref(),
+        let params = rerun_params_for(
+            failed,
+            registry,
             key,
             next_index(count),
             TreeKind::Base,
@@ -516,7 +609,7 @@ where
             base_key = Some(ran.tree_key.clone());
         }
         let result = if counts {
-            RerunResult::of(&ran, key)
+            rerun_result(failed, registry, &ran, key)
         } else {
             RerunResult::Inconclusive
         };
@@ -581,7 +674,7 @@ where
 
 /// Makes every first-time flake past the policy's cap, in the order of `failing`, not accepted.
 /// The plan sends no test to the base commit when more than the cap failed, so this only guards
-/// the cap's count per run of the check.
+/// the cap's count per run of the check (one record: a whole run, or one slice).
 pub(crate) fn cap_first_time(
     outcome: &mut FlakyOutcome,
     check: &str,
