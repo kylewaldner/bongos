@@ -166,7 +166,8 @@ fn test_a_group_runs_in_its_directory() {
     let (base, tree) = tree_in(&temp);
     let group = base.join("work/projects/invoicing/tasks/phase");
     for chat_type in ["plan", "implement"] {
-        let scope = resolve_scope(&tree, "g1", chat_type, &repositories(&base), None, None).unwrap();
+        let scope =
+            resolve_scope(&tree, "g1", chat_type, &repositories(&base), None, None).unwrap();
         assert_eq!(scope.cwd, group, "{chat_type}");
         assert_eq!(scope.scope_dir, group);
         assert_eq!(scope.cwd_source, CwdSource::ScopeDir);
@@ -233,7 +234,12 @@ fn test_a_chat_without_a_worktree_runs_in_the_open_folder() {
     std::fs::create_dir_all(base.join("open")).unwrap();
     let open = base.join("open");
     let repositories = repositories(&base);
-    for (task, chat_type) in [("t1", "plan"), ("g1", "plan"), ("t3", "implement"), ("top", "plan")] {
+    for (task, chat_type) in [
+        ("t1", "plan"),
+        ("g1", "plan"),
+        ("t3", "implement"),
+        ("top", "plan"),
+    ] {
         let scope =
             resolve_scope(&tree, task, chat_type, &repositories, None, Some(&open)).unwrap();
         assert_eq!(scope.cwd, open, "{task}");
@@ -254,8 +260,7 @@ fn test_a_worktree_beats_the_open_folder_and_implement_is_still_refused() {
     std::fs::create_dir_all(base.join("open")).unwrap();
     let open = base.join("open");
     let repositories = repositories(&base);
-    let scope =
-        resolve_scope(&tree, "t2", "implement", &repositories, None, Some(&open)).unwrap();
+    let scope = resolve_scope(&tree, "t2", "implement", &repositories, None, Some(&open)).unwrap();
     assert_eq!(scope.cwd, base.join("worktrees/spec"));
     assert_eq!(scope.cwd_source, CwdSource::Worktree);
     assert_eq!(
@@ -306,10 +311,13 @@ fn test_an_open_folder_of_another_project_is_not_used() {
     let (base, tree, repositories) = guard_tree_in(&temp);
     let ext = base.join("repos/ext");
     for task in ["t1", "g1"] {
-        let scope =
-            resolve_scope(&tree, task, "plan", &repositories, None, Some(&ext)).unwrap();
+        let scope = resolve_scope(&tree, task, "plan", &repositories, None, Some(&ext)).unwrap();
         assert_eq!(scope.cwd, base.join("repos/app"), "{task}");
-        assert_eq!(scope.cwd_source, CwdSource::Repository("app".to_string()), "{task}");
+        assert_eq!(
+            scope.cwd_source,
+            CwdSource::Repository("app".to_string()),
+            "{task}"
+        );
     }
     // A folder of this project's own repository is used.
     let app = base.join("repos/app");

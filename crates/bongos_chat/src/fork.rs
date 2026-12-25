@@ -38,8 +38,8 @@ use workspace::Workspace;
 use crate::actions::chat;
 use crate::cleanup::{claude_conversation_stored, claude_transcript};
 use crate::commands::{
-    chat_name, chats_on, discard_unstarted, list_types, local_projects, open_folder, show_when_indexed,
-    shown_chat, snapshot,
+    chat_name, chats_on, discard_unstarted, list_types, local_projects, open_folder,
+    show_when_indexed, shown_chat, snapshot,
 };
 use crate::health::wait_for_probe;
 use crate::launch::extension_section;
@@ -191,11 +191,17 @@ fn fork_chat_now(
             let Some(task_id) = indexed.task_id.clone() else {
                 return Task::ready(Err("This chat is on no task".to_string()));
             };
-            let fallback_cwd =
-                resolve_scope(&tree, &task_id, &cached.chat_type, &repositories, None, folder.as_deref())
-                    .map(|scope| scope.cwd)
-                    .ok()
-                    .or_else(|| Some(indexed.scope_dir.clone()));
+            let fallback_cwd = resolve_scope(
+                &tree,
+                &task_id,
+                &cached.chat_type,
+                &repositories,
+                None,
+                folder.as_deref(),
+            )
+            .map(|scope| scope.cwd)
+            .ok()
+            .or_else(|| Some(indexed.scope_dir.clone()));
             Placement {
                 scope_dir: indexed.scope_dir.clone(),
                 task_id,
@@ -208,7 +214,14 @@ fn fork_chat_now(
             let chat_type = chat_type
                 .clone()
                 .unwrap_or_else(|| IMPLEMENT_TYPE.to_string());
-            match resolve_scope(&tree, task_id, &chat_type, &repositories, None, folder.as_deref()) {
+            match resolve_scope(
+                &tree,
+                task_id,
+                &chat_type,
+                &repositories,
+                None,
+                folder.as_deref(),
+            ) {
                 Ok(scope) => Placement {
                     scope_dir: scope.scope_dir,
                     task_id: scope.task_id,
