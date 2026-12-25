@@ -26,6 +26,7 @@ fn input() -> EvidenceInput {
             r#"{"at":1,"kind":"start"}"#.to_string(),
             r#"{"at":2,"kind":"node","key":"work"}"#.to_string(),
         ],
+        failing_tests: Vec::new(),
     }
 }
 
@@ -91,6 +92,51 @@ fn record_carries_the_facts_and_events() {
     assert_eq!(dropped(&table), 0);
     assert!(table["truncated"].as_array().unwrap().is_empty());
     assert!(!record.contains("earlier events dropped"));
+    assert!(!record.contains("failing_tests"), "no tests, no keys");
+}
+
+fn tests(table: &toml::Table) -> Vec<String> {
+    table["failing_tests"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line.as_str().unwrap().to_string())
+        .collect()
+}
+
+#[test]
+fn failing_tests_are_kept_whole_when_the_events_are_cut() {
+    let mut run = input();
+    run.failing_tests = vec![
+        "check: alpha (slice)".to_string(),
+        "check: beta (slice)".to_string(),
+    ];
+    run.events = (0..200)
+        .map(|at| format!(r#"{{"at":{at},"kind":"log","text":"{}"}}"#, "x".repeat(40)))
+        .collect();
+    let record = build(&run, &none(), 2);
+    assert!(record.len() <= 2 * 1024, "{}", record.len());
+    let table = parse(&record);
+    assert!(dropped(&table) > 0, "{record}");
+    assert_eq!(tests(&table), run.failing_tests);
+    assert!(!table.contains_key("failing_tests_more"));
+    assert!(table["truncated"].as_array().unwrap().is_empty());
+    // Past the item's cap, the rest are counted; facts that alone pass the cap cut them last.
+    run.failing_tests = (0..60).map(|at| format!("check: test {at}")).collect();
+    let table = parse(&build(&run, &none(), 256));
+    assert_eq!(tests(&table).len(), 50);
+    assert_eq!(table["failing_tests_more"].as_integer(), Some(10));
+    run.run_toml = "y".repeat(3_000);
+    let record = build(&run, &none(), 1);
+    assert!(record.len() <= 1024, "{}", record.len());
+    let table = parse(&record);
+    let truncated = table["truncated"].as_array().unwrap();
+    assert!(truncated.iter().any(|key| key.as_str() == Some("run_toml")));
+    assert_eq!(truncated.last().unwrap().as_str(), Some("failing_tests"));
+    let kept = tests(&table);
+    assert!(!kept.is_empty() && kept.len() < 50, "{record}");
+    let more = table["failing_tests_more"].as_integer().unwrap() as usize;
+    assert_eq!(kept.len() + more, 60);
 }
 
 #[test]
