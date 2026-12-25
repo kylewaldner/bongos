@@ -789,6 +789,37 @@ fn the_pass_reads_the_pulled_queues_only_while_links_is_on() {
     assert!(pass_queues(true, &table, &[]).is_empty());
 }
 
+// The pass's `fix_scope` follows `queues.fix_scope`: off by default, on when the setting is.
+#[gpui::test]
+fn the_pass_names_carry_the_fix_scope_setting(cx: &mut gpui::TestAppContext) {
+    use settings::Settings as _;
+    let table = bongos_lanes_model::parse("schema = 1\n").unwrap();
+    let healing = bongos_hosted_model::SelfHealing::default();
+    let names_of = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| super::pass_queue_names(&table, &[], &healing, cx))
+    };
+    cx.update(|cx| {
+        let store = settings::SettingsStore::test(cx);
+        cx.set_global(store);
+        crate::QueuesSettings::register(cx);
+    });
+    assert!(!names_of(cx).fix_scope);
+    for on in [true, false] {
+        cx.update(|cx| {
+            crate::QueuesSettings::override_global(
+                crate::QueuesSettings {
+                    max_attempts: 3,
+                    failures_kept: 5,
+                    links: false,
+                    fix_scope: on,
+                },
+                cx,
+            );
+        });
+        assert_eq!(names_of(cx).fix_scope, on);
+    }
+}
+
 // While self-healing is on the pass also reads the fix queue (`[self_healing] queue`), for the
 // health step's releases, links on or off; off, it reads no queue it did not read before.
 #[test]
