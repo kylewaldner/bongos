@@ -18,6 +18,8 @@ pub const PROOF_NAMESPACE: &str = "checks.flaky.proof";
 pub const PENDING_NAMESPACE: &str = "checks.flaky.pending";
 /// The repeat runs of an item that is closing, by signature.
 pub const CLOSING_NAMESPACE: &str = "checks.flaky.closing";
+/// The project runs a fix item's test is watched through, by signature.
+pub const WATCH_NAMESPACE: &str = "checks.flaky.watch";
 /// The history entries appended since the store was seeded, in one row: kept only in a branch
 /// job's throwaway store, whose seeding writes the row; a store without it keeps no journal.
 pub const APPENDED_NAMESPACE: &str = "checks.flaky.appended";
@@ -123,6 +125,24 @@ pub struct PendingRow {
     pub sent: Option<String>,
 }
 
+pub use bongos_checks_model::flaky::{SliceOf, WatchRow};
+
+/// What the repeats behind a closing row were made of.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ClosingSource {
+    /// Repeat runs of a task's check.
+    #[default]
+    Tasks,
+    /// Passes of project runs, counted by a watch row.
+    ProjectRuns,
+}
+
+impl ClosingSource {
+    fn is_tasks(&self) -> bool {
+        *self == ClosingSource::Tasks
+    }
+}
+
 /// The repeat runs of a closing item.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClosingRow {
@@ -136,6 +156,9 @@ pub struct ClosingRow {
     /// open; the closer waits for it instead of sending another.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sent: Option<String>,
+    /// What the records are of; a row written before project runs counted reads as `Tasks`.
+    #[serde(default, skip_serializing_if = "ClosingSource::is_tasks")]
+    pub source: ClosingSource,
 }
 
 fn encode<T: Serialize>(namespace: &str, key: &str, row: &T) -> Result<toml::Value> {
@@ -291,6 +314,19 @@ pub fn scan_closing(read: &StateRead) -> Result<Vec<(String, ClosingRow)>> {
 
 pub fn scan_closing_in(tx: &mut StateTx) -> Result<Vec<(String, ClosingRow)>> {
     scan_in(tx, CLOSING_NAMESPACE)
+}
+
+/// Writes the watch row of `signature`.
+pub fn put_watch(tx: &mut StateTx, signature: &str, row: &WatchRow) -> Result<()> {
+    put(tx, WATCH_NAMESPACE, signature, row)
+}
+
+pub fn get_watch(read: &StateRead, signature: &str) -> Result<Option<WatchRow>> {
+    get(read, WATCH_NAMESPACE, signature)
+}
+
+pub fn delete_watch(tx: &mut StateTx, signature: &str) -> Result<()> {
+    tx.kv(WATCH_NAMESPACE).delete(signature)
 }
 
 /// Writes the journal of appended history entries; once written, every append is journaled.
