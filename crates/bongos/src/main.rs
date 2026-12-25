@@ -2390,6 +2390,10 @@ mod attach_arg_tests {
 
     // The only test that mutates the process environment.
     #[test]
+    #[allow(
+        clippy::disallowed_methods,
+        reason = "the test must observe the environment of a real std child process"
+    )]
     fn scrubbed_env_is_not_inherited_by_children() {
         unsafe { std::env::set_var(ATTACH_ENV, "1") };
         assert_eq!(take_attach_env().as_deref(), Some("1".as_ref()));
