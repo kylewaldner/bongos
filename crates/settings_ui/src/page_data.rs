@@ -1425,11 +1425,6 @@ fn work_page_with(
                 unimplemented
             ),
             lanes_item!(
-                "Desktop Notifications",
-                "Whether a lane run waiting on a person shows one desktop notification while no window is attached.",
-                desktop_notifications
-            ),
-            lanes_item!(
                 "Dry Run Limit",
                 "The most picks `lanes: dry run` lists.",
                 dry_run_limit

@@ -1,7 +1,7 @@
 //! One desktop notification per gate a lane's run waits at. The engine host observes the
 //! workflow engine; when a run of a lane waits on a person it notifies once for each open gate,
-//! unless `lanes.desktop_notifications` is off or a window client is attached to the host (the
-//! window shows the gate itself). A gate that opened while a client was connected is notified
+//! unless `notifications.enabled` or `notifications.lane_gates` is off or a window client is
+//! attached to the host (the window shows the gate itself). A gate that opened while a client was connected is notified
 //! once no client is any more, so a short command-line request does not swallow it.
 //! [`GateNotifier`] records each notified gate in the store, so repeated events and a restarted
 //! host stay quiet.
