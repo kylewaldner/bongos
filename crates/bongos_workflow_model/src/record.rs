@@ -617,6 +617,10 @@ pub enum Event {
     FanWidthChosen {
         fan: NodeKey,
         width: u32,
+        /// The route's `over` name: the fan's result then holds the auto items under it, so a
+        /// reader of the fan's result sees them whether the branches run here or elsewhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        over: Option<String>,
     },
     /// The placed `key` came back unfinished, for `reason` (`lost` when its placement was lost
     /// rather than given back): it no longer runs, and its next start is a first try again,
@@ -2450,8 +2454,26 @@ fn apply(state: &mut RunState, event: &Event) {
         Event::FanKept { fan, .. } => {
             state.fans_handled.insert(fan.clone());
         }
-        Event::FanWidthChosen { fan, width } => {
+        Event::FanWidthChosen { fan, width, over } => {
             state.fan_widths.insert(fan.clone(), *width);
+            // The auto items are the fan's items under `over`, wherever the branches run.
+            if let Some(over) = over
+                && let Some(finished) = state
+                    .finished
+                    .iter_mut()
+                    .rev()
+                    .find(|finished| finished.key == *fan && finished.succeeded())
+            {
+                let items = serde_json::Value::Array(crate::scheduler::auto_fan_values(*width));
+                match finished.result.as_mut() {
+                    Some(serde_json::Value::Object(map)) => {
+                        map.insert(over.clone(), items);
+                    }
+                    _ => {
+                        finished.result = Some(serde_json::json!({ over.as_str(): items }));
+                    }
+                }
+            }
         }
         // No finished try: the key's next start is its first, and no retry is spent.
         Event::FanReturned { key, .. } => {
