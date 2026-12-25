@@ -55,7 +55,10 @@ fn seed(base: &Path) -> (WorkTree, Vec<Repository>) {
             &format!("worktree = \"{}\"\n", worktree.display()),
         ),
     );
-    write(&tasks.join("plain/task.toml"), &task_toml("t2", "Plain", ""));
+    write(
+        &tasks.join("plain/task.toml"),
+        &task_toml("t2", "Plain", ""),
+    );
     write(
         &tasks.join("gone/task.toml"),
         &task_toml(
@@ -92,7 +95,10 @@ fn open_uses_the_primary_repository() {
     assert_eq!(on_task, Some(base.join("repos/app")));
 
     let nothing_focused = resolve_open_directory(Some(&tree), None, &repositories, first.clone());
-    assert_eq!(nothing_focused, first, "no focused project: the first directory");
+    assert_eq!(
+        nothing_focused, first,
+        "no focused project: the first directory"
+    );
     let work_off = resolve_open_directory(None, Some("t2"), &repositories, first.clone());
     assert_eq!(work_off, first);
 }
@@ -116,7 +122,11 @@ fn open_in_worktree_reports_none_without_a_focused_worktree() {
     let none = Err(NO_WORKTREE.to_string());
     assert_eq!(resolve_worktree(&tree, None), none, "no task is focused");
     assert_eq!(resolve_worktree(&tree, Some("t2")), none, "no worktree");
-    assert_eq!(resolve_worktree(&tree, Some("t3")), none, "worktree is gone");
+    assert_eq!(
+        resolve_worktree(&tree, Some("t3")),
+        none,
+        "worktree is gone"
+    );
     assert_eq!(resolve_worktree(&tree, Some("nope")), none, "unknown task");
 }
 
@@ -178,7 +188,9 @@ async fn setup(cx: &mut TestAppContext) -> World {
 /// Opens the home terminal with `home` as the process's `HOME` and returns its buffer.
 fn open_home(world: &mut World, home: &Path) -> bongos_buffers_model::BufferId {
     let home = home.to_path_buf();
-    world.cx.update(|window, cx| open_at_home(Some(home), window, cx));
+    world
+        .cx
+        .update(|window, cx| open_at_home(Some(home), window, cx));
     world.cx.run_until_parked();
     world.cx.update(|_, cx| {
         let rows = live::list(cx);

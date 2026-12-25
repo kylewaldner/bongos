@@ -18,13 +18,13 @@ mod terminal_tests;
 
 use std::path::PathBuf;
 
+use ::terminal::terminal_settings::TerminalSettings;
 use bongos_minibuffer::{Candidate, Outcome, Session, Source};
 use bongos_shell_env::{EnvStatus, ShellEnvironment};
 use bongos_work::{RepositorySource, WorkStore, show_toast};
 use bongos_work_model::store::WorkTree;
 use gpui::{App, Context, Window};
 use settings::Settings as _;
-use ::terminal::terminal_settings::TerminalSettings;
 use workspace::Workspace;
 
 pub use open::open_shell_terminal;
@@ -62,9 +62,7 @@ pub fn init(cx: &mut App) {
 
 fn register(workspace: &mut Workspace) {
     workspace
-        .register_action(|workspace, _: &terminal::Open, window, cx| {
-            open(workspace, window, cx)
-        })
+        .register_action(|workspace, _: &terminal::Open, window, cx| open(workspace, window, cx))
         .register_action(|workspace, _: &terminal::OpenInWorktree, window, cx| {
             open_in_worktree(workspace, window, cx)
         })

@@ -31,11 +31,7 @@ pub fn resolve_open_directory(
     repository.or(first_directory)
 }
 
-fn primary_repository(
-    tree: &WorkTree,
-    task: &str,
-    repositories: &[Repository],
-) -> Option<PathBuf> {
+fn primary_repository(tree: &WorkTree, task: &str, repositories: &[Repository]) -> Option<PathBuf> {
     let place = Place::locate(tree, task).ok()?;
     let top = place.project?.task.id()?;
     let scope = resolve_scope(tree, top, SCOPE_TYPE, repositories, None, None).ok()?;
@@ -84,5 +80,9 @@ pub fn resolve_home_directory(
     };
     named(setting)
         .or_else(|| named(shell_environment_home))
-        .or_else(|| process_home.filter(|home| !home.as_os_str().is_empty()).map(Path::to_path_buf))
+        .or_else(|| {
+            process_home
+                .filter(|home| !home.as_os_str().is_empty())
+                .map(Path::to_path_buf)
+        })
 }

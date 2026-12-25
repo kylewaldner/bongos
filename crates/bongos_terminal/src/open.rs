@@ -49,11 +49,7 @@ pub fn open_shell_terminal(
             Err(error) => {
                 cx.update(|_, cx| {
                     workspace.update(cx, |workspace, cx| {
-                        show_toast(
-                            workspace,
-                            format!("Cannot open a terminal: {error:#}"),
-                            cx,
-                        )
+                        show_toast(workspace, format!("Cannot open a terminal: {error:#}"), cx)
                     })
                 })
                 .log_err();
