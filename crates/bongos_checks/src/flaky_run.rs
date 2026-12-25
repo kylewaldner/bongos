@@ -25,8 +25,10 @@
 //! looked up by check and key, whatever the shard, and rerun with the whole slice. With
 //! `task_checks.flaky_slices` off it judges only those; a test not in the registry is not
 //! accepted, so the record keeps failing. With it on, each test not in the registry gets the tip
-//! and base reruns a whole run's does, alone ([`rerun_params_alone`], `items: [key]`); a check
-//! whose items are not test keys answers that with no usable record, so the rerun is
+//! and base reruns a whole run's does, alone ([`rerun_params_alone`], `items: [key]`). A pass of
+//! such a rerun counts only when the slice's own items name the key ([`rerun_result`]): a record
+//! lists no tests that ran and its scope only echoes the items asked for, so a check whose items
+//! are shard names could run nothing for `items: [key]` and pass. Otherwise the pass is
 //! inconclusive, the test unclassified and the record keeps failing. The first-time cap counts
 //! per record, so per slice.
 //! A rerun on another tree than the failed record's makes the test unclassified, "the tree
@@ -284,9 +286,9 @@ pub(crate) fn rerun_params(
 
 /// The params of one rerun of `key` alone (`items: [key]`), the form a whole run's rerun takes;
 /// with `task_checks.flaky_slices` on, a parameterized record's test not in the registry is rerun
-/// so too. A check whose items are not test keys answers such a rerun with no usable record for
-/// `key`, which is inconclusive, so the test is unclassified and the record keeps failing. Always
-/// marked as a flaky rerun, so it is never classified.
+/// so too. Its pass counts for such a test only when the slice's own items name `key`
+/// ([`rerun_result`]); otherwise it is inconclusive, so the test is unclassified and the record
+/// keeps failing. Always marked as a flaky rerun, so it is never classified.
 pub(crate) fn rerun_params_alone(
     key: &str,
     repeat_index: u32,
@@ -313,12 +315,48 @@ fn rerun_params_for(
     tree: TreeKind,
     at: Option<String>,
 ) -> Params {
-    let record = failed.record;
-    let parent = record.variant.params.as_ref();
-    if parent.is_some() && failed.slices && registry.lookup(&record.check, key).is_none() {
+    if reruns_alone_in_slice(failed, registry, key) {
         rerun_params_alone(key, repeat_index, tree, at)
     } else {
+        let parent = failed.record.variant.params.as_ref();
         rerun_params(parent, key, repeat_index, tree, at)
+    }
+}
+
+/// Whether `key` of `failed`'s record is rerun alone although the record is a slice: with
+/// `task_checks.flaky_slices` on, a test of a parameterized record not in the registry.
+fn reruns_alone_in_slice(failed: &FailedRow<'_>, registry: &Registry, key: &str) -> bool {
+    let record = failed.record;
+    record.variant.params.is_some()
+        && failed.slices
+        && registry.lookup(&record.check, key).is_none()
+}
+
+/// What the rerun record `ran` of `key` of `failed`'s record shows ([`RerunResult::of`]), except
+/// that a pass of a slice's test rerun alone ([`reruns_alone_in_slice`]) counts only when the
+/// failed slice's own items name `key`. A record carries no list of the tests that ran, and its
+/// scope only echoes the items asked for, so a check whose items are shard names could run no
+/// test for `items: [key]` and still pass; the slice naming `key` among its items is the only
+/// evidence that `key` is an item the check runs. Without it the pass is inconclusive, so the
+/// test is unclassified and the slice keeps failing. A whole run's and a registered test's
+/// reruns are read as [`RerunResult::of`] reads them.
+fn rerun_result(
+    failed: &FailedRow<'_>,
+    registry: &Registry,
+    ran: &EvidenceRecord,
+    key: &str,
+) -> RerunResult {
+    let result = RerunResult::of(ran, key);
+    let named = failed
+        .record
+        .variant
+        .params
+        .as_ref()
+        .is_some_and(|params| params.items.iter().any(|item| item == key));
+    if result == RerunResult::Pass && reruns_alone_in_slice(failed, registry, key) && !named {
+        RerunResult::Inconclusive
+    } else {
+        result
     }
 }
 
@@ -476,7 +514,7 @@ where
                 id: ran.id.clone(),
                 result: if ran.check == record.check && ran.variant.params.as_ref() == Some(&params)
                 {
-                    RerunResult::of(ran, key)
+                    rerun_result(failed, registry, ran, key)
                 } else {
                     RerunResult::Inconclusive
                 },
@@ -571,7 +609,7 @@ where
             base_key = Some(ran.tree_key.clone());
         }
         let result = if counts {
-            RerunResult::of(&ran, key)
+            rerun_result(failed, registry, &ran, key)
         } else {
             RerunResult::Inconclusive
         };
