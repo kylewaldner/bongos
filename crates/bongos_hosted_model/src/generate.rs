@@ -102,6 +102,8 @@ pub const STEP_ENV_NAMES: [&str; 9] = [
 
 /// The step of a warm job that runs the build phase.
 pub const WARM_BUILD_STEP: &str = "bongos-warm-build";
+/// The id of the warm job's install step, emitted when the plan keeps the hosted setup warm.
+pub const WARM_INSTALL_STEP: &str = "bongos-warm-install";
 
 /// The step of a warm job that prunes old cache entries.
 pub const WARM_PRUNE_STEP: &str = "bongos-cache-prune";
@@ -2062,6 +2064,18 @@ fn warm_job(plan: &HostedPlan, warm: &PlanWarm) -> Job {
             .map(|id| format!("steps.{id}.outputs.cache-hit != 'true'"))
             .collect();
         build.condition = Some(condition_scalar(&missed.join(" || ")));
+    }
+    // The install steps of the profile run before the build when the setup is kept warm, under
+    // the build's own condition, with no secret in the step's environment.
+    if plan.warm_setup {
+        let mut install = Step::run(
+            &format!("Warm install {profile}"),
+            format!("{} --phase install\n", run_word("warm")),
+        )
+        .id(WARM_INSTALL_STEP)
+        .env("PROJECT_DIR", PROJECT_DIR.into());
+        install.condition = build.condition.clone();
+        steps.push(install);
     }
     steps.push(build);
 
