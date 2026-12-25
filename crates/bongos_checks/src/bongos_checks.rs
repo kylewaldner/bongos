@@ -64,7 +64,7 @@ pub mod workflow_node;
 pub use changed_files::{ChangedFiles, ChangedFilesError, ChangedSet, changed_files};
 pub use completion::ChecksCompletionHook;
 pub use decider::{CHECKING_TREE, CLOSING_CHECKS, NO_TREE, OPEN_CHILDREN, missing_reason};
-pub use definitions::{CHECKS_FOLDER, CHECKS_VALID, ChecksValid, contribute, validate_folder};
+pub use definitions::{CHECKS_FOLDER, CHECKS_VALID, ChecksValid, validate_folder};
 pub use engine::{
     CheckResult, ChecksEngine, ChecksEvent, ChecksStatus, PreparedRun, Refusal, RunChecksRequest,
     RunOutcome, RunReport,

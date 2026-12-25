@@ -52,8 +52,8 @@ use std::sync::{Arc, RwLock};
 use ::settings::{Settings as _, SettingsStore};
 use bongos_project_profile_model::validate::Rules;
 use bongos_project_repo::{
-    ApprovalHooks, CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks,
-    OVERRIDABLE_PROJECT_KEYS, ProjectRepositorySettings,
+    ApprovalHooks, DefinitionFolders, LandingChecks, OVERRIDABLE_PROJECT_KEYS,
+    ProjectRepositorySettings,
 };
 use gpui::{App, Global};
 
@@ -108,16 +108,6 @@ pub fn init(cx: &mut App) {
     command_line::init(cx);
 }
 
-/// The setting that turns project profiles, and with them the `profiles` folder, on.
-const ENABLED_KEY: &str = "project_profile.enabled";
-
-/// Adds the `profiles` folder to `set` while `project_profile.enabled` is on in `settings`.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
-    if settings.bool_at(ENABLED_KEY, false) {
-        set.add_folder(definition_files::PROFILES_FOLDER, validate_profiles_folder);
-    }
-}
-
 /// Whether the folder, the landing check, the approval hook and the exporter are registered.
 pub fn is_registered(cx: &App) -> bool {
     cx.try_global::<Registration>()
@@ -153,12 +143,11 @@ fn sync(cx: &mut App) {
         return;
     }
     cx.global_mut::<Registration>().registered = true;
-    let mut rules = DefinitionRuleSet::new();
-    contribute(
-        &mut rules,
-        &CheckSettings::empty().with(ENABLED_KEY, settings.enabled.into()),
+    DefinitionFolders::register(
+        definition_files::PROFILES_FOLDER,
+        validate_profiles_folder,
+        cx,
     );
-    DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(Arc::new(ProfileLandingCheck::new(shared)), cx);
     ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
     ProfileExporter::register();

@@ -13,7 +13,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet, ProjectRepo};
+use bongos_project_repo::{DefinitionFolders, ProjectRepo};
 use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_unattended_model::history::TryStats;
@@ -260,17 +260,10 @@ pub fn validate_folder(path: &Path, text: &str) -> Vec<Problem> {
         .collect()
 }
 
-/// Adds the `routing` folder to `set`, whatever `settings` say.
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
-    set.add_folder(ROUTING_FOLDER, validate_folder);
-}
-
 /// Registers the `routing/` folder and the seam the engine reads tables through; the seam routes
 /// only while `unattended_runs.enabled` is on.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
-    contribute(&mut rules, &CheckSettings::empty());
-    DefinitionFolders::register_all(&rules, cx);
+    DefinitionFolders::register(ROUTING_FOLDER, validate_folder, cx);
     RoutingSeam::set(
         |repo, cx| crate::is_enabled(cx).then(|| RoutingTables::current(repo, cx)),
         cx,

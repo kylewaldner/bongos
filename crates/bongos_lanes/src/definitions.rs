@@ -9,7 +9,7 @@ use bongos_lanes_model::validate_lane_table;
 use bongos_lanes_model::{
     LaneTable, ValidationContext, parse, parse_accepting, prompt_lane_problems,
 };
-use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet};
+use bongos_project_repo::DefinitionFolders;
 use bongos_project_repo_model::Problem;
 use bongos_workflow::ValidationHooks;
 use bongos_workflow_model::{Definition, Diagnostic, Severity};
@@ -29,22 +29,9 @@ pub const GITHUB_FILE: &str = "github.toml";
 /// validation. The `github` folder is registered whatever `github_lanes.enabled` says, so a
 /// project's hosted settings are validated (and protected) on every machine.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
-    contribute(&mut rules, &CheckSettings::empty());
-    DefinitionFolders::register_all(&rules, cx);
+    DefinitionFolders::register(LANES_FOLDER, validate_folder, cx);
+    DefinitionFolders::register(GITHUB_FOLDER, validate_github_folder, cx);
     ValidationHooks::register(prompt_lane_diagnostics);
-}
-
-/// Adds the folders lanes own to `set`, whatever `settings` say: `lanes`, `github` (the hosted
-/// lanes' settings, which two validators read) and the hosted settings' own validator of the
-/// `github` folder.
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
-    set.add_folder(LANES_FOLDER, validate_folder);
-    set.add_folder(GITHUB_FOLDER, validate_github_folder);
-    set.add_folder(
-        crate::github_host::HOSTED_FOLDER,
-        crate::github_host::validate_hosted_folder,
-    );
 }
 
 /// The problems of one file of the `github` folder: `path` is relative to `definitions/`. Only

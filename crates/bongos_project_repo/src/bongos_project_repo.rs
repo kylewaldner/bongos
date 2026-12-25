@@ -12,11 +12,9 @@ mod backup;
 mod builtin_checks;
 mod changes;
 mod check_run;
-mod check_settings;
 mod convert;
 mod create;
 mod declared_checks;
-mod definition_rules;
 mod diffs;
 mod document_checks;
 mod git;
@@ -102,10 +100,8 @@ pub use bongos_project_repo_model::convert::{
 pub use bongos_project_repo_model::moves::{
     DroppedEdge, MovePlan, MoveRefusal, MoveRequest, MovedTask, ProjectRef,
 };
-pub use builtin_checks::schema_check_files;
 pub use changes::{AmendCommit, ChangeFilter, ChangeRow, ChangeState};
 pub use check_run::CheckResult;
-pub use check_settings::CheckSettings;
 pub use convert::{
     ConversionPreview, ConvertError, ConvertOptions, ConvertedProject, OldFormatState,
     OldProjectClaim, OldSource, claim_old_project_start, clean_stale_conversions, convert,
@@ -114,7 +110,6 @@ pub use convert::{
 pub use create::MAIN_BRANCH;
 pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
 pub use declared_checks::DeclaredCheck;
-pub use definition_rules::DefinitionRuleSet;
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use document_checks::{
     DOCUMENT_CHANGED, DOCUMENT_CONFINED_CHECK, DOCUMENT_UNCHANGED_CHECK, DOCUMENT_WRITES_NAMESPACE,

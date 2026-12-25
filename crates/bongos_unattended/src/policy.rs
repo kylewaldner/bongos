@@ -7,7 +7,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet};
+use bongos_project_repo::DefinitionFolders;
 use bongos_project_repo_model::Problem;
 pub use bongos_unattended_model::node_policy::{NodePolicy, node_policy, read_folder};
 use bongos_unattended_model::node_policy::{declared, policy_stem};
@@ -23,23 +23,10 @@ const WORKFLOWS_DIR: &str = "workflows";
 const WORKFLOW_FILE: &str = "workflow.toml";
 
 /// Registers the `policy` definition folder and the check of `[policy]` tables in workflow
-/// validation. It is called once `unattended_runs.enabled` is on.
+/// validation.
 pub fn register(cx: &mut App) {
-    let mut rules = DefinitionRuleSet::new();
-    let live = CheckSettings::empty().with(ENABLED_KEY, true.into());
-    contribute(&mut rules, &live);
-    DefinitionFolders::register_all(&rules, cx);
+    DefinitionFolders::register(POLICY_FOLDER, validate_folder, cx);
     ValidationHooks::register(workflow_diagnostics);
-}
-
-/// The setting that turns unattended runs, and with them the `policy` folder, on.
-const ENABLED_KEY: &str = "unattended_runs.enabled";
-
-/// Adds the `policy` folder to `set` while `unattended_runs.enabled` is on in `settings`.
-pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
-    if settings.bool_at(ENABLED_KEY, false) {
-        set.add_folder(POLICY_FOLDER, validate_folder);
-    }
 }
 
 /// The problems of one file of the `policy` folder (`path` relative to `definitions/`): only
