@@ -574,6 +574,7 @@ fn flight(areas: &[&str], changed: Option<&[&str]>, parked: bool) -> GroupInFlig
         name: "Parser rework".to_string(),
         areas: areas.iter().map(|area| area.to_string()).collect(),
         changed: changed.map(|files| files.iter().map(|file| file.to_string()).collect()),
+        truncated: false,
         parked,
     }
 }
@@ -603,7 +604,7 @@ fn a_fix_meeting_a_group_by_area_waits_and_names_it() {
     assert_eq!(got, ItemStanding::Waits(vec![expected.clone()]));
     assert_eq!(
         expected.to_string(),
-        "waits for task Parser rework (area parser)"
+        "waits for task group Parser rework (area parser)"
     );
 }
 
@@ -630,7 +631,7 @@ fn a_path_glob_meets_a_changed_file_and_unknown_changes_never_meet() {
     };
     assert_eq!(
         waits[0].to_string(),
-        "waits for task Parser rework (path crates/parser/**)"
+        "waits for task group Parser rework (path crates/parser/**)"
     );
     assert_eq!(
         standing(fix.clone(), flight(&[], None, false)),

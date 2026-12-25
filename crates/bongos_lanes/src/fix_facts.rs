@@ -15,6 +15,17 @@ pub struct GraphFacts<'a> {
     /// Tasks a lane of another engine owns now (a claim with a lane on the remote), which the
     /// graph of this engine does not see moving: a hosted job's leaf, say.
     moving: BTreeSet<TaskId>,
+    /// The changed-file records read, by task; `None` when none were read (the setting is off,
+    /// or their listing failed), and paths are then never matched.
+    changed: Option<BTreeMap<TaskId, Changed>>,
+}
+
+/// The files one task's changed-file record names.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Changed {
+    pub files: Vec<String>,
+    /// Whether the record dropped names past its cap.
+    pub truncated: bool,
 }
 
 impl<'a> GraphFacts<'a> {
@@ -23,6 +34,37 @@ impl<'a> GraphFacts<'a> {
             graph,
             parked: BTreeSet::new(),
             moving: BTreeSet::new(),
+            changed: None,
+        }
+    }
+
+    /// The same facts with the changed-file records `changed`, by task: each group in flight
+    /// changed the union of its leaves' files, or `None` when no leaf of it has a record.
+    pub fn with_changed(mut self, changed: Option<BTreeMap<TaskId, Changed>>) -> Self {
+        self.changed = changed;
+        self
+    }
+
+    /// The union of the records of the leaves under `group`, and whether one was truncated;
+    /// `None` when no leaf has a record.
+    fn group_changed(&self, group: &TaskId) -> (Option<Vec<String>>, bool) {
+        let Some(changed) = &self.changed else {
+            return (None, false);
+        };
+        let mut files: BTreeSet<String> = BTreeSet::new();
+        let mut found = false;
+        let mut truncated = false;
+        for leaf in self.graph.leaves_under(group) {
+            if let Some(record) = changed.get(&leaf.id) {
+                found = true;
+                truncated |= record.truncated;
+                files.extend(record.files.iter().cloned());
+            }
+        }
+        if found {
+            (Some(files.into_iter().collect()), truncated)
+        } else {
+            (None, false)
         }
     }
 
@@ -98,8 +140,9 @@ impl TaskFacts for GraphFacts<'_> {
             .collect()
     }
 
-    /// The highest started, unfinished group of each branch, in walk order. The files each
-    /// changed are not known here, so `changed` is `None` and paths are never matched.
+    /// The highest started, unfinished group of each branch, in walk order, each with the files
+    /// its leaves' changed-file records name ([`GraphFacts::with_changed`]). Whether a group is
+    /// parked depends on its leaves alone, never on its records.
     fn groups_in_flight(&self) -> Vec<GroupInFlight> {
         let mut out: Vec<GroupInFlight> = Vec::new();
         for group in self.graph.walk().filter(|task| task.shape != Shape::Leaf) {
@@ -119,6 +162,7 @@ impl TaskFacts for GraphFacts<'_> {
                 .into_iter()
                 .filter(|leaf| !leaf.is_finished())
                 .collect();
+            let (changed, truncated) = self.group_changed(&group.id);
             out.push(GroupInFlight {
                 task: group.id.to_string(),
                 name: if group.name.is_empty() {
@@ -127,7 +171,8 @@ impl TaskFacts for GraphFacts<'_> {
                     group.name.clone()
                 },
                 areas: self.graph.subtree_areas(&group.id),
-                changed: None,
+                changed,
+                truncated,
                 parked: open.iter().all(|leaf| self.leaf_parked(leaf)),
             });
         }

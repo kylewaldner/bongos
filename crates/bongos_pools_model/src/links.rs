@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt;
 
 use crate::queue::{Item, ItemState, Link, LinkKind, LinkNote};
+use crate::scope::ScopeSource;
 
 /// What the links need to know about tasks.
 pub trait TaskFacts {
@@ -41,6 +42,9 @@ pub struct GroupInFlight {
     pub areas: BTreeSet<String>,
     /// The files the group changed so far; `None` when not known.
     pub changed: Option<Vec<String>>,
+    /// Whether a record of `changed` dropped names past its cap: the group then meets every
+    /// path glob, so an item waits more, never less.
+    pub truncated: bool,
     /// A parked group holds no fix.
     pub parked: bool,
 }
@@ -109,12 +113,12 @@ impl fmt::Display for FixWait {
                 name,
                 by: AreaMeet::Area(tag),
                 ..
-            } => write!(f, "waits for task {name} (area {tag})"),
+            } => write!(f, "waits for task group {name} (area {tag})"),
             FixWait::AreaGroup {
                 name,
                 by: AreaMeet::Path(glob),
                 ..
-            } => write!(f, "waits for task {name} (path {glob})"),
+            } => write!(f, "waits for task group {name} (path {glob})"),
         }
     }
 }
@@ -217,7 +221,7 @@ pub fn plan(items: &[Item], facts: &dyn TaskFacts) -> FixPlan {
                     });
                 }
             }
-            if let Some(wait) = area_wait(item, &groups) {
+            if let Some(wait) = area_wait(item, &groups, facts) {
                 waits.push(wait);
             }
             if waits.is_empty() {
@@ -250,14 +254,40 @@ pub fn plan(items: &[Item], facts: &dyn TaskFacts) -> FixPlan {
     fix_plan
 }
 
-/// The first group, in the order given, that is not parked and meets the item.
-fn area_wait(item: &Item, groups: &[GroupInFlight]) -> Option<FixWait> {
-    if item.areas.is_empty() && item.paths.is_empty() {
-        return None;
-    }
+/// The groups of `groups`, in the order given, that may hold `item`: never a parked one, and,
+/// for an item whose areas were derived from a task, never a group sharing a leaf with that task
+/// (the item fixes its own subject's work). An item with given areas keeps every group.
+pub fn holding_groups<'g>(
+    item: &Item,
+    groups: &'g [GroupInFlight],
+    facts: &dyn TaskFacts,
+) -> Vec<&'g GroupInFlight> {
+    let subject_leaves: BTreeSet<String> = match &item.scope {
+        Some(ScopeSource::Derived {
+            task: Some(task), ..
+        }) => facts.leaves(task).into_iter().collect(),
+        _ => BTreeSet::new(),
+    };
     groups
         .iter()
         .filter(|group| !group.parked)
+        .filter(|group| {
+            subject_leaves.is_empty()
+                || !facts
+                    .leaves(&group.task)
+                    .iter()
+                    .any(|leaf| subject_leaves.contains(leaf))
+        })
+        .collect()
+}
+
+/// The first group of [`holding_groups`] that meets the item.
+fn area_wait(item: &Item, groups: &[GroupInFlight], facts: &dyn TaskFacts) -> Option<FixWait> {
+    if item.areas.is_empty() && item.paths.is_empty() {
+        return None;
+    }
+    holding_groups(item, groups, facts)
+        .into_iter()
         .find_map(|group| {
             let by = item
                 .areas
@@ -268,7 +298,9 @@ fn area_wait(item: &Item, groups: &[GroupInFlight]) -> Option<FixWait> {
                     let changed = group.changed.as_ref()?;
                     item.paths
                         .iter()
-                        .find(|glob| changed.iter().any(|file| glob_matches(glob, file)))
+                        .find(|glob| {
+                            group.truncated || changed.iter().any(|file| glob_matches(glob, file))
+                        })
                         .map(|glob| AreaMeet::Path(glob.clone()))
                 })?;
             Some(FixWait::AreaGroup {
