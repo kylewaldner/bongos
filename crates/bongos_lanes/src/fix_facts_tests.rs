@@ -353,7 +353,7 @@ fn a_derived_fix_skips_its_own_subjects_group_but_waits_on_another_sharing_its_a
         areas_from: Some("g1".to_string()),
         paths_from: None,
     };
-    let (g, items) = two_groups(Some(derived.clone()));
+    let (g, items) = two_groups(Some(derived));
     assert_eq!(
         standing(&g, &items, &[]),
         "waits for task group Group H (area ui)"

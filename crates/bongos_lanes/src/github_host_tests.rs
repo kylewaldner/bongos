@@ -3980,7 +3980,7 @@ fn a_finished_or_vanished_tasks_changed_record_is_named_stale_at_its_version() {
         ]
     );
     // Named even while `queues.links` reads no queue.
-    let mut unlinked = queues.clone();
+    let mut unlinked = queues;
     unlinked.names.clear();
     let fixes = queue_fixes(
         &unlinked,
