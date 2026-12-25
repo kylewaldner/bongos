@@ -87,7 +87,7 @@ use bongos_engine_host::{HostBusySources, WriterParticipants};
 use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
-    LandingCheck, LandingChecks, LiveSources,
+    LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, TreeFiles, outcome_problems,
 };
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
@@ -149,8 +149,8 @@ pub use queues::{
 pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{
     HOSTED_FILE, HealingReference, LANE_TABLE, LANE_TABLE_KEYS, POOLS_FILE, POOLS_FOLDER,
-    QUEUES_FILE, QUEUES_FOLDER, ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER, WorkflowText,
-    items_may_lack_task, read_inputs, reference_problems,
+    QUEUES_FILE, QUEUES_FOLDER, NameResolver, OtherWorkflows, ReferenceInputs, TRIGGERS_FILE, TRIGGERS_FOLDER,
+    WorkflowText, items_may_lack_task, read_inputs, reference_problems,
 };
 pub use remote_pools::{
     DEFAULT_LOCK_EXPIRY_SECONDS, HoldView, PoolRecord, PoolView, RemoteHold, RemotePoolStore,
@@ -594,13 +594,21 @@ pub fn validate_triggers_folder(path: &Path, text: &str) -> Vec<FolderProblem> {
 /// The setting that turns pools, and with them their folders, on.
 const ENABLED_KEY: &str = "pools.enabled";
 
-/// Adds the `pools`, `queues` and `triggers` folders and the name of the `pool-references` check
-/// to `set` while `pools.enabled` is on in `settings`. Their validators read no process state.
+/// Adds the `pools`, `queues` and `triggers` folders, the name of the `pool-references` check and
+/// that check over the files of a tree (with the workflow resolver of the rule set it runs in) to
+/// `set` while `pools.enabled` is on in `settings`. They read no process state.
 pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     if !settings.bool_at(ENABLED_KEY, false) {
         return;
     }
     set.add_check_name(POOL_REFERENCES);
+    set.add_tree_check(POOL_REFERENCES, |files, rules| {
+        let rules = rules.clone();
+        let other = OtherWorkflows::Resolver(NameResolver::new(move |name| {
+            rules.workflow_resolves(name)
+        }));
+        outcome_problems(POOL_REFERENCES, &reference_outcome(files, other))
+    });
     set.add_folder(POOLS_FOLDER, |path, text| {
         declaration_problems(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
     });
@@ -637,16 +645,24 @@ impl LandingCheck for PoolReferences {
             if !enabled() {
                 return CheckOutcome::Pass;
             }
-            let inputs = read_inputs(&definitions, other_layers);
-            CheckOutcome::from_refusals(
-                reference_problems(&inputs)
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect(),
-            )
+            let files = OwnedTreeFiles::read(&definitions);
+            let other = other_layers.map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
+            reference_outcome(&files.view(), other)
         }
         .boxed()
     }
+}
+
+/// The outcome of `pool-references` over the files of a tree: a failure with one line per
+/// problem, naming its file and line, or a pass. The landing check and the tree check run this.
+pub fn reference_outcome(files: &TreeFiles, other: OtherWorkflows) -> CheckOutcome {
+    let inputs = read_inputs(files, other);
+    CheckOutcome::from_refusals(
+        reference_problems(&inputs)
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    )
 }
 
 /// The `definitions/` folder a project workflow folder `dir` (`<definitions>/workflows/<name>`)
@@ -680,7 +696,10 @@ pub fn workflow_reference_diagnostics(_definition: &Definition, dir: &Path) -> V
     let Some((definitions, label)) = project_definitions(dir) else {
         return Vec::new();
     };
-    let inputs = read_inputs(definitions, bongos_workflow::landing::resolver_dirs());
+    let files = OwnedTreeFiles::read(definitions);
+    let other = bongos_workflow::landing::resolver_dirs()
+        .map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
+    let inputs = read_inputs(&files.view(), other);
     reference_problems(&inputs)
         .into_iter()
         .filter(|problem| problem.file == label)

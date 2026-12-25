@@ -242,10 +242,14 @@ impl LandingCheck for GraphSettingsCheck {
     }
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
-        ready(CheckOutcome::from_refusals(settings_problems(
-            input.project,
-        )))
+        ready(settings_outcome(input.project))
     }
+}
+
+/// The outcome of `graph-settings` over `project`: a failure with one line per problem, or a
+/// pass. The landing check and the tree check run this.
+pub fn settings_outcome(project: &ProjectFile) -> CheckOutcome {
+    CheckOutcome::from_refusals(settings_problems(project))
 }
 
 fn ready(outcome: CheckOutcome) -> BoxFuture<'static, CheckOutcome> {

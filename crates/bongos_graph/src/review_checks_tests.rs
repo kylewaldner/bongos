@@ -399,3 +399,53 @@ fn graph_settings_refuses_a_change_with_a_bad_graph_table_in_the_queue() {
         CheckOutcome::fail("[graph] require_review must be true or false")
     );
 }
+
+#[test]
+fn the_rule_set_judges_the_graph_tables_of_a_tree_as_graph_settings_does() {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, outcome_problems};
+
+    use crate::review_checks::settings_outcome;
+
+    let files = |tables: &str| {
+        OwnedTreeFiles::from_files(
+            [
+                ("project.toml", project_toml(tables)),
+                (
+                    "task.toml",
+                    "schema = 1\nid = \"g1\"\ngoal = \"Invoicing\"\nkind = \"other\"\n\
+                     created = 2026-01-01T10:00:00Z\n"
+                        .to_string(),
+                ),
+            ]
+            .map(|(path, text)| (path.to_string(), text.into_bytes())),
+        )
+    };
+    let mut set = DefinitionRuleSet::new();
+    crate::contribute(&mut set, &CheckSettings::empty());
+    assert_eq!(
+        set.tree_checks()
+            .iter()
+            .map(|check| check.name.as_str())
+            .collect::<Vec<_>>(),
+        [GRAPH_SETTINGS_CHECK]
+    );
+
+    let bad = files("\n[graph]\nrequire_review = \"yes\"\n");
+    let found = set.tree_problems(&bad.view());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, GRAPH_SETTINGS_CHECK);
+    assert_eq!(
+        found[0].problem.reason,
+        "[graph] require_review must be true or false"
+    );
+    assert!(!found[0].machine_dependent);
+    let project = bad.view().definitions().and_then(|tree| tree.project).unwrap();
+    assert_eq!(
+        outcome_problems(GRAPH_SETTINGS_CHECK, &settings_outcome(&project)),
+        found
+    );
+
+    assert!(set.tree_problems(&files("").view()).is_empty());
+    let broken = OwnedTreeFiles::from_files([("project.toml".to_string(), b"= not toml".to_vec())]);
+    assert!(set.tree_problems(&broken.view()).is_empty());
+}

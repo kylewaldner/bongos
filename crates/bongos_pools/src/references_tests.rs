@@ -753,14 +753,17 @@ action = { push = { queue = "fixes", fields = { test = "run.signature" } } }
 
 #[test]
 fn the_declared_repositories_are_read_from_the_project_file() {
-    use crate::references::{declared_repositories_in, read_inputs};
+    use crate::references::{OtherWorkflows, read_inputs};
+    use bongos_project_repo::OwnedTreeFiles;
+    let read = |dir: &std::path::Path| {
+        read_inputs(&OwnedTreeFiles::read(dir).view(), OtherWorkflows::Unknown).repositories
+    };
     let dir = tempfile::tempdir().unwrap();
     // No project file: the repositories are not known and not judged.
-    assert_eq!(declared_repositories_in(dir.path()), None);
-    assert_eq!(read_inputs(dir.path(), None).repositories, None);
+    assert_eq!(read(dir.path()), None);
 
     std::fs::write(dir.path().join("project.toml"), "title = \"p\"\n").unwrap();
-    assert_eq!(declared_repositories_in(dir.path()), Some(BTreeMap::new()));
+    assert_eq!(read(dir.path()), Some(BTreeMap::new()));
 
     std::fs::write(
         dir.path().join("project.toml"),
@@ -769,11 +772,10 @@ fn the_declared_repositories_are_read_from_the_project_file() {
     )
     .unwrap();
     let expected = BTreeMap::from([("app".to_string(), true), ("bare".to_string(), false)]);
-    assert_eq!(declared_repositories_in(dir.path()), Some(expected.clone()));
-    assert_eq!(read_inputs(dir.path(), None).repositories, Some(expected));
+    assert_eq!(read(dir.path()), Some(expected));
 
     std::fs::write(dir.path().join("project.toml"), "= not toml").unwrap();
-    assert_eq!(declared_repositories_in(dir.path()), None);
+    assert_eq!(read(dir.path()), None);
 }
 
 fn healing_in(queue: &str, enabled: bool) -> Option<HealingReference> {
@@ -828,4 +830,75 @@ fn the_hosted_settings_text_gives_the_queue_line() {
     assert_eq!(found.queue_line, 4);
     assert_eq!(found.settings.queue.as_deref(), Some("fixes"));
     assert!(healing_reference_in("not = [toml").is_none());
+}
+
+#[test]
+fn the_rule_set_judges_the_references_of_a_tree_as_pool_references_does() {
+    use bongos_project_repo::{
+        CheckSettings, DefinitionRuleSet, OwnedTreeFiles, TreeProblem, outcome_problems,
+    };
+    use bongos_project_repo_model::Problem;
+
+    use crate::references::OtherWorkflows;
+    use crate::{POOL_REFERENCES, contribute, reference_outcome};
+
+    let lanes = lane_table("[kind.binding]\npools = [\"jobs\",\n  \"jobz\"]\n");
+    let files = OwnedTreeFiles::from_files(
+        [
+            (
+                "project.toml",
+                "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n".to_string(),
+            ),
+            (
+                "task.toml",
+                "schema = 1\nid = \"g1\"\ngoal = \"Invoicing\"\nkind = \"other\"\n\
+                 created = 2026-01-01T10:00:00Z\n"
+                    .to_string(),
+            ),
+            ("pools/pools.toml", POOLS.to_string()),
+            ("lanes/lanes.toml", lanes.clone()),
+        ]
+        .map(|(path, text)| (path.to_string(), text.into_bytes())),
+    );
+
+    // The switch the landing check reads stays off: the tree check reads the settings only.
+    let mut on = DefinitionRuleSet::new();
+    contribute(
+        &mut on,
+        &CheckSettings::empty().with("pools.enabled", true.into()),
+    );
+    let found = on.tree_problems(&files.view());
+    let line = line_of(&lanes, "\"jobz\"");
+    assert_eq!(
+        found,
+        [TreeProblem {
+            rule: POOL_REFERENCES.to_string(),
+            problem: Problem {
+                path: format!("lanes/lanes.toml line {line}"),
+                reason: "pool `jobz` is not declared in pools/pools.toml".to_string(),
+            },
+            machine_dependent: false,
+        }]
+    );
+    let landing = reference_outcome(&files.view(), OtherWorkflows::Unknown);
+    assert_eq!(outcome_problems(POOL_REFERENCES, &landing), found);
+
+    let mut off = DefinitionRuleSet::new();
+    contribute(&mut off, &CheckSettings::empty());
+    assert!(off.tree_checks().is_empty());
+}
+
+#[test]
+fn a_name_resolver_says_whether_a_workflow_outside_the_project_exists() {
+    use crate::references::NameResolver;
+
+    let lanes = lane_table("pulls = [{ queue = \"tasked\", workflow = \"no such\" }]\n");
+    let with = |resolves: bool| ReferenceInputs {
+        lanes: lanes.clone(),
+        other_workflows: None,
+        other_resolves: Some(NameResolver::new(move |_| resolves)),
+        ..base()
+    };
+    assert!(lines(&with(true)).is_empty());
+    assert_eq!(lines(&with(false)).len(), 1);
 }

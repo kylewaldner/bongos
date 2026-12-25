@@ -304,3 +304,48 @@ fn the_model_thresholds_default_to_the_settings_defaults(cx: &mut TestAppContext
         );
     });
 }
+
+#[test]
+fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles};
+
+    let files = OwnedTreeFiles::from_files(
+        [
+            ("project.toml", "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n"),
+            (TABLE, ROUTING),
+            ("workflows/build/workflow.toml", &definition("heavy")),
+        ]
+        .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())),
+    );
+    let tree = MapTree::default()
+        .with(TABLE, ROUTING)
+        .with("workflows/build/workflow.toml", &definition("heavy"));
+    let landing = problems(&tree, &["workflows/build/workflow.toml"], true);
+    assert_eq!(landing.len(), 1);
+
+    let mut on = DefinitionRuleSet::new();
+    crate::contribute(
+        &mut on,
+        &CheckSettings::empty().with("supervision.enabled", true.into()),
+    );
+    let found = on.tree_problems(&files.view());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, crate::HEAL_TIERS_CHECK);
+    assert_eq!(found[0].problem.reason, landing[0]);
+    assert!(!found[0].machine_dependent);
+
+    // Supervision off in the settings: the check judges nothing, whatever the tree holds.
+    let mut off = DefinitionRuleSet::new();
+    crate::contribute(&mut off, &CheckSettings::empty());
+    assert!(off.tree_problems(&files.view()).is_empty());
+
+    // The table's path is the setting's.
+    let mut moved = DefinitionRuleSet::new();
+    crate::contribute(
+        &mut moved,
+        &CheckSettings::empty()
+            .with("supervision.enabled", true.into())
+            .with("unattended_runs.routing.table", "other/table.toml".into()),
+    );
+    assert!(moved.tree_problems(&files.view()).is_empty());
+}
