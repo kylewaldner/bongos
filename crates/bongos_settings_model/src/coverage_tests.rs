@@ -34,6 +34,7 @@ const HIDDEN: &[(&str, &str)] = &[
         "context_servers.*.settings",
         "The value is arbitrary JSON that differs for every context server; edit it in the settings file.",
     ),
+    ("search.style", "being built"),
     (
         "journal",
         "Nothing in bongos reads the journal settings, so changing them has no effect.",
