@@ -19,6 +19,7 @@ pub mod alerts;
 pub mod budget;
 pub mod cache_budget;
 pub mod cache_key;
+pub mod changed;
 pub mod dispatch;
 pub mod fan;
 pub mod generate;
@@ -36,6 +37,8 @@ mod alerts_tests;
 mod budget_tests;
 #[cfg(test)]
 mod cache_key_tests;
+#[cfg(test)]
+mod changed_tests;
 #[cfg(test)]
 mod fan_tests;
 #[cfg(test)]

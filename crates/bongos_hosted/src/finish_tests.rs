@@ -105,6 +105,11 @@ pub(crate) struct Fake {
     pub(crate) evidence: Option<bool>,
     /// The evidence records written, in order (the run's task each was written for).
     pub(crate) evidence_written: Vec<String>,
+    /// The changed-file records, while `queues.fix_scope` is on: `Some` with whether their write
+    /// fails. Off (`None`), the seam writes nothing and logs no call.
+    changed: Option<bool>,
+    /// The changed-file records written, in order (the task each was written for).
+    changed_written: Vec<String>,
     /// The lane releases its claim kept halted right after the give-back read it, before the
     /// give-back's own release (the lane's stop racing the job's end).
     lane_releases_after_read: bool,
@@ -184,6 +189,20 @@ impl GiveBackSeams for Fake {
         self.calls.push(format!("evidence {task}"));
         self.evidence_written.push(task.to_string());
         self.writes.push("evidence".to_string());
+        Ok(true)
+    }
+
+    fn record_changed(&mut self, task: &str) -> Result<bool, String> {
+        let Some(fails) = self.changed else {
+            return Ok(false);
+        };
+        if fails {
+            self.calls.push(format!("changed {task} failed"));
+            return Err("git diff failed".to_string());
+        }
+        self.calls.push(format!("changed {task}"));
+        self.changed_written.push(task.to_string());
+        self.writes.push(format!("changed {task}"));
         Ok(true)
     }
 
@@ -1180,4 +1199,82 @@ fn evidence_a_start_giving_back_another_runs_claim_writes_no_evidence() {
     assert!(!done.evidence_written);
     assert!(fake.evidence_written.is_empty());
     assert!(!fake.calls.iter().any(|call| call.starts_with("evidence")));
+}
+
+#[test]
+fn changed_a_give_back_writes_the_record_after_the_push_and_before_the_release() {
+    for caller in [Caller::End, Caller::Finish] {
+        let mut fake = Fake::holding(run("7", 1), run("7", 1));
+        fake.changed = Some(false);
+        let done = give_back(&mut fake, &request(caller, JobOutcome::AtRest)).unwrap();
+        assert_eq!(done.changed, [TASK], "{caller:?}");
+        assert_eq!(fake.changed_written, [TASK], "{caller:?}");
+        let changed = index(&fake, &format!("changed {TASK}"));
+        assert!(index(&fake, &format!("push {TASK}")) < changed, "{caller:?}");
+        assert!(changed < index(&fake, &format!("release {TASK}")), "{caller:?}");
+        assert!(
+            done.text().contains("wrote 1 changed-file record(s)"),
+            "{}",
+            done.text()
+        );
+    }
+}
+
+#[test]
+fn changed_a_failed_push_writes_no_record() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.changed = Some(false);
+    fake.push_fails = true;
+    give_back(&mut fake, &request(Caller::End, JobOutcome::AtRest)).unwrap_err();
+    assert!(fake.changed_written.is_empty());
+    assert!(!fake.calls.iter().any(|call| call.starts_with("changed")));
+    assert_eq!(fake.record.clone().unwrap().owner, Some(run("7", 1)));
+}
+
+#[test]
+fn changed_a_failed_record_is_reported_and_the_release_goes_on() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    fake.changed = Some(true);
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::AtRest)).unwrap();
+    assert!(done.changed.is_empty());
+    assert_eq!(
+        done.released.as_ref().map(|(task, _)| task.as_str()),
+        Some(TASK)
+    );
+    assert_eq!(fake.record.clone().unwrap().owner, None);
+    // Tried once, never again by the give-back.
+    let tries = fake
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("changed"))
+        .count();
+    assert_eq!(tries, 1, "{:?}", fake.calls);
+    assert!(
+        done.notes
+            .iter()
+            .any(|note| note.starts_with("a changed-file record was not written: git diff failed")),
+        "{:?}",
+        done.notes
+    );
+}
+
+#[test]
+fn changed_off_a_give_back_writes_none_and_reports_as_before() {
+    let mut fake = Fake::holding(run("7", 1), run("7", 1));
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::AtRest)).unwrap();
+    assert!(done.changed.is_empty());
+    assert!(fake.changed_written.is_empty());
+    assert_eq!(
+        done.text(),
+        "pushed 1 task(s); released the claim; dispatched the dispatcher"
+    );
+}
+
+#[test]
+fn changed_with_nothing_pushed_no_record_is_asked_for() {
+    let mut fake = Fake::default();
+    fake.changed = Some(false);
+    let done = give_back(&mut fake, &request(Caller::End, JobOutcome::AtRest)).unwrap();
+    assert_eq!(done, GaveBack::default());
+    assert!(!fake.calls.iter().any(|call| call.starts_with("changed")));
 }

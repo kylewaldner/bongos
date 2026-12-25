@@ -1070,6 +1070,9 @@ struct PushTarget {
     work: Option<bongos_work_engine::branch_sync::RunWork>,
     /// What the last snapshot of `work` must not hold: the job's documents view and writes.
     guard: bongos_work_engine::branch_sync::SnapshotGuard,
+    /// The default branch the repository declares, which the changed-file record is listed
+    /// against; `None` when it declares none.
+    base: Option<String>,
 }
 
 /// The last run of a task as the give-back read it: what its stop facts are made of.
@@ -1222,9 +1225,31 @@ struct HostGiveBack {
     /// What the final evidence is written with; `None` while self-healing is off, and then no
     /// evidence is written.
     evidence: Option<GiveBackEvidence>,
+    /// Whether the changed-file records are written (`queues.fix_scope`, read once on the app's
+    /// thread through [`changed_records_on`]).
+    changed_records: bool,
 }
 
 impl GiveBackSeams for HostGiveBack {
+    fn record_changed(&mut self, task: &str) -> Result<bool, String> {
+        if !self.changed_records {
+            return Ok(false);
+        }
+        // A task with no branch in a repository with a URL pushed nothing.
+        let Some(push) = self.targets.get(task) else {
+            return Ok(false);
+        };
+        write_changed_record(
+            self.remote.state.as_ref(),
+            self.remote.retry,
+            &self.waiter,
+            task,
+            &push.target,
+            &push.branch,
+            push.base.as_deref(),
+        )
+    }
+
     fn fire_stop_triggers(
         &mut self,
         facts: &bongos_hosted_model::healing::StopFacts,
@@ -1638,6 +1663,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                     }
                     (None, _) => crate::dispatch_job::snapshot_guard_of(run_dir.as_deref()),
                 };
+                let base = bongos_work_engine::branch_sync::task_default_branch(task, cx);
                 targets.insert(
                     task.clone(),
                     PushTarget {
@@ -1645,6 +1671,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
                         branch,
                         work,
                         guard,
+                        base,
                     },
                 );
             }
