@@ -2201,6 +2201,26 @@ fn a_project_run_with_no_declared_repository_keeps_its_fan_and_never_names_its_s
 }
 
 #[test]
+fn an_auto_fan_of_a_project_run_with_no_declared_repository_keeps_the_local_width_unasked() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    let text = auto("min_width = 2, max_width = 8");
+    let mut runtime = runtime(temp.path(), &text, Some(&placement));
+    runtime.bind(
+        RUN,
+        project_binding(
+            temp.path(),
+            Err(fan_placement::NO_DECLARED_REPOSITORY.to_string()),
+        ),
+    );
+    settle(&mut runtime);
+    assert_eq!(chosen(&events(&runtime)), vec![8]);
+    assert!(placement.seam().asks.is_empty(), "the seam is never asked");
+}
+
+#[test]
 fn a_task_runs_spec_keeps_its_repository_and_its_tasks_base() {
     let temp = TempDir::new().unwrap();
     let mut binding = based_binding(temp.path());
