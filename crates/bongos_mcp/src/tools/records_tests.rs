@@ -3,14 +3,20 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bongos_mcp_model::{Scope, SessionIdentity, SessionKind};
-use bongos_project_repo_model::records::{LogName, Query, RecordLine};
+use bongos_project_repo_model::records::{LogName, Query, RecordLine, check_size_with};
+use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::builtin_records::refusal_text;
-use bongos_workflow::project_writes::{RecordReceipt, RecordRefusal};
+use bongos_workflow::project_writes::{
+    RecordAppend, RecordReceipt, RecordRefusal, RecordSink, set_record_sink,
+};
 use chrono::{DateTime, Utc};
-use gpui::{App, TestAppContext};
+use gpui::{App, BorrowAppContext as _, TestAppContext};
 use serde_json::{Value, json};
+use settings::{Settings as _, SettingsStore};
 
 use super::RecordKeeper;
 use super::tasks_write_tests::{call, chat, harness, project};
@@ -173,4 +179,103 @@ async fn record_read_with_last_returns_the_lines(cx: &mut TestAppContext) {
     let both = json!({ "name": "audit", "last": 1, "since": "2024-01-01T00:00:00Z" });
     let (result, _) = call(cx, &h.host, &step_session(), "record_read", both).await;
     assert!(result.unwrap_err().contains("at most one"));
+}
+
+/// A keeper that appends the way the engine does, through the built-in's path, and a sink that
+/// counts the appends that reach it.
+struct EngineKeeper;
+
+impl RecordKeeper for EngineKeeper {
+    fn append(
+        &self,
+        id: String,
+        name: String,
+        fields: Value,
+        cx: &mut App,
+    ) -> gpui::Task<Result<RecordReceipt, RecordRefusal>> {
+        bongos_workflow::builtin_records::append(id, name, fields, false, cx)
+    }
+
+    fn read(
+        &self,
+        _name: LogName,
+        _query: Query,
+        _now: DateTime<Utc>,
+        _cx: &mut App,
+    ) -> gpui::Task<Result<Vec<RecordLine>, String>> {
+        gpui::Task::ready(Ok(Vec::new()))
+    }
+}
+
+struct CountingSink(Arc<AtomicUsize>);
+
+impl RecordSink for CountingSink {
+    fn append(
+        &self,
+        _request: RecordAppend,
+        _cx: &mut App,
+    ) -> gpui::Task<Result<RecordReceipt, RecordRefusal>> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        gpui::Task::ready(Ok(RecordReceipt { seq: 1, at: at(0) }))
+    }
+
+    fn state(&self, _id: &str, _cx: &mut App) -> gpui::Task<Option<RecordReceipt>> {
+        gpui::Task::ready(None)
+    }
+}
+
+// Promise: a record over `workflows.record_limit_bytes` is refused before the sink is asked, and
+// the MCP `record_append` tool gives the very refusal the built-in gives (it goes through the
+// same `append`), reading the setting at each call.
+#[gpui::test]
+async fn record_append_over_the_setting_gives_the_built_in_refusal(cx: &mut TestAppContext) {
+    let h = harness(cx, |root| {
+        project(root);
+    })
+    .await;
+    let appended = Arc::new(AtomicUsize::new(0));
+    let sink: Arc<dyn RecordSink> = Arc::new(CountingSink(appended.clone()));
+    let limit = |cx: &mut TestAppContext, bytes: u64| {
+        cx.update(|cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    let workflows = content.workflows.get_or_insert_default();
+                    workflows.records = Some(true);
+                    workflows.record_limit_bytes = Some(bytes);
+                });
+            });
+        });
+    };
+    cx.update(|cx| {
+        WorkflowsSettings::register(cx);
+        set_record_sink(sink, cx);
+    });
+    limit(cx, 2048);
+    h.host.update(cx, |host, _| {
+        host.set_record_keeper(Some(Rc::new(EngineKeeper)))
+    });
+    let fields = json!({ "pad": "x".repeat(2100) });
+    let args = json!({ "name": "audit", "fields": fields });
+
+    let (result, _) = call(cx, &h.host, &step_session(), "record_append", args.clone()).await;
+
+    let expected = check_size_with(&LogName::parse("audit").unwrap(), &fields, 2048).unwrap_err();
+    assert_eq!(
+        expected,
+        "record too large for \"audit\": 2110 bytes, limit 2048 (workflows.record_limit_bytes)"
+    );
+    assert_eq!(result, Err(expected.clone()));
+    let direct = cx
+        .update(|cx| {
+            bongos_workflow::builtin_records::append("id".into(), "audit".into(), fields, false, cx)
+        })
+        .await;
+    assert_eq!(direct, Err(RecordRefusal::TooLarge(expected)));
+    assert_eq!(appended.load(Ordering::SeqCst), 0);
+
+    // Raising the setting lets the same call through.
+    limit(cx, 4096);
+    let (result, _) = call(cx, &h.host, &step_session(), "record_append", args).await;
+    assert_eq!(result.unwrap(), json!({ "seq": 1, "at": at(0) }));
+    assert_eq!(appended.load(Ordering::SeqCst), 1);
 }

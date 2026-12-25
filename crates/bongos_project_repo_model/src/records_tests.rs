@@ -57,7 +57,7 @@ fn a_project_limit_up_to_65536_bytes_is_checked_with_its_own_message() {
     let sized = |size: usize| json!({ "k": "x".repeat(size - 8) });
     assert!(FIELDS_LIMIT_BOUNDS.contains(&65536));
     assert!(!FIELDS_LIMIT_BOUNDS.contains(&65537));
-    assert_eq!(FIELDS_LIMIT, DEFAULT_FIELDS_LIMIT);
+    assert_eq!(DEFAULT_FIELDS_LIMIT, 4096);
     assert_eq!(MAX_LINE_LIMIT, 2 * 65536 + 512);
     assert_eq!(line_limit(4096), 8704);
     assert!(check_size_with(&log, &sized(65536), 65536).is_ok());
