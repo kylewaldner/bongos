@@ -33,7 +33,7 @@ fn only_keys_whose_last_try_failed_are_collected() {
             finished("retried", 2, json!({ "verdict": "pass" })),
             // Failed on its last try.
             finished("broken", 1, json!({ "verdict": "pass" })),
-            finished("broken", 2, failed.clone()),
+            finished("broken", 2, failed),
             // Another key naming the same test, and more left out.
             finished(
                 "other",
