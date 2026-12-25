@@ -356,3 +356,29 @@ async fn showing_defaults_writes_nothing_to_the_draft(cx: &mut TestAppContext) {
         assert_eq!(file.draft.effective(&path("button"), None), None);
     });
 }
+
+#[test]
+fn an_edit_to_the_shown_default_is_not_staged() {
+    let default = json!(16);
+    // A row the file set, then reset or reloaded without the key: the draft has no value and the
+    // editor follows to the default text.
+    assert!(!controls::should_stage_edit("16", None, Some(&default)));
+    // A different typed value is staged.
+    assert!(controls::should_stage_edit("20", None, Some(&default)));
+    // Clearing an unset row's text is the draft's own empty text.
+    assert!(!controls::should_stage_edit("", None, Some(&default)));
+    // A set row's default text is a real edit.
+    assert!(controls::should_stage_edit(
+        "16",
+        Some(&json!(20)),
+        Some(&default)
+    ));
+    // No default: any text is staged.
+    assert!(controls::should_stage_edit("16", None, None));
+    // A text default.
+    assert!(!controls::should_stage_edit(
+        "dark",
+        None,
+        Some(&json!("dark"))
+    ));
+}

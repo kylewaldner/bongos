@@ -498,6 +498,19 @@ pub(crate) fn dropdown(
         .into_any_element()
 }
 
+/// Whether an edit of an input editor to `text` is staged. Not when the text is what the draft
+/// already holds, nor when the row is unset and the text is the default it shows.
+pub(crate) fn should_stage_edit(
+    text: &str,
+    current: Option<&Value>,
+    spec_default: Option<&Value>,
+) -> bool {
+    if text == input_text(current) {
+        return false;
+    }
+    !(current.is_none() && spec_default.is_some() && text == input_text(spec_default))
+}
+
 /// A single-line editor that stages what is typed. It starts with the row's current value, which
 /// for a row with a problem is the raw value of the file; nothing is staged until the user edits.
 pub(crate) fn input_editor(
@@ -514,8 +527,12 @@ pub(crate) fn input_editor(
         let control = control.clone();
         let file = file.clone();
         let path = row.path.clone();
-        // The default an unset row shows: putting it into the editor is not an edit.
-        let shown_default = row.value.is_none().then(|| row.current.clone()).flatten();
+        // The default an unset row shows: putting it into the editor is not an edit. Taken from
+        // the spec, not from the row at creation, since a reset or a reload can unset the row later.
+        let spec_default: Option<Value> = row
+            .default_value
+            .as_deref()
+            .and_then(|text| serde_json::from_str(text).ok());
         move |window, cx| {
             let mut editor = Editor::single_line(window, cx);
             editor.set_text(shown, window, cx);
@@ -526,13 +543,7 @@ pub(crate) fn input_editor(
                 }
                 let text = editor.text(cx);
                 let current = crate::nested::current_value(&file.read(cx).draft, &path);
-                if text == input_text(current.as_ref()) {
-                    return;
-                }
-                if current.is_none()
-                    && shown_default.is_some()
-                    && text == input_text(shown_default.as_ref())
-                {
+                if !should_stage_edit(&text, current.as_ref(), spec_default.as_ref()) {
                     return;
                 }
                 let _ = apply_input(&file, &path, &control, &text, cx);
