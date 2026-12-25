@@ -2883,7 +2883,8 @@ pub(crate) fn ended_items_of(body: &str) -> Result<Vec<bongos_hosted::health::En
 /// Every item of a fix queue's record `body`, as the needs of the alert sync read them: named
 /// `<queue>#<seq>` as [`ended_items_of`] names them, with its state, repair depth (1 for a first
 /// repair), whether only a person may take it, the tasks it holds, its last failure's reason
-/// (else why it ended) and how many stops it gathered.
+/// (else why it ended), the reason of the stop it was filed for (its `reason` field) and how many
+/// stops it gathered.
 pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs::FixItem>, String> {
     use bongos_hosted::alert_needs::{FixItem, FixState};
     use bongos_pools_model::{ItemState, LinkKind};
@@ -2917,6 +2918,7 @@ pub(crate) fn fix_items_of(body: &str) -> Result<Vec<bongos_hosted::alert_needs:
                     .map(|failure| failure.reason.clone())
                     .or_else(|| item.ended.as_ref().map(|ended| ended.why.clone()))
                     .unwrap_or_default(),
+                stop_reason: item.fields.get("reason").cloned().unwrap_or_default(),
                 stops: healing.count.max(healing.stops.len() as u32),
                 run: item.fields.get("run").cloned(),
                 run_name: item.fields.get("run_name").cloned(),

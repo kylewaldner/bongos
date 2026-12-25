@@ -54,6 +54,7 @@ fn item(name: &str, state: FixState, depth: u32, person: bool) -> FixItem {
         person,
         before_tasks: vec!["t1".to_string()],
         reason: "attempts reached".to_string(),
+        stop_reason: "stalled".to_string(),
         stops: 2,
         run: None,
         run_name: None,
@@ -63,7 +64,7 @@ fn item(name: &str, state: FixState, depth: u32, person: bool) -> FixItem {
 /// A fix item whose stop is a run at the job time limit, with `stops` stops folded into it.
 fn time_limit_item(name: &str, state: FixState, stops: u32) -> FixItem {
     FixItem {
-        reason: "job time limit reached".to_string(),
+        stop_reason: "job time limit reached".to_string(),
         stops,
         run: Some("4242".to_string()),
         run_name: Some("nightly".to_string()),
