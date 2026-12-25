@@ -551,14 +551,20 @@ fn a_fan_out_width_range_is_protected() {
         DEFINITION,
         "routes = [ { default = true, to = \"implement\" } ]",
         "routes = [ { default = true, fan_out = { over = \"shards\", to = \"implement\", \
-         width = \"auto\", spread = true, min_width = 1, max_width = 4 } } ]",
+         width = \"auto\", spread = true, min_width = 1, max_width = 4, \
+         beside = [\"implement\"] } } ]",
     ));
     let keys: Vec<&str> = found
         .iter()
         .filter(|violation| violation.rule == "workflow-keys")
         .filter_map(|violation| violation.key.as_deref())
         .collect();
-    for suffix in ["fan_out.min_width", "fan_out.max_width", "fan_out.width"] {
+    for suffix in [
+        "fan_out.min_width",
+        "fan_out.max_width",
+        "fan_out.width",
+        "fan_out.beside",
+    ] {
         assert!(
             keys.iter().any(|key| key.ends_with(suffix)),
             "{suffix}: {keys:?}"
