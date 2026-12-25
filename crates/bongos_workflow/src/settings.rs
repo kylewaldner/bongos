@@ -69,8 +69,8 @@ pub struct WorkflowsSettings {
     /// `workflows.record_limit_bytes`: the most bytes one record entry may hold, clamped to
     /// [`RECORD_LIMIT_BYTES_MIN`]..=[`RECORD_LIMIT_BYTES_MAX`] (default 65536).
     pub record_limit_bytes: u64,
-    /// `workflows.fan_beside`: whether a fan-out may place its branches beside the run's own
-    /// worktree (default false). Nothing reads it yet.
+    /// `workflows.fan_beside`: whether a spread fan-out may name side nodes that run beside its
+    /// branches (default true).
     pub fan_beside: bool,
 }
 

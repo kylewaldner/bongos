@@ -1283,7 +1283,7 @@ fn work_page_with(
             ),
             github_item!(
                 "Cache Limits",
-                "Whether hosted runs apply cache size limits and eviction. Off by default.",
+                "Whether hosted runs apply cache size limits and eviction. On by default.",
                 cache_limits
             ),
         ]

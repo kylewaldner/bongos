@@ -35,11 +35,11 @@ pub struct TaskChecksSettings {
     pub flaky_land_retries: u32,
     /// Lets a run with no task run checks nodes that name a check set.
     pub project_runs: bool,
-    /// Whether a new flake in a slice of a parameterized run is rerun alone and filed as a whole
-    /// run's is (default false); see [`crate::flaky_run`].
+    /// Whether a new failing test in a slice of a parameterized run is rerun alone and, when it
+    /// passes, cleared with a note (default true); see [`crate::flaky_run`].
     pub flaky_slices: bool,
-    /// Whether closing a project runs the flaky registry close (default false). Nothing reads
-    /// it yet.
+    /// Whether project-run passes of the same check and slice can close a flaky registry entry
+    /// (default true).
     pub flaky_project_close: bool,
 }
 

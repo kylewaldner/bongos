@@ -214,7 +214,7 @@ pub struct ValidationContext {
     pub spread_limit: Option<SpreadLimit>,
     /// Whether a spread branch may be an agent, program or `checks` node.
     pub spread_kinds: bool,
-    /// Whether a fan-out may place its branches beside the run's own worktree
+    /// Whether a spread fan-out may name side nodes that run beside its branches
     /// (`workflows.fan_beside`); with it off, `fan_out.beside` is refused.
     pub fan_beside: bool,
 }
