@@ -3833,11 +3833,13 @@ fn a_hosted_fix_waits_for_a_group_whose_leaf_a_lane_elsewhere_owns() {
         Default::default(),
     );
     assert_eq!(unseen.lines, ["fixes#1 is free for build"]);
+    assert!(unseen.waits.is_empty());
     let owned = queue_fixes(&queues, &records, &graph, Default::default(), moving());
     assert_eq!(
         owned.lines,
         ["fixes#1 waits: waits for task group Invoice export (area billing)"]
     );
+    assert_eq!(owned.waits, owned.lines);
     let parked = std::iter::once(TaskId::new("g1")).collect();
     let parked = queue_fixes(&queues, &records, &graph, parked, moving());
     assert_eq!(parked.lines, ["fixes#1 is free for build"]);

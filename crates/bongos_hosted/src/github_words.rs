@@ -550,6 +550,10 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
             }
             doc["live"] = value;
         }
+        let waits = fix_waits(loaded);
+        if !waits.is_empty() {
+            doc["fix_waits"] = serde_json::json!(waits);
+        }
         doc["alerts"] = alerts_json(loaded);
         return serde_json::to_string_pretty(&doc).unwrap_or_default();
     }
@@ -623,8 +627,20 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         hosted.timing.job_minutes,
         hosted.timing.stop_new_work_minutes
     ));
+    for wait in fix_waits(loaded) {
+        out.push_str(&format!("fix {wait}\n"));
+    }
     out.push_str(&alerts_text(loaded));
     out
+}
+
+/// What each waiting fix waits on, as the last pass recorded it.
+fn fix_waits(loaded: &Loaded) -> &[String] {
+    loaded
+        .budget
+        .pass
+        .as_ref()
+        .map_or(&[], |pass| pass.fix_waits.as_slice())
 }
 
 /// The derived caps of the plan's kinds, when the job budget is on.

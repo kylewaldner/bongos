@@ -3448,6 +3448,8 @@ struct HostSeams {
     warm: Option<HostWarm>,
     /// The changed-file records the pass's plan found stale ([`HostedQueues::stale_changed`]).
     stale_changed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
+    /// What the waiting fixes wait on ([`HostedQueues::waits`]).
+    fix_waits: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 /// The warm step's view of the code repositories in a dispatcher pass: the tip of a repository's
@@ -3636,6 +3638,11 @@ impl PassSeams for HostSeams {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .clone(),
+            waits: self
+                .fix_waits
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
         }
     }
 }
@@ -3766,6 +3773,8 @@ pub(crate) struct HostedQueues {
     pub(crate) pulls: BTreeMap<String, BTreeSet<String>>,
     /// The fix lines of the last plan, for the pass's report.
     pub(crate) lines: Arc<std::sync::Mutex<Vec<String>>>,
+    /// What each waiting fix of the last plan waits on, for the pass record.
+    pub(crate) waits: Arc<std::sync::Mutex<Vec<String>>>,
     /// The changed-file records the last plan found stale (task, record version), for the
     /// pass to delete after its report-only return.
     pub(crate) stale_changed: Arc<std::sync::Mutex<Vec<(String, String)>>>,
@@ -3800,6 +3809,7 @@ impl HostedQueues {
             names,
             pulls,
             lines: Arc::default(),
+            waits: Arc::default(),
             stale_changed: Arc::default(),
             fix_scope: false,
         }
@@ -3840,6 +3850,9 @@ pub(crate) struct QueueFixes {
     pub(crate) ready: BTreeMap<String, Vec<FreeFix>>,
     /// The report's line for each waiting or free fix and each record that could not be read.
     pub(crate) lines: Vec<String>,
+    /// The text of each waiting fix's line ("<fix> waits: ..."), the lines of `lines` that say
+    /// what a fix waits on.
+    pub(crate) waits: Vec<String>,
     /// The changed-file records of tasks finished or gone from the graph: (task, record
     /// version). Only with `queues.fix_scope` on.
     pub(crate) stale_changed: Vec<(String, String)>,
@@ -4007,11 +4020,13 @@ pub(crate) fn queue_fixes(
         match plan.items.get(&item.id) {
             Some(ItemStanding::Waits(waits)) => {
                 let reasons: Vec<String> = waits.iter().map(ToString::to_string).collect();
-                fixes.lines.push(format!(
+                let line = format!(
                     "{name} waits: {}{}",
                     reasons.join(", "),
                     paths_note(item, &check)
-                ));
+                );
+                fixes.waits.push(line.clone());
+                fixes.lines.push(line);
             }
             Some(ItemStanding::Pickable) if entry.holder.is_none() && item.is_takeable() => {
                 if item
@@ -4019,9 +4034,9 @@ pub(crate) fn queue_fixes(
                     .iter()
                     .any(|link| link.kind == LinkKind::Item && !known.contains(link.id.as_str()))
                 {
-                    fixes.lines.push(format!(
-                        "{name} waits: after an item this pass did not read"
-                    ));
+                    let line = format!("{name} waits: after an item this pass did not read");
+                    fixes.waits.push(line.clone());
+                    fixes.lines.push(line);
                     continue;
                 }
                 let kinds: Vec<&str> = queues
@@ -4177,6 +4192,10 @@ pub(crate) fn hosted_explain(
             .lines
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = fixes.lines.clone();
+        *queues
+            .waits
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = fixes.waits.clone();
         *queues
             .stale_changed
             .lock()
@@ -4429,6 +4448,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             watch,
             warm,
             stale_changed: Arc::default(),
+            fix_waits: Arc::default(),
             health: HostHealth {
                 state: remote.state.clone(),
                 locks: repo.opened_authority().and_then(|system| system.locks()),
@@ -4466,6 +4486,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let mut queues = HostedQueues::new(queue_names.links, &lanes.table, &kinds);
         queues.fix_scope = queue_names.fix_scope;
         seams.stale_changed = queues.stale_changed.clone();
+        seams.fix_waits = queues.waits.clone();
         let fix_lines = queues.lines.clone();
         let explain = hosted_explain(
             lanes,

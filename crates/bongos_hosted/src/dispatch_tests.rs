@@ -1262,6 +1262,7 @@ fn a_pass_record_without_fired_keys_parses_and_serializes_as_before() {
 /// Seams whose fix pass names `stale` changed-file records, counting how often it was asked.
 struct StaleChanged {
     stale: Vec<(String, String)>,
+    waits: Vec<String>,
     asked: u32,
 }
 
@@ -1270,6 +1271,7 @@ impl PassSeams for StaleChanged {
         self.asked += 1;
         FixPass {
             stale_changed: self.stale.clone(),
+            waits: self.waits.clone(),
         }
     }
 }
@@ -1297,6 +1299,7 @@ fn a_stale_changed_record_is_deleted_at_its_version_and_never_by_a_report_only_p
             ("done".to_string(), done.clone()),
         ],
         asked: 0,
+        waits: Vec::new(),
     };
     let mut opts = options(settings(&[("build", 1)], true), &["build"]);
     opts.report_only = true;
@@ -1329,6 +1332,7 @@ fn a_failed_changed_record_delete_is_noted_and_retried_next_pass() {
     let mut seams = StaleChanged {
         stale: vec![("done".to_string(), version)],
         asked: 0,
+        waits: Vec::new(),
     };
     let opts = options(settings(&[("build", 1)], true), &["build"]);
     store.fail_delete = true;
@@ -1353,4 +1357,42 @@ fn a_failed_changed_record_delete_is_noted_and_retried_next_pass() {
     let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
     assert_eq!(changed_version(&store, "done"), None);
     assert!(!report.seams.notes.iter().any(|seen| seen == note));
+}
+
+#[test]
+fn a_pass_record_without_fix_waits_reads_and_one_with_them_round_trips() {
+    let old = "at = 5\nstarted = []\npending = []\ngave_back = []\ncanceled = []\nskipped = []\n";
+    let record = PassRecord::parse(old).expect("an older record parses");
+    assert!(record.fix_waits.is_empty());
+    assert_eq!(record.to_toml_string(), old, "no field without waits");
+
+    let wait = "fixes#3 waits: waits for task group Invoice export (area billing)";
+    let with = PassRecord {
+        fix_waits: vec![wait.into()],
+        ..record
+    };
+    assert_eq!(PassRecord::parse(&with.to_toml_string()), Some(with));
+}
+
+#[test]
+fn a_pass_writes_the_waits_of_its_fix_pass_into_its_record() {
+    let forge = forge();
+    let store = verified_store(&forge, &["build"]);
+    let wait = "fixes#3 waits: waits for task group Invoice export (area billing)";
+    let mut seams = StaleChanged {
+        stale: Vec::new(),
+        asked: 0,
+        waits: vec![wait.to_string()],
+    };
+    let opts = options(settings(&[("build", 1)], true), &["build"]);
+    let report = run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert_eq!(report.record.unwrap().fix_waits, vec![wait.to_string()]);
+    assert_eq!(
+        store.pass_record().unwrap().fix_waits,
+        vec![wait.to_string()]
+    );
+
+    seams.waits.clear();
+    run_pass(&store, &*forge, &mut seams, &ready(&[]), &opts).unwrap();
+    assert!(store.pass_record().unwrap().fix_waits.is_empty());
 }
