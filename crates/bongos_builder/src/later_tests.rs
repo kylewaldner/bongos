@@ -219,6 +219,7 @@ fn the_agent_line_names_the_chat_and_the_why() {
 #[gpui::test]
 async fn an_in_subtree_agent_proposal_applies_once_and_says_so(cx: &mut TestAppContext) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(cx, &[("c1", "b", "helper chat")]);
     let path = h.file(2);
     let text = helper(2, "by chat c1", "rounding needs a helper");
@@ -262,6 +263,7 @@ async fn proposals_by_others_or_outside_the_subtree_wait_on_every_ancestor(
     cx: &mut TestAppContext,
 ) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(
         cx,
         &[("cs", "s", "schema chat"), ("cp", "p", "proration chat")],
@@ -343,6 +345,7 @@ async fn proposals_by_others_or_outside_the_subtree_wait_on_every_ancestor(
 #[gpui::test]
 async fn a_proposal_with_a_drop_or_a_kept_line_waits(cx: &mut TestAppContext) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(cx, &[("c1", "b", "billing chat")]);
     let live = FakeLive::default();
     live.0.borrow_mut().insert("s".to_string());
@@ -386,6 +389,7 @@ async fn a_proposal_with_a_drop_or_a_kept_line_waits(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_setting_and_the_project_switch_make_every_proposal_wait(cx: &mut TestAppContext) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(cx, &[("c1", "b", "billing chat")]);
 
     set_global_auto_apply(cx, false);
@@ -443,6 +447,7 @@ async fn the_setting_and_the_project_switch_make_every_proposal_wait(cx: &mut Te
 #[gpui::test]
 async fn a_failed_auto_apply_is_not_retried_until_the_file_changes(cx: &mut TestAppContext) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(cx, &[("c1", "b", "billing chat")]);
     cx.update(|_, cx| cx.set_global(FailAutoApply(Some("the disk said no".to_string()))));
     let path = h.file(1);
@@ -489,6 +494,7 @@ async fn a_failed_auto_apply_is_not_retried_until_the_file_changes(cx: &mut Test
 #[gpui::test]
 async fn a_refused_second_run_on_applied_content_is_settled_not_failed(cx: &mut TestAppContext) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(cx, &[("c1", "b", "helper chat")]);
     let path = h.file(2);
     propose(
@@ -520,6 +526,7 @@ async fn a_refused_second_run_on_applied_content_is_settled_not_failed(cx: &mut 
 #[gpui::test]
 async fn an_untouched_pre_filled_file_raises_nothing(cx: &mut TestAppContext) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(cx, &[("c1", "b", "billing chat")]);
     let tree = snapshot(cx);
     let printed = bongos_builder_model::print(&tree, "b", &LiveSet::default()).unwrap();
@@ -673,6 +680,7 @@ fn an_auto_apply_is_the_agent_in_the_chat_the_attestation_names() {
 #[gpui::test]
 async fn a_text_proposal_of_an_in_subtree_chat_waits(cx: &mut TestAppContext) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(cx, &[("c1", "b", "billing chat")]);
     let path = h.file(1);
     // Written as text, with no attestation from propose_tasks.
@@ -757,6 +765,7 @@ async fn an_attested_proposal_applies_as_the_agent_of_its_chat(cx: &mut TestAppC
 #[gpui::test]
 async fn a_changed_hash_voids_the_attestation(cx: &mut TestAppContext) {
     let (h, _workspace, cx) = harness(cx, true, Some("b"), &[]).await;
+    set_chat_text_in(cx, ChatTextProposals::Accept);
     set_chats(cx, &[("c1", "b", "billing chat")]);
     let path = h.file(1);
     // The tool attested one content; a hand edit landed instead.
