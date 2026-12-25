@@ -1462,6 +1462,10 @@ enum Command {
         run: String,
         end: Option<String>,
     },
+    /// Fires a trigger by hand in the live writer (the payload of `trigger fire`) and prints the
+    /// writer's whole reply as JSON, so the caller reads the `outcome` and the claimed `run`. With
+    /// no writer, nothing is fired.
+    FireTrigger(Value),
 }
 
 /// What an extension command does with no process holding the writer.
@@ -2029,6 +2033,24 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 EXIT_REFUSED,
                 format!(
                     "no process holds the writer of {}, so no run was cancelled",
+                    project.name
+                ),
+            ),
+        },
+        Command::FireTrigger(mut payload) => match writer {
+            Some(writer) => {
+                payload["verb"] = json!("fire");
+                send(
+                    env,
+                    &writer,
+                    json!({ "extension": { "namespace": "trigger", "payload": payload } }),
+                    |reply| Ok(reply.to_string()),
+                )
+            }
+            None => Outcome::fail(
+                EXIT_REFUSED,
+                format!(
+                    "no process holds the writer of {}, so no trigger was fired",
                     project.name
                 ),
             ),

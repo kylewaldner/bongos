@@ -8,8 +8,9 @@ use serde_json::{Value, json};
 use crate::evidence::{Begin, EvidenceWriter, Outcome as EvidenceOutcome};
 use crate::finish::{Caller, GiveBackRequest, JobOutcome, class_word, give_back};
 use crate::job::{
-    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, JobClock, JobHost, JobOptions, JobTiming, LaneView,
-    LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, USAGE_LIMIT_KEY, run_job,
+    EXIT_AT_REST, EXIT_FAILED, EXIT_NOT_READY, Fired, JobClock, JobHost, JobOptions, JobTiming,
+    LaneView, LanesStartError, READY_WAIT, RUNNER_STARTS_TASK, STATUS_FAILURES, USAGE_LIMIT_KEY,
+    run_job,
 };
 use crate::progress::WriteResult;
 
@@ -81,6 +82,14 @@ struct FakeHost {
     heal_wait_minutes: Option<u64>,
     /// The status doc says `self_healing.enabled` is false.
     self_healing_off: bool,
+    /// The status doc says `run_reporting` is true.
+    run_reporting: bool,
+    /// The id of the run the trigger's firing started; none when it started nothing.
+    trigger_run: Option<String>,
+    /// The answers of the run-live probe, in order; the last one repeats; none answers no.
+    live: VecDeque<Result<bool, String>>,
+    /// A cancel that names an `end` is refused.
+    refuse_end: bool,
 }
 
 /// The host side of the evidence while self-healing is on: the real writer over a store that
@@ -161,6 +170,9 @@ impl JobHost for FakeHost {
             "stop_new_work_minutes": stop,
             "job_minutes": job,
         } });
+        if self.run_reporting {
+            doc["run_reporting"] = json!(true);
+        }
         // Self-healing is on when a wait or a probe answer is set, unless `self_healing_off`.
         if self.heal_wait_minutes.is_some() || !self.healing.is_empty() {
             doc["self_healing"] = json!({
@@ -211,8 +223,28 @@ impl JobHost for FakeHost {
         self.answer(&format!("mark-end {}", class_word(class)))
     }
 
-    fn cancel_run(&mut self, run: &str) -> Result<String, String> {
-        self.answer(&format!("cancel {run}"))
+    fn cancel_run(&mut self, run: &str, end: Option<EndClass>) -> Result<String, String> {
+        match end {
+            Some(class) => {
+                let call = format!("cancel {run} end {}", class_word(class));
+                if self.refuse_end {
+                    self.calls.push(call);
+                    return Err("an end is not taken".to_string());
+                }
+                self.answer(&call)
+            }
+            None => self.answer(&format!("cancel {run}")),
+        }
+    }
+
+    fn run_live(&mut self, run: &str) -> Result<bool, String> {
+        self.calls.push(format!("run-live {run}"));
+        let next = if self.live.len() > 1 {
+            self.live.pop_front()
+        } else {
+            self.live.front().cloned()
+        };
+        next.unwrap_or(Ok(false))
     }
 
     fn progress(&mut self, kind: &str) -> Result<String, String> {
@@ -267,8 +299,12 @@ impl JobHost for FakeHost {
         self.answer("preflight")
     }
 
-    fn fire_firing(&mut self, firing: &str) -> Result<String, String> {
-        self.answer(&format!("fire {firing}"))
+    fn fire_firing(&mut self, firing: &str) -> Result<Fired, String> {
+        let text = self.answer(&format!("fire {firing}"))?;
+        Ok(Fired {
+            text,
+            run: self.trigger_run.clone(),
+        })
     }
 
     fn start_lanes(&mut self, kind: &str) -> Result<String, LanesStartError> {
@@ -1608,4 +1644,316 @@ fn job_group_job_that_halts_and_one_cut_at_a_usage_limit_leak_no_group_text() {
     };
     let (_, log) = run(&mut host, &FakeClock::new());
     assert_no_group_text(&log);
+}
+
+/// A host whose job fires a trigger that started the run `trig-1`, as the probe `live` answers,
+/// with run reporting on or off.
+fn trigger_host(run_reporting: bool, live: Vec<Result<bool, String>>) -> FakeHost {
+    FakeHost {
+        run_reporting,
+        trigger_run: Some("trig-1".to_string()),
+        live: VecDeque::from(live),
+        stopped_after_stop: Some(status("stopped", None)),
+        ..FakeHost::default()
+    }
+}
+
+/// Runs the job with a firing; its exit code and its log.
+fn run_fired(host: &mut FakeHost, clock: &FakeClock) -> (i32, Vec<String>) {
+    let mut options = options();
+    options.firing = Some("nightly-7".to_string());
+    let mut log = Vec::new();
+    let code = run_job(host, clock, &options, &mut |line| {
+        log.push(line.to_string())
+    });
+    (code, log)
+}
+
+/// The calls after `lanes start`, without the status reads.
+fn after_start(host: &FakeHost) -> Vec<&str> {
+    host.calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| *call != "lanes status")
+        .skip_while(|call| *call != "lanes start")
+        .collect()
+}
+
+/// The calls after `lanes start`, without the status reads and the run-live probes.
+fn after_start_unprobed(host: &FakeHost) -> Vec<&str> {
+    after_start(host)
+        .into_iter()
+        .filter(|call| !call.starts_with("run-live"))
+        .collect()
+}
+
+#[test]
+fn job_timing_reads_run_reporting_and_an_absent_key_is_off() {
+    assert!(JobTiming::from_status(&json!({ "run_reporting": true })).run_reporting);
+    assert!(!JobTiming::from_status(&json!({ "run_reporting": false })).run_reporting);
+    assert!(!JobTiming::from_status(&json!({})).run_reporting);
+}
+
+#[test]
+fn job_run_reporting_at_the_deadline_cancels_the_live_trigger_run_and_the_lane_run_with_the_end() {
+    let mut host = trigger_host(true, vec![Ok(true)]);
+    host.statuses = VecDeque::from([Ok(status("running", Some("run-1")))]);
+    host.timing = Some((30, 15));
+    host.job_minutes = Some(21);
+    let clock = FakeClock::new();
+    let (code, log) = run_fired(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        after_start_unprobed(&host),
+        [
+            "lanes start",
+            "mark-end job-time-limit",
+            "lanes stop",
+            "cancel trig-1 end job-time-limit",
+            "cancel run-1 end job-time-limit",
+            "give-back end job-time-limit",
+            "host stop",
+        ]
+    );
+    // The run is not asked about again once it was cancelled.
+    let probes = host
+        .calls
+        .iter()
+        .filter(|call| call.starts_with("run-live"))
+        .count();
+    let cancelled = host.calls.iter().position(|c| c.starts_with("cancel trig-1")).unwrap();
+    assert_eq!(
+        host.calls[cancelled..]
+            .iter()
+            .filter(|call| call.starts_with("run-live"))
+            .count(),
+        0,
+        "{:?}",
+        host.calls
+    );
+    assert!(probes >= 2, "each tick polls the run: {:?}", host.calls);
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_run_reporting_the_idle_exit_waits_while_the_trigger_run_is_live() {
+    // The lane is idle from the start and idle_exit is 4 seconds; the run is live for four
+    // probes (at 0, 2, 4 and 6 seconds, the fifth says it ended).
+    let mut host = trigger_host(
+        true,
+        vec![Ok(true), Ok(true), Ok(true), Ok(true), Ok(false)],
+    );
+    host.statuses = VecDeque::from([Ok(status("idle", None))]);
+    host.timing = Some((4, 210));
+    let clock = FakeClock::new();
+    let (code, log) = run_fired(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    let stop = host.calls.iter().position(|c| c == "lanes stop").unwrap();
+    let probes_before_stop = host.calls[..stop]
+        .iter()
+        .filter(|call| call.starts_with("run-live"))
+        .count();
+    assert_eq!(probes_before_stop, 5, "{:?}", host.calls);
+    assert_eq!(
+        host.calls[stop..]
+            .iter()
+            .filter(|call| call.starts_with("run-live"))
+            .count(),
+        0,
+        "an ended run is not asked about again: {:?}",
+        host.calls
+    );
+    assert!(!host.calls.iter().any(|call| call.starts_with("cancel")));
+    assert!(clock.now() >= Duration::from_secs(8), "{:?}", clock.now());
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_run_reporting_a_stopped_lane_waits_for_the_live_trigger_run_too() {
+    let mut host = trigger_host(true, vec![Ok(true), Ok(true), Ok(false)]);
+    host.statuses = VecDeque::from([Ok(status("stopped", None))]);
+    let clock = FakeClock::new();
+    let (code, log) = run_fired(&mut host, &clock);
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        host.calls
+            .iter()
+            .filter(|call| call.starts_with("run-live"))
+            .count(),
+        3
+    );
+    assert!(clock.now() >= Duration::from_secs(4), "{:?}", clock.now());
+}
+
+#[test]
+fn job_run_reporting_a_status_that_cannot_be_read_cancels_the_live_trigger_run_with_the_end() {
+    let mut host = trigger_host(true, vec![Ok(true)]);
+    host.statuses = VecDeque::from([Ok(status("running", Some("run-1"))), Err("down".to_string())]);
+    host.stopped_after_stop = None;
+    let (code, log) = run_fired(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_FAILED, "{log:#?}");
+    let calls = after_start_unprobed(&host);
+    assert_eq!(
+        calls,
+        [
+            "lanes start",
+            "cancel trig-1 end runner-lost",
+            "give-back end runner-lost",
+            "host stop",
+        ]
+    );
+    assert_no_task_text(&log);
+}
+
+#[test]
+fn job_run_reporting_a_status_that_cannot_be_read_leaves_an_ended_trigger_run_alone() {
+    let mut host = trigger_host(true, vec![Ok(false)]);
+    host.statuses = VecDeque::from([Ok(status("running", Some("run-1"))), Err("down".to_string())]);
+    host.stopped_after_stop = None;
+    let (code, _) = run_fired(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_FAILED);
+    assert!(!host.calls.iter().any(|call| call.starts_with("cancel")));
+}
+
+#[test]
+fn job_run_reporting_a_usage_limit_and_a_cancel_record_send_no_end() {
+    let mut limited = status("running", Some("run-1"));
+    limited["lanes"][0][USAGE_LIMIT_KEY] = json!({ "until": 1_700 });
+    let mut usage = trigger_host(true, vec![Ok(true)]);
+    usage.statuses = VecDeque::from([Ok(limited)]);
+    let (code, log) = run_fired(&mut usage, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        after_start_unprobed(&usage),
+        [
+            "lanes start",
+            "mark-end usage-limit",
+            "lanes stop",
+            "cancel trig-1",
+            "cancel run-1",
+            "give-back end usage-limit until 1700",
+            "host stop",
+        ]
+    );
+
+    let mut cancelled = trigger_host(true, vec![Ok(true)]);
+    cancelled.statuses = VecDeque::from([Ok(status("running", Some("run-1")))]);
+    cancelled.cancel_found = true;
+    let (code, log) = run_fired(&mut cancelled, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        after_start_unprobed(&cancelled),
+        [
+            "lanes start",
+            "mark-end cancelled",
+            "lanes stop",
+            "cancel trig-1",
+            "cancel run-1",
+            "give-back end cancelled",
+            "host stop",
+        ]
+    );
+}
+
+#[test]
+fn job_run_reporting_a_refused_end_is_followed_by_a_plain_cancel() {
+    let mut host = trigger_host(true, vec![Ok(true)]);
+    host.statuses = VecDeque::from([Ok(status("running", Some("run-1")))]);
+    host.timing = Some((30, 15));
+    host.job_minutes = Some(21);
+    host.refuse_end = true;
+    let (code, log) = run_fired(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        after_start_unprobed(&host),
+        [
+            "lanes start",
+            "mark-end job-time-limit",
+            "lanes stop",
+            "cancel trig-1 end job-time-limit",
+            "cancel trig-1",
+            "cancel run-1 end job-time-limit",
+            "cancel run-1",
+            "give-back end job-time-limit",
+            "host stop",
+        ]
+    );
+    assert!(host.recorded.iter().any(|line| line.contains("an end is not taken")));
+}
+
+#[test]
+fn job_run_reporting_a_failed_probe_counts_as_not_live() {
+    let mut host = trigger_host(true, vec![Err("the probe failed".to_string())]);
+    host.statuses = VecDeque::from([Ok(status("idle", None))]);
+    host.timing = Some((4, 210));
+    let (code, log) = run_fired(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    // The idle exit comes at its time (the probes at 0, 2 and 4 seconds), and nothing is cancelled.
+    let stop = host.calls.iter().position(|c| c == "lanes stop").unwrap();
+    assert_eq!(
+        host.calls[..stop]
+            .iter()
+            .filter(|call| call.starts_with("run-live"))
+            .count(),
+        3,
+        "{:?}",
+        host.calls
+    );
+    assert!(!host.calls.iter().any(|call| call.starts_with("cancel")));
+    assert!(
+        host.recorded
+            .iter()
+            .any(|line| line == "run live: the probe failed"),
+        "{:?}",
+        host.recorded
+    );
+}
+
+#[test]
+fn job_run_reporting_a_firing_that_started_nothing_runs_todays_loop() {
+    let mut host = trigger_host(true, vec![Ok(true)]);
+    host.trigger_run = None;
+    host.statuses = VecDeque::from([Ok(status("idle", None))]);
+    host.timing = Some((4, 210));
+    let (code, _) = run_fired(&mut host, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST);
+    assert!(!host.calls.iter().any(|call| call.starts_with("run-live")));
+}
+
+#[test]
+fn job_run_reporting_off_or_absent_makes_todays_calls_exactly() {
+    // Absent and false read alike: the status doc names no `run_reporting` key.
+    let mut deadline = trigger_host(false, vec![Ok(true)]);
+    deadline.statuses = VecDeque::from([Ok(status("running", Some("run-1")))]);
+    deadline.timing = Some((30, 15));
+    deadline.job_minutes = Some(21);
+    let (code, log) = run_fired(&mut deadline, &FakeClock::new());
+    assert_eq!(code, EXIT_AT_REST, "{log:#?}");
+    assert_eq!(
+        after_start(&deadline),
+        [
+            "lanes start",
+            "mark-end job-time-limit",
+            "lanes stop",
+            "cancel run-1",
+            "give-back end job-time-limit",
+            "host stop",
+        ]
+    );
+
+    let mut idle = trigger_host(false, vec![Ok(true)]);
+    idle.statuses = VecDeque::from([Ok(status("idle", None))]);
+    idle.timing = Some((4, 210));
+    let clock = FakeClock::new();
+    let (code, _) = run_fired(&mut idle, &clock);
+    assert_eq!(code, EXIT_AT_REST);
+    assert!(!idle.calls.iter().any(|call| call.starts_with("run-live")));
+    assert!(clock.now() <= Duration::from_secs(6), "{:?}", clock.now());
+
+    let mut unreadable = trigger_host(false, vec![Ok(true)]);
+    unreadable.statuses = VecDeque::from([Err("down".to_string())]);
+    unreadable.stopped_after_stop = None;
+    let (code, _) = run_fired(&mut unreadable, &FakeClock::new());
+    assert_eq!(code, EXIT_FAILED);
+    assert!(!unreadable.calls.iter().any(|call| call.starts_with("cancel") || call.starts_with("run-live")));
 }
