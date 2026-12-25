@@ -832,6 +832,12 @@ pub struct FanOut {
     /// What a spread does when its width is above the spread limit.
     #[serde(default)]
     pub over_limit: OverLimit,
+    /// An output field of the fan's source node (a number or a list) that sizes an `auto` width.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<String>,
+    /// The fewest items per branch when sizing by `size`; needs `size`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_per_branch: Option<u32>,
 }
 
 /// The width of a fan-out: a number, or the string "auto" for a width chosen at run time.
