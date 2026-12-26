@@ -1,0 +1,183 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [
+   {
+    "base": "4c2bf8580e3e98d776fa18c0c085cb2c96f69692",
+    "binary": "editor",
+    "cause": "",
+    "head": "1a5ccb7d94167de8671e18dcace28ca3008f8f09",
+    "job": "72-bongos-terminal-finish",
+    "test": "editor_tests::test_find_enclosing_node_with_task"
+   }
+  ],
+  "lines": [
+   "flaky-cleared: editor_tests::test_find_enclosing_node_with_task (passes alone 2/2 at tip 1a5ccb7d94 and 2/2 at base 4c2bf8580e, first-time flake: add its FLAKY-TESTS entry)",
+   "flaky-draft: /mnt/bongos-workspace/scratch/logs/flaky-draft-editor_tests_test_find_enclosing_node_with_task-1a5ccb7d94.md"
+  ],
+  "ok": true,
+  "rows": [
+   {
+    "at": 1798273689,
+    "base": "4c2bf8580e3e98d776fa18c0c085cb2c96f69692",
+    "base_runs": [
+     "pass",
+     "pass"
+    ],
+    "binary": "editor",
+    "failure_excerpt": "FAIL [   0.129s] (1663/2634) editor editor_tests::test_find_enclosing_node_with_task\nFAIL [   0.129s] (1663/2634) editor editor_tests::test_find_enclosing_node_with_task",
+    "fb": "topic/72-bongos-terminal",
+    "gate": "test-all",
+    "head": "1a5ccb7d94167de8671e18dcace28ca3008f8f09",
+    "key": "1a5ccb7d94167de8671e18dcace28ca3008f8f09+af36eb59a2eb364a",
+    "lane": "shard1",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 3.72,
+     "load1": 4.51,
+     "load15": 2.28,
+     "load5": 4.29,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798273114.394,
+     "t": 1798273284.229
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.05,
+      "load1": 4.23,
+      "load15": 2.27,
+      "load5": 4.24,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798273287.745
+     },
+     {
+      "cpu_psi_some_avg10": 3.21,
+      "load1": 4.23,
+      "load15": 2.27,
+      "load5": 4.24,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798273290.069
+     }
+    ],
+    "t": 1798273689.286525,
+    "test": "editor_tests::test_find_enclosing_node_with_task",
+    "tip": [
+     "pass",
+     "pass"
+    ],
+    "v": 1,
+    "verdict": "flaky-first-time"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "acp_thread",
+  "bongos_buffers_core",
+  "bongos_chat_engine",
+  "bongos_engine_cli",
+  "bongos_hosted_setup",
+  "bongos_language_status",
+  "bongos_mcp_model",
+  "bongos_notion_model",
+  "bongos_project_profile",
+  "bongos_project_repo_model",
+  "bongos_prompts",
+  "bongos_scratch",
+  "bongos_settings_editor",
+  "bongos_shell_env",
+  "cloud_llm_client",
+  "component",
+  "dap_adapters",
+  "diagnostics",
+  "edit_prediction_types",
+  "editor",
+  "extension",
+  "fs",
+  "fuzzy",
+  "git",
+  "gpui_tokio",
+  "install_cli",
+  "json_schema_store",
+  "language_models",
+  "languages",
+  "lmstudio",
+  "notifications",
+  "prettier",
+  "rope",
+  "search",
+  "settings_profile_selector",
+  "snippet_provider",
+  "sqlez",
+  "telemetry_events",
+  "which_key",
+  "zlog_settings"
+ ],
+ "excerpts": {
+  "editor_tests::test_find_enclosing_node_with_task": "        FAIL [   0.129s] (1663/2634) editor editor_tests::test_find_enclosing_node_with_task\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    2026-12-26T08:20:00+00:00 WARN  [http_client] Using fake HTTP client with 404 response\n    2026-12-26T08:20:00+00:00 WARN  [http_client] Using fake HTTP client with 404 response\n    2026-12-26T08:20:00+00:00 INFO  [workspace] Rendered first frame\n    test editor_tests::test_find_enclosing_node_with_task ... FAILED\n\n    failures:\n\n    failures:\n        editor_tests::test_find_enclosing_node_with_task\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 859 filtered out; finished in 0.10s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'editor_tests::test_find_enclosing_node_with_task' (20579) panicked at crates/editor/src/editor_tests.rs:27298:63:\n    called `Option::unwrap()` on a `None` value\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 165.078s] 2634 tests run: 2633 passed, 1 failed, 6 skipped\n        FAIL [   0.129s] (1663/2634) editor editor_tests::test_find_enclosing_node_with_task\nerror: test run failed\ntest-all: FAIL 170s exit=100 passed=2633 failed=1 skipped=6 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261226-081834.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "editor",
+   "editor_tests::test_find_enclosing_node_with_task"
+  ]
+ ],
+ "flaky_blob": "4e89d9c62a380dca0f09ea848dbeac5d45368974",
+ "flaky_tests": [],
+ "head": "1a5ccb7d94167de8671e18dcace28ca3008f8f09",
+ "line": "test-all: FAIL failed=1 passed=2633 408s",
+ "passed": 2633,
+ "per_crate_secs": {
+  "acp_thread": 2.292,
+  "bongos_buffers_core": 1.912,
+  "bongos_chat_engine": 12.482,
+  "bongos_engine_cli": 0.833,
+  "bongos_hosted_setup": 8.849,
+  "bongos_language_status": 1.989,
+  "bongos_mcp_model": 0.26,
+  "bongos_notion_model": 1.143,
+  "bongos_project_profile": 6.589,
+  "bongos_project_repo_model": 1.007,
+  "bongos_prompts": 25.542,
+  "bongos_scratch": 22.164,
+  "bongos_settings_editor": 11.571,
+  "bongos_shell_env": 0.304,
+  "cloud_llm_client": 0.004,
+  "dap_adapters": 0.015,
+  "diagnostics": 31.342,
+  "editor": 453.576,
+  "extension": 3.081,
+  "fs": 6.817,
+  "fuzzy": 0.036,
+  "git": 1.589,
+  "install_cli": 0.057,
+  "language_models": 0.712,
+  "languages": 15.625,
+  "lmstudio": 0.015,
+  "prettier": 0.051,
+  "rope": 0.685,
+  "search": 12.093,
+  "settings_profile_selector": 2.218,
+  "snippet_provider": 0.007,
+  "sqlez": 0.22
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51920096077",
+ "secs": {
+  "classify": 405,
+  "compile": 238,
+  "setup": 0,
+  "test": 169
+ },
+ "shard": "1/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "af36eb59a2eb364ad41d9ac39e2efbd83da80c5e",
+ "v": 1,
+ "whole_run": false
+}
