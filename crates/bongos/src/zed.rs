@@ -5768,6 +5768,7 @@ pub(crate) mod tests {
                 "bongos",
                 "branches",
                 "buffer",
+                "buffer_list",
                 "buffer_search",
                 "builder",
                 "chat",

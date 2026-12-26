@@ -1,0 +1,121 @@
+//! The buffer list as a buffer of the live registry, and its model.
+
+use std::rc::Rc;
+
+use anyhow::Result;
+use bongos_buffer_list_model::ListState;
+use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
+use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task, Window};
+use workspace::{Workspace, item::ItemHandle};
+
+use crate::view::{BUFFER_LIST_MODE, BufferListView};
+
+/// The name of the buffer list buffer.
+pub const BUFFER_LIST_NAME: &str = "*Buffer List*";
+/// The kind name of the buffer list in the live registry.
+pub const BUFFER_LIST_KIND: &str = "buffer-list";
+
+/// What the user controls about the list, shared by every view of the buffer.
+pub struct BufferListModel {
+    state: ListState,
+}
+
+impl BufferListModel {
+    /// The state the listing is built from.
+    pub fn state(&self) -> &ListState {
+        &self.state
+    }
+
+    /// Sets the name filter; empty clears it.
+    pub fn set_name_filter(&mut self, filter: String, cx: &mut Context<Self>) {
+        if self.state.name_filter != filter {
+            self.state.name_filter = filter;
+            cx.notify();
+        }
+    }
+}
+
+/// The one buffer list of the app: its id in the live registry and its model.
+struct BufferListBuffer {
+    id: BufferId,
+    model: Entity<BufferListModel>,
+}
+
+impl Global for BufferListBuffer {}
+
+struct BufferListKind {
+    model: Entity<BufferListModel>,
+}
+
+impl BufferKind for BufferListKind {
+    fn kind_name(&self) -> &'static str {
+        BUFFER_LIST_KIND
+    }
+
+    fn name(&self, _: &App) -> SharedString {
+        BUFFER_LIST_NAME.into()
+    }
+
+    fn major_mode(&self, _: &App) -> ModeName {
+        ModeName::new(BUFFER_LIST_MODE)
+    }
+
+    fn show_rule(&self) -> ShowRule {
+        ShowRule::Twice
+    }
+
+    fn new_view(
+        &self,
+        _: &Entity<Workspace>,
+        _: &mut Window,
+        cx: &mut App,
+    ) -> Option<Box<dyn ItemHandle>> {
+        let model = self.model.clone();
+        let view = cx.new(|cx| BufferListView::new(model, cx));
+        Some(Box::new(view))
+    }
+
+    fn kill_check(&self, _: &App) -> KillCheck {
+        KillCheck::Clean
+    }
+
+    fn kill(&self, _: &mut Window, _: &mut App) -> Task<Result<()>> {
+        Task::ready(Ok(()))
+    }
+
+    fn has_live_process(&self, _: &App) -> bool {
+        false
+    }
+
+    fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
+        None
+    }
+}
+
+/// The id of the live buffer list, or `None` when none exists or it was killed.
+pub fn list_buffer_id(cx: &App) -> Option<BufferId> {
+    let registry = LiveBuffers::global(cx)?;
+    let list = cx.try_global::<BufferListBuffer>()?;
+    registry.read(cx).kind(list.id).map(|_| list.id)
+}
+
+/// The id and model of the buffer list, registered on first use or after a kill.
+pub(crate) fn ensure_list_buffer(cx: &mut App) -> Option<(BufferId, Entity<BufferListModel>)> {
+    if let Some(id) = list_buffer_id(cx) {
+        let model = cx.global::<BufferListBuffer>().model.clone();
+        return Some((id, model));
+    }
+    let model = cx.new(|_| BufferListModel {
+        state: ListState::default(),
+    });
+    let kind: Rc<dyn BufferKind> = Rc::new(BufferListKind {
+        model: model.clone(),
+    });
+    let id = live::register(kind, None, cx)?;
+    cx.set_global(BufferListBuffer {
+        id,
+        model: model.clone(),
+    });
+    Some((id, model))
+}

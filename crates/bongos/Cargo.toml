@@ -155,6 +155,7 @@ proto.workspace = true
 recent_projects.workspace = true
 bongos_app.workspace = true
 bongos_avy.workspace = true
+bongos_buffer_list.workspace = true
 bongos_buffers.workspace = true
 bongos_buffers_core.workspace = true
 bongos_builder.workspace = true
