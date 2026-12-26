@@ -1996,6 +1996,7 @@ dependencies = [
  "bongos_modes",
  "bongos_navigation",
  "bongos_notes",
+ "bongos_notify",
  "bongos_notion",
  "bongos_pools",
  "bongos_pools_ui",
@@ -2756,6 +2757,7 @@ dependencies = [
  "bongos_mcp",
  "bongos_mcp_model",
  "bongos_net",
+ "bongos_notify",
  "bongos_pools",
  "bongos_project_profile",
  "bongos_project_repo",
@@ -3656,6 +3658,17 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "url",
+]
+
+[[package]]
+name = "bongos_notify"
+version = "0.1.0"
+dependencies = [
+ "bongos_notify_model",
+ "gpui",
+ "log",
+ "serde_json",
+ "settings",
 ]
 
 [[package]]

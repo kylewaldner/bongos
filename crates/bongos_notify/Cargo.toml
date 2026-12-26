@@ -1,0 +1,25 @@
+[package]
+name = "bongos_notify"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_notify.rs"
+doctest = false
+
+[dependencies]
+bongos_notify_model.workspace = true
+gpui.workspace = true
+log.workspace = true
+serde_json.workspace = true
+settings.workspace = true
+
+[dev-dependencies]
+bongos_notify_model = { workspace = true, features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }

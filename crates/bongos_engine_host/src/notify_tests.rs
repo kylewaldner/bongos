@@ -487,3 +487,34 @@ async fn subscribing_between_a_move_and_the_reconnect_succeeds(cx: &mut TestAppC
         ]
     );
 }
+
+#[gpui::test]
+async fn a_window_client_hands_what_it_hears_to_the_received_hooks(cx: &mut TestAppContext) {
+    let (heard_sender, mut heard) = futures::channel::mpsc::unbounded();
+    cx.update(|cx| {
+        HostNotifications::observe_received(cx, move |event, _| {
+            heard_sender.unbounded_send(event).ok();
+        })
+    });
+    let notify = cx.update(crate::window::received_sender);
+    let (events, incoming) = futures::channel::mpsc::unbounded();
+    let mut changes = crate::window::state_changes(incoming, notify, &cx.executor());
+    events
+        .unbounded_send(HostEvent::Notify {
+            event: event("inbox:a"),
+        })
+        .unwrap();
+    events
+        .unbounded_send(HostEvent::StateChanged {
+            generation: 7,
+            task_ids: Vec::new(),
+            namespaces: Vec::new(),
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(heard.next().await, Some(event("inbox:a")));
+    assert!(matches!(
+        changes.next().await,
+        Some(bongos_project_repo::StateEvent::Changed { generation: 7, .. })
+    ));
+}

@@ -101,6 +101,13 @@ pub(crate) fn is_invisible(c: char) -> bool {
             | '\u{00AD}'
             | '\u{061C}'
             | '\u{180E}'
+            | '\u{034F}'
+            | '\u{180B}'..='\u{180D}'
+            | '\u{180F}'
+            | '\u{17B4}'
+            | '\u{17B5}'
+            | '\u{2065}'
+            | '\u{1BCA0}'..='\u{1BCA3}'
     )
 }
 
@@ -121,7 +128,8 @@ fn clean(raw: &str, limit: usize) -> String {
         .split(['\n', '\r'])
         .find(|line| !line.trim().is_empty())
         .unwrap_or("");
-    let redacted = redact_long_runs(&redact_tokens(line.trim()));
+    // Assignments go first, over the whole line, so a quoted value with spaces is hidden whole.
+    let redacted = redact_long_runs(&redact_tokens(&redact_assignments(line.trim())));
     truncate(redacted.trim(), limit)
 }
 
@@ -157,7 +165,6 @@ fn redact_tokens(text: &str) -> String {
 }
 
 fn redact_word(word: &str) -> String {
-    let word = redact_assignments(word);
     let hit = SECRET_PREFIXES
         .iter()
         .flat_map(|prefix| word.match_indices(prefix).map(|(at, _)| at))
@@ -170,7 +177,7 @@ fn redact_word(word: &str) -> String {
         .min();
     match hit {
         Some(at) => format!("{}{HIDDEN}", &word[..at]),
-        None => word,
+        None => word.to_string(),
     }
 }
 
@@ -187,43 +194,65 @@ fn is_secret_name(name: &str) -> bool {
     SECRET_NAME_PARTS.iter().any(|part| upper.contains(part))
 }
 
+/// The length of a quoted value starting with its opening `quote`: up to its
+/// closing quote (a backslash escapes the next character), then on through any
+/// text glued after it, up to whitespace, `&`, `,` or `;`. An unclosed quote
+/// runs to the end of the line.
+fn quoted_value_len(rest: &str, quote: char) -> usize {
+    let mut chars = rest.char_indices().skip(1);
+    let mut closed_at = None;
+    while let Some((at, c)) = chars.next() {
+        if c == '\\' {
+            chars.next();
+        } else if c == quote {
+            closed_at = Some(at + c.len_utf8());
+            break;
+        }
+    }
+    let Some(closed_at) = closed_at else {
+        return rest.len();
+    };
+    let glued = rest[closed_at..]
+        .find(|c: char| c.is_whitespace() || matches!(c, '&' | ',' | ';'))
+        .unwrap_or(rest.len() - closed_at);
+    closed_at + glued
+}
+
 /// For every `=` whose preceding name looks secret (`api_key`, `--api-key`,
 /// `TOKEN`), replace the value after it with the hidden marker. The value
-/// ends at `&`, `,`, `;`, a quote or the end of the word; a quoted value ends at its
-/// closing quote (or the end of the word) and is hidden with its quotes.
-fn redact_assignments(word: &str) -> String {
-    let mut out = String::with_capacity(word.len());
+/// ends at `&`, `,`, `;`, a quote or whitespace; a quoted value (which may hold
+/// spaces and escaped quotes) is hidden with its quotes and any text glued after
+/// them ([`quoted_value_len`]).
+fn redact_assignments(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
     let mut copied = 0;
     let mut scan = 0;
-    while let Some(offset) = word[scan..].find('=') {
+    while let Some(offset) = line[scan..].find('=') {
         let eq = scan + offset;
         scan = eq + 1;
-        let name_len: usize = word[copied..eq]
+        let name_len: usize = line[copied..eq]
             .chars()
             .rev()
             .take_while(|&c| is_name_char(c))
             .map(char::len_utf8)
             .sum();
-        if name_len == 0 || !is_secret_name(&word[eq - name_len..eq]) {
+        if name_len == 0 || !is_secret_name(&line[eq - name_len..eq]) {
             continue;
         }
-        let rest = &word[scan..];
+        let rest = &line[scan..];
         let value_len = match rest.chars().next() {
-            Some(quote) if matches!(quote, '"' | '\'' | '`') => {
-                let open = quote.len_utf8();
-                rest[open..]
-                    .find(quote)
-                    .map_or(rest.len(), |at| open + at + quote.len_utf8())
-            }
-            _ => rest.find(is_value_end).unwrap_or(rest.len()),
+            Some(quote) if matches!(quote, '"' | '\'' | '`') => quoted_value_len(rest, quote),
+            _ => rest
+                .find(|c: char| c.is_whitespace() || is_value_end(c))
+                .unwrap_or(rest.len()),
         };
         let value_end = scan + value_len;
-        out.push_str(&word[copied..scan]);
+        out.push_str(&line[copied..scan]);
         out.push_str(HIDDEN);
         copied = value_end;
         scan = value_end;
     }
-    out.push_str(&word[copied..]);
+    out.push_str(&line[copied..]);
     out
 }
 
