@@ -20,6 +20,7 @@ gpui.workspace = true
 base64.workspace = true
 bongos_mcp.workspace = true
 bongos_mcp_model.workspace = true
+bongos_mcp_ui.workspace = true
 bongos_minibuffer.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
 editor.workspace = true
@@ -35,7 +36,6 @@ workspace.workspace = true
 [dev-dependencies]
 gpui = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true
-bongos_mcp_ui.workspace = true
 bongos_minibuffer.workspace = true
 command_palette_hooks.workspace = true
 db = { workspace = true, features = ["test-support"] }

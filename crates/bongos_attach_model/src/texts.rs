@@ -7,7 +7,7 @@ pub const SETUP_LINE: &str = "claude mcp add bongos-app -- bongos --attach-bridg
 /// The setup instructions for registering the attach bridge with an agent.
 pub fn setup_text() -> String {
     format!(
-        "Register the attach bridge with your agent:\n\n    {SETUP_LINE}\n\nbongos must be started with `bongos --agent-attach` for the agent to attach."
+        "Register the attach bridge with your agent:\n\n    {SETUP_LINE}\n\nbongos must be started with `bongos --agent-attach` for the agent to attach.\n\nEverything on screen, including secrets, reaches the agent and through it the model provider.\n\nAn attached agent acts without asking for approval; `attach: show log` lists every call it made."
     )
 }
 

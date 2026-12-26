@@ -116,7 +116,7 @@ pub struct McpLogView {
 
 impl McpLogView {
     pub fn new(log: McpLog, events: Receiver<McpLogEvent>, cx: &mut Context<Self>) -> Self {
-        Self::with_title("MCP Log", log, events, cx)
+        Self::with_title(MCP_LOG_TITLE, log, events, cx)
     }
 
     /// A view over `log` whose tab reads `title`, for a log other than the MCP server's.
@@ -375,23 +375,64 @@ impl Item for McpLogView {
     }
 }
 
+/// The title of the MCP log's view.
+pub const MCP_LOG_TITLE: &str = "MCP Log";
+
+/// The title of the attach log's view.
+pub const ATTACH_LOG_TITLE: &str = "Attach log";
+
+/// The action of the attach log; the status item runs it when it shows the attach text alone.
+pub mod attach {
+    use gpui::actions;
+
+    actions!(
+        attach,
+        [
+            /// Opens the attach log.
+            ShowLog
+        ]
+    );
+}
+
+impl McpLogView {
+    /// The title of the view's tab, which tells the log views apart.
+    pub fn title(&self) -> &SharedString {
+        &self.title
+    }
+}
+
+/// Opens the log view titled `title` over `log` on `workspace`, or activates the one already open
+/// with that title. `events` is the receiver of the log; each opened view consumes a clone of it.
+pub fn open_log_view(
+    workspace: &mut Workspace,
+    title: &'static str,
+    log: &McpLog,
+    events: &Receiver<McpLogEvent>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let existing = workspace
+        .items_of_type::<McpLogView>(cx)
+        .find(|view| view.read(cx).title().as_ref() == title);
+    if let Some(existing) = existing {
+        workspace.activate_item(&existing, true, true, window, cx);
+        return;
+    }
+    let view = cx.new(|cx| McpLogView::with_title(title, log.clone(), events.clone(), cx));
+    cx.subscribe_in(&view, window, |workspace, _, event, window, cx| {
+        let McpLogViewEvent::FocusTask(id) = event;
+        bongos_work::focus_task(id, workspace, window, cx);
+    })
+    .detach();
+    workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+}
+
 /// Registers `mcp: show log` on `workspace`: it opens the log view, or activates it when open.
 /// `events` is the receiver `McpLog::open` returned; each opened view consumes a clone of it.
 /// The caller registers this only when `mcp.enabled` is on.
 pub fn register_show_log(workspace: &mut Workspace, log: McpLog, events: Receiver<McpLogEvent>) {
     workspace.register_action(move |workspace, _: &ShowLog, window, cx| {
-        let existing = workspace.items_of_type::<McpLogView>(cx).next();
-        if let Some(existing) = existing {
-            workspace.activate_item(&existing, true, true, window, cx);
-            return;
-        }
-        let view = cx.new(|cx| McpLogView::new(log.clone(), events.clone(), cx));
-        cx.subscribe_in(&view, window, |workspace, _, event, window, cx| {
-            let McpLogViewEvent::FocusTask(id) = event;
-            bongos_work::focus_task(id, workspace, window, cx);
-        })
-        .detach();
-        workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+        open_log_view(workspace, MCP_LOG_TITLE, &log, &events, window, cx);
     });
 }
 
