@@ -172,7 +172,7 @@ const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
     &[],
     // Step 4: the agent settings and profiles.
     // Add names this step removes (actions).
-    &[],
+    &["skill_creator::"],
     // Step 5: the agent servers and context servers.
     // Add names this step removes (actions).
     &[],
@@ -393,7 +393,7 @@ fn agent_ui_removal_guards_pass_with_the_current_lists() {
         ["agent_ui"]
     );
 
-    // The real lists: nothing is listed yet, so nothing is found.
+    // The real lists: nothing listed is left in the keymaps or manifests.
     assert_eq!(REMOVED_BY_AGENT_UI.len(), 10);
     assert_eq!(REMOVED_AGENT_CRATES.len(), 10);
     let offenders = removal_guard_offenders(REMOVED_BY_AGENT_UI, REMOVED_AGENT_CRATES);

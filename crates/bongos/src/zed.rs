@@ -5943,7 +5943,6 @@ pub(crate) mod tests {
                 "settings_profile_selector",
                 "setup",
                 "shell_environment",
-                "skill_creator",
                 "slack",
                 "snippets",
                 "stash_picker",
