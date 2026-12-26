@@ -2239,7 +2239,8 @@ routes = [{ to = "done" }]
 
 #### Files from fan branches
 
-A program node inside a fan's branch (an item branch or a side node) can hand files to the nodes
+A program node inside a fan's branch (an item branch, a side node or a target of a list fan
+(`to = [..]`)) can hand files to the nodes
 after the join. `workflows.branch_files` is on by default; with it off a node that writes `files` is
 refused ("files is not turned on (workflows.branch_files)").
 
@@ -2258,10 +2259,10 @@ routes = [{ to = "gather" }]
   that runs inside a fan's branch may declare files; an agent node may not (it returns its work by
   committing).
 - **When it is read.** After the node finishes, bongos reads each declared file from the branch's
-  worktree and lands it in the run's attempt folder before the node's finish counts. The file is
-  not committed, so it never joins the run branch.
+  worktree and lands it in the run's attempt folder before the node's finish counts. bongos does not
+  commit it; leave it uncommitted (or gitignored) and it never joins the run branch.
 - **Where it lands.** `<attempt folder>/files/<node>/<name>` for a node that runs once for its fan
-  (a side node), and `files/<node>/<branch>/<name>` for a node that runs per item, `<branch>` being
+  (a side node or a target of a list fan), and `files/<node>/<branch>/<name>` for a node that runs per item, `<branch>` being
   the item's index. A program node of a local run that declares files gets the folder as
   `$BONGOS_FILES`. The state document's `files` lists each node's files as `{ branch, round, name,
   path, bytes, missing }` with the absolute path. An agent prompt or a `with` value can also use
@@ -2281,7 +2282,8 @@ routes = [{ to = "gather" }]
 - **Hosted branches.** A branch placed in a hosted job reads its files there, scrubs their text of
   secrets, checks the limit again on the scrubbed text (the failure then says "after the scrub")
   and writes each file as its own record, at most 1 MiB; the starting job reads the records back
-  and lands them as above. A job with no scrub brings back no files.
+  and lands them as above. A program branch with no scrub answers UNSCRUBBED and runs nothing, and an agent branch with
+  declared files is refused before it starts.
 - **Resume.** Before a node that reads landed files starts (a program node given `$BONGOS_FILES`,
   or one naming `files.*`), bongos checks from the run's log that every present file of the latest
   round is still in the folder with its recorded size and SHA-256. A file gone or changed fails

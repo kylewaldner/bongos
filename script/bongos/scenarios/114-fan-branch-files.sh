@@ -1,6 +1,6 @@
 # Scenario for feature 114-fan-branch-files. Sourced by script/bongos/smoke after the base flow (the
 # app is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME, DISPLAY,
-# the proxy and the helpers of lib.sh. Debug builds only. Modelled on the local half of scenario
+# the proxy and the helpers of lib.sh. Debug builds only. Modeled on the local half of scenario
 # suite-runs (a local project whose queue pull starts a workflow run); `workflows.branch_files` is
 # on by default, so no setting names it.
 #
@@ -152,11 +152,12 @@ drive() {
   report "$(run_events "$run")" >"$W/report-$1.json"
 }
 
-# branches_hold <repository>: succeeds when a branch tip of <repository> holds a file under target/perf.
+# branches_hold <repository> [path]: succeeds when a branch tip of <repository> holds a file under
+# <path> (default target/perf).
 branches_hold() {
   local ref
   for ref in $(git -C "$1" for-each-ref --format='%(refname)' refs/heads refs/remotes); do
-    [ -z "$(git -C "$1" ls-tree -r --name-only "$ref" -- target/perf 2>/dev/null)" ] || { echo "$ref"; return 0; }
+    [ -z "$(git -C "$1" ls-tree -r --name-only "$ref" -- "${2:-target/perf}" 2>/dev/null)" ] || { echo "$ref"; return 0; }
   done
   return 1
 }
@@ -216,7 +217,7 @@ kind = "program"
 purpose = "Time the suite and leave the timings in the worktree"
 script = "perf.py"
 language = "python"
-permissions = { commands = [], network = [], mcp = [] }
+permissions = { commands = ["git"], network = [], mcp = [] }
 output = { note = { type = "text" } }
 files = [{ name = "timings", path = "target/perf/timings.json" }]
 routes = [{ to = "gather" }]
@@ -265,10 +266,15 @@ PY
     cat <<'PY'
 import json
 import os
+import subprocess
 
 os.makedirs("target/perf", exist_ok=True)
 with open("target/perf/timings.json", "w") as out:
     out.write("x" * BIG_BYTES if os.path.exists(os.path.join(CONTROL, "big")) else SMALL)
+with open("perf-marker.txt", "w") as out:
+    out.write("perf ran\\n")
+subprocess.run(["git", "add", "perf-marker.txt"], check=True)
+subprocess.run(["git", "-c", "user.name=perf", "-c", "user.email=perf@example.invalid", "commit", "-q", "-m", "perf marker"], check=True)
 with open(os.environ["BONGOS_RESULT"], "w") as out:
     json.dump({"note": "timed"}, out)
 PY
@@ -347,6 +353,10 @@ rq_true "$W/report-1.json" 'r["report"] is not None and r["report"]["text"] == A
   fail "the report node did not read the text '$SMALL_TEXT': $(cat "$W/report-1.json")"
 rq_true "$W/report-1.json" '(lambda e: len(e) == 1 and e[0]["name"] == "timings" and isinstance(e[0]["round"], int) and e[0]["round"] >= 1 and e[0]["bytes"] == len(A[0]) and not e[0].get("missing", False) and e[0]["path"].endswith("/perf/timings"))(__import__("json").loads(r["report"]["entry"]))' "$SMALL_TEXT" ||
   fail "the state document's files.perf is not the one landed file: $(rq "$W/report-1.json" 'r["report"]["entry"]')"
+# perf committed a tracked marker in its worktree; bongos imports a program's own commits into the
+# shared repository as a branch, so the marker must be on a branch there (the check is not vacuous).
+MARK=$(branches_hold "$CODE" perf-marker.txt || branches_hold "$REPO" perf-marker.txt || true)
+[ -n "$MARK" ] || fail "no branch of $CODE or $REPO holds perf-marker.txt, the commit of perf"
 HELD=$(branches_hold "$CODE" || true)
 [ -z "$HELD" ] || fail "the branch $HELD of $CODE holds target/perf"
 HELD=$(branches_hold "$REPO" || true)
