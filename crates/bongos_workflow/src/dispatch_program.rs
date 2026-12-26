@@ -71,6 +71,7 @@ pub(crate) fn expand_with(
 
 /// The `settings` a program node reads: its `with`, expanded over the run's inputs and the
 /// results of the nodes that finished ([`expand_with`], a name with no value left as written).
+#[cfg(test)]
 pub(crate) fn program_settings(
     with: &toml::Table,
     inputs: &[bongos_workflow_model::inputs::Input],
