@@ -4069,6 +4069,15 @@ JetBrains and stay under JetBrains' terms.
   `show_user_picture`, `show_user_menu`, `show_sign_in`), `telemetry`, `auto_update`, `server_url`,
   `collaboration_panel` and the audio input device. Old files that still hold these keys load without an
   error; the keys do nothing.
+- **Selection controls button.** The toolbar's Selection Controls button and its
+  `toolbar.selections_menu` setting are gone. Every selection command stays on its key and in the command
+  palette (for example `editor: add selection below`). An old `toolbar.selections_menu` key loads without an
+  error; it does nothing.
+- **Project search button setting.** The project search button in the status bar is now
+  `status_bar.project_search_button` (true by default; "Show project search button" in the settings
+  editor). The old `search.button` key is still honored: it applies when `status_bar.project_search_button`
+  is not set in the same file, and the new key wins when both are set. The project search key and
+  command work whether the button is shown or not.
 - **Links.** Buttons, banners and messages that pointed at Zed documentation, the extension marketplace
   or other Zed pages are removed.
 
