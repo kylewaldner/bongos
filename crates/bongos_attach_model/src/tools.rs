@@ -75,7 +75,8 @@ pub static ATTACH_TOOL_SPECS: [ToolSpec; 10] = [
     ),
     tool::<AttachScrollInput>(
         "attach_scroll",
-        "Scroll by lines at a point of a window in logical pixels.",
+        "Scroll by lines at a point of a window in logical pixels. A negative dy scrolls down \
+         (toward the end), a positive dy up; a negative dx scrolls right, a positive dx left.",
         Callers::Any,
         true,
     ),
