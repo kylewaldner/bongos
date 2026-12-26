@@ -2240,6 +2240,7 @@ name = "bongos_attach_model"
 version = "0.1.0"
 dependencies = [
  "bongos_mcp_model",
+ "bongos_server_model",
  "schemars 1.0.4",
  "serde",
  "serde_json",
