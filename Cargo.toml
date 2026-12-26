@@ -256,6 +256,7 @@ members = [
     "crates/bongos_window",
     "crates/bongos_net",
     "crates/bongos_notes_model",
+    "crates/bongos_notify",
     "crates/bongos_notify_linux",
     "crates/bongos_notify_macos",
     "crates/bongos_notify_model",
@@ -606,6 +607,7 @@ bongos_slack_model = { path = "crates/bongos_slack_model" }
 bongos_window = { path = "crates/bongos_window" }
 bongos_net = { path = "crates/bongos_net" }
 bongos_notes_model = { path = "crates/bongos_notes_model" }
+bongos_notify = { path = "crates/bongos_notify" }
 bongos_notify_linux = { path = "crates/bongos_notify_linux" }
 bongos_notify_macos = { path = "crates/bongos_notify_macos" }
 bongos_notify_model = { path = "crates/bongos_notify_model" }

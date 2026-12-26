@@ -1,0 +1,332 @@
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
+
+use bongos_notify_model::{FakeClock, FakeSink, Policy};
+use gpui::TestAppContext;
+use settings::{Settings as _, SettingsStore};
+
+use super::*;
+
+struct Harness {
+    clock: FakeClock,
+    sink: FakeSink,
+}
+
+/// A notifier over a fake clock and sink; `policy` is `None` for no settings at all.
+fn setup(policy: Option<Policy>, cx: &mut TestAppContext) -> Harness {
+    let clock = FakeClock::new();
+    let sink = FakeSink::new();
+    cx.update(|cx| {
+        if let Some(policy) = policy {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            NotificationSettings::override_global(NotificationSettings { policy }, cx);
+        }
+        init_with(Arc::new(clock.clone()), Arc::new(sink.clone()), cx);
+    });
+    Harness { clock, sink }
+}
+
+/// Moves the fake clock and the executor's clock together, then runs what became ready.
+fn advance(harness: &Harness, by: Duration, cx: &mut TestAppContext) {
+    harness.clock.advance(by);
+    cx.executor().advance_clock(by);
+    cx.run_until_parked();
+}
+
+fn on() -> Policy {
+    Policy {
+        enabled: true,
+        lane_gates: true,
+        inbox: true,
+        runs: true,
+        ..Policy::default()
+    }
+}
+
+fn event(source: Source, key: &str) -> Event {
+    Event {
+        source,
+        kind: None,
+        title: "Lane 2 waits".to_string(),
+        body: format!("event {key}"),
+        target: Some(Target::Lanes),
+        key: key.to_string(),
+    }
+}
+
+fn bodies(harness: &Harness) -> Vec<String> {
+    harness
+        .sink
+        .delivered()
+        .iter()
+        .map(|n| n.body().to_string())
+        .collect()
+}
+
+#[gpui::test]
+fn the_master_switch_off_sends_nothing(cx: &mut TestAppContext) {
+    let harness = setup(Some(Policy::default()), cx);
+    cx.update(|cx| {
+        assert!(!enabled(Source::LaneGates, cx));
+        notify(event(Source::LaneGates, "a"), cx);
+        receive_forwarded(event(Source::LaneGates, "b"), cx);
+    });
+    advance(&harness, BURST_WINDOW * 2, cx);
+    assert!(harness.sink.delivered().is_empty());
+}
+
+#[gpui::test]
+fn no_settings_registered_means_off(cx: &mut TestAppContext) {
+    let harness = setup(None, cx);
+    cx.update(|cx| {
+        for source in [Source::Inbox, Source::LaneGates, Source::Runs] {
+            assert!(!enabled(source, cx));
+        }
+        notify(event(Source::LaneGates, "a"), cx);
+    });
+    advance(&harness, BURST_WINDOW * 2, cx);
+    assert!(harness.sink.delivered().is_empty());
+}
+
+#[gpui::test]
+fn no_provider_means_detached(cx: &mut TestAppContext) {
+    let harness = setup(Some(on()), cx);
+    cx.update(|cx| {
+        assert_eq!(presence(cx), Presence::Detached);
+        notify(event(Source::LaneGates, "a"), cx);
+    });
+    advance(&harness, BURST_WINDOW, cx);
+    assert_eq!(bodies(&harness), ["event a"]);
+}
+
+#[gpui::test]
+fn a_window_delivers_without_focus_and_drops_with_it(cx: &mut TestAppContext) {
+    let harness = setup(Some(on()), cx);
+    let focused = Rc::new(Cell::new(false));
+    cx.update(|cx| {
+        let focused = focused.clone();
+        set_presence_provider(
+            cx,
+            Box::new(move |_| Presence::Window {
+                focused: focused.get(),
+            }),
+        );
+        notify(event(Source::LaneGates, "unfocused"), cx);
+    });
+    advance(&harness, BURST_WINDOW, cx);
+    focused.set(true);
+    cx.update(|cx| notify(event(Source::LaneGates, "focused"), cx));
+    advance(&harness, BURST_WINDOW, cx);
+    assert_eq!(bodies(&harness), ["event unfocused"]);
+}
+
+#[gpui::test]
+fn a_host_with_a_window_client_forwards(cx: &mut TestAppContext) {
+    let harness = setup(Some(on()), cx);
+    let clients = Rc::new(Cell::new(1));
+    let forwarded = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let clients = clients.clone();
+        set_presence_provider(
+            cx,
+            Box::new(move |_| Presence::Host {
+                window_clients: clients.get(),
+            }),
+        );
+        let forwarded = forwarded.clone();
+        set_forwarder(
+            cx,
+            Box::new(move |event, _| forwarded.borrow_mut().push(event)),
+        );
+        notify(event(Source::LaneGates, "forwarded"), cx);
+    });
+    advance(&harness, BURST_WINDOW, cx);
+    assert_eq!(
+        *forwarded.borrow(),
+        [event(Source::LaneGates, "forwarded")]
+    );
+    assert!(harness.sink.delivered().is_empty());
+
+    // With no window attached the host shows it itself.
+    clients.set(0);
+    cx.update(|cx| notify(event(Source::LaneGates, "kept"), cx));
+    advance(&harness, BURST_WINDOW, cx);
+    assert_eq!(forwarded.borrow().len(), 1);
+    assert_eq!(bodies(&harness), ["event kept"]);
+}
+
+#[gpui::test]
+fn a_forwarded_event_obeys_the_windows_focus(cx: &mut TestAppContext) {
+    let harness = setup(Some(on()), cx);
+    let focused = Rc::new(Cell::new(true));
+    cx.update(|cx| {
+        let focused = focused.clone();
+        set_presence_provider(
+            cx,
+            Box::new(move |_| Presence::Window {
+                focused: focused.get(),
+            }),
+        );
+        receive_forwarded(event(Source::LaneGates, "while focused"), cx);
+    });
+    advance(&harness, BURST_WINDOW, cx);
+    assert!(harness.sink.delivered().is_empty());
+
+    focused.set(false);
+    cx.update(|cx| receive_forwarded(event(Source::LaneGates, "unfocused"), cx));
+    advance(&harness, BURST_WINDOW, cx);
+    assert_eq!(bodies(&harness), ["event unfocused"]);
+}
+
+#[gpui::test]
+fn a_burst_fires_its_timer_once(cx: &mut TestAppContext) {
+    let harness = setup(
+        Some(Policy {
+            sound: true,
+            ..on()
+        }),
+        cx,
+    );
+    cx.update(|cx| {
+        notify(event(Source::LaneGates, "a"), cx);
+        notify(event(Source::LaneGates, "b"), cx);
+        // A repeated key is dropped, not counted.
+        notify(event(Source::LaneGates, "b"), cx);
+    });
+    advance(&harness, Duration::from_secs(1), cx);
+    cx.update(|cx| notify(event(Source::LaneGates, "c"), cx));
+    advance(&harness, Duration::from_secs(1), cx);
+    assert!(harness.sink.delivered().is_empty());
+
+    advance(&harness, BURST_WINDOW - Duration::from_secs(2), cx);
+    let delivered = harness.sink.delivered();
+    assert_eq!(delivered.len(), 1);
+    assert_eq!(delivered[0].body(), "3 lanes need you");
+    assert!(delivered[0].sound());
+
+    advance(&harness, BURST_WINDOW * 4, cx);
+    assert_eq!(harness.sink.delivered().len(), 1);
+}
+
+#[gpui::test]
+async fn the_test_needs_the_master_switch_and_reports_reasons(cx: &mut TestAppContext) {
+    let harness = setup(Some(Policy::default()), cx);
+    let result = cx.update(send_test).await;
+    assert_eq!(result, Err(Undelivered::Off));
+    assert_eq!(
+        cx.update(|cx| LastTest::get(cx).cloned()),
+        Some(LastTest {
+            seq: 1,
+            reason: Some("Notifications are off (notifications.enabled)".to_string()),
+        })
+    );
+    assert!(harness.sink.delivered().is_empty());
+
+    // The test skips the source switches: only the master switch counts.
+    cx.update(|cx| {
+        NotificationSettings::override_global(
+            NotificationSettings {
+                policy: Policy {
+                    enabled: true,
+                    lane_gates: false,
+                    ..Policy::default()
+                },
+            },
+            cx,
+        )
+    });
+    harness.sink.fail_with(Some(Undelivered::NoDaemon));
+    let result = cx.update(send_test).await;
+    assert_eq!(result, Err(Undelivered::NoDaemon));
+    assert_eq!(
+        cx.update(|cx| LastTest::get(cx).cloned()),
+        Some(LastTest {
+            seq: 2,
+            reason: Some("No notification service is running".to_string()),
+        })
+    );
+
+    harness.sink.fail_with(None);
+    let result = cx.update(send_test).await;
+    assert_eq!(result, Ok(()));
+    assert_eq!(
+        cx.update(|cx| LastTest::get(cx).cloned()),
+        Some(LastTest {
+            seq: 3,
+            reason: None
+        })
+    );
+    assert_eq!(harness.sink.delivered(), [Notification::test()]);
+}
+
+#[gpui::test]
+async fn the_newer_test_wins(cx: &mut TestAppContext) {
+    let harness = setup(Some(on()), cx);
+    harness.sink.fail_with(Some(Undelivered::NoDaemon));
+    let first = cx.update(send_test);
+    let second = cx.update(send_test);
+    // Both in flight report their own outcome.
+    assert_eq!(second.await, Err(Undelivered::NoDaemon));
+    assert_eq!(first.await, Err(Undelivered::NoDaemon));
+    assert_eq!(cx.update(|cx| LastTest::get(cx).map(|last| last.seq)), Some(2));
+
+    // An older test that reports late changes nothing.
+    cx.update(|cx| record_test(1, None, cx));
+    assert_eq!(
+        cx.update(|cx| LastTest::get(cx).cloned()),
+        Some(LastTest {
+            seq: 2,
+            reason: Some("No notification service is running".to_string()),
+        })
+    );
+}
+
+#[gpui::test]
+fn target_openers_open_the_first_that_takes_it(cx: &mut TestAppContext) {
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        assert!(!open_target(&Target::Lanes, cx));
+        TargetOpeners::register(|target, _| matches!(target, Target::Inbox), cx);
+        let opened = opened.clone();
+        TargetOpeners::register(
+            move |target, _| {
+                opened.borrow_mut().push(target.clone());
+                true
+            },
+            cx,
+        );
+        assert!(open_target(&Target::Inbox, cx));
+        assert!(open_target(&Target::Lanes, cx));
+    });
+    assert_eq!(*opened.borrow(), [Target::Lanes]);
+}
+
+#[test]
+fn the_crate_depends_on_neither_the_engine_host_nor_the_workflows() {
+    let manifest = include_str!("../Cargo.toml");
+    for forbidden in ["bongos_engine_host", "bongos_workflow"] {
+        assert!(!manifest.contains(forbidden), "Cargo.toml names {forbidden}");
+    }
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn the_file_sink_writes_one_json_line() {
+    let notification = Notification::from_event(&event(Source::LaneGates, "a"), true);
+    let line = sinks::json_line(&notification);
+    assert!(!line.contains('\n'));
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "source": "LaneGates",
+            "title": "Lane 2 waits",
+            "body": "event a",
+            "target": "bongos://notification/lanes",
+            "sound": true,
+        })
+    );
+}
