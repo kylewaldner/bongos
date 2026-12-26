@@ -27,8 +27,8 @@ use bongos_workflow::definitions::DefinitionError;
 use bongos_workflow::engine::{EditTarget, WorkflowEngine};
 use bongos_workflow::lifecycle::{ClearedRun, GateField, Refusal, RunId, RunStatus};
 use bongos_workflow::remote::{
-    ALLOW_NEEDS_PERSON, InstalledJudgePass, InstalledWorkflowRemote, JudgePass, WorkflowPayload, WorkflowRemote,
-    WorkflowVerb,
+    ALLOW_NEEDS_PERSON, InstalledJudgePass, InstalledWorkflowRemote, JudgePass, WorkflowPayload,
+    WorkflowRemote, WorkflowVerb,
 };
 use bongos_workflow::shipped::TEMPLATES;
 use bongos_workflow::worktrees::{

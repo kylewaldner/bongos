@@ -131,7 +131,11 @@ fn a_click_on_approve_in_an_agent_driven_window_is_refused_and_a_person_s_approv
         view.update(cx, |view, cx| view.approve_gate(&key, person, cx))
     });
     assert_eq!(refused, Err(APPROVE_NEEDS_A_PERSON.to_string()));
-    assert_eq!(engine.open_gates(&run), vec![key.clone()], "the gate stays open");
+    assert_eq!(
+        engine.open_gates(&run),
+        vec![key.clone()],
+        "the gate stays open"
+    );
 
     // Inside agent input too, whatever the window.
     let refused = window.update(|window, cx| {
