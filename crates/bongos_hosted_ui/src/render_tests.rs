@@ -320,6 +320,7 @@ fn one_read() -> bongos_hosted::dispatch::Records {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     };
     records.insert(
         request_record(&request.id()),

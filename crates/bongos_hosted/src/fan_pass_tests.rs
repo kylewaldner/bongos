@@ -54,6 +54,7 @@ fn request(indexes: Vec<IndexState>, rounds: Vec<Round>, age_minutes: u64) -> Fa
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     }
 }
 
@@ -89,6 +90,7 @@ fn add_result(store: &mut FakeStore, request: &FanRequest, index: u32, round: u3
         elapsed_ms: 1,
         failure: None,
         evidence: None,
+        files: Default::default(),
     };
     store.put(key, &result.to_toml_string());
 }

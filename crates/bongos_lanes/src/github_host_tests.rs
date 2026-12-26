@@ -1647,6 +1647,7 @@ fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     };
     let key = request_record(&request.id());
     let body = request.to_toml_string();
@@ -1717,6 +1718,7 @@ fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     }
 }
 

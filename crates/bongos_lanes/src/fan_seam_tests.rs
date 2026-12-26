@@ -181,6 +181,7 @@ impl World {
             elapsed_ms: 1200,
             failure: None,
             evidence: None,
+            files: Default::default(),
         };
         self.refs
             .lock()
