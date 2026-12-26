@@ -1094,7 +1094,8 @@ impl BufferSearchBar {
         else {
             return;
         };
-        let Some(index) = searchable_item.active_match_index(direction, matches, *token, window, cx)
+        let Some(index) =
+            searchable_item.active_match_index(direction, matches, *token, window, cx)
         else {
             return;
         };

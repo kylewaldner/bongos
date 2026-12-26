@@ -7,9 +7,8 @@ use std::ops::Range;
 use bongos_isearch::actions::{Backward, BackwardRegexp, Forward, ForwardRegexp};
 use editor::Editor;
 use gpui::{
-    BorrowAppContext as _,
-    Action, AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext,
-    WindowHandle,
+    Action, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    VisualTestContext, WindowHandle,
 };
 use language::{Buffer, Capability, Point};
 use multi_buffer::{MultiBuffer, MultiBufferOffset, MultiBufferRow, PathKey};
@@ -237,33 +236,29 @@ async fn several_cursors_collapse_to_one(cx: &mut TestAppContext) {
 
 #[gpui::test]
 async fn a_multibuffer_search_lands_in_the_second_excerpt(cx: &mut TestAppContext) {
-    let mut h = harness(
-        Some(SearchStyle::Interactive),
-        cx,
-        |project, window, cx| {
-            let first = cx.new(|cx| Buffer::local("one\ntwo\n", cx));
-            let second = cx.new(|cx| Buffer::local("find beta\n", cx));
-            let multibuffer = cx.new(|cx| {
-                let mut multibuffer = MultiBuffer::new(Capability::ReadWrite);
-                multibuffer.set_excerpts_for_path(
-                    PathKey::sorted(0),
-                    first,
-                    [Point::new(0, 0)..Point::new(1, 3)],
-                    0,
-                    cx,
-                );
-                multibuffer.set_excerpts_for_path(
-                    PathKey::sorted(1),
-                    second,
-                    [Point::new(0, 0)..Point::new(0, 9)],
-                    0,
-                    cx,
-                );
-                multibuffer
-            });
-            cx.new(|cx| Editor::for_multibuffer(multibuffer, Some(project.clone()), window, cx))
-        },
-    )
+    let mut h = harness(Some(SearchStyle::Interactive), cx, |project, window, cx| {
+        let first = cx.new(|cx| Buffer::local("one\ntwo\n", cx));
+        let second = cx.new(|cx| Buffer::local("find beta\n", cx));
+        let multibuffer = cx.new(|cx| {
+            let mut multibuffer = MultiBuffer::new(Capability::ReadWrite);
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(0),
+                first,
+                [Point::new(0, 0)..Point::new(1, 3)],
+                0,
+                cx,
+            );
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(1),
+                second,
+                [Point::new(0, 0)..Point::new(0, 9)],
+                0,
+                cx,
+            );
+            multibuffer
+        });
+        cx.new(|cx| Editor::for_multibuffer(multibuffer, Some(project.clone()), window, cx))
+    })
     .await;
     let content = h.editor.update(&mut h.cx, |editor, cx| editor.text(cx));
     let first_e = content.find('e').unwrap();
@@ -332,11 +327,18 @@ async fn a_match_inside_a_fold_opens_the_fold(cx: &mut TestAppContext) {
     h.press(Forward);
     assert_eq!(h.query(), "foo");
     h.editor.update_in(&mut h.cx, |editor, window, cx| {
-        editor.fold_ranges(vec![MultiBufferOffset(12)..MultiBufferOffset(22)], false, window, cx);
+        editor.fold_ranges(
+            vec![MultiBufferOffset(12)..MultiBufferOffset(22)],
+            false,
+            window,
+            cx,
+        );
     });
     let folded = |h: &mut Harness| {
         h.editor.update(&mut h.cx, |editor, cx| {
-            editor.display_snapshot(cx).is_line_folded(MultiBufferRow(2))
+            editor
+                .display_snapshot(cx)
+                .is_line_folded(MultiBufferRow(2))
         })
     };
     assert!(folded(&mut h), "the fold is in place");
