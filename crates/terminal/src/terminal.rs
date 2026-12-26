@@ -1,6 +1,8 @@
 mod mappings;
 
 mod alacritty;
+#[cfg(test)]
+mod capture_tests;
 mod pty_info;
 pub mod shell_integration;
 #[cfg(all(test, unix))]
@@ -49,10 +51,23 @@ use std::{
     process::ExitStatus,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
+
+/// A cheap, clonable handle to a terminal's command capture store (one
+/// `parking_lot::Mutex` around a [`bongos_terminal_capture::CaptureStore`]), as
+/// [`Terminal::capture`] returns it.
+///
+/// The terminal's reader thread holds the lock for one chunk of output at a time.
+/// A caller locks it, copies out what it needs (a record's text, its id, the count)
+/// and drops the guard at once; never hold the guard across an await, a UI frame
+/// or other locks. The store lives as long as the terminal: dropping the terminal
+/// (killing its buffer) drops the store, and nothing in it is ever written to disk
+/// or logged.
+pub use bongos_terminal_capture::CaptureHandle;
+use bongos_terminal_capture::{Clock, SystemClock, new_handle};
 use thiserror::Error;
 use vte::ansi::{Attr, Handler, Processor, StdSyncHandler};
 pub use vte::ansi::{Color, NamedColor, Rgb};
@@ -67,8 +82,8 @@ use gpui::{
 use crate::alacritty::current_child_signal_mask;
 use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
-    AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, PtySender, RegexSearches,
-    append_text_to_term, apply_config, clear_saved_screen, content_text, display_offset,
+    AlacrittyTermConfig, AlacrittyTermLock, CaptureTap, HyperlinkMatch, PtySender, RegexSearches,
+    TeePty, append_text_to_term, apply_config, clear_saved_screen, content_text, display_offset,
     display_only_term_config, find_from_terminal_point, full_content_range, last_non_empty_lines,
     make_content, new_term, open_pty, pty_options, pty_term_config, resize, screen_lines,
     scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
@@ -900,6 +915,25 @@ fn init_command_startup_marker_command(shell_kind: ShellKind, marker_id: u64) ->
     }
 }
 
+/// The store and scanner tap of a terminal that captures commands: a shell terminal (not a
+/// task) whose shell was started with the integration scripts and so has a `nonce`. Every
+/// other terminal (tasks, chat and display terminals, the setting off, unsupported or remote
+/// shells) gets None: no store and no tap.
+fn capture_parts(
+    is_task: bool,
+    nonce: Option<&str>,
+    clock: Arc<dyn Clock>,
+    disabled: &Arc<AtomicBool>,
+) -> Option<(CaptureHandle, CaptureTap)> {
+    if is_task {
+        return None;
+    }
+    let nonce = nonce?;
+    let store = new_handle(clock);
+    let tap = CaptureTap::new(nonce.to_string(), store.clone(), disabled.clone());
+    Some((store, tap))
+}
+
 pub struct TerminalBuilder {
     terminal: Terminal,
     events_rx: UnboundedReceiver<PtyEvent>,
@@ -992,6 +1026,9 @@ impl TerminalBuilder {
             init_command_startup_marker: None,
             init_command_startup_tx: None,
             shell_integration_nonce: None,
+            capture: None,
+            capture_disabled: Arc::default(),
+            display_capture: None,
             event_loop_task: Task::ready(Ok(())),
             background_executor: background_executor.clone(),
             path_style,
@@ -1007,6 +1044,29 @@ impl TerminalBuilder {
             terminal,
             events_rx,
         }
+    }
+
+    /// Makes a display-only terminal capture commands as an integrated shell terminal whose
+    /// shell got `nonce` does: every [`Terminal::write_output`] also goes, unchanged, to the
+    /// capture scanner, and the store reads `clock`. This lets capture be exercised without a
+    /// real PTY. It changes nothing on a PTY terminal or a task terminal (tasks never capture).
+    pub fn with_capture(mut self, nonce: impl Into<String>, clock: Arc<dyn Clock>) -> Self {
+        let terminal = &mut self.terminal;
+        if !matches!(terminal.terminal_type, TerminalType::DisplayOnly) {
+            return self;
+        }
+        let nonce = nonce.into();
+        if let Some((store, tap)) = capture_parts(
+            terminal.task.is_some(),
+            Some(&nonce),
+            clock,
+            &terminal.capture_disabled,
+        ) {
+            terminal.shell_integration_nonce = Some(nonce);
+            terminal.capture = Some(store);
+            terminal.display_capture = Some(tap);
+        }
+        self
     }
 
     pub fn new(
@@ -1195,8 +1255,31 @@ impl TerminalBuilder {
 
             let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
 
-            //And connect them together
-            let pty_tx = spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
+            //And connect them together. Only a capturing terminal wraps its PTY; every other
+            //terminal reads it exactly as before.
+            let capture_disabled = Arc::<AtomicBool>::default();
+            let capture = capture_parts(
+                task.is_some(),
+                shell_integration_nonce.as_deref(),
+                Arc::new(SystemClock),
+                &capture_disabled,
+            );
+            let drain_on_exit = pty_options.drain_on_exit;
+            let (pty_tx, capture) = match capture {
+                Some((store, tap)) => (
+                    spawn_event_loop(
+                        term.clone(),
+                        events_tx,
+                        TeePty::new(pty, tap),
+                        drain_on_exit,
+                    )?,
+                    Some(store),
+                ),
+                None => (
+                    spawn_event_loop(term.clone(), events_tx, pty, drain_on_exit)?,
+                    None,
+                ),
+            };
 
             let no_task = task.is_none();
             let terminal = Terminal {
@@ -1250,6 +1333,9 @@ impl TerminalBuilder {
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
                 shell_integration_nonce,
+                capture,
+                capture_disabled,
+                display_capture: None,
                 event_loop_task: Task::ready(Ok(())),
                 background_executor,
                 path_style,
@@ -1426,6 +1512,14 @@ pub struct Terminal {
     /// The nonce of the bongos marks this terminal's shell prints; None when its shell was not
     /// started with the shell integration scripts.
     shell_integration_nonce: Option<String>,
+    /// This terminal's command capture store, shared with its reader thread; see
+    /// [`Terminal::capture`]. None for task terminals and shells without a nonce.
+    capture: Option<CaptureHandle>,
+    /// Set for good when the capture scanner panicked.
+    capture_disabled: Arc<AtomicBool>,
+    /// The scanner [`Terminal::write_output`] feeds, on a display-only terminal made with
+    /// [`TerminalBuilder::with_capture`].
+    display_capture: Option<CaptureTap>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
     background_executor: BackgroundExecutor,
     path_style: PathStyle,
@@ -1820,6 +1914,12 @@ impl Terminal {
         // cursor down a line but does not move it back to the initial column. This makes
         // the rendered output look ridiculous. To prevent this, we insert a CR (\r) before
         // each LF that didn't already have one. (Alacritty doesn't have a setting for this.)
+        //
+        // A display-only terminal made with `with_capture` passes the bytes as given to its
+        // scanner first, as the PTY tee does with every read.
+        if let Some(tap) = &mut self.display_capture {
+            tap.feed(bytes);
+        }
         let mut converted = Vec::with_capacity(bytes.len());
         let mut prev_byte = 0u8;
         for &byte in bytes {
@@ -2851,6 +2951,26 @@ impl Terminal {
     /// None when its shell was not started with the shell integration scripts.
     pub fn shell_integration_nonce(&self) -> Option<&str> {
         self.shell_integration_nonce.as_deref()
+    }
+
+    /// The command capture store of this terminal, shared with its reader thread (see
+    /// [`CaptureHandle`] for how to lock it). Only a shell terminal whose shell was started
+    /// with the integration scripts has one; task, chat and display terminals, terminals
+    /// with the setting off and unsupported shells return None. It also returns None for good
+    /// once the capture scanner panicked. A new terminal's store is empty.
+    pub fn capture(&self) -> Option<CaptureHandle> {
+        if self.capture_disabled.load(Ordering::Acquire) {
+            return None;
+        }
+        self.capture.clone()
+    }
+
+    /// True once the capture scanner saw a trusted prompt start mark from this terminal's
+    /// shell (the integration scripts are running); false before the first prompt and for
+    /// every terminal [`Terminal::capture`] returns None for.
+    pub fn integration_active(&self) -> bool {
+        self.capture()
+            .is_some_and(|store| store.lock().integration_active())
     }
 
     pub fn task(&self) -> Option<&TaskState> {
