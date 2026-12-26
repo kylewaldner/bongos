@@ -17,7 +17,7 @@ use bongos_buffers_model::{BufferId, ModeName};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, UniformListScrollHandle, Window, WindowId, div, px,
+    Styled as _, Subscription, Task, UniformListScrollHandle, Window, WindowId, div, px, relative,
     uniform_list,
 };
 use ui::{
@@ -370,7 +370,8 @@ impl BufferListView {
                 let column = |width: f32, text: String| {
                     div()
                         .w(px(width))
-                        .flex_none()
+                        .flex_shrink(1.)
+                        .min_w_0()
                         .child(Label::new(text).color(Color::Muted).truncate())
                 };
                 let project_task = if c.task == "-" {
@@ -378,8 +379,12 @@ impl BufferListView {
                 } else {
                     format!("{} {}", c.project, c.task)
                 };
+                // The columns give way before the name does: in a half-width pane they take at
+                // most 65% of the row, and the name keeps the rest.
                 let end = h_flex()
                     .gap(px(12.))
+                    .min_w_0()
+                    .max_w(relative(0.65))
                     .child(column(120., c.mode))
                     .child(column(200., project_task))
                     .child(column(240., c.file))
