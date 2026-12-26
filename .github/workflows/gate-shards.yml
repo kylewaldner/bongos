@@ -134,6 +134,8 @@ jobs:
           # The finish job's list (dev-unified variant: mold included), so tests see the same machine.
           extra='mesa-vulkan-drivers zstd mold'
           extra="$extra xvfb xdotool imagemagick bubblewrap strace pipewire xdg-desktop-portal"
+          # Real shells for the terminal's shell integration tests.
+          extra="$extra zsh fish"
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
