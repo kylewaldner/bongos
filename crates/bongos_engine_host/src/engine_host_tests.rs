@@ -64,7 +64,7 @@ impl Fixture {
         ClientOptions::new(client, VERSION, self.log())
     }
 
-    fn connect(&self, client: ClientKind, cx: &TestAppContext) -> HostClient {
+    pub(crate) fn connect(&self, client: ClientKind, cx: &TestAppContext) -> HostClient {
         let info = live_host(self.location()).expect("a live writer");
         HostClient::connect(
             &info.socket.expect("a socket"),
@@ -145,7 +145,7 @@ pub(crate) fn branch_of(handle: &StateHandle, task: &str) -> Option<String> {
         .and_then(|record| record.branch)
 }
 
-fn start_writer(fixture: &Fixture, serve: bool, cx: &mut TestAppContext) -> WriterHost {
+pub(crate) fn start_writer(fixture: &Fixture, serve: bool, cx: &mut TestAppContext) -> WriterHost {
     cx.update(|cx| WriterHost::start(fixture.repo.clone(), fixture.writer_options(serve), cx))
         .unwrap()
 }
