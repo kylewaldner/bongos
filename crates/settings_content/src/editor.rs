@@ -1073,7 +1073,8 @@ pub enum DiffViewStyle {
 #[with_fallible_options]
 #[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
 pub struct SearchSettingsContent {
-    /// Whether to show the project search button in the status bar.
+    /// Replaced by `status_bar.project_search_button`.
+    #[schemars(extend("x-hidden" = "Replaced by status_bar.project_search_button; a value here still applies when that key is not set in the same file."))]
     pub button: Option<bool>,
     /// Whether to only match on whole words.
     pub whole_word: Option<bool>,
