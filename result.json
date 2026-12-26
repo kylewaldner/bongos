@@ -1,0 +1,837 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: actions_tests::capital_f_clears_every_filter (in-diff: failed 3 of 3 alone)",
+   "regression: actions_tests::comma_cycles_the_sort_and_the_header_says_so (in-diff: failed 3 of 3 alone)",
+   "regression: actions_tests::refresh_rebuilds_the_rows (in-diff: failed 3 of 3 alone)",
+   "regression: actions_tests::next_and_previous_move_over_group_lines_and_clamp (in-diff: failed 3 of 3 alone)",
+   "regression: actions_tests::tab_folds_a_group_and_the_fold_survives_a_registry_change (in-diff: failed 3 of 3 alone)",
+   "regression: actions_tests::the_filters_change_the_rows_and_the_header (in-diff: failed 3 of 3 alone)",
+   "regression: actions_tests::visit_other_window_shows_the_row_in_the_other_pane (in-diff: failed 3 of 3 alone)",
+   "regression: actions_tests::visit_shows_the_row_here_and_does_nothing_on_a_group (in-diff: failed 3 of 3 alone)",
+   "regression: marks_tests::a_mark_on_a_group_line_marks_every_row_of_the_group_even_folded (in-diff: failed 3 of 3 alone)",
+   "regression: marks_tests::d_s_and_u_mark_the_cursor_row_and_move_down (in-diff: failed 3 of 3 alone)",
+   "regression: marks_tests::marks_on_a_second_group_line_reach_only_that_group (in-diff: failed 3 of 3 alone)"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798310960,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.099s] ( 681/2522) bongos_buffer_list actions_tests::capital_f_clears_every_filter\nFAIL [   0.099s] ( 681/2522) bongos_buffer_list actions_tests::capital_f_clears_every_filter",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 5.56,
+      "load1": 4.67,
+      "load15": 2.45,
+      "load5": 4.52,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310954.735
+     },
+     {
+      "cpu_psi_some_avg10": 4.32,
+      "load1": 4.67,
+      "load15": 2.45,
+      "load5": 4.52,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310957.583
+     },
+     {
+      "cpu_psi_some_avg10": 4.08,
+      "load1": 4.38,
+      "load15": 2.44,
+      "load5": 4.46,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310960.38
+     }
+    ],
+    "t": 1798310960.3846338,
+    "test": "actions_tests::capital_f_clears_every_filter",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798310968,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.103s] ( 685/2522) bongos_buffer_list actions_tests::comma_cycles_the_sort_and_the_header_says_so\nFAIL [   0.103s] ( 685/2522) bongos_buffer_list actions_tests::comma_cycles_the_sort_and_the_header_says_so",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.18,
+      "load1": 4.38,
+      "load15": 2.44,
+      "load5": 4.46,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310963.234
+     },
+     {
+      "cpu_psi_some_avg10": 3.33,
+      "load1": 4.11,
+      "load15": 2.43,
+      "load5": 4.4,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310966.081
+     },
+     {
+      "cpu_psi_some_avg10": 3.36,
+      "load1": 4.11,
+      "load15": 2.43,
+      "load5": 4.4,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310968.928
+     }
+    ],
+    "t": 1798310968.9323063,
+    "test": "actions_tests::comma_cycles_the_sort_and_the_header_says_so",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798310977,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.100s] ( 686/2522) bongos_buffer_list actions_tests::refresh_rebuilds_the_rows\nFAIL [   0.100s] ( 686/2522) bongos_buffer_list actions_tests::refresh_rebuilds_the_rows",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.75,
+      "load1": 3.86,
+      "load15": 2.42,
+      "load5": 4.35,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310971.78
+     },
+     {
+      "cpu_psi_some_avg10": 2.8,
+      "load1": 3.63,
+      "load15": 2.42,
+      "load5": 4.29,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310974.628
+     },
+     {
+      "cpu_psi_some_avg10": 2.47,
+      "load1": 3.63,
+      "load15": 2.42,
+      "load5": 4.29,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310977.477
+     }
+    ],
+    "t": 1798310977.4811156,
+    "test": "actions_tests::refresh_rebuilds_the_rows",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798310986,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.110s] ( 687/2522) bongos_buffer_list actions_tests::next_and_previous_move_over_group_lines_and_clamp\nFAIL [   0.110s] ( 687/2522) bongos_buffer_list actions_tests::next_and_previous_move_over_group_lines_and_clamp",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.74,
+      "load1": 3.42,
+      "load15": 2.41,
+      "load5": 4.23,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310980.33
+     },
+     {
+      "cpu_psi_some_avg10": 2.43,
+      "load1": 3.42,
+      "load15": 2.41,
+      "load5": 4.23,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310983.179
+     },
+     {
+      "cpu_psi_some_avg10": 2.53,
+      "load1": 3.22,
+      "load15": 2.4,
+      "load5": 4.18,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310986.025
+     }
+    ],
+    "t": 1798310986.0298162,
+    "test": "actions_tests::next_and_previous_move_over_group_lines_and_clamp",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798310994,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.102s] ( 688/2522) bongos_buffer_list actions_tests::tab_folds_a_group_and_the_fold_survives_a_registry_change\nFAIL [   0.102s] ( 688/2522) bongos_buffer_list actions_tests::tab_folds_a_group_and_the_fold_survives_a_registry_change",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.83,
+      "load1": 3.22,
+      "load15": 2.4,
+      "load5": 4.18,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310988.88
+     },
+     {
+      "cpu_psi_some_avg10": 2.32,
+      "load1": 3.05,
+      "load15": 2.39,
+      "load5": 4.13,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310991.729
+     },
+     {
+      "cpu_psi_some_avg10": 2.62,
+      "load1": 2.88,
+      "load15": 2.38,
+      "load5": 4.08,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310994.576
+     }
+    ],
+    "t": 1798310994.5807385,
+    "test": "actions_tests::tab_folds_a_group_and_the_fold_survives_a_registry_change",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798311003,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.107s] ( 689/2522) bongos_buffer_list actions_tests::the_filters_change_the_rows_and_the_header\nFAIL [   0.107s] ( 689/2522) bongos_buffer_list actions_tests::the_filters_change_the_rows_and_the_header",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.35,
+      "load1": 2.88,
+      "load15": 2.38,
+      "load5": 4.08,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798310997.48
+     },
+     {
+      "cpu_psi_some_avg10": 2.65,
+      "load1": 2.73,
+      "load15": 2.38,
+      "load5": 4.02,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311000.329
+     },
+     {
+      "cpu_psi_some_avg10": 2.37,
+      "load1": 2.73,
+      "load15": 2.38,
+      "load5": 4.02,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311003.227
+     }
+    ],
+    "t": 1798311003.2318747,
+    "test": "actions_tests::the_filters_change_the_rows_and_the_header",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798311011,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.103s] ( 690/2522) bongos_buffer_list actions_tests::visit_other_window_shows_the_row_in_the_other_pane\nFAIL [   0.103s] ( 690/2522) bongos_buffer_list actions_tests::visit_other_window_shows_the_row_in_the_other_pane",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.66,
+      "load1": 2.59,
+      "load15": 2.37,
+      "load5": 3.97,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311006.131
+     },
+     {
+      "cpu_psi_some_avg10": 2.92,
+      "load1": 2.59,
+      "load15": 2.37,
+      "load5": 3.97,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311008.979
+     },
+     {
+      "cpu_psi_some_avg10": 2.39,
+      "load1": 2.46,
+      "load15": 2.36,
+      "load5": 3.92,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311011.826
+     }
+    ],
+    "t": 1798311011.830172,
+    "test": "actions_tests::visit_other_window_shows_the_row_in_the_other_pane",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798311020,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.107s] ( 691/2522) bongos_buffer_list actions_tests::visit_shows_the_row_here_and_does_nothing_on_a_group\nFAIL [   0.107s] ( 691/2522) bongos_buffer_list actions_tests::visit_shows_the_row_here_and_does_nothing_on_a_group",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.68,
+      "load1": 2.35,
+      "load15": 2.35,
+      "load5": 3.88,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311014.73
+     },
+     {
+      "cpu_psi_some_avg10": 2.39,
+      "load1": 2.35,
+      "load15": 2.35,
+      "load5": 3.88,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311017.627
+     },
+     {
+      "cpu_psi_some_avg10": 2.5,
+      "load1": 2.24,
+      "load15": 2.35,
+      "load5": 3.83,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311020.574
+     }
+    ],
+    "t": 1798311020.5788963,
+    "test": "actions_tests::visit_shows_the_row_here_and_does_nothing_on_a_group",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798311029,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.114s] ( 696/2522) bongos_buffer_list marks_tests::a_mark_on_a_group_line_marks_every_row_of_the_group_even_folded\nFAIL [   0.114s] ( 696/2522) bongos_buffer_list marks_tests::a_mark_on_a_group_line_marks_every_row_of_the_group_even_folded",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.12,
+      "load1": 2.24,
+      "load15": 2.35,
+      "load5": 3.83,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311023.478
+     },
+     {
+      "cpu_psi_some_avg10": 2.46,
+      "load1": 2.14,
+      "load15": 2.34,
+      "load5": 3.78,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311026.426
+     },
+     {
+      "cpu_psi_some_avg10": 2.24,
+      "load1": 2.53,
+      "load15": 2.36,
+      "load5": 3.83,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311029.324
+     }
+    ],
+    "t": 1798311029.3286278,
+    "test": "marks_tests::a_mark_on_a_group_line_marks_every_row_of_the_group_even_folded",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798311038,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.111s] ( 697/2522) bongos_buffer_list marks_tests::d_s_and_u_mark_the_cursor_row_and_move_down\nFAIL [   0.111s] ( 697/2522) bongos_buffer_list marks_tests::d_s_and_u_mark_the_cursor_row_and_move_down",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.56,
+      "load1": 2.53,
+      "load15": 2.36,
+      "load5": 3.83,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311032.278
+     },
+     {
+      "cpu_psi_some_avg10": 2.85,
+      "load1": 2.49,
+      "load15": 2.36,
+      "load5": 3.8,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311035.176
+     },
+     {
+      "cpu_psi_some_avg10": 2.33,
+      "load1": 2.49,
+      "load15": 2.36,
+      "load5": 3.8,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311038.125
+     }
+    ],
+    "t": 1798311038.1292245,
+    "test": "marks_tests::d_s_and_u_mark_the_cursor_row_and_move_down",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   },
+   {
+    "at": 1798311046,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_buffer_list",
+    "failure_excerpt": "FAIL [   0.135s] ( 699/2522) bongos_buffer_list marks_tests::marks_on_a_second_group_line_reach_only_that_group\nFAIL [   0.135s] ( 699/2522) bongos_buffer_list marks_tests::marks_on_a_second_group_line_reach_only_that_group",
+    "fb": "topic/83-buffer-list",
+    "gate": "test-all",
+    "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+    "inside": "crate bongos_buffer_list was added by the feature branch",
+    "key": "de234fc59663cf314e66354fa993458c7d2a8871+be172c14c745069c",
+    "lane": "shard2",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 8.29,
+     "load1": 4.9,
+     "load15": 2.45,
+     "load5": 4.56,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798310843.177,
+     "t": 1798310950.067
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 2.7,
+      "load1": 2.45,
+      "load15": 2.36,
+      "load5": 3.77,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311041.079
+     },
+     {
+      "cpu_psi_some_avg10": 2.21,
+      "load1": 2.45,
+      "load15": 2.36,
+      "load5": 3.77,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311043.976
+     },
+     {
+      "cpu_psi_some_avg10": 2.8,
+      "load1": 2.41,
+      "load15": 2.36,
+      "load5": 3.74,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798311046.874
+     }
+    ],
+    "t": 1798311046.879048,
+    "test": "marks_tests::marks_on_a_second_group_line_reach_only_that_group",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "agent",
+  "bongos_buffer_list",
+  "bongos_buffers_model",
+  "bongos_extensions",
+  "bongos_hosted_model",
+  "bongos_linear_model",
+  "bongos_prompts_model",
+  "bongos_query_replace",
+  "bongos_review_model",
+  "bongos_unattended",
+  "bongos_undo_tree",
+  "copilot_chat",
+  "encoding_selector",
+  "extension_host",
+  "file_finder",
+  "google_ai",
+  "gpui_web",
+  "language",
+  "language_core",
+  "language_extension",
+  "multi_buffer",
+  "oauth_callback_server",
+  "ollama",
+  "proto",
+  "recent_projects",
+  "sandbox",
+  "session",
+  "syntax_theme",
+  "task",
+  "theme_extension",
+  "util_macros",
+  "windows_resources",
+  "workspace",
+  "ztracing"
+ ],
+ "excerpts": {},
+ "failed": 11,
+ "failed_tests": [
+  [
+   "bongos_buffer_list",
+   "actions_tests::capital_f_clears_every_filter"
+  ],
+  [
+   "bongos_buffer_list",
+   "actions_tests::comma_cycles_the_sort_and_the_header_says_so"
+  ],
+  [
+   "bongos_buffer_list",
+   "actions_tests::refresh_rebuilds_the_rows"
+  ],
+  [
+   "bongos_buffer_list",
+   "actions_tests::next_and_previous_move_over_group_lines_and_clamp"
+  ],
+  [
+   "bongos_buffer_list",
+   "actions_tests::tab_folds_a_group_and_the_fold_survives_a_registry_change"
+  ],
+  [
+   "bongos_buffer_list",
+   "actions_tests::the_filters_change_the_rows_and_the_header"
+  ],
+  [
+   "bongos_buffer_list",
+   "actions_tests::visit_other_window_shows_the_row_in_the_other_pane"
+  ],
+  [
+   "bongos_buffer_list",
+   "actions_tests::visit_shows_the_row_here_and_does_nothing_on_a_group"
+  ],
+  [
+   "bongos_buffer_list",
+   "marks_tests::a_mark_on_a_group_line_marks_every_row_of_the_group_even_folded"
+  ],
+  [
+   "bongos_buffer_list",
+   "marks_tests::d_s_and_u_mark_the_cursor_row_and_move_down"
+  ],
+  [
+   "bongos_buffer_list",
+   "marks_tests::marks_on_a_second_group_line_reach_only_that_group"
+  ]
+ ],
+ "flaky_blob": "7b7624ede220d9d66efc6c370bd83cc6db47f858",
+ "flaky_tests": [],
+ "head": "de234fc59663cf314e66354fa993458c7d2a8871",
+ "line": "test-all: FAIL failed=11 passed=2511 421s",
+ "passed": 2511,
+ "per_crate_secs": {
+  "agent": 47.81,
+  "bongos_buffer_list": 9.726,
+  "bongos_buffers_model": 0.108,
+  "bongos_extensions": 5.862,
+  "bongos_hosted_model": 3.144,
+  "bongos_linear_model": 1.572,
+  "bongos_prompts_model": 0.503,
+  "bongos_query_replace": 97.518,
+  "bongos_review_model": 0.798,
+  "bongos_unattended": 12.356,
+  "bongos_undo_tree": 39.544,
+  "copilot_chat": 0.133,
+  "extension_host": 0.955,
+  "file_finder": 45.08,
+  "google_ai": 0.089,
+  "language": 45.557,
+  "language_extension": 0.014,
+  "multi_buffer": 6.248,
+  "ollama": 0.068,
+  "proto": 0.011,
+  "recent_projects": 3.31,
+  "sandbox": 0.344,
+  "syntax_theme": 0.013,
+  "task": 0.25,
+  "workspace": 68.476
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51990994738",
+ "secs": {
+  "classify": 96,
+  "compile": 314,
+  "setup": 0,
+  "test": 106
+ },
+ "shard": "2/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "be172c14c745069cfdfbccc140aa68598c7f10b0",
+ "v": 1,
+ "whole_run": false
+}
