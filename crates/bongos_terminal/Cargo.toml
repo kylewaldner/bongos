@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 bongos_chat.workspace = true
+bongos_emacs.workspace = true
 bongos_minibuffer.workspace = true
 bongos_shell_env.workspace = true
 bongos_work.workspace = true
@@ -29,6 +30,8 @@ workspace.workspace = true
 [dev-dependencies]
 bongos_buffers_core.workspace = true
 bongos_buffers_model.workspace = true
+command_palette_hooks.workspace = true
+zed_actions.workspace = true
 bongos_shell_env = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
