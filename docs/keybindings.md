@@ -461,6 +461,16 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 
 | Panel context | Key | Command |
 | --- | --- | --- |
+| `BufferList` | `,` | `buffer_list::CycleSort` |
+| `BufferList` | `F` | `buffer_list::ClearFilters` |
+| `BufferList` | `down` | `buffer_list::Next` |
+| `BufferList` | `enter` | `buffer_list::Visit` |
+| `BufferList` | `g` | `buffer_list::Refresh` |
+| `BufferList` | `n` | `buffer_list::Next` |
+| `BufferList` | `o` | `buffer_list::VisitOtherWindow` |
+| `BufferList` | `p` | `buffer_list::Previous` |
+| `BufferList` | `tab` | `buffer_list::ToggleFold` |
+| `BufferList` | `up` | `buffer_list::Previous` |
 | `ChatList` | `/` | `chat::Filter` |
 | `ChatList` | `a` | `chat::Archive` |
 | `ChatList` | `f` | `chat::ForkToTask` |

@@ -2278,6 +2278,8 @@ dependencies = [
  "bongos_buffer_list_model",
  "bongos_buffers_core",
  "bongos_buffers_model",
+ "bongos_minibuffer",
+ "bongos_navigation",
  "bongos_work_engine",
  "bongos_work_model",
  "gpui",

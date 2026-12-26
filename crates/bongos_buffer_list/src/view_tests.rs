@@ -13,7 +13,9 @@ use workspace::{MultiWorkspace, Workspace};
 use crate::open_tests::{PlainKind, init_test};
 use crate::{BufferListView, buffer_list_view_of, open};
 
-async fn open_window(cx: &mut TestAppContext) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
+pub(crate) async fn open_window(
+    cx: &mut TestAppContext,
+) -> (WindowHandle<MultiWorkspace>, Entity<Workspace>) {
     let fs = FakeFs::new(cx.executor());
     let project = Project::test(fs, None, cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
@@ -23,7 +25,7 @@ async fn open_window(cx: &mut TestAppContext) -> (WindowHandle<MultiWorkspace>, 
     (window, workspace)
 }
 
-fn register(activity: Activity, cx: &mut TestAppContext) -> BufferId {
+pub(crate) fn register(activity: Activity, cx: &mut TestAppContext) -> BufferId {
     cx.update(|cx| {
         live::register(Rc::new(PlainKind { activity }), None, cx).expect("the registry exists")
     })
@@ -43,7 +45,7 @@ fn show(
     cx.run_until_parked();
 }
 
-fn open_list(
+pub(crate) fn open_list(
     workspace: &Entity<Workspace>,
     window: AnyWindowHandle,
     cx: &mut TestAppContext,

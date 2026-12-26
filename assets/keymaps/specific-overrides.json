@@ -230,6 +230,24 @@
     },
   },
   {
+    "context": "BufferList",
+    "bindings": {
+      "enter": "buffer_list::Visit",
+      "o": "buffer_list::VisitOtherWindow",
+      "n": "buffer_list::Next",
+      "down": "buffer_list::Next",
+      "p": "buffer_list::Previous",
+      "up": "buffer_list::Previous",
+      "tab": "buffer_list::ToggleFold",
+      "g": "buffer_list::Refresh",
+      ",": "buffer_list::CycleSort",
+      "f m": "buffer_list::FilterMode",
+      "f p": "buffer_list::FilterProject",
+      "f s": "buffer_list::CycleShown",
+      "F": "buffer_list::ClearFilters",
+    },
+  },
+  {
     "context": "major_mode == work-mode",
     "bindings": {
       "tab": "work::ToggleRow",

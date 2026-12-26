@@ -2,12 +2,16 @@
 //! buffer. `buffer list: open` shows it in the active pane and `buffer list: bury` puts the
 //! buffer the pane showed before back.
 //!
-//! The buffer list has no key binding yet.
+//! Keys in the list: RET and o visit, n and p move, TAB folds, g refreshes, `,` cycles the sort,
+//! `f m`, `f p` and `f s` filter and F clears the filters.
 
+mod actions;
 mod kind;
 mod tasks;
 mod view;
 
+#[cfg(test)]
+mod actions_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]
@@ -20,6 +24,10 @@ use serde::Deserialize;
 use util::ResultExt as _;
 use workspace::Workspace;
 
+pub use actions::{
+    CHOOSE_HOST, ClearFilters, CycleShown, CycleSort, FilterMode, FilterProject, Next, Previous,
+    Refresh, ToggleFold, Visit, VisitOtherWindow,
+};
 pub use kind::{BUFFER_LIST_KIND, BUFFER_LIST_NAME, BufferListModel, list_buffer_id};
 pub use view::{BUFFER_LIST_MODE, BufferListView, buffer_list_view_of};
 
@@ -55,6 +63,7 @@ pub struct Open {
 pub fn init(cx: &mut App) {
     view::register_mode(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
+        actions::register(workspace);
         workspace.register_action(|_workspace, action: &Open, window, cx| {
             let filter = action.filter.clone();
             let workspace = cx.entity();
