@@ -1,7 +1,7 @@
-use crate::edits::{Edits, READ_ONLY, Replace, Replacement, match_anchors};
+use crate::edits::{Edits, READ_ONLY, Replace, Replacement, match_anchors, merge_group};
 use crate::engine::{Hit, ScanEnd, next, scan, scope};
-use bongos_isearch::engine::{Cancel, Engine};
 use bongos_isearch_model::{CaseMode, SearchSpec};
+use bongos_search_backend::{Cancel, QueryCache as Engine};
 use editor::actions::{Redo, Undo};
 use editor::{Editor, SelectionEffects};
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};
@@ -595,4 +595,53 @@ fn undoing_a_replacement_that_changed_nothing_is_a_no_op_tests(cx: &mut TestAppC
     let undone = editor.update(cx, |editor, cx| edits.undo(nothing.model_id(), editor, cx));
     assert_eq!(undone, Ok(false));
     assert_eq!(text(&editor, cx), after);
+}
+
+/// Appends `suffix` as its own transaction.
+fn append(
+    editor: &Entity<Editor>,
+    suffix: &str,
+    cx: &mut VisualTestContext,
+) -> language::TransactionId {
+    editor.update_in(cx, |editor, window, cx| {
+        editor.finalize_last_transaction(cx);
+        let end = editor.buffer().read(cx).len(cx);
+        let id = editor.transact(window, cx, |editor, _, cx| {
+            editor.edit([(end..end, suffix.to_string())], cx)
+        });
+        editor.finalize_last_transaction(cx);
+        id.expect("a transaction")
+    })
+}
+
+#[gpui::test]
+async fn merge_group_leaves_a_group_of_one_alone(cx: &mut TestAppContext) {
+    let (editor, mut cx) = singleton("a", cx);
+    let cx = &mut cx;
+    let first = append(&editor, "b", cx);
+    let second = append(&editor, "c", cx);
+    let buffer = editor.update(cx, |editor, _| editor.buffer().clone());
+    let merged = cx.update(|_, cx| merge_group(&buffer, &[second], cx));
+    assert_eq!(merged, Some(second));
+    let none = cx.update(|_, cx| merge_group(&buffer, &[], cx));
+    assert_eq!(none, None);
+    undo(&editor, cx);
+    assert_eq!(
+        text(&editor, cx),
+        "ab",
+        "only the second transaction is undone"
+    );
+    undo(&editor, cx);
+    assert_eq!(text(&editor, cx), "a");
+    redo(&editor, cx);
+    redo(&editor, cx);
+    assert_eq!(text(&editor, cx), "abc");
+
+    // A forgotten oldest id does not take the others with it: they merge into the oldest left.
+    let third = append(&editor, "d", cx);
+    buffer.update(cx, |buffer, cx| buffer.forget_transaction(first, cx));
+    let merged = cx.update(|_, cx| merge_group(&buffer, &[first, second, third], cx));
+    assert_eq!(merged, Some(second));
+    undo(&editor, cx);
+    assert_eq!(text(&editor, cx), "ab", "one undo reverts the merged group");
 }

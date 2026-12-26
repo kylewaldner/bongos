@@ -138,6 +138,60 @@ async fn the_search_bar_and_the_terminal_keep_their_keys(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn the_search_bar_binds_the_option_and_history_keys(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for platform in [LINUX, MACOS] {
+        let keymap = Keymap::new(load_all(&platform, true, cx));
+        for (input, action) in [
+            ("alt-c", "search::ToggleCaseSensitive"),
+            ("alt-r", "search::ToggleRegex"),
+            ("alt-p", "search::PreviousHistoryQuery"),
+            ("alt-n", "search::NextHistoryQuery"),
+        ] {
+            assert_eq!(
+                first(&keymap, input, &SEARCH_BAR),
+                Some(action),
+                "{}: {input}",
+                platform.emacs
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn alt_c_in_an_editor_still_capitalizes_a_word(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for platform in [LINUX, MACOS] {
+        let keymap = Keymap::new(load_all(&platform, true, cx));
+        assert_eq!(
+            first(&keymap, "alt-c", &EDITOR),
+            Some("emacs::CapitalizeWord"),
+            "{}",
+            platform.emacs
+        );
+    }
+}
+
+#[gpui::test]
+async fn the_search_bar_query_editor_resolves_the_query_replace_starters(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for platform in [LINUX, MACOS] {
+        let keymap = Keymap::new(load_all(&platform, true, cx));
+        for (input, action) in [
+            ("alt-%", "query_replace::QueryReplace"),
+            ("ctrl-alt-%", "query_replace::QueryReplaceRegexp"),
+        ] {
+            assert_eq!(
+                first(&keymap, input, &SEARCH_BAR),
+                Some(action),
+                "{}: {input}",
+                platform.emacs
+            );
+        }
+    }
+}
+
+#[gpui::test]
 async fn a_session_leaves_the_regexp_starters_to_the_editor(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for platform in [LINUX, MACOS] {

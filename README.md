@@ -3126,17 +3126,25 @@ The keys of every command under each profile are in [docs/keybindings.md](docs/k
 
 ## Incremental search
 
-C-s and C-r search as you type, as in Emacs. The prompt opens in the minibuffer strip, the cursor
-moves to the nearest match with every character, and the matches near the visible text are
-highlighted. Folds that hide the match open while it is the current one. Under the Emacs base
-keymap (the default) these keys start a search in an editor:
+The `search.style` setting picks how a search looks. `interactive` (the default) opens the search
+bar at the top of the editor, with its query box, buttons for case, whole word and regexp, and the
+match count. C-s and C-r step to the next and previous match while the bar is open, C-M-s and
+C-M-r turn regexp mode on in the same bar, RET steps, and ESC closes the bar with the cursor at
+the match. The bar has no button in the toolbar; it opens from the keys. `emacs` gives the bare
+Emacs search described below. To get it back, set `"search.style": "emacs"` in the settings file
+or pick it in the settings editor; it takes effect with the next search.
+
+With `"search.style": "emacs"`, C-s and C-r search as you type, as in Emacs. The prompt opens in
+the minibuffer strip, the cursor moves to the nearest match with every character, and the matches
+near the visible text are highlighted. Folds that hide the match open while it is the current one.
+Under the Emacs base keymap (the default) these keys start a search in an editor, in either style:
 
 | Key | Command |
 |---|---|
 | C-s, C-r | search forward, search backward |
 | C-M-s, C-M-r | regexp search forward, backward |
 
-Inside a search these keys apply (Linux names; they are in `assets/keymaps/specific-overrides.json`
+Inside an `emacs` style search these keys apply (Linux names; they are in `assets/keymaps/specific-overrides.json`
 and the macOS file):
 
 | Key | Command |
@@ -3174,8 +3182,9 @@ search.
 Occur lists the lines that match in a read-only tab, up to 10,000 lines (a message says when it
 stopped); open a result with the open-excerpts command to jump to its line in the buffer.
 
-`minibuffer.enabled_for` names `isearch` by default, so the search prompt is in the strip. Remove
-`"isearch"` from that list to get the prompt as a centered modal; the keys are the same.
+With `"search.style": "emacs"`, `minibuffer.enabled_for` names `isearch` by default, so the search
+prompt is in the strip. Remove `"isearch"` from that list to get the prompt as a centered modal; the
+keys are the same.
 
 On a large file typing never waits. A search runs in the background in line-aligned windows,
 nearest to the cursor first: the first is 64 KB and each next one doubles up to 4 MB, so a match
@@ -3186,8 +3195,13 @@ and reads `3/10000+`.
 
 ## Query replace
 
-M-% replaces a string, asking about each match, as in Emacs. The prompts and the questions show in
-the minibuffer strip. Under the Emacs base keymap (the default) these keys start it in an editor:
+M-% replaces a string, asking about each match, as in Emacs. With `search.style` set to
+`interactive` (the default) M-% and C-M-% open the search bar with its replace row, the query
+filled from the selection and the cursor in the replacement box; type the replacement, RET
+replaces the current match and C-RET replaces every match in one undo step. With
+`"search.style": "emacs"` you get the bare Emacs query replace described here: the prompts and the
+questions show in the minibuffer strip. Under the Emacs base keymap (the default) these keys start
+it in an editor:
 
 | Key | Command |
 |---|---|
@@ -3235,8 +3249,8 @@ The whole replace is one undo step: after it, undo (C-/) puts back every replace
 the answered ones, the `!` ones and the ones of `replace-string` alike. The echo area says what
 happened, such as `Replaced 12 occurrences` or `Replaced 12, skipped 3`.
 
-`minibuffer.enabled_for` names `query_replace` by default, so the prompts and the questions are in
-the strip. Remove it from that list to get them as a centered modal; the keys are the same.
+With the `emacs` style, `minibuffer.enabled_for` names `query_replace` by default, so the prompts
+and the questions are in the strip. Remove it from that list to get them as a centered modal; the keys are the same.
 
 ## Navigation pickers
 

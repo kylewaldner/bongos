@@ -30,6 +30,20 @@ impl SearchToken {
 pub enum SearchEvent {
     MatchesInvalidated,
     ActiveMatchChanged,
+    /// The visible part of the item moved. An item that shows only the matches near the visible
+    /// part asks its search bar to show them again.
+    ViewportChanged,
+}
+
+fn into_any_matches<T: SearchableItem>(matches: Vec<T::Match>) -> AnyVec<dyn Send> {
+    let mut any_matches = AnyVec::with_capacity::<T::Match>(matches.len());
+    {
+        let mut any_matches = any_matches.downcast_mut::<T::Match>().unwrap();
+        for mat in matches {
+            any_matches.push(mat);
+        }
+    }
+    any_matches
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -413,16 +427,13 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
         cx: &mut App,
     ) -> Task<AnyVec<dyn Send>> {
         let matches = self.update(cx, |this, cx| this.find_matches(query, window, cx));
-        window.spawn(cx, async |_| {
+        let executor = cx.background_executor().clone();
+        window.spawn(cx, async move |_| {
             let matches = matches.await;
-            let mut any_matches = AnyVec::with_capacity::<T::Match>(matches.len());
-            {
-                let mut any_matches = any_matches.downcast_mut::<T::Match>().unwrap();
-                for mat in matches {
-                    any_matches.push(mat);
-                }
-            }
-            any_matches
+            // A search of a large buffer finds millions of matches: boxing them is not main-thread work.
+            executor
+                .spawn(async move { into_any_matches::<T>(matches) })
+                .await
         })
     }
     fn find_matches_with_token(
@@ -434,15 +445,12 @@ impl<T: SearchableItem> SearchableItemHandle for Entity<T> {
         let matches_with_token = self.update(cx, |this, cx| {
             this.find_matches_with_token(query, window, cx)
         });
-        window.spawn(cx, async |_| {
+        let executor = cx.background_executor().clone();
+        window.spawn(cx, async move |_| {
             let (matches, token) = matches_with_token.await;
-            let mut any_matches = AnyVec::with_capacity::<T::Match>(matches.len());
-            {
-                let mut any_matches = any_matches.downcast_mut::<T::Match>().unwrap();
-                for mat in matches {
-                    any_matches.push(mat);
-                }
-            }
+            let any_matches = executor
+                .spawn(async move { into_any_matches::<T>(matches) })
+                .await;
             (any_matches, token)
         })
     }
