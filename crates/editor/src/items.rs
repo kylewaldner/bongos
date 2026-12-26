@@ -1731,7 +1731,7 @@ impl Editor {
 }
 
 /// A search that finds more matches than this highlights only those near the visible text.
-pub(crate) const MAX_FULLY_HIGHLIGHTED_MATCHES: usize = 10_000;
+pub const MAX_FULLY_HIGHLIGHTED_MATCHES: usize = 10_000;
 
 impl Editor {
     /// The matches within one screen above and below the visible text, and the position of the
