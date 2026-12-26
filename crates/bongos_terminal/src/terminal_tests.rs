@@ -14,7 +14,7 @@ use terminal_view::terminals;
 use workspace::{AppState, MultiWorkspace};
 
 use crate::{
-    NO_WORKTREE, open_at_home, resolve_directory_input, resolve_home_directory,
+    NO_WORKTREE, Placement, open_at_home, resolve_directory_input, resolve_home_directory,
     resolve_open_directory, resolve_worktree,
 };
 
@@ -190,7 +190,7 @@ fn open_home(world: &mut World, home: &Path) -> bongos_buffers_model::BufferId {
     let home = home.to_path_buf();
     world
         .cx
-        .update(|window, cx| open_at_home(Some(home), window, cx));
+        .update(|window, cx| open_at_home(Some(home), Placement::Setting, window, cx));
     world.cx.run_until_parked();
     world.cx.update(|_, cx| {
         let rows = live::list(cx);
