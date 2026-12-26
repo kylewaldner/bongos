@@ -382,8 +382,8 @@ pub enum Event {
         repo: String,
         head: String,
     },
-    /// The files the try of `key` collected from its branch, in declared order. Informational:
-    /// replay keeps no state for it. `round` is the pass of the fan the branch ran in.
+    /// The files the try of `key` collected from its branch, in declared order; replay keeps
+    /// every one in log order. `round` is the pass of the fan the branch ran in.
     FilesLanded {
         key: NodeKey,
         #[serde(rename = "try")]
@@ -1785,6 +1785,17 @@ pub struct RunState {
     pub fans_handled: BTreeSet<NodeKey>,
     /// The width chosen for each auto fan-out instance (`FanWidthChosen`).
     pub fan_widths: BTreeMap<NodeKey, u32>,
+    /// Every `FilesLanded`, in log order: what [`crate::branch_files::latest`] reads.
+    pub files_landed: Vec<LandedFiles>,
+}
+
+/// The files one try landed (`FilesLanded`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LandedFiles {
+    pub key: NodeKey,
+    pub try_number: u32,
+    pub round: u32,
+    pub files: Vec<crate::branch_files::FileEntry>,
 }
 
 /// One refusal of a test-mode run (`TestModeRefused`).
@@ -2525,8 +2536,17 @@ fn apply(state: &mut RunState, event: &Event) {
         // Informational: a run handed over while it waits at its end (`Ending`) keeps `ending`, so
         // the process that loads it parks it and lands its graph edits from where they were.
         Event::HandedOver { .. } => {}
-        // Informational: the landed files are read from the log, not from the state.
-        Event::FilesLanded { .. } => {}
+        Event::FilesLanded {
+            key,
+            try_number,
+            round,
+            files,
+        } => state.files_landed.push(LandedFiles {
+            key: key.clone(),
+            try_number: *try_number,
+            round: *round,
+            files: files.clone(),
+        }),
         Event::RepoMerged { key, repo, head } => {
             let merged = state.repos_merged.entry(key.clone()).or_default();
             match merged.iter_mut().find(|merge| &merge.repo == repo) {

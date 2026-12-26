@@ -705,6 +705,10 @@ fn freeze(
     if read == "item" {
         return Ok(());
     }
+    if read.starts_with("files.") {
+        // A landed file is in this run's attempt directory, which no placed branch can read.
+        return Err("a file landed in this run's directory".to_string());
+    }
     if let Some(input) = read.strip_prefix("inputs.") {
         let value = inputs
             .iter()

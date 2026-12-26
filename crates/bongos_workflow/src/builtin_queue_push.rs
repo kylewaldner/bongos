@@ -232,7 +232,11 @@ impl QueuePushNode {
         let key = start.key;
         let binding = binding(start)?;
         let mut scope = crate::task_link::prompt_scope(&binding.inputs);
-        crate::dispatch_agent::add_results(&mut scope, start.state);
+        crate::dispatch_agent::add_results(
+            &mut scope,
+            start.state,
+            start.binding.map(|binding| binding.attempt_dir.as_path()),
+        );
         let with = expand_with(node_with(start)?, &scope, true)
             .map_err(|error| invalid(key, format!("`with` cannot be expanded: {error}")))?;
         let queue = with

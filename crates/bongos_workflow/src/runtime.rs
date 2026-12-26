@@ -261,6 +261,9 @@ pub struct RunSetup {
     /// What the run's gates are matched on against the project's `[[gates]]` rules; `None` when
     /// the run's record was not read, and then every gate asks.
     pub gate: Option<GateFacts>,
+    /// A detached branch job ([`crate::detached`]): it runs one node away from its run's attempt,
+    /// so it has no files folder.
+    pub detached: bool,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
@@ -3610,15 +3613,18 @@ impl<R: Runner> Runtime<R> {
             }
         }
         let grant = self.sandbox_grant(&self.runs[index].id);
+        let builtin = self.builtins.for_key(&self.runs[index].definition, &key);
+        // A node that reads landed files never runs with one of them gone or changed.
+        let files_gap = self.files_gap(index, &key, builtin.is_some());
         let run = &mut self.runs[index];
         let try_number = run.next_try(&key);
-        let builtin = self.builtins.for_key(&run.definition, &key);
         // A key whose usage wait cleared resumes the session it stopped in, when its runner can;
         // else it reruns from its start in a new one.
         let mut resumed: Option<(String, ResumeWhy, u32)> = None;
         let mut routed: Option<RoutedTry> = None;
-        let started = match &builtin {
-            Some(builtin) => {
+        let started = match (&builtin, files_gap) {
+            (_, Some(failure)) => Err(failure),
+            (Some(builtin), None) => {
                 let state = run.state();
                 // The runner knows the setting and the run's project, which can only tighten it.
                 let mode = self.runner.unsandboxed_mode(&run.id);
@@ -3679,7 +3685,7 @@ impl<R: Runner> Runtime<R> {
                         start_time: 0,
                     })
             }
-            None => {
+            (None, None) => {
                 let state = run.state();
                 let budget_left_usd = self
                     .limits
@@ -4310,6 +4316,47 @@ impl<R: Runner> Runtime<R> {
             return None;
         }
         crate::branch_files::land_key(&run.definition, &run.state(), binding, key, try_number)
+    }
+
+    /// Why `key` of run `index` cannot start: it reads landed files (a program node given
+    /// `BONGOS_FILES`, or a node whose prompt or `with` names `files.*`) and a present file of
+    /// the latest round is gone or changed in the attempt's files folder. Built from the log at
+    /// each start; `None` when the node reads none or every file is in place.
+    fn files_gap(&self, index: usize, key: &NodeKey, builtin: bool) -> Option<Failure> {
+        let run = &self.runs[index];
+        let binding = run.binding.as_ref()?;
+        if !bongos_workflow_model::branch_files::declares_files(&run.definition) {
+            return None;
+        }
+        let state = run.state();
+        if state.files_landed.is_empty() {
+            return None;
+        }
+        let node = run.definition.node(&key.node)?;
+        let given_folder = !builtin
+            && crate::dispatch_program::program_files_dir(&run.definition, binding).is_some();
+        // A prompt that cannot be read names nothing here; its start fails on it anyway.
+        let prompt = node
+            .prompt
+            .as_ref()
+            .filter(|_| node.kind.value == bongos_workflow_model::definition::NodeKind::Agent)
+            .and_then(|file| {
+                let dir = crate::lifecycle::definition_copy_dir(
+                    &binding.attempt_dir,
+                    state.definition_rev.unwrap_or(0),
+                );
+                std::fs::read_to_string(dir.join(&file.value)).ok()
+            });
+        let nodes = crate::branch_files::readers_nodes(
+            &run.definition,
+            &key.node,
+            prompt.as_deref(),
+            given_folder,
+        )?;
+        let files_dir = crate::branch_files::files_dir(&binding.attempt_dir);
+        crate::branch_files::check_landed(&state, &files_dir, &nodes)
+            .err()
+            .map(|detail| Failure::new(FailureReason::OutputFileInvalid, Some(key.clone()), detail))
     }
 
     /// Appends what the engine-owned fields of `key`'s last finish and the stop list call for

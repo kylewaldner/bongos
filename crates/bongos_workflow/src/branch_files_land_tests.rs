@@ -677,3 +677,297 @@ fn a_new_attempt_lands_in_its_own_folder_and_inherits_no_branch() {
     // The first attempt's files stay with it.
     assert!(run_dir(root).join("files/each/2/report").exists());
 }
+
+/// [`SIDED`] with `read` after the join, naming the side node's file in its `with`.
+fn reading() -> String {
+    SIDED.replace(
+        "join = { wait = \"all\" }\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"done\" }]\n",
+        "join = { wait = \"all\" }\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"read\" }]\n\n\
+         [nodes.read]\nkind = \"agent\"\nwith = { timings = \"{{files.perf.timings}}\" }\n\
+         output = { summary = { type = \"text\" } }\nroutes = [{ to = \"done\" }]\n",
+    )
+}
+
+/// [`reading`] with `read` a program node, which is given the whole files folder.
+fn reading_program() -> String {
+    reading().replace(
+        "[nodes.read]\nkind = \"agent\"\nwith = { timings = \"{{files.perf.timings}}\" }\n",
+        "[nodes.read]\nkind = \"program\"\nscript = \"read.py\"\n",
+    )
+}
+
+/// Runs `text` until `gather` (the join) is running and held, every branch's files landed.
+fn up_to_the_join(root: &Path, text: &str) -> Runtime<FakeRunner> {
+    sided_trees(root);
+    let mut runner = runner();
+    runner.auto_finish = false;
+    runner.script("read", json!({ "summary": "read it" }));
+    let mut runtime = runtime(root, text, runner);
+    for _ in 0..6 {
+        for node in ["split", "each", "perf"] {
+            runtime.runner_mut().release_node(RUN, node);
+        }
+        runtime.tick();
+    }
+    assert!(
+        runtime
+            .runner()
+            .started
+            .iter()
+            .any(|(_, key)| key.node == "gather"),
+        "the join started"
+    );
+    runtime
+}
+
+/// Lets the join finish and the reader start (or fail to).
+fn past_the_join(runtime: &mut Runtime<FakeRunner>) {
+    for _ in 0..4 {
+        runtime.runner_mut().release_node(RUN, "gather");
+        runtime.runner_mut().release_node(RUN, "read");
+        runtime.tick();
+    }
+}
+
+fn failure_detail(runtime: &Runtime<FakeRunner>, node: &str) -> Option<(FailureReason, String)> {
+    runtime
+        .events(RUN)
+        .unwrap()
+        .iter()
+        .find_map(|event| match event {
+            Event::NodeFinished {
+                key,
+                failure: Some(failure),
+                ..
+            } if key.node == node => Some((failure.reason, failure.detail.clone())),
+            _ => None,
+        })
+}
+
+fn reader_started(runtime: &Runtime<FakeRunner>) -> bool {
+    runtime
+        .runner()
+        .started
+        .iter()
+        .any(|(_, key)| key.node == "read")
+}
+
+#[test]
+fn a_reader_starts_when_its_files_are_in_place() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let mut runtime = up_to_the_join(root, &reading());
+    // `read` names only the side node's file: another node's changed file is not its concern.
+    fs::write(run_dir(root).join("files/each/1/report"), "changed").unwrap();
+    past_the_join(&mut runtime);
+
+    assert!(reader_started(&runtime));
+    assert_eq!(failure_detail(&runtime, "read"), None);
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+}
+
+#[test]
+fn a_removed_file_fails_the_reader_by_name() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let mut runtime = up_to_the_join(root, &reading());
+    fs::remove_file(run_dir(root).join("files/perf/timings")).unwrap();
+    past_the_join(&mut runtime);
+
+    assert!(!reader_started(&runtime));
+    assert_eq!(
+        failure_detail(&runtime, "read"),
+        Some((
+            FailureReason::OutputFileInvalid,
+            "files of 'perf' (round 1) are not in this run's directory: timings".to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_changed_file_fails_the_reader_by_name() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let mut runtime = up_to_the_join(root, &reading());
+    // The same size, other bytes: only the digest tells.
+    fs::write(run_dir(root).join("files/perf/timings"), "99ms").unwrap();
+    past_the_join(&mut runtime);
+
+    assert!(!reader_started(&runtime));
+    assert_eq!(
+        failure_detail(&runtime, "read"),
+        Some((
+            FailureReason::OutputFileInvalid,
+            "files of 'perf' (round 1) are not in this run's directory: timings".to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_program_reader_checks_every_nodes_files() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let mut runtime = up_to_the_join(root, &reading_program());
+    fs::write(
+        run_dir(root).join("files/each/1/report"),
+        "longer than before",
+    )
+    .unwrap();
+    fs::remove_file(run_dir(root).join("files/each/2/report")).unwrap();
+    past_the_join(&mut runtime);
+
+    assert!(!reader_started(&runtime));
+    assert_eq!(
+        failure_detail(&runtime, "read"),
+        Some((
+            FailureReason::OutputFileInvalid,
+            "files of 'each' (round 1) are not in this run's directory: 1/report, 2/report"
+                .to_string()
+        ))
+    );
+}
+
+#[test]
+fn a_file_that_cannot_be_read_fails_the_reader() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let mut runtime = up_to_the_join(root, &reading());
+    let timings = run_dir(root).join("files/perf/timings");
+    fs::remove_file(&timings).unwrap();
+    // A folder where the file was: reading it fails with something other than not found.
+    fs::create_dir(&timings).unwrap();
+    past_the_join(&mut runtime);
+
+    assert!(!reader_started(&runtime));
+    let (reason, detail) = failure_detail(&runtime, "read").expect("the reader failed");
+    assert_eq!(reason, FailureReason::OutputFileInvalid);
+    assert!(
+        detail.starts_with("files of 'perf' (round 1): could not read "),
+        "{detail}"
+    );
+}
+
+#[test]
+fn a_prompt_gets_the_absolute_path_of_a_side_nodes_file() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    sided_trees(root);
+    branch_file(root, 1, "out/notes.md", "noted");
+    let mut runtime = runtime(root, SIDED, runner());
+    settle(&mut runtime);
+    let state = runtime.state(RUN).unwrap();
+    let attempt = run_dir(root);
+
+    let mut scope = bongos_workflow_model::template::Scope::new();
+    crate::dispatch_agent::add_results(&mut scope, &state, Some(&attempt));
+    let timings = attempt.join("files/perf/timings");
+    assert!(timings.is_absolute());
+    assert_eq!(
+        bongos_workflow_model::template::render("Read {{files.perf.timings}}", &scope).unwrap(),
+        format!("Read {}", timings.display())
+    );
+    // A node that runs per item has no one path to name.
+    assert_eq!(scope.get("files.each.report"), None);
+    assert_eq!(scope.get("files.each.notes"), None);
+
+    // Without the attempt's folder (a run with no binding) nothing is named.
+    let mut bare = bongos_workflow_model::template::Scope::new();
+    crate::dispatch_agent::add_results(&mut bare, &state, None);
+    assert_eq!(bare.get("files.perf.timings"), None);
+}
+
+#[test]
+fn the_document_of_a_program_lists_the_landed_files() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    sided_trees(root);
+    let mut runtime = runtime(root, SIDED, runner());
+    settle(&mut runtime);
+    let state = runtime.state(RUN).unwrap();
+    let files_dir = run_dir(root).join("files");
+    let doc = bongos_workflow_model::state_doc::build(
+        &[],
+        &state,
+        bongos_workflow_model::state_doc::RunIdentity {
+            id: RUN.to_string(),
+            workflow: "spread".to_string(),
+            todo: None,
+            task_id: "task".to_string(),
+            task_dir: root.join("task"),
+            branch: String::new(),
+            run_branch: String::new(),
+        },
+        &toml::Table::new(),
+        bongos_workflow_model::state_doc::Paths {
+            worktree: root.join("wt/tree"),
+            scratch: root.join("scratch"),
+            trees: Default::default(),
+            files_dir: Some(files_dir.clone()),
+        },
+    );
+    let perf = &doc.files["perf"];
+    assert_eq!(perf.len(), 1);
+    assert_eq!(perf[0].branch, None);
+    assert_eq!(perf[0].round, 1);
+    assert_eq!(
+        Path::new(&perf[0].path),
+        files_dir.join("perf/timings").as_path()
+    );
+    assert_eq!(read(Path::new(&perf[0].path)), "12ms");
+    let each = &doc.files["each"];
+    let branches: Vec<(Option<u32>, &str, bool)> = each
+        .iter()
+        .map(|file| (file.branch, file.name.as_str(), file.missing))
+        .collect();
+    assert_eq!(
+        branches,
+        vec![
+            (Some(0), "report", false),
+            (Some(0), "notes", true),
+            (Some(1), "report", false),
+            (Some(1), "notes", true),
+            (Some(2), "report", false),
+            (Some(2), "notes", true),
+        ]
+    );
+}
+
+#[test]
+fn only_a_run_whose_definition_declares_files_gives_a_program_the_folder() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    let mut binding = crate::dispatch_tests::binding(root, "spread");
+    let with_files = parse(&reading_program()).unwrap();
+    assert_eq!(
+        crate::dispatch_program::program_files_dir(&with_files, &binding),
+        Some(run_dir(root).join("files"))
+    );
+    let without = parse(CHECKLESS).unwrap();
+    assert_eq!(
+        crate::dispatch_program::program_files_dir(&without, &binding),
+        None
+    );
+    binding.setup.detached = true;
+    assert_eq!(
+        crate::dispatch_program::program_files_dir(&with_files, &binding),
+        None
+    );
+}
+
+/// A definition with a program node and no files anywhere.
+const CHECKLESS: &str = r#"
+schema = 1
+name = "plain"
+start = "check"
+
+[nodes.check]
+kind = "program"
+script = "check.py"
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
