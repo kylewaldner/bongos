@@ -37,7 +37,7 @@ use bongos_project_repo::{ProjectRepositorySettings, RepositoryLocations};
 use bongos_work_model::PersonAtKeyboard;
 use bongos_work_model::commands::{self, Change, Context, Outcome};
 use bongos_work_model::files::content_hash;
-use bongos_work_model::layout::{self, OP_FILE, TASKS_DIR, is_temp_file};
+use bongos_work_model::layout::{self, CHATS_DIR, OP_FILE, TASKS_DIR, is_temp_file};
 use bongos_work_model::rules::{Place, Refusal};
 use bongos_work_model::store::{self as model_store, NEEDS_CONVERSION, WorkTree};
 use db::kvp::KeyValueStore;
@@ -1188,6 +1188,9 @@ impl Disk {
             if event.kind == Some(PathEventKind::Rescan) {
                 return true;
             }
+            if self.is_new_format_chat_path(&event.path) {
+                return true;
+            }
             if !event.path.starts_with(&self.root) {
                 return false;
             }
@@ -1209,6 +1212,28 @@ impl Disk {
                 .is_some_and(|name| is_temp_file(name) || name == OP_FILE);
             !ignored_name && !self.echoes.matches(&event.path, self.tree.as_deref())
         })
+    }
+
+    /// Whether `path` is the `chats` directory of a new-format task, or a chat record file in it.
+    fn is_new_format_chat_path(&self, path: &Path) -> bool {
+        let Some(tree) = &self.tree else {
+            return false;
+        };
+        let new_format_dir = |dir: Option<&Path>| {
+            dir.and_then(|dir| tree.task_by_dir(dir))
+                .is_some_and(|task| task.definition.is_some())
+        };
+        if path.file_name().is_some_and(|name| name == CHATS_DIR) {
+            return new_format_dir(path.parent());
+        }
+        let in_chats = path
+            .parent()
+            .is_some_and(|dir| dir.file_name().is_some_and(|name| name == CHATS_DIR));
+        let record = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with(".toml") && !is_temp_file(name));
+        in_chats && record && new_format_dir(path.parent().and_then(|dir| dir.parent()))
     }
 
     /// Adds every directory of the tree to the watcher and removes the ones that are gone.
@@ -1501,6 +1526,12 @@ fn watch_dirs(root: &Path, tree: &WorkTree) -> BTreeSet<PathBuf> {
     // Tasks of new-format projects live outside the root; their sources report changes.
     for task in tree.tasks() {
         if task.definition.is_some() {
+            // Chat records live in the task directory; watch only it and its `chats/`.
+            for dir in [task.dir.clone(), layout::chats_dir(&task.dir)] {
+                if dir.is_dir() {
+                    dirs.insert(dir);
+                }
+            }
             continue;
         }
         dirs.insert(task.dir.clone());
@@ -1724,6 +1755,64 @@ mod needs_reload_tests {
             &disk,
             root.join("inbox"),
             Some(PathEventKind::Rescan)
+        ));
+    }
+
+    fn task_at(dir: &Path, definition: Option<PathBuf>) -> model_store::Task {
+        model_store::Task {
+            slug: "t".to_string(),
+            dir: dir.to_path_buf(),
+            definition,
+            pending: None,
+            needs_conversion: false,
+            done_hold: None,
+            file: None,
+            artifacts: None,
+            errors: Vec::new(),
+            broken_edges: Vec::new(),
+            files: BTreeMap::new(),
+            hashes: BTreeMap::new(),
+            children: Vec::new(),
+        }
+    }
+
+    fn disk_with_task(root: &Path, task: model_store::Task) -> Disk {
+        let mut disk = disk(root);
+        disk.tree = Some(Arc::new(WorkTree {
+            root: root.to_path_buf(),
+            projects: vec![model_store::Project {
+                slug: "p".to_string(),
+                file: None,
+                task,
+            }],
+            ..WorkTree::default()
+        }));
+        disk
+    }
+
+    #[test]
+    fn chat_records_of_a_new_format_task_outside_the_root_reload() {
+        let root = PathBuf::from("/work-root");
+        let task_dir = PathBuf::from("/files/t");
+        let task = task_at(&task_dir, Some(PathBuf::from("t")));
+        let disk = disk_with_task(&root, task);
+        assert!(reloads(&disk, task_dir.join("chats"), None));
+        assert!(reloads(&disk, task_dir.join("chats/c1.toml"), None));
+        assert!(!reloads(&disk, task_dir.join("chats/.c1.toml.tmp-1"), None));
+        assert!(!reloads(&disk, task_dir.join("chats/notes.md"), None));
+        assert!(!reloads(&disk, task_dir.join("runs/c1.toml"), None));
+    }
+
+    #[test]
+    fn paths_outside_the_root_of_an_old_format_task_do_not_reload() {
+        let root = PathBuf::from("/work-root");
+        let task_dir = PathBuf::from("/files/t");
+        let disk = disk_with_task(&root, task_at(&task_dir, None));
+        assert!(!reloads(&disk, task_dir.join("chats/c1.toml"), None));
+        assert!(!reloads(
+            &disk,
+            PathBuf::from("/elsewhere/chats/c1.toml"),
+            None
         ));
     }
 }
