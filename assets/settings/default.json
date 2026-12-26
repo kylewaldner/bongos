@@ -3253,8 +3253,8 @@
   "project_check": {
     // Whether a project whose definitions have problems refuses to open. The check is the one
     // `bongos-headless project check` runs; only problems with the definitions refuse, never
-    // one that depends on this machine. False opens every project as always.
-    "refuse_at_start": false,
+    // one that depends on this machine. False opens every project as always; true is the default.
+    "refuse_at_start": true,
   },
   "review": {
     // Whether Review mode is on. While false every review command is hidden and only says
