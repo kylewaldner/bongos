@@ -781,10 +781,14 @@ impl Move {
             .and_then(|state| state.opened_writer())
             .cloned()
         {
-            match client.subscribe(Some(vec![HostTopic::State])) {
+            let notify = crate::window::received_sender(cx);
+            match client.subscribe(Some(vec![HostTopic::State, HostTopic::Notifications])) {
                 Ok(mut events) => cx
                     .background_spawn(async move {
                         while let Some(event) = events.next().await {
+                            if crate::window::pass_on_notify(&event, &notify) {
+                                continue;
+                            }
                             if let HostEvent::StateChanged {
                                 generation,
                                 task_ids,

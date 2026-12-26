@@ -22,6 +22,7 @@ use crate::attach::{OpenedState, open_state};
 use crate::client::{ClientOptions, HostClient};
 use crate::handover::{EngineRuns, HandoverTimes, install_handovers};
 use crate::protocol::{HostEvent, HostMode, HostTopic};
+use crate::server::{EngineServer, HostNotifications};
 use crate::writer_host::{WriterHost, WriterOptions};
 
 /// What a window needs to host or attach to a project.
@@ -61,6 +62,84 @@ impl WriterHosts {
     pub fn hosts(&self) -> &[WriterHost] {
         &self.0
     }
+
+    /// The notification side of every project this process serves.
+    pub fn notifications(cx: &App) -> Vec<HostNotifications> {
+        cx.try_global::<Self>().map_or_else(Vec::new, |hosts| {
+            hosts
+                .0
+                .iter()
+                .filter_map(WriterHost::server)
+                .map(EngineServer::notifications)
+                .collect()
+        })
+    }
+}
+
+type ReceivedHook = Rc<dyn Fn(bongos_notify_model::Event, &mut App)>;
+
+/// The notification events this process's clients hear from their writers, handed to the hooks
+/// on the main thread.
+#[derive(Default)]
+struct ReceivedNotifications {
+    hooks: Vec<ReceivedHook>,
+    sender: Option<mpsc::UnboundedSender<bongos_notify_model::Event>>,
+}
+
+impl Global for ReceivedNotifications {}
+
+impl HostNotifications {
+    /// Calls `hook` on the main thread for every notification event a client of this process
+    /// hears from a writer elsewhere (a window attached to an engine host), from now on.
+    pub fn observe_received(
+        cx: &mut App,
+        hook: impl Fn(bongos_notify_model::Event, &mut App) + 'static,
+    ) {
+        cx.default_global::<ReceivedNotifications>()
+            .hooks
+            .push(Rc::new(hook));
+    }
+}
+
+/// Where a client's event loop sends the notification events it hears.
+pub(crate) fn received_sender(cx: &mut App) -> mpsc::UnboundedSender<bongos_notify_model::Event> {
+    if let Some(sender) = cx
+        .try_global::<ReceivedNotifications>()
+        .and_then(|received| received.sender.clone())
+    {
+        return sender;
+    }
+    let (sender, mut receiver) = mpsc::unbounded();
+    cx.default_global::<ReceivedNotifications>().sender = Some(sender.clone());
+    cx.spawn(async move |cx| {
+        while let Some(event) = receiver.next().await {
+            cx.update(|cx| {
+                let hooks = cx
+                    .try_global::<ReceivedNotifications>()
+                    .map(|received| received.hooks.clone())
+                    .unwrap_or_default();
+                for hook in hooks {
+                    hook(event.clone(), cx);
+                }
+            });
+        }
+    })
+    .detach();
+    sender
+}
+
+/// Hands a `Notify` a client heard to the received hooks; true when `event` was one.
+pub(crate) fn pass_on_notify(
+    event: &HostEvent,
+    notify: &mpsc::UnboundedSender<bongos_notify_model::Event>,
+) -> bool {
+    match event {
+        HostEvent::Notify { event } => {
+            notify.unbounded_send(event.clone()).ok();
+            true
+        }
+        _ => false,
+    }
 }
 
 /// Makes every project this process opens from now on open through the engine host's rules.
@@ -82,13 +161,15 @@ pub fn install_window(hosting: WindowHosting, cx: &mut App) {
         cx,
     );
     let opener_clients = clients.clone();
+    let notify = received_sender(cx);
     let opener = Arc::new(
         move |location: &bongos_project_repo::Location| -> Result<_> {
             match open_state(location, options.clone(), executor.clone())? {
                 OpenedState::Writer(writer) => Ok(OpenedProject::Writer(writer)),
                 OpenedState::Client { client, reader, .. } => {
-                    let events = client.subscribe(Some(vec![HostTopic::State]))?;
-                    let changes = state_changes(events, &executor);
+                    let events =
+                        client.subscribe(Some(vec![HostTopic::State, HostTopic::Notifications]))?;
+                    let changes = state_changes(events, notify.clone(), &executor);
                     opener_clients
                         .lock()
                         .insert(location.id.clone(), client.clone());
@@ -147,15 +228,20 @@ fn set_serving(serve: bool, cx: &mut App) {
     });
 }
 
-/// The state events of the writer as the project's own change events.
-fn state_changes(
+/// The state events of the writer as the project's own change events; its notification events go
+/// to `notify`.
+pub(crate) fn state_changes(
     mut events: mpsc::UnboundedReceiver<HostEvent>,
+    notify: mpsc::UnboundedSender<bongos_notify_model::Event>,
     executor: &gpui::BackgroundExecutor,
 ) -> mpsc::UnboundedReceiver<StateEvent> {
     let (sender, receiver) = mpsc::unbounded();
     executor
         .spawn(async move {
             while let Some(event) = events.next().await {
+                if pass_on_notify(&event, &notify) {
+                    continue;
+                }
                 if let HostEvent::StateChanged {
                     generation,
                     task_ids,

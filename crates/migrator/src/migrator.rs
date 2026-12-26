@@ -257,6 +257,7 @@ pub fn migrate_settings(text: &str) -> Result<Option<String>> {
             migrations::m_2026_05_04::SETTINGS_PATTERNS,
             &SETTINGS_QUERY_2026_05_04,
         ),
+        MigrationType::Json(migrations::m_2026_12_14::move_desktop_notifications_to_notifications),
     ];
     run_migrations(text, migrations)
 }
@@ -5420,6 +5421,213 @@ mod tests {
             "#
             .unindent(),
             None,
+        );
+    }
+
+    const MOVE_DESKTOP_NOTIFICATIONS: &[MigrationType] = &[MigrationType::Json(
+        migrations::m_2026_12_14::move_desktop_notifications_to_notifications,
+    )];
+
+    #[test]
+    fn test_desktop_notifications_true_turns_on_master_and_lane_gates() {
+        assert_migrate_with_migrations(
+            MOVE_DESKTOP_NOTIFICATIONS,
+            &r#"
+            {
+                "lanes": {
+                    "desktop_notifications": true,
+                    "dry_run_limit": 3
+                }
+            }
+            "#
+            .unindent(),
+            Some(
+                &r#"
+                {
+                    "notifications": {
+                        "enabled": true,
+                        "lane_gates": true
+                    },
+                    "lanes": {
+                        "dry_run_limit": 3
+                    }
+                }
+                "#
+                .unindent(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_desktop_notifications_false_turns_off_lane_gates_only() {
+        assert_migrate_with_migrations(
+            MOVE_DESKTOP_NOTIFICATIONS,
+            &r#"
+            {
+                "lanes": {
+                    "desktop_notifications": false
+                }
+            }
+            "#
+            .unindent(),
+            Some(
+                &r#"
+                {
+                    "notifications": {
+                        "lane_gates": false
+                    }
+                }
+                "#
+                .unindent(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_desktop_notifications_absent_changes_nothing() {
+        assert_migrate_with_migrations(
+            MOVE_DESKTOP_NOTIFICATIONS,
+            &r#"
+            {
+                "lanes": {
+                    "dry_run_limit": 3
+                },
+                "theme": "One Dark"
+            }
+            "#
+            .unindent(),
+            None,
+        );
+        assert_migrate_with_migrations(
+            MOVE_DESKTOP_NOTIFICATIONS,
+            &r#"{ "theme": "One Dark" }"#.unindent(),
+            None,
+        );
+    }
+
+    #[test]
+    fn test_desktop_notifications_keeps_existing_notifications_values() {
+        assert_migrate_with_migrations(
+            MOVE_DESKTOP_NOTIFICATIONS,
+            &r#"
+            {
+                "lanes": {
+                    "desktop_notifications": true,
+                    "dry_run_limit": 3
+                },
+                "notifications": {
+                    "enabled": false,
+                    "lane_gates": false
+                }
+            }
+            "#
+            .unindent(),
+            Some(
+                &r#"
+                {
+                    "lanes": {
+                        "dry_run_limit": 3
+                    },
+                    "notifications": {
+                        "enabled": false,
+                        "lane_gates": false
+                    }
+                }
+                "#
+                .unindent(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_desktop_notifications_migrates_nested_profile_objects() {
+        assert_migrate_with_migrations(
+            MOVE_DESKTOP_NOTIFICATIONS,
+            &r#"
+            {
+                "profiles": {
+                    "Work": {
+                        "settings": {
+                            "lanes": {
+                                "desktop_notifications": true
+                            }
+                        }
+                    }
+                }
+            }
+            "#
+            .unindent(),
+            Some(
+                &r#"
+                {
+                    "profiles": {
+                        "Work": {
+                            "settings": {
+                                "notifications": {
+                                    "enabled": true,
+                                    "lane_gates": true
+                                }
+                            }
+                        }
+                    }
+                }
+                "#
+                .unindent(),
+            ),
+        );
+    }
+
+    #[test]
+    fn test_desktop_notifications_second_run_changes_nothing() {
+        let input = r#"{ "lanes": { "desktop_notifications": true } }"#;
+        let migrated = run_migrations(input, MOVE_DESKTOP_NOTIFICATIONS)
+            .unwrap()
+            .expect("the first run migrates");
+        assert_eq!(
+            run_migrations(&migrated, MOVE_DESKTOP_NOTIFICATIONS).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn test_desktop_notifications_keeps_comments_and_other_keys() {
+        assert_migrate_with_migrations(
+            MOVE_DESKTOP_NOTIFICATIONS,
+            &r#"
+            {
+                // my theme
+                "theme": "One Dark",
+                "lanes": {
+                    // keep the limit small
+                    "dry_run_limit": 3,
+                    "desktop_notifications": true,
+                    "exit_when_idle": true // trailing note
+                },
+                /* the font */
+                "buffer_font_size": 15
+            }
+            "#
+            .unindent(),
+            Some(
+                &r#"
+                {
+                    // my theme
+                    "notifications": {
+                        "enabled": true,
+                        "lane_gates": true
+                    },
+                    "theme": "One Dark",
+                    "lanes": {
+                        // keep the limit small
+                        "dry_run_limit": 3,
+                        "exit_when_idle": true // trailing note
+                    },
+                    /* the font */
+                    "buffer_font_size": 15
+                }
+                "#
+                .unindent(),
+            ),
         );
     }
 }

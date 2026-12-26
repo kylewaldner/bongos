@@ -308,6 +308,9 @@ pub struct SettingsContent {
     /// Settings for lanes: background workflow runs hosted by a headless engine process.
     pub lanes: Option<LanesSettingsContent>,
 
+    /// Settings for desktop notifications: what bongos shows outside its window.
+    pub notifications: Option<NotificationsSettingsContent>,
+
     /// Settings for task groups that own one branch for their children.
     pub task_groups: Option<TaskGroupsSettingsContent>,
 
@@ -1637,6 +1640,10 @@ pub struct GithubLanesSettingsContent {
     ///
     /// Default: true
     pub warm_setup: Option<bool>,
+    /// Whether hosted runs apply the cache limits.
+    ///
+    /// Default: true
+    pub cache_limits: Option<bool>,
     /// The headless setup of a hosted project.
     pub setup: Option<GithubLanesSetupSettingsContent>,
 }
@@ -2097,10 +2104,6 @@ pub struct LanesSettingsContent {
     ///
     /// Default: ask
     pub on_last_window_close: Option<LanesOnLastWindowClose>,
-    /// Whether a lane run waiting on a person shows a desktop notification.
-    ///
-    /// Default: true
-    pub desktop_notifications: Option<bool>,
     /// The most picks `lanes: dry run` lists.
     ///
     /// Default: 12
@@ -2116,6 +2119,86 @@ pub struct LanesSettingsContent {
     pub save_max_file_bytes: Option<u64>,
     /// How the engine host that runs lanes behaves.
     pub host: Option<LanesHostSettingsContent>,
+}
+
+/// Settings for desktop notifications.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotificationsSettingsContent {
+    /// The master switch for desktop notifications. While it is off, bongos shows none.
+    ///
+    /// Default: false
+    pub enabled: Option<bool>,
+    /// Whether a lane run waiting on a person shows a desktop notification. It needs the master
+    /// switch.
+    ///
+    /// Default: true
+    pub lane_gates: Option<bool>,
+    /// Whether new inbox items show a desktop notification. It needs the master switch.
+    ///
+    /// Default: false
+    pub inbox: Option<bool>,
+    /// Which kinds of inbox item show a desktop notification while `inbox` is on.
+    pub inbox_kinds: Option<NotificationsInboxKindsContent>,
+    /// Whether a finished, failed or waiting run shows a desktop notification. It needs the
+    /// master switch.
+    ///
+    /// Default: false
+    pub runs: Option<bool>,
+    /// Whether a desktop notification plays a sound.
+    ///
+    /// Default: false
+    pub sound: Option<bool>,
+    /// Whether desktop notifications still show while a bongos window has focus.
+    ///
+    /// Default: false
+    pub when_focused: Option<bool>,
+}
+
+/// Which kinds of inbox item show a desktop notification.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct NotificationsInboxKindsContent {
+    /// A decision with a default that is waiting for its timeout.
+    ///
+    /// Default: true
+    pub decision_default: Option<bool>,
+    /// A workflow that healed itself.
+    ///
+    /// Default: true
+    pub workflow_healed: Option<bool>,
+    /// A manual check that needs a person.
+    ///
+    /// Default: true
+    pub manual_check: Option<bool>,
+    /// A run that finished.
+    ///
+    /// Default: true
+    pub run_finished: Option<bool>,
+    /// A run that failed.
+    ///
+    /// Default: true
+    pub run_failed: Option<bool>,
+    /// A run that is waiting on a person.
+    ///
+    /// Default: true
+    pub run_waiting: Option<bool>,
+    /// A diagram binding that went stale.
+    ///
+    /// Default: true
+    pub diagram_binding_stale: Option<bool>,
+    /// A branch that needs a rebase.
+    ///
+    /// Default: true
+    pub rebase_needed: Option<bool>,
+    /// A pull request that was closed outside bongos.
+    ///
+    /// Default: true
+    pub pr_closed_outside: Option<bool>,
+    /// Any other kind of inbox item.
+    ///
+    /// Default: true
+    pub other: Option<bool>,
 }
 
 /// Settings for graph edits: workflow steps that create, change, move and remove tasks.
@@ -2849,6 +2932,11 @@ pub struct WorkflowsSettingsContent {
     ///
     /// Default: 65536
     pub record_limit_bytes: Option<u64>,
+    /// Whether a spread fan-out may name side nodes (`fan_out.beside`) that run beside its
+    /// branches.
+    ///
+    /// Default: true
+    pub fan_beside: Option<bool>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.
     ///
@@ -3100,6 +3188,15 @@ pub struct TaskChecksSettingsContent {
     ///
     /// Default: true
     pub project_runs: Option<bool>,
+    /// Whether a new failing test in a slice of a parameterized run is rerun alone and, when it
+    /// passes, cleared with a note.
+    ///
+    /// Default: true
+    pub flaky_slices: Option<bool>,
+    /// Whether project-run passes of the same check and slice can close a flaky registry entry.
+    ///
+    /// Default: true
+    pub flaky_project_close: Option<bool>,
 }
 
 /// Where the review panes sit.

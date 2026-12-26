@@ -87,9 +87,12 @@ pub struct FanSpec {
     /// The node of each branch, in branch order, one per key. A per-item fan repeats its one
     /// node; a spread list fan names each listed node.
     pub nodes: Vec<String>,
-    /// One item per branch, in branch order.
+    /// The node of each side branch (`fan_out.beside`), which run after the item branches with
+    /// no item; empty for a fan without sides.
+    pub sides: Vec<String>,
+    /// One item per branch (side branches carry none), in branch order.
     pub items: Vec<Value>,
-    /// The branch keys, in branch order.
+    /// The branch keys, in branch order: the item keys, then one key per side.
     pub keys: Vec<NodeKey>,
     /// The run's resolved inputs the node reads, by name.
     pub inputs: BTreeMap<String, Value>,
@@ -460,14 +463,24 @@ pub(crate) fn spec_for(
     keys: &[NodeKey],
     fan_out_checks: bool,
 ) -> Result<FanSpec, String> {
-    let name = keys
-        .first()
-        .map(|key| key.node.clone())
-        .ok_or("the spread has no branch")?;
-    let nodes: Vec<String> = keys.iter().map(|key| key.node.clone()).collect();
+    // The side keys come last: a fan with `beside` has one key per side node after its items.
+    let (fan_node, sides) = sides_of(definition, fan);
+    let sides = if sides.len() <= keys.len() {
+        sides
+    } else {
+        Vec::new()
+    };
+    let item_keys = &keys[..keys.len() - sides.len()];
+    let name = match item_keys.first() {
+        Some(key) => key.node.clone(),
+        None => fan_node
+            .filter(|_| !sides.is_empty())
+            .ok_or("the spread has no branch")?,
+    };
+    let nodes: Vec<String> = item_keys.iter().map(|key| key.node.clone()).collect();
     // A list fan (its branches run different nodes) has the node names, from the keys the
     // branches run under, as its items; a per-item fan has the items of its result.
-    let items = if nodes.iter().all(|listed| *listed == nodes[0]) {
+    let items = if nodes.iter().all(|listed| *listed == name) {
         items_of(definition, state, fan)
     } else {
         nodes.iter().cloned().map(Value::String).collect()
@@ -477,7 +490,7 @@ pub(crate) fn spec_for(
     let mut frozen = Frozen::default();
     let mut checked: Vec<&str> = Vec::new();
     let mut reads_results = false;
-    for listed in &nodes {
+    for listed in nodes.iter().chain(&sides) {
         if checked.contains(&listed.as_str()) {
             continue;
         }
@@ -541,6 +554,7 @@ pub(crate) fn spec_for(
         fan: fan.clone(),
         node: name,
         nodes,
+        sides,
         items,
         keys: keys.to_vec(),
         inputs: frozen.inputs,
@@ -771,7 +785,7 @@ pub fn frozen_of(
     };
     let mut frozen = BTreeMap::new();
     let mut asked: Vec<&str> = Vec::new();
-    for name in &spec.nodes {
+    for name in spec.nodes.iter().chain(&spec.sides) {
         if asked.contains(&name.as_str()) {
             continue;
         }
@@ -807,6 +821,19 @@ pub fn size_check(count: usize, limit: Option<&SpreadLimit>) -> Result<(), Strin
         )),
         _ => Ok(()),
     }
+}
+
+/// The `to` node and the side nodes (`beside`) of the spreading `fan_out` route of `fan`'s node.
+fn sides_of(definition: &Definition, fan: &NodeKey) -> (Option<String>, Vec<String>) {
+    definition
+        .node(&fan.node)
+        .into_iter()
+        .flat_map(|node| &node.routes)
+        .filter_map(|route| route.fan_out.as_ref())
+        .find(|fan_out| fan_out.spread)
+        .map_or((None, Vec::new()), |fan_out| {
+            (Some(fan_out.to.clone()), fan_out.beside.clone())
+        })
 }
 
 /// The items the fan `fan` spreads, in branch order: the list its last succeeded result holds

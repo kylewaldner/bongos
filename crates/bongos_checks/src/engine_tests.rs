@@ -1823,3 +1823,74 @@ async fn engine_flaky_filing_off_files_and_retries_nothing(cx: &mut TestAppConte
     assert_eq!(queue.watchers.get(), 0);
     assert_eq!(pending_keys(&world), [OTHER]);
 }
+
+/// The text of the status row of `check`.
+fn row_text(world: &World, cx: &mut TestAppContext, check: &str) -> String {
+    let status = world
+        .engine
+        .read_with(cx, |engine, cx| engine.status(TASK, cx))
+        .expect("the task is known");
+    status
+        .section
+        .rows
+        .iter()
+        .find(|row| row.id == check)
+        .unwrap_or_else(|| panic!("a row for {check}"))
+        .text
+        .clone()
+}
+
+#[gpui::test]
+async fn refresh_current_marks_edited_tree_stale(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new(cx, true);
+    let report = world.run(cx, world.only(&["docs"])).await;
+    assert_eq!(report.results()[0].verdict, Verdict::Pass);
+    assert!(
+        !row_text(&world, cx, "docs").contains("stale"),
+        "fresh after the run: {}",
+        row_text(&world, cx, "docs")
+    );
+
+    world.write("src/lib.rs", "pub fn two() {}\n");
+    world
+        .engine
+        .update(cx, |engine, cx| engine.refresh_current(TASK, cx))
+        .await;
+
+    assert!(
+        row_text(&world, cx, "docs").contains("stale"),
+        "stale after the edit: {}",
+        row_text(&world, cx, "docs")
+    );
+}
+
+#[gpui::test]
+async fn refresh_current_revert_makes_pass_fresh_again(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let world = World::new(cx, true);
+    let report = world.run(cx, world.only(&["docs"])).await;
+    assert_eq!(report.results()[0].verdict, Verdict::Pass);
+
+    world.write("src/lib.rs", "pub fn two() {}\n");
+    world
+        .engine
+        .update(cx, |engine, cx| engine.refresh_current(TASK, cx))
+        .await;
+    assert!(
+        row_text(&world, cx, "docs").contains("stale"),
+        "stale after the edit: {}",
+        row_text(&world, cx, "docs")
+    );
+
+    world.write("src/lib.rs", "pub fn one() {}\n");
+    world
+        .engine
+        .update(cx, |engine, cx| engine.refresh_current(TASK, cx))
+        .await;
+    assert!(
+        !row_text(&world, cx, "docs").contains("stale"),
+        "fresh after the revert: {}",
+        row_text(&world, cx, "docs")
+    );
+}
