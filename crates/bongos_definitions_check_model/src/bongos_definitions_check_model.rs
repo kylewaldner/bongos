@@ -111,8 +111,9 @@ pub const DEFAULT_NOT_CHECKED: [&str; 8] = [
 ];
 
 /// The machine checks that are not run by default.
-pub const DEFAULT_MACHINE_NOT_RUN: [&str; 9] = [
+pub const DEFAULT_MACHINE_NOT_RUN: [&str; 10] = [
     "mcp-servers",
+    "spread-limit",
     "profile-layer",
     "installed-profiles",
     "protected-locations",

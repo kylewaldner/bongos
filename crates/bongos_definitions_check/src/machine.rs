@@ -1,6 +1,7 @@
 //! The facts of the machine the check runs on, as plain values. With [`MachineFacts::none`] no
 //! machine rule runs and the report names every one under "Machine checks not run"; a caller
 //! that read some facts (read-only) fills the fields it read, and the rules of those facts run.
+//! The pass lists a check as run only when it did run.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,6 +19,8 @@ pub const PROTECTED_LOCATIONS: &str = "protected-locations";
 pub const MCP_EXCLUDE: &str = "mcp-exclude";
 /// The machine check whose facts are the open projects.
 pub const OPEN_PROJECTS: &str = "open-projects";
+/// The machine check whose facts are this machine's spread limit.
+pub const SPREAD_LIMIT: &str = "spread-limit";
 
 /// What the check knows about this machine. Every field is `None` until read; a rule runs only
 /// when the facts it reads are given.
@@ -27,7 +30,7 @@ pub struct MachineFacts {
     pub mcp_servers: Option<BTreeMap<AgentKind, BTreeSet<String>>>,
     /// `workflows.mcp_exclude`: servers agent nodes never get, taken out of `mcp_servers`.
     pub mcp_exclude: Option<Vec<String>>,
-    /// The spread limit of this machine's settings, used with `mcp_servers`.
+    /// The spread limit of this machine's settings.
     pub spread_limit: Option<SpreadLimit>,
     /// The workflow names the profile and user layers hold.
     pub workflow_layers: Option<BTreeSet<String>>,
@@ -48,34 +51,13 @@ impl MachineFacts {
         Self::default()
     }
 
-    /// The machine checks these facts let run, in the report's order. `repositories-valid`,
-    /// `installed-profiles`, `agent-clis` and `program-interpreters` never run here: their
-    /// rules need a running engine or a start, not plain facts.
-    pub fn checks_run(&self) -> Vec<&'static str> {
-        let given = [
-            (MCP_SERVERS, self.mcp_servers.is_some()),
-            (PROFILE_LAYER, self.workflow_layers.is_some()),
-            (PROTECTED_LOCATIONS, self.protected_locations.is_some()),
-            (
-                MCP_EXCLUDE,
-                self.mcp_servers.is_some() && self.mcp_exclude.is_some(),
-            ),
-            (OPEN_PROJECTS, self.open_projects.is_some()),
-        ];
-        bongos_definitions_check_model::DEFAULT_MACHINE_NOT_RUN
-            .into_iter()
-            .filter(|name| given.iter().any(|(check, on)| check == name && *on))
-            .collect()
-    }
-
     /// The installed MCP servers with `workflows.mcp_exclude` taken out; `None` when the servers
-    /// were not read.
-    pub(crate) fn servers(&self) -> Option<BTreeMap<AgentKind, BTreeSet<String>>> {
+    /// or the exclusions were not read.
+    pub(crate) fn excluded_servers(&self) -> Option<BTreeMap<AgentKind, BTreeSet<String>>> {
         let mut servers = self.mcp_servers.clone()?;
-        if let Some(exclude) = &self.mcp_exclude {
-            for names in servers.values_mut() {
-                names.retain(|name| !exclude.contains(name));
-            }
+        let exclude = self.mcp_exclude.as_ref()?;
+        for names in servers.values_mut() {
+            names.retain(|name| !exclude.contains(name));
         }
         Some(servers)
     }

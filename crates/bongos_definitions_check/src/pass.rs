@@ -12,8 +12,11 @@ use bongos_definitions_check_model::{
     split_line,
 };
 use bongos_hosted::offline::{OfflineInput, Origin, RULES, named_refusals};
+use bongos_hosted::set_up::Refusal;
 use bongos_hosted_model::generate::GenerateOptions;
+use bongos_hosted_model::plan::PlanError;
 use bongos_lanes::github_host::{PlanBuildError, plan_from_files};
+use bongos_pools::{NameResolver, OtherWorkflows};
 use bongos_project_repo::{
     CheckSettings, DefinitionRuleSet, OwnedTreeFiles, TreeFiles, entry_problems_in_files,
 };
@@ -29,7 +32,10 @@ use bongos_workflow_model::{
     Ceilings, DefinitionSource, MachineContext, Severity, ValidationContext,
 };
 
-use crate::machine::{MCP_SERVERS, MachineFacts, OPEN_PROJECTS, PROTECTED_LOCATIONS};
+use crate::machine::{
+    MCP_EXCLUDE, MCP_SERVERS, MachineFacts, OPEN_PROJECTS, PROFILE_LAYER, PROTECTED_LOCATIONS,
+    SPREAD_LIMIT,
+};
 use crate::rules::rule_set;
 
 /// The rule of a workflow's own problems.
@@ -56,31 +62,45 @@ pub fn check(files: &DefinitionFiles, facts: &MachineFacts, settings: &CheckSett
     let mut rules = rule_set(settings);
     // The open projects are this machine's: the hook runs below only with the facts.
     let projects_hook = rules.remove_hook(bongos_graph::validate_hook::check_projects);
-    rules.set_workflow_resolver(resolver(&tree));
+    // The pools hook reads the workflow folders the engine set in this process, from disk: it
+    // runs below with the resolver of these files instead.
+    let pools_hook = rules.remove_hook(bongos_pools::workflow_reference_diagnostics);
+    let resolver = resolver(&tree);
+    rules.set_workflow_resolver(resolver.clone());
 
     let mut found = Found {
         tree: &tree,
         problems: Vec::new(),
+        ran: BTreeSet::new(),
     };
     check_one(&view, &rules, &mut found);
     tree_checks(&view, &rules, facts, &mut found);
-    workflows(&tree, &rules, facts, settings, projects_hook, &mut found);
+    let hooks = Hooks {
+        projects: projects_hook,
+        pools: pools_hook.then_some(resolver),
+    };
+    workflows(&tree, &rules, facts, settings, hooks, &mut found);
     protected(&view, &tree, facts, &mut found);
     hosted(&tree, settings, &mut found);
 
-    let ran = facts.checks_run();
-    let not_run = DEFAULT_MACHINE_NOT_RUN
+    let (ran, not_run): (Vec<&str>, Vec<&str>) = DEFAULT_MACHINE_NOT_RUN
         .into_iter()
-        .filter(|name| !ran.contains(name))
-        .map(str::to_string)
-        .collect();
+        .partition(|name| found.ran.contains(name));
     Report::new(
         "",
         found.problems,
         ran.into_iter().map(str::to_string).collect(),
-        not_run,
+        not_run.into_iter().map(str::to_string).collect(),
         DEFAULT_NOT_CHECKED.map(str::to_string).to_vec(),
     )
+}
+
+/// The validation hooks the pass runs itself rather than through the rule set.
+struct Hooks {
+    /// Whether the graph's open-projects hook was in the rule set.
+    projects: bool,
+    /// The resolver the pools reference hook runs with, when that hook was in the rule set.
+    pools: Option<bongos_project_repo::WorkflowResolver>,
 }
 
 /// The files under `definitions/`, by path relative to it, each read once.
@@ -100,9 +120,25 @@ fn read_tree(files: &DefinitionFiles) -> BTreeMap<String, Vec<u8>> {
 struct Found<'a> {
     tree: &'a BTreeMap<String, Vec<u8>>,
     problems: Vec<CheckProblem>,
+    /// The machine checks that ran.
+    ran: BTreeSet<&'static str>,
 }
 
 impl Found<'_> {
+    /// A `rule` problem that names a workflow the shipped and project workflows do not resolve:
+    /// a machine problem, dropped when the profile and user layers (`facts`) hold the name.
+    fn unresolved(&mut self, facts: &MachineFacts, rule: &str, mut problem: Problem) {
+        match &facts.workflow_layers {
+            Some(layers) => {
+                if unresolved_name(&problem.reason).is_some_and(|name| layers.contains(name)) {
+                    return;
+                }
+            }
+            None => problem.reason = format!("{} ({LAYERS_NOT_READ})", problem.reason),
+        }
+        self.problem(Group::Machine, rule, &problem);
+    }
+
     fn push(&mut self, group: Group, rule: &str, file: String, line: Option<u32>, message: String) {
         self.problems.push(CheckProblem {
             file,
@@ -115,12 +151,20 @@ impl Found<'_> {
 
     /// `problem` (a path relative to `definitions/` and a reason that may start `line N: `).
     /// A path that names no file of the tree (a task id, say) stays in the message.
+    /// A path may end ` line N` (as `pool-references` names its lines) instead.
     fn problem(&mut self, group: Group, rule: &str, problem: &Problem) {
-        let (line, reason) = split_line(&problem.reason);
-        let path = problem
+        let (mut line, reason) = split_line(&problem.reason);
+        let mut path = problem
             .path
             .strip_prefix(&format!("{DEFINITIONS_DIR}/"))
             .unwrap_or(&problem.path);
+        if let Some((file, number)) = path.rsplit_once(" line ")
+            && let Ok(number) = number.parse::<u32>()
+            && line.is_none()
+        {
+            path = file;
+            line = Some(number);
+        }
         let is_file = path.contains('/') || self.tree.contains_key(path);
         let (file, message) = if path.is_empty() {
             (DEFINITIONS_DIR.to_string(), reason)
@@ -172,28 +216,26 @@ fn tree_checks(
     facts: &MachineFacts,
     found: &mut Found,
 ) {
+    if facts.workflow_layers.is_some() {
+        found.ran.insert(PROFILE_LAYER);
+    }
     for check in rules.tree_checks() {
         for problem in (check.run)(view, rules) {
-            if !problem.machine_dependent {
+            if problem.machine_dependent {
+                found.unresolved(facts, &check.name, problem.problem);
+            } else {
                 found.problem(Group::Definitions, &check.name, &problem.problem);
-                continue;
             }
-            let mut problem = problem.problem;
-            match &facts.workflow_layers {
-                Some(layers) => {
-                    if unresolved_name(&problem.reason).is_some_and(|name| layers.contains(name)) {
-                        continue;
-                    }
-                }
-                None => problem.reason = format!("{} ({LAYERS_NOT_READ})", problem.reason),
-            }
-            found.problem(Group::Machine, &check.name, &problem);
         }
     }
 }
 
-/// The workflow name in a `references` problem "... names workflow <name>, which does not exist".
+/// The workflow name in a `references` problem "... names workflow <name>, which does not exist"
+/// or a `pool-references` one "... workflow `<name>` does not resolve in ...".
 fn unresolved_name(reason: &str) -> Option<&str> {
+    if let Some(name) = bongos_pools::unresolved_workflow(reason) {
+        return Some(name);
+    }
     let (_, rest) = reason.rsplit_once("names workflow ")?;
     rest.strip_suffix(", which does not exist")
 }
@@ -364,14 +406,16 @@ fn workflow_errors(report: &WorkflowReport) -> Vec<WorkflowError> {
 
 /// Every project workflow through workflow validation with the hooks of `rules`, which read the
 /// whole definitions: once under a machine part that misses nothing (the problems are the
-/// definitions'), once with the facts' MCP servers (only the new problems are the machine's).
-/// The graph's open-projects check runs only with the facts' open projects.
+/// definitions'), then once for each machine fact given: the installed MCP servers, those
+/// servers less `workflows.mcp_exclude`, and the spread limit. Only the problems a run adds to
+/// the ones before it are its check's. The graph's open-projects check runs only with the facts'
+/// open projects; the pools reference hook runs with the resolver of `hooks`.
 fn workflows(
     tree: &BTreeMap<String, Vec<u8>>,
     rules: &DefinitionRuleSet,
     facts: &MachineFacts,
     settings: &CheckSettings,
-    projects_hook: bool,
+    hooks: Hooks,
     found: &mut Found,
 ) {
     let source = TreeSource(tree);
@@ -387,26 +431,50 @@ fn workflows(
             )],
         }
     };
+    let missing_none = named_servers(tree);
     let definitions = validate(MachineContext {
-        mcp_servers: named_servers(tree),
+        mcp_servers: missing_none.clone(),
         spread_limit: None,
     });
-    if let Some(servers) = facts.servers() {
-        let known: BTreeSet<&WorkflowError> = definitions.iter().collect();
-        let machine = validate(MachineContext {
-            mcp_servers: servers,
-            spread_limit: facts.spread_limit.clone(),
-        });
-        for (file, line, message) in machine {
-            if !known.contains(&(file.clone(), line, message.clone())) {
-                found.push(Group::Machine, MCP_SERVERS, file, line, message);
+    let mut known: BTreeSet<WorkflowError> = definitions.iter().cloned().collect();
+    let mut machine = |rule: &'static str, machine: MachineContext, found: &mut Found| {
+        found.ran.insert(rule);
+        for error in validate(machine) {
+            if known.insert(error.clone()) {
+                let (file, line, message) = error;
+                found.push(Group::Machine, rule, file, line, message);
             }
         }
+    };
+    if let Some(servers) = &facts.mcp_servers {
+        let installed = MachineContext {
+            mcp_servers: servers.clone(),
+            spread_limit: None,
+        };
+        machine(MCP_SERVERS, installed, found);
+        if let Some(servers) = facts.excluded_servers() {
+            let excluded = MachineContext {
+                mcp_servers: servers,
+                spread_limit: None,
+            };
+            machine(MCP_EXCLUDE, excluded, found);
+        }
+    }
+    if let Some(limit) = &facts.spread_limit {
+        let limited = MachineContext {
+            mcp_servers: missing_none,
+            spread_limit: Some(limit.clone()),
+        };
+        machine(SPREAD_LIMIT, limited, found);
     }
     for (file, line, message) in definitions {
         found.push(Group::Definitions, WORKFLOW_RULE, file, line, message);
     }
-    if let (true, Some(open)) = (projects_hook, &facts.open_projects) {
+    if let Some(resolver) = &hooks.pools {
+        pool_references(&source, resolver, facts, found);
+    }
+    if let (true, Some(open)) = (hooks.projects, &facts.open_projects) {
+        found.ran.insert(OPEN_PROJECTS);
         for (dir, text) in workflow_files(&source) {
             let Ok(definition) = bongos_workflow_model::parse(&text) else {
                 continue;
@@ -427,6 +495,50 @@ fn workflows(
     }
 }
 
+/// The pools reference hook over every project workflow, with the workflows outside the project
+/// resolved by `resolver` (the shipped and project ones) and nothing read but the files. Its
+/// problems are the workflow's, as validation files a hook's; one that names a workflow the
+/// resolver does not know is a machine problem, as in the tree checks.
+fn pool_references(
+    source: &TreeSource,
+    resolver: &bongos_project_repo::WorkflowResolver,
+    facts: &MachineFacts,
+    found: &mut Found,
+) {
+    for (dir, text) in workflow_files(source) {
+        let Ok(definition) = bongos_workflow_model::parse(&text) else {
+            continue;
+        };
+        let resolver = resolver.clone();
+        let other = OtherWorkflows::Resolver(NameResolver::new(move |name| resolver(name)));
+        let file = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}");
+        for diagnostic in
+            bongos_pools::workflow_reference_diagnostics_over(&definition, source, other)
+        {
+            let line = u32::try_from(diagnostic.line).ok();
+            if bongos_pools::unresolved_workflow(&diagnostic.message).is_some() {
+                let reason = match line {
+                    Some(line) => format!("line {line}: {}", diagnostic.message),
+                    None => diagnostic.message,
+                };
+                let problem = Problem {
+                    path: format!("{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}"),
+                    reason,
+                };
+                found.unresolved(facts, WORKFLOW_RULE, problem);
+            } else {
+                found.push(
+                    Group::Definitions,
+                    WORKFLOW_RULE,
+                    file.clone(),
+                    line,
+                    diagnostic.message,
+                );
+            }
+        }
+    }
+}
+
 /// `project-profile`'s protected-location refusals, with the facts' protected locations: every
 /// profile counts as touched, since the tree is judged alone.
 fn protected(
@@ -438,6 +550,7 @@ fn protected(
     let Some(locations) = &facts.protected_locations else {
         return;
     };
+    found.ran.insert(PROTECTED_LOCATIONS);
     let profiles = bongos_project_profile::landing::definition_files_of(view);
     let changed: Vec<String> = tree.keys().cloned().collect();
     for refusal in
@@ -484,17 +597,39 @@ fn hosted(tree: &BTreeMap<String, Vec<u8>>, settings: &CheckSettings, found: &mu
         options: &options,
         origin: Origin::NotGiven,
     };
-    let file = format!("{DEFINITIONS_DIR}/{}", HOSTED_SETTINGS_FILE);
     for (rule, refusal) in named_refusals(RULES, &input) {
-        found.push(
-            Group::HostedOffline,
-            rule,
-            file.clone(),
-            None,
-            refusal.to_string(),
-        );
+        let file = format!("{DEFINITIONS_DIR}/{}", refusal_file(tree, &refusal));
+        found.push(Group::HostedOffline, rule, file, None, refusal.to_string());
     }
 }
 
 /// The hosted settings, relative to `definitions/`.
 const HOSTED_SETTINGS_FILE: &str = "github/github.toml";
+
+/// The file of `definitions/` a hosted refusal is about, when it says: a code repository's token
+/// or URL is the project file's, a profile's binding, cache or warm table is that profile's file
+/// (when the tree holds it). Anything else is the hosted settings'.
+fn refusal_file(tree: &BTreeMap<String, Vec<u8>>, refusal: &Refusal) -> String {
+    let Refusal::Plan(errors) = refusal else {
+        return HOSTED_SETTINGS_FILE.to_string();
+    };
+    let [error] = errors.as_slice() else {
+        return HOSTED_SETTINGS_FILE.to_string();
+    };
+    match error {
+        PlanError::RepositoryWithoutToken { .. }
+        | PlanError::RepositoryUsesProjectToken { .. }
+        | PlanError::WarmRepositoryNotOnGithub { .. } => PROJECT_FILE.to_string(),
+        PlanError::EngineOnlySecretBound { profile, .. }
+        | PlanError::WarmRepositoryRequired { profile }
+        | PlanError::UnknownWarmRepository { profile, .. } => {
+            let file = format!("profiles/{profile}/profile.toml");
+            if tree.contains_key(&file) {
+                file
+            } else {
+                HOSTED_SETTINGS_FILE.to_string()
+            }
+        }
+        _ => HOSTED_SETTINGS_FILE.to_string(),
+    }
+}

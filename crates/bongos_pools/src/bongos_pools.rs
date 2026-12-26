@@ -87,7 +87,7 @@ use bongos_engine_host::{HostBusySources, WriterParticipants};
 use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
-    LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, TreeFiles, outcome_problems,
+    LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, TreeFiles, problems_of,
 };
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
@@ -148,7 +148,8 @@ pub use queues_exporter::{QUEUES_EXPORT_NAMESPACE, QueuesExporter};
 pub use references::{
     HOSTED_FILE, HealingReference, LANE_TABLE, LANE_TABLE_KEYS, NameResolver, OtherWorkflows,
     POOLS_FILE, POOLS_FOLDER, QUEUES_FILE, QUEUES_FOLDER, ReferenceInputs, TRIGGERS_FILE,
-    TRIGGERS_FOLDER, WorkflowText, items_may_lack_task, read_inputs, reference_problems,
+    TRIGGERS_FOLDER, UNRESOLVED_WORKFLOW, WorkflowText, items_may_lack_task, read_inputs,
+    reference_problems, unresolved_workflow,
 };
 pub use remote_pools::{
     DEFAULT_LOCK_EXPIRY_SECONDS, HoldView, PoolRecord, PoolView, RemoteHold, RemotePoolStore,
@@ -599,7 +600,9 @@ const ENABLED_KEY: &str = "pools.enabled";
 
 /// Adds the `pools`, `queues` and `triggers` folders, the name of the `pool-references` check and
 /// that check over the files of a tree (with the workflow resolver of the rule set it runs in) to
-/// `set` while `pools.enabled` is on in `settings`. They read no process state.
+/// `set` while `pools.enabled` is on in `settings`. The tree check reads no process state; a
+/// workflow name that rule set's resolver does not resolve may be in this machine's profile or
+/// user layer, so its problem is machine dependent.
 pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     if !settings.bool_at(ENABLED_KEY, false) {
         return;
@@ -608,9 +611,26 @@ pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     set.add_hook(workflow_reference_diagnostics);
     set.add_tree_check(POOL_REFERENCES, |files, rules| {
         let rules = rules.clone();
-        let other =
-            OtherWorkflows::Resolver(NameResolver::new(move |name| rules.workflow_resolves(name)));
-        outcome_problems(POOL_REFERENCES, &reference_outcome(files, other))
+        let unresolved = Arc::new(std::sync::Mutex::new(std::collections::BTreeSet::new()));
+        let asked = unresolved.clone();
+        let other = OtherWorkflows::Resolver(NameResolver::new(move |name| {
+            let found = rules.workflow_resolves(name);
+            if !found {
+                asked
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(name.to_string());
+            }
+            found
+        }));
+        let outcome = reference_outcome(files, other);
+        let unresolved = unresolved
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let machine_dependent =
+            |line: &str| unresolved_workflow(line).is_some_and(|name| unresolved.contains(name));
+        problems_of(POOL_REFERENCES, &outcome, &machine_dependent)
     });
     set.add_folder(POOLS_FOLDER, |path, text| {
         declaration_problems(path, text, POOLS_FILE, bongos_pools_model::validate_pools)
@@ -673,7 +693,9 @@ pub fn reference_outcome(files: &TreeFiles, other: OtherWorkflows) -> CheckOutco
 /// that a `pulls` entry or a trigger runs with no task), as errors on their lines. It is added to
 /// a rule set only while `pools.enabled` is on ([`contribute`]), and reads the project's
 /// definitions through `source`; a source with no `project.toml` is not a project's, so a user's
-/// or shipped workflow reports nothing.
+/// or shipped workflow reports nothing. The workflows outside the project are the folders the
+/// engine set ([`bongos_workflow::landing::resolver_dirs`]); see
+/// [`workflow_reference_diagnostics_over`] to give them.
 pub fn workflow_reference_diagnostics(
     definition: &Definition,
     source: &dyn DefinitionSource,
@@ -681,10 +703,23 @@ pub fn workflow_reference_diagnostics(
     if source.read(PROJECT_FILE).is_err() {
         return Vec::new();
     }
-    let label = hook_folder(definition);
-    let files = OwnedTreeFiles::from_source(source);
     let other = bongos_workflow::landing::resolver_dirs()
         .map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
+    workflow_reference_diagnostics_over(definition, source, other)
+}
+
+/// [`workflow_reference_diagnostics`] with the workflows outside the project given as `other`,
+/// so it reads no process state and, with no [`OtherWorkflows::Layers`], nothing but `source`.
+pub fn workflow_reference_diagnostics_over(
+    definition: &Definition,
+    source: &dyn DefinitionSource,
+    other: OtherWorkflows,
+) -> Vec<Diagnostic> {
+    if source.read(PROJECT_FILE).is_err() {
+        return Vec::new();
+    }
+    let label = hook_folder(definition);
+    let files = OwnedTreeFiles::from_source(source);
     let inputs = read_inputs(&files.view(), other);
     reference_problems(&inputs)
         .into_iter()

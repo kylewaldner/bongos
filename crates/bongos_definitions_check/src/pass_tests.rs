@@ -370,3 +370,144 @@ fn two_runs_give_equal_reports() {
         check(&one_file_set, &facts, &settings)
     );
 }
+
+const TASKED_QUEUE: &str = "schema = 1\n[[queue]]\nname = \"tasked\"\n\
+                            item = { test = { type = \"text\" }, task = { type = \"task\" } }\n\
+                            task_field = \"task\"\n";
+
+/// The clean project with a lane rule that pulls from a queue into `workflow`, which no shipped
+/// or project workflow holds.
+fn pulling(workflow: &str) -> Vec<(String, String)> {
+    let lanes = format!(
+        "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 2\nrules = [\"implement\"]\n\
+         pulls = [{{ queue = \"tasked\", workflow = \"{workflow}\" }}]\n\n\
+         [rules.implement]\nworkflow = \"implement\"\n"
+    );
+    with(
+        clean(),
+        &[
+            ("lanes/lanes.toml", &lanes),
+            ("queues/queues.toml", TASKED_QUEUE),
+        ],
+    )
+}
+
+#[test]
+fn a_profile_workflow_named_by_a_lane_rule_is_only_a_machine_problem() {
+    let texts = pulling("my-flow");
+    let report = run(&texts, &MachineFacts::none());
+    let named: Vec<&CheckProblem> = report
+        .problems
+        .iter()
+        .filter(|problem| problem.message.contains("my-flow"))
+        .collect();
+    assert_eq!(named.len(), 1, "{}", shown(&report));
+    let problem = named[0];
+    assert_eq!(problem.group, Group::Machine);
+    assert_eq!(problem.rule, "pool-references");
+    assert_eq!(problem.file, "definitions/lanes/lanes.toml");
+    assert_eq!(problem.line, Some(7));
+    assert!(
+        problem
+            .message
+            .contains("the profile and user workflow layers were not read"),
+        "{}",
+        problem.message
+    );
+    assert_eq!(report.count(Group::Machine), 1, "{}", shown(&report));
+    // The lane table's own complaint about pulls is the definitions' only problem.
+    let definitions: Vec<CheckProblem> = report
+        .problems
+        .iter()
+        .filter(|problem| problem.group == Group::Definitions)
+        .cloned()
+        .collect();
+    assert!(
+        definitions.iter().all(|problem| problem.rule == "lanes"),
+        "{}",
+        shown(&report)
+    );
+
+    let layers = MachineFacts {
+        workflow_layers: Some(BTreeSet::from(["my-flow".to_string()])),
+        ..MachineFacts::none()
+    };
+    let cleared = run(&texts, &layers);
+    assert_eq!(cleared.problems, definitions, "{}", shown(&cleared));
+    assert_eq!(cleared.machine_checks_ran, ["profile-layer"]);
+
+    let other = MachineFacts {
+        workflow_layers: Some(BTreeSet::from(["other".to_string()])),
+        ..MachineFacts::none()
+    };
+    let missing = run(&texts, &other);
+    let problem = one(&missing, "pool-references", "my-flow");
+    assert_eq!(problem.group, Group::Machine);
+    assert_eq!(missing.count(Group::Machine), 1, "{}", shown(&missing));
+}
+
+#[test]
+fn open_projects_is_listed_as_run_only_when_it_ran() {
+    let facts = MachineFacts {
+        open_projects: Some(vec![("project-1".to_string(), "Invoicing".to_string())]),
+        ..MachineFacts::none()
+    };
+    let with_settings = |enabled: bool| {
+        let settings = CheckSettings::shipped().with("graph_edits.enabled", enabled.into());
+        check(&files(&clean()), &facts, &settings)
+    };
+    let off = with_settings(false);
+    assert!(
+        off.machine_checks_ran.is_empty(),
+        "{:?}",
+        off.machine_checks_ran
+    );
+    assert!(
+        off.machine_checks_not_run
+            .contains(&"open-projects".to_string())
+    );
+    let on = with_settings(true);
+    assert_eq!(on.machine_checks_ran, ["open-projects"]);
+    assert!(
+        !on.machine_checks_not_run
+            .contains(&"open-projects".to_string())
+    );
+    // The exclusions are judged only with the installed servers.
+    let exclude_only = MachineFacts {
+        mcp_exclude: Some(vec!["github".to_string()]),
+        ..MachineFacts::none()
+    };
+    assert!(run(&clean(), &exclude_only).machine_checks_ran.is_empty());
+}
+
+#[test]
+fn the_engines_workflow_folders_do_not_change_the_pass() {
+    let texts = with(
+        pulling("my-flow"),
+        &[
+            ("workflows/tools/workflow.toml", MCP_WORKFLOW),
+            ("workflows/tools/work.md", "Look it up.\n"),
+        ],
+    );
+    let before = run(&texts, &MachineFacts::none());
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("profile");
+    std::fs::create_dir_all(profile.join("my-flow")).unwrap();
+    std::fs::write(
+        profile.join("my-flow/workflow.toml"),
+        IMPLEMENT.replace("\"implement\"", "\"my-flow\""),
+    )
+    .unwrap();
+    // Only a profile folder: the rule set's shipped resolver, which other tests of this binary
+    // build, reads the shipped folder alone and stays as it was.
+    let previous = bongos_workflow::landing::resolver_dirs();
+    bongos_workflow::landing::set_resolver_dirs(Some(bongos_workflow_model::LayerDirs {
+        shipped: None,
+        profile: Some(profile),
+        project: None,
+    }));
+    let during = run(&texts, &MachineFacts::none());
+    bongos_workflow::landing::set_resolver_dirs(previous);
+    assert_eq!(before, during);
+    one(&during, "pool-references", "my-flow");
+}
