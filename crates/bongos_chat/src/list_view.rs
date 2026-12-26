@@ -37,16 +37,16 @@ use gpui::{
 };
 use settings::{Settings as _, SettingsStore};
 use ui::{
-    Button, Clickable as _, Color, Icon, IconName, IconSize, Label, LabelCommon as _, LabelSize,
-    DotState, ListItem, ListItemSpacing, StatefulInteractiveElement as _, StatusDot, Toggleable as _, Tooltip, h_flex,
-    v_flex,
+    Button, Clickable as _, Color, DotState, Icon, IconName, IconSize, Label, LabelCommon as _,
+    LabelSize, ListItem, ListItemSpacing, StatefulInteractiveElement as _, StatusDot,
+    Toggleable as _, Tooltip, h_flex, v_flex,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::actions::chat;
-use crate::buffer::activity_of;
 use crate::artifacts_view::{ROW_NOTE, stale_chat};
+use crate::buffer::activity_of;
 use crate::commands::{archive_and_say, ask_rename, open_chat, restore_and_say, toast_on_error};
 use crate::fork::{fork_label, pick_task_and_fork};
 use crate::live_modes::is_open;
@@ -55,8 +55,8 @@ use crate::view_state::{
     ALL_TASKS_KEY, ARCHIVED_EXPANDED_KEY, FILTER_KEY, read, read_flag, write, write_flag,
 };
 use crate::{
-    ChatHealth, ChatHealthEvent, ChatRuntime, ChatRuntimeEvent, ChatState, ChatStoreEvent, ChatsSettings,
-    Health, HealthState,
+    ChatHealth, ChatHealthEvent, ChatRuntime, ChatRuntimeEvent, ChatState, ChatStoreEvent,
+    ChatsSettings, Health, HealthState,
 };
 
 /// What the scope line says while the list shows every task.

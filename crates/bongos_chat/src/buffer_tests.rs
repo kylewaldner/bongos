@@ -24,12 +24,12 @@ use gpui::{
 };
 use settings::{KeymapFile, Settings as _, SettingsStore};
 use tempfile::TempDir;
-use ui::DotState;
 use terminal::{Terminal, TerminalBuilder, terminal_settings::AlternateScroll};
+use ui::DotState;
 use util::paths::PathStyle;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Pane, Workspace};
 
-use crate::buffer::{CHAT_MODE, activity_of, ChatBufferView, FailClose, RUNNING_TURN_REASON};
+use crate::buffer::{CHAT_MODE, ChatBufferView, FailClose, RUNNING_TURN_REASON, activity_of};
 use crate::list_view::{ChatListView, Row};
 use crate::runtime_tests::{set_chat_settings, wait_for, write};
 use crate::{ChatDirs, ChatRuntime, ChatState, ChatStore, ChatsSettings, init_surface};

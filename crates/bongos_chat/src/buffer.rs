@@ -100,9 +100,8 @@ pub(crate) fn activity_of(state: ChatState) -> Activity {
 
 /// The facts of a chat's buffer row, read from the runtime and the store.
 fn facts_of(chat_id: &str, cx: &App) -> (Activity, String) {
-    let state = ChatRuntime::global(cx).map_or(ChatState::Closed, |runtime| {
-        runtime.read(cx).state(chat_id)
-    });
+    let state = ChatRuntime::global(cx)
+        .map_or(ChatState::Closed, |runtime| runtime.read(cx).state(chat_id));
     (activity_of(state), chat_name(chat_id, cx))
 }
 
