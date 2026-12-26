@@ -17,7 +17,7 @@ use workspace::Workspace;
 use crate::commands::{ready, show_toast, submit};
 // Every path into the engine items (`crate::oneoffs::open_location`, ...) keeps working.
 pub use crate::oneoffs_engine::*;
-use crate::opening::ProjectOpening;
+use crate::opening::{ProjectOpenCheck, ProjectOpening};
 use crate::project_repos::open_repos;
 use crate::projects_engine::{create_request, locations_path};
 
@@ -74,8 +74,14 @@ pub(crate) fn new_oneoff(
                 .update(cx, |_, cx| ProjectOpening::opener(cx))
                 .ok()
                 .flatten();
+            let check = workspace
+                .update(cx, |_, cx| ProjectOpenCheck::get(cx))
+                .ok()
+                .flatten();
             let loaded = cx
-                .background_spawn(async move { load_location(location, backup, opener).await })
+                .background_spawn(
+                    async move { load_location(location, backup, opener, check).await },
+                )
                 .await;
             let loaded = match loaded {
                 Ok(loaded) => loaded,

@@ -6,11 +6,14 @@
 pub mod cache_facts;
 pub mod engine_host;
 pub mod person_proof;
+pub mod project_check;
 pub mod reentry;
 pub mod watcher_host;
 
 #[cfg(test)]
 mod engine_host_tests;
+#[cfg(test)]
+mod project_check_tests;
 
 use std::io;
 use std::path::Path;

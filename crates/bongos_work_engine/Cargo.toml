@@ -19,6 +19,7 @@ test-support = []
 anyhow.workspace = true
 bongos_authority.workspace = true
 bongos_confine.workspace = true
+bongos_definitions_check_model.workspace = true
 bongos_forge.workspace = true
 bongos_hosted.workspace = true
 bongos_hosted_model.workspace = true

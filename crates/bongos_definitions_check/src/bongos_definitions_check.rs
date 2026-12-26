@@ -13,6 +13,8 @@ pub use pass::{WORKFLOW_RULE, check};
 pub use rules::rule_set;
 
 #[cfg(test)]
+mod git_load_tests;
+#[cfg(test)]
 mod pass_tests;
 #[cfg(test)]
 mod tests;

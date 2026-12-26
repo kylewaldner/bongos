@@ -341,6 +341,9 @@ pub struct SettingsContent {
     /// lane sizes, timers, variables) kept in a profile of the project.
     pub project_profile: Option<ProjectProfileSettingsContent>,
 
+    /// Settings for the check of a project's definitions when the project opens.
+    pub project_check: Option<ProjectCheckSettingsContent>,
+
     /// Settings for unattended runs: runs that wait out usage limits and environment problems
     /// and carry on without a person.
     pub unattended_runs: Option<UnattendedRunsSettingsContent>,
@@ -2272,6 +2275,18 @@ pub struct HooksSettingsContent {
     ///
     /// Default: 16
     pub output_tail_kb: Option<u64>,
+}
+
+/// Settings for the check of a project's definitions when the project opens.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ProjectCheckSettingsContent {
+    /// Whether a project whose definitions have problems refuses to open. The check is the one
+    /// `bongos-headless project check` runs, and only its problems with the definitions refuse:
+    /// a problem that depends on this machine never does. False opens the project as always.
+    ///
+    /// Default: false
+    pub refuse_at_start: Option<bool>,
 }
 
 /// Settings for project profiles.
