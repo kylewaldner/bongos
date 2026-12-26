@@ -30,6 +30,9 @@ const MAX_RUNS: usize = 1024;
 pub(crate) struct RunNotifier {
     last_seen: HashMap<RunId, RunStatus>,
     order: VecDeque<RunId>,
+    /// The bound, raised past [`MAX_RUNS`] when the engine held more runs than that at load, so
+    /// no baselined run is forgotten and announced again as new.
+    cap: usize,
     baselined: bool,
 }
 
@@ -44,7 +47,8 @@ impl RunNotifier {
     fn record(&mut self, run: &str, status: RunStatus) {
         if self.last_seen.insert(run.to_string(), status).is_none() {
             self.order.push_back(run.to_string());
-            while self.order.len() > MAX_RUNS {
+            let cap = self.cap.max(MAX_RUNS);
+            while self.order.len() > cap {
                 if let Some(oldest) = self.order.pop_front() {
                     self.last_seen.remove(&oldest);
                 }
@@ -55,6 +59,11 @@ impl RunNotifier {
     /// Records the status of each of `runs` the notifier has not seen: the runs the engine holds
     /// after a load or a reload, which announce again and must not notify.
     pub(crate) fn baseline(&mut self, runs: impl IntoIterator<Item = (RunId, RunStatus)>) {
+        let runs: Vec<_> = runs.into_iter().collect();
+        self.cap = self
+            .cap
+            .max(MAX_RUNS)
+            .max(self.last_seen.len() + runs.len());
         for (run, status) in runs {
             if !self.last_seen.contains_key(&run) {
                 self.record(&run, status);
@@ -85,6 +94,7 @@ impl RunNotifier {
                     !own
                 })
                 .collect();
+            self.cap = self.cap.max(others.len() + 1);
             self.baseline(others);
             if in_batch && is_over(status) && !self.last_seen.contains_key(run) {
                 self.record(run, status);
@@ -381,6 +391,46 @@ mod tests {
         h.event("r1", RunStatus::Failed, false, cx);
         h.event("r1", RunStatus::Failed, true, cx);
         assert!(h.delivered(cx).is_empty());
+    }
+
+    #[test]
+    fn more_than_1024_held_runs_all_stay_baselined() {
+        let mut notifier = RunNotifier::default();
+        let held: Vec<_> = (0..1030)
+            .map(|i| (format!("r{i}"), RunStatus::Failed))
+            .collect();
+        let sent = notifier.observe(
+            || held.clone(),
+            "r1029",
+            RunStatus::Failed,
+            || "title".to_string(),
+        );
+        assert!(sent.is_none());
+        for i in 0..1029 {
+            let run = format!("r{i}");
+            assert!(
+                notifier
+                    .changed(&run, RunStatus::Failed, || "title".to_string())
+                    .is_none(),
+                "{run} notified"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reload_batch_with_a_failed_run_sends_nothing_for_it_later() {
+        let mut notifier = RunNotifier::default();
+        let held = vec![
+            ("a".to_string(), RunStatus::Running),
+            ("c".to_string(), RunStatus::Failed),
+        ];
+        let first = notifier.observe(|| held, "a", RunStatus::Running, || "t".to_string());
+        assert!(first.is_none());
+        assert!(
+            notifier
+                .changed("c", RunStatus::Failed, || "t".to_string())
+                .is_none()
+        );
     }
 
     #[test]

@@ -8,17 +8,20 @@ mod notification_settings;
 mod sinks;
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use bongos_notify_model::{BURST_WINDOW, Burst, Decision, Dedupe, Policy, decide};
+use bongos_notify_model::{BURST_WINDOW, Burst, CommandRunner, Decision, Dedupe, Policy, decide};
 pub use bongos_notify_model::{
     Clock, Event, Notification, NotificationSink, Presence, Source, Target, Undelivered,
 };
+use fs::Fs;
+use futures::StreamExt as _;
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task, actions};
-use settings::Settings as _;
+use settings::{Settings as _, update_settings_file};
 
 pub use crate::click::{click_commands, host_click, system_opener};
 pub use crate::notification_settings::NotificationSettings;
@@ -142,17 +145,93 @@ pub fn open_target(target: &Target, cx: &mut App) -> bool {
     false
 }
 
-/// Sets up the notifier with the system's clock and the command chain.
+/// Sets up the notifier with the system's clock and the platform's sink at the head of the
+/// command chain. A click on a notification reaches the main thread through a channel.
 pub fn init(cx: &mut App) {
+    let runner = sinks::process_runner();
+    let on_click = click_channel(runner, cx);
     init_with(
         Arc::new(MonotonicClock(Instant::now())),
-        sinks::default_sink(),
+        sinks::default_sink(on_click),
+        cx,
+    );
+}
+
+/// The callback a sink calls, on any thread, with the target of a clicked notification; each
+/// click is handled on the main thread by [`handle_click`].
+fn click_channel(
+    runner: Arc<dyn CommandRunner>,
+    cx: &mut App,
+) -> Arc<dyn Fn(Target) + Send + Sync> {
+    let (sender, mut receiver) = futures::channel::mpsc::unbounded::<Target>();
+    cx.spawn(async move |cx| {
+        while let Some(target) = receiver.next().await {
+            let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bongos"));
+            let runner = runner.clone();
+            cx.update(|cx| handle_click(target, runner, exe, cx));
+        }
+    })
+    .detach();
+    Arc::new(move |target| {
+        sender.unbounded_send(target).ok();
+    })
+}
+
+/// A click on a notification for `target`. A window opens it itself; a host or detached process
+/// starts the app with the target's URL (or the system's opener) off the main thread.
+pub(crate) fn handle_click(
+    target: Target,
+    runner: Arc<dyn CommandRunner>,
+    exe: PathBuf,
+    cx: &mut App,
+) {
+    match presence(cx) {
+        Presence::Window { .. } => {
+            open_target(&target, cx);
+        }
+        Presence::Host { .. } | Presence::Detached => {
+            cx.background_spawn(async move {
+                host_click(&runner, &exe, system_opener(), &target);
+            })
+            .detach();
+        }
+    }
+}
+
+fn register_actions(cx: &mut App) {
+    cx.on_action(|_: &SendTest, cx| {
+        let sent = send_test(cx);
+        cx.spawn(async move |cx| {
+            let line = match sent.await {
+                Ok(()) => "Test notification sent".to_string(),
+                Err(undelivered) => undelivered.reason(),
+            };
+            cx.update(|cx| echo(&line, cx));
+        })
+        .detach();
+    });
+    cx.on_action(|_: &Toggle, cx| toggle(cx));
+}
+
+/// Flips `notifications.enabled` in the user's settings file and says which way it went.
+fn toggle(cx: &mut App) {
+    let now_on = !policy(cx).enabled;
+    update_settings_file(<dyn Fs>::global(cx), cx, move |content, _| {
+        content.notifications.get_or_insert_default().enabled = Some(now_on);
+    });
+    echo(
+        if now_on {
+            "Notifications on"
+        } else {
+            "Notifications off"
+        },
         cx,
     );
 }
 
 /// Sets up the notifier with the given clock and sink.
 pub fn init_with(clock: Arc<dyn Clock>, sink: Arc<dyn NotificationSink>, cx: &mut App) {
+    register_actions(cx);
     cx.set_global(Notifier {
         clock,
         sink,

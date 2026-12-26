@@ -7,6 +7,7 @@ use theme::SystemAppearance;
 use ui::IntoElement;
 
 mod notifications;
+pub(crate) use notifications::test_notification_status;
 
 use crate::{
     ActionLink, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
@@ -96,6 +97,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         review_page(),
         diagram_page(),
         chats_page(),
+        notifications::notifications_page(cx),
         developer_page(cx),
     ]
 }

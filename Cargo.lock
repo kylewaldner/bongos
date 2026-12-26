@@ -3672,7 +3672,11 @@ dependencies = [
 name = "bongos_notify"
 version = "0.1.0"
 dependencies = [
+ "bongos_notify_linux",
+ "bongos_notify_macos",
  "bongos_notify_model",
+ "fs",
+ "futures 0.3.32",
  "gpui",
  "log",
  "serde_json",
