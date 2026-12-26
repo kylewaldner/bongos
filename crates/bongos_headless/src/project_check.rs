@@ -6,7 +6,7 @@
 //! or state is read; the folder is removed when the command ends, on every path. The settings
 //! values are the shipped ones. `--machine` reads some facts of this machine, read-only, from the
 //! real folders, whose locations are taken before the redirect: the installed project profiles,
-//! the workflow names of the profile (user) layer, the protected locations and the MCP server
+//! the workflow names of the profile layer (the only workflow layer read), the protected locations and the MCP server
 //! names in the agent CLIs' configuration files (never their credentials or tokens).
 //!
 //! It reads the checkout and writes nothing to it. It starts no process and opens no socket or
@@ -161,12 +161,12 @@ fn run(request: &Request, real: Option<&RealDirs>) -> ExitClass {
             return ExitClass::CannotRun;
         }
     };
+    let name = std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.clone());
     let facts = match real {
-        Some(real) => real.machine_facts(checkout),
+        Some(real) => real.machine_facts(&name),
         None => MachineFacts::none(),
     };
     let checked = check(&files, &facts, &settings);
-    let name = std::fs::canonicalize(checkout).unwrap_or_else(|_| checkout.clone());
     let mut problems = load_problems;
     problems.extend(checked.problems);
     let report = Report::new(
@@ -219,6 +219,7 @@ impl RealDirs {
             let slugs: BTreeSet<String> = store
                 .installed()
                 .into_iter()
+                .filter(|installed| installed.manifest.is_ok())
                 .map(|installed| installed.slug)
                 .collect();
             facts.installed_profiles = Some(slugs.into_iter().collect());
