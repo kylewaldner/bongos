@@ -8,7 +8,8 @@
 #   ESC ] 7417 ; bongos ; <nonce> ; <kind> BEL
 #
 # with kind A (prompt start), B;<cwd base64>;<command base64> (a command line
-# was accepted), C (its output starts) and D;<exit status> (it finished). The
+# was accepted), C (its output starts), E (its standard error is on the
+# standard error terminal) and D;<exit status> (it finished). The
 # hooks chain any PROMPT_COMMAND and DEBUG trap the user already has. Nothing
 # else changes: no prompt, option or history setting.
 
@@ -77,8 +78,11 @@ if [ -n "$__bongos_nonce" ] && [ -z "${__bongos_installed-}" ]; then
     }
 
     # Points fd 2 at the standard error terminal, keeping the old fd 2 in a
-    # descriptor bash picks. Does nothing without a path, and leaves fd 2 as it
-    # was when the terminal cannot be opened.
+    # descriptor bash picks, writes the start marker there and prints the E
+    # mark. Does nothing without a path, and leaves fd 2 as it was (with no
+    # marker and no mark) when the terminal cannot be opened. Bongos gives the
+    # command the standard error between the start and end markers, so it does
+    # not depend on when it reads either terminal.
     __bongos_err_start() {
         if [ -z "$__bongos_err_tty" ] || [ -n "${__bongos_err-}" ]; then
             return 0
@@ -90,14 +94,19 @@ if [ -n "$__bongos_nonce" ] && [ -z "${__bongos_installed-}" ]; then
         if ! exec 2>"$__bongos_err_tty"; then
             exec {__bongos_err}>&-
             __bongos_err=
+            return 0
         fi
+        builtin printf '\033]7417;bongos;%s;S\007' "$__bongos_nonce" >&2
+        __bongos_mark E
         return 0
     }
 
-    # Gives fd 2 back before the command end mark, so the prompt and anything
-    # after the mark write to the main terminal again.
+    # Writes the end marker (to the terminal itself: the command may have
+    # moved fd 2) and gives fd 2 back before the command end mark, so the
+    # prompt and anything after the mark write to the main terminal again.
     __bongos_err_end() {
         if [ -n "${__bongos_err-}" ]; then
+            builtin printf '\033]7417;bongos;%s;F\007' "$__bongos_nonce" 2>/dev/null >"$__bongos_err_tty"
             exec 2>&$__bongos_err {__bongos_err}>&-
             __bongos_err=
         fi

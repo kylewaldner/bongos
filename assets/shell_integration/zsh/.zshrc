@@ -27,21 +27,27 @@ if [[ -n $__bongos_nonce ]] && (( ! ${+__bongos_running} )); then
     }
 
     # With a standard error terminal from bongos, each command line runs with
-    # fd 2 there; the old fd 2 waits in a descriptor zsh picks. Nothing changes
-    # without a path or when the terminal cannot be opened.
+    # fd 2 there, between a start and an end marker on it, after an E mark;
+    # the old fd 2 waits in a descriptor zsh picks. Nothing changes without a
+    # path or when the terminal cannot be opened.
     __bongos_err_start() {
         [[ -n $__bongos_err_tty && -z ${__bongos_err-} && -w $__bongos_err_tty ]] || return 0
         exec {__bongos_err}>&2 || { unset __bongos_err; return 0; }
         if ! exec 2>"$__bongos_err_tty"; then
             exec {__bongos_err}>&-
             unset __bongos_err
+            return 0
         fi
+        builtin printf '\033]7417;bongos;%s;S\007' "$__bongos_nonce" >&2
+        __bongos_mark E
         return 0
     }
 
-    # Gives fd 2 back before the command end mark.
+    # Writes the end marker (to the terminal itself: the command may have
+    # moved fd 2) and gives fd 2 back before the command end mark.
     __bongos_err_end() {
         if [[ -n ${__bongos_err-} ]]; then
+            builtin printf '\033]7417;bongos;%s;F\007' "$__bongos_nonce" 2>/dev/null >"$__bongos_err_tty"
             exec 2>&$__bongos_err {__bongos_err}>&-
             unset __bongos_err
         fi

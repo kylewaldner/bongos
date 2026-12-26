@@ -20,6 +20,13 @@ pub enum Mark {
         command: String,
     },
     OutputStart,
+    /// The running command's standard error goes to the terminal's standard
+    /// error stream, where it sits between a [`StderrPiece::Start`] and a
+    /// [`StderrPiece::End`] marker (see [`crate::CaptureStore`]).
+    ///
+    /// [`StderrPiece::Start`]: crate::StderrPiece::Start
+    /// [`StderrPiece::End`]: crate::StderrPiece::End
+    StderrApart,
     CommandEnd {
         /// The exit status, or `None` when the shell did not report one.
         exit: Option<i32>,
@@ -37,6 +44,7 @@ impl fmt::Debug for Mark {
                 .field("command_len", &command.len())
                 .finish(),
             Mark::OutputStart => f.write_str("OutputStart"),
+            Mark::StderrApart => f.write_str("StderrApart"),
             Mark::CommandEnd { exit } => f.debug_struct("CommandEnd").field("exit", exit).finish(),
         }
     }

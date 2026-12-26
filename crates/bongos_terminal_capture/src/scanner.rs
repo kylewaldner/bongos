@@ -21,6 +21,18 @@
 //! * `C`: output start ([`Mark::OutputStart`]).
 //! * `D[;<status>]`: command end ([`Mark::CommandEnd`]). A missing or
 //!   non-numeric status gives `exit: None`.
+//! * `E`: the running command's standard error is on the standard error stream
+//!   ([`Mark::StderrApart`]).
+//!
+//! # Standard error markers
+//!
+//! A shell that moves a command's fd 2 to a terminal of its own writes
+//! `ESC ] 7417 ; bongos ; <nonce> ; S BEL` there right after it moves fd 2, and
+//! `... ; F BEL` right before it gives fd 2 back (and before the `D` mark).
+//! [`StderrScanner`] finds them in the standard error stream; only these two
+//! exact byte strings, with the right nonce and BEL, are markers. Everything
+//! else, a wrong nonce included, is output. On standard output `S` and `F` are
+//! unknown kinds, so plain output.
 //!
 //! # Trust
 //!
@@ -235,6 +247,7 @@ impl Scanner {
         let mark = match kind {
             b"A" => Mark::PromptStart,
             b"C" => Mark::OutputStart,
+            b"E" => Mark::StderrApart,
             b"D" => {
                 let exit = fields
                     .next()
@@ -293,6 +306,7 @@ pub fn encode_mark(nonce: &str, mark: &Mark) -> Vec<u8> {
     match mark {
         Mark::PromptStart => out.extend_from_slice(b";A"),
         Mark::OutputStart => out.extend_from_slice(b";C"),
+        Mark::StderrApart => out.extend_from_slice(b";E"),
         Mark::CommandEnd { exit } => {
             out.extend_from_slice(b";D");
             if let Some(exit) = exit {
@@ -307,6 +321,103 @@ pub fn encode_mark(nonce: &str, mark: &Mark) -> Vec<u8> {
             out.extend_from_slice(STANDARD.encode(command.as_bytes()).as_bytes());
         }
     }
+    out.push(BEL);
+    out
+}
+
+/// A piece of the standard error stream: output, or one of the markers that
+/// bound a command's standard error (see the module docs).
+#[derive(Clone, PartialEq, Eq)]
+pub enum StderrPiece {
+    Output(Vec<u8>),
+    Start,
+    End,
+}
+
+/// Prints the variant and the output length only, never the output.
+impl std::fmt::Debug for StderrPiece {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            StderrPiece::Output(bytes) => write!(f, "Output({} bytes)", bytes.len()),
+            StderrPiece::Start => f.write_str("Start"),
+            StderrPiece::End => f.write_str("End"),
+        }
+    }
+}
+
+/// Splits the standard error stream into output and markers. State persists
+/// across [`StderrScanner::split`] calls, so a marker may be split at any byte
+/// offset; bytes that may still turn out to be a marker are held back (at most
+/// one marker's length) and released in order once they are not one.
+pub struct StderrScanner {
+    start: Vec<u8>,
+    end: Vec<u8>,
+    pending: Vec<u8>,
+}
+
+impl StderrScanner {
+    pub fn new(nonce: &str) -> Self {
+        Self {
+            start: encode_stderr_marker(nonce, &StderrPiece::Start),
+            end: encode_stderr_marker(nonce, &StderrPiece::End),
+            pending: Vec::new(),
+        }
+    }
+
+    /// The pieces of one chunk, in order. Output pieces are never empty.
+    pub fn split(&mut self, bytes: &[u8]) -> Vec<StderrPiece> {
+        let mut pieces = Vec::new();
+        let mut output = Vec::new();
+        for &byte in bytes {
+            self.step(byte, &mut output, &mut pieces);
+        }
+        if !output.is_empty() {
+            pieces.push(StderrPiece::Output(output));
+        }
+        pieces
+    }
+
+    fn step(&mut self, byte: u8, output: &mut Vec<u8>, pieces: &mut Vec<StderrPiece>) {
+        if self.pending.is_empty() && byte != ESC {
+            output.push(byte);
+            return;
+        }
+        self.pending.push(byte);
+        let marker = if self.pending == self.start {
+            Some(StderrPiece::Start)
+        } else if self.pending == self.end {
+            Some(StderrPiece::End)
+        } else {
+            None
+        };
+        if let Some(marker) = marker {
+            if !output.is_empty() {
+                pieces.push(StderrPiece::Output(std::mem::take(output)));
+            }
+            pieces.push(marker);
+            self.pending.clear();
+        } else if !self.start.starts_with(&self.pending) && !self.end.starts_with(&self.pending) {
+            // Not a marker: the first byte is output, and the rest may hold the
+            // ESC of a new one.
+            let held = std::mem::take(&mut self.pending);
+            output.push(held[0]);
+            for &next in &held[1..] {
+                self.step(next, output, pieces);
+            }
+        }
+    }
+}
+
+/// Encodes a standard error marker; [`StderrPiece::Output`] encodes as its bytes.
+pub fn encode_stderr_marker(nonce: &str, piece: &StderrPiece) -> Vec<u8> {
+    let kind: &[u8] = match piece {
+        StderrPiece::Output(bytes) => return bytes.clone(),
+        StderrPiece::Start => b";S",
+        StderrPiece::End => b";F",
+    };
+    let mut out = PREFIX.to_vec();
+    out.extend_from_slice(nonce.as_bytes());
+    out.extend_from_slice(kind);
     out.push(BEL);
     out
 }
@@ -441,6 +552,46 @@ mod tests {
         scanner.feed(Stream::Stdout, &mark(&Mark::OutputStart), &mut store);
         scanner.feed(Stream::Stdout, b"next", &mut store);
         assert_eq!(output(store.running().unwrap()), b"next");
+    }
+
+    /// Joins adjacent output pieces, so splits at different offsets compare equal.
+    fn joined(pieces: Vec<StderrPiece>) -> Vec<StderrPiece> {
+        let mut out: Vec<StderrPiece> = Vec::new();
+        for piece in pieces {
+            match (out.last_mut(), piece) {
+                (Some(StderrPiece::Output(last)), StderrPiece::Output(bytes)) => last.extend(bytes),
+                (_, piece) => out.push(piece),
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn stderr_markers_split_at_every_byte_offset_are_found() {
+        let start = encode_stderr_marker(NONCE, &StderrPiece::Start);
+        let end = encode_stderr_marker(NONCE, &StderrPiece::End);
+        let wrong = encode_stderr_marker("other", &StderrPiece::Start);
+        let mut bytes = b"\x1bx".to_vec();
+        bytes.extend(&start);
+        bytes.extend_from_slice(b"err\x1b");
+        bytes.extend(&wrong);
+        bytes.extend(&end);
+        bytes.extend_from_slice(b"after");
+        let mut middle = b"err\x1b".to_vec();
+        middle.extend(&wrong);
+        let expected = vec![
+            StderrPiece::Output(b"\x1bx".to_vec()),
+            StderrPiece::Start,
+            StderrPiece::Output(middle),
+            StderrPiece::End,
+            StderrPiece::Output(b"after".to_vec()),
+        ];
+        for split in 0..=bytes.len() {
+            let mut scanner = StderrScanner::new(NONCE);
+            let mut pieces = scanner.split(&bytes[..split]);
+            pieces.extend(scanner.split(&bytes[split..]));
+            assert_eq!(joined(pieces), expected, "split {split}");
+        }
     }
 
     #[test]
