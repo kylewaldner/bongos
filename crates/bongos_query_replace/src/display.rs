@@ -5,6 +5,7 @@
 
 use std::ops::Range;
 
+use bongos_search_backend::{Cancel, scan};
 use editor::{Editor, HighlightKey};
 use gpui::Context;
 use language::Point;
@@ -62,7 +63,10 @@ pub fn highlight(editor: &mut Editor, shown: Shown, cx: &mut Context<Editor>) {
 
     let mut entries: Vec<(Range<Anchor>, Kind)> = Vec::new();
     if start <= end {
-        for range in bongos_isearch::in_range(&snapshot, shown.query, start..end) {
+        let matches =
+            scan(&snapshot, shown.query, start..end, None, &Cancel::new()).unwrap_or_default();
+        for found in matches.ranges {
+            let range = snapshot.anchor_after(found.start)..snapshot.anchor_before(found.end);
             let at = offsets(&range);
             if replacement
                 .as_ref()
