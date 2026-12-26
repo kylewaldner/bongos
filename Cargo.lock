@@ -3956,12 +3956,15 @@ dependencies = [
  "fs",
  "gpui",
  "log",
+ "menu",
  "paths",
  "project",
  "settings",
+ "tempfile",
  "theme",
  "theme_settings",
  "ui",
+ "util",
  "workspace",
 ]
 
