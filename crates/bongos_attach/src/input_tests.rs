@@ -54,6 +54,17 @@ fn sized(id: &'static str) -> gpui::Stateful<gpui::Div> {
     div().id(id).w(px(CELL)).h(px(CELL))
 }
 
+impl ProbeView {
+    /// A probe view with nothing focused.
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
+        Self {
+            seen: Rc::default(),
+            focus: cx.focus_handle(),
+            panes: [cx.focus_handle(), cx.focus_handle()],
+        }
+    }
+}
+
 impl Render for ProbeView {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let seen = self.seen.clone();
@@ -387,6 +398,61 @@ async fn the_default_window_is_the_active_one_else_the_first(cx: &mut TestAppCon
     assert!(marked(cx, window));
 }
 
+/// An action that cannot be built without its field.
+#[derive(
+    Clone, PartialEq, serde::Deserialize, gpui::private::schemars::JsonSchema, gpui::Action,
+)]
+#[action(namespace = attach_input_test)]
+#[schemars(crate = "gpui::private::schemars")]
+struct NeedsField {
+    field: u32,
+}
+
+const PROBE: &str = "attach_input_test::Probe";
+
+/// Lets exactly the names in `allowed` run.
+fn allowing(allowed: &'static [&'static str]) -> impl FnOnce(&str, &App) -> Result<String, String> {
+    move |name, _| {
+        allowed
+            .contains(&name)
+            .then(|| name.to_string())
+            .ok_or_else(|| allowlist::refusal(name))
+    }
+}
+
+async fn run_allowing(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    name: &str,
+    allowed: &'static [&'static str],
+) -> ToolOutcome {
+    let input = json!({ "name": name, "window": id(window) });
+    let outcome = cx
+        .update(|cx| run_command_with(input, allowing(allowed), cx))
+        .await;
+    cx.run_until_parked();
+    outcome
+}
+
+#[gpui::test]
+async fn a_command_runs_as_agent_input_until_a_person_presses_a_key(cx: &mut TestAppContext) {
+    bind_probe_keys(cx);
+    let (window, seen) = open_probe(cx);
+    assert!(!marked(cx, window));
+
+    let outcome = run_allowing(cx, window, PROBE, &[PROBE]).await;
+    assert_eq!(text_of(&outcome), format!("ran {PROBE}"));
+    assert_eq!(seen.borrow().probes, vec![(true, true)]);
+    assert!(!AgentInput::active(), "the guard was dropped");
+    assert!(marked(cx, window));
+    assert!(refused(cx, window), "the mark outlives the call");
+
+    person_presses_a_key(cx, window);
+    assert!(!refused(cx, window));
+    cx.simulate_keystrokes(window, "ctrl-x p");
+    assert_eq!(seen.borrow().probes.last(), Some(&(false, false)));
+}
+
 #[gpui::test]
 async fn a_click_focuses_the_pane_under_it(cx: &mut TestAppContext) {
     let (window, seen) = open_probe(cx);
@@ -646,6 +712,77 @@ async fn the_mark_of_a_click_or_scroll_lasts_until_a_person_presses_a_key(cx: &m
     );
     cx.run_until_parked();
     assert_eq!(seen.borrow().probes.last(), Some(&(false, false)));
+}
+
+#[gpui::test]
+async fn forbidden_and_unknown_commands_are_refused_by_name(cx: &mut TestAppContext) {
+    let (window, seen) = open_probe(cx);
+    for name in [
+        "approvals::Approve",
+        "attach_input_test::NoSuchCommand",
+        PROBE,
+    ] {
+        let input = json!({ "name": name, "window": id(window) });
+        let error = cx.update(|cx| run_command(input, cx)).await.unwrap_err();
+        assert_eq!(error, allowlist::refusal(name));
+        assert!(error.contains(name), "{error}");
+    }
+    cx.run_until_parked();
+    assert!(seen.borrow().probes.is_empty());
+    assert!(!marked(cx, window), "nothing ran, so nothing was marked");
+}
+
+#[gpui::test]
+async fn the_command_list_is_the_runnable_allowlist_with_palette_text(cx: &mut TestAppContext) {
+    let outcome = cx.update(|cx| commands(json!({}), cx)).await;
+    let listed: AttachCommandsOutput = serde_json::from_str(&text_of(&outcome)).unwrap();
+    let expected = cx.update(|cx| allowlist::runnable(cx.all_action_names().iter().copied()));
+    assert!(
+        expected.contains(&"pane::SplitDown"),
+        "the workspace's actions are registered in the test app: {expected:?}"
+    );
+    assert_eq!(
+        listed
+            .commands
+            .iter()
+            .map(|entry| entry.name.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for entry in &listed.commands {
+        assert_eq!(entry.text, palette_text(&entry.name));
+    }
+}
+
+#[test]
+fn palette_text_is_the_command_palette_s() {
+    assert_eq!(palette_text("pane::SplitDown"), "pane: split down");
+    assert_eq!(palette_text("file_finder::Toggle"), "file finder: toggle");
+    assert_eq!(
+        palette_text("workspace::ActivateNextPane"),
+        "workspace: activate next pane"
+    );
+    assert_eq!(palette_text("x::OpenHTMLFile"), "x: open HTML file");
+    assert_eq!(palette_text("Toggle"), "toggle");
+}
+
+#[gpui::test]
+async fn a_command_that_cannot_be_built_answers_the_build_error(cx: &mut TestAppContext) {
+    let (window, _) = open_probe(cx);
+    for name in [
+        "attach_input_test::NeedsField",
+        "attach_input_test::NotRegistered",
+    ] {
+        let expected = cx.update(|cx| cx.build_action(name, None).err().unwrap().to_string());
+        let names: &'static [&'static str] = &[
+            "attach_input_test::NeedsField",
+            "attach_input_test::NotRegistered",
+        ];
+        let error = run_allowing(cx, window, name, names).await.unwrap_err();
+        assert_eq!(error, expected);
+        assert!(error.contains(name), "{error}");
+    }
+    assert!(!marked(cx, window), "nothing ran, so nothing was marked");
 }
 
 #[gpui::test]
