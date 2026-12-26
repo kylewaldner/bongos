@@ -1,6 +1,6 @@
 //! Tests of the Lanes view and its surfaces: a header and an idle reason, a client
-//! window that reads the lanes from the store before any event, one notification per gate, and the
-//! point moving focus into a registered section.
+//! window that reads the lanes from the store before any event, one notification per gate through
+//! `bongos_notify`, and the point moving focus into a registered section.
 
 use std::collections::BTreeMap;
 use std::rc::Rc;
@@ -12,7 +12,9 @@ use bongos_lanes_model::{
     DryRun, JobRecord, LaneId, LaneState, LanesState, PickOutcome, RunSubject, TaskId, WaitReason,
     Waiting,
 };
-use bongos_project_repo::{Git, Location, ProjectRepo, StateEvent, StateHandle, StateStore};
+use bongos_project_repo::{
+    Git, Location, ProjectRepo, StateEvent, StateHandle, StateStore, StateWriter,
+};
 use bongos_workflow_model::record::NodeKey;
 use gpui::{
     App, AppContext as _, Entity, KeyBinding, Stateful, Task, TestAppContext, VisualTestContext,
@@ -27,11 +29,13 @@ use crate::lanes_view::{
     LanesSource, LanesView, LanesViewSection, LanesViewSections, PointRow, SectionActions,
     SectionCommand, StoreLanes, show_lanes_view,
 };
-use bongos_lanes::notify::{DesktopSink, GateNotifier};
+use bongos_lanes::notify::NOTIFIED_PREFIX;
 use bongos_lanes::test_support::{SINCE, lanes_state, writer};
-use bongos_lanes::write_state;
 use bongos_lanes::{DispatcherPhase, LaneStatus, LanesStatus};
-use bongos_lanes::{LanesSettings, notify_open_gates};
+use bongos_lanes::{LANE_PREFIX, LANES_NAMESPACE, write_state};
+use bongos_lanes::{LanesSettings, notify_open_gates, record_open_gates};
+use bongos_notify::{NotificationSettings, Presence, Target};
+use bongos_notify_model::{BURST_WINDOW, FakeClock, FakeSink, Policy, Undelivered};
 
 fn lane_status(index: u32, state: LaneState) -> LaneStatus {
     LaneStatus {
@@ -193,56 +197,297 @@ async fn a_client_window_shows_the_lanes_from_the_store_before_any_event(cx: &mu
     });
 }
 
-#[derive(Default)]
-struct FakeSink(Mutex<Vec<(String, String)>>);
+/// The notifier of lane gate notifications over a fake clock and sink.
+struct Notifications {
+    clock: FakeClock,
+    sink: FakeSink,
+}
 
-impl DesktopSink for FakeSink {
-    fn notify(&self, title: &str, body: &str) {
-        self.0
-            .lock()
-            .unwrap()
-            .push((title.to_string(), body.to_string()));
+impl Notifications {
+    /// Lets the open burst close and its notification go out.
+    fn settle(&self, cx: &mut TestAppContext) {
+        self.clock.advance(BURST_WINDOW);
+        cx.executor().advance_clock(BURST_WINDOW);
+        cx.run_until_parked();
+    }
+
+    /// The title and body of each notification delivered.
+    fn delivered(&self) -> Vec<(String, String)> {
+        self.sink
+            .delivered()
+            .iter()
+            .map(|n| (n.title().to_string(), n.body().to_string()))
+            .collect()
     }
 }
 
-#[test]
-fn a_gate_notifies_once_and_only_when_enabled_and_no_client_is_attached() {
-    let root = TempDir::new().unwrap();
-    let writer = writer(&root);
-    let mut state: LanesState = lanes_state();
-    let lane = state.lanes.get_mut(&LaneId::new("build", 1)).unwrap();
-    lane.job = Some(JobRecord {
-        run_id: "run-lane".to_string(),
-        subject: RunSubject::Task(TaskId::new("leaf")),
-        workflow: "build".to_string(),
-        started: SINCE.to_string(),
-        definition_commit: None,
-        extension: None,
+/// Lane gate notifications decided by `policy`, delivered to a fresh fake sink.
+fn notifications(policy: Policy, cx: &mut TestAppContext) -> Notifications {
+    cx.update(|cx| {
+        if !cx.has_global::<SettingsStore>() {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+        }
+        NotificationSettings::override_global(NotificationSettings { policy }, cx);
     });
-    writer.transact(|tx| write_state(tx, &state)).unwrap();
-    let sink = Arc::new(FakeSink::default());
-    let notifier = GateNotifier::new(sink.clone());
-    let mut gates = BTreeMap::new();
-    gates.insert(NodeKey::new("merge", 1), "Merge Usage events?".to_string());
-    let notify = |run: &str, enabled: bool, attached: bool| {
-        notify_open_gates(&notifier, &writer, run, &gates, enabled, attached, SINCE).unwrap()
-    };
+    restart(cx)
+}
 
-    assert_eq!(notify("run-lane", false, false), 0, "notifications are off");
+/// A fresh notifier over the same settings and store, as after a restart: nothing seen yet.
+fn restart(cx: &mut TestAppContext) -> Notifications {
+    let clock = FakeClock::new();
+    let sink = FakeSink::new();
+    cx.update(|cx| {
+        bongos_notify::init_with(Arc::new(clock.clone()), Arc::new(sink.clone()), cx)
+    });
+    Notifications { clock, sink }
+}
+
+fn gates_on() -> Policy {
+    Policy {
+        enabled: true,
+        lane_gates: true,
+        ..Policy::default()
+    }
+}
+
+fn set_presence(presence: Presence, cx: &mut TestAppContext) {
+    cx.update(|cx| bongos_notify::set_presence_provider(cx, Box::new(move |_| presence)));
+}
+
+/// A store where lane `build-1` runs `run-lane`.
+fn lane_run(root: &TempDir) -> Arc<StateWriter> {
+    let writer = writer(root);
+    writer
+        .transact(|tx| write_state(tx, &lanes_state()))
+        .unwrap();
+    writer
+}
+
+fn merge_gate() -> BTreeMap<NodeKey, String> {
+    [(NodeKey::new("merge", 1), "Merge Usage events?".to_string())].into()
+}
+
+/// The gate records of the lanes namespace.
+fn recorded(writer: &StateWriter) -> Vec<String> {
+    writer
+        .read(|read| {
+            Ok(read
+                .kv(LANES_NAMESPACE)
+                .scan(NOTIFIED_PREFIX)?
+                .into_iter()
+                .map(|(key, _)| key)
+                .collect())
+        })
+        .unwrap()
+}
+
+fn notify(
+    writer: &StateWriter,
+    run: &str,
+    gates: &BTreeMap<NodeKey, String>,
+    cx: &mut TestAppContext,
+) -> usize {
+    cx.update(|cx| notify_open_gates(writer, run, gates, SINCE, cx).unwrap())
+}
+
+fn merge_delivered() -> Vec<(String, String)> {
+    vec![(
+        "build-1 needs you".to_string(),
+        "Merge Usage events?".to_string(),
+    )]
+}
+
+#[gpui::test]
+fn a_gate_notifies_once_across_two_events_and_a_restart(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    let first = notifications(gates_on(), cx);
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 1);
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 0);
+    assert_eq!(notify(&writer, "other-run", &merge_gate(), cx), 0, "not a lane's run");
+    first.settle(cx);
+    assert_eq!(first.delivered(), merge_delivered());
+    let notification = &first.sink.delivered()[0];
     assert_eq!(
-        notify("run-lane", true, true),
-        0,
-        "a window client is attached"
+        notification.target(),
+        Some(&Target::Gate {
+            run: "run-lane".to_string(),
+            node: "merge#1".to_string(),
+        })
     );
-    assert_eq!(notify("other-run", true, false), 0, "not a lane's run");
-    assert_eq!(notify("run-lane", true, false), 1);
+
+    // A restart forgets what the notifier saw; the store still has the record.
+    let second = restart(cx);
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 0);
+    second.settle(cx);
+    assert!(second.delivered().is_empty());
+    assert_eq!(recorded(&writer), ["notified/run-lane/merge#1"]);
+}
+
+#[gpui::test]
+fn a_window_process_delivers_a_gate_while_unfocused(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    let notifications = notifications(gates_on(), cx);
+    set_presence(Presence::Window { focused: false }, cx);
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 1);
+    notifications.settle(cx);
+    assert_eq!(notifications.delivered(), merge_delivered());
+}
+
+#[gpui::test]
+fn a_host_with_a_window_client_forwards_the_gate_and_records_it(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    let notifications = notifications(gates_on(), cx);
+    set_presence(Presence::Host { window_clients: 1 }, cx);
+    let forwarded = Rc::new(std::cell::RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let forwarded = forwarded.clone();
+        bongos_notify::set_forwarder(
+            cx,
+            Box::new(move |event, _| forwarded.borrow_mut().push(event)),
+        );
+    });
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 1);
+    notifications.settle(cx);
+    assert!(notifications.delivered().is_empty(), "the window shows it");
+    let forwarded = forwarded.borrow();
+    assert_eq!(forwarded.len(), 1);
+    assert_eq!(forwarded[0].key, "gate:run-lane/merge#1");
+    assert_eq!(forwarded[0].title, "build-1 needs you");
+    assert_eq!(recorded(&writer), ["notified/run-lane/merge#1"]);
+}
+
+#[gpui::test]
+fn the_master_switch_off_sends_and_records_nothing(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    let off = notifications(
+        Policy {
+            enabled: false,
+            lane_gates: true,
+            ..Policy::default()
+        },
+        cx,
+    );
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 0);
+    off.settle(cx);
+    assert!(off.delivered().is_empty());
+    assert!(recorded(&writer).is_empty());
+
+    // Lane gates off alone does the same; turned on later, the gate still notifies.
+    let gates_off = notifications(
+        Policy {
+            enabled: true,
+            lane_gates: false,
+            ..Policy::default()
+        },
+        cx,
+    );
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 0);
+    gates_off.settle(cx);
+    assert!(recorded(&writer).is_empty());
+    let on = notifications(gates_on(), cx);
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 1);
+    on.settle(cx);
+    assert_eq!(on.delivered(), merge_delivered());
+}
+
+#[gpui::test]
+fn a_command_line_client_attached_does_not_swallow_a_gate(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    let notifications = notifications(gates_on(), cx);
+    // The host with a command-line request connected counts no window client.
+    set_presence(Presence::Host { window_clients: 0 }, cx);
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 1);
+    notifications.settle(cx);
+    assert_eq!(notifications.delivered(), merge_delivered());
+}
+
+#[gpui::test]
+fn a_failed_transaction_sends_nothing(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    // A lane record that does not read makes the transaction fail.
+    writer
+        .transact(|tx| {
+            tx.kv(LANES_NAMESPACE).put(
+                &format!("{LANE_PREFIX}broken-1"),
+                toml::Value::String("not a lane".to_string()),
+            )
+        })
+        .unwrap();
+    let notifications = notifications(gates_on(), cx);
+    let result = cx.update(|cx| notify_open_gates(&writer, "run-lane", &merge_gate(), SINCE, cx));
+    assert!(result.is_err());
+    notifications.settle(cx);
+    assert!(notifications.delivered().is_empty());
+    assert!(recorded(&writer).is_empty());
+}
+
+#[gpui::test]
+fn a_failed_send_keeps_the_record_and_does_not_repeat(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    let failing = notifications(gates_on(), cx);
+    failing.sink.fail_with(Some(Undelivered::NoDaemon));
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 1);
+    failing.settle(cx);
+    assert!(failing.delivered().is_empty());
+    assert_eq!(recorded(&writer), ["notified/run-lane/merge#1"]);
+
+    let working = restart(cx);
+    assert_eq!(notify(&writer, "run-lane", &merge_gate(), cx), 0);
+    working.settle(cx);
+    assert!(working.delivered().is_empty());
+}
+
+#[gpui::test]
+fn with_no_gate_records_each_open_gate_notifies_once(cx: &mut TestAppContext) {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    assert!(recorded(&writer).is_empty());
+    let notifications = notifications(gates_on(), cx);
+    let mut gates = merge_gate();
+    gates.insert(NodeKey::new("deploy", 1), "Deploy now?".to_string());
+    assert_eq!(notify(&writer, "run-lane", &gates, cx), 2);
+    assert_eq!(notify(&writer, "run-lane", &gates, cx), 0);
+    notifications.settle(cx);
+    // The two gates of one burst go out as one notification.
     assert_eq!(
-        notify("run-lane", true, false),
-        0,
-        "the gate notified already"
+        notifications.delivered(),
+        [("bongos".to_string(), "2 lanes need you".to_string())]
     );
-    assert_eq!(sink.0.lock().unwrap().len(), 1);
-    assert_eq!(sink.0.lock().unwrap()[0].0, "build-1 needs you");
+    assert_eq!(
+        recorded(&writer),
+        ["notified/run-lane/deploy#1", "notified/run-lane/merge#1"]
+    );
+}
+
+#[test]
+fn two_events_at_once_for_one_gate_record_it_once() {
+    let root = TempDir::new().unwrap();
+    let writer = lane_run(&root);
+    let gates = merge_gate();
+    let start = std::sync::Barrier::new(2);
+    let counts: Vec<usize> = std::thread::scope(|scope| {
+        let events: Vec<_> = (0..2)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    record_open_gates(&writer, "run-lane", &gates, SINCE)
+                        .unwrap()
+                        .len()
+                })
+            })
+            .collect();
+        events.into_iter().map(|event| event.join().unwrap()).collect()
+    });
+    assert_eq!(counts.iter().sum::<usize>(), 1, "{counts:?}");
+    assert_eq!(recorded(&writer), ["notified/run-lane/merge#1"]);
 }
 
 actions!(lanes_view_test, [Poke]);

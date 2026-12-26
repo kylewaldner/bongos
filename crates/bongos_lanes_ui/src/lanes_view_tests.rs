@@ -3,7 +3,7 @@
 //! notification.
 
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use bongos_lanes_model::{
     Author, EdgeKind, JobRecord, LaneId, LaneRecord, LaneState, LanesState, OpenTodo, OwnerRecord,
@@ -16,7 +16,7 @@ use tempfile::TempDir;
 
 use bongos_lanes::PickExtension;
 use bongos_lanes::WaitTextFormatters;
-use bongos_lanes::notify::{DesktopSink, GateNotifier};
+use bongos_lanes::notify::record_gate;
 use bongos_lanes::test_support::{SINCE, writer};
 use bongos_lanes::{DispatcherPhase, LaneStatus, LanesStatus};
 use bongos_lanes::{DryRunInputs, dry_run_buffer, dry_run_text, idle_reasons};
@@ -453,51 +453,45 @@ fn the_summary_lists_the_table_sections_and_the_handover_note(cx: &mut TestAppCo
     });
 }
 
-#[derive(Default)]
-struct FakeSink(Mutex<Vec<(String, String)>>);
-
-impl DesktopSink for FakeSink {
-    fn notify(&self, title: &str, body: &str) {
-        self.0
-            .lock()
+#[test]
+fn a_gate_is_recorded_exactly_once() {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let record = |run: &str, node: &str| {
+        writer
+            .transact(|tx| record_gate(tx, run, node, "build-2", "needs you", SINCE))
             .unwrap()
-            .push((title.to_string(), body.to_string()));
-    }
-}
-
-#[test]
-fn a_gate_notifies_exactly_once() {
-    let root = TempDir::new().unwrap();
-    let writer = writer(&root);
-    let sink = Arc::new(FakeSink::default());
-    let notifier = GateNotifier::new(sink.clone());
-    let notify = |run: &str, node: &str| {
-        let pending = writer
-            .transact(|tx| notifier.notify_gate(tx, run, node, "build-2", "needs you", SINCE))
-            .unwrap();
-        pending.inspect(|pending| notifier.send(pending)).is_some()
     };
-    assert!(notify("run-1", "merge"));
-    assert!(!notify("run-1", "merge"));
-    assert!(!notify("run-1", "merge"));
-    assert!(notify("run-1", "deploy"));
-    assert!(notify("run-2", "merge"));
-    assert_eq!(sink.0.lock().unwrap().len(), 3);
+    let first = record("run-1", "merge").expect("the first event records the gate");
+    assert_eq!(first.key, "gate:run-1/merge");
+    assert_eq!(first.source, bongos_notify::Source::LaneGates);
+    assert_eq!(
+        first.target,
+        Some(bongos_notify::Target::Gate {
+            run: "run-1".to_string(),
+            node: "merge".to_string(),
+        })
+    );
+    assert!(record("run-1", "merge").is_none());
+    assert!(record("run-1", "merge").is_none());
+    assert!(record("run-1", "deploy").is_some());
+    assert!(record("run-2", "merge").is_some());
 }
 
 #[test]
-fn a_gate_sends_nothing_when_its_transaction_fails() {
+fn a_gate_records_nothing_when_its_transaction_fails() {
     let root = TempDir::new().unwrap();
     let writer = writer(&root);
-    let sink = Arc::new(FakeSink::default());
-    let notifier = GateNotifier::new(sink.clone());
     let result = writer.transact::<()>(|tx| {
-        let pending = notifier.notify_gate(tx, "run-1", "merge", "build-2", "needs you", SINCE)?;
+        let pending = record_gate(tx, "run-1", "merge", "build-2", "needs you", SINCE)?;
         assert!(pending.is_some());
         anyhow::bail!("the transaction fails after the gate was recorded")
     });
     assert!(result.is_err());
-    assert!(sink.0.lock().unwrap().is_empty());
+    let again = writer
+        .transact(|tx| record_gate(tx, "run-1", "merge", "build-2", "needs you", SINCE))
+        .unwrap();
+    assert!(again.is_some(), "the rolled-back record is gone");
 }
 
 const SHIP_FLOW: &str = r#"
