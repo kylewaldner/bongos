@@ -7,9 +7,9 @@ use bongos_buffers_core::{
 };
 use bongos_buffers_model::{BufferId, ModeName};
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Window, div,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, KeyContext, ParentElement as _, Render, SharedString, Styled as _, Subscription,
+    Window, div,
 };
 use util::ResultExt as _;
 use workspace::item::{Item, ItemHandle};

@@ -42,7 +42,7 @@ pub struct Open {
 pub fn init(cx: &mut App) {
     view::register_mode(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
-        workspace.register_action(|workspace, action: &Open, window, cx| {
+        workspace.register_action(|_workspace, action: &Open, window, cx| {
             let filter = action.filter.clone();
             let workspace = cx.entity();
             // Showing a buffer updates the workspace, so it waits for this update to end.
