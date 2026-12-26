@@ -1,7 +1,7 @@
 //! What a clicked desktop notification runs: this app with the target's URL, or the system's
 //! opener when the app cannot be started.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bongos_notify_model::{CommandRunner, Target};
@@ -40,7 +40,24 @@ fn run(
     command: &[String],
 ) -> Result<(), bongos_notify_model::CommandError> {
     let (program, args) = command.split_first().expect("a command has a program");
-    runner.run(program, args)
+    runner.spawn_detached(program, args)
+}
+
+/// The binary a click starts. The headless host cannot show a window, so beside it a GUI binary
+/// is looked for; with none found the system opener is used.
+pub fn gui_binary(exe: &Path, opener: &str, exists: impl Fn(&Path) -> bool) -> PathBuf {
+    let headless = exe
+        .file_stem()
+        .is_some_and(|stem| stem == "bongos-headless");
+    if !headless {
+        return exe.to_path_buf();
+    }
+    let sibling = exe.with_file_name(format!("bongos{}", std::env::consts::EXE_SUFFIX));
+    if exists(&sibling) {
+        sibling
+    } else {
+        PathBuf::from(opener)
+    }
 }
 
 #[cfg(test)]

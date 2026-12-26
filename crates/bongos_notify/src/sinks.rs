@@ -29,6 +29,29 @@ impl CommandRunner for ProcessRunner {
             )))
         }
     }
+
+    // Never waits and holds no pipes, so a click that starts the whole app does not hold it as a
+    // piped child. A thread reaps the child once it exits.
+    #[allow(clippy::disallowed_methods)]
+    fn spawn_detached(&self, program: &str, args: &[String]) -> Result<(), CommandError> {
+        let mut child = std::process::Command::new(program)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map_err(|error| match error.kind() {
+                std::io::ErrorKind::NotFound => CommandError::NotFound,
+                _ => CommandError::Other(format!("{program}: {error}")),
+            })?;
+        std::thread::Builder::new()
+            .name("notify-click-reaper".into())
+            .spawn(move || {
+                child.wait().ok();
+            })
+            .ok();
+        Ok(())
+    }
 }
 
 /// The runner of the app's commands, which a click also uses.
