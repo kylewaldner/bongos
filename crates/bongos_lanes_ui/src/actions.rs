@@ -1224,6 +1224,64 @@ fn open_run_record(
     .detach();
 }
 
+/// Shows run `run`: its view when the engine has the run (driven here, or read from the records of
+/// the process that drives it); its record on disk otherwise.
+fn show_run(
+    workspace: &mut Workspace,
+    run: &str,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let engine = cx
+        .try_global::<bongos_workflow::WorkflowEngine>()
+        .filter(|engine| engine.lifecycle().shown_record(run).is_some())
+        .cloned();
+    match engine {
+        Some(engine) => {
+            bongos_workflow_ui::run_view::show(engine, run.to_string(), workspace, window, cx)
+        }
+        None => open_run_record(workspace, run, window, cx),
+    }
+}
+
+/// Opens the gate a lane gate notification names, as `enter` on a lane's run in the lanes view
+/// does, in the active window (else the first one): the run is shown and, when its view opened,
+/// the gate's box is selected. False for any other target, or when no window is open.
+pub fn open_gate_notification(target: &bongos_notify::Target, cx: &mut App) -> bool {
+    let bongos_notify::Target::Gate { run, node } = target else {
+        return false;
+    };
+    let window = cx
+        .active_window()
+        .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+        });
+    let Some(window) = window else {
+        return false;
+    };
+    let key = node.parse::<bongos_workflow_model::record::NodeKey>().ok();
+    window
+        .update(cx, |multi, window, cx| {
+            window.activate_window();
+            multi.workspace().update(cx, |workspace, cx| {
+                show_run(workspace, run, window, cx);
+                let Some(key) = key else {
+                    return;
+                };
+                let view = workspace
+                    .items_of_type::<bongos_workflow_ui::run_view::RunView>(cx)
+                    .find(|view| view.read(cx).run() == run);
+                if let Some(view) = view {
+                    view.update(cx, |view, cx| view.select((key.node, key.branch), cx));
+                }
+            });
+        })
+        .is_ok()
+}
+
 /// Carries out what a key of the view asked for: a command on a lane goes to the writer, the dry
 /// run opens its buffer, a task is focused and a run is shown (its record when it is not loaded).
 pub(crate) fn carry_out_view_command(
@@ -1243,18 +1301,7 @@ pub(crate) fn carry_out_view_command(
             return;
         }
         LanesViewCommand::OpenRun(run) => {
-            // The run's view when the engine has the run (driven here, or read from the records
-            // of the process that drives it); its record on disk otherwise.
-            let engine = cx
-                .try_global::<bongos_workflow::WorkflowEngine>()
-                .filter(|engine| engine.lifecycle().shown_record(run).is_some())
-                .cloned();
-            match engine {
-                Some(engine) => {
-                    bongos_workflow_ui::run_view::show(engine, run.clone(), workspace, window, cx)
-                }
-                None => open_run_record(workspace, run, window, cx),
-            }
+            show_run(workspace, run, window, cx);
             return;
         }
         LanesViewCommand::Section(crate::lanes_view::SectionCommand::OpenRun(run)) => {
