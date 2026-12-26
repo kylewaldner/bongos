@@ -3953,6 +3953,7 @@ dependencies = [
  "bongos_work",
  "bongos_work_engine",
  "bongos_work_model",
+ "db",
  "editor",
  "fs",
  "gpui",

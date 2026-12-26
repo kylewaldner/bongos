@@ -15,7 +15,7 @@ use bongos_project_view_model::{
 use bongos_work::graph::{Key, activate_task, render_line};
 use bongos_work::{
     RepositorySource, WorkStore, add_repository_then, attach_repository, detach_repository, pick,
-    project, set_task_at_point_provider, task_at_point,
+    project, set_task_at_point_provider,
 };
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
@@ -228,19 +228,15 @@ impl ProjectView {
             self.repo_probe = Task::ready(());
             return;
         };
-        let known: Vec<(String, PathBuf)> = RepositorySource::all(cx)
-            .iter()
-            .filter(|repository| repository.has_path())
-            .map(|repository| (repository.name.clone(), expand_home(&repository.path)))
-            .collect();
+        let known = crate::code::known_repositories(cx);
         self.repo_probe = cx.spawn(async move |this, cx| {
             let rows = cx
                 .background_spawn(async move {
                     repository_rows(&project, &tree, &[], &|name| {
                         known
                             .iter()
-                            .find(|(known, _)| known == name)
-                            .map(|(_, path)| path.clone())
+                            .find(|repo| repo.name == name)
+                            .map(|repo| repo.path.clone())
                     })
                 })
                 .await;
@@ -543,7 +539,7 @@ const ADD_NEW: &str = "Add a new repository...";
 const FIX_IN_SETTINGS: &str = "fix it in Settings > Work > Repositories";
 
 /// `path` with a leading `~` taken as the home directory.
-fn expand_home(path: &str) -> PathBuf {
+pub(crate) fn expand_home(path: &str) -> PathBuf {
     let path = path.trim();
     match path.strip_prefix('~') {
         Some("") => util::paths::home_dir().clone(),
@@ -555,7 +551,7 @@ fn expand_home(path: &str) -> PathBuf {
 }
 
 /// The text of a problem row, `None` for a good one.
-fn problem_text(name: &str, path: Option<&Path>, problem: Problem) -> Option<String> {
+pub(crate) fn problem_text(name: &str, path: Option<&Path>, problem: Problem) -> Option<String> {
     let shown = path
         .map(|path| path.display().to_string())
         .unwrap_or_default();
@@ -725,34 +721,15 @@ pub fn project_view_of(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Project
     item.act_as::<ProjectView>(cx)
 }
 
-/// The slug of the project `project::View` acts on: the project of the active project view, else
-/// the project that holds the task at point.
-fn project_at_point(workspace: &Workspace, window: &Window, cx: &App) -> Option<String> {
-    if let Some(view) = workspace.active_item_as::<ProjectView>(cx) {
-        return Some(view.read(cx).model.read(cx).slug().to_string());
-    }
-    let id = task_at_point(workspace, window, cx)?;
-    let tree = bongos_work::WorkStore::global(cx)?.read(cx).snapshot()?;
-    tree.projects
-        .iter()
-        .find(|project| {
-            project
-                .task
-                .walk()
-                .iter()
-                .any(|task| task.id() == Some(id.as_str()))
-        })
-        .map(|project| project.slug.clone())
-}
-
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &project::View, window, cx| {
-        let Some(slug) = project_at_point(workspace, window, cx) else {
+        let Some(slug) = crate::code::resolve_project(workspace, window, cx) else {
+            crate::list::open_picker(workspace, window, cx);
             return;
         };
         let workspace = cx.entity();
         window.defer(cx, move |window, cx| {
-            open_project_view(&slug, &workspace, window, cx)
+            crate::code::show_project_view(&slug, &workspace, window, cx)
         });
     });
 }
