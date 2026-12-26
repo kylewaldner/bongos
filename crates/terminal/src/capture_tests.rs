@@ -459,3 +459,400 @@ async fn scanner_panic_disables_capture_not_display(cx: &mut TestAppContext) {
         assert!(content.contains("more text"), "{content}");
     });
 }
+
+/// The standard error PTY of a capturing terminal: its reader thread, the drain at the command
+/// end mark, resizing and the fallback. Display-only terminals, with a real standard error PTY.
+#[cfg(unix)]
+mod stderr {
+    use std::fs::{File, OpenOptions};
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use bongos_terminal_capture::{StderrPiece, Stream, encode_stderr_marker};
+    use gpui::{Bounds, Pixels, Point as GpuiPoint, Size, VisualContext as _, VisualTestContext};
+
+    use super::*;
+    use crate::TerminalBounds;
+    use crate::alacritty::window_size_from_terminal_bounds;
+    use crate::shell_integration::{
+        BASH_SEPARATE_STDERR_SINCE, IntegratedShell, ZSH_SEPARATE_STDERR, parse_bash_version,
+        separate_stderr,
+    };
+    use crate::stderr_pty::{StderrPty, StderrStream};
+
+    const DEADLINE: Duration = Duration::from_secs(60);
+
+    fn stderr_terminal(cx: &mut TestAppContext, clock: &FakeClock) -> Entity<Terminal> {
+        let clock = Arc::new(clock.clone());
+        cx.new(|cx| {
+            builder(cx)
+                .with_capture(NONCE, clock)
+                .with_stderr_pty()
+                .subscribe(cx)
+        })
+    }
+
+    fn open_slave(pty: &StderrPty) -> File {
+        OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOCTTY)
+            .open(pty.slave_path())
+            .expect("open the stderr slave")
+    }
+
+    fn command_start(text: &str) -> Vec<u8> {
+        let mut bytes = mark(Mark::PromptStart);
+        bytes.extend(mark(Mark::CommandStart {
+            cwd: PathBuf::from("/work"),
+            command: text.to_string(),
+        }));
+        bytes.extend(mark(Mark::OutputStart));
+        bytes.extend(mark(Mark::StderrApart));
+        bytes
+    }
+
+    /// What a command writes to the standard error PTY, between the shell's markers.
+    fn stderr_window(text: &[u8]) -> Vec<u8> {
+        let mut bytes = encode_stderr_marker(NONCE, &StderrPiece::Start);
+        bytes.extend_from_slice(text);
+        bytes.extend(encode_stderr_marker(NONCE, &StderrPiece::End));
+        bytes
+    }
+
+    fn open_stream(store: &CaptureHandle) -> Arc<StderrStream> {
+        let mut stderr_tap = CaptureTap::new(NONCE.to_string(), store.clone(), Arc::default());
+        StderrStream::open(
+            window_size_from_terminal_bounds(TerminalBounds::default()),
+            NONCE,
+            Box::new(move |pieces| stderr_tap.feed_stderr(pieces)),
+        )
+        .expect("open")
+    }
+
+    fn stream_text(record: &CommandRecord, stream: Stream) -> String {
+        let bytes: Vec<u8> = record
+            .chunks()
+            .filter(|chunk| chunk.stream() == stream)
+            .flat_map(|chunk| chunk.bytes().iter().copied())
+            .collect();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    /// Standard error written just before the command exits is in the record its end mark
+    /// closes, whichever reader read it.
+    #[gpui::test]
+    async fn stderr_written_before_exit_is_in_the_closed_record(cx: &mut TestAppContext) {
+        let terminal = stderr_terminal(cx, &fake_clock());
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(&command_start("make"), cx);
+            let mut slave = open_slave(terminal.stderr_reader.as_ref().unwrap().stream().pty());
+            slave
+                .write_all(&stderr_window(b"late error\n"))
+                .expect("write");
+            drop(slave);
+            terminal.write_output(b"out\r\n", cx);
+            terminal.write_output(&mark(Mark::CommandEnd { exit: Some(2) }), cx);
+        });
+        terminal.read_with(cx, |terminal, _| {
+            let store = terminal.capture().unwrap();
+            let store = store.lock();
+            let record = store.last().unwrap();
+            assert!(!record.is_running());
+            assert_eq!(record.exit(), Some(2));
+            assert!(record.separable());
+            assert_eq!(stream_text(record, Stream::Stdout), "out\r\n");
+            assert_eq!(stream_text(record, Stream::Stderr), "late error\r\n");
+        });
+    }
+
+    /// With no reader thread, the main reader's tap reads the standard error master itself after
+    /// an end mark that came before the end marker.
+    #[test]
+    fn main_tap_reads_stderr_to_the_end_marker_after_the_end_mark() {
+        let store = new_handle(Arc::new(fake_clock()));
+        let stream = open_stream(&store);
+        let mut tap = tap(&store).with_stderr(stream.clone());
+        tap.feed(&command_start("cc"));
+        let mut slave = open_slave(stream.pty());
+        slave
+            .write_all(&stderr_window(b"warning\n"))
+            .expect("write");
+        drop(slave);
+        tap.feed(&mark(Mark::CommandEnd { exit: Some(0) }));
+
+        let store = store.lock();
+        let record = store.last().unwrap();
+        assert!(!record.is_running());
+        assert_eq!(stream_text(record, Stream::Stderr), "warning\r\n");
+        assert_eq!(stream.pty().drain_nonblocking().unwrap(), b"", "all read");
+    }
+
+    /// The race the markers exist for: the shell already ran the next command (typed ahead)
+    /// while the main reader had not scanned the first command's end mark, and the reader thread
+    /// read the next command's standard error. It lands in the next command's record, read
+    /// before that record even started.
+    #[test]
+    fn stderr_of_the_next_command_read_before_the_end_mark_joins_its_own_record() {
+        let store = new_handle(Arc::new(fake_clock()));
+        let stream = open_stream(&store);
+        let mut tap = tap(&store).with_stderr(stream.clone());
+        tap.feed(&command_start("cat bigfile"));
+        tap.feed(b"lots\r\n");
+
+        let mut slave = open_slave(stream.pty());
+        slave.write_all(&stderr_window(b"first\n")).expect("write");
+        slave.write_all(&stderr_window(b"second\n")).expect("write");
+        drop(slave);
+        // What the reader thread does when the master turns readable.
+        assert!(stream.pump().expect("pump"));
+        assert_eq!(stream.pty().drain_nonblocking().unwrap(), b"", "all read");
+
+        let mut chunk = mark(Mark::CommandEnd { exit: Some(0) });
+        chunk.extend(command_start("cmd2"));
+        chunk.extend_from_slice(b"out\r\n");
+        chunk.extend(mark(Mark::CommandEnd { exit: Some(1) }));
+        tap.feed(&chunk);
+
+        let store = store.lock();
+        let records: Vec<_> = store.records().collect();
+        assert_eq!(records.len(), 2);
+        assert_eq!(stream_text(records[0], Stream::Stdout), "lots\r\n");
+        assert_eq!(stream_text(records[0], Stream::Stderr), "first\r\n");
+        assert_eq!(stream_text(records[1], Stream::Stdout), "out\r\n");
+        assert_eq!(stream_text(records[1], Stream::Stderr), "second\r\n");
+        assert!(records.iter().all(|record| !record.is_running()));
+        assert!(records.iter().all(|record| record.separable()));
+    }
+
+    /// An end marker that never comes holds the main reader only until the deadline (zero here),
+    /// and the record closes with its end mark's status; the next command still works.
+    #[test]
+    fn a_missing_end_marker_closes_the_record_at_the_deadline() {
+        let store = new_handle(Arc::new(fake_clock()));
+        let stream = open_stream(&store);
+        let mut tap = tap(&store)
+            .with_stderr(stream.clone())
+            .with_stderr_end_deadline(Duration::ZERO);
+        tap.feed(&command_start("hangs"));
+        let mut slave = open_slave(stream.pty());
+        slave
+            .write_all(&encode_stderr_marker(NONCE, &StderrPiece::Start))
+            .expect("write");
+        slave.write_all(b"partial\n").expect("write");
+        tap.feed(&mark(Mark::CommandEnd { exit: Some(4) }));
+        {
+            let store = store.lock();
+            let record = store.last().unwrap();
+            assert!(!record.is_running());
+            assert_eq!(record.exit(), Some(4));
+            assert_eq!(stream_text(record, Stream::Stderr), "partial\r\n");
+        }
+
+        tap.feed(&command_start("next"));
+        slave.write_all(&stderr_window(b"fine\n")).expect("write");
+        drop(slave);
+        tap.feed(&mark(Mark::CommandEnd { exit: Some(0) }));
+        let store = store.lock();
+        let record = store.last().unwrap();
+        assert_eq!(store.len(), 2);
+        assert!(!record.is_running());
+        assert_eq!(stream_text(record, Stream::Stderr), "fine\r\n");
+    }
+
+    /// The reader thread and the main reader's pumps share the stream: the standard error
+    /// bytes reach the store, and the display without the markers, once each and in order.
+    #[test]
+    fn concurrent_readers_keep_order_within_a_stream() {
+        let store = new_handle(Arc::new(fake_clock()));
+        let stream = open_stream(&store);
+        let (shown_tx, shown_rx) = mpsc::channel::<Vec<u8>>();
+        let _reader = crate::stderr_pty::StderrReader::spawn(
+            stream.clone(),
+            Arc::new(shown_tx),
+            |shown_tx, bytes| {
+                shown_tx.send(bytes.to_vec()).ok();
+            },
+        )
+        .expect("spawn");
+        let mut tap = tap(&store).with_stderr(stream.clone());
+        tap.feed(&command_start("both"));
+
+        let mut slave = open_slave(stream.pty());
+        let writer = std::thread::spawn(move || {
+            slave
+                .write_all(&encode_stderr_marker(NONCE, &StderrPiece::Start))
+                .expect("write");
+            for line in 0..2000 {
+                slave
+                    .write_all(format!("e{line:04}\n").as_bytes())
+                    .expect("write");
+            }
+            slave
+                .write_all(&encode_stderr_marker(NONCE, &StderrPiece::End))
+                .expect("write");
+        });
+        let mut expected_stdout = String::new();
+        for line in 0..2000 {
+            let text = format!("o{line:04}\r\n");
+            tap.feed(text.as_bytes());
+            expected_stdout.push_str(&text);
+        }
+        writer.join().expect("writer");
+        tap.feed(&mark(Mark::CommandEnd { exit: Some(0) }));
+
+        let expected_stderr: String = (0..2000).map(|line| format!("e{line:04}\r\n")).collect();
+        {
+            let store = store.lock();
+            let record = store.last().unwrap();
+            assert!(!record.is_running());
+            assert_eq!(stream_text(record, Stream::Stdout), expected_stdout);
+            assert!(
+                stream_text(record, Stream::Stderr) == expected_stderr,
+                "standard error out of order or incomplete"
+            );
+        }
+
+        let mut shown = Vec::new();
+        while shown.len() < expected_stderr.len() {
+            shown.extend(
+                shown_rx
+                    .recv_timeout(DEADLINE)
+                    .expect("shown before the deadline"),
+            );
+        }
+        assert!(shown == expected_stderr.as_bytes(), "display out of order");
+    }
+
+    #[gpui::test]
+    async fn resize_reaches_both_ptys(cx: &mut TestAppContext) {
+        let clock = Arc::new(fake_clock());
+        let window = cx.add_empty_window();
+        let terminal = window.new(|cx| {
+            builder(cx)
+                .with_capture(NONCE, clock)
+                .with_stderr_pty()
+                .subscribe(cx)
+        });
+        let new_bounds = TerminalBounds {
+            cell_width: Pixels::from(10.),
+            line_height: Pixels::from(20.),
+            bounds: Bounds::new(
+                GpuiPoint::default(),
+                Size::new(Pixels::from(1010.), Pixels::from(660.)),
+            ),
+        };
+        resize_and_sync(window, &terminal, new_bounds);
+        terminal.read_with(window, |terminal, _| {
+            let size = terminal
+                .stderr_reader
+                .as_ref()
+                .unwrap()
+                .stream()
+                .pty()
+                .window_size()
+                .expect("window size");
+            let expected = window_size_from_terminal_bounds(new_bounds);
+            assert_eq!(
+                (
+                    size.num_lines,
+                    size.num_cols,
+                    size.cell_width,
+                    size.cell_height
+                ),
+                (
+                    expected.num_lines,
+                    expected.num_cols,
+                    expected.cell_width,
+                    expected.cell_height
+                )
+            );
+            assert_eq!((size.num_lines, size.num_cols), (33, 101));
+        });
+    }
+
+    fn resize_and_sync(
+        window: &mut VisualTestContext,
+        terminal: &Entity<Terminal>,
+        bounds: TerminalBounds,
+    ) {
+        window.update_window_entity(terminal, |terminal, window, cx| {
+            terminal.set_size(bounds);
+            terminal.sync(window, cx);
+        });
+    }
+
+    #[gpui::test]
+    async fn dropping_the_terminal_ends_the_reader_thread(cx: &mut TestAppContext) {
+        let terminal = stderr_terminal(cx, &fake_clock());
+        let thread = terminal.update(cx, |terminal, _| {
+            terminal
+                .stderr_reader
+                .as_mut()
+                .unwrap()
+                .take_thread()
+                .expect("a reader thread")
+        });
+        let (ended_tx, ended_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            ended_tx.send(thread.join().is_ok()).ok();
+        });
+
+        drop(terminal);
+        cx.update(|_| {});
+        cx.run_until_parked();
+
+        assert_eq!(
+            ended_rx.recv_timeout(DEADLINE),
+            Ok(true),
+            "the reader thread ended cleanly"
+        );
+    }
+
+    /// A terminal without a standard error PTY (fish, bash before 4.1, zsh for now, or a PTY
+    /// that failed to open) makes records that are not separable.
+    #[gpui::test]
+    async fn fallback_records_are_not_separable(cx: &mut TestAppContext) {
+        let terminal = capturing_terminal(cx, &fake_clock());
+        terminal.update(cx, |terminal, cx| {
+            terminal.write_output(&marked_command("/work", "one"), cx);
+            assert!(terminal.stderr_reader.is_none());
+        });
+        terminal.read_with(cx, |terminal, _| {
+            let store = terminal.capture().unwrap();
+            let record = store.lock().last().unwrap().separable();
+            assert!(!record);
+        });
+
+        assert!(!separate_stderr(IntegratedShell::Fish, None));
+        assert!(!separate_stderr(IntegratedShell::Fish, Some((5, 2))));
+        assert_eq!(
+            separate_stderr(IntegratedShell::Zsh, None),
+            ZSH_SEPARATE_STDERR
+        );
+        assert!(!separate_stderr(IntegratedShell::Bash, Some((3, 2))));
+        assert!(!separate_stderr(IntegratedShell::Bash, Some((4, 0))));
+        assert!(!separate_stderr(IntegratedShell::Bash, None));
+        assert!(separate_stderr(
+            IntegratedShell::Bash,
+            Some(BASH_SEPARATE_STDERR_SINCE)
+        ));
+        assert!(separate_stderr(IntegratedShell::Bash, Some((5, 2))));
+        assert_eq!(
+            parse_bash_version("GNU bash, version 5.2.21(1)-release (x86_64-pc-linux-gnu)\n"),
+            Some((5, 2))
+        );
+        assert_eq!(
+            parse_bash_version("GNU bash, version 3.2.57(1)-release (arm64-apple-darwin23)"),
+            Some((3, 2))
+        );
+        assert_eq!(parse_bash_version("zsh 5.9"), None);
+    }
+
+    /// A standard error PTY that fails to open gives no reader, so the terminal falls back.
+    #[test]
+    fn open_failure_falls_back() {
+        assert!(crate::stderr_or_fallback(Err(io::Error::other("no ptys left"))).is_none());
+    }
+}

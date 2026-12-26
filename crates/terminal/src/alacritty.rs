@@ -55,6 +55,10 @@ use crate::{
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
 
+#[cfg(unix)]
+use crate::stderr_pty::StderrStream;
+#[cfg(unix)]
+use bongos_terminal_capture::StderrPiece;
 pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
 
 pub(super) type AlacrittyPty = tty::Pty;
@@ -119,7 +123,7 @@ impl PtySender {
     }
 }
 
-fn window_size_from_terminal_bounds(bounds: TerminalBounds) -> WindowSize {
+pub(super) fn window_size_from_terminal_bounds(bounds: TerminalBounds) -> WindowSize {
     WindowSize {
         num_lines: bounds.num_lines() as u16,
         num_cols: bounds.num_columns() as u16,
@@ -217,25 +221,97 @@ pub(super) struct CaptureTap {
     scanner: Scanner,
     store: CaptureHandle,
     disabled: Arc<AtomicBool>,
+    /// The terminal's standard error stream, which this (standard output) tap waits on when a
+    /// command's end mark comes before the end marker of its standard error (see
+    /// [`CaptureTap::feed`] and [`StderrStream`]).
+    #[cfg(unix)]
+    stderr: Option<Arc<StderrStream>>,
+    /// How long [`CaptureTap::feed`] waits for that end marker before it closes the record
+    /// without it.
+    #[cfg(unix)]
+    stderr_end_deadline: std::time::Duration,
     /// Makes the next [`CaptureTap::feed`] panic inside the scanner's guard.
     #[cfg(test)]
     pub(super) panic_on_feed: bool,
 }
 
+/// How long the main reader waits for the end marker of a command's standard error after the
+/// command's end mark. The marker normally comes within a read or two; the deadline only stops a
+/// marker that never comes (a broken standard error stream) from holding the terminal.
+#[cfg(unix)]
+const STDERR_END_DEADLINE: std::time::Duration = std::time::Duration::from_secs(2);
+
 impl CaptureTap {
+    /// A tap for one stream of a terminal. Only standard output, fed with [`CaptureTap::feed`],
+    /// is scanned for marks; standard error goes through [`CaptureTap::feed_stderr`].
     pub(super) fn new(nonce: String, store: CaptureHandle, disabled: Arc<AtomicBool>) -> Self {
         Self {
             scanner: Scanner::new(nonce),
             store,
             disabled,
+            #[cfg(unix)]
+            stderr: None,
+            #[cfg(unix)]
+            stderr_end_deadline: STDERR_END_DEADLINE,
             #[cfg(test)]
             panic_on_feed: false,
         }
     }
 
+    /// Makes this (standard output) tap wait on `stderr` for the end of a command's standard
+    /// error (see [`CaptureTap::feed`]).
+    #[cfg(unix)]
+    pub(super) fn with_stderr(mut self, stderr: Arc<StderrStream>) -> Self {
+        self.stderr = Some(stderr);
+        self
+    }
+
+    /// Changes how long [`CaptureTap::feed`] waits for a standard error end marker.
+    #[cfg(all(test, unix))]
+    pub(super) fn with_stderr_end_deadline(mut self, deadline: std::time::Duration) -> Self {
+        self.stderr_end_deadline = deadline;
+        self
+    }
+
+    /// Feeds one chunk of standard output. A tap with a standard error stream scans the chunk in
+    /// pieces that end at a possible mark terminator (BEL, or the `\` of ST). When a piece's end
+    /// mark leaves the record waiting for its standard error end marker, the tap pumps the stream
+    /// until the marker is read (or the deadline passes, and the record closes without it) before
+    /// it scans the next piece, which may hold the next command's start.
     pub(super) fn feed(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() || self.disabled.load(Ordering::Acquire) {
+        #[cfg(unix)]
+        if let Some(stderr) = self.stderr.clone() {
+            let mut rest = bytes;
+            while !rest.is_empty() {
+                let end = rest
+                    .iter()
+                    .position(|&byte| byte == 0x07 || byte == b'\\')
+                    .map_or(rest.len(), |at| at + 1);
+                let (piece, tail) = rest.split_at(end);
+                if self.scan(piece) {
+                    self.wait_for_stderr_end(&stderr);
+                }
+                rest = tail;
+            }
             return;
+        }
+        self.scan(bytes);
+    }
+
+    #[cfg(unix)]
+    fn wait_for_stderr_end(&self, stderr: &StderrStream) {
+        let deadline = std::time::Instant::now() + self.stderr_end_deadline;
+        let store = &self.store;
+        if !stderr.pump_until(deadline, || !store.lock().stderr_end_pending()) {
+            log::debug!("no standard error end marker before the deadline; closing the record");
+            store.lock().finish_stderr_end();
+        }
+    }
+
+    /// Scans standard output. True when the record now waits for its standard error end marker.
+    fn scan(&mut self, bytes: &[u8]) -> bool {
+        if bytes.is_empty() || self.disabled.load(Ordering::Acquire) {
+            return false;
         }
         let scanner = &mut self.scanner;
         let store = &self.store;
@@ -248,6 +324,31 @@ impl CaptureTap {
                 panic!("capture scanner test panic");
             }
             scanner.feed(Stream::Stdout, bytes, &mut store);
+            store.stderr_end_pending()
+        }));
+        fed.unwrap_or_else(|_| {
+            self.disabled.store(true, Ordering::Release);
+            false
+        })
+    }
+
+    /// Feeds the pieces of one chunk of the standard error stream.
+    #[cfg(unix)]
+    pub(super) fn feed_stderr(&mut self, pieces: &[StderrPiece]) {
+        if pieces.is_empty() || self.disabled.load(Ordering::Acquire) {
+            return;
+        }
+        let scanner = &mut self.scanner;
+        let store = &self.store;
+        let fed = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut store = store.lock();
+            for piece in pieces {
+                match piece {
+                    StderrPiece::Output(bytes) => scanner.feed(Stream::Stderr, bytes, &mut store),
+                    StderrPiece::Start => store.stderr_window_start(),
+                    StderrPiece::End => store.stderr_window_end(),
+                }
+            }
         }));
         if fed.is_err() {
             self.disabled.store(true, Ordering::Release);

@@ -23,8 +23,36 @@
 //! * [`Mark::CommandEnd`] closes the open record, if any, with its exit status
 //!   (`None` when the shell did not report one).
 //!
+//! * [`Mark::StderrApart`] makes the open record separable and gives it the
+//!   next window of the standard error stream (see below).
+//!
 //! A record that is still open (no end time) is the running command; see
 //! [`CaptureStore::running`].
+//!
+//! # Standard error on a stream of its own
+//!
+//! A terminal can read its commands' standard error on a second PTY, through a
+//! reader that runs apart from the one that reads the marks, so neither reader
+//! knows how far the other got. The shell therefore bounds each command's
+//! standard error with markers in that stream ([`StderrPiece::Start`] and
+//! [`StderrPiece::End`], given to [`CaptureStore::stderr_window_start`] and
+//! [`CaptureStore::stderr_window_end`]): the bytes between the n-th start and
+//! its end are a window, and the n-th window belongs to the record that applied
+//! the n-th [`Mark::StderrApart`], whenever each side arrives.
+//!
+//! * A window read before its record's [`Mark::StderrApart`] is held (at most
+//!   [`MAX_HELD_STDERR_BYTES`] across windows) and joins the record when the
+//!   mark is applied.
+//! * A [`Mark::CommandEnd`] applied before the record's window ended leaves the
+//!   record open, taking standard error only, until the end marker comes
+//!   ([`CaptureStore::stderr_end_pending`]); the end time and exit status are
+//!   those of the mark. [`CaptureStore::finish_stderr_end`] closes it without
+//!   the marker, and so does the next record's start.
+//! * Standard error outside every window (a background job writing between
+//!   commands) is not recorded. A start marker while a window is open ends that
+//!   window first.
+//! * Until the first marker or [`Mark::StderrApart`], standard error goes to the
+//!   running record, as with a terminal that pushes it directly.
 //!
 //! # Limits
 //!
@@ -63,9 +91,9 @@ mod store_tests;
 pub use clock::{Clock, FakeClock, LocalTime, SystemClock};
 pub use mark::{Mark, Stream};
 pub use record::{CommandRecord, OutputChunk};
-pub use scanner::{Scanner, encode_mark};
+pub use scanner::{Scanner, StderrPiece, StderrScanner, encode_mark, encode_stderr_marker};
 pub use store::{
-    COMMAND_LIMIT_BYTES, CaptureHandle, CaptureStore, HEAD_BYTES, Limits, MAX_RECORDS, TAIL_BYTES,
-    TOTAL_LIMIT_BYTES, new_handle, system_handle,
+    COMMAND_LIMIT_BYTES, CaptureHandle, CaptureStore, HEAD_BYTES, Limits, MAX_HELD_STDERR_BYTES,
+    MAX_RECORDS, TAIL_BYTES, TOTAL_LIMIT_BYTES, new_handle, system_handle,
 };
 pub use text::{Delivery, Note, StreamChoice, deliver};
