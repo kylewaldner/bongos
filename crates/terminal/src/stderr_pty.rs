@@ -148,7 +148,7 @@ fn read_until_would_block(fd: libc::c_int) -> io::Result<Vec<u8>> {
 }
 
 /// Opens a PTY pair with close-on-exec set on both ends, so neither leaks into spawned shells.
-fn open_pty_pair(size: WindowSize) -> io::Result<(OwnedFd, OwnedFd)> {
+pub(crate) fn open_pty_pair(size: WindowSize) -> io::Result<(OwnedFd, OwnedFd)> {
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
     let mut winsize = to_winsize(size);
