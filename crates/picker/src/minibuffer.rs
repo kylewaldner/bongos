@@ -180,8 +180,20 @@ impl<D: PickerDelegate> Picker<D> {
     /// [`Self::minibuffer`] for a prompt of the given placement: the picker goes where
     /// `workspace::minibuffer_host` puts it, the strip or a centered dialog, and is left as it is
     /// when the prompt is not routed.
-    pub fn minibuffer_hosted(mut self, name: &str, placement: PromptPlacement, cx: &App) -> Self {
-        match workspace::minibuffer_host(name, placement, cx) {
+    pub fn minibuffer_hosted(self, name: &str, placement: PromptPlacement, cx: &App) -> Self {
+        self.minibuffer_hosted_styled(name, placement, None, cx)
+    }
+
+    /// [`Self::minibuffer_hosted`] with `style` in place of the `minibuffer.style` setting when it
+    /// is `Some`.
+    pub fn minibuffer_hosted_styled(
+        mut self,
+        name: &str,
+        placement: PromptPlacement,
+        style: Option<workspace::MinibufferStyle>,
+        cx: &App,
+    ) -> Self {
+        match workspace::minibuffer_host_styled(name, placement, style, cx) {
             Some(MinibufferHost::Strip) => self.presentation = crate::Presentation::Minibuffer,
             Some(MinibufferHost::Dialog) => {
                 let resizable = match self.presentation {
