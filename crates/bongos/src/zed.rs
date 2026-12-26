@@ -85,6 +85,8 @@ pub(crate) mod move_to_applications;
 mod navigation_keymap_tests;
 #[cfg(test)]
 mod notes_keymap_tests;
+#[cfg(test)]
+mod old_profile_tests;
 mod open_listener;
 #[cfg(test)]
 mod project_profile_keymap_tests;

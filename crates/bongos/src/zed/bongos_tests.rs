@@ -158,6 +158,239 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
     &[],
 ];
 
+/// Names removed by the agent UI removal, one slice per removal step (steps 3 to 12). An entry ending in
+/// `::` is a namespace: every action in it is removed; any other entry is an exact action name. Each
+/// step fills only its own slice. No action may be available, and no default keymap may bind one.
+///
+/// Final contents, once every step is done: the namespaces `agent::`, `assistant::`, `assistant2::`,
+/// `agents_sidebar::`, `context_server::`, `skill_creator::`, and the names `bongos::AcpRegistry`,
+/// `multi_workspace::NextThread`, `multi_workspace::PreviousThread`. `review::NextThread` is
+/// unrelated and stays.
+const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
+    // Step 3: the agent panel and its actions.
+    // Add names this step removes (actions).
+    &[],
+    // Step 4: the agent settings and profiles.
+    // Add names this step removes (actions).
+    &[],
+    // Step 5: the agent servers and context servers.
+    // Add names this step removes (actions).
+    &[],
+    // Step 6: the inline assistant.
+    // Add names this step removes (actions).
+    &[],
+    // Step 7: the agents sidebar and thread switching.
+    // Add names this step removes (actions).
+    &[],
+    // Step 8: the agent protocol registry.
+    // Add names this step removes (actions).
+    &[],
+    // Step 9: the agent crates, first batch.
+    // Add names this step removes (actions).
+    &[],
+    // Step 10: the agent crates, second batch.
+    // Add names this step removes (actions).
+    &[],
+    // Step 11: the agent crates, third batch.
+    // Add names this step removes (actions).
+    &[],
+    // Step 12: the last agent dependencies.
+    // Add names this step removes (actions).
+    &[],
+];
+
+/// Crates removed by the agent UI removal, one slice per removal step (steps 3 to 12), each a crate
+/// name. No workspace member path `crates/<name>`, no workspace dependency and no `crates/*/Cargo.toml`
+/// dependency may name it.
+///
+/// Final contents, once every step is done: `agent_ui`, `agent`, `agent_servers`, `acp_thread`,
+/// `agent_settings`, `action_log`, `streaming_diff`, `eval_utils`, `html_to_markdown`,
+/// `context_server`, `prompt_store`, `agent_skills`, `agent-client-protocol`.
+const REMOVED_AGENT_CRATES: &[&[&str]] = &[
+    // Step 3: the agent panel and its actions.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 4: the agent settings and profiles.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 5: the agent servers and context servers.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 6: the inline assistant.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 7: the agents sidebar and thread switching.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 8: the agent protocol registry.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 9: the agent crates, first batch.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 10: the agent crates, second batch.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 11: the agent crates, third batch.
+    // Add names this step removes (crate names).
+    &[],
+    // Step 12: the last agent dependencies.
+    // Add names this step removes (crate names).
+    &[],
+];
+
+/// Whether `name` is removed by the entry `removed`: a namespace entry (ending in `::`) matches every
+/// name inside it, any other entry matches the exact name.
+fn removed_name_matches(removed: &str, name: &str) -> bool {
+    if removed.ends_with("::") {
+        name.starts_with(removed)
+    } else {
+        name == removed
+    }
+}
+
+/// The removed names, from every step, that `name` matches.
+fn matching_removed_names(lists: &[&[&'static str]], name: &str) -> Vec<&'static str> {
+    lists
+        .iter()
+        .flat_map(|slice| slice.iter().copied())
+        .filter(|removed| removed_name_matches(removed, name))
+        .collect()
+}
+
+/// The removed names a keymap file binds: every quoted string of the text is a candidate name.
+fn keymap_text_removed_names(lists: &[&[&'static str]], text: &str) -> Vec<&'static str> {
+    text.split('"')
+        .skip(1)
+        .step_by(2)
+        .flat_map(|candidate| matching_removed_names(lists, candidate))
+        .collect()
+}
+
+/// Whether a Cargo manifest names the crate: a dependency line (`name = ...`, `name.workspace = true`)
+/// or a workspace member path (`"crates/name"`).
+fn manifest_names_crate(text: &str, name: &str) -> bool {
+    let member = format!("\"crates/{name}\"");
+    text.lines().map(str::trim).any(|line| {
+        line.contains(&member)
+            || line
+                .strip_prefix(name)
+                .and_then(|rest| rest.chars().next())
+                .is_some_and(|next| matches!(next, ' ' | '.' | '='))
+    })
+}
+
+fn removed_crates_named_by(lists: &[&[&'static str]], text: &str) -> Vec<&'static str> {
+    lists
+        .iter()
+        .flat_map(|slice| slice.iter().copied())
+        .filter(|name| manifest_names_crate(text, name))
+        .collect()
+}
+
+fn default_keymap_files() -> Vec<std::path::PathBuf> {
+    fn visit(dir: &std::path::Path, found: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                visit(&path, found);
+            } else if path.extension().is_some_and(|ext| ext == "json") {
+                found.push(path);
+            }
+        }
+    }
+    let mut found = Vec::new();
+    visit(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/keymaps"),
+        &mut found,
+    );
+    found
+}
+
+/// The removal guards, over the given lists, return what they find in the real keymaps and manifests.
+fn removal_guard_offenders(actions: &[&[&'static str]], crates: &[&[&'static str]]) -> Vec<String> {
+    let mut offenders = Vec::new();
+    let keymaps = default_keymap_files();
+    assert!(keymaps.len() >= 5, "the keymaps were read");
+    for path in keymaps {
+        let text = std::fs::read_to_string(&path).unwrap();
+        for name in keymap_text_removed_names(actions, &text) {
+            offenders.push(format!("{} binds {name}", path.display()));
+        }
+    }
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut manifests = vec![root.join("Cargo.toml")];
+    for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+        let manifest = entry.unwrap().path().join("Cargo.toml");
+        if manifest.is_file() {
+            manifests.push(manifest);
+        }
+    }
+    assert!(manifests.len() > 50, "the manifests were read");
+    for manifest in manifests {
+        let text = std::fs::read_to_string(&manifest).unwrap();
+        for name in removed_crates_named_by(crates, &text) {
+            offenders.push(format!("{} names the crate {name}", manifest.display()));
+        }
+    }
+    offenders
+}
+
+/// The agent UI removal guards work on synthetic data (so they are not vacuous), and pass over the
+/// real keymaps and manifests with the lists as they stand.
+#[test]
+fn agent_ui_removal_guards_pass_with_the_current_lists() {
+    // A namespace entry matches inside the namespace only; an exact entry matches that name only.
+    assert!(removed_name_matches("agent::", "agent::ToggleFocus"));
+    assert!(!removed_name_matches("agent::", "agents_sidebar::Toggle"));
+    assert!(!removed_name_matches("agent::", "review_agent::Open"));
+    assert!(removed_name_matches("review::Gone", "review::Gone"));
+    assert!(!removed_name_matches("review::Gone", "review::NextThread"));
+    assert!(!removed_name_matches("review::Gone", "review::GoneToo"));
+
+    let lists: &[&[&str]] = &[&[], &["agent::", "multi_workspace::NextThread"]];
+    let keymap = r#"[{ "bindings": { "a": "agent::Toggle", "b": ["multi_workspace::NextThread"],
+        "c": "review::NextThread", "d": "editor::Copy" } }]"#;
+    assert_eq!(
+        keymap_text_removed_names(lists, keymap),
+        ["agent::", "multi_workspace::NextThread"]
+    );
+    assert!(keymap_text_removed_names(&[&[], &[]], keymap).is_empty());
+
+    let manifest = "members = [\n  \"crates/agent_ui\",\n]\n[dependencies]\n\
+        agent.workspace = true\nacp_thread = { workspace = true }\nagent_ui_extra = \"1\"\n";
+    assert!(manifest_names_crate(manifest, "agent_ui"));
+    assert!(manifest_names_crate(manifest, "agent"));
+    assert!(manifest_names_crate(manifest, "acp_thread"));
+    assert!(!manifest_names_crate(manifest, "agent_servers"));
+    assert!(!manifest_names_crate(manifest, "extra"));
+    assert_eq!(
+        removed_crates_named_by(&[&["agent_ui"], &["nothing"]], manifest),
+        ["agent_ui"]
+    );
+
+    // The real lists: nothing is listed yet, so nothing is found.
+    assert_eq!(REMOVED_BY_AGENT_UI.len(), 10);
+    assert_eq!(REMOVED_AGENT_CRATES.len(), 10);
+    let offenders = removal_guard_offenders(REMOVED_BY_AGENT_UI, REMOVED_AGENT_CRATES);
+    assert!(offenders.is_empty(), "{offenders:?}");
+
+    // Listing a name that is still present would be found in the real keymaps and manifests.
+    let offenders = removal_guard_offenders(&[&["editor::Copy"]], &[&["gpui"]]);
+    assert!(
+        offenders
+            .iter()
+            .any(|line| line.contains("binds editor::Copy")),
+        "{offenders:?}"
+    );
+    assert!(
+        offenders
+            .iter()
+            .any(|line| line.contains("names the crate gpui")),
+        "{offenders:?}"
+    );
+}
+
 #[gpui::test]
 async fn available_actions(cx: &mut TestAppContext) {
     init_keymap_test(cx);
@@ -179,6 +412,7 @@ async fn available_actions(cx: &mut TestAppContext) {
                         }
                         None => name == removed,
                     })
+                || !matching_removed_names(REMOVED_BY_AGENT_UI, name).is_empty()
                 || REMOVED_WORDS.iter().any(|word| flat.contains(word))
             {
                 offenders.push(*name);

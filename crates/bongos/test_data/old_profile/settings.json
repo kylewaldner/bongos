@@ -1,0 +1,41 @@
+// A settings file written by Zed before the agent was removed.
+{
+  "ui_font_size": 17,
+  "agent": {
+    "enabled": true,
+    "button": true,
+    "dock": "right",
+    "default_width": 640,
+    "default_model": { "provider": "anthropic", "model": "claude-sonnet-4" },
+    "inline_assistant_model": { "provider": "anthropic", "model": "claude-sonnet-4" },
+    "commit_message_model": { "provider": "anthropic", "model": "claude-haiku-4" },
+    "default_profile": "write",
+    "always_allow_tool_actions": false,
+    "play_sound_when_agent_done": "never",
+    "single_file_review": true,
+    "expand_edit_card": true,
+    "expand_terminal_card": true,
+    "use_modifier_to_send": false,
+    "message_editor_min_lines": 4,
+    "show_turn_stats": true,
+    "tool_permissions": {
+      "default": "confirm",
+      "tools": {
+        "terminal": { "default": "confirm", "always_deny": [{ "pattern": "rm -rf" }] }
+      }
+    },
+    "profiles": {
+      "write": { "name": "Write", "tools": { "read_file": true, "edit_file": true } }
+    }
+  },
+  "agent_servers": {
+    "custom-agent": { "command": "my-agent", "args": ["--acp"], "env": { "MY_AGENT": "1" } }
+  },
+  "context_servers": {
+    "local-server": { "command": "node", "args": ["server.js"], "env": {} }
+  },
+  "context_server_timeout": 120,
+  "message_editor": { "auto_replace_emoji_shortcode": true },
+  "agent_ui_font_size": 16,
+  "agent_buffer_font_size": 14
+}
