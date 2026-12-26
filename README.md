@@ -3890,7 +3890,7 @@ pane and is itself a buffer, so `q` (`buffer list: bury`) puts back the buffer t
   another window. `g` rebuilds the list, `,` cycles the sort, `f m` filters by mode, `f p` by project,
   `f s` cycles what is shown, and `F` clears the filters.
 - Marks work as in Emacs: `d` marks a buffer to kill, `s` to save and `u` removes the mark. `x` runs the
-  marks, saving first and then killing, and asks one question when a killed buffer has a running
+  marks, saving first and then killing, and asks before killing a buffer with a running
   process or unsaved changes.
 - `/` narrows the list by name as you type; `RET` keeps the narrowing and `C-g` puts back the old one.
   In that prompt the list's single-letter keys are text.

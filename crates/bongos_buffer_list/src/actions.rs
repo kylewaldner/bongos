@@ -132,10 +132,11 @@ pub(crate) fn register(workspace: &mut Workspace) {
             return;
         };
         let model = view.read(cx).model().clone();
+        let focus = gpui::Focusable::focus_handle(view.read(cx), cx);
         let workspace = cx.entity();
         // The run echoes and asks in this window, so it waits for this update to end.
         window.defer(cx, move |window, cx| {
-            if let Some(run) = crate::marks::execute(&model, &workspace, window, cx) {
+            if let Some(run) = crate::marks::execute(&model, &workspace, focus, window, cx) {
                 run.detach();
             }
         });

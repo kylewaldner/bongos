@@ -506,6 +506,13 @@ async fn x_asks_once_per_modified_and_once_per_live_buffer_before_it_kills(
     assert_eq!(edited.saves.get(), 0);
     assert_eq!(mark_count(&view, cx), 0);
     assert!(!running(&model, cx));
+    // The list keeps the focus after the kills, as ibuffer does.
+    let focused = window
+        .update(cx, |_, window, cx| {
+            view.read(cx).focus_handle(cx).is_focused(window)
+        })
+        .unwrap();
+    assert!(focused);
 }
 
 #[gpui::test]

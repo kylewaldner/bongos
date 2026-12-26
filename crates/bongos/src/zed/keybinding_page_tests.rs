@@ -127,6 +127,45 @@ const EXCEPTIONS: &[Exception] = &[
     },
 ];
 
+/// A command bound outside the `ctrl-c` rows (in a profile's own keymap or the overrides files):
+/// the page lists it and the render checks that every listed key resolves to it.
+struct OtherKey {
+    name: &'static str,
+    /// The context the keys work in, as the page words it.
+    context: &'static str,
+    /// The contexts each profile (Emacs, Vim, VS Code) resolves the keys in.
+    stacks: [&'static [&'static str]; 3],
+    /// The keys per profile, Linux first.
+    keys: [[&'static str; 2]; 3],
+}
+
+const SWITCHER_STACK: [&str; 5] = [
+    "Workspace",
+    "Minibuffer",
+    "NavSwitcher",
+    "Picker",
+    "Editor mode=full",
+];
+
+const OTHER_KEYS: &[OtherKey] = &[
+    OtherKey {
+        name: "buffer_list::Open",
+        context: "Workspace",
+        stacks: [&WORKSPACE, &VIM_NORMAL, &WORKSPACE],
+        keys: [
+            ["ctrl-x ctrl-b", "ctrl-x ctrl-b"],
+            ["space b l", "space b l"],
+            ["ctrl-k ctrl-b", "cmd-k cmd-b"],
+        ],
+    },
+    OtherKey {
+        name: "buffer_list::OpenFromSwitcher",
+        context: "NavSwitcher > Editor",
+        stacks: [&SWITCHER_STACK, &SWITCHER_STACK, &SWITCHER_STACK],
+        keys: [["ctrl-c ctrl-b", "ctrl-c ctrl-b"]; 3],
+    },
+];
+
 /// The terminal contexts the exceptions are checked in.
 const TERMINAL_STACKS: [&[&str]; 2] = [&TERMINAL, &PANE_TERMINAL];
 
@@ -202,6 +241,7 @@ fn render_page(emacs_sources: [&str; 2], cx: &TestAppContext) -> Rendered {
     let mut problems = Vec::new();
     // (family, command name, context, tail) -> cells per profile (Emacs, Vim, VS Code).
     let mut table: BTreeMap<(String, String, String, String), [Cells; 3]> = BTreeMap::new();
+    let mut platform_keymaps: Vec<[Keymap; 3]> = Vec::new();
 
     for (index, macos) in [false, true].into_iter().enumerate() {
         let source = emacs_sources[index];
@@ -278,6 +318,37 @@ fn render_page(emacs_sources: [&str; 2], cx: &TestAppContext) -> Rendered {
                 }
             }
         }
+        platform_keymaps.push(keymaps);
+    }
+    let mut other_rows = String::new();
+    for other in OTHER_KEYS {
+        let mut cells = Vec::new();
+        for profile in 0..3 {
+            let mut keys = Vec::new();
+            for index in 0..2 {
+                let input = other.keys[profile][index];
+                let keystrokes: Vec<Keystroke> = input
+                    .split(' ')
+                    .map(|key| Keystroke::parse(key).unwrap())
+                    .collect();
+                let (bindings, pending) =
+                    platform_keymaps[index][profile]
+                        .bindings_for_input(&keystrokes, &stack(other.stacks[profile]));
+                if pending || bindings.first().map(|b| b.action().name()) != Some(other.name) {
+                    problems.push(format!(
+                        "`{input}` does not resolve to {} under {}",
+                        other.name,
+                        ["Emacs", "Vim", "VS Code"][profile]
+                    ));
+                }
+                keys.push(format!("`{input}`"));
+            }
+            cells.push(keys.join(" / "));
+        }
+        other_rows.push_str(&format!(
+            "| `{}` (in `{}`) | {} | {} | {} |\n",
+            other.name, other.context, cells[0], cells[1], cells[2]
+        ));
     }
     for ((_, name, _, tail), cells) in &table {
         for (profile, cells) in cells.iter().enumerate() {
@@ -290,7 +361,7 @@ fn render_page(emacs_sources: [&str; 2], cx: &TestAppContext) -> Rendered {
         }
     }
     Rendered {
-        page: page_text(&table, cx),
+        page: page_text(&table, &other_rows, cx),
         problems,
     }
 }
@@ -312,6 +383,7 @@ fn cell(cells: &Cells) -> String {
 
 fn page_text(
     table: &BTreeMap<(String, String, String, String), [Cells; 3]>,
+    other_rows: &str,
     cx: &TestAppContext,
 ) -> String {
     let mut page = String::new();
@@ -348,6 +420,12 @@ fn page_text(
             cell(&cells[2])
         ));
     }
+    page.push_str(&format!(
+        "\n## Keys outside the `ctrl-c` rows\n\n\
+         These commands have their own keys in each profile's keymap, not derived from the \
+         Emacs rows.\n\n\
+         | Command | Emacs | Vim | VS Code |\n| --- | --- | --- | --- |\n{other_rows}"
+    ));
     page.push_str(&rules_text(cx));
     page
 }

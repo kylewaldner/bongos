@@ -173,8 +173,6 @@ shot buffer-list-confirm
 frame_has_ui buffer-list-confirm || fail "buffer-list-confirm.png shows no UI"
 act keys y
 wait_for_settled
-# Killing the terminal moved the focus to the pane it was in.
-focus_list
 poll 30 "the marked rows to be gone" dump_lacks 'terminal-mode|config-notes\.txt'
 grep -qE 'Main\.kt' "$DUMP" || fail "the kill took Main.kt too: $(cat "$DUMP")"
 grep -qE 'server-notes\.txt' "$DUMP" || fail "the kill took server-notes.txt too: $(cat "$DUMP")"
@@ -185,7 +183,7 @@ frame_has_ui buffer-list-killed || fail "buffer-list-killed.png shows no UI"
 step "buffer list: q returns to the buffer the list came from"
 act keys q
 wait_for_settled
-in_title 'server-notes\.txt|Main\.kt|scratch' "q left the list showing"
+in_title 'server-notes\.txt' "q left the list showing"
 say "smoke: q returned to: $(window_title)"
 
 quit_app || fail "the app did not quit: a dialog may be open"

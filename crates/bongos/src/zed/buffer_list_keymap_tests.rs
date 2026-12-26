@@ -115,20 +115,22 @@ async fn the_list_opens_from_every_profile(cx: &mut TestAppContext) {
         );
         assert!(!pending);
 
-        let keymap = Keymap::new(load_profile(BaseKeymap::VSCode, false, macos, cx));
-        let key = if macos {
-            "cmd-k cmd-b"
-        } else {
-            "ctrl-k ctrl-b"
-        };
-        for context in [&["Workspace"][..], &EDITOR[..]] {
-            let (names, pending) = resolve(&keymap, key, context);
-            assert_eq!(
-                names.first().copied(),
-                Some("buffer_list::Open"),
-                "macos={macos} vscode: {key}"
-            );
-            assert!(!pending);
+        for vim in [false, true] {
+            let keymap = Keymap::new(load_profile(BaseKeymap::VSCode, vim, macos, cx));
+            let key = if macos {
+                "cmd-k cmd-b"
+            } else {
+                "ctrl-k ctrl-b"
+            };
+            for context in [&["Workspace"][..], &EDITOR[..]] {
+                let (names, pending) = resolve(&keymap, key, context);
+                assert_eq!(
+                    names.first().copied(),
+                    Some("buffer_list::Open"),
+                    "macos={macos} vscode vim={vim}: {key}"
+                );
+                assert!(!pending);
+            }
         }
     }
 }
@@ -141,6 +143,7 @@ async fn the_switcher_opens_the_list_with_ctrl_c_ctrl_b(cx: &mut TestAppContext)
             (BaseKeymap::Emacs, false),
             (BaseKeymap::Emacs, true),
             (BaseKeymap::VSCode, false),
+            (BaseKeymap::VSCode, true),
         ] {
             let keymap = Keymap::new(load_profile(base, vim, macos, cx));
             let (names, pending) = resolve(&keymap, "ctrl-c ctrl-b", &SWITCHER);
