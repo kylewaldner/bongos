@@ -1,0 +1,77 @@
+//! The project view: one buffer per project, in `project-view-mode`, with a heading of three
+//! views (graph, notes, repositories) above the content. The graph view draws the project's task
+//! graph. Every view of one project shares one model, so two windows show the same active view.
+
+mod model;
+mod view;
+
+#[cfg(test)]
+mod view_tests;
+
+pub use model::ProjectViewModel;
+pub use view::{PROJECT_VIEW_MODE, ProjectView, open_project_view, project_view_of};
+
+use gpui::{App, actions};
+use workspace::Workspace;
+
+actions!(
+    project_view,
+    [
+        /// Shows the graph of the project's tasks.
+        ShowGraph,
+        /// Shows the project's notes.
+        ShowNotes,
+        /// Shows the project's repositories.
+        ShowRepositories,
+        /// Shows the next view of the project.
+        NextView,
+        /// Shows the previous view of the project.
+        PreviousView,
+        /// Does what RET does on the selected row: switches to the selected task.
+        Activate,
+        /// Selects the next row.
+        Next,
+        /// Selects the previous row.
+        Previous,
+        /// Asks for the name of a new note.
+        NewNote,
+        /// Asks for a repository to add to the project.
+        AddRepository,
+        /// Removes the selected repository from the project.
+        RemoveRepository,
+    ]
+);
+
+#[cfg(debug_assertions)]
+actions!(
+    project_view,
+    [
+        /// Debug builds only: writes the visible text of the view to `project-view.txt` in the
+        /// logs directory.
+        Dump,
+    ]
+);
+
+/// Actions in the `projects_list` namespace.
+pub mod projects_list {
+    use gpui::actions;
+
+    actions!(
+        projects_list,
+        [
+            /// Opens the project under the cursor.
+            Activate,
+            /// Selects the next project.
+            Next,
+            /// Selects the previous project.
+            Previous,
+        ]
+    );
+}
+
+/// Registers the project view's commands in every workspace.
+pub fn init(cx: &mut App) {
+    view::register_task_at_point(cx);
+    cx.observe_new(|workspace: &mut Workspace, _, _| view::register(workspace))
+        .detach();
+}
