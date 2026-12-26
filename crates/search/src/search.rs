@@ -91,6 +91,16 @@ impl SearchOptions {
         self.set(SearchOptions::CASE_SENSITIVE, case_sensitive);
         self.set(SearchOptions::CASE_INSENSITIVE, !case_sensitive);
     }
+
+    /// Sets the case from the settings: `case_sensitive` wins, then `smart_case` (both case
+    /// bits clear), else case insensitive.
+    pub fn set_case_from_settings(&mut self, case_sensitive: bool, smart_case: bool) {
+        if smart_case && !case_sensitive {
+            self.remove(SearchOptions::CASE_SENSITIVE | SearchOptions::CASE_INSENSITIVE);
+        } else {
+            self.set_case_sensitive(case_sensitive);
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -251,7 +251,11 @@ impl Vim {
             if action.backwards {
                 options |= SearchOptions::BACKWARDS;
             }
-            options.set_case_sensitive(EditorSettings::get_global(cx).search.case_sensitive);
+            let editor_settings = EditorSettings::get_global(cx);
+            options.set_case_from_settings(
+                editor_settings.search.case_sensitive,
+                editor_settings.use_smartcase_search,
+            );
             search_bar.set_search_options(options, cx);
             true
         });
@@ -613,7 +617,7 @@ impl Vim {
             } else {
                 // Fallback: no explicit i/I flags and smartcase disabled;
                 // use global editor.search.case_sensitive.
-                options.set_case_sensitive(EditorSettings::get_global(cx).search.case_sensitive)
+                options.set_case_sensitive(EditorSettings::get_global(cx).search.case_sensitive);
             }
 
             // gdefault inverts the behavior of the 'g' flag.
@@ -1624,5 +1628,29 @@ mod test {
         cx.simulate_keystrokes("enter");
         cx.run_until_parked();
         cx.assert_state("one ˇfoo two", Mode::Normal);
+    }
+
+    #[gpui::test]
+    async fn test_search_with_smartcase_setting(cx: &mut gpui::TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.editor.use_smartcase_search = Some(true);
+            });
+        });
+
+        // An uppercase letter makes the search case sensitive, so `Foo` does not match `foo`.
+        cx.set_state("ˇone foo Foo", Mode::Normal);
+        cx.simulate_keystrokes("/ F o o");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.assert_state("one foo ˇFoo", Mode::Normal);
+
+        // A lowercase query ignores case, so `foo` matches `Foo`.
+        cx.set_state("ˇone Foo", Mode::Normal);
+        cx.simulate_keystrokes("/ f o o");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.assert_state("one ˇFoo", Mode::Normal);
     }
 }

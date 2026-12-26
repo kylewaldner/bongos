@@ -928,6 +928,7 @@ impl BufferSearchBar {
 
     pub fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         self.dismissed = true;
+        self.search_options.remove(SearchOptions::CASE_INSENSITIVE);
         cx.emit(Event::Dismissed);
         self.query_error = None;
         self.sync_select_next_case_sensitivity(cx);
@@ -1044,6 +1045,8 @@ impl BufferSearchBar {
 
         // This isn't a normal setting; it's only applicable to vim search.
         self.search_options.remove(SearchOptions::BACKWARDS);
+        // Likewise vim's request for an insensitive search must not leak into a plain search.
+        self.search_options.remove(SearchOptions::CASE_INSENSITIVE);
 
         self.dismissed = false;
         self.adjust_query_regex_language(cx);
