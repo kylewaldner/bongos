@@ -151,6 +151,23 @@ impl OwnedTreeFiles {
         }
     }
 
+    /// Every file `source` lists (rooted at `definitions/`), read through it; `.git` is skipped
+    /// and a file that cannot be read is left out, as in [`Self::read`].
+    pub fn from_source(source: &dyn bongos_workflow_model::DefinitionSource) -> Self {
+        let mut paths = source.list("").unwrap_or_default();
+        paths.sort_by(|a, b| a.split('/').cmp(b.split('/')));
+        let mut tree = Self::default();
+        for path in paths {
+            if path == ".git" || path.starts_with(".git/") {
+                continue;
+            }
+            if let Ok(bytes) = source.read(&path) {
+                tree.add(path, bytes);
+            }
+        }
+        tree
+    }
+
     /// The files `files` (paths relative to `definitions/`, with their bytes).
     pub fn from_files(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
         let mut tree = Self::default();

@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::Path;
 
-use bongos_workflow::definitions::validate_definitions;
+use bongos_workflow::definitions::validate_definitions_in;
 use bongos_workflow_model::{LayerDirs, Severity};
 use tempfile::TempDir;
 
@@ -102,6 +102,21 @@ fn definitions(root: &TempDir, prompt: &str) -> std::path::PathBuf {
     definitions
 }
 
+/// The hook as `workflow: validate` runs it over the definitions at `dir`'s grandparent.
+fn hook_on_disk(
+    definition: &bongos_workflow_model::Definition,
+    dir: &Path,
+) -> Vec<bongos_workflow_model::Diagnostic> {
+    bongos_workflow::run_hooks_on_disk(&[prompt_lane_diagnostics], definition, dir)
+}
+
+/// A rule set holding what lanes contribute.
+fn rules() -> bongos_project_repo::DefinitionRuleSet {
+    let mut set = bongos_project_repo::DefinitionRuleSet::new();
+    crate::definitions::contribute(&mut set, &bongos_project_repo::CheckSettings::empty());
+    set
+}
+
 #[test]
 fn lanes_a_prompt_naming_a_lane_instance_is_refused_by_line() {
     let root = TempDir::new().unwrap();
@@ -111,7 +126,7 @@ fn lanes_a_prompt_naming_a_lane_instance_is_refused_by_line() {
     );
     let dir = definitions.join("workflows").join("implement");
     let definition = bongos_workflow_model::parse(WORKFLOW).unwrap();
-    let found = prompt_lane_diagnostics(&definition, &dir);
+    let found = hook_on_disk(&definition, &dir);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].severity, Severity::Error);
     assert_eq!(found[0].node.as_deref(), Some("implement"));
@@ -123,13 +138,18 @@ fn lanes_a_prompt_naming_a_lane_instance_is_refused_by_line() {
         "{found:?}"
     );
 
-    // Through the workflow validation entry point, once the hook is registered.
-    bongos_workflow::ValidationHooks::register(prompt_lane_diagnostics);
+    // Through the workflow validation entry point, once the hook is in the rule set.
     let layers = LayerDirs {
         project: Some(definitions.join("workflows")),
         ..LayerDirs::default()
     };
-    let report = validate_definitions(&layers, None).unwrap();
+    let report = validate_definitions_in(
+        &layers,
+        None,
+        &bongos_workflow_model::ValidationContext::default(),
+        &rules(),
+    )
+    .unwrap();
     let errors: Vec<_> = report.definitions[0]
         .diagnostics
         .iter()
@@ -143,11 +163,11 @@ fn lanes_a_prompt_naming_a_lane_instance_is_refused_by_line() {
 fn lanes_a_landing_whose_prompt_names_a_lane_instance_is_refused_by_line() {
     let root = TempDir::new().unwrap();
     let definitions = definitions(&root, "Read the plan.\nAsk build-2 for help.\n");
-    bongos_workflow::ValidationHooks::register(prompt_lane_diagnostics);
     // Check 5 (`workflow-valid`) over the change's workflows folder, as a landing runs it.
     let refusals = bongos_workflow::landing::problems(
         &definitions.join("workflows"),
         &["implement".to_string()],
+        &[prompt_lane_diagnostics],
     );
     assert_eq!(
         refusals,
@@ -175,7 +195,7 @@ fn lanes_a_workflow_no_dispatch_rule_names_is_not_checked() {
     let dir = definitions.join("workflows").join("implement");
     let other = WORKFLOW.replace("name = \"implement step\"", "name = \"tidy\"");
     let definition = bongos_workflow_model::parse(&other).unwrap();
-    assert!(prompt_lane_diagnostics(&definition, &dir).is_empty());
+    assert!(hook_on_disk(&definition, &dir).is_empty());
 }
 
 #[test]
@@ -189,7 +209,7 @@ fn lanes_a_script_naming_a_lane_instance_is_refused_by_line() {
         "[nodes.gather]\nkind = \"program\"\nscript = \"gather.py\"\nroutes = [{ to = \"done\" }]\n\n[ends.done]",
     );
     let definition = bongos_workflow_model::parse(&workflow).unwrap();
-    let found = prompt_lane_diagnostics(&definition, &dir);
+    let found = hook_on_disk(&definition, &dir);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].node.as_deref(), Some("gather"));
     assert!(
@@ -206,12 +226,12 @@ fn lanes_a_prompt_naming_only_kinds_or_no_table_passes() {
     let definitions = definitions(&root, "Hand over to a build lane, never rebuild-2.\n");
     let dir = definitions.join("workflows").join("implement");
     let definition = bongos_workflow_model::parse(WORKFLOW).unwrap();
-    assert!(prompt_lane_diagnostics(&definition, &dir).is_empty());
+    assert!(hook_on_disk(&definition, &dir).is_empty());
 
     // Without a lane table nothing is checked.
     fs::write(dir.join("implement.md"), "Hand over to build-2.\n").unwrap();
     fs::remove_file(definitions.join("lanes").join("lanes.toml")).unwrap();
-    assert!(prompt_lane_diagnostics(&definition, &dir).is_empty());
+    assert!(hook_on_disk(&definition, &dir).is_empty());
 }
 
 #[test]
@@ -225,18 +245,23 @@ fn lanes_validate_prints_the_hosted_count_warning_and_still_succeeds() {
     fs::write(definitions.join("lanes").join("lanes.toml"), hosted).unwrap();
     let dir = definitions.join("workflows").join("implement");
     let definition = bongos_workflow_model::parse(WORKFLOW).unwrap();
-    let found = prompt_lane_diagnostics(&definition, &dir);
+    let found = hook_on_disk(&definition, &dir);
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].severity, Severity::Warning);
     assert!(!found[0].is_error());
     assert!(found[0].message.contains("count"), "{found:?}");
 
-    bongos_workflow::ValidationHooks::register(prompt_lane_diagnostics);
     let layers = LayerDirs {
         project: Some(definitions.join("workflows")),
         ..LayerDirs::default()
     };
-    let report = validate_definitions(&layers, None).unwrap();
+    let report = validate_definitions_in(
+        &layers,
+        None,
+        &bongos_workflow_model::ValidationContext::default(),
+        &rules(),
+    )
+    .unwrap();
     assert!(
         report.definitions[0]
             .diagnostics

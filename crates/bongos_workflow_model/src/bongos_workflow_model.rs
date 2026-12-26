@@ -57,7 +57,7 @@ pub use schema::{
     OutputSchema, TypedField, TypedResult, TypedValue, check, document, document_from, json_schema,
     json_schema_strict,
 };
-pub use source::{DefinitionSource, FsSource};
+pub use source::{DefinitionSource, FsSource, ValidationHook, WORKFLOWS_FOLDER, hook_folder};
 pub use state_doc::StateDoc;
 pub use template::{Scope, TemplateError};
 pub use validate::{

@@ -11,8 +11,9 @@ use bongos_lanes_model::{
 };
 use bongos_project_repo::{CheckSettings, DefinitionFolders, DefinitionRuleSet};
 use bongos_project_repo_model::Problem;
-use bongos_workflow::ValidationHooks;
-use bongos_workflow_model::{Definition, Diagnostic, Severity};
+use bongos_workflow_model::{
+    Definition, DefinitionSource, Diagnostic, Severity, hook_folder, source::utf8,
+};
 use gpui::App;
 
 /// The folder of `definitions/` that lanes own.
@@ -26,19 +27,19 @@ pub const GITHUB_FOLDER: &str = bongos_project_repo_model::layout::GITHUB_DIR;
 pub const GITHUB_FILE: &str = "github.toml";
 
 /// Registers the `lanes` and `github` definition folders and the prompt check of workflow
-/// validation. The `github` folder is registered whatever `github_lanes.enabled` says, so a
+/// validation ([`contribute`] adds both). The `github` folder is registered whatever `github_lanes.enabled` says, so a
 /// project's hosted settings are validated (and protected) on every machine.
 pub fn register(cx: &mut App) {
     let mut rules = DefinitionRuleSet::new();
     contribute(&mut rules, &CheckSettings::empty());
     DefinitionFolders::register_all(&rules, cx);
-    ValidationHooks::register(prompt_lane_diagnostics);
 }
 
 /// Adds the folders lanes own to `set`, whatever `settings` say: `lanes`, `github` (the hosted
 /// lanes' settings, which two validators read) and the hosted settings' own validator of the
-/// `github` folder.
+/// `github` folder, and the prompt check of workflow validation.
 pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+    set.add_hook(prompt_lane_diagnostics);
     set.add_folder(LANES_FOLDER, validate_folder);
     set.add_folder(GITHUB_FOLDER, validate_github_folder);
     set.add_folder(
@@ -168,12 +169,10 @@ pub fn validate_folder_accepting(path: &Path, text: &str, accepted: &[&str]) -> 
     }
 }
 
-/// The lane table of the definitions a workflow folder `dir` sits in
-/// (`<definitions>/workflows/<name>`): `<definitions>/lanes/lanes.toml`. `None` when there is none
-/// or it does not parse (the folder validator reports that).
-fn lane_table_near(dir: &Path) -> Option<LaneTable> {
-    let definitions = dir.parent()?.parent()?;
-    let text = std::fs::read_to_string(definitions.join(LANES_FOLDER).join(LANES_FILE)).ok()?;
+/// The lane table of the definitions `source` is rooted at: `lanes/lanes.toml`. `None` when there
+/// is none or it does not parse (the folder validator reports that).
+fn lane_table_near(source: &dyn DefinitionSource) -> Option<LaneTable> {
+    let text = utf8(source.read(&format!("{LANES_FOLDER}/{LANES_FILE}")).ok()?).ok()?;
     parse(&text).ok()
 }
 
@@ -192,14 +191,18 @@ fn named_by_a_rule(table: &LaneTable, name: &str) -> bool {
 /// declared lane kind (`build-2`), is an error on the node's `prompt` or `script` line, whose
 /// message names the file's own line, and the lane table's warnings. A project with no lane table, and a workflow no rule
 /// names, are not checked.
-pub fn prompt_lane_diagnostics(definition: &Definition, dir: &Path) -> Vec<Diagnostic> {
-    let Some(table) = lane_table_near(dir) else {
+pub fn prompt_lane_diagnostics(
+    definition: &Definition,
+    source: &dyn DefinitionSource,
+) -> Vec<Diagnostic> {
+    let Some(table) = lane_table_near(source) else {
         return Vec::new();
     };
     if !named_by_a_rule(&table, &definition.name) {
         return Vec::new();
     }
     let kinds = table.kind_names();
+    let folder = hook_folder(definition);
     // The lane table's own warnings (a hosted kind that sets `count`) show beside the errors and
     // do not fail the validation.
     let mut out: Vec<Diagnostic> = bongos_lanes_model::lane_table_warnings(&table)
@@ -217,7 +220,10 @@ pub fn prompt_lane_diagnostics(definition: &Definition, dir: &Path) -> Vec<Diagn
     for node in &definition.nodes {
         for file in [&node.prompt, &node.script].into_iter().flatten() {
             // A file that cannot be read is reported by the definition's own validation.
-            let Ok(text) = std::fs::read_to_string(dir.join(&file.value)) else {
+            let Ok(text) = source
+                .read(&format!("{folder}/{}", file.value))
+                .and_then(utf8)
+            else {
                 continue;
             };
             out.extend(

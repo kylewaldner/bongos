@@ -5,6 +5,24 @@
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::{Definition, Diagnostic};
+
+/// The folder of a project's definitions that holds each workflow in a folder of its own name.
+pub const WORKFLOWS_FOLDER: &str = "workflows";
+
+/// A check another crate adds to workflow validation: given a parsed definition and a source
+/// rooted at the project's definitions, the problems it finds. The definition's own files are
+/// under [`hook_folder`] in the source; the project's other folders (`lanes`, `policy`) are beside
+/// `workflows`. A file the source lacks reads as [`io::ErrorKind::NotFound`], and the hook reports
+/// nothing about what it cannot read.
+pub type ValidationHook = fn(&Definition, &dyn DefinitionSource) -> Vec<Diagnostic>;
+
+/// Where `definition`'s own files are in the source a [`ValidationHook`] reads:
+/// `workflows/<name>`, with `/` separators and no trailing slash.
+pub fn hook_folder(definition: &Definition) -> String {
+    format!("{WORKFLOWS_FOLDER}/{}", definition.name)
+}
+
 /// A set of files read by relative path.
 pub trait DefinitionSource {
     /// The bytes of the file at `path`; a missing file is [`io::ErrorKind::NotFound`].

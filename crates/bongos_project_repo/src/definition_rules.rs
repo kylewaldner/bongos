@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use bongos_project_repo_model::{Problem, RelPath};
+use bongos_workflow_model::{Definition, DefinitionSource, Diagnostic, ValidationHook};
 
 use crate::landing_checks::{CheckKindParser, CheckRegistry, FolderValidator, WorkflowResolver};
 use crate::tree_checks::{TreeCheck, TreeFiles, TreeProblem};
@@ -21,6 +22,7 @@ pub struct DefinitionRuleSet {
     amending: Vec<(String, Vec<String>)>,
     workflows: Option<WorkflowResolver>,
     tree_checks: Vec<TreeCheck>,
+    hooks: Vec<ValidationHook>,
 }
 
 impl DefinitionRuleSet {
@@ -133,6 +135,32 @@ impl DefinitionRuleSet {
             .collect()
     }
 
+    /// Adds the workflow validation `hook`; adding the same hook twice keeps one.
+    pub fn add_hook(&mut self, hook: ValidationHook) {
+        if !self
+            .hooks
+            .iter()
+            .any(|known| std::ptr::fn_addr_eq(*known, hook))
+        {
+            self.hooks.push(hook);
+        }
+    }
+
+    /// The workflow validation hooks, in the order they were added.
+    pub fn hooks(&self) -> &[ValidationHook] {
+        &self.hooks
+    }
+
+    /// The diagnostics every hook reports on `definition`, read through `source` (rooted at the
+    /// project's definitions).
+    pub fn hook_diagnostics(
+        &self,
+        definition: &Definition,
+        source: &dyn DefinitionSource,
+    ) -> Vec<Diagnostic> {
+        run_hooks(&self.hooks, definition, source)
+    }
+
     /// The problems every validator of the folder that holds `path` (relative to `definitions/`)
     /// finds in its `bytes`; none for a file outside every folder.
     pub fn folder_file_problems(&self, path: &str, bytes: &[u8]) -> Vec<Problem> {
@@ -172,6 +200,7 @@ impl From<&CheckRegistry> for DefinitionRuleSet {
                 .collect(),
             workflows: registry.workflows.clone(),
             tree_checks: Vec::new(),
+            hooks: registry.hooks.clone(),
         }
     }
 }
@@ -181,4 +210,16 @@ impl CheckRegistry {
     pub fn definition_rule_set(&self) -> DefinitionRuleSet {
         DefinitionRuleSet::from(self)
     }
+}
+
+/// The diagnostics every one of `hooks` reports on `definition`, read through `source`.
+pub fn run_hooks(
+    hooks: &[ValidationHook],
+    definition: &Definition,
+    source: &dyn DefinitionSource,
+) -> Vec<Diagnostic> {
+    hooks
+        .iter()
+        .flat_map(|hook| hook(definition, source))
+        .collect()
 }
