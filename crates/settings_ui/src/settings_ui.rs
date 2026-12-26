@@ -130,7 +130,7 @@ struct SettingField<T: 'static> {
     ///
     /// There are a couple of special cases:
     /// - discrimminants are represented with a trailing `$`, for example
-    /// `terminal.working_directory$`. This is to distinguish the discrimminant
+    /// `buffer_line_height$`. This is to distinguish the discrimminant
     /// setting (i.e. the setting that changes whether the value is a string or
     /// an object) from the setting in the case that it is a string.
     /// - language-specific settings begin `languages.$(language)`. Links
@@ -690,7 +690,6 @@ fn init_renderers(cx: &mut App) {
         .add_basic_renderer::<settings::ThemeName>(render_theme_picker)
         .add_basic_renderer::<settings::BufferLineHeightDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::AutosaveSettingDiscriminants>(render_dropdown)
-        .add_basic_renderer::<settings::WorkingDirectoryDiscriminants>(render_dropdown)
         .add_basic_renderer::<settings::IncludeIgnoredContent>(render_dropdown)
         .add_basic_renderer::<settings::ShowIndentGuides>(render_dropdown)
         .add_basic_renderer::<settings::ShellDiscriminants>(render_dropdown)

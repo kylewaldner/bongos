@@ -16,13 +16,13 @@ use bongos_buffers_core::{
     modes::{Mode, ModeKind, ModeRegistry},
 };
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
-use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task, WeakEntity, Window};
+use gpui::{App, AppContext as _, Entity, Global, SharedString, Task, WeakEntity, Window};
 use project::Project;
 use terminal::Terminal;
 use util::ResultExt as _;
-use workspace::{Toast, Workspace, item::ItemHandle};
+use workspace::{Pane, Workspace, item::ItemHandle};
 
-use crate::{TerminalView, default_working_directory, first_project_directory, terminals};
+use crate::{TerminalView, first_project_directory, terminals};
 
 /// The major mode of every terminal buffer, and the `major_mode` value of a terminal view's key
 /// context.
@@ -281,70 +281,33 @@ pub fn show_new_terminal_buffer(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<BufferId> {
-    let (project, pane) = {
-        let workspace = workspace.read(cx);
-        (
-            workspace.project().downgrade(),
-            workspace.active_pane().clone(),
-        )
-    };
-    let id = register_terminal_buffer(terminal, Some(project), cx)?;
-    live::show(id, workspace, &pane, window, cx);
+    let project = workspace.read(cx).project().downgrade();
+    show_terminal_buffer(terminal, Some(project), workspace, window, cx)
+}
+
+/// Like [`show_new_terminal_buffer`], registering the buffer under `project` (`None` for a
+/// terminal that belongs to no project).
+pub fn show_terminal_buffer(
+    terminal: Entity<Terminal>,
+    project: Option<WeakEntity<Project>>,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<BufferId> {
+    let pane = workspace.read(cx).active_pane().clone();
+    show_terminal_buffer_in(terminal, project, workspace, &pane, window, cx)
+}
+
+/// Like [`show_terminal_buffer`], showing the buffer in `pane` instead of the active pane.
+pub fn show_terminal_buffer_in(
+    terminal: Entity<Terminal>,
+    project: Option<WeakEntity<Project>>,
+    workspace: &Entity<Workspace>,
+    pane: &Entity<Pane>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<BufferId> {
+    let id = register_terminal_buffer(terminal, project, cx)?;
+    live::show(id, workspace, pane, window, cx);
     Some(id)
-}
-
-/// Spawns a shell and opens it as a terminal buffer in the active center pane. When the shell
-/// cannot be spawned nothing is registered and the echo area says why.
-pub fn open_terminal_buffer(
-    workspace: &mut Workspace,
-    local: bool,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    let working_directory = default_working_directory(workspace, cx);
-    open_terminal_buffer_in(workspace, local, working_directory, window, cx);
-}
-
-/// Spawns a shell in `working_directory` and opens it as a terminal buffer in the active center
-/// pane, as [`open_terminal_buffer`] does.
-pub fn open_terminal_buffer_in(
-    workspace: &mut Workspace,
-    local: bool,
-    working_directory: Option<PathBuf>,
-    window: &mut Window,
-    cx: &mut Context<Workspace>,
-) {
-    if !terminals::is_enabled_in_workspace(workspace, cx) {
-        echo(
-            workspace,
-            "Cannot open a terminal: terminal not yet supported for remote projects".into(),
-            cx,
-        );
-        return;
-    }
-    let project = workspace.project().clone();
-    let create = terminals::create_shell_terminal(&project, local, working_directory, cx);
-    cx.spawn_in(window, async move |workspace, cx| {
-        let terminal = match create.await {
-            Ok(terminal) => terminal,
-            Err(error) => {
-                workspace
-                    .update(cx, |workspace, cx| {
-                        echo(workspace, format!("Cannot open a terminal: {error:#}"), cx)
-                    })
-                    .ok();
-                return;
-            }
-        };
-        let Some(workspace) = workspace.upgrade() else {
-            return;
-        };
-        cx.update(|window, cx| show_new_terminal_buffer(terminal, &workspace, window, cx))
-            .ok();
-    })
-    .detach();
-}
-
-fn echo(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
-    workspace.show_toast(Toast::new(live::echo_id(&message), message).autohide(), cx);
 }

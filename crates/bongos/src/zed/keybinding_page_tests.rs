@@ -763,3 +763,155 @@ async fn no_bundled_keymap_names_a_removed_action_or_context(cx: &mut TestAppCon
         }
     }
 }
+
+/// The terminal commands under `ctrl-c t`: the keys after `ctrl-c` and the command each runs.
+const TERMINAL_ROWS: [(&str, &str); 12] = [
+    ("t t", "terminal::Open"),
+    ("t w", "terminal::OpenInWorktree"),
+    ("t d", "terminal::OpenInDirectory"),
+    ("t ~", "terminal::OpenAtHome"),
+    ("t o", "terminal::OutputToKillRingStdout"),
+    ("t e", "terminal::OutputToKillRingStderr"),
+    ("t b", "terminal::OutputToKillRingBoth"),
+    ("t O", "terminal::OutputToScratchStdout"),
+    ("t E", "terminal::OutputToScratchStderr"),
+    ("t B", "terminal::OutputToScratchBoth"),
+    ("t h", "terminal::History"),
+    ("t k", "terminal::ClearCapturedOutput"),
+];
+
+#[gpui::test]
+async fn every_terminal_row_resolves_under_every_profile_on_both_platforms(
+    cx: &mut TestAppContext,
+) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        let leader = vscode_leader(macos);
+        for (base, vim_enabled) in [
+            (BaseKeymap::Emacs, false),
+            (BaseKeymap::VSCode, false),
+            (BaseKeymap::Vim, true),
+        ] {
+            let mut bindings = load_profile(base, vim_enabled, macos, cx);
+            bindings.extend(match base {
+                BaseKeymap::Emacs => load_text(&emacs_sources()[usize::from(macos)], cx),
+                _ => {
+                    let source = &emacs_sources()[usize::from(macos)];
+                    let mut rows = load_text(
+                        &settings::leader_bindings(source, Leader::VsCode, macos).unwrap(),
+                        cx,
+                    );
+                    if vim_enabled {
+                        rows.extend(load_text(
+                            &settings::leader_bindings(source, Leader::VimSpace, macos).unwrap(),
+                            cx,
+                        ));
+                    }
+                    rows
+                }
+            });
+            let keymap = Keymap::new(bindings);
+            for (tail, action) in TERMINAL_ROWS {
+                let mut inputs = vec![match base {
+                    BaseKeymap::Emacs => format!("ctrl-c {tail}"),
+                    _ => format!("{leader} {tail}"),
+                }];
+                if vim_enabled {
+                    inputs.push(format!("space {tail}"));
+                }
+                for input in inputs {
+                    let contexts = if input.starts_with("space") {
+                        &VIM_NORMAL[..]
+                    } else {
+                        &WORKSPACE[..]
+                    };
+                    let (names, pending) = resolve(&keymap, &input, contexts);
+                    assert_eq!(
+                        names.first(),
+                        Some(&action),
+                        "{base:?} macos={macos}: {input}"
+                    );
+                    assert!(!pending, "{base:?} macos={macos}: {input}");
+                }
+            }
+        }
+    }
+}
+
+#[gpui::test]
+async fn no_terminal_row_is_in_a_terminal_context(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for source in emacs_sources() {
+        let mut found = 0;
+        for binding in load_text(&source, cx) {
+            let name = binding.action().name();
+            if !settings::TERMINAL_COMMAND_ACTIONS.contains(&name) {
+                continue;
+            }
+            found += 1;
+            assert_eq!(context_of(&binding), "Workspace", "{name}");
+            assert_eq!(keys_of(&binding)[..2], ["ctrl-c", "t"], "{name}");
+        }
+        assert_eq!(found, TERMINAL_ROWS.len());
+    }
+}
+
+#[gpui::test]
+async fn ctrl_c_in_a_terminal_pane_still_goes_to_the_shell(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        let mut bindings = load_profile(BaseKeymap::Emacs, false, macos, cx);
+        bindings.extend(load_text(&emacs_sources()[usize::from(macos)], cx));
+        let keymap = Keymap::new(bindings);
+        // The workspace holds the `ctrl-c t` chords, so `ctrl-c` waits there but not in a terminal.
+        assert!(resolve(&keymap, "ctrl-c", &WORKSPACE).1, "macos={macos}");
+        for contexts in [&TERMINAL[..], &PANE_TERMINAL[..]] {
+            let (names, pending) = resolve(&keymap, "ctrl-c", contexts);
+            assert_eq!(
+                names.first(),
+                Some(&"terminal::SendKeystroke"),
+                "macos={macos}: {contexts:?}"
+            );
+            assert!(!pending, "macos={macos}: {contexts:?}");
+            let (names, _) = resolve(&keymap, "ctrl-c t", contexts);
+            assert!(
+                !names
+                    .first()
+                    .is_some_and(|name| settings::TERMINAL_COMMAND_ACTIONS.contains(name)),
+                "macos={macos}: {names:?}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_page_lists_every_terminal_row_and_no_derived_chord_collides(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let rendered = render_current(cx);
+    assert!(rendered.problems.is_empty(), "{:#?}", rendered.problems);
+    for (_, action) in TERMINAL_ROWS {
+        assert!(rendered.page.contains(&format!("`{action}`")), "{action}");
+    }
+    for (index, source) in emacs_sources().iter().enumerate() {
+        for leader in [Leader::VsCode, Leader::VimSpace] {
+            let derived = settings::leader_bindings(source, leader, index == 1).unwrap();
+            let rows = load_text(&derived, cx);
+            let mut seen = std::collections::BTreeSet::new();
+            for binding in &rows {
+                let chord = (context_of(binding), keys_of(binding));
+                assert!(seen.insert(chord.clone()), "{leader:?}: {chord:?} twice");
+            }
+            // No chord is the start of another one in the same context.
+            for (context, keys) in &seen {
+                for (other_context, other) in &seen {
+                    assert!(
+                        context != other_context
+                            || keys == other
+                            || !other.starts_with(keys.as_slice()),
+                        "{leader:?}: {keys:?} is a prefix of {other:?}"
+                    );
+                }
+            }
+        }
+    }
+}

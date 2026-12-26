@@ -1,4 +1,4 @@
-//! The terminals of a workspace: the active terminal view, task spawning and the terminal toggle.
+//! The terminals of a workspace: the active terminal view and task spawning.
 //! Terminal buffers serve them all; a workspace has no terminal panel.
 
 use std::{path::PathBuf, process::ExitStatus, rc::Rc};
@@ -19,7 +19,7 @@ use crate::{
     buffer::{self, TerminalBuffer},
 };
 
-/// Sets the task spawner of every workspace, registers the terminal commands, and makes any
+/// Sets the task spawner of every workspace, and makes any
 /// terminal view a center pane gets a terminal buffer.
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(
@@ -28,21 +28,6 @@ pub(crate) fn init(cx: &mut App) {
                 return;
             };
             set_task_spawner(workspace);
-            workspace.register_action(|workspace, action: &workspace::NewTerminal, window, cx| {
-                buffer::open_terminal_buffer(workspace, action.local, window, cx);
-            });
-            workspace.register_action(|workspace, action: &workspace::OpenTerminal, window, cx| {
-                buffer::open_terminal_buffer_in(
-                    workspace,
-                    action.local,
-                    Some(action.working_directory.clone()),
-                    window,
-                    cx,
-                );
-            });
-            workspace.register_action(|workspace, _: &crate::Toggle, window, cx| {
-                show_or_open(workspace, window, cx);
-            });
             let entity = cx.entity();
             cx.subscribe_in(&entity, window, |workspace, entity, event, window, cx| {
                 if let workspace::Event::ItemAdded { item } = event {
@@ -67,6 +52,32 @@ pub fn active_terminal_view(workspace: &Workspace, cx: &App) -> Option<Entity<Te
         .and_then(|item| item.downcast::<TerminalView>())
 }
 
+/// The terminal view each workspace last focused, by workspace id.
+#[derive(Default)]
+struct LastFocused(std::collections::HashMap<gpui::EntityId, gpui::WeakEntity<TerminalView>>);
+
+impl gpui::Global for LastFocused {}
+
+/// Records `view` as the most recently focused terminal of `workspace`.
+pub(crate) fn record_focus(
+    workspace: &gpui::WeakEntity<Workspace>,
+    view: gpui::WeakEntity<TerminalView>,
+    cx: &mut App,
+) {
+    cx.default_global::<LastFocused>()
+        .0
+        .insert(workspace.entity_id(), view);
+}
+
+/// The terminal view `workspace` focused most recently, when it is still alive, even if its pane
+/// is gone.
+pub fn last_focused_terminal_view(workspace: &Workspace, cx: &App) -> Option<Entity<TerminalView>> {
+    cx.try_global::<LastFocused>()?
+        .0
+        .get(&workspace.weak_handle().entity_id())?
+        .upgrade()
+}
+
 /// Every terminal view of `workspace`: the views of the terminal buffers this workspace holds.
 pub fn terminal_views(workspace: &Workspace, cx: &App) -> Vec<Entity<TerminalView>> {
     let workspace_id = workspace.weak_handle().entity_id();
@@ -79,33 +90,8 @@ pub fn terminal_views(workspace: &Workspace, cx: &App) -> Vec<Entity<TerminalVie
 }
 
 /// Whether `workspace`'s project can run terminals.
-pub(crate) fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
+pub fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
     workspace.project().read(cx).supports_terminal(cx)
-}
-
-/// Shows the most recent terminal buffer of the project, opening a new one when there is none.
-fn show_or_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let project = workspace.project().entity_id();
-    let registry = LiveBuffers::global(cx);
-    let recent = live::list(cx)
-        .into_iter()
-        .filter(|row| row.kind == "terminal")
-        .find(|row| {
-            registry
-                .as_ref()
-                .and_then(|registry| registry.read(cx).project(row.id))
-                .is_some_and(|buffer_project| buffer_project.entity_id() == project)
-        });
-    match recent {
-        Some(row) => {
-            let workspace_entity = cx.entity();
-            let pane = workspace.active_pane().clone();
-            window.defer(cx, move |window, cx| {
-                live::show(row.id, &workspace_entity, &pane, window, cx)
-            });
-        }
-        None => buffer::open_terminal_buffer(workspace, false, window, cx),
-    }
 }
 
 /// The terminal buffer holding `terminal`, when one does.
@@ -505,7 +491,7 @@ pub(crate) fn create_task_terminal(
 }
 
 /// Spawns a shell, on this machine when `local` is set, else where the project runs.
-pub(crate) fn create_shell_terminal(
+pub fn create_shell_terminal(
     project: &Entity<Project>,
     local: bool,
     working_directory: Option<PathBuf>,

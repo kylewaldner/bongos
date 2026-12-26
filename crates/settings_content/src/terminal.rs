@@ -13,18 +13,13 @@ pub struct ProjectTerminalSettingsContent {
     ///
     /// Default: system
     pub shell: Option<Shell>,
-    /// What working directory to use when launching the terminal
-    ///
-    /// Default: current_project_directory
-    pub working_directory: Option<WorkingDirectory>,
     /// Any key-value pairs added to this list will be added to the terminal's
     /// environment. Use `:` to separate multiple values.
     ///
     /// Default: {}
     pub env: Option<HashMap<String, String>>,
     /// Activates the python virtual environment, if one is found, in the
-    /// terminal's working directory (as resolved by the working_directory
-    /// setting). Set this to "off" to disable this behavior.
+    /// terminal's working directory. Set this to "off" to disable this behavior.
     ///
     /// Default: {
     ///   "on": {
@@ -148,6 +143,54 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: off
     pub bell: Option<TerminalBell>,
+    /// Whether to inject shell integration into the shells that bongos starts, so the terminal
+    /// learns each prompt, command and working directory.
+    /// A change applies to terminals opened afterwards, not to terminals already open.
+    ///
+    /// Default: true
+    pub shell_integration: Option<bool>,
+    /// The start directory of `terminal: open at home` only. Leave it unset to use the `HOME`
+    /// directory of the main shell. It does not change `$HOME` in any shell.
+    ///
+    /// Default: null
+    #[schemars(extend("x-kind" = "folder"))]
+    pub home_directory: Option<String>,
+    /// Where a new terminal opens.
+    ///
+    /// Default: right_side_column
+    pub default_position: Option<TerminalPosition>,
+}
+
+/// Where a terminal opens in the window.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum TerminalPosition {
+    /// Along the bottom of the window.
+    Bottom,
+    /// A column on the right side, beside the editor.
+    #[default]
+    RightSideColumn,
+    /// A column on the left side, beside the editor.
+    LeftSideColumn,
+    /// The full height of the right side.
+    RightSideFull,
+    /// The full height of the left side.
+    LeftSideFull,
+    /// The whole window.
+    FullScreen,
 }
 
 /// Shell configuration to open the terminal with.
@@ -180,37 +223,6 @@ pub enum Shell {
         /// An optional string to override the title of the terminal tab
         title_override: Option<String>,
     },
-}
-
-#[derive(
-    Clone,
-    Debug,
-    Serialize,
-    Deserialize,
-    PartialEq,
-    Eq,
-    JsonSchema,
-    MergeFrom,
-    strum::EnumDiscriminants,
-)]
-#[strum_discriminants(derive(strum::VariantArray, strum::VariantNames, strum::FromRepr))]
-#[serde(rename_all = "snake_case")]
-pub enum WorkingDirectory {
-    /// Use the current file's directory, falling back to the project directory,
-    /// then the first project in the workspace.
-    CurrentFileDirectory,
-    /// Use the current file's project directory. Fallback to the
-    /// first project directory strategy if unsuccessful.
-    CurrentProjectDirectory,
-    /// Use the first project in this workspace's directory. Fallback to using
-    /// this platform's home directory.
-    FirstProjectDirectory,
-    /// Always use this platform's home directory (if it can be found).
-    AlwaysHome,
-    /// Always use a specific directory. This value will be shell expanded.
-    /// If this path is not a valid directory the terminal will default to
-    /// this platform's home directory  (if it can be found).
-    Always { directory: String },
 }
 
 #[with_fallible_options]

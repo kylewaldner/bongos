@@ -131,9 +131,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          # The finish job's list (dev-unified variant: mold included), so tests see the same machine.
+          # Based on the finish job's list (dev-unified variant: mold included), plus zsh and fish below.
           extra='mesa-vulkan-drivers zstd mold'
           extra="$extra xvfb xdotool imagemagick bubblewrap strace pipewire xdg-desktop-portal"
+          # Real shells for the terminal's shell integration tests, which skip visibly on a machine
+          # without them.
+          extra="$extra zsh fish"
           if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
             sudo sysctl -q -w kernel.apparmor_restrict_unprivileged_userns=0
           fi

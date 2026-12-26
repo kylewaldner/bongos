@@ -250,6 +250,10 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
 /// the reason.
 pub const UNSHIPPED_CONTEXTS: &[(&str, &str)] = &[
     (
+        "multi_pick",
+        "added to the view of a minibuffer session that picks several candidates, in the strip and in the dialog; its single M-m row sits on the picker stacks, which are not modeled",
+    ),
+    (
         "GitCommit",
         "commit message modal is covered through the CommitEditor stack",
     ),

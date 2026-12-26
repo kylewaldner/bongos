@@ -67,7 +67,8 @@ pub use hint_item::KeyHintItem;
 pub use history_store::{HISTORY_NAMESPACE, HistoryStore};
 pub use prompts::{ReadKey, ReadKeyView, read_key, strict_yes_or_no, yes_or_no};
 pub use session::{
-    Candidate, DynamicSource, Outcome, Preview, Session, SessionHandle, Source, Value, open,
+    Candidate, CandidateCell, Column, DynamicSource, Outcome, Preview, Session, SessionHandle,
+    Source, Value, open,
 };
 pub use session_view::SessionView;
 pub use settings::MinibufferSettings;
@@ -218,6 +219,7 @@ fn register_actions(cx: &mut App) {
         HistoryPrev => |_| false,
         HistoryNext => |_| false,
         Actions => |_| false,
+        ToggleMark => |_| false,
         Open => open_palette,
         SetStyle => style_command::open_for_action,
         ShowMessages => echo::show_messages,
@@ -234,6 +236,8 @@ mod finder_tests;
 mod focus_tests;
 #[cfg(test)]
 mod hint_tests;
+#[cfg(test)]
+mod multi_pick_tests;
 #[cfg(test)]
 mod palette_tests;
 #[cfg(test)]

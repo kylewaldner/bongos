@@ -125,6 +125,8 @@ mod surfaces_tests;
 #[cfg(test)]
 mod symbol_keymap_tests;
 #[cfg(test)]
+mod terminal_removal_tests;
+#[cfg(test)]
 mod terminals_tests;
 #[cfg(test)]
 mod undo_tree_keymap_tests;

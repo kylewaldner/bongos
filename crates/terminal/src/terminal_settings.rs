@@ -8,7 +8,7 @@ pub use settings::AlternateScroll;
 
 use settings::{
     IntoGpui, PathHyperlinkRegex, RegisterSetting, ShowScrollbar, TerminalBell, TerminalBlink,
-    TerminalLineHeight, VenvSettings, WorkingDirectory, merge_from::MergeFrom,
+    TerminalLineHeight, TerminalPosition, VenvSettings, merge_from::MergeFrom,
 };
 use task::Shell;
 use theme_settings::FontFamilyName;
@@ -21,7 +21,6 @@ pub struct Toolbar {
 #[derive(Clone, Debug, Deserialize, RegisterSetting)]
 pub struct TerminalSettings {
     pub shell: Shell,
-    pub working_directory: WorkingDirectory,
     pub font_size: Option<Pixels>, // todo(settings_refactor) can be non-optional...
     pub font_family: Option<FontFamilyName>,
     pub font_fallbacks: Option<FontFallbacks>,
@@ -44,6 +43,10 @@ pub struct TerminalSettings {
     pub path_hyperlink_regexes: Vec<String>,
     pub path_hyperlink_timeout_ms: u64,
     pub bell: TerminalBell,
+    /// A changed value applies to terminals opened afterwards.
+    pub shell_integration: bool,
+    pub home_directory: Option<String>,
+    pub default_position: TerminalPosition,
 }
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize, JsonSchema, PartialEq, Eq)]
@@ -78,7 +81,6 @@ impl settings::Settings for TerminalSettings {
         project_content.merge_from_option(content.project.terminal.as_ref());
         TerminalSettings {
             shell: settings_shell_to_task_shell(project_content.shell.unwrap()),
-            working_directory: project_content.working_directory.unwrap(),
             font_size: user_content.font_size.map(|s| s.into_gpui()),
             font_family: user_content.font_family,
             font_fallbacks: user_content.font_fallbacks.map(|fallbacks| {
@@ -120,6 +122,9 @@ impl settings::Settings for TerminalSettings {
                 .collect(),
             path_hyperlink_timeout_ms: project_content.path_hyperlink_timeout_ms.unwrap(),
             bell: user_content.bell.unwrap(),
+            shell_integration: user_content.shell_integration.unwrap(),
+            home_directory: user_content.home_directory,
+            default_position: user_content.default_position.unwrap(),
         }
     }
 }
@@ -241,5 +246,85 @@ mod meta_tests {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod new_key_tests {
+    use super::*;
+    use settings::{Settings as _, SettingsContent};
+
+    fn defaults() -> SettingsContent {
+        settings::parse_json_with_comments::<SettingsContent>(settings::default_settings().as_ref())
+            .unwrap()
+    }
+
+    #[test]
+    fn defaults_give_the_new_terminal_settings() {
+        let terminal = TerminalSettings::from_settings(&defaults());
+        assert!(
+            terminal.shell_integration,
+            "shell integration is on by default"
+        );
+        assert_eq!(terminal.home_directory, None);
+        assert_eq!(terminal.default_position, TerminalPosition::RightSideColumn);
+    }
+
+    #[test]
+    fn shell_integration_is_on_by_default_and_the_user_can_turn_it_off() {
+        assert!(TerminalSettings::from_settings(&defaults()).shell_integration);
+        let user = settings::parse_json_with_comments::<SettingsContent>(
+            r#"{ "terminal": { "shell_integration": false } }"#,
+        )
+        .unwrap();
+        let mut content = defaults();
+        content.merge_from(&user);
+        assert!(!TerminalSettings::from_settings(&content).shell_integration);
+    }
+
+    #[test]
+    fn each_position_name_round_trips() {
+        let names = [
+            ("bottom", TerminalPosition::Bottom),
+            ("right_side_column", TerminalPosition::RightSideColumn),
+            ("left_side_column", TerminalPosition::LeftSideColumn),
+            ("right_side_full", TerminalPosition::RightSideFull),
+            ("left_side_full", TerminalPosition::LeftSideFull),
+            ("full_screen", TerminalPosition::FullScreen),
+        ];
+        for (name, position) in names {
+            let json = format!("\"{name}\"");
+            assert_eq!(
+                serde_json::from_str::<TerminalPosition>(&json).unwrap(),
+                position
+            );
+            assert_eq!(serde_json::to_string(&position).unwrap(), json);
+        }
+    }
+
+    #[test]
+    fn an_old_settings_file_loads_with_the_new_keys() {
+        let user = settings::parse_json_with_comments::<SettingsContent>(
+            r#"{
+                "terminal": {
+                    "dock": "bottom",
+                    "button": false,
+                    "default_width": 500,
+                    "copy_on_select": true,
+                    "shell_integration": true,
+                    "home_directory": "/srv/home",
+                    "default_position": "full_screen",
+                    "working_directory": { "always": { "directory": "/srv/work" } }
+                }
+            }"#,
+        )
+        .unwrap();
+        let mut content = defaults();
+        content.merge_from(&user);
+        let terminal = TerminalSettings::from_settings(&content);
+        assert!(terminal.copy_on_select);
+        assert!(terminal.shell_integration);
+        assert_eq!(terminal.home_directory.as_deref(), Some("/srv/home"));
+        assert_eq!(terminal.default_position, TerminalPosition::FullScreen);
     }
 }

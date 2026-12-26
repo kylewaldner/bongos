@@ -23,6 +23,52 @@ use crate::session_view::SessionView;
 /// The value a candidate stands for, which the host downcasts to what it put there.
 pub type Value = Arc<dyn Any + Send + Sync>;
 
+/// One extra cell of a candidate, drawn in the column of its position (see
+/// [`Session::columns`]). A cell marked `filter` is narrowed together with the primary text, so a
+/// directory column can be typed against; other cells are only drawn.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CandidateCell {
+    pub text: SharedString,
+    pub filter: bool,
+}
+
+impl CandidateCell {
+    /// A cell that is drawn only.
+    pub fn new(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            filter: false,
+        }
+    }
+
+    /// A cell that the input narrows as well as the primary text.
+    pub fn filtered(text: impl Into<SharedString>) -> Self {
+        Self {
+            text: text.into(),
+            filter: true,
+        }
+    }
+}
+
+/// The layout of one column of a session with [`Session::columns`]: the primary text is the first
+/// column and the cells of a candidate follow it, one per column.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Column {
+    /// Whether the cells are padded at their start, so that they end at the same place.
+    pub right_aligned: bool,
+}
+
+impl Column {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn right_aligned(mut self) -> Self {
+        self.right_aligned = true;
+        self
+    }
+}
+
 /// One candidate of a session: the text that is narrowed and shown, an optional second line and
 /// kind, the value the host gets back, and the input that replaces the typed text when the
 /// candidate is confirmed with `descend` set (a directory, as in ivy's `ivy-alt-done`). A
@@ -43,6 +89,8 @@ pub struct Candidate {
     /// Whether the secondary text is right aligned and fills the rest of the row, cut at its
     /// start when it is too long, in the dialog host only.
     pub secondary_right_aligned: bool,
+    /// Extra cells drawn as aligned columns after the primary text (with [`Session::columns`]).
+    pub cells: Vec<CandidateCell>,
 }
 
 impl Candidate {
@@ -57,6 +105,7 @@ impl Candidate {
             dimmed: false,
             leading_icon: None,
             secondary_right_aligned: false,
+            cells: Vec::new(),
         }
     }
 
@@ -98,6 +147,22 @@ impl Candidate {
     pub fn highlights(mut self, highlights: Vec<Range<usize>>) -> Self {
         self.highlights = highlights;
         self
+    }
+
+    /// Sets the extra cells of the candidate, one per column of [`Session::columns`], in order.
+    pub fn with_cells(mut self, cells: Vec<CandidateCell>) -> Self {
+        self.cells = cells;
+        self
+    }
+
+    /// The text the input narrows: the primary text, then each cell marked `filter`.
+    pub(crate) fn filter_text(&self) -> String {
+        let mut text = self.primary.to_string();
+        for cell in self.cells.iter().filter(|cell| cell.filter) {
+            text.push(' ');
+            text.push_str(&cell.text);
+        }
+        text
     }
 
     /// Draws the row in the muted text color.
@@ -148,6 +213,8 @@ pub(crate) type DetailHandler = Rc<dyn Fn(&Value, &App) -> Option<SharedString>>
 pub(crate) type InputHandler = Rc<dyn Fn(&str, &SessionHandle, &mut Window, &mut App)>;
 pub(crate) type HistoryEntryHandler = Rc<dyn Fn(&str, &SessionHandle, &mut Window, &mut App)>;
 pub(crate) type ConfirmHandler = Box<dyn FnOnce(Outcome, &mut Window, &mut App)>;
+/// What a multi-pick session answers: the picked values, in the order of the list.
+pub(crate) type MultiConfirmHandler = Box<dyn FnOnce(Vec<Value>, &mut Window, &mut App)>;
 pub(crate) type CancelHandler = Box<dyn FnOnce(&mut Window, &mut App)>;
 /// Decides whether free input may be answered as it is, for a session that refuses some of it:
 /// `Err` holds the refusal to show.
@@ -192,6 +259,8 @@ pub struct Session {
     on_input: Option<InputHandler>,
     on_history_entry: Option<HistoryEntryHandler>,
     on_confirm: Option<ConfirmHandler>,
+    on_multi_confirm: Option<MultiConfirmHandler>,
+    columns: Vec<Column>,
     on_cancel: Option<CancelHandler>,
     placement: PromptPlacement,
 }
@@ -224,6 +293,8 @@ impl Session {
             on_input: None,
             on_history_entry: None,
             on_confirm: None,
+            on_multi_confirm: None,
+            columns: Vec::new(),
             on_cancel: None,
             placement: PromptPlacement::Picker,
         }
@@ -412,6 +483,27 @@ impl Session {
         self
     }
 
+    /// Lays the extra [`CandidateCell`]s of the candidates out as columns after the primary text,
+    /// each as wide as its widest cell, and narrows by the primary text plus the cells marked
+    /// `filter`. `columns[i]` lays out cell `i`. A session without columns draws as before.
+    pub fn columns(mut self, columns: Vec<Column>) -> Self {
+        self.columns = columns;
+        self
+    }
+
+    /// Turns the session into a multi-pick: M-m (`minibuffer::ToggleMark`) marks or unmarks the
+    /// selected row, and RET answers `on_confirm` with the values of the marked rows in the order
+    /// of the list (marks on rows the input hides still count), or with the selected row's value
+    /// alone when none is marked. The session's own `on_confirm` is not used. The view declares
+    /// the key context `multi_pick`, which is what binds M-m.
+    pub fn multi_pick(
+        mut self,
+        on_confirm: impl FnOnce(Vec<Value>, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_multi_confirm = Some(Box::new(on_confirm));
+        self
+    }
+
     pub fn on_cancel(mut self, handler: impl FnOnce(&mut Window, &mut App) + 'static) -> Self {
         self.on_cancel = Some(Box::new(handler));
         self
@@ -426,6 +518,11 @@ pub(crate) enum Finish {
         history: Option<String>,
     },
     Action(ActionHandler, Value),
+    /// A multi-pick answer: the picked values, and what goes into the history.
+    Multi {
+        values: Vec<Value>,
+        history: Option<String>,
+    },
     Cancel,
 }
 
@@ -455,11 +552,19 @@ pub(crate) struct Core {
     pub(crate) on_input: Option<InputHandler>,
     pub(crate) on_history_entry: Option<HistoryEntryHandler>,
     on_confirm: RefCell<Option<ConfirmHandler>>,
+    on_multi_confirm: RefCell<Option<MultiConfirmHandler>>,
+    pub(crate) columns: Vec<Column>,
+    multi_pick: bool,
     on_cancel: RefCell<Option<CancelHandler>>,
     pub(crate) placement: PromptPlacement,
 }
 
 impl Core {
+    /// Whether the session picks several candidates (see [`Session::multi_pick`]).
+    pub(crate) fn is_multi_pick(&self) -> bool {
+        self.multi_pick
+    }
+
     pub(crate) fn handle(self: &Rc<Self>) -> SessionHandle {
         SessionHandle {
             core: self.clone(),
@@ -487,6 +592,10 @@ impl Core {
         if let Finish::Confirm {
             history: Some(entry),
             ..
+        }
+        | Finish::Multi {
+            history: Some(entry),
+            ..
         } = &finish
             && self.keep_history
         {
@@ -494,6 +603,7 @@ impl Core {
         }
         let this = self.clone();
         let on_confirm = self.on_confirm.take();
+        let on_multi_confirm = self.on_multi_confirm.take();
         let on_cancel = self.on_cancel.take();
         // Deferred, because the view is usually still being updated when it asks for this.
         window.defer(cx, move |window, cx| {
@@ -505,6 +615,12 @@ impl Core {
                     this.preview(Preview::Confirmed, window, cx);
                     if let Some(on_confirm) = on_confirm {
                         on_confirm(outcome, window, cx);
+                    }
+                }
+                Finish::Multi { values, .. } => {
+                    this.preview(Preview::Confirmed, window, cx);
+                    if let Some(on_multi_confirm) = on_multi_confirm {
+                        on_multi_confirm(values, window, cx);
                     }
                 }
                 Finish::Action(handler, value) => {
@@ -701,6 +817,8 @@ pub fn open(
         on_input,
         on_history_entry,
         on_confirm,
+        on_multi_confirm,
+        columns,
         on_cancel,
         placement,
     } = session;
@@ -728,6 +846,9 @@ pub fn open(
         on_input,
         on_history_entry,
         on_confirm: RefCell::new(on_confirm),
+        multi_pick: on_multi_confirm.is_some(),
+        on_multi_confirm: RefCell::new(on_multi_confirm),
+        columns,
         on_cancel: RefCell::new(on_cancel),
         placement,
     });

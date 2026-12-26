@@ -16,6 +16,7 @@ use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
 use workspace::{DismissDecision, MinibufferHost, ModalView, PromptPlacement};
 
 use crate::session::{Candidate, Core, DynamicSource, Finish, Outcome, Preview, Source, Value};
+use zed_actions::minibuffer::ToggleMark;
 
 use std::rc::Rc;
 
@@ -101,6 +102,18 @@ impl SessionView {
         }
     }
 
+    /// The context the session's view declares: the host's own, plus `multi_pick` for a session
+    /// that picks several candidates.
+    fn key_context(&self) -> Option<KeyContext> {
+        let mut context = self.key_context.clone();
+        if self.core.is_multi_pick() {
+            context
+                .get_or_insert_with(KeyContext::default)
+                .add("multi_pick");
+        }
+        context
+    }
+
     /// Where the session was opened: the strip, a dialog, or `None` for a plain modal.
     pub fn host(&self) -> Option<MinibufferHost> {
         self.host
@@ -134,6 +147,19 @@ impl SessionView {
             if picker.delegate.replace_candidates(candidates) {
                 picker.refresh(window, cx);
             }
+        });
+    }
+
+    /// Marks or unmarks the selected row of a multi-pick session. Any other session leaves the
+    /// action to its next handler.
+    fn toggle_mark(&mut self, _: &ToggleMark, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.core.is_multi_pick() {
+            cx.propagate();
+            return;
+        }
+        self.picker.update(cx, |picker, cx| {
+            picker.delegate.toggle_mark();
+            cx.notify();
         });
     }
 
@@ -238,10 +264,11 @@ impl Render for SessionView {
         };
         div()
             .id("minibuffer-session")
-            .when_some(self.key_context.clone(), |this, context| {
+            .when_some(self.key_context(), |this, context| {
                 this.key_context(context)
             })
             .on_action(cx.listener(Self::run_action))
+            .on_action(cx.listener(Self::toggle_mark))
             .child(body)
     }
 }
@@ -282,6 +309,11 @@ pub struct SessionDelegate {
     /// The row to keep selected (clamped to the list) by the next pass, instead of the first:
     /// set when the host replaces a fixed list.
     keep_selection: Option<usize>,
+    /// The values of the marked rows of a multi-pick session. They are kept by value, not by row,
+    /// so a mark survives the input hiding its row.
+    marked: Vec<Value>,
+    /// The widest text, in characters, of the primary column and then each cell column.
+    widths: Vec<usize>,
 }
 
 /// Closing the session stops the pass that still runs (cancelling twice is harmless).
@@ -295,7 +327,7 @@ impl SessionDelegate {
     fn new(core: Rc<Core>, source: Source, history: HistoryRing, initial_input: &str) -> Self {
         let (kind, items) = match source {
             Source::Fixed(items) => {
-                let narrower = Narrower::new(texts(items.iter().map(|item| item.primary.as_ref())));
+                let narrower = Narrower::new(texts(items.iter().map(Candidate::filter_text)));
                 (Kind::Fixed(Arc::new(Mutex::new(narrower))), items)
             }
             Source::Dynamic(source) => (Kind::Dynamic(Rc::new(source)), Vec::new()),
@@ -316,7 +348,12 @@ impl SessionDelegate {
             history_saved: String::new(),
             history_shown: None,
             keep_selection: None,
+            marked: Vec::new(),
+            widths: Vec::new(),
         };
+        let items = std::mem::take(&mut this.items);
+        this.widen(&items);
+        this.items = items;
         this.select_initial();
         this
     }
@@ -342,6 +379,21 @@ impl SessionDelegate {
             .filter_map(|ix| self.candidate(ix))
             .map(|candidate| candidate.primary.to_string())
             .collect()
+    }
+
+    /// The padded column texts of every candidate that is shown, in order.
+    #[cfg(test)]
+    pub(crate) fn shown_columns(&self) -> Vec<Vec<String>> {
+        (0..self.len())
+            .filter_map(|ix| self.candidate(ix))
+            .filter_map(|candidate| self.column_texts(candidate))
+            .collect()
+    }
+
+    /// Whether each candidate that is shown is marked, in order.
+    #[cfg(test)]
+    pub(crate) fn shown_marks(&self) -> Vec<bool> {
+        (0..self.len()).map(|ix| self.is_marked(ix)).collect()
     }
 
     /// The kind label of every candidate that is shown, in order.
@@ -371,12 +423,16 @@ impl SessionDelegate {
         if matches!(self.kind, Kind::Dynamic(_)) {
             return false;
         }
-        let narrower = Narrower::new(texts(
+        let narrower = Narrower::new(texts(candidates.iter().map(Candidate::filter_text)));
+        self.kind = Kind::Fixed(Arc::new(Mutex::new(narrower)));
+        // A mark stays only while its candidate is still in the list.
+        self.marked.retain(|marked| {
             candidates
                 .iter()
-                .map(|candidate| candidate.primary.as_ref()),
-        ));
-        self.kind = Kind::Fixed(Arc::new(Mutex::new(narrower)));
+                .any(|candidate| same_value(&candidate.value, marked))
+        });
+        self.widths.clear();
+        self.widen(&candidates);
         self.items = candidates;
         self.shown = Shown::All;
         self.keep_selection = Some(self.selected);
@@ -390,6 +446,98 @@ impl SessionDelegate {
         } else {
             self.selected = index.min(self.len().saturating_sub(1));
         }
+    }
+
+    /// Grows the column widths to fit `items`.
+    fn widen(&mut self, items: &[Candidate]) {
+        if self.core.columns.is_empty() {
+            return;
+        }
+        for item in items {
+            let cells = std::iter::once(&item.primary).chain(item.cells.iter().map(|c| &c.text));
+            for (column, text) in cells.take(self.core.columns.len() + 1).enumerate() {
+                let width = text.chars().count();
+                match self.widths.get_mut(column) {
+                    Some(widest) => *widest = (*widest).max(width),
+                    None => self.widths.push(width),
+                }
+            }
+        }
+    }
+
+    /// The text of the row's columns, each padded to its column's width so that they line up in
+    /// a fixed-width font: the primary text first. `None` for a session without columns.
+    pub(crate) fn column_texts(&self, candidate: &Candidate) -> Option<Vec<String>> {
+        if self.core.columns.is_empty() {
+            return None;
+        }
+        let cells: Vec<&SharedString> = std::iter::once(&candidate.primary)
+            .chain(candidate.cells.iter().map(|cell| &cell.text))
+            .collect();
+        Some(
+            (0..=self.core.columns.len())
+                .map(|column| {
+                    let text = cells.get(column).map_or("", |text| text.as_ref());
+                    let width = self.widths.get(column).copied().unwrap_or(0);
+                    let padding = " ".repeat(width.saturating_sub(text.chars().count()));
+                    let right = column > 0 && self.core.columns[column - 1].right_aligned;
+                    if right {
+                        format!("{padding}{text}")
+                    } else {
+                        format!("{text}{padding}")
+                    }
+                })
+                .collect(),
+        )
+    }
+
+    /// Marks the selected row, or unmarks it when it is marked.
+    pub(crate) fn toggle_mark(&mut self) {
+        let Some(value) = self.selected_value() else {
+            return;
+        };
+        match self
+            .marked
+            .iter()
+            .position(|marked| same_value(marked, &value))
+        {
+            Some(position) => {
+                self.marked.remove(position);
+            }
+            None => self.marked.push(value),
+        }
+    }
+
+    /// Whether the row `ix` is marked.
+    pub(crate) fn is_marked(&self, ix: usize) -> bool {
+        self.candidate(ix).is_some_and(|candidate| {
+            self.marked
+                .iter()
+                .any(|marked| same_value(marked, &candidate.value))
+        })
+    }
+
+    /// The values a multi-pick answers: the marked rows in the order of the list, or the selected
+    /// row alone when none is marked.
+    pub(crate) fn picked_values(&self) -> Vec<Value> {
+        if self.marked.is_empty() {
+            return self.selected_value().into_iter().collect();
+        }
+        let mut picked: Vec<Value> = self
+            .items
+            .iter()
+            .filter(|item| self.marked.iter().any(|m| same_value(m, &item.value)))
+            .map(|item| item.value.clone())
+            .collect();
+        // A streaming source may no longer list a marked row.
+        let missing: Vec<Value> = self
+            .marked
+            .iter()
+            .filter(|marked| !picked.iter().any(|value| same_value(value, marked)))
+            .cloned()
+            .collect();
+        picked.extend(missing);
+        picked
     }
 
     pub(crate) fn selected_row(&self) -> usize {
@@ -598,6 +746,7 @@ impl PickerDelegate for SessionDelegate {
             Kind::Dynamic(source) => {
                 let mut batches = source(query, self.cancel.clone(), cx);
                 self.items.clear();
+                self.widths.clear();
                 self.shown = Shown::All;
                 self.selected = 0;
                 self.last_highlight = None;
@@ -607,6 +756,7 @@ impl PickerDelegate for SessionDelegate {
                             if picker.delegate.generation != generation {
                                 return false;
                             }
+                            picker.delegate.widen(&batch);
                             picker.delegate.items.extend(batch);
                             picker.delegate.highlight(window, cx);
                             cx.notify();
@@ -684,6 +834,16 @@ impl PickerDelegate for SessionDelegate {
     }
 
     fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        if self.core.is_multi_pick() {
+            let values = self.picked_values();
+            if values.is_empty() {
+                return;
+            }
+            let history = (!self.query.is_empty()).then(|| self.query.clone());
+            self.core
+                .finish(Finish::Multi { values, history }, true, window, cx);
+            return;
+        }
         let finish = match self.candidate(self.selected) {
             Some(candidate) => Finish::Confirm {
                 outcome: Outcome::Candidate(candidate.value.clone()),
@@ -768,8 +928,15 @@ impl PickerDelegate for SessionDelegate {
                 .size(IconSize::XSmall)
                 .color(Color::Custom(cx.theme().colors().icon_muted))
         });
+        let mark = self
+            .core
+            .is_multi_pick()
+            .then(|| mark_cell(ix, self.is_marked(ix)));
+        let columns = self
+            .column_texts(candidate)
+            .map(|texts| columns_group(texts, candidate, cx));
         if host == Some(MinibufferHost::Strip) {
-            return Some(strip_row(ix, selected, candidate));
+            return Some(strip_row(ix, selected, candidate, mark, columns));
         }
         let right_aligned = in_dialog && candidate.secondary_right_aligned;
         let secondary = candidate.secondary.clone().map(|secondary| {
@@ -797,15 +964,17 @@ impl PickerDelegate for SessionDelegate {
                     h_flex()
                         .gap_2()
                         .when(right_aligned, |row| row.w_full())
+                        .children(mark)
                         .children(icon.map(|icon| {
                             div()
                                 .debug_selector(|| format!("minibuffer-icon-{ix}"))
                                 .child(icon)
                         }))
-                        .child(
+                        .child(columns.unwrap_or_else(|| {
                             HighlightedLabel::new(candidate.primary.clone(), highlights)
-                                .color(color),
-                        )
+                                .color(color)
+                                .into_any_element()
+                        }))
                         .children(secondary)
                         .children(candidate.kind.clone().map(|kind| {
                             Label::new(kind).color(Color::Muted).size(LabelSize::Small)
@@ -835,6 +1004,51 @@ impl SessionDelegate {
     }
 }
 
+/// The primary text and the cells of a row laid out as columns: each text is already padded to
+/// its column, and drawn in the buffer font so that the columns line up.
+fn columns_group(texts: Vec<String>, candidate: &Candidate, cx: &App) -> AnyElement {
+    let (highlights, color) = primary_style(candidate);
+    let mut texts = texts.into_iter();
+    let primary = texts.next().unwrap_or_default();
+    h_flex()
+        .gap_2()
+        .child(
+            HighlightedLabel::new(primary, highlights)
+                .color(color)
+                .buffer_font(cx)
+                .single_line(),
+        )
+        .children(texts.map(|text| {
+            Label::new(text)
+                .color(Color::Muted)
+                .buffer_font(cx)
+                .single_line()
+        }))
+        .into_any_element()
+}
+
+/// Whether two values are the same candidate's value.
+fn same_value(a: &Value, b: &Value) -> bool {
+    std::ptr::addr_eq(Arc::as_ptr(a), Arc::as_ptr(b))
+}
+
+/// The mark column of a multi-pick row: a check in the accent color when the row is marked, and
+/// as much room when it is not, so the rows stay aligned.
+fn mark_cell(ix: usize, marked: bool) -> AnyElement {
+    div()
+        .w(rems(1.))
+        .flex_none()
+        .when(marked, |cell| {
+            cell.debug_selector(|| format!("minibuffer-mark-{ix}"))
+                .child(
+                    Icon::new(IconName::Check)
+                        .size(IconSize::XSmall)
+                        .color(Color::Accent),
+                )
+        })
+        .into_any_element()
+}
+
 /// The gap between the primary text and the secondary text of a strip row.
 pub(crate) const STRIP_ROW_GAP: gpui::Pixels = gpui::px(10.);
 /// The color and size of the secondary text of a strip row.
@@ -851,7 +1065,13 @@ pub(crate) fn strip_primary(candidate: &Candidate) -> HighlightedLabel {
 
 /// A row as the strip draws it: the primary text, the secondary text left aligned after it, and
 /// the kind at the right edge.
-fn strip_row(ix: usize, selected: bool, candidate: &Candidate) -> ListItem {
+fn strip_row(
+    ix: usize,
+    selected: bool,
+    candidate: &Candidate,
+    mark: Option<AnyElement>,
+    columns: Option<AnyElement>,
+) -> ListItem {
     let (secondary_color, secondary_size) = STRIP_SECONDARY_STYLE;
     ListItem::new(ix)
         .inset(true)
@@ -861,7 +1081,11 @@ fn strip_row(ix: usize, selected: bool, candidate: &Candidate) -> ListItem {
             h_flex()
                 .w_full()
                 .gap(STRIP_ROW_GAP)
-                .child(div().flex_none().child(strip_primary(candidate)))
+                .children(mark)
+                .child(div().flex_none().child(match columns {
+                    Some(columns) => columns,
+                    None => strip_primary(candidate).into_any_element(),
+                }))
                 .children(candidate.secondary.clone().map(|secondary| {
                     div()
                         .min_w_0()

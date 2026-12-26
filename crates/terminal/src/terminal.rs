@@ -1,7 +1,14 @@
 mod mappings;
 
 mod alacritty;
+#[cfg(test)]
+mod capture_tests;
 mod pty_info;
+pub mod shell_integration;
+#[cfg(all(test, unix))]
+mod shell_integration_tests;
+#[cfg(unix)]
+pub mod stderr_pty;
 pub mod terminal_settings;
 
 #[cfg(not(windows))]
@@ -44,10 +51,23 @@ use std::{
     process::ExitStatus,
     sync::{
         Arc,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
+
+/// A cheap, clonable handle to a terminal's command capture store (one
+/// `parking_lot::Mutex` around a [`bongos_terminal_capture::CaptureStore`]), as
+/// [`Terminal::capture`] returns it.
+///
+/// The terminal's reader thread holds the lock for one chunk of output at a time.
+/// A caller locks it, copies out what it needs (a record's text, its id, the count)
+/// and drops the guard at once; never hold the guard across an await, a UI frame
+/// or other locks. The store lives as long as the terminal: dropping the terminal
+/// (killing its buffer) drops the store, and nothing in it is ever written to disk
+/// or logged.
+pub use bongos_terminal_capture::CaptureHandle;
+use bongos_terminal_capture::{Clock, SystemClock, new_handle};
 use thiserror::Error;
 use vte::ansi::{Attr, Handler, Processor, StdSyncHandler};
 pub use vte::ansi::{Color, NamedColor, Rgb};
@@ -60,10 +80,12 @@ use gpui::{
 
 #[cfg(not(windows))]
 use crate::alacritty::current_child_signal_mask;
+#[cfg(unix)]
+use crate::alacritty::window_size_from_terminal_bounds;
 use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
-    AlacrittyTermConfig, AlacrittyTermLock, HyperlinkMatch, PtySender, RegexSearches,
-    append_text_to_term, apply_config, clear_saved_screen, content_text, display_offset,
+    AlacrittyTermConfig, AlacrittyTermLock, CaptureTap, HyperlinkMatch, PtySender, RegexSearches,
+    TeePty, append_text_to_term, apply_config, clear_saved_screen, content_text, display_offset,
     display_only_term_config, find_from_terminal_point, full_content_range, last_non_empty_lines,
     make_content, new_term, open_pty, pty_options, pty_term_config, resize, screen_lines,
     scroll_display, scroll_to_point, search_matches, selection_text, set_default_cursor_style,
@@ -73,6 +95,8 @@ use crate::alacritty::{
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
+#[cfg(unix)]
+use crate::stderr_pty::{StderrReader, StderrStream};
 
 #[derive(Clone, Copy, Debug)]
 enum Scroll {
@@ -895,6 +919,68 @@ fn init_command_startup_marker_command(shell_kind: ShellKind, marker_id: u64) ->
     }
 }
 
+/// The store and scanner tap of a terminal that captures commands: a shell terminal (not a
+/// task) whose shell was started with the integration scripts and so has a `nonce`. Every
+/// other terminal (tasks, chat and display terminals, the setting off, unsupported or remote
+/// shells) gets None: no store and no tap.
+fn capture_parts(
+    is_task: bool,
+    nonce: Option<&str>,
+    clock: Arc<dyn Clock>,
+    disabled: &Arc<AtomicBool>,
+) -> Option<(CaptureHandle, CaptureTap)> {
+    if is_task {
+        return None;
+    }
+    let nonce = nonce?;
+    let store = new_handle(clock);
+    let tap = CaptureTap::new(nonce.to_string(), store.clone(), disabled.clone());
+    Some((store, tap))
+}
+
+/// Opens a capturing terminal's standard error PTY and starts its reader, which feeds the stream
+/// to `store` as standard error and shows it on `term` through a parser of its own. None, with a
+/// warning that holds no captured content, when either fails: the terminal then falls back to
+/// one PTY.
+#[cfg(unix)]
+fn open_stderr_reader(
+    nonce: &str,
+    store: &CaptureHandle,
+    disabled: &Arc<AtomicBool>,
+    size: alacritty_terminal::event::WindowSize,
+    term: Arc<AlacrittyTermLock>,
+    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
+) -> Option<StderrReader> {
+    let mut tap = CaptureTap::new(nonce.to_string(), store.clone(), disabled.clone());
+    let opened = StderrStream::open(size, nonce, Box::new(move |pieces| tap.feed_stderr(pieces)))
+        .and_then(|stream| {
+            let mut processor = Processor::<StdSyncHandler>::new();
+            let display = Arc::new((term, events_tx));
+            StderrReader::spawn(stream, display, move |(term, events_tx), bytes| {
+                processor.advance(&mut *term.lock(), bytes);
+                events_tx
+                    .unbounded_send(PtyEvent::Event(TerminalBackendEvent::Wakeup))
+                    .ok();
+            })
+        });
+    stderr_or_fallback(opened)
+}
+
+/// The reader, or None after a warning: the terminal then has one PTY and its records are not
+/// separable. The warning names the error only, never captured content.
+#[cfg(unix)]
+fn stderr_or_fallback(opened: std::io::Result<StderrReader>) -> Option<StderrReader> {
+    match opened {
+        Ok(reader) => Some(reader),
+        Err(error) => {
+            log::warn!(
+                "standard error is not kept apart in this terminal: could not open its pty: {error}"
+            );
+            None
+        }
+    }
+}
+
 pub struct TerminalBuilder {
     terminal: Terminal,
     events_rx: UnboundedReceiver<PtyEvent>,
@@ -986,6 +1072,12 @@ impl TerminalBuilder {
             has_bell: false,
             init_command_startup_marker: None,
             init_command_startup_tx: None,
+            shell_integration_nonce: None,
+            capture: None,
+            capture_disabled: Arc::default(),
+            display_capture: None,
+            #[cfg(unix)]
+            stderr_reader: None,
             event_loop_task: Task::ready(Ok(())),
             background_executor: background_executor.clone(),
             path_style,
@@ -1001,6 +1093,61 @@ impl TerminalBuilder {
             terminal,
             events_rx,
         }
+    }
+
+    /// Makes a display-only terminal capture commands as an integrated shell terminal whose
+    /// shell got `nonce` does: every [`Terminal::write_output`] also goes, unchanged, to the
+    /// capture scanner, and the store reads `clock`. This lets capture be exercised without a
+    /// real PTY. It changes nothing on a PTY terminal or a task terminal (tasks never capture).
+    pub fn with_capture(mut self, nonce: impl Into<String>, clock: Arc<dyn Clock>) -> Self {
+        let terminal = &mut self.terminal;
+        if !matches!(terminal.terminal_type, TerminalType::DisplayOnly) {
+            return self;
+        }
+        let nonce = nonce.into();
+        if let Some((store, tap)) = capture_parts(
+            terminal.task.is_some(),
+            Some(&nonce),
+            clock,
+            &terminal.capture_disabled,
+        ) {
+            // One stream only, as with a shell that has no standard error PTY.
+            store.lock().set_streams_separable(false);
+            terminal.shell_integration_nonce = Some(nonce);
+            terminal.capture = Some(store);
+            terminal.display_capture = Some(tap);
+        }
+        self
+    }
+
+    /// Gives a display-only capturing terminal (see [`TerminalBuilder::with_capture`]) a real
+    /// standard error PTY and its reader, as an integrated shell terminal whose shell moves fd 2
+    /// gets: bytes written to its slave reach the store as standard error and the display, and
+    /// [`Terminal::write_output`] waits on it after an end mark that comes before the end marker
+    /// of the command's standard error.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_stderr_pty(mut self) -> Self {
+        let terminal = &mut self.terminal;
+        let (Some(store), Some(nonce), Some(tap)) = (
+            terminal.capture.clone(),
+            terminal.shell_integration_nonce.clone(),
+            terminal.display_capture.take(),
+        ) else {
+            return self;
+        };
+        let reader = open_stderr_reader(
+            &nonce,
+            &store,
+            &terminal.capture_disabled,
+            window_size_from_terminal_bounds(terminal.last_content.terminal_bounds),
+            terminal.term.clone(),
+            // A display-only terminal is read directly; nothing waits for its wakeups.
+            unbounded().0,
+        )
+        .expect("open the standard error pty");
+        terminal.display_capture = Some(tap.with_stderr(reader.stream().clone()));
+        terminal.stderr_reader = Some(reader);
+        self
     }
 
     pub fn new(
@@ -1022,6 +1169,8 @@ impl TerminalBuilder {
     ) -> Task<Result<TerminalBuilder>> {
         let version = release_channel::AppVersion::global(cx);
         let background_executor = cx.background_executor().clone();
+        let shell_integration_enabled =
+            TerminalSettings::try_get(cx).is_some_and(|settings| settings.shell_integration);
         #[cfg(not(windows))]
         let child_signal_mask = match current_child_signal_mask()
             .context("failed to capture terminal child signal mask")
@@ -1111,19 +1260,43 @@ impl TerminalBuilder {
                     params.args.clone().unwrap_or_default(),
                 )
             });
-            let pty_options = pty_options(
-                alacritty_shell,
-                working_directory.clone(),
-                env.clone(),
-                // We pass in the foreground thread's signal mask to the child process via pty_options,
-                // so terminal construction can run on a background thread without breaking Ctrl-C and other signals
-                // otherwise the terminal would inherit the background executor's signal mask which blocks
-                // some terminal signals
-                #[cfg(not(windows))]
-                child_signal_mask,
-                #[cfg(windows)]
-                shell_kind.tty_escape_args(),
-            );
+            // A shell terminal with the setting on starts its shell with the bongos scripts. The
+            // nonce goes only into the spawned environment, never into the copy template, so a
+            // cloned terminal gets a nonce of its own.
+            let injection = shell_integration::plan(
+                &shell,
+                task.is_some(),
+                is_remote_terminal,
+                shell_integration_enabled,
+            )
+            .and_then(|plan| {
+                let user_zdotdir = env
+                    .get("ZDOTDIR")
+                    .cloned()
+                    .or_else(|| std::env::var("ZDOTDIR").ok());
+                shell_integration::prepare(
+                    &plan,
+                    &shell_integration::default_base_dir(),
+                    user_zdotdir,
+                )
+            });
+            #[cfg_attr(not(unix), allow(unused_mut))]
+            let (alacritty_shell, mut spawn_env) =
+                shell_integration::apply(injection.as_ref(), alacritty_shell, &env);
+            #[cfg(unix)]
+            let separate_stderr = match &injection {
+                Some(injection) => {
+                    let bash_version = match injection.shell {
+                        shell_integration::IntegratedShell::Bash => {
+                            shell_integration::bash_version(&injection.program).await
+                        }
+                        _ => None,
+                    };
+                    shell_integration::separate_stderr(injection.shell, bash_version)
+                }
+                None => false,
+            };
+            let shell_integration_nonce = injection.map(|injection| injection.nonce);
 
             let scrolling_history = if task.is_some() {
                 // Tasks like `cargo build --all` may produce a lot of output, ergo allow maximum scrolling.
@@ -1136,6 +1309,72 @@ impl TerminalBuilder {
                     .min(MAX_SCROLL_HISTORY_LINES)
             };
             let config = pty_term_config(scrolling_history, cursor_shape);
+
+            //Spawn a task so the Alacritty EventLoop can communicate with us
+            //TODO: Remove with a bounded sender which can be dispatched on &self
+            let (events_tx, events_rx) = unbounded();
+            //Set up the terminal...
+            let term = new_term(
+                &config,
+                TerminalBounds::default(),
+                events_tx.clone(),
+                alternate_scroll,
+            );
+
+            // Only a capturing terminal has a store and a tap, and only one whose shell can move
+            // fd 2 gets a standard error PTY; it must be open before the shell starts, which gets
+            // its slave path in the environment.
+            let capture_disabled = Arc::<AtomicBool>::default();
+            let capture = capture_parts(
+                task.is_some(),
+                shell_integration_nonce.as_deref(),
+                Arc::new(SystemClock),
+                &capture_disabled,
+            );
+            #[cfg(unix)]
+            let stderr_reader = match (&capture, &shell_integration_nonce) {
+                (Some((store, _)), Some(nonce)) if separate_stderr => open_stderr_reader(
+                    nonce,
+                    store,
+                    &capture_disabled,
+                    window_size_from_terminal_bounds(TerminalBounds::default()),
+                    term.clone(),
+                    events_tx.clone(),
+                ),
+                _ => None,
+            };
+            // A record is separable only when the shell announces that its standard error is on
+            // the standard error PTY, so a shell that leaves fd 2 alone (or has no such PTY)
+            // makes records that are not.
+            if let Some((store, _)) = &capture {
+                store.lock().set_streams_separable(false);
+            }
+            #[cfg(unix)]
+            if let Some(reader) = &stderr_reader {
+                spawn_env.insert(
+                    shell_integration::ERR_TTY_ENV.to_string(),
+                    reader
+                        .stream()
+                        .pty()
+                        .slave_path()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+
+            let pty_options = pty_options(
+                alacritty_shell,
+                working_directory.clone(),
+                spawn_env,
+                // We pass in the foreground thread's signal mask to the child process via pty_options,
+                // so terminal construction can run on a background thread without breaking Ctrl-C and other signals
+                // otherwise the terminal would inherit the background executor's signal mask which blocks
+                // some terminal signals
+                #[cfg(not(windows))]
+                child_signal_mask,
+                #[cfg(windows)]
+                shell_kind.tty_escape_args(),
+            );
 
             //Setup the pty...
             let pty = match open_pty(&pty_options, TerminalBounds::default(), window_id) {
@@ -1151,21 +1390,33 @@ impl TerminalBuilder {
                 }
             };
 
-            //Spawn a task so the Alacritty EventLoop can communicate with us
-            //TODO: Remove with a bounded sender which can be dispatched on &self
-            let (events_tx, events_rx) = unbounded();
-            //Set up the terminal...
-            let term = new_term(
-                &config,
-                TerminalBounds::default(),
-                events_tx.clone(),
-                alternate_scroll,
-            );
-
             let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
 
-            //And connect them together
-            let pty_tx = spawn_event_loop(term.clone(), events_tx, pty, pty_options.drain_on_exit)?;
+            //And connect them together. Only a capturing terminal wraps its PTY; every other
+            //terminal reads it exactly as before.
+            let drain_on_exit = pty_options.drain_on_exit;
+            let (pty_tx, capture) = match capture {
+                Some((store, tap)) => {
+                    #[cfg(unix)]
+                    let tap = match &stderr_reader {
+                        Some(reader) => tap.with_stderr(reader.stream().clone()),
+                        None => tap,
+                    };
+                    (
+                        spawn_event_loop(
+                            term.clone(),
+                            events_tx,
+                            TeePty::new(pty, tap),
+                            drain_on_exit,
+                        )?,
+                        Some(store),
+                    )
+                }
+                None => (
+                    spawn_event_loop(term.clone(), events_tx, pty, drain_on_exit)?,
+                    None,
+                ),
+            };
 
             let no_task = task.is_none();
             let terminal = Terminal {
@@ -1218,6 +1469,12 @@ impl TerminalBuilder {
                 has_bell: false,
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
+                shell_integration_nonce,
+                capture,
+                capture_disabled,
+                display_capture: None,
+                #[cfg(unix)]
+                stderr_reader,
                 event_loop_task: Task::ready(Ok(())),
                 background_executor,
                 path_style,
@@ -1391,6 +1648,21 @@ pub struct Terminal {
     has_bell: bool,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
+    /// The nonce of the bongos marks this terminal's shell prints; None when its shell was not
+    /// started with the shell integration scripts.
+    shell_integration_nonce: Option<String>,
+    /// This terminal's command capture store, shared with its reader thread; see
+    /// [`Terminal::capture`]. None for task terminals and shells without a nonce.
+    capture: Option<CaptureHandle>,
+    /// Set for good when the capture scanner panicked.
+    capture_disabled: Arc<AtomicBool>,
+    /// The scanner [`Terminal::write_output`] feeds, on a display-only terminal made with
+    /// [`TerminalBuilder::with_capture`].
+    display_capture: Option<CaptureTap>,
+    /// The reader of this terminal's standard error PTY, for a capturing shell terminal whose
+    /// shell moves each command's fd 2 there. Dropping it ends the reader thread.
+    #[cfg(unix)]
+    stderr_reader: Option<StderrReader>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
     background_executor: BackgroundExecutor,
     path_style: PathStyle,
@@ -1557,6 +1829,10 @@ impl Terminal {
 
                 if let TerminalType::Pty { pty_tx, .. } = &self.terminal_type {
                     pty_tx.resize(new_bounds);
+                }
+                #[cfg(unix)]
+                if let Some(reader) = &self.stderr_reader {
+                    reader.resize(window_size_from_terminal_bounds(new_bounds));
                 }
 
                 resize(term, new_bounds);
@@ -1785,6 +2061,12 @@ impl Terminal {
         // cursor down a line but does not move it back to the initial column. This makes
         // the rendered output look ridiculous. To prevent this, we insert a CR (\r) before
         // each LF that didn't already have one. (Alacritty doesn't have a setting for this.)
+        //
+        // A display-only terminal made with `with_capture` passes the bytes as given to its
+        // scanner first, as the PTY tee does with every read.
+        if let Some(tap) = &mut self.display_capture {
+            tap.feed(bytes);
+        }
         let mut converted = Vec::with_capacity(bytes.len());
         let mut prev_byte = 0u8;
         for &byte in bytes {
@@ -2812,6 +3094,32 @@ impl Terminal {
         }
     }
 
+    /// The nonce of the bongos marks this terminal's shell prints (see [`shell_integration`]);
+    /// None when its shell was not started with the shell integration scripts.
+    pub fn shell_integration_nonce(&self) -> Option<&str> {
+        self.shell_integration_nonce.as_deref()
+    }
+
+    /// The command capture store of this terminal, shared with its reader thread (see
+    /// [`CaptureHandle`] for how to lock it). Only a shell terminal whose shell was started
+    /// with the integration scripts has one; task, chat and display terminals, terminals
+    /// with the setting off and unsupported shells return None. It also returns None for good
+    /// once the capture scanner panicked. A new terminal's store is empty.
+    pub fn capture(&self) -> Option<CaptureHandle> {
+        if self.capture_disabled.load(Ordering::Acquire) {
+            return None;
+        }
+        self.capture.clone()
+    }
+
+    /// True once the capture scanner saw a trusted prompt start mark from this terminal's
+    /// shell (the integration scripts are running); false before the first prompt and for
+    /// every terminal [`Terminal::capture`] returns None for.
+    pub fn integration_active(&self) -> bool {
+        self.capture()
+            .is_some_and(|store| store.lock().integration_active())
+    }
+
     pub fn task(&self) -> Option<&TaskState> {
         self.task.as_ref()
     }
@@ -3347,6 +3655,17 @@ mod tests {
         });
     }
 
+    /// Turns shell integration off, so a test that starts a real system shell injects nothing
+    /// into the shared data directory.
+    fn disable_shell_integration(cx: &mut App) {
+        use gpui::BorrowAppContext as _;
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.terminal.get_or_insert_default().shell_integration = Some(false);
+            });
+        });
+    }
+
     /// Helper to build a test terminal running a shell command.
     /// Returns the terminal entity and a receiver for the completion signal.
     async fn build_test_terminal(
@@ -3606,6 +3925,7 @@ mod tests {
     #[gpui::test(iterations = 10)]
     async fn test_terminal_closes_after_nonzero_exit(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(disable_shell_integration);
 
         cx.executor().allow_parking();
 
@@ -4512,6 +4832,7 @@ mod tests {
             cx.update(|cx| {
                 let settings_store = settings::SettingsStore::test(cx);
                 cx.set_global(settings_store);
+                super::disable_shell_integration(cx);
             });
 
             cx.executor().allow_parking();
