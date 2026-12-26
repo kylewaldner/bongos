@@ -13,15 +13,18 @@ use std::sync::{Arc, Barrier, mpsc};
 use std::time::{Duration, Instant};
 
 use alacritty_terminal::event::WindowSize;
-use bongos_terminal_capture::{CaptureStore, CommandRecord, Scanner, Stream, SystemClock};
+use bongos_terminal_capture::{
+    CaptureHandle, CaptureStore, CommandRecord, Scanner, Stream, SystemClock, new_handle,
+};
 use collections::HashMap;
 use task::Shell;
 
+use crate::alacritty::CaptureTap;
 use crate::shell_integration::{
-    BASH_LOGIN_ENV, Injection, IntegratedShell, NONCE_ENV, SCRIPTS, ShellPlan, TEMP_PREFIX,
-    USER_ZDOTDIR_ENV, apply, content_hash, injection, plan, prepare, write_scripts,
+    BASH_LOGIN_ENV, ERR_TTY_ENV, Injection, IntegratedShell, NONCE_ENV, SCRIPTS, ShellPlan,
+    TEMP_PREFIX, USER_ZDOTDIR_ENV, apply, content_hash, injection, plan, prepare, write_scripts,
 };
-use crate::stderr_pty::open_pty_pair;
+use crate::stderr_pty::{StderrReader, StderrStream, open_pty_pair};
 
 const DEADLINE: Duration = Duration::from_secs(60);
 
@@ -90,18 +93,90 @@ struct Session {
     output: Vec<u8>,
     nonce: String,
     home: PathBuf,
+    stderr: Option<SessionStderr>,
     _temp: tempfile::TempDir,
+}
+
+/// The standard error side of a [`Session::start_with_stderr`] session.
+struct SessionStderr {
+    /// The store both readers feed.
+    store: CaptureHandle,
+    reader: StderrReader,
+    /// What the reader thread showed, chunk by chunk.
+    shown_rx: mpsc::Receiver<Vec<u8>>,
+    shown: Vec<u8>,
+}
+
+impl SessionStderr {
+    fn open(nonce: &str, size: WindowSize) -> Self {
+        let store = new_handle(Arc::new(SystemClock));
+        let mut tap = CaptureTap::for_stderr(nonce.to_string(), store.clone(), Arc::default());
+        let stream = StderrStream::open(size, Box::new(move |bytes| tap.feed(bytes)))
+            .expect("open stderr pty");
+        let (shown_tx, shown_rx) = mpsc::channel();
+        let reader = StderrReader::spawn(stream, Arc::new(shown_tx), |shown_tx, bytes| {
+            shown_tx.send(bytes.to_vec()).ok();
+        })
+        .expect("spawn stderr reader");
+        Self {
+            store,
+            reader,
+            shown_rx,
+            shown: Vec::new(),
+        }
+    }
+
+    /// Waits until the reader thread has shown `text`.
+    fn wait_shown(&mut self, text: &str) {
+        let start = Instant::now();
+        while !String::from_utf8_lossy(&self.shown).contains(text) {
+            let remaining = DEADLINE.checked_sub(start.elapsed()).unwrap_or_default();
+            match self.shown_rx.recv_timeout(remaining) {
+                Ok(chunk) => self.shown.extend(chunk),
+                Err(_) => panic!(
+                    "{text:?} not shown within {DEADLINE:?}; shown so far: {:?}",
+                    String::from_utf8_lossy(&self.shown)
+                ),
+            }
+        }
+    }
+}
+
+/// The text of one stream of a record.
+fn stream_text(record: &CommandRecord, stream: Stream) -> String {
+    let bytes: Vec<u8> = record
+        .chunks()
+        .filter(|chunk| chunk.stream() == stream)
+        .flat_map(|chunk| chunk.bytes().iter().copied())
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
 }
 
 impl Session {
     /// Starts `shell` injected. `setup` prepares the temp HOME and returns environment variables
     /// to add; `user_zdotdir` is passed to the injection. None after a skip line when the shell is
     /// not installed.
-    #[allow(clippy::disallowed_methods)] // A blocking spawn is what a test of real shells needs.
     fn start(
         shell: &str,
         user_zdotdir: Option<&dyn Fn(&Path) -> PathBuf>,
         setup: impl FnOnce(&Path) -> Vec<(String, String)>,
+    ) -> Option<Self> {
+        Self::start_inner(shell, user_zdotdir, setup, false)
+    }
+
+    /// Starts `shell` injected with a standard error PTY, read the way a terminal reads it: the
+    /// main reader feeds a capture tap that pumps the standard error stream, and a
+    /// [`StderrReader`] reads it the whole time, into one store.
+    fn start_with_stderr(shell: &str) -> Option<Self> {
+        Self::start_inner(shell, None, |_| Vec::new(), true)
+    }
+
+    #[allow(clippy::disallowed_methods)] // A blocking spawn is what a test of real shells needs.
+    fn start_inner(
+        shell: &str,
+        user_zdotdir: Option<&dyn Fn(&Path) -> PathBuf>,
+        setup: impl FnOnce(&Path) -> Vec<(String, String)>,
+        with_stderr: bool,
     ) -> Option<Self> {
         let Some(program) = find_program(shell) else {
             eprintln!("skipped: {shell} not installed");
@@ -129,6 +204,7 @@ impl Session {
             cell_width: 9,
             cell_height: 18,
         };
+        let stderr = with_stderr.then(|| SessionStderr::open(&injection.nonce, size));
         let (master, slave) = open_pty_pair(size).expect("open pty");
         let stdio = || Stdio::from(File::from(slave.try_clone().expect("dup slave")));
         let mut command = Command::new(&injection.program);
@@ -145,6 +221,9 @@ impl Session {
             .stdin(stdio())
             .stdout(stdio())
             .stderr(stdio());
+        if let Some(stderr) = &stderr {
+            command.env(ERR_TTY_ENV, stderr.reader.stream().pty().slave_path());
+        }
         // SAFETY: only async-signal-safe calls between fork and exec.
         unsafe {
             command.pre_exec(|| {
@@ -164,10 +243,21 @@ impl Session {
         let writer = File::from(master.try_clone().expect("dup master"));
         let mut reader = File::from(master);
         let (output_tx, output_rx) = mpsc::channel();
+        let mut tap = stderr.as_ref().map(|stderr| {
+            CaptureTap::new(
+                injection.nonce.clone(),
+                stderr.store.clone(),
+                Arc::default(),
+            )
+            .with_stderr(stderr.reader.stream().clone())
+        });
         std::thread::spawn(move || {
             let mut buffer = [0u8; 8192];
             // Ends with EIO once the shell has closed the slave.
             while let Ok(count @ 1..) = reader.read(&mut buffer) {
+                if let Some(tap) = &mut tap {
+                    tap.feed(&buffer[..count]);
+                }
                 if output_tx.send(buffer[..count].to_vec()).is_err() {
                     break;
                 }
@@ -181,6 +271,7 @@ impl Session {
             output: Vec::new(),
             nonce: injection.nonce,
             home,
+            stderr,
             _temp: temp,
         })
     }
@@ -796,4 +887,167 @@ fn symlinked_or_open_hash_dir_is_replaced() {
         [content_hash()],
         "the damaged entries are cleaned up"
     );
+}
+
+// Standard error on a PTY of its own: the scripts move each command's fd 2 to the slave named in
+// the environment and give it back before the command end mark.
+
+impl Session {
+    fn stderr(&mut self) -> &mut SessionStderr {
+        self.stderr.as_mut().expect("a session with a stderr pty")
+    }
+
+    /// A copy of the last record both readers built.
+    fn last_captured(&mut self) -> (String, String, bool, Option<i32>) {
+        let store = self.stderr().store.lock();
+        let record = store.last().expect("a command record");
+        (
+            stream_text(record, Stream::Stdout),
+            stream_text(record, Stream::Stderr),
+            record.separable(),
+            record.exit(),
+        )
+    }
+}
+
+/// The shells whose scripts hold the standard error hooks. Bash is skipped visibly when it is
+/// older than 4.1 (it cannot pick the descriptor for the saved fd 2); zsh's hooks are tested
+/// whenever zsh is installed, though bongos only turns them on with `ZSH_SEPARATE_STDERR`.
+#[allow(clippy::disallowed_methods)] // A blocking spawn is what a test of real shells needs.
+fn start_with_stderr(shell: &str) -> Option<Session> {
+    if shell == "bash"
+        && let Some(program) = find_program("bash")
+    {
+        let output = Command::new(program)
+            .arg("--version")
+            .output()
+            .expect("bash --version");
+        let version =
+            crate::shell_integration::parse_bash_version(&String::from_utf8_lossy(&output.stdout));
+        if version.is_none_or(|version| version < (4, 1)) {
+            eprintln!("skipped: bash {version:?} is older than 4.1");
+            return None;
+        }
+    }
+    let mut session = Session::start_with_stderr(shell)?;
+    session.wait_for_prompt();
+    Some(session)
+}
+
+macro_rules! per_stderr_shell {
+    ($case:ident) => {
+        mod $case {
+            #[test]
+            fn bash() {
+                super::$case("bash");
+            }
+
+            #[test]
+            fn zsh() {
+                super::$case("zsh");
+            }
+        }
+    };
+}
+
+per_stderr_shell!(stderr_streams_land_apart);
+per_stderr_shell!(stderr_both_fds_are_terminals);
+per_stderr_shell!(stderr_large_burst_does_not_block);
+
+fn stderr_streams_land_apart(shell: &str) {
+    let Some(mut session) = start_with_stderr(shell) else {
+        return;
+    };
+    // The markers are put together when the command runs, so the echoed command line never
+    // holds them.
+    session.run("sh -c 'printf \"out-%s\\n\" marker; printf \"err-%s\\n\" marker >&2; exit 3'");
+    let (stdout, stderr, separable, exit) = session.last_captured();
+    assert_eq!(exit, Some(3), "{shell}");
+    assert!(separable, "{shell}");
+    assert_eq!(stdout, "out-marker\r\n", "{shell}");
+    assert_eq!(stderr, "err-marker\r\n", "{shell}");
+    assert!(
+        !String::from_utf8_lossy(&session.output).contains("err-marker"),
+        "{shell}: standard error reached the main pty"
+    );
+    session.stderr().wait_shown("err-marker\r\n");
+
+    // fd 2 is the main terminal again between commands: a second command still splits, and
+    // the prompt's own output stays on the main PTY.
+    session.run("printf 'second\\n' >&2");
+    assert!(
+        !String::from_utf8_lossy(&session.output).contains("second\r\n"),
+        "{shell}: standard error reached the main pty"
+    );
+    let (stdout, stderr, _, _) = session.last_captured();
+    assert_eq!(
+        (stdout.as_str(), stderr.as_str()),
+        ("", "second\r\n"),
+        "{shell}"
+    );
+}
+
+fn stderr_both_fds_are_terminals(shell: &str) {
+    let Some(mut session) = start_with_stderr(shell) else {
+        return;
+    };
+    session
+        .run("if test -t 1 && test -t 2; then echo TTY-BOTH; else echo TTY-MISSING; fi; tty <&2");
+    let (stdout, stderr, _, exit) = session.last_captured();
+    assert_eq!(exit, Some(0), "{shell}: {stderr:?}");
+    assert!(stdout.contains("TTY-BOTH"), "{shell}: {stdout:?}");
+    let slave_path = session
+        .stderr()
+        .reader
+        .stream()
+        .pty()
+        .slave_path()
+        .display()
+        .to_string();
+    assert!(
+        stdout.contains(&slave_path),
+        "{shell}: fd 2 is not {slave_path}: {stdout:?}"
+    );
+}
+
+/// 64 KiB is more than the kernel holds unread, so the command only finishes because the reader
+/// thread reads while it runs.
+fn stderr_large_burst_does_not_block(shell: &str) {
+    let Some(mut session) = start_with_stderr(shell) else {
+        return;
+    };
+    session.run("head -c 65536 /dev/zero | tr '\\0' e >&2; printf tail-marker >&2");
+    let (stdout, stderr, _, exit) = session.last_captured();
+    assert_eq!(exit, Some(0), "{shell}");
+    assert_eq!(stdout, "", "{shell}");
+    let mut expected = "e".repeat(65536);
+    expected.push_str("tail-marker");
+    assert_eq!(stderr.len(), expected.len(), "{shell}");
+    assert!(
+        stderr == expected,
+        "{shell}: the standard error stream differs"
+    );
+}
+
+/// Without the environment variable the bash script leaves fd 2 alone, and a path it cannot
+/// open does not break the command.
+#[test]
+fn bash_without_or_with_a_bad_err_tty_keeps_fd_2() {
+    for extra in [
+        Vec::new(),
+        vec![(ERR_TTY_ENV.to_string(), "/nonexistent/tty".to_string())],
+    ] {
+        let Some(mut session) = Session::start("bash", None, move |_| extra) else {
+            return;
+        };
+        session.wait_for_prompt();
+        session.run("printf 'on-main\\n' >&2; true");
+        assert!(
+            session.last_output().contains("on-main"),
+            "{:?}",
+            session.last_output()
+        );
+        let store = session.store();
+        assert_eq!(store.last().expect("a record").exit(), Some(0));
+    }
 }
