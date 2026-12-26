@@ -1,0 +1,183 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body (in-diff: failed 3 of 3 alone)"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798298859,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_hosted",
+    "failure_excerpt": "FAIL [   0.013s] ( 653/3750) bongos_hosted fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body\nFAIL [   0.013s] ( 653/3750) bongos_hosted fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body",
+    "fb": "topic/114-fan-branch-files",
+    "gate": "test-all",
+    "head": "18f745d1a8918371bef2af68786211eefa6a3184",
+    "inside": "crates/bongos_hosted/src/fan_branch_tests.rs (changed by the feature branch) defines a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body",
+    "key": "18f745d1a8918371bef2af68786211eefa6a3184+5af3a63f6f29b104",
+    "lane": "shard8",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 17.74,
+     "load1": 4.86,
+     "load15": 2.01,
+     "load5": 4.04,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798298770.253,
+     "t": 1798298852.164
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 14.52,
+      "load1": 4.64,
+      "load15": 2.01,
+      "load5": 4.0,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798298855.123
+     },
+     {
+      "cpu_psi_some_avg10": 12.98,
+      "load1": 4.64,
+      "load15": 2.01,
+      "load5": 4.0,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798298857.473
+     },
+     {
+      "cpu_psi_some_avg10": 11.71,
+      "load1": 4.42,
+      "load15": 2.01,
+      "load5": 3.97,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798298859.771
+     }
+    ],
+    "t": 1798298859.7750075,
+    "test": "fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body",
+    "tip": [
+     "fail",
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression",
+    "why": "in-diff: failed 3 of 3 alone"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "bongos_checks_model",
+  "bongos_diagram_share",
+  "bongos_engine_start",
+  "bongos_extensions_model",
+  "bongos_graph_model",
+  "bongos_graph_ui",
+  "bongos_hosted",
+  "bongos_hosted_ui",
+  "bongos_kotlin",
+  "bongos_languages",
+  "bongos_minibuffer",
+  "bongos_navigation_model",
+  "bongos_pools",
+  "bongos_pools_model",
+  "bongos_project_profile_model",
+  "bongos_project_profile_ui",
+  "bongos_settings_import",
+  "bongos_workflow_model",
+  "cli",
+  "client",
+  "command_palette",
+  "command_palette_hooks",
+  "copilot",
+  "derive_refineable",
+  "extensions_ui",
+  "feature_flags_macros",
+  "gpui_shared_string",
+  "inspector_ui",
+  "mistral",
+  "net",
+  "open_path_prompt",
+  "paths",
+  "prompt_store",
+  "refineable",
+  "remote",
+  "settings_ui",
+  "tasks_ui",
+  "telemetry",
+  "vim_mode_setting",
+  "zed_test_extension",
+  "zeta_prompt"
+ ],
+ "excerpts": {
+  "fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body": "        FAIL [   0.013s] ( 653/3750) bongos_hosted fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body ... FAILED\n\n    failures:\n\n    failures:\n        fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 840 filtered out; finished in 0.01s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body' (15175) panicked at crates/bongos_hosted/src/fan_branch_tests.rs:1485:37:\n    no entry found for key\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [  77.941s] 3750 tests run: 3749 passed, 1 failed, 2 skipped\n        FAIL [   0.013s] ( 653/3750) bongos_hosted fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body\nerror: test run failed\ntest-all: FAIL 82s exit=100 passed=3749 failed=1 skipped=2 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261226-152610.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_hosted",
+   "fan_branch_tests::a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body"
+  ]
+ ],
+ "flaky_blob": "2e54759d921ee03af01a062577d804be813a7774",
+ "flaky_tests": [],
+ "head": "18f745d1a8918371bef2af68786211eefa6a3184",
+ "line": "test-all: FAIL failed=1 passed=3749 348s",
+ "passed": 3749,
+ "per_crate_secs": {
+  "bongos_checks_model": 0.793,
+  "bongos_diagram_share": 0.119,
+  "bongos_engine_start": 0.931,
+  "bongos_extensions_model": 0.195,
+  "bongos_graph_model": 3.21,
+  "bongos_graph_ui": 1.986,
+  "bongos_hosted": 10.091,
+  "bongos_hosted_ui": 0.884,
+  "bongos_kotlin": 110.066,
+  "bongos_languages": 0.477,
+  "bongos_minibuffer": 45.815,
+  "bongos_navigation_model": 0.047,
+  "bongos_pools": 75.887,
+  "bongos_pools_model": 2.189,
+  "bongos_project_profile_model": 1.906,
+  "bongos_project_profile_ui": 3.476,
+  "bongos_settings_import": 0.173,
+  "bongos_workflow_model": 9.126,
+  "cli": 0.13,
+  "client": 0.69,
+  "command_palette": 6.799,
+  "copilot": 14.958,
+  "extensions_ui": 0.062,
+  "feature_flags_macros": 0.011,
+  "net": 0.011,
+  "open_path_prompt": 1.263,
+  "paths": 0.024,
+  "prompt_store": 0.144,
+  "remote": 0.113,
+  "settings_ui": 12.492,
+  "tasks_ui": 2.442,
+  "zeta_prompt": 0.799
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51967137362",
+ "secs": {
+  "classify": 7,
+  "compile": 266,
+  "setup": 0,
+  "test": 81
+ },
+ "shard": "8/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "5af3a63f6f29b104fb9b2e5674ffe20cbb8a47c2",
+ "v": 1,
+ "whole_run": false
+}
