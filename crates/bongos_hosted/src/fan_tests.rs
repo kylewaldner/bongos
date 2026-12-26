@@ -4,9 +4,9 @@ use std::sync::Arc;
 
 use bongos_forge::{CallOptions, FakeForge, ForgeError, JobInfo, RepoRef, RunInfo};
 use bongos_hosted_model::fan::{
-    FAN_FILE, Failure, FanRequest, FanResult, IndexState, branch_ref, cancel_all, evidence_key,
-    evidence_record, head_ref, mark_dispatched, ref_prefix, request_id_with_nodes, request_record,
-    result_record, round_run_name,
+    FAN_FILE, Failure, FanRequest, FanResult, FileReport, IndexState, branch_ref, cancel_all,
+    evidence_key, evidence_record, file_key, file_record, head_ref, mark_dispatched, ref_prefix,
+    request_id_with_nodes, request_record, result_record, round_run_name,
 };
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::{HostedSettings, WaitPolicy};
@@ -438,6 +438,7 @@ fn fan_eight_results_finish_in_branch_order_each_after_its_fetch() {
             cost_usd: 0.25,
             elapsed_ms: 1203,
             bundle: None,
+            files: Vec::new(),
         }
     );
     fake.now.set(NOW + 60);
@@ -1929,4 +1930,274 @@ fn fan_wait_policy_give_back_cancels_the_side_rounds_too() {
     assert_eq!(canceled, vec!["901".to_string(), "902".to_string()]);
     assert!(fake.records.borrow().is_empty(), "the request is gone");
     assert!(fake.refs.borrow().is_empty());
+}
+
+fn declare_files(fake: &Fake, id: &str, count: usize) {
+    let mut request = fake.request(id);
+    request.files.insert(
+        "each".to_string(),
+        (0..count).map(|slot| format!("f{slot}.txt")).collect(),
+    );
+    fake.put(request_record(id), request.to_toml_string());
+}
+
+fn file_report(id: &str, index: u32, round: u32, slot: u8) -> FileReport {
+    FileReport {
+        slot,
+        name: format!("f{slot}.txt"),
+        path: format!("out/f{slot}.txt"),
+        bytes: 4,
+        missing: false,
+        sha256: String::new(),
+        record: Some(file_key(id, index, round, slot)),
+    }
+}
+
+/// A result of `round` that reports and names the records of file `slots`.
+fn with_files(id: &str, index: u32, round: u32, slots: &[u8]) -> FanResult {
+    FanResult {
+        files: slots
+            .iter()
+            .map(|slot| file_report(id, index, round, *slot))
+            .collect(),
+        ..with_evidence(id, index, round)
+    }
+}
+
+fn put_files(fake: &Fake, id: &str, index: u32, round: u32, slots: &[u8]) {
+    for slot in slots {
+        fake.put(
+            file_record(id, index, round, *slot),
+            format!("body {index} {slot}"),
+        );
+    }
+}
+
+#[test]
+fn fan_twelve_branches_of_eight_files_take_twelve_reads() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(12)));
+    fake.dispatch_all(&id);
+    let slots: Vec<u8> = (0..8).collect();
+    for index in 0..12 {
+        fake.put(evidence_record(&id, index, 1), "schema = 1\n".to_string());
+        put_files(&fake, &id, index, 1, &slots);
+        fake.put_result(&with_files(&id, index, 1, &slots));
+    }
+    let start = fake.log().len();
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert_eq!(report.news.len(), 12);
+    for (index, news) in report.news.iter().enumerate() {
+        let News::Finished { files, bundle, .. } = news else {
+            panic!("not finished: {news:?}");
+        };
+        assert_eq!(bundle.as_deref(), Some("schema = 1\n"));
+        assert_eq!(files.len(), 8);
+        for (slot, file) in files.iter().enumerate() {
+            assert_eq!(file.report.slot as usize, slot);
+            assert_eq!(file.body, Some(format!("body {index} {slot}")));
+        }
+    }
+    let reads = fake.log()[start..]
+        .iter()
+        .filter(|line| line.contains("-evidence") || line.contains("-file-"))
+        .count();
+    assert_eq!(reads, 12);
+}
+
+#[test]
+fn fan_result_without_files_reads_nothing_more_than_before() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(1)));
+    fake.dispatch_all(&id);
+    fake.put(evidence_record(&id, 0, 1), "schema = 1\n".to_string());
+    fake.put_result(&with_evidence(&id, 0, 1));
+    let start = fake.log().len();
+    let report = driver.poll();
+    let [News::Finished { files, .. }] = &report.news[..] else {
+        panic!("{:?}", report.news);
+    };
+    assert!(files.is_empty());
+    let reads: Vec<String> = fake.log()[start..]
+        .iter()
+        .filter(|line| line.contains("-evidence"))
+        .cloned()
+        .collect();
+    assert_eq!(reads, vec![format!("read fan-{id}-0-r1-evidence")]);
+}
+
+#[test]
+fn fan_missing_file_record_a_result_names_loses_the_round() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(2)));
+    fake.dispatch_all(&id);
+    fake.put(evidence_record(&id, 0, 1), "schema = 1\n".to_string());
+    put_files(&fake, &id, 0, 1, &[0]);
+    fake.put_result(&with_files(&id, 0, 1, &[0, 1]));
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "{:?}", report.news);
+    assert!(
+        report
+            .problems
+            .iter()
+            .any(|problem| problem.contains("is missing") && problem.contains("is lost")),
+        "{:?}",
+        report.problems
+    );
+    assert!(!fake.records.borrow().contains_key(&result_record(&id, 0)));
+    assert_eq!(fake.request(&id).indexes[0], IndexState::Retry);
+    assert!(fetches(&fake).is_empty());
+}
+
+#[test]
+fn fan_misnamed_or_out_of_range_file_slot_loses_the_round_and_reads_nothing() {
+    for bad in ["round", "slot", "range"] {
+        let fake = Fake::new();
+        let mut driver = driver(&fake);
+        let id = placed_spec(&mut driver, program_spec(items(2)));
+        fake.dispatch_all(&id);
+        fake.put(evidence_record(&id, 0, 1), "schema = 1\n".to_string());
+        put_files(&fake, &id, 0, 1, &[0, 1]);
+        put_files(&fake, &id, 0, 2, &[0]);
+        let mut result = with_files(&id, 0, 1, &[0, 1]);
+        match bad {
+            "round" => result.files[1].record = Some(file_key(&id, 0, 2, 1)),
+            "slot" => result.files[1].record = Some(file_key(&id, 0, 1, 0)),
+            _ => {
+                result.files[1].slot = 8;
+                result.files[1].record = Some(file_key(&id, 0, 1, 8));
+            }
+        }
+        fake.put_result(&result);
+        let start = fake.log().len();
+        let report = driver.poll();
+        assert!(report.news.is_empty(), "{bad}: {:?}", report.news);
+        assert!(
+            report
+                .problems
+                .iter()
+                .any(|problem| problem.contains("round 1 is lost")),
+            "{bad}: {:?}",
+            report.problems
+        );
+        let read_any = fake.log()[start..]
+            .iter()
+            .any(|line| line.contains("-evidence") || line.contains("-file-"));
+        assert!(!read_any, "{bad}: {:?}", fake.log());
+        assert!(!fake.records.borrow().contains_key(&result_record(&id, 0)));
+        assert_eq!(fake.request(&id).indexes[0], IndexState::Retry);
+    }
+}
+
+#[test]
+fn fan_lost_rounds_file_records_are_never_read_and_the_retried_rounds_are() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(1)));
+    fake.dispatch_all(&id);
+    put_files(&fake, &id, 0, 1, &[0, 1]);
+    fake.runs(vec![run(&id, 1, 501, "completed", Some("failure"))]);
+    let lost = driver.poll();
+    assert!(lost.news.is_empty(), "{:?}", lost.news);
+    fake.dispatch(&id, &[0], 2, NOW + 120);
+    fake.put(evidence_record(&id, 0, 2), "whole = true\n".to_string());
+    put_files(&fake, &id, 0, 2, &[0, 1]);
+    fake.put_result(&with_files(&id, 0, 2, &[0, 1]));
+    fake.runs(vec![
+        run(&id, 2, 502, "completed", Some("success")),
+        run(&id, 1, 501, "completed", Some("failure")),
+    ]);
+    fake.now.set(NOW + 600);
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    let [News::Finished { files, .. }] = &report.news[..] else {
+        panic!("{:?}", report.news);
+    };
+    assert_eq!(files.len(), 2);
+    for slot in 0..2 {
+        assert_eq!(reads_of(&fake, &file_record(&id, 0, 1, slot)), 0);
+        assert_eq!(reads_of(&fake, &file_record(&id, 0, 2, slot)), 1);
+    }
+}
+
+#[test]
+fn fan_failed_file_read_is_a_problem_and_the_next_poll_retries() {
+    let fake = Fake::new();
+    let mut driver = driver(&fake);
+    let id = placed_spec(&mut driver, program_spec(items(1)));
+    fake.dispatch_all(&id);
+    put_files(&fake, &id, 0, 1, &[0, 1]);
+    fake.put(evidence_record(&id, 0, 1), "schema = 1\n".to_string());
+    fake.put_result(&with_files(&id, 0, 1, &[0, 1]));
+    fake.runs(vec![run(&id, 1, 501, "completed", Some("success"))]);
+    fake.fail_read_of
+        .borrow_mut()
+        .push(file_record(&id, 0, 1, 1));
+    let report = driver.poll();
+    assert!(report.news.is_empty(), "{:?}", report.news);
+    assert_eq!(report.problems.len(), 1, "{:?}", report.problems);
+    assert!(fetches(&fake).is_empty());
+    assert!(fake.records.borrow().contains_key(&result_record(&id, 0)));
+    assert_eq!(fake.request(&id).indexes[0], IndexState::Dispatched(1));
+    fake.fail_read_of.borrow_mut().clear();
+    fake.now.set(NOW + 60);
+    let again = driver.poll();
+    let [News::Finished { files, .. }] = &again.news[..] else {
+        panic!("{:?}", again.news);
+    };
+    assert_eq!(files.len(), 2);
+}
+
+fn put_all_file_slots(fake: &Fake, id: &str) {
+    let slots: Vec<u8> = (0..8).collect();
+    for (index, round) in [(0, 1), (1, 1), (1, 2)] {
+        put_files(fake, id, index, round, &slots);
+    }
+}
+
+#[test]
+fn fan_cleanup_and_cancel_delete_every_declared_file_slot() {
+    for cancel in [false, true] {
+        let fake = Fake::new();
+        let mut driver = driver(&fake);
+        let id = placed_spec(&mut driver, program_spec(items(2)));
+        declare_files(&fake, &id, 8);
+        fake.dispatch(&id, &[0], 1, NOW);
+        fake.dispatch(&id, &[1], 2, NOW + 60);
+        put_all_file_slots(&fake, &id);
+        let problems = if cancel {
+            driver.cancel(&id)
+        } else {
+            driver.cleanup(&id)
+        };
+        assert!(problems.is_empty(), "{problems:?}");
+        let left: Vec<String> = fake.records.borrow().keys().map(name).collect();
+        assert!(left.is_empty(), "cancel={cancel}: {left:?}");
+    }
+}
+
+#[test]
+fn fan_cleanup_and_cancel_with_the_request_gone_delete_every_file_slot() {
+    for cancel in [false, true] {
+        let fake = Fake::new();
+        let id = placed(&mut driver(&fake), 2);
+        fake.refs
+            .borrow_mut()
+            .insert(branch_ref(&id, 1, 2), "b".repeat(40));
+        put_all_file_slots(&fake, &id);
+        fake.records.borrow_mut().remove(&request_record(&id));
+        let mut fresh = driver(&fake);
+        let problems = if cancel {
+            fresh.cancel(&id)
+        } else {
+            fresh.cleanup(&id)
+        };
+        assert!(problems.is_empty(), "{problems:?}");
+        let left: Vec<String> = fake.records.borrow().keys().map(name).collect();
+        assert!(left.is_empty(), "cancel={cancel}: {left:?}");
+    }
 }
