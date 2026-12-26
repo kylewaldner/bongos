@@ -93,4 +93,28 @@ fn the_files_read_through_git_equal_the_files_read_from_disk() {
         ]
     );
     assert_eq!(contents(&from_git), disk);
+
+    // What the disk loader reports as a problem is recorded as skipped through git, so the open
+    // check refuses it as the command does.
+    let (_, problems) = load_checkout(&root, &limits).expect("loads from disk");
+    let mut reported: Vec<String> = problems
+        .iter()
+        .map(|problem| problem.file.clone())
+        .collect();
+    reported.sort();
+    let mut skipped: Vec<String> = from_git
+        .skipped()
+        .iter()
+        .map(|(path, _)| path.clone())
+        .collect();
+    skipped.sort();
+    assert_eq!(
+        skipped,
+        [
+            "definitions/big.md",
+            "definitions/binary.dat",
+            "definitions/link.toml"
+        ]
+    );
+    assert_eq!(skipped, reported);
 }

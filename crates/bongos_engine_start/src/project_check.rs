@@ -13,8 +13,8 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use bongos_definitions_check::{MachineFacts, check};
-use bongos_definitions_check_model::{DefinitionFiles, Group};
+use bongos_definitions_check::{LOAD_RULE, MachineFacts, check};
+use bongos_definitions_check_model::{CheckProblem, DefinitionFiles, Group};
 use bongos_project_repo::CheckSettings;
 use bongos_work::{ProjectOpenCheck, ProjectOpenCheckFn};
 use gpui::App;
@@ -48,9 +48,22 @@ impl Settings for ProjectCheckSettings {
 /// reason a project with them does not open.
 pub fn refusal(files: &DefinitionFiles) -> Result<(), String> {
     let report = check(files, &MachineFacts::none(), &CheckSettings::shipped());
+    // Files the reader left out are the `load` problems the command reports.
+    let skipped: Vec<CheckProblem> = files
+        .skipped()
+        .iter()
+        .map(|(file, message)| CheckProblem {
+            file: file.clone(),
+            line: None,
+            rule: LOAD_RULE.to_string(),
+            message: message.clone(),
+            group: Group::Definitions,
+        })
+        .collect();
     let problems: Vec<_> = report
         .problems
         .iter()
+        .chain(&skipped)
         .filter(|problem| problem.group == Group::Definitions)
         .collect();
     if problems.is_empty() {

@@ -321,3 +321,24 @@ fn the_refusal_names_the_command_that_shows_every_problem() {
         "{refused}"
     );
 }
+
+#[test]
+fn a_file_the_reader_left_out_refuses_the_open_as_a_load_problem() {
+    let mut files = clean_with(&[]);
+    assert_eq!(refusal(&files), Ok(()));
+    files.skip(
+        "definitions/link.toml",
+        "a symbolic link; links are not followed",
+    );
+    files.skip("definitions/binary.dat", "not valid UTF-8 text");
+    let refused = refusal(&files).expect_err("skipped files refuse");
+    assert!(refused.contains("2 problems"), "{refused}");
+    assert!(
+        refused.contains("load (definitions/link.toml): a symbolic link"),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("load (definitions/binary.dat): not valid UTF-8 text"),
+        "{refused}"
+    );
+}
