@@ -262,9 +262,24 @@ mod new_key_tests {
     #[test]
     fn defaults_give_the_new_terminal_settings() {
         let terminal = TerminalSettings::from_settings(&defaults());
-        assert!(!terminal.shell_integration);
+        assert!(
+            terminal.shell_integration,
+            "shell integration is on by default"
+        );
         assert_eq!(terminal.home_directory, None);
         assert_eq!(terminal.default_position, TerminalPosition::RightSideColumn);
+    }
+
+    #[test]
+    fn shell_integration_is_on_by_default_and_the_user_can_turn_it_off() {
+        assert!(TerminalSettings::from_settings(&defaults()).shell_integration);
+        let user = settings::parse_json_with_comments::<SettingsContent>(
+            r#"{ "terminal": { "shell_integration": false } }"#,
+        )
+        .unwrap();
+        let mut content = defaults();
+        content.merge_from(&user);
+        assert!(!TerminalSettings::from_settings(&content).shell_integration);
     }
 
     #[test]

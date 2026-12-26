@@ -78,7 +78,7 @@ pub use settings_validation::{SettingsTextProblem, validate_user_settings_text};
 pub use vscode_import::{VsCodeSettings, VsCodeSettingsSource};
 
 pub use keymap_file::ActionSequence;
-pub use keymap_profiles::{Leader, leader_bindings, load_leader_asset};
+pub use keymap_profiles::{Leader, TERMINAL_COMMAND_ACTIONS, leader_bindings, load_leader_asset};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActiveSettingsProfileName(pub String);

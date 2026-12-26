@@ -147,7 +147,7 @@ pub struct TerminalSettingsContent {
     /// learns each prompt, command and working directory.
     /// A change applies to terminals opened afterwards, not to terminals already open.
     ///
-    /// Default: false
+    /// Default: true
     pub shell_integration: Option<bool>,
     /// The directory a terminal starts in when no project or file decides it.
     /// Leave it unset to use this platform's home directory.

@@ -2000,9 +2000,10 @@
     "path_hyperlink_timeout_ms": 1,
     // Whether to invoke the OS-specific alert sound when the terminal bell (BEL character) is printed.
     "bell": "off",
-    // Whether to inject shell integration into the shells bongos starts. A change applies to
-    // terminals opened afterwards.
-    "shell_integration": false,
+    // Whether to inject shell integration into the shells bongos starts. It is what lets the
+    // `terminal: output to ...` commands and `terminal: history` find the last command's output;
+    // turn it off to start shells untouched. A change applies to terminals opened afterwards.
+    "shell_integration": true,
     // The directory a terminal starts in when no project or file decides it. Unset uses the
     // platform's home directory.
     "home_directory": null,
