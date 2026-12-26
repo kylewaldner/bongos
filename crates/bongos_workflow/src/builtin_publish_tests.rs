@@ -437,6 +437,7 @@ list = ["{{nodes.publish.pr}}", 3]
             worktree: PathBuf::from("/w"),
             scratch: PathBuf::from("/s"),
             trees: Default::default(),
+            files_dir: None,
         },
     );
     assert_eq!(doc.settings["pr"], PR_URL);

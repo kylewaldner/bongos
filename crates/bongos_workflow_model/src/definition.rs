@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use toml::Spanned;
 
+use crate::branch_files::FileDecl;
 use crate::failure::{FailureClass, FailureWait};
 use crate::schema::OutputSchema;
 
@@ -74,7 +75,9 @@ const NODE_KEYS: &[&str] = &[
     "tier",
     "step_kind",
     "risk",
+    "files",
 ];
+const FILE_KEYS: &[&str] = &["name", "path", "optional", "max_bytes"];
 const END_KEYS: &[&str] = &["kind", "outcomes", "reason"];
 
 /// The shipped program node that runs a task's checks, named by `use`.
@@ -702,6 +705,11 @@ pub struct Node {
     pub step_kind: Option<Located<StepKind>>,
     /// `risk`: how much the step's mistakes cost, for model routing.
     pub risk: Option<Located<Risk>>,
+    /// `files`: the files the node collects from a fan-out's branches, in declared order. Empty
+    /// when the key is absent or not an array of tables.
+    pub files: Vec<FileDecl>,
+    /// The line `files` was written on, when it was written (even when it holds nothing).
+    pub files_line: Option<usize>,
     pub settings: Settings,
 }
 
@@ -1098,6 +1106,7 @@ struct RawNode {
     tier: Option<Spanned<String>>,
     step_kind: Option<Spanned<StepKind>>,
     risk: Option<Spanned<Risk>>,
+    files: Option<Spanned<RawFiles>>,
     agent: Option<Spanned<AgentKind>>,
     model: Option<Spanned<String>>,
     permission_mode: Option<Spanned<String>>,
@@ -1106,6 +1115,101 @@ struct RawNode {
     max_cost_usd: Option<Spanned<f64>>,
     max_minutes: Option<Spanned<u32>>,
     retries: Option<Spanned<u32>>,
+}
+
+/// The `files` value of a node. Any shape loads: a value that is not an array keeps no entries.
+#[derive(Default)]
+struct RawFiles(Vec<Spanned<toml::Value>>);
+
+impl<'de> Deserialize<'de> for RawFiles {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+
+        struct FilesVisitor;
+
+        impl<'de> Visitor<'de> for FilesVisitor {
+            type Value = RawFiles;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+                formatter.write_str("any value")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<RawFiles, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = seq.next_element::<Spanned<toml::Value>>()? {
+                    entries.push(entry);
+                }
+                Ok(RawFiles(entries))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<RawFiles, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(RawFiles::default())
+            }
+
+            fn visit_str<E>(self, _: &str) -> Result<RawFiles, E> {
+                Ok(RawFiles::default())
+            }
+
+            fn visit_i64<E>(self, _: i64) -> Result<RawFiles, E> {
+                Ok(RawFiles::default())
+            }
+
+            fn visit_u64<E>(self, _: u64) -> Result<RawFiles, E> {
+                Ok(RawFiles::default())
+            }
+
+            fn visit_f64<E>(self, _: f64) -> Result<RawFiles, E> {
+                Ok(RawFiles::default())
+            }
+
+            fn visit_bool<E>(self, _: bool) -> Result<RawFiles, E> {
+                Ok(RawFiles::default())
+            }
+        }
+
+        deserializer.deserialize_any(FilesVisitor)
+    }
+}
+
+fn convert_files(raw: RawFiles, lines: &LineIndex) -> Vec<FileDecl> {
+    raw.0
+        .into_iter()
+        .map(|entry| {
+            let line = lines.line_of(&entry);
+            let toml::Value::Table(table) = entry.into_inner() else {
+                return FileDecl {
+                    line,
+                    ..FileDecl::default()
+                };
+            };
+            let text = |key: &str| {
+                table
+                    .get(key)
+                    .and_then(toml::Value::as_str)
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            FileDecl {
+                name: text("name"),
+                path: text("path"),
+                optional: table
+                    .get("optional")
+                    .and_then(toml::Value::as_bool)
+                    .unwrap_or(false),
+                max_bytes: table
+                    .get("max_bytes")
+                    .and_then(toml::Value::as_integer)
+                    .and_then(|bytes| u64::try_from(bytes).ok()),
+                line,
+                unknown: table
+                    .keys()
+                    .filter(|key| !FILE_KEYS.contains(&key.as_str()))
+                    .cloned()
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -1608,6 +1712,11 @@ fn convert_node(
         tier: raw.tier.map(|tier| located(tier, lines)),
         step_kind: raw.step_kind.map(|kind| located(kind, lines)),
         risk: raw.risk.map(|risk| located(risk, lines)),
+        files_line: raw.files.as_ref().map(|files| lines.line_of(files)),
+        files: raw
+            .files
+            .map(|files| convert_files(files.into_inner(), lines))
+            .unwrap_or_default(),
         settings: RawSettings {
             agent: raw.agent,
             model: raw.model,

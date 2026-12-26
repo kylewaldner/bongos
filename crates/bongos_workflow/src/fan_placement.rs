@@ -33,6 +33,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::RwLock;
 
+use bongos_workflow_model::branch_files::BranchRole;
 use bongos_workflow_model::definition::{Definition, Node, NodeKind};
 use bongos_workflow_model::inputs::Input;
 use bongos_workflow_model::state_doc::{self, FrozenBranch};
@@ -117,6 +118,9 @@ pub struct FanSpec {
     /// ([`crate::builtin_nodes::DetachedBuiltin::freeze`]), by node; a node that froze nothing
     /// is not here.
     pub frozen: BTreeMap<String, String>,
+    /// The names of the files each node of the fan's branches declares, in declared order, by
+    /// node; a node that lands no files for this fan is not here.
+    pub files: BTreeMap<String, Vec<String>>,
     /// Who started the run, from its facts or its record; `None` when neither was read. A branch
     /// run elsewhere runs under it, so a heal run's branch is held to a heal run's rules.
     pub started_by: Option<bongos_workflow_model::record::StartedBy>,
@@ -149,6 +153,10 @@ pub enum FanNews {
     /// A succeeded finish with a `bundle` (the work a detached built-in left) is adopted first
     /// ([`crate::builtin_nodes::DetachedBuiltin::adopt`]): the result adopting returns is the
     /// key's result, a failed adoption fails the key, and the finish is appended only after.
+    ///
+    /// `files` are the declared files the branch reported, in slot order, each with its record's
+    /// body: a succeeded key of a node that declares files lands them after any adoption and
+    /// before its finish ([`crate::branch_files::land_hosted`]).
     Finished {
         run: String,
         key: NodeKey,
@@ -156,6 +164,7 @@ pub enum FanNews {
         cost_usd: f64,
         elapsed_ms: u64,
         bundle: Option<String>,
+        files: Vec<bongos_hosted::fan::FinishedFile>,
     },
     /// The placed `key` of `run` came back unfinished (`lost` when its placement was lost).
     Returned {
@@ -539,6 +548,7 @@ pub(crate) fn spec_for(
         .and_then(|text| RunToml::parse(&text).ok());
     let attempt = attempt_of(binding);
     let repository = binding.map(repository_of).transpose()?.unwrap_or_default();
+    let files = declared_files(definition, &fan.node, &checked);
     Ok(FanSpec {
         run: run.to_string(),
         attempt,
@@ -570,10 +580,33 @@ pub(crate) fn spec_for(
         repository,
         base_branch: binding.map(base_branch_of).unwrap_or_default(),
         frozen: BTreeMap::new(),
+        files,
         started_by: binding
             .and_then(|binding| binding.setup.facts.started_by)
             .or_else(|| record.as_ref().map(|record| record.started_by)),
     })
+}
+
+/// The names of the files each of `nodes` declares, in declared order, by node: only a node that
+/// lands files for the fan of `fan_node` ([`crate::branch_files::land_key`]), so a branch job
+/// writes a file record for no other.
+fn declared_files(
+    definition: &Definition,
+    fan_node: &str,
+    nodes: &[&str],
+) -> BTreeMap<String, Vec<String>> {
+    let roles = bongos_workflow_model::branch_files::roles(definition);
+    nodes
+        .iter()
+        .filter_map(|name| {
+            let node = definition.node(name)?;
+            let (BranchRole::Item { fan } | BranchRole::Once { fan }) = roles.get(*name)?;
+            (fan == fan_node && !node.files.is_empty()).then(|| {
+                let names = node.files.iter().map(|file| file.name.clone()).collect();
+                (name.to_string(), names)
+            })
+        })
+        .collect()
 }
 
 /// What a spread's branch node reads, frozen for its request.
@@ -704,6 +737,10 @@ fn freeze(
 ) -> Result<(), String> {
     if read == "item" {
         return Ok(());
+    }
+    if read.starts_with("files.") {
+        // A landed file is in this run's attempt directory, which no placed branch can read.
+        return Err("a file landed in this run's directory".to_string());
     }
     if let Some(input) = read.strip_prefix("inputs.") {
         let value = inputs

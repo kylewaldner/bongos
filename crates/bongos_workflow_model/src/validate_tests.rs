@@ -2242,3 +2242,281 @@ fn a_fan_out_inside_a_side_branch_is_refused() {
         "a fan-out inside a branch of fan-out 'plan' is not supported in v1",
     );
 }
+
+const COLLECT_NODE: &str = "\n[nodes.collect]\nkind = \"program\"\nscript = \"run_tests.py\"\nlanguage = \"python\"\npermissions = { commands = [\"cargo\"], network = [], mcp = [] }\noutput = { status = { type = \"text\" } }\nroutes = [{ to = \"test\" }]\n";
+const POST_NODE: &str = "\n[nodes.post]\nkind = \"program\"\nuse = \"slack-post\"\nwith = { channel = \"#a\", text = \"{{files.collect.timings}}\" }\nroutes = [{ to = \"review\" }]\n";
+const TIMINGS: &str = "{ name = \"timings\", path = \"out/timings.json\" }";
+
+fn files_context() -> ValidationContext {
+    ValidationContext {
+        branch_files: true,
+        fan_beside: true,
+        ..context()
+    }
+}
+
+/// The valid fixture with a spread fan beside a `collect` node declaring `files` (it runs once
+/// for the fan), and a `post` node after the join.
+fn files_text(files: &str) -> String {
+    let text = mutate(
+        "width = 8",
+        "width = 8, spread = true, beside = [\"collect\"]",
+    );
+    let text = text.replace(
+        "{ when = { status = \"pass\" }, to = \"review\" }",
+        "{ when = { status = \"pass\" }, to = \"post\" }",
+    );
+    format!("{text}{COLLECT_NODE}files = {files}\n{POST_NODE}")
+}
+
+/// `files_text` with `collect`'s `files` array holding `entries`, one per line.
+fn files_entries(entries: &[&str]) -> String {
+    let body: String = entries
+        .iter()
+        .map(|entry| format!("  {entry},\n"))
+        .collect();
+    files_text(&format!("[\n{body}]"))
+}
+
+fn files_errors(text: &str) -> Vec<Diagnostic> {
+    diagnostics_with(text, &files_context())
+}
+
+#[test]
+fn files_valid_declaration_and_reference_after_the_join_validate() {
+    let text = files_entries(&[TIMINGS]);
+    let found = files_errors(&text);
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn files_same_name_on_two_nodes_validates() {
+    let text = files_entries(&[TIMINGS]);
+    let text = text.replace(
+        "beside = [\"collect\"]",
+        "beside = [\"collect\", \"other\"]",
+    ) + &COLLECT_NODE.replace("collect", "other")
+        + &format!("files = [{TIMINGS}]\n");
+    let found = files_errors(&text);
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn files_rules_report_the_node_and_line() {
+    let off = ValidationContext {
+        branch_files: false,
+        ..context()
+    };
+    let text = files_entries(&[TIMINGS]);
+    let found = diagnostics_with(&text, &off);
+    assert_found(
+        &found,
+        &text,
+        Severity::Error,
+        Some("collect"),
+        "files = [",
+        "files is not turned on",
+    );
+    assert!(
+        found
+            .iter()
+            .all(|d| !d.message.contains("files:") && !d.message.contains("{{files")),
+        "{}",
+        render(&found)
+    );
+
+    // (files value, needle of the line, node, message)
+    let nine: Vec<String> = (0..9)
+        .map(|n| format!("{{ name = \"f{n}\", path = \"out/{n}\" }}"))
+        .collect();
+    let nine: Vec<&str> = nine.iter().map(String::as_str).collect();
+    let rows: Vec<(String, &str, &str, &str)> = vec![
+        (files_entries(&nine), "files = [", "collect", "files: 9 entries"),
+        (files_entries(&["{ path = \"a\" }"]), "path = \"a\"", "collect", "needs a `name`"),
+        (
+            files_entries(&[TIMINGS, "{ name = \"timings\", path = \"b\" }"]),
+            "path = \"b\"",
+            "collect",
+            "name 'timings' is declared more than once",
+        ),
+        (
+            files_entries(&["{ name = \"Bad.Name\", path = \"a\" }"]),
+            "Bad.Name",
+            "collect",
+            "name 'Bad.Name' may use only",
+        ),
+        (files_entries(&["{ name = \"a\" }"]), "name = \"a\"", "collect", "needs a `path`"),
+        (
+            files_entries(&["{ name = \"a\", path = \"/etc/x\" }"]),
+            "/etc/x",
+            "collect",
+            "must be relative",
+        ),
+        (
+            files_entries(&["{ name = \"a\", path = \"out/../x\" }"]),
+            "out/../x",
+            "collect",
+            "must not contain `..`",
+        ),
+        (
+            files_entries(&["{ name = \"a\", path = \"x\", max_bytes = 0 }"]),
+            "max_bytes = 0",
+            "collect",
+            "max_bytes 0 must be from 1 to 1048576",
+        ),
+        (
+            files_entries(&["{ name = \"a\", path = \"x\", max_bytes = 1048577 }"]),
+            "max_bytes = 1048577",
+            "collect",
+            "max_bytes 1048577 must be from 1 to 1048576",
+        ),
+        (
+            files_entries(&["{ name = \"a\", path = \"x\", color = 1 }"]),
+            "color = 1",
+            "collect",
+            "unknown key 'color'",
+        ),
+        (
+            files_text("[]").replace("files = []", "files = [3]"),
+            "files = [3]",
+            "collect",
+            "needs a `name`",
+        ),
+        (
+            mutate(IMPLEMENT_ROUTES, &format!("{IMPLEMENT_ROUTES}\nfiles = [{TIMINGS}]")),
+            "files = [",
+            "implement_item",
+            "an agent node cannot declare files; an agent returns its work by committing",
+        ),
+        (
+            mutate("[nodes.merge]\n", &format!("[nodes.merge]\nfiles = [{TIMINGS}]\n")),
+            "files = [",
+            "merge",
+            "node 'merge' is not in a fan branch",
+        ),
+        (
+            files_entries(&[TIMINGS]).replace(
+                "beside = [\"collect\"] } }]",
+                "beside = [\"collect\"] } }, { fan_out = { over = \"items\", to = \"collect\", width = 2 } }]",
+            ),
+            "files = [",
+            "collect",
+            "node 'collect' is not in a fan branch",
+        ),
+    ];
+    for (text, needle, node, message) in rows {
+        assert_found(
+            &files_errors(&text),
+            &text,
+            Severity::Error,
+            Some(node),
+            needle,
+            message,
+        );
+    }
+}
+
+#[test]
+fn files_references_are_checked_against_the_declarations() {
+    let base = files_entries(&[TIMINGS]);
+    let post = |text: &str| base.replace("{{files.collect.timings}}", text);
+    let cases = [
+        (post("{{files.nope.timings}}"), "undeclared node 'nope'"),
+        (post("{{files.collect.nope}}"), "declares no file 'nope'"),
+        (post("{{files.collect}}"), "must be files.<node>.<name>"),
+        (
+            base.replace(
+                TIMINGS,
+                "{ name = \"timings\", path = \"out/t\", optional = true }",
+            ),
+            "file 'timings' is optional",
+        ),
+    ];
+    for (text, message) in cases {
+        assert_found(
+            &files_errors(&text),
+            &text,
+            Severity::Error,
+            Some("post"),
+            "[nodes.post]",
+            message,
+        );
+    }
+}
+
+#[test]
+fn files_reference_to_an_item_node_and_a_reader_before_the_join_are_refused() {
+    // `collect` is the fan's target here, so it runs once per item.
+    let item = files_entries(&[TIMINGS])
+        .replace("beside = [\"collect\"]", "beside = []")
+        .replace(
+            "to = \"implement_item\", width = 8",
+            "to = \"collect\", width = 8",
+        );
+    assert_error_with(
+        &item,
+        &files_context(),
+        Some("post"),
+        "[nodes.post]",
+        "runs once per item",
+    );
+    // a reader inside the branch, before the join
+    let early = files_entries(&[TIMINGS]).replace(
+        "beside = [\"collect\"]",
+        "beside = [\"collect\", \"early\"]",
+    ) + "\n[nodes.early]\nkind = \"program\"\nuse = \"slack-post\"\nwith = { channel = \"#a\", text = \"{{files.collect.timings}}\" }\nroutes = [{ to = \"test\" }]\n";
+    let found = files_errors(&early);
+    assert!(
+        found.iter().any(|d| d.node.as_deref() == Some("early")
+            && d.message
+                .contains("does not run after the join of fan 'plan'")),
+        "{}",
+        render(&found)
+    );
+}
+
+/// `files_context` reading prompt files from `dir`, which holds `review.md` with `body`.
+fn prompt_text_context(dir: &tempfile::TempDir, body: &str) -> ValidationContext {
+    std::fs::write(dir.path().join("review.md"), body).unwrap();
+    ValidationContext {
+        prompt_dir: Some(dir.path().to_path_buf()),
+        ..files_context()
+    }
+}
+
+#[test]
+fn a_bad_files_reference_inside_a_prompt_file_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = prompt_text_context(&dir, "Read {{files.collect.nope}} first.\n");
+    let text = files_entries(&[TIMINGS]);
+    let found = diagnostics_with(&text, &context);
+    assert_found(
+        &found,
+        &text,
+        Severity::Error,
+        Some("review"),
+        "prompt = \"review.md\"",
+        "node 'collect' declares no file 'nope'",
+    );
+}
+
+#[test]
+fn a_good_files_reference_inside_a_prompt_file_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = prompt_text_context(&dir, "Read {{files.collect.timings}} first.\n");
+    let text = files_entries(&[TIMINGS]);
+    let found = diagnostics_with(&text, &context);
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn an_unreadable_prompt_file_adds_no_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = ValidationContext {
+        prompt_dir: Some(dir.path().to_path_buf()),
+        ..files_context()
+    };
+    let text = files_entries(&[TIMINGS]);
+    let found = diagnostics_with(&text, &context);
+    assert!(!has_errors(&found), "{}", render(&found));
+}
