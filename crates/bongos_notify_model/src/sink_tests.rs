@@ -2,6 +2,7 @@ use super::*;
 
 fn all_variants() -> Vec<Undelivered> {
     vec![
+        Undelivered::Off,
         Undelivered::NoSessionBus,
         Undelivered::NoDaemon,
         Undelivered::PermissionDenied,
@@ -29,6 +30,10 @@ fn reasons_are_single_plain_lines() {
 
 #[test]
 fn reason_texts() {
+    assert_eq!(
+        Undelivered::Off.reason(),
+        "Notifications are off (notifications.enabled)"
+    );
     assert_eq!(
         Undelivered::NoSessionBus.reason(),
         "No desktop session bus is running"

@@ -10,6 +10,8 @@ pub trait NotificationSink: Send + Sync {
 /// Why a notification could not be delivered.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Undelivered {
+    /// The `notifications.enabled` master switch is off.
+    Off,
     NoSessionBus,
     NoDaemon,
     PermissionDenied,
@@ -22,6 +24,7 @@ impl Undelivered {
     /// One plain line describing the failure, with no newline.
     pub fn reason(&self) -> String {
         match self {
+            Undelivered::Off => "Notifications are off (notifications.enabled)".to_string(),
             Undelivered::NoSessionBus => "No desktop session bus is running".to_string(),
             Undelivered::NoDaemon => "No notification service is running".to_string(),
             Undelivered::PermissionDenied => {

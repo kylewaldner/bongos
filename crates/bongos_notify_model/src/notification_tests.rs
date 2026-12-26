@@ -257,6 +257,48 @@ fn quoted_secret_values_are_hidden_whole() {
 }
 
 #[test]
+fn quoted_secret_values_with_spaces_are_hidden_whole() {
+    assert_eq!(
+        body_of("set API_KEY=\"hunter two three\" now"),
+        "set API_KEY=[hidden] now"
+    );
+    assert_eq!(
+        body_of("--password='correct horse battery' ok"),
+        "--password=[hidden] ok"
+    );
+    assert_eq!(body_of("TOKEN=\"abc def"), "TOKEN=[hidden]");
+}
+
+#[test]
+fn escaped_quotes_and_glued_text_stay_hidden() {
+    assert_eq!(
+        body_of(r#"TOKEN="ab\"cd ef" after"#),
+        "TOKEN=[hidden] after"
+    );
+    assert_eq!(body_of(r#"TOKEN="abc"leak more"#), "TOKEN=[hidden] more");
+    assert_eq!(body_of(r#"TOKEN='a'b\'c,x=1"#), "TOKEN=[hidden],x=1");
+}
+
+#[test]
+fn more_default_ignorable_characters_are_dropped() {
+    for c in [
+        '\u{034F}',
+        '\u{180B}',
+        '\u{180C}',
+        '\u{180D}',
+        '\u{180F}',
+        '\u{17B4}',
+        '\u{17B5}',
+        '\u{2065}',
+        '\u{1BCA0}',
+        '\u{1BCA3}',
+    ] {
+        assert_eq!(body_of(&format!("a{c}b")), "ab", "{c:?}");
+        assert_eq!(body_of(&format!("gh{c}p_abc123")), "[hidden]", "{c:?}");
+    }
+}
+
+#[test]
 fn unquoted_secret_values_end_at_delimiters() {
     assert_eq!(body_of("token=abc&x=1"), "token=[hidden]&x=1");
     assert_eq!(body_of("token=abc,x"), "token=[hidden],x");
