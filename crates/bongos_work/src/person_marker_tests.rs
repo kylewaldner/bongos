@@ -56,6 +56,8 @@ const ALLOWED: &[&str] = &[
     "bongos_diagram/src/actions.rs",
     // The hosted set up actions act as the person who pressed the key.
     "bongos_hosted_ui/src/actions.rs",
+    // Yes, sign of an approval key pairing or a change pairing signs as the person who chose it.
+    "bongos_work/src/approval_key_commands.rs",
 ];
 
 /// The one file that defines `from_action`.

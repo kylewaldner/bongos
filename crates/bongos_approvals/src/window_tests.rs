@@ -560,7 +560,7 @@ async fn assert_app_commands_refused(cx: &mut gpui::TestAppContext, now: DateTim
         at: now,
     };
     let confirmed = cx
-        .update(|cx| crate::window::confirm_pairing(statement, cx))
+        .update(|cx| crate::window::confirm_pairing(&person(), statement, cx))
         .await;
     assert!(confirmed.is_err(), "{confirmed:?}");
     let keys = cx.update(|cx| crate::window::window_keys(cx).map(|_| ()));
@@ -860,4 +860,76 @@ async fn a_refused_marker_is_refused_by_every_key_command_before_the_window_chec
         })
         .await;
     assert_eq!(allowed.map(|_| ()), Err(TrustError::NotAWindow));
+}
+
+#[gpui::test]
+async fn a_refused_marker_signs_nothing_in_a_window_that_holds_the_key(
+    cx: &mut gpui::TestAppContext,
+) {
+    // Signing enrolls the key in the approvals directory, on a real file system.
+    cx.executor().allow_parking();
+    let root = TempDir::new().unwrap();
+    let approvals = root.path().join("approvals");
+    let now = clock();
+    let store = Arc::new(FakeKeyStore::new());
+    block_on(store.create(ROOT_PERSON)).unwrap();
+    let shared: SharedKeyStore = store.clone();
+    cx.update(|cx| {
+        crate::window::window_signer(shared, approvals.clone(), cx);
+    });
+    let repo = project(&root);
+    let statement = || bongos_approvals_model::ApprovalStatement {
+        project_id: "project-1".into(),
+        change_id: "change-1".into(),
+        author_patch_id: "author-patch".into(),
+        amend_patch_id: "amend-patch".into(),
+        commit: "c0ffee".into(),
+        base: None,
+        adopted: Vec::new(),
+        basis: bongos_approvals_model::Basis::Approve,
+        approver: ROOT_PERSON.into(),
+        key_id: String::new(),
+        method: bongos_approvals_model::Method::Paired {
+            requested_on: "another machine".into(),
+        },
+        at: now,
+    };
+    let grant = || crate::grants::GrantRequest {
+        grant_id: "grant-1".to_string(),
+        project_id: "project-1".to_string(),
+        approver: ROOT_PERSON.to_string(),
+        scope: bongos_approvals_model::GrantScope::Class {
+            author_kind: bongos_approvals_model::AuthorKind::Agent,
+            within_task: Some("g1".to_string()),
+        },
+        expires_at: None,
+    };
+
+    let refused = PersonAtKeyboard::for_test_refused();
+    let confirmed = cx
+        .update(|cx| crate::window::confirm_pairing(&refused, statement(), cx))
+        .await;
+    assert_eq!(confirmed, Err(crate::pairing::ConfirmError::NotAPerson));
+    let granted = cx
+        .update(|cx| {
+            crate::grants::grant_approval_in_window(
+                PersonAtKeyboard::for_test_refused(),
+                repo.clone(),
+                grant(),
+                cx,
+            )
+        })
+        .await;
+    assert_eq!(
+        granted.map(|_| ()),
+        Err(crate::grants::GrantError::NotAPerson)
+    );
+    assert!(!approvals.exists(), "nothing was enrolled or written");
+    assert_eq!(store.created(), 1, "only the test's own key exists");
+
+    // The same window signs a pairing for a marker that is not refused.
+    let confirmed = cx
+        .update(|cx| crate::window::confirm_pairing(&PersonAtKeyboard::for_test(), statement(), cx))
+        .await;
+    assert!(confirmed.is_ok(), "{confirmed:?}");
 }
