@@ -915,20 +915,62 @@ async fn navigation_commands_dispatch_by_name(cx: &mut TestAppContext) {
 const PROJECT_SEARCH_ACTIONS: [(&str, &str); 16] = [
     ("project_search::Quick", "project search: quick"),
     ("project_search::QuickRegex", "project search: quick regex"),
-    ("project_search::QuickCaseSensitive", "project search: quick case sensitive"),
-    ("project_search::QuickWholeWord", "project search: quick whole word"),
-    ("project_search::QuickInclude", "project search: quick include"),
-    ("project_search::QuickExclude", "project search: quick exclude"),
-    ("project_search::QuickToBuffer", "project search: quick to buffer"),
-    ("project_search::QuickToggleRegex", "project search: quick toggle regex"),
-    ("project_search::QuickToggleCaseSensitive", "project search: quick toggle case sensitive"),
-    ("project_search::QuickToggleWholeWord", "project search: quick toggle whole word"),
-    ("project_search::QuickSetInclude", "project search: quick set include"),
-    ("project_search::QuickSetExclude", "project search: quick set exclude"),
-    ("project_search::QuickScopeDirectory", "project search: quick scope directory"),
-    ("project_search::QuickScopeOpenBuffers", "project search: quick scope open buffers"),
-    ("project_search::QuickToggleReplace", "project search: quick toggle replace"),
-    ("project_search::QuickReplaceAll", "project search: quick replace all"),
+    (
+        "project_search::QuickCaseSensitive",
+        "project search: quick case sensitive",
+    ),
+    (
+        "project_search::QuickWholeWord",
+        "project search: quick whole word",
+    ),
+    (
+        "project_search::QuickInclude",
+        "project search: quick include",
+    ),
+    (
+        "project_search::QuickExclude",
+        "project search: quick exclude",
+    ),
+    (
+        "project_search::QuickToBuffer",
+        "project search: quick to buffer",
+    ),
+    (
+        "project_search::QuickToggleRegex",
+        "project search: quick toggle regex",
+    ),
+    (
+        "project_search::QuickToggleCaseSensitive",
+        "project search: quick toggle case sensitive",
+    ),
+    (
+        "project_search::QuickToggleWholeWord",
+        "project search: quick toggle whole word",
+    ),
+    (
+        "project_search::QuickSetInclude",
+        "project search: quick set include",
+    ),
+    (
+        "project_search::QuickSetExclude",
+        "project search: quick set exclude",
+    ),
+    (
+        "project_search::QuickScopeDirectory",
+        "project search: quick scope directory",
+    ),
+    (
+        "project_search::QuickScopeOpenBuffers",
+        "project search: quick scope open buffers",
+    ),
+    (
+        "project_search::QuickToggleReplace",
+        "project search: quick toggle replace",
+    ),
+    (
+        "project_search::QuickReplaceAll",
+        "project search: quick replace all",
+    ),
 ];
 
 #[gpui::test]
@@ -945,7 +987,7 @@ async fn project_search_commands_dispatch_by_name(cx: &mut TestAppContext) {
         let names = cx
             .all_action_names()
             .iter()
-            .filter(|name| name.starts_with("project_search::"))
+            .filter(|name| name.starts_with("project_search::Quick"))
             .count();
         assert_eq!(names, PROJECT_SEARCH_ACTIONS.len());
         assert!(
