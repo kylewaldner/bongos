@@ -1105,14 +1105,6 @@ impl BufferSearchBar {
         cx.notify();
     }
 
-    pub fn toggle(&mut self, action: &Deploy, window: &mut Window, cx: &mut Context<Self>) {
-        if self.is_dismissed() {
-            self.deploy(action, None, window, cx);
-        } else {
-            self.dismiss(&Dismiss, window, cx);
-        }
-    }
-
     pub fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(handle) = self.active_searchable_item.as_ref() else {
             return false;
@@ -3436,6 +3428,19 @@ mod tests {
                 "search editor should not be focused when replacement editor is focused",
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_deploy_find_shows_search_bar(cx: &mut TestAppContext) {
+        init_globals(cx);
+        let (_editor, search_bar, cx) = init_test(cx);
+
+        search_bar.update(cx, |search_bar, _| assert!(search_bar.is_dismissed()));
+        search_bar.update_in(cx, |search_bar, window, cx| {
+            search_bar.deploy(&Deploy::find(), None, window, cx);
+        });
+        cx.run_until_parked();
+        search_bar.update(cx, |search_bar, _| assert!(!search_bar.is_dismissed()));
     }
 
     #[cfg(target_os = "macos")]
