@@ -267,6 +267,12 @@ pub trait StatusItemView: Render {
     fn is_shown(&self, _cx: &App) -> bool {
         true
     }
+
+    /// The text the item shows, for an agent that reads the screen as text. `None` when the
+    /// item has no text to give (it draws only an icon, or has not said).
+    fn agent_text(&self, _cx: &App) -> Option<String> {
+        None
+    }
 }
 
 trait StatusItemViewHandle: Send {
@@ -280,6 +286,7 @@ trait StatusItemViewHandle: Send {
     fn item_type(&self) -> TypeId;
     fn hide_setting(&self, cx: &App) -> Option<HideStatusItem>;
     fn is_shown(&self, cx: &App) -> bool;
+    fn agent_text(&self, cx: &App) -> Option<String>;
 }
 
 pub struct StatusBar {
@@ -553,6 +560,30 @@ impl StatusBar {
         self.placed.iter().map(|(slot, _)| *slot).collect()
     }
 
+    /// The shown items as `(slot, text)` for an agent: placed items in drawing order, named by
+    /// their slot, then the items registered with the old left and right calls, named `left`
+    /// and `right`. The text is the item's [`StatusItemView::agent_text`].
+    pub fn agent_texts(&self, cx: &App) -> Vec<(String, Option<String>)> {
+        let placed = self
+            .placed
+            .iter()
+            .map(|(slot, item)| (format!("{slot:?}"), item));
+        let left = self
+            .left_items
+            .iter()
+            .map(|item| ("left".to_string(), item));
+        let right = self
+            .right_items
+            .iter()
+            .map(|item| ("right".to_string(), item));
+        placed
+            .chain(left)
+            .chain(right)
+            .filter(|(_, item)| item.is_shown(cx))
+            .map(|(name, item)| (name, item.agent_text(cx)))
+            .collect()
+    }
+
     /// How many items were registered with the old left and right calls.
     pub fn unplaced_item_count(&self) -> usize {
         self.left_items.len() + self.right_items.len()
@@ -680,6 +711,10 @@ impl<T: StatusItemView> StatusItemViewHandle for Entity<T> {
 
     fn is_shown(&self, cx: &App) -> bool {
         self.read(cx).is_shown(cx)
+    }
+
+    fn agent_text(&self, cx: &App) -> Option<String> {
+        self.read(cx).agent_text(cx)
     }
 }
 

@@ -673,6 +673,9 @@ pub struct App {
     pub(crate) layout_id_buffer: Vec<LayoutId>, // We recycle this memory across layout requests.
     pub(crate) propagate_event: bool,
     pub(crate) prompt_builder: Option<PromptBuilder>,
+    /// The number of native platform dialogs (path pickers and prompts) whose
+    /// receivers are still waiting for an answer.
+    native_dialogs_open: Rc<Cell<usize>>,
     pub(crate) window_invalidators_by_entity:
         FxHashMap<EntityId, FxHashMap<WindowId, WindowInvalidator>>,
     pub(crate) tracked_entities: FxHashMap<WindowId, FxHashSet<EntityId>>,
@@ -774,6 +777,7 @@ impl App {
                 layout_id_buffer: Default::default(),
                 propagate_event: true,
                 prompt_builder: Some(PromptBuilder::Default),
+                native_dialogs_open: Rc::new(Cell::new(0)),
                 #[cfg(any(feature = "inspector", debug_assertions))]
                 inspector_renderer: None,
                 #[cfg(any(feature = "inspector", debug_assertions))]
@@ -1376,7 +1380,7 @@ impl App {
         &self,
         options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
-        self.platform.prompt_for_paths(options)
+        self.track_native_dialog(self.platform.prompt_for_paths(options))
     }
 
     /// Displays a platform modal for selecting a new path where a file can be saved.
@@ -1390,7 +1394,37 @@ impl App {
         directory: &Path,
         suggested_name: Option<&str>,
     ) -> oneshot::Receiver<Result<Option<PathBuf>>> {
-        self.platform.prompt_for_new_path(directory, suggested_name)
+        self.track_native_dialog(self.platform.prompt_for_new_path(directory, suggested_name))
+    }
+
+    /// The number of native platform dialogs (path pickers and platform
+    /// prompts) that are open: raised when one is shown, lowered when its
+    /// receiver resolves or is dropped.
+    pub fn native_dialogs_open(&self) -> usize {
+        self.native_dialogs_open.get()
+    }
+
+    /// Counts a native dialog as open until its answer arrives or the returned
+    /// receiver is dropped, forwarding the answer through a new receiver.
+    pub(crate) fn track_native_dialog<T: 'static>(
+        &self,
+        receiver: oneshot::Receiver<T>,
+    ) -> oneshot::Receiver<T> {
+        let guard = NativeDialogGuard::new(self.native_dialogs_open.clone());
+        let (mut sender, forwarded) = oneshot::channel();
+        self.foreground_executor
+            .spawn(async move {
+                let _guard = guard;
+                let answer = match futures::future::select(receiver, sender.cancellation()).await {
+                    futures::future::Either::Left((Ok(answer), _)) => Some(answer),
+                    _ => None,
+                };
+                if let Some(answer) = answer {
+                    sender.send(answer).ok();
+                }
+            })
+            .detach();
+        forwarded
     }
 
     /// Reveals the specified path at the platform level, such as in Finder on macOS.
@@ -2739,6 +2773,22 @@ pub struct KeystrokeEvent {
 
     /// The context stack at the time
     pub context_stack: Vec<KeyContext>,
+}
+
+/// Holds one count in [`App::native_dialogs_open`] while it lives.
+struct NativeDialogGuard(Rc<Cell<usize>>);
+
+impl NativeDialogGuard {
+    fn new(count: Rc<Cell<usize>>) -> Self {
+        count.set(count.get() + 1);
+        Self(count)
+    }
+}
+
+impl Drop for NativeDialogGuard {
+    fn drop(&mut self) {
+        self.0.set(self.0.get().saturating_sub(1));
+    }
 }
 
 struct NullHttpClient;

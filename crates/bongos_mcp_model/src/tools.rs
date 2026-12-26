@@ -76,7 +76,9 @@ fn validate_as<T: DeserializeOwned>(arguments: Value) -> Result<(), String> {
     parse_input::<T>(arguments).map(|_| ())
 }
 
-pub(crate) const fn tool<T: JsonSchema + DeserializeOwned>(
+/// The spec of a tool whose input is `T`: its schema is `T`'s and its arguments must parse as a
+/// `T`. Any crate builds its [`crate::Catalog`] from these.
+pub const fn tool<T: JsonSchema + DeserializeOwned>(
     name: &'static str,
     description: &'static str,
     callers: Callers,

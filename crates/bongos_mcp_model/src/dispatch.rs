@@ -51,8 +51,33 @@ pub enum Dispatch {
     },
 }
 
-/// Handles one line read from a connection.
+/// A server's tool catalog: the name it gives in `initialize` and the tools it offers, in listing
+/// order.
+#[derive(Clone, Copy, Debug)]
+pub struct Catalog {
+    pub server_name: &'static str,
+    pub tools: &'static [ToolSpec],
+}
+
+/// The IDE MCP server's catalog.
+pub static MCP_CATALOG: Catalog = Catalog {
+    server_name: "bongos",
+    tools: &TOOLS,
+};
+
+/// Handles one line read from a connection of the IDE MCP server.
 pub fn dispatch(line: &str, identity: &SessionIdentity, flags: &DispatchFlags) -> Dispatch {
+    dispatch_in(&MCP_CATALOG, line, identity, flags)
+}
+
+/// Handles one line read from a connection of the server whose catalog is `catalog`: only its
+/// tools are listed and callable, and `initialize` names it `catalog.server_name`.
+pub fn dispatch_in(
+    catalog: &Catalog,
+    line: &str,
+    identity: &SessionIdentity,
+    flags: &DispatchFlags,
+) -> Dispatch {
     let message: Value = match serde_json::from_str(line) {
         Ok(message) => message,
         Err(error) => {
@@ -102,15 +127,21 @@ pub fn dispatch(line: &str, identity: &SessionIdentity, flags: &DispatchFlags) -
     let params = request.get("params");
 
     match method {
-        "initialize" => Dispatch::Initialized(result_reply(&id, initialize_result(params))),
+        "initialize" => Dispatch::Initialized(result_reply(
+            &id,
+            initialize_result(catalog.server_name, params),
+        )),
         "ping" => Dispatch::Reply(result_reply(&id, json!({}))),
         _ if !flags.initialized => Dispatch::Reply(error_reply(
             &id,
             NOT_INITIALIZED,
             "the connection is not initialized; call initialize first",
         )),
-        "tools/list" => Dispatch::Reply(result_reply(&id, tools_list_result(identity, flags))),
-        "tools/call" => tools_call(id, params, identity, flags),
+        "tools/list" => Dispatch::Reply(result_reply(
+            &id,
+            tools_list_result(catalog.tools, identity, flags),
+        )),
+        "tools/call" => tools_call(catalog.tools, id, params, identity, flags),
         _ => Dispatch::Reply(error_reply(
             &id,
             METHOD_NOT_FOUND,
@@ -119,7 +150,7 @@ pub fn dispatch(line: &str, identity: &SessionIdentity, flags: &DispatchFlags) -
     }
 }
 
-fn initialize_result(params: Option<&Value>) -> Value {
+fn initialize_result(server_name: &str, params: Option<&Value>) -> Value {
     let asked = params
         .and_then(|params| params.get("protocolVersion"))
         .and_then(Value::as_str);
@@ -129,12 +160,16 @@ fn initialize_result(params: Option<&Value>) -> Value {
     json!({
         "protocolVersion": version,
         "capabilities": { "tools": {} },
-        "serverInfo": { "name": "bongos", "version": env!("CARGO_PKG_VERSION") },
+        "serverInfo": { "name": server_name, "version": env!("CARGO_PKG_VERSION") },
     })
 }
 
-fn tools_list_result(identity: &SessionIdentity, flags: &DispatchFlags) -> Value {
-    let tools: Vec<Value> = TOOLS
+fn tools_list_result(
+    tools: &'static [ToolSpec],
+    identity: &SessionIdentity,
+    flags: &DispatchFlags,
+) -> Value {
+    let tools: Vec<Value> = tools
         .iter()
         // A step-only tool stays listed for every session; the group tool and the project write
         // tools are held back from sessions that may not call them.
@@ -156,6 +191,7 @@ fn tools_list_result(identity: &SessionIdentity, flags: &DispatchFlags) -> Value
 }
 
 fn tools_call(
+    tools: &'static [ToolSpec],
     id: Value,
     params: Option<&Value>,
     identity: &SessionIdentity,
@@ -175,7 +211,7 @@ fn tools_call(
             "invalid params: `name` must be a string",
         ));
     };
-    let Some(tool) = TOOLS.iter().find(|tool| tool.name == name) else {
+    let Some(tool) = tools.iter().find(|tool| tool.name == name) else {
         return Dispatch::Reply(tool_error_reply(
             &id,
             &format!("unknown tool `{name}`; call tools/list"),
@@ -256,4 +292,20 @@ pub fn tool_result_reply(id: &Value, output: &Value) -> String {
         result["structuredContent"] = output.clone();
     }
     result_reply(id, result)
+}
+
+/// A successful tool result made of MCP content items, such as [`image_content`] and
+/// [`text_content`], in order.
+pub fn tool_content_reply(id: &Value, content: Vec<Value>) -> String {
+    result_reply(id, json!({ "isError": false, "content": content }))
+}
+
+/// An MCP `image` content item: base64 `data` of type `mime_type`.
+pub fn image_content(data: &str, mime_type: &str) -> Value {
+    json!({ "type": "image", "data": data, "mimeType": mime_type })
+}
+
+/// An MCP `text` content item.
+pub fn text_content(text: &str) -> Value {
+    json!({ "type": "text", "text": text })
 }

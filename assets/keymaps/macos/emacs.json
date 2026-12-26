@@ -535,6 +535,10 @@
       // IDE MCP server (C-c m): the call log and the list of tools.
       "ctrl-c m l": "mcp::ShowLog",
       "ctrl-c m t": "mcp::ShowTools",
+      // Agent attach (C-c m a): detach the agents, show the attach log, show the setup line.
+      "ctrl-c m a d": "attach::DetachAgents",
+      "ctrl-c m a l": "attach::ShowLog",
+      "ctrl-c m a s": "attach::ShowSetup",
       // Review (C-c r): the commands act on the active Review tab.
       "ctrl-c r s": "review::Start", // start a review of a pull request
       "ctrl-c r o": "review::Open", // open the Review tab of the task

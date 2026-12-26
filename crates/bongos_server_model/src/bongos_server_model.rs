@@ -10,7 +10,7 @@ pub mod wire;
 
 #[cfg(unix)]
 pub use instance::{
-    CONNECT_DEADLINE, Claim, Clock, InstanceGuard, Presence, RealClock, claim, probe,
+    CONNECT_DEADLINE, Claim, Clock, InstanceGuard, Presence, RealClock, claim, holder_pid, probe,
 };
 #[cfg(unix)]
 pub use location::{InstanceLocation, LocationInputs, MAX_SOCKET_PATH_BYTES};

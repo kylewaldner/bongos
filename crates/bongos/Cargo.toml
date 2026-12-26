@@ -193,6 +193,8 @@ bongos_shell_env.workspace = true
 bongos_shell_env_ui.workspace = true
 bongos_settings_import.workspace = true
 bongos_server_model.workspace = true
+bongos_attach.workspace = true
+bongos_attach_model.workspace = true
 bongos_mcp.workspace = true
 bongos_mcp_ui.workspace = true
 bongos_notes.workspace = true
@@ -294,6 +296,7 @@ image.workspace = true
 bongos_buffers = { workspace = true, features = ["test-support"] }
 bongos_server = { workspace = true, features = ["test-support"] }
 bongos_shell_env = { workspace = true, features = ["test-support"] }
+bongos_work_model = { workspace = true, features = ["gpui"] }
 command_palette = { workspace = true, features = ["test-support"] }
 command_palette_hooks.workspace = true
 dap = { workspace = true, features = ["test-support"] }

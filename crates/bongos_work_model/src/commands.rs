@@ -46,6 +46,9 @@ use crate::types::{
     Status, TaskFile, Timestamp, now,
 };
 
+/// The agent name a context records when agent input built its marker.
+pub const ATTACHED_AGENT: &str = "attach";
+
 /// Who runs a command and when. `by` is what history entries record (such as `workflow:<name>`,
 /// `agent` or `tree-run`); `author` says who wrote the change.
 ///
@@ -98,7 +101,13 @@ impl Context {
     }
 
     /// A person at the keyboard, now. The marker moves into the context as its attestation.
+    ///
+    /// A refused marker, built while agent input ran, proves no person: the context is authored
+    /// by the attached agent and holds no attestation.
     pub fn at_keyboard(marker: PersonAtKeyboard) -> Self {
+        if marker.is_refused() {
+            return Self::attached_agent();
+        }
         let name = person_name();
         Self {
             author: Author::person(name.clone()),
@@ -115,11 +124,26 @@ impl Context {
     #[cfg(feature = "person-proof")]
     pub fn proven(proof: bongos_approvals_model::VerifiedPersonProof) -> Self {
         let name = proof.approver().to_string();
+        let marker = PersonAtKeyboard::from_proof(proof);
+        if marker.is_refused() {
+            return Self::attached_agent();
+        }
         Self {
             author: Author::person(name.clone()),
             by: name,
             at: now(),
-            attestation: Some(PersonAtKeyboard::from_proof(proof)),
+            attestation: Some(marker),
+        }
+    }
+
+    /// The attached agent, now, in place of a person whose marker was refused.
+    fn attached_agent() -> Self {
+        let author = Author::agent(ATTACHED_AGENT);
+        Self {
+            by: author.name.clone(),
+            author,
+            at: now(),
+            attestation: None,
         }
     }
 

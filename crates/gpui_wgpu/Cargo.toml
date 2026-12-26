@@ -31,6 +31,7 @@ smallvec.workspace = true
 swash = "0.2.6"
 unicode-segmentation.workspace = true
 gpui_util.workspace = true
+image.workspace = true
 wgpu.workspace = true
 
 # Optional: only needed on platforms with multiple font sources (e.g. Linux)
@@ -51,4 +52,8 @@ criterion.workspace = true
 
 [[bench]]
 name = "layout_line"
+harness = false
+
+[[test]]
+name = "offscreen_readback"
 harness = false

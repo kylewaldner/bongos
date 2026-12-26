@@ -23,6 +23,7 @@ use bongos_approvals_model::{
     TrustedApprovers, key_id, pairing_code, plan_files_digest, plan_handoff_digest,
     plan_switch_digest, sign_protected_change_with,
 };
+use bongos_work_model::PersonAtKeyboard;
 use chrono::{DateTime, Utc};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -602,6 +603,8 @@ impl ChangeConfirmScreen {
 /// Why a protected change's pairing request was not signed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ChangeConfirmError {
+    #[error("agent input is not a person at the keyboard, so it cannot sign a protected change")]
+    NotAPerson,
     #[error(
         "this machine has no approval key of {approver}; nothing was signed (pair from a machine that holds the key)"
     )]
@@ -677,13 +680,19 @@ pub fn window_signing_key_id(
     cx.background_spawn(async move { signing_key_id(&*store, &approver).await })
 }
 
-/// [`confirm_change_request`] in this window's key store.
+/// [`confirm_change_request`] in this window's key store, by the person at the keyboard. A
+/// refused `person` signs nothing: the "Yes" of the modal before it is a keystroke agent input can
+/// send too.
 pub fn window_confirm_change(
+    person: &PersonAtKeyboard,
     request: ChangePairingRequest,
     approver: String,
     shown_key_id: String,
     cx: &App,
 ) -> Task<Result<String, ChangeConfirmError>> {
+    if person.is_refused() {
+        return Task::ready(Err(ChangeConfirmError::NotAPerson));
+    }
     let Ok((store, _)) = crate::window::window_keys(cx) else {
         return Task::ready(Err(no_store()));
     };
