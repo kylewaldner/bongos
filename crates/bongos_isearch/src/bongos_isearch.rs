@@ -19,6 +19,8 @@ pub mod session;
 #[cfg(test)]
 mod commands_tests;
 #[cfg(test)]
+mod counter_tests;
+#[cfg(test)]
 mod display_tests;
 #[cfg(test)]
 mod engine_tests;
