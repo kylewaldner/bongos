@@ -5,6 +5,8 @@ pub mod describe;
 #[cfg(unix)]
 pub mod input;
 #[cfg(unix)]
+pub mod screenshot;
+#[cfg(unix)]
 pub mod server;
 
 use bongos_attach_model::AttachMode;
@@ -29,6 +31,7 @@ fn init_with(cx: &mut gpui::App, mode: AttachMode, options: impl FnOnce() -> Att
         server.update(cx, |server, _| {
             input::register(server);
             describe::register(server);
+            screenshot::register(server);
         });
     }
 }
