@@ -1,6 +1,7 @@
 //! A view of the buffer list: a header line and a `uniform_list` of group and buffer lines.
 
 use std::ops::Range;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -17,8 +18,8 @@ use bongos_buffers_model::{BufferId, ModeName};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, UniformListScrollHandle, Window, WindowId, div, px, relative,
-    uniform_list,
+    Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, WindowId, div, px,
+    relative, uniform_list,
 };
 use ui::{
     Badge, BadgeKind, Color, Disclosure, DotState, Label, LabelCommon as _, ListItem, StatusDot,
@@ -26,7 +27,7 @@ use ui::{
 };
 use util::ResultExt as _;
 use workspace::{
-    MultiWorkspace,
+    MultiWorkspace, Workspace,
     item::{Item, ItemHandle},
 };
 
@@ -62,6 +63,8 @@ pub struct BufferListView {
     window_ids: Vec<WindowId>,
     /// The number of the window this view was last drawn in.
     here: Option<u32>,
+    /// The workspace this view was made for; its first visible worktree is the current project.
+    workspace: Option<WeakEntity<Workspace>>,
     stale: bool,
     previous: Option<BufferId>,
     scroll: UniformListScrollHandle,
@@ -75,7 +78,11 @@ pub struct BufferListView {
 }
 
 impl BufferListView {
-    pub(crate) fn new(model: Entity<BufferListModel>, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        model: Entity<BufferListModel>,
+        workspace: Option<WeakEntity<Workspace>>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let weak = cx.weak_entity();
         let mut subscriptions = vec![cx.observe(&model, |this, _, cx| this.mark_stale(cx))];
         if let Some(subscription) = live::subscribe(cx, move |_, cx| {
@@ -83,7 +90,7 @@ impl BufferListView {
         }) {
             subscriptions.push(subscription);
         }
-        let (listing, window_ids) = build_listing(model.read(cx).state(), cx);
+        let (listing, window_ids) = build_listing(model.read(cx).state(), current_project(workspace.as_ref(), cx), cx);
         let refresh = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(VISITED_REFRESH).await;
@@ -103,6 +110,7 @@ impl BufferListView {
             listing,
             window_ids,
             here: None,
+            workspace,
             stale: false,
             previous: None,
             scroll: UniformListScrollHandle::new(),
@@ -121,16 +129,19 @@ impl BufferListView {
     }
 
     /// How many times the listing was rebuilt after the view was made.
+    #[cfg(test)]
     pub fn rebuild_count(&self) -> usize {
         self.rebuilds
     }
 
     /// How many lines the list has laid out in total, and the range of the last layout.
+    #[cfg(test)]
     pub fn layout_stats(&self) -> (usize, Range<usize>) {
         (self.rendered_lines, self.last_range.clone())
     }
 
     /// The dot the row of buffer `id` draws, if the listing has the row.
+    #[cfg(test)]
     pub fn dot_of(&self, id: BufferId) -> Option<DotState> {
         self.listing.lines.iter().find_map(|line| match line {
             Line::Row { row, .. } if row.id == id => activity::dot(row.activity),
@@ -219,7 +230,11 @@ impl BufferListView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
         self.rebuilds += 1;
-        (self.listing, self.window_ids) = build_listing(self.model.read(cx).state(), cx);
+        (self.listing, self.window_ids) = build_listing(
+            self.model.read(cx).state(),
+            current_project(self.workspace.as_ref(), cx),
+            cx,
+        );
         cx.notify();
     }
 
@@ -282,7 +297,7 @@ impl BufferListView {
             Some(Line::Group { key, .. }) => {
                 let mut state = self.model.read(cx).state().clone();
                 state.folds.clear();
-                let (unfolded, _) = build_listing(&state, cx);
+                let (unfolded, _) = build_listing(&state, current_project(self.workspace.as_ref(), cx), cx);
                 group_rows(&unfolded, key)
             }
             None => Vec::new(),
@@ -460,14 +475,26 @@ fn row_input(row: &BufferRow, windows: &[WindowId], worktrees: &[TaskWorktree]) 
     input
 }
 
-fn build_listing(state: &ListState, cx: &App) -> (Listing, Vec<WindowId>) {
+/// The root of the first visible worktree of the project of `workspace`.
+fn current_project(workspace: Option<&WeakEntity<Workspace>>, cx: &App) -> Option<PathBuf> {
+    let workspace = workspace?.upgrade()?;
+    let project = workspace.read(cx).project().clone();
+    let worktree = project.read(cx).visible_worktrees(cx).next()?;
+    Some(worktree.read(cx).abs_path().to_path_buf())
+}
+
+fn build_listing(
+    state: &ListState,
+    current: Option<PathBuf>,
+    cx: &App,
+) -> (Listing, Vec<WindowId>) {
     let windows = numbered_windows(cx);
     let worktrees = task_worktrees(cx);
     let rows: Vec<RowInput> = live::list(cx)
         .iter()
         .map(|row| row_input(row, &windows, &worktrees))
         .collect();
-    (build(&rows, state, None), windows)
+    (build(&rows, state, current.as_deref()), windows)
 }
 
 /// The buffers of the group `key` in `listing`, in list order: the rows after its line, up to the
@@ -500,7 +527,7 @@ pub(crate) fn rows_in_list_order(state: &ListState, cx: &App) -> Vec<BufferId> {
         sort: state.sort,
         ..ListState::default()
     };
-    build_listing(&state, cx)
+    build_listing(&state, None, cx)
         .0
         .lines
         .iter()

@@ -184,12 +184,13 @@ impl BufferKind for BufferListKind {
 
     fn new_view(
         &self,
-        _: &Entity<Workspace>,
+        workspace: &Entity<Workspace>,
         _: &mut Window,
         cx: &mut App,
     ) -> Option<Box<dyn ItemHandle>> {
         let model = self.model.clone();
-        let view = cx.new(|cx| BufferListView::new(model, cx));
+        let workspace = workspace.downgrade();
+        let view = cx.new(|cx| BufferListView::new(model, Some(workspace), cx));
         Some(Box::new(view))
     }
 

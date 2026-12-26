@@ -159,3 +159,44 @@ async fn a_running_terminal_row_draws_the_in_progress_dot(cx: &mut TestAppContex
         assert_eq!(view.dot_of(quiet), None);
     });
 }
+
+#[gpui::test]
+async fn the_current_projects_group_is_listed_first(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    for root in ["/work/alpha", "/work/zeta"] {
+        fs.create_dir(std::path::Path::new(root))
+            .await
+            .expect("the directory is made");
+    }
+    let alpha = Project::test(fs.clone(), ["/work/alpha".as_ref()], cx).await;
+    let zeta = Project::test(fs, ["/work/zeta".as_ref()], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(zeta.clone(), window, cx));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("the window is open");
+    cx.update(|cx| {
+        for project in [&alpha, &zeta] {
+            live::register(
+                Rc::new(PlainKind::default()),
+                Some(project.downgrade()),
+                cx,
+            )
+            .expect("the registry exists");
+        }
+    });
+    let view = open_list(&workspace, window.into(), cx);
+    let groups: Vec<String> = cx.update(|cx| {
+        view.read(cx)
+            .listing()
+            .lines
+            .iter()
+            .filter_map(|line| match line {
+                Line::Group { title, depth: 0, .. } => Some(title.clone()),
+                _ => None,
+            })
+            .collect()
+    });
+    assert_eq!(groups.first().map(String::as_str), Some("zeta"));
+    assert!(groups.iter().any(|title| title == "alpha"));
+}
