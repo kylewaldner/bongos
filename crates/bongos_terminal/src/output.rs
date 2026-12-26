@@ -96,6 +96,15 @@ pub fn snapshot_last(handle: &CaptureHandle) -> Snapshot {
     }
 }
 
+/// Copies every record out of the store, oldest first, and releases the lock before returning.
+pub fn snapshot_all(handle: &CaptureHandle) -> Snapshot {
+    let store = handle.lock();
+    Snapshot {
+        records: store.records().cloned().collect(),
+        integration_active: store.integration_active(),
+    }
+}
+
 /// The text to deliver and what to say about it.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Plan {
@@ -256,7 +265,7 @@ fn is_open_scratch(name: &str, cx: &App) -> bool {
 }
 
 /// Shows `message`; under test it is also kept for [`LastToast`].
-fn toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+pub(crate) fn toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastToast(message.clone()));
     show_toast(workspace, message, cx);
@@ -295,7 +304,7 @@ fn append_to_scratch(name: String, plan: Plan, window: &mut Window, cx: &mut Con
 
 /// The capture handle of the focused terminal: the active item of the active pane when it is a
 /// terminal, else the first terminal of the active pane, else the first of any pane.
-fn focused_capture(workspace: &Workspace, cx: &App) -> Option<CaptureHandle> {
+pub(crate) fn focused_capture(workspace: &Workspace, cx: &App) -> Option<CaptureHandle> {
     let active = workspace.active_pane().read(cx);
     let from_view = |view: gpui::Entity<TerminalView>| view.read(cx).terminal().read(cx).capture();
     if let Some(view) = active
