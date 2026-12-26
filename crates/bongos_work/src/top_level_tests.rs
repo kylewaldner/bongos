@@ -378,3 +378,78 @@ async fn the_new_actions_refuse_with_a_toast_without_a_panel(cx: &mut TestAppCon
         assert!(harness.picker(cx).is_none(), "{name} opened a picker");
     }
 }
+
+#[gpui::test]
+async fn view_seam_graph_lines_match_the_panels(cx: &mut TestAppContext) {
+    use std::collections::{BTreeMap, HashMap, HashSet};
+
+    use crate::registry::{LiveModesRegistry, RowChipsRegistry};
+    use crate::view::Inputs;
+
+    let (harness, cx) = harness(cx, true, true).await;
+    let panel = open_panel(&harness, cx).await;
+    press(cx, menu::Confirm);
+    dispatch(cx, "work::Graph");
+    assert!(panel.read_with(cx, |panel, _| panel.shows_graph()));
+    let shown = lines(&panel, cx);
+    assert!(has(&shown, "| backfill"), "{shown:?}");
+
+    let tree = harness.tree(cx);
+    let expected: Vec<String> = cx.update(|_, cx| {
+        let live = |id: &str| LiveModesRegistry::live_modes(id, cx);
+        let chips = |id: &str| RowChipsRegistry::chips(id, cx);
+        let badges = |id: &str| RowChipsRegistry::badges(id, cx);
+        let none_record = |_: &str| None;
+        let no_summaries = |_: &str| Vec::new();
+        let no_changes = |_: &str| None;
+        let expanded = HashSet::new();
+        let filters = Filters::default();
+        let repositories = BTreeMap::new();
+        let needs_you = BTreeMap::new();
+        let rebase = HashMap::new();
+        let inputs = Inputs {
+            tree: &tree,
+            needs_you: &needs_you,
+            rebase: &rebase,
+            live_modes: &live,
+            row_chips: &chips,
+            group_records: &none_record,
+            row_badges: &badges,
+            task_summaries: &no_summaries,
+            changed_files: &no_changes,
+            now: chrono::Utc::now(),
+            expanded: &expanded,
+            filters: &filters,
+            fade: TimeDelta::MAX,
+            stale: TimeDelta::MAX,
+            // The seam draws a graph whatever this says.
+            graph: false,
+            repositories: &repositories,
+        };
+        crate::graph::level_lines("g1", &inputs)
+            .lines
+            .iter()
+            .map(|line| line.plain())
+            .collect()
+    });
+    // The panel reads the real clock, so a row's trailing age may differ by a boundary between
+    // the two reads; everything else must match.
+    assert_eq!(without_ages(shown), without_ages(expected));
+}
+
+/// `lines` with a trailing age (`now`, `5m`, `3h`, `2d`) of each line removed.
+fn without_ages(lines: Vec<String>) -> Vec<String> {
+    let is_age = |token: &str| {
+        token == "now"
+            || token.strip_suffix(['m', 'h', 'd']).is_some_and(|digits| {
+                !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+            })
+    };
+    lines
+        .into_iter()
+        .map(|line| match line.trim_end().rsplit_once(' ') {
+            Some((head, last)) if is_age(last) => head.trim_end().to_string(),
+            _ => line,
+        })
+        .collect()
+}

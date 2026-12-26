@@ -121,6 +121,37 @@ pub fn pick(
     });
 }
 
+/// The prompt and the choices of the open list modal, if one is open.
+#[cfg(feature = "test-support")]
+pub fn open_pick(workspace: &Workspace, cx: &App) -> Option<(String, Vec<String>)> {
+    let picker = workspace.active_modal::<ChoicePicker>(cx)?;
+    let picker = picker.read(cx).picker.read(cx);
+    Some((
+        picker.delegate.placeholder.to_string(),
+        picker.delegate.choices.clone(),
+    ))
+}
+
+/// Confirms the choice at `index` of the open list modal, as the keyboard would. `false` when no
+/// list is open.
+#[cfg(feature = "test-support")]
+pub fn answer_pick(
+    workspace: &Entity<Workspace>,
+    index: usize,
+    window: &mut Window,
+    cx: &mut App,
+) -> bool {
+    let Some(picker) = workspace.read(cx).active_modal::<ChoicePicker>(cx) else {
+        return false;
+    };
+    let picker = picker.read(cx).picker.clone();
+    picker.update(cx, |picker, cx| {
+        picker.delegate.selected_index = index;
+        picker.delegate.confirm(false, window, cx)
+    });
+    true
+}
+
 pub(crate) struct ChoicePicker {
     pub(crate) picker: Entity<Picker<ChoiceDelegate>>,
 }
