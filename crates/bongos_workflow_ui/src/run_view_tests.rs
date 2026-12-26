@@ -9,7 +9,9 @@ use chrono::{DateTime, Duration, Utc};
 use gpui::{AppContext as _, Entity};
 
 use super::*;
+use crate::commands::APPROVE_NEEDS_A_PERSON;
 use crate::run_view::RunView;
+use bongos_work_model::{AgentInput, PersonAtKeyboard};
 use bongos_workflow::lifecycle::NOTHING_TO_ANSWER;
 use bongos_workflow::run_view::{
     ALLOW_UNSANDBOXED_LABEL, Mode, STOP_LABEL, Snapshot, UNSANDBOXED_NOTE, dump, try_dir,
@@ -97,14 +99,59 @@ fn approving_a_gate_card_approves_the_gate(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(engine.open_gates(&run), vec![key.clone()]);
-    cx.update(|cx| view.update(cx, |view, cx| view.approve_gate(&key, cx)))
-        .unwrap();
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.approve_gate(&key, PersonAtKeyboard::for_test(), cx)
+        })
+    })
+    .unwrap();
     assert!(engine.open_gates(&run).is_empty());
     cx.update(|cx| {
         view.update(cx, |view, _| {
             assert!(view.snapshot().unwrap().gates.is_empty());
         })
     });
+}
+
+#[gpui::test]
+fn a_click_on_approve_in_an_agent_driven_window_is_refused_and_a_person_s_approves(
+    cx: &mut TestAppContext,
+) {
+    let world = world();
+    let engine = engine_of(&world, cx);
+    let run = start(&engine, &world, "gated", cx);
+    let view = view(&engine, &run, cx);
+    let key = engine.open_gates(&run).into_iter().next().unwrap();
+    let window = cx.add_empty_window();
+
+    // The marker the click handler builds, in a window an attached agent drives.
+    let refused = window.update(|window, cx| {
+        AgentInput::mark(window, cx);
+        let person = PersonAtKeyboard::from_action(window, cx);
+        view.update(cx, |view, cx| view.approve_gate(&key, person, cx))
+    });
+    assert_eq!(refused, Err(APPROVE_NEEDS_A_PERSON.to_string()));
+    assert_eq!(engine.open_gates(&run), vec![key.clone()], "the gate stays open");
+
+    // Inside agent input too, whatever the window.
+    let refused = window.update(|window, cx| {
+        let _agent = AgentInput::scope();
+        let person = PersonAtKeyboard::from_action(window, cx);
+        view.update(cx, |view, cx| view.approve_gate(&key, person, cx))
+    });
+    assert_eq!(refused, Err(APPROVE_NEEDS_A_PERSON.to_string()));
+    assert_eq!(engine.open_gates(&run), vec![key.clone()]);
+
+    // A person's press in a window no agent drives approves.
+    let other = cx.add_empty_window();
+    other
+        .update(|window, cx| {
+            let person = PersonAtKeyboard::from_action(window, cx);
+            assert!(!person.is_refused());
+            view.update(cx, |view, cx| view.approve_gate(&key, person, cx))
+        })
+        .unwrap();
+    assert!(engine.open_gates(&run).is_empty());
 }
 
 #[gpui::test]
