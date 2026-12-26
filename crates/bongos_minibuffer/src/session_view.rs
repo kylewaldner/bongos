@@ -43,6 +43,7 @@ impl SessionView {
     }
 
     /// The count the strip draws before the prompt (`3/417`), or `None` when it draws none.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn strip_count(&self, window: &Window, cx: &App) -> Option<SharedString> {
         self.picker
             .read(cx)

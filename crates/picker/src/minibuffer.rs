@@ -214,10 +214,10 @@ impl<D: PickerDelegate> Picker<D> {
     /// The text before the prompt: the position of the selection over the number of matches
     /// (`3/417`), or `None` when `minibuffer.show_count` is off.
     pub(crate) fn minibuffer_count(&self, cx: &App) -> Option<String> {
-        let (_, show_count) = Self::minibuffer_display(cx);
         if !self.delegate.minibuffer_shows_count() {
             return None;
         }
+        let (_, show_count) = Self::minibuffer_display(cx);
         let matches = self.delegate.match_count();
         let position = if matches == 0 {
             0
