@@ -299,4 +299,158 @@ mod unix {
         assert!(stale.exists());
         assert_eq!(live_attach_socket(&inputs, 103), None);
     }
+
+    mod running {
+        use std::io;
+        use std::os::unix::fs::MetadataExt as _;
+        use std::os::unix::net::{UnixDatagram, UnixListener};
+        use std::path::{Path, PathBuf};
+
+        use bongos_mcp_model::{SocketDirInputs, SocketKind, bind_socket_as};
+        use bongos_server_model::{
+            Claim, InstanceGuard, InstanceLocation, RealClock, claim, holder_pid,
+        };
+
+        use crate::{RunningInstance, attach_socket_name, running_instance};
+
+        /// A running instance and a second launch, in a temp directory of their own.
+        struct Fixture {
+            root: tempfile::TempDir,
+            location: InstanceLocation,
+            guard: InstanceGuard,
+            secondary: UnixDatagram,
+        }
+
+        impl Fixture {
+            fn new() -> Self {
+                let root = tempfile::tempdir().unwrap();
+                let dir = root.path().join("instance");
+                let location = InstanceLocation {
+                    socket: dir.join("bongos-attach-test.sock"),
+                    lock: dir.join("bongos-attach-test.lock"),
+                    dir,
+                    data_dir: None,
+                };
+                let Claim::Primary(guard) = claim(&location, &RealClock::new()).unwrap() else {
+                    panic!("expected the primary");
+                };
+                let Claim::Secondary(secondary) = claim(&location, &RealClock::new()).unwrap()
+                else {
+                    panic!("expected a secondary");
+                };
+                Self {
+                    root,
+                    location,
+                    guard,
+                    secondary,
+                }
+            }
+
+            /// The socket inputs of process `pid`, rooted in this fixture's data directory.
+            fn inputs(&self, pid: i32) -> SocketDirInputs {
+                SocketDirInputs {
+                    xdg_runtime_dir: None,
+                    data_dir: self.root.path().to_path_buf(),
+                    custom_data_dir: true,
+                    uid: std::fs::metadata(self.root.path()).unwrap().uid(),
+                    pid: u32::try_from(pid).unwrap(),
+                    host: false,
+                }
+            }
+
+            fn run_dir(&self) -> PathBuf {
+                self.root.path().join("run")
+            }
+
+            fn bind_attach(&self, pid: i32) -> (PathBuf, UnixListener) {
+                bind_socket_as(&self.inputs(pid), SocketKind::Attach).unwrap()
+            }
+
+            fn decide(&self) -> RunningInstance {
+                running_instance(holder_pid(&self.location), &self.inputs(own_pid()))
+            }
+
+            /// Nothing reached the running instance's socket.
+            fn assert_nothing_sent(&self) {
+                self.guard.socket().set_nonblocking(true).unwrap();
+                let mut buf = [0u8; 64];
+                assert_eq!(
+                    self.guard.socket().recv(&mut buf).unwrap_err().kind(),
+                    io::ErrorKind::WouldBlock
+                );
+                // The second launch's socket is still connected to it.
+                self.secondary.send(b"ping").unwrap();
+                let len = self.guard.socket().recv(&mut buf).unwrap();
+                assert_eq!(&buf[..len], b"ping");
+            }
+        }
+
+        fn own_pid() -> i32 {
+            i32::try_from(std::process::id()).unwrap()
+        }
+
+        fn exists(path: &Path) -> bool {
+            std::fs::symlink_metadata(path).is_ok()
+        }
+
+        #[test]
+        fn running_instance_without_its_attach_socket_is_refused() {
+            let fixture = Fixture::new();
+            assert_eq!(holder_pid(&fixture.location), Some(own_pid()));
+            assert_eq!(fixture.decide(), RunningInstance::Refuse);
+            fixture.assert_nothing_sent();
+        }
+
+        #[test]
+        fn running_instance_with_its_live_attach_socket_is_handed_off() {
+            let fixture = Fixture::new();
+            let (path, _listener) = fixture.bind_attach(own_pid());
+            assert_eq!(path, fixture.run_dir().join(attach_socket_name(own_pid())));
+            assert_eq!(fixture.decide(), RunningInstance::HandOff);
+        }
+
+        #[test]
+        fn another_processes_attach_socket_does_not_count() {
+            let fixture = Fixture::new();
+            // The parent process is alive, so no sweep removes its socket.
+            let other = i32::try_from(std::os::unix::process::parent_id()).unwrap();
+            assert_ne!(other, own_pid());
+            let (path, _listener) = fixture.bind_attach(other);
+            assert!(exists(&path));
+            assert_eq!(fixture.decide(), RunningInstance::Refuse);
+            fixture.assert_nothing_sent();
+        }
+
+        #[test]
+        fn no_pid_in_the_lock_file_is_not_attachable() {
+            let fixture = Fixture::new();
+            let (_path, _listener) = fixture.bind_attach(own_pid());
+            std::fs::write(&fixture.location.lock, b"").unwrap();
+            assert_eq!(holder_pid(&fixture.location), None);
+            assert_eq!(fixture.decide(), RunningInstance::Refuse);
+            assert_eq!(
+                running_instance(None, &fixture.inputs(own_pid())),
+                RunningInstance::Refuse
+            );
+            fixture.assert_nothing_sent();
+        }
+
+        #[test]
+        fn stale_attach_socket_is_not_live() {
+            let fixture = Fixture::new();
+            let (path, listener) = fixture.bind_attach(own_pid());
+            drop(listener);
+            assert!(exists(&path));
+            assert_eq!(fixture.decide(), RunningInstance::Refuse);
+            fixture.assert_nothing_sent();
+        }
+
+        #[test]
+        fn losing_launch_hands_off_only_once_the_winner_binds_its_attach_socket() {
+            let fixture = Fixture::new();
+            assert_eq!(fixture.decide(), RunningInstance::Refuse);
+            let (_path, _listener) = fixture.bind_attach(own_pid());
+            assert_eq!(fixture.decide(), RunningInstance::HandOff);
+        }
+    }
 }
