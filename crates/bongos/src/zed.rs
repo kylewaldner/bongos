@@ -1455,9 +1455,8 @@ fn initialize_pane(
                     cx,
                 )
             });
-            toolbar.add_item(buffer_search_bar.clone(), window, cx);
-            let quick_action_bar =
-                cx.new(|cx| QuickActionBar::new(buffer_search_bar, workspace, cx));
+            toolbar.add_item(buffer_search_bar, window, cx);
+            let quick_action_bar = cx.new(|cx| QuickActionBar::new(workspace, cx));
             toolbar.add_item(quick_action_bar, window, cx);
             let diagnostic_editor_controls = cx.new(|_| diagnostics::ToolbarControls::new());
             toolbar.add_item(diagnostic_editor_controls, window, cx);
@@ -3757,6 +3756,68 @@ pub(crate) mod tests {
                 assert!(placed.windows(2).all(|pair| pair[0] <= pair[1]));
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_quick_action_bar_has_no_buffer_search_button(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.search.get_or_insert_default().button = Some(false);
+                });
+            });
+        });
+        cx.update(|cx| {
+            open_new(
+                Default::default(),
+                app_state.clone(),
+                cx,
+                |workspace, window, cx| {
+                    Editor::new_file(workspace, &Default::default(), window, cx)
+                },
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+
+        let multi_workspace = cx
+            .update(|cx| cx.windows().first().unwrap().downcast::<MultiWorkspace>())
+            .unwrap();
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let editor = workspace
+                        .active_item(cx)
+                        .unwrap()
+                        .downcast::<editor::Editor>()
+                        .unwrap();
+                    assert_eq!(
+                        editor.read(cx).buffer_kind(cx),
+                        workspace::item::ItemBufferKind::Singleton
+                    );
+                })
+            })
+            .unwrap();
+
+        let cx = &mut VisualTestContext::from_window(*multi_workspace, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("ICON-Sliders").is_some(),
+            "the quick action bar should render its editor controls"
+        );
+        assert!(
+            cx.debug_bounds("QUICK-ACTION-BAR").is_some(),
+            "the quick action bar should render"
+        );
+        // The status bar's project search button is hidden above, so any
+        // magnifying glass icon would come from the quick action bar.
+        assert!(
+            cx.debug_bounds("ICON-MagnifyingGlass").is_none(),
+            "a singleton editor's quick action bar must not render a buffer search button"
+        );
     }
 
     #[gpui::test]
