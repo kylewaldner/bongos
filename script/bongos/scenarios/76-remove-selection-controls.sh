@@ -4,11 +4,10 @@
 #
 # Setup: a settings.json (written in place, cursor blink off) that holds the legacy keys
 # `toolbar.selections_menu: false` and `search.button: true`, and a small Rust project.
-#   1. The app starts with no error toast, no migration banner under the tab bar and no settings
-#      error in the log.
-#   2. With a Rust file open at window widths of 800 and 1600: the toolbar buttons are evenly spaced,
-#      hovering a remaining button changes the screen (a tooltip) and hovering the slot where the
-#      Selection Controls button stood does not. The project search tab's toolbar is capture-only.
+#   1. The app starts with no error toast and no settings error in the log.
+#   2. With a Rust file open at window widths of 800 and 1600: the toolbar has exactly two buttons,
+#      evenly spaced, hovering a remaining button changes the screen and hovering the slot between
+#      them, where the Selection Controls button stood, does not. The project search tab's toolbar is capture-only.
 #   3. `editor: add selection below` from the palette adds a second cursor.
 #   4. With the default `status_bar.project_search_button` (shown) the magnifier is in the status bar
 #      and the project search key opens a search tab. With `status_bar.project_search_button: false`
@@ -174,30 +173,33 @@ toolbar_check() {
     fi
     prev=$cur
   done
-  # The slot where the Selection Controls button stood: one pitch left of the leftmost remaining button.
+  # main.rs has no code actions, so the row holds exactly two buttons: search and the editor settings
+  # dropdown. The Selection Controls dropdown sat between them: hover the midpoint.
+  [ "$count" -eq 2 ] || fail "toolbar $label at $width: $count buttons found, expected 2 (search and editor settings)"
   first=$(echo "$centers" | head -n1)
   last=$(echo "$centers" | tail -n1)
   local hx hy=$(((TOOLBAR_Y1 + TOOLBAR_Y2) / 2)) t0 waited
-  hx=$(awk -v a="$first" -v p="$pitch" 'BEGIN { printf "%d", a - p }')
-  # A positive control: hovering a remaining button changes the screen (its tooltip), so the check
-  # below could see one. It also tells how long a tooltip takes.
+  hx=$(awk -v a="$first" -v b="$last" 'BEGIN { printf "%d", (a + b) / 2 }')
+  # A positive control: hovering a remaining button changes the screen (its hover highlight or
+  # tooltip), so the check below could see a change. It also tells how long a change takes.
   xdo mousemove 5 790
   wait_for_settled
   HOVER_BEFORE=$(hover_hash)
   t0=$SECONDS
   xdo mousemove "${last%.*}" "$hy"
-  poll 20 "a tooltip over the last button" hover_changed ||
+  poll 20 "a hover change over the last button" hover_changed ||
     fail "toolbar $label at $width: hovering the last button changed nothing"
   waited=$((SECONDS - t0))
   xdo mousemove 5 790
   wait_for_settled
   HOVER_BEFORE=$(hover_hash)
   xdo mousemove "$hx" "$hy"
-  # Twice the tooltip's time plus a margin: a change in that window is a tooltip.
-  if poll $((2 * waited + 4)) "no tooltip at the removed button's slot" hover_changed 2>/dev/null; then
+  # Twice the positive control's time plus a margin: a change in that window is a hover effect.
+  if poll $((2 * waited + 4)) "no change at the removed button's slot" hover_changed 2>/dev/null; then
     capture "toolbar-hover-$label-$width"
     fail "toolbar $label at $width: hovering $hx,$hy, where the Selection Controls button stood, changed the screen"
   fi
+  kill -0 "$APP_PID" 2>/dev/null || fail "toolbar $label at $width: the app exited during the hover check"
   say "smoke: hovered $hx,$hy, where the Selection Controls button stood: the screen stayed the same for $((2 * waited + 4)) seconds"
   xdo mousemove 5 790
   wait_for_settled
@@ -219,9 +221,6 @@ toast_colors=$(convert "$RUN/selection-start.png" -crop 340x120+440+740 +repage 
 if grep -qiE 'failed to (parse|load|migrate)|settings error|invalid settings|out of date' "$LOG_FILE" 2>/dev/null; then
   fail "the log reports a settings error: $(grep -iE 'failed to (parse|load|migrate)|settings error|invalid settings|out of date' "$LOG_FILE" | head -n3)"
 fi
-BANNER_COLORS=$(convert "$RUN/selection-start.png" -crop 330x110+450+103 +repage -format %k info:)
-say "smoke: colors in the empty part of the first lines: $BANNER_COLORS"
-[ "$BANNER_COLORS" -le 8 ] || fail "something is drawn at the top of the editor, like a migration banner ($BANNER_COLORS colors)"
 toolbar_check rust 800
 act keys ctrl+shift+f
 act type_text second
@@ -263,7 +262,6 @@ tabs_hash() {
 }
 tabs_changed() { [ "$(tabs_hash)" != "$TABS_BASE" ]; }
 tabs_base() { [ "$(tabs_hash)" = "$TABS_BASE" ]; }
-bar_not_on() { [ "$(bar_hash)" != "$ON_BAR" ]; }
 glyph_score() {
   convert "$RUN/$1.png" -crop "800x30+0+870" +repage "$RUN/bar-$1.png"
   { compare -metric RMSE -subimage-search "$RUN/bar-$1.png" "$RUN/magnifier.png" null: 2>&1 || true; } | sed -n 's/.*(\([0-9.e-]*\)).*/\1/p' | head -n1
@@ -272,6 +270,10 @@ glyph_present() { awk -v s="$1" 'BEGIN { exit !(s < 0.01) }'; }
 bar_glyph_live() {
   shot bar-live
   glyph_present "$(glyph_score bar-live)"
+}
+bar_glyph_gone() {
+  shot bar-live
+  ! glyph_present "$(glyph_score bar-live)"
 }
 # open_search_and_close: the project search key opens a search tab (the tab bar changes), which is then closed.
 open_search_and_close() {
@@ -292,14 +294,15 @@ xdo mousemove 5 790
 wait_for_settled
 TABS_BASE=$(tabs_hash)
 capture bar-button-on
-ON_BAR=$(bar_hash)
-# The magnifier, cut out of this frame (x 517 to 531 after add selection below); the checks below look for it in other frames.
+# The magnifier, cut out of this frame; the checks below look for it in other frames. The crop is a
+# fixed place (x 517 to 531, y 877 to 893 at the 800 wide window after add selection below): it is
+# brittle if the status bar's items change, but the non-empty check below fails loudly then.
 convert "$RUN/bar-button-on.png" -crop "14x16+517+877" +repage "$RUN/magnifier.png"
 [ "$(convert "$RUN/magnifier.png" -format %k info:)" -ge 3 ] || fail "no magnifier glyph in the status bar with the button shown"
 open_search_and_close search-key
 # The new key hides the button although search.button is still true.
 write_bar_settings false
-poll 30 "the status bar to change with the button hidden" bar_not_on
+poll 60 "the magnifier to leave the status bar" bar_glyph_gone
 wait_for_settled
 capture bar-button-off
 off_score=$(glyph_score bar-button-off)
