@@ -7,10 +7,11 @@ use FailureClass::{Definition, Environment, Task};
 use FailureReason::*;
 
 /// Every reason with its class when not every retry hit it, from the product's closed list.
-const EXPECTED: [(FailureReason, &str, FailureClass); 61] = [
+const EXPECTED: [(FailureReason, &str, FailureClass); 62] = [
     (NodeOutputInvalid, "node output invalid", Definition),
     (AgentExitedNonzero, "agent exited nonzero", Task),
     (ProgramExitedNonzero, "program exited nonzero", Task),
+    (OutputFileInvalid, "output file invalid", Task),
     (ProgramResultInvalid, "program result invalid", Definition),
     (TurnCapHit, "turn cap hit", Task),
     (CostCapHit, "cost cap hit", Task),
@@ -94,6 +95,7 @@ fn every_variant_is_named(reason: FailureReason) {
         NodeOutputInvalid
         | AgentExitedNonzero
         | ProgramExitedNonzero
+        | OutputFileInvalid
         | ProgramResultInvalid
         | TurnCapHit
         | CostCapHit
@@ -206,7 +208,7 @@ fn an_overrun_stays_a_task_failure_even_when_every_retry_overran() {
 
 #[test]
 fn serde_names_are_stable_and_distinct() {
-    assert_eq!(FailureReason::ALL.len(), 61);
+    assert_eq!(FailureReason::ALL.len(), 62);
     let mut names = HashSet::new();
     for reason in FailureReason::ALL {
         let name = serde_json::to_value(reason).unwrap();

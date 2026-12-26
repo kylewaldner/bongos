@@ -476,6 +476,7 @@ pub fn check_parsed_in(
     }
     let mut context = ValidationContext {
         files: list_files(&resolved.dir),
+        prompt_dir: Some(resolved.dir.clone()),
         ..base
     };
     adjust(&definition, &mut context);

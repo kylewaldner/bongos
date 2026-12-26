@@ -88,6 +88,7 @@ fn doc() -> StateDoc {
             worktree: PathBuf::from("/worktrees/run-1"),
             scratch: PathBuf::from("/scratch/node"),
             trees: Default::default(),
+            files_dir: None,
         },
     )
 }
@@ -154,6 +155,7 @@ fn doc_of(events: &[Event]) -> Value {
             worktree: PathBuf::from("/worktrees/run-1"),
             scratch: PathBuf::from("/scratch/node"),
             trees: Default::default(),
+            files_dir: None,
         },
     );
     serde_json::from_str(&doc.to_json()).unwrap()
@@ -248,4 +250,147 @@ fn landed_graph_edits_are_in_the_state_document_by_node() {
         value["graph_edits"],
         json!({ "plan": { "project": "p-1", "commit": "commit-1", "created": { "api": "t-1" } } })
     );
+}
+
+const FILES_DIR: &str = "/root/projects/p/tasks/leaf/runs/r/attempts/1/files";
+
+fn entry(name: &str, branch: Option<u32>, missing: bool) -> crate::branch_files::FileEntry {
+    crate::branch_files::FileEntry {
+        name: name.to_string(),
+        path: format!("out/{name}.md"),
+        bytes: if missing { 0 } else { 5 },
+        missing,
+        sha256: if missing {
+            String::new()
+        } else {
+            "ab".repeat(32)
+        },
+        branch,
+    }
+}
+
+fn landed(
+    key: &NodeKey,
+    try_number: u32,
+    round: u32,
+    files: Vec<crate::branch_files::FileEntry>,
+) -> Event {
+    Event::FilesLanded {
+        key: key.clone(),
+        try_number,
+        round,
+        files,
+    }
+}
+
+fn files_doc_of(events: &[Event]) -> Value {
+    let state = replay(events);
+    let doc = build(
+        &[],
+        &state,
+        RunIdentity {
+            id: "run".to_string(),
+            workflow: "w".to_string(),
+            todo: None,
+            task_id: "task-1".to_string(),
+            task_dir: PathBuf::from(TASK_DIR),
+            branch: "b".to_string(),
+            run_branch: "rb".to_string(),
+        },
+        &toml::Table::new(),
+        Paths {
+            worktree: PathBuf::from("/worktrees/run-1"),
+            scratch: PathBuf::from("/scratch/node"),
+            trees: Default::default(),
+            files_dir: (!state.files_landed.is_empty()).then(|| PathBuf::from(FILES_DIR)),
+        },
+    );
+    serde_json::from_str(&doc.to_json()).unwrap()
+}
+
+#[test]
+fn landed_files_carry_branch_round_and_missing_with_absolute_paths() {
+    let first = NodeKey::new("shard", 1).in_branch("plan", 0);
+    let second = NodeKey::new("shard", 1).in_branch("plan", 1);
+    let beside = NodeKey::new("summary", 1).in_branch("plan", 0);
+    let value = files_doc_of(&[
+        Event::Created,
+        landed(&second, 1, 1, vec![entry("notes", Some(1), true)]),
+        finished(second.clone(), 1, Some(json!({}))),
+        landed(&first, 1, 1, vec![entry("notes", Some(0), false)]),
+        finished(first.clone(), 1, Some(json!({}))),
+        landed(&beside, 1, 1, vec![entry("report", None, false)]),
+        finished(beside.clone(), 1, Some(json!({}))),
+    ]);
+    assert_eq!(
+        value["files"],
+        json!({
+            "shard": [
+                {
+                    "branch": 0, "round": 1, "name": "notes",
+                    "path": format!("{FILES_DIR}/shard/0/notes"), "bytes": 5, "missing": false
+                },
+                {
+                    "branch": 1, "round": 1, "name": "notes",
+                    "path": format!("{FILES_DIR}/shard/1/notes"), "bytes": 0, "missing": true
+                }
+            ],
+            "summary": [
+                {
+                    "branch": null, "round": 1, "name": "report",
+                    "path": format!("{FILES_DIR}/summary/report"), "bytes": 5, "missing": false
+                }
+            ]
+        })
+    );
+    assert_eq!(value["paths"]["files_dir"], json!(FILES_DIR));
+}
+
+#[test]
+fn an_earlier_round_of_landed_files_never_shows() {
+    let first = NodeKey::new("shard", 1).in_branch("plan", 0);
+    let again = NodeKey::new("shard", 2).in_branch("plan", 0);
+    let value = files_doc_of(&[
+        Event::Created,
+        landed(&first, 1, 1, vec![entry("old", Some(0), false)]),
+        finished(first, 1, Some(json!({}))),
+        landed(&again, 1, 2, vec![entry("new", Some(0), false)]),
+        finished(again, 1, Some(json!({}))),
+    ]);
+    let names: Vec<(&str, u64)> = value["files"]["shard"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|file| {
+            (
+                file["name"].as_str().unwrap(),
+                file["round"].as_u64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(names, vec![("new", 2)]);
+}
+
+#[test]
+fn a_second_try_that_landed_no_files_shows_none() {
+    let key = NodeKey::new("summary", 1).in_branch("plan", 0);
+    let value = files_doc_of(&[
+        Event::Created,
+        landed(&key, 1, 1, vec![entry("report", None, false)]),
+        finished(key.clone(), 1, Some(json!({}))),
+        finished(key, 2, Some(json!({}))),
+    ]);
+    assert!(value.get("files").is_none());
+}
+
+#[test]
+fn a_failed_later_try_keeps_the_files_of_the_last_successful_one() {
+    let key = NodeKey::new("summary", 1).in_branch("plan", 0);
+    let value = files_doc_of(&[
+        Event::Created,
+        landed(&key, 1, 1, vec![entry("report", None, false)]),
+        finished(key.clone(), 1, Some(json!({}))),
+        finished(key, 2, None),
+    ]);
+    assert_eq!(value["files"]["summary"][0]["name"], json!("report"));
 }

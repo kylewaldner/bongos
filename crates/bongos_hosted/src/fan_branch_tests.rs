@@ -10,6 +10,7 @@ use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::plan::fixtures::{Fixture, host_is_project, private_with_host};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_project_repo_model::{DeclaredRepository, declared_repositories};
+use bongos_workflow_model::branch_files::{CollectedFile, FILE_BYTES_MAX, FileDecl};
 use bongos_workflow_model::{EnvEdit, FailureReason};
 use serde_json::json;
 
@@ -44,6 +45,10 @@ struct Fake {
     swap_lands_then_fails: Cell<bool>,
     /// A write of an evidence record fails and writes nothing.
     fail_evidence: Cell<bool>,
+    /// A write of a file record fails and writes nothing.
+    fail_file: Cell<bool>,
+    /// What the definition's node declares.
+    decls: RefCell<Vec<FileDecl>>,
 }
 
 fn name(key: &RecordKey) -> String {
@@ -61,6 +66,7 @@ fn finished() -> NodeOutcome {
         elapsed_ms: 1200,
         branch_tip: Some(TIP.to_string()),
         bundle: None,
+        files: Vec::new(),
     }
 }
 
@@ -84,6 +90,8 @@ impl Fake {
             fail_push: Cell::new(false),
             swap_lands_then_fails: Cell::new(false),
             fail_evidence: Cell::new(false),
+            fail_file: Cell::new(false),
+            decls: RefCell::default(),
         };
         fake.refs
             .borrow_mut()
@@ -159,6 +167,13 @@ impl FanStore for Fake {
         {
             return Err("the shared state cannot be reached".into());
         }
+        if self.fail_file.get()
+            && writes
+                .iter()
+                .any(|write| name(&write.key).contains("-file-"))
+        {
+            return Err("the shared state cannot be reached".into());
+        }
         for write in &writes {
             let current = self
                 .records
@@ -204,6 +219,10 @@ impl BranchHost for Fake {
 
     fn node_kind(&self, node: &str) -> Option<BranchKind> {
         self.kinds.borrow().get(node).copied()
+    }
+
+    fn file_decls(&self, _node: &str) -> Vec<FileDecl> {
+        self.decls.borrow().clone()
     }
 
     fn run_node(&self, run: &BranchRun) -> NodeOutcome {
@@ -273,6 +292,7 @@ fn request() -> FanRequest {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     }
 }
 
@@ -402,6 +422,7 @@ fn of_two_jobs_racing_for_one_index_the_first_push_stands() {
         elapsed_ms: 0,
         failure: None,
         evidence: None,
+        files: Default::default(),
     };
     *fake.outcome.borrow_mut() = NodeOutcome::Unavailable("needs a pool".into());
     let racing = Racing {
@@ -632,6 +653,7 @@ fn a_failed_fetch_or_push_writes_no_result() {
         elapsed_ms: 0,
         branch_tip: None,
         bundle: None,
+        files: Vec::new(),
     };
     assert_eq!(run(&fake, &job(&id, 1, 0)).code(), EXIT_FAILED);
     assert_eq!(fake.result(&id, 0), None);
@@ -666,6 +688,7 @@ fn a_failed_node_writes_its_failure_with_no_ref() {
         elapsed_ms: 50,
         branch_tip: Some(TIP.to_string()),
         bundle: None,
+        files: Vec::new(),
     };
     assert_eq!(run(&fake, &job(&id, 1, 0)).code(), EXIT_DONE);
     let result = fake.result(&id, 0).unwrap();
@@ -862,6 +885,7 @@ fn a_program_branch_pushes_its_ref_and_writes_its_result_at_no_cost() {
         elapsed_ms: 40,
         branch_tip: Some(TIP.to_string()),
         bundle: None,
+        files: Vec::new(),
     };
     let end = run(&fake, &job(&id, 1, 1));
     assert_eq!(end.code(), EXIT_DONE, "{end:?}");
@@ -891,6 +915,7 @@ fn a_checks_branch_writes_its_evidence_and_then_its_result() {
         elapsed_ms: 40,
         branch_tip: Some(TIP.to_string()),
         bundle: Some(bundle.clone()),
+        files: Vec::new(),
     };
     let end = run(&fake, &job(&id, 1, 2));
     assert_eq!(end.code(), EXIT_DONE, "{end:?}");
@@ -926,6 +951,7 @@ fn a_failed_evidence_write_writes_no_result() {
         elapsed_ms: 40,
         branch_tip: Some(TIP.to_string()),
         bundle: Some(bundle_naming("one failed")),
+        files: Vec::new(),
     };
     fake.fail_evidence.set(true);
     let end = run(&fake, &job(&id, 1, 0));
@@ -964,6 +990,7 @@ fn a_private_name_reaches_no_record_of_a_program_or_checks_branch() {
                 elapsed_ms: 1,
                 branch_tip: Some(TIP.to_string()),
                 bundle: (kind == BranchKind::Checks).then(|| bundle_naming(&words)),
+                files: Vec::new(),
             };
             let end = run_branch(
                 &fake,
@@ -1017,6 +1044,7 @@ fn with_no_scrub_a_checks_branch_is_unavailable_and_an_agent_branch_runs_as_befo
         elapsed_ms: 1200,
         branch_tip: Some(TIP.to_string()),
         bundle: None,
+        files: Vec::new(),
     };
     let end = run_branch(&fake, &job(&id, 1, 0), &unscrubbed);
     assert_eq!(end.code(), EXIT_DONE, "{end:?}");
@@ -1171,6 +1199,7 @@ fn a_bundle_the_scrub_lengthens_past_evidence_bytes_fails_and_writes_no_evidence
             elapsed_ms: 40,
             branch_tip: Some(TIP.to_string()),
             bundle: Some(bundle.clone()),
+            files: Vec::new(),
         };
         let end = run_branch(
             &fake,
@@ -1302,4 +1331,228 @@ fn a_side_index_runs_its_side_node_with_no_item() {
     assert_eq!(runs[0].item, None);
     let result = fake.result(&id, 3).unwrap();
     assert_eq!(result.branch_ref, Some(branch_ref(&id, 3, 1)));
+}
+
+#[test]
+fn the_file_limit_is_the_evidence_limit() {
+    assert_eq!(
+        FILE_BYTES_MAX,
+        u64::from(bongos_hosted_model::FAN_EVIDENCE_BYTES_MAX)
+    );
+}
+
+fn decl(name: &str, path: &str, max_bytes: Option<u64>) -> FileDecl {
+    FileDecl {
+        name: name.to_string(),
+        path: path.to_string(),
+        max_bytes,
+        ..FileDecl::default()
+    }
+}
+
+fn collected(name: &str, path: &str, text: Option<&str>) -> CollectedFile {
+    CollectedFile {
+        name: name.to_string(),
+        path: path.to_string(),
+        bytes: text.map_or(0, |text| text.len() as u64),
+        missing: text.is_none(),
+        sha256: format!("sha-{name}"),
+        text: text.map(str::to_string),
+    }
+}
+
+fn with_files(fake: &Fake, decls: Vec<FileDecl>, files: Vec<CollectedFile>) {
+    set_kind(fake, BranchKind::Program);
+    *fake.decls.borrow_mut() = decls;
+    *fake.outcome.borrow_mut() = NodeOutcome::Finished {
+        result: Some(json!({ "verdict": "pass" })),
+        failure: None,
+        cost_usd: 0.0,
+        elapsed_ms: 40,
+        branch_tip: Some(TIP.to_string()),
+        bundle: None,
+        files,
+    };
+}
+
+fn two_files(fake: &Fake) {
+    with_files(
+        fake,
+        vec![
+            decl("timings", "target/perf/timings.json", None),
+            decl("notes", "notes.txt", None),
+        ],
+        vec![
+            collected("timings", "target/perf/timings.json", Some("{\"a\":1}")),
+            collected("notes", "notes.txt", None),
+        ],
+    );
+}
+
+#[test]
+fn file_records_are_written_after_the_ref_and_before_the_result_that_names_them() {
+    let (fake, id) = Fake::dispatched();
+    two_files(&fake);
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let log = fake.log();
+    let pushed = position(&log, &format!("push {}", branch_ref(&id, 1, 1)));
+    let file = position(&log, &format!("write fan-{id}-1-r1-file-0"));
+    let result = position(&log, &format!("write fan-{id}-1"));
+    assert!(pushed < file && file < result, "{log:?}");
+    assert!(!log.iter().any(|line| line.contains("-file-1")), "{log:?}");
+    let result = fake.result(&id, 1).unwrap();
+    assert_eq!(result.files.len(), 2);
+    assert_eq!(result.files[0].slot, 0);
+    assert_eq!(
+        result.files[0].record,
+        Some(bongos_hosted_model::fan::file_key(&id, 1, 1, 0))
+    );
+    assert_eq!(
+        result.files[0].sha256,
+        bongos_workflow_model::branch_files::sha256_text(b"{\"a\":1}")
+    );
+    // A missing optional file is reported with no record.
+    assert!(result.files[1].missing);
+    assert_eq!(result.files[1].record, None);
+    let body = fake.records.borrow()[&bongos_hosted_model::fan::file_record(&id, 1, 1, 0)]
+        .body
+        .clone();
+    assert_eq!(body, "{\"a\":1}");
+}
+
+#[test]
+fn a_file_the_scrub_lengthens_past_its_limit_fails_the_branch_naming_both_sizes() {
+    let (fake, id) = Fake::dispatched();
+    with_files(
+        &fake,
+        vec![decl("timings", "target/perf/timings.json", Some(10))],
+        vec![collected(
+            "timings",
+            "target/perf/timings.json",
+            Some("k9 k9 k9"),
+        )],
+    );
+    let scrub = Scrub::new(["k9"], Vec::<String>::new(), None);
+    let fixture = host_is_project();
+    let end = run_branch(
+        &fake,
+        &job(&id, 1, 0),
+        &BranchContext {
+            settings: &fixture.hosted,
+            repositories: &[],
+            scrub: Some(&scrub),
+        },
+    );
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let result = fake.result(&id, 0).unwrap();
+    let failure = result.failure.unwrap();
+    assert_eq!(failure.reason, FailureReason::OutputFileInvalid.label());
+    assert_eq!(
+        failure.detail,
+        "run-suite: timings: target/perf/timings.json is 26 bytes after the scrub, above \
+         max_bytes 10 bytes"
+    );
+    assert!(result.files.is_empty());
+    assert_eq!(result.branch_ref, None);
+    assert!(!names(&fake).iter().any(|name| name.contains("-file-")));
+}
+
+#[test]
+fn a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body() {
+    let (fake, id) = Fake::dispatched();
+    with_files(
+        &fake,
+        vec![decl("timings", "target/perf/timings.json", None)],
+        vec![collected(
+            "timings",
+            "target/perf/timings.json",
+            Some("k9 k9 k9"),
+        )],
+    );
+    let scrub = Scrub::new(["k9"], Vec::<String>::new(), None);
+    let fixture = host_is_project();
+    let end = run_branch(
+        &fake,
+        &job(&id, 1, 0),
+        &BranchContext {
+            settings: &fixture.hosted,
+            repositories: &[],
+            scrub: Some(&scrub),
+        },
+    );
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let body = fake.records.borrow()[&bongos_hosted_model::fan::file_record(&id, 0, 1, 0)]
+        .body
+        .clone();
+    assert_ne!(body, "k9 k9 k9");
+    let file = &fake.result(&id, 0).unwrap().files[0];
+    assert_eq!(file.bytes, body.len() as u64);
+    assert_eq!(
+        file.sha256,
+        bongos_workflow_model::branch_files::sha256_text(body.as_bytes())
+    );
+}
+
+#[test]
+fn with_no_scrub_a_branch_with_files_is_unavailable() {
+    let (fake, id) = Fake::dispatched();
+    two_files(&fake);
+    set_kind(&fake, BranchKind::Agent);
+    let fixture = host_is_project();
+    let end = run_branch(
+        &fake,
+        &job(&id, 1, 0),
+        &BranchContext {
+            settings: &fixture.hosted,
+            repositories: &[],
+            scrub: None,
+        },
+    );
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let result = fake.result(&id, 0).unwrap();
+    assert_eq!(result.unavailable.as_deref(), Some(UNSCRUBBED));
+    assert!(result.files.is_empty());
+    assert!(!names(&fake).iter().any(|name| name.contains("-file-")));
+    assert!(fake.branch_runs.borrow().is_empty(), "the agent ran");
+}
+
+#[test]
+fn another_jobs_file_body_at_the_slot_skips() {
+    let (fake, id) = Fake::dispatched();
+    two_files(&fake);
+    fake.put(
+        bongos_hosted_model::fan::file_record(&id, 1, 1, 0),
+        "another job's body".to_string(),
+    );
+    let end = run(&fake, &job(&id, 1, 1));
+    assert!(matches!(end, BranchEnd::Skipped(_)), "{end:?}");
+    assert_eq!(fake.result(&id, 1), None);
+}
+
+#[test]
+fn a_failed_file_write_writes_no_result() {
+    let (fake, id) = Fake::dispatched();
+    two_files(&fake);
+    fake.fail_file.set(true);
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(end.code(), EXIT_FAILED, "{end:?}");
+    assert_eq!(fake.result(&id, 1), None);
+}
+
+#[test]
+fn a_branch_without_files_writes_the_result_it_always_did() {
+    let (fake, id) = Fake::dispatched();
+    let end = run(&fake, &job(&id, 1, 1));
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let result = fake.result(&id, 1).unwrap();
+    assert!(result.files.is_empty());
+    let body = fake.records.borrow()[&result_record(&id, 1)].body.clone();
+    assert!(!body.contains("files"), "{body}");
+    let written: Vec<String> = fake
+        .log()
+        .into_iter()
+        .filter(|line| line.starts_with("write "))
+        .collect();
+    assert_eq!(written, vec![format!("write fan-{id}-1")]);
 }

@@ -592,7 +592,11 @@ impl DocumentWriteNode {
         let key = start.key;
         let binding = binding(start).map_err(|failure| Box::new((failure, Asked::default())))?;
         let mut scope = crate::task_link::prompt_scope(&binding.inputs);
-        crate::dispatch_agent::add_results(&mut scope, start.state);
+        crate::dispatch_agent::add_results(
+            &mut scope,
+            start.state,
+            start.binding.map(|binding| binding.attempt_dir.as_path()),
+        );
         crate::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
         let with = node_with(start)
             .and_then(|with| {

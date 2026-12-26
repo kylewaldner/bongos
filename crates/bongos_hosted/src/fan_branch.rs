@@ -34,18 +34,20 @@ use std::collections::BTreeSet;
 
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::fan::{
-    self, BranchKind, Failure, FanRequest, FanResult, IndexState, branch_ref, evidence_key,
-    evidence_record, head_ref, request_record, result_record,
+    self, BranchKind, Failure, FanRequest, FanResult, FileReport, IndexState, branch_ref,
+    evidence_key, evidence_record, file_key, file_record, head_ref, request_record, result_record,
 };
 use bongos_project_profile_model::format::Variable;
 use bongos_project_repo_model::DeclaredRepository;
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_workflow_model::branch_files::{CollectedFile, FILE_BYTES_DEFAULT, FileDecl};
 use bongos_workflow_model::{EnvEdit, FailureReason};
 use serde_json::Value;
 
 use crate::dispatch::{PassWrite, Records};
 use crate::fan::FanStore;
 use crate::scrub::Scrub;
+use bongos_workflow_model::branch_files::{sha256_text, size_text};
 
 /// The answer of a program or checks branch when the job has no scrub for what it would report.
 pub const UNSCRUBBED: &str = "evidence cannot be scrubbed";
@@ -107,6 +109,9 @@ pub enum NodeOutcome {
         branch_tip: Option<String>,
         /// The evidence a detached built-in left for the starting job to adopt.
         bundle: Option<String>,
+        /// The files the node declares, read from its worktree, in declared order; empty for a
+        /// node that declares none or that failed.
+        files: Vec<CollectedFile>,
     },
     /// The node needs what a branch job does not have; the starting job runs it.
     Unavailable(String),
@@ -124,6 +129,10 @@ pub trait BranchHost: FanStore {
     fn profile_env(&self, request: &FanRequest) -> Vec<EnvEdit>;
     /// What the definition's node `node` is; `None` when the definition has no such node.
     fn node_kind(&self, node: &str) -> Option<BranchKind>;
+    /// The files the definition's node `node` declares, in declared order.
+    fn file_decls(&self, _node: &str) -> Vec<FileDecl> {
+        Vec::new()
+    }
     /// Runs the node, blocking until it ends.
     fn run_node(&self, run: &BranchRun) -> NodeOutcome;
     /// Creates `ref_name` at `commit` on the request's code repository, create-only.
@@ -382,6 +391,15 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
             return finish(host, job, result);
         }
     };
+    // An agent node with declared files and no scrub could not bring them back: refuse before
+    // the agent runs and is paid for.
+    if kind == BranchKind::Agent && context.scrub.is_none() && !host.file_decls(&node).is_empty() {
+        let result = FanResult {
+            unavailable: Some(UNSCRUBBED.to_string()),
+            ..empty_result(id, index, round)
+        };
+        return finish(host, job, result);
+    }
     let (env, _) = branch_env(
         context.settings,
         context.repositories,
@@ -417,6 +435,7 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
             elapsed_ms,
             branch_tip,
             mut bundle,
+            files,
         } => {
             if let Some(scrub) = scrub {
                 result = result.map(|value| scrub_value(scrub, value));
@@ -453,6 +472,59 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
                 // An agent node leaves no evidence; nothing unscrubbed is written for one.
                 bundle = None;
             }
+            // The files of a node that finished: scrubbed, and held to their limits as scrubbed.
+            let mut file_bodies: Vec<(u8, String)> = Vec::new();
+            let mut reports: Vec<FileReport> = Vec::new();
+            if failure.is_none() && !files.is_empty() {
+                let Some(scrub) = context.scrub else {
+                    let result = FanResult {
+                        unavailable: Some(UNSCRUBBED.to_string()),
+                        ..empty_result(id, index, round)
+                    };
+                    return finish(host, job, result);
+                };
+                let decls = host.file_decls(&run.node);
+                for (at, file) in files.iter().enumerate() {
+                    let slot = at as u8;
+                    let mut report = FileReport {
+                        slot,
+                        name: file.name.clone(),
+                        path: file.path.clone(),
+                        bytes: file.bytes,
+                        missing: file.missing,
+                        sha256: file.sha256.clone(),
+                        record: None,
+                    };
+                    if let Some(text) = &file.text {
+                        let scrubbed = scrub.text(text);
+                        let limit = decls
+                            .iter()
+                            .find(|decl| decl.name == file.name)
+                            .map_or(FILE_BYTES_DEFAULT, FileDecl::limit);
+                        if scrubbed.len() as u64 > limit {
+                            result = None;
+                            failure = Some(Failure {
+                                reason: FailureReason::OutputFileInvalid.label().to_string(),
+                                detail: format!(
+                                    "{}: {}: {} is {} after the scrub, above max_bytes {}",
+                                    run.node,
+                                    file.name,
+                                    file.path,
+                                    size_text(scrubbed.len() as u64),
+                                    size_text(limit)
+                                ),
+                            });
+                            break;
+                        }
+                        // The report describes the scrubbed body, never the unscrubbed text.
+                        report.bytes = scrubbed.len() as u64;
+                        report.sha256 = sha256_text(scrubbed.as_bytes());
+                        report.record = Some(file_key(id, index, round, slot));
+                        file_bodies.push((slot, scrubbed));
+                    }
+                    reports.push(report);
+                }
+            }
             let mut done = FanResult {
                 result,
                 failure,
@@ -485,8 +557,24 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
                 done.branch_ref = Some(name);
                 done.branch_sha = Some(tip);
             }
+            if done.failure.is_none() {
+                for (slot, body) in file_bodies {
+                    let key = file_record(id, index, round, slot);
+                    match write_create_only(host, job, key, body, "a file") {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            return BranchEnd::Skipped(format!(
+                                "request {id} index {index}: another job's file stands"
+                            ));
+                        }
+                        Err(error) => return BranchEnd::Failed(error),
+                    }
+                }
+                done.files = reports;
+            }
             if let Some(bundle) = bundle {
-                match write_evidence(host, job, bundle) {
+                let key = evidence_record(id, index, round);
+                match write_create_only(host, job, key, bundle, "the evidence") {
                     Ok(true) => {}
                     Ok(false) => {
                         return BranchEnd::Skipped(format!(
@@ -503,22 +591,27 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
     finish(host, job, result)
 }
 
-/// Writes `bundle` to the round's evidence record, create-only; `false` when another job's
-/// evidence stands there. A write that errs is read back: our own body (the answer was lost) is
-/// written, another body is another job's.
-fn write_evidence(host: &dyn BranchHost, job: &BranchJob, bundle: String) -> Result<bool, String> {
-    let key = evidence_record(&job.request, job.index, job.round);
+/// Writes `body` to the record `key`, create-only; `false` when another job's body stands there.
+/// A write that errs is read back: our own body (the answer was lost) is written, another body is
+/// another job's. `what` names the record in the failure.
+fn write_create_only(
+    host: &dyn BranchHost,
+    job: &BranchJob,
+    key: RecordKey,
+    body: String,
+    what: &str,
+) -> Result<bool, String> {
     let written = host.swap(vec![PassWrite {
         key: key.clone(),
         expected: None,
-        body: bundle.clone(),
+        body: body.clone(),
     }]);
     let Err(error) = written else {
         return Ok(true);
     };
     let failed = |why: String| {
         format!(
-            "request {} index {}: the evidence was not written: {why}",
+            "request {} index {}: {what} was not written: {why}",
             job.request, job.index
         )
     };
@@ -526,7 +619,7 @@ fn write_evidence(host: &dyn BranchHost, job: &BranchJob, bundle: String) -> Res
         .read_fresh(std::slice::from_ref(&key))
         .map_err(|read| failed(format!("{error}; reading it back: {read}")))?;
     match records.get(&key) {
-        Some(stored) => Ok(stored.body == bundle),
+        Some(stored) => Ok(stored.body == body),
         None => Err(failed(error)),
     }
 }
@@ -544,6 +637,7 @@ fn empty_result(id: &str, index: u32, round: u32) -> FanResult {
         elapsed_ms: 0,
         failure: None,
         evidence: None,
+        files: Default::default(),
     }
 }
 
