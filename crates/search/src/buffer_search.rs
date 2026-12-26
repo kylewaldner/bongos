@@ -1,5 +1,14 @@
 mod registrar;
 
+/// A hook run before the bar replaces the active match with its replace row open: it gets the bar,
+/// the query and the editor searched. The bar is being updated, so the hook must not read it.
+#[derive(Clone)]
+pub struct BeforeReplace(
+    pub std::rc::Rc<dyn Fn(&Entity<BufferSearchBar>, String, &Entity<Editor>, &mut App)>,
+);
+
+impl gpui::Global for BeforeReplace {}
+
 use crate::{
     FocusSearch, NextHistoryQuery, PreviousHistoryQuery, ReplaceAll, ReplaceNext, SearchOption,
     SearchOptions, SearchSource, SelectAllMatches, SelectNextMatch, SelectPreviousMatch,
@@ -1963,6 +1972,14 @@ impl BufferSearchBar {
                 .get(&searchable_item.downgrade())
         {
             if let Some(active_index) = self.active_match_index {
+                if self.replace_enabled
+                    && let Some(hook) = cx.try_global::<BeforeReplace>().map(|hook| hook.0.clone())
+                    && let Some(editor) = searchable_item
+                        .act_as_type(TypeId::of::<Editor>(), cx)
+                        .and_then(|editor| editor.downcast::<Editor>().ok())
+                {
+                    hook(&cx.entity(), self.query(cx), &editor, cx);
+                }
                 let query = query
                     .as_ref()
                     .clone()

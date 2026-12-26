@@ -197,9 +197,6 @@ pub(crate) fn can_start(editor: &Entity<Editor>, window: &mut Window, cx: &mut A
     !batch_running(editor.read(cx))
 }
 
-/// Keeps only the primary cursor, with its region, and turns mark mode off (the mark push needs
-/// it off). A region within one line seeds the string and the search starts at its start, so the
-/// selected occurrence is the first match; a region spanning lines bounds the replace.
 /// The primary region when it spans lines, which bounds a replace, without touching the selection.
 fn lines_region(editor: &mut Editor, cx: &mut gpui::Context<Editor>) -> Option<Range<Anchor>> {
     let display = editor.display_snapshot(cx);
@@ -214,6 +211,9 @@ fn lines_region(editor: &mut Editor, cx: &mut gpui::Context<Editor>) -> Option<R
     spans_lines.then(|| primary.start..primary.end)
 }
 
+/// Keeps only the primary cursor, with its region, and turns mark mode off (the mark push needs
+/// it off). A region within one line seeds the string and the search starts at its start, so the
+/// selected occurrence is the first match; a region spanning lines bounds the replace.
 fn collapse(editor: &mut Editor, window: &mut Window, cx: &mut gpui::Context<Editor>) -> Origin {
     let display = editor.display_snapshot(cx);
     let newest = editor.selections.newest::<MultiBufferOffset>(&display);

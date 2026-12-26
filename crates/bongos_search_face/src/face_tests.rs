@@ -562,6 +562,46 @@ async fn three_replace_next_are_one_undo_step(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn the_bars_own_replace_toggle_groups_three_replacements(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.press(Forward);
+    h.type_query("foo");
+    h.press(search::ToggleReplace);
+    assert!(h.replace_row());
+    h.bar
+        .update(&mut h.cx, |bar, cx| bar.set_replacement(Some("x"), cx));
+    for _ in 0..3 {
+        h.replace_next();
+    }
+    assert_eq!(h.text(), "x bar x bar x");
+    h.dismiss();
+    assert!(!h.group_open());
+    h.undo();
+    assert_eq!(h.text(), TEXT, "one undo restores all three");
+}
+
+#[gpui::test]
+async fn a_new_query_typed_into_the_open_row_groups_three_replacements(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.replace_foo_with_x();
+    h.replace_next();
+    h.type_query("o");
+    assert!(!h.group_open());
+    h.bar
+        .update(&mut h.cx, |bar, cx| bar.set_replacement(Some("y"), cx));
+    for _ in 0..3 {
+        h.replace_next();
+    }
+    let text = h.text();
+    assert_eq!(text.matches('y').count(), 3, "{text}");
+    h.dismiss();
+    h.undo();
+    assert_eq!(h.text(), "x bar foo bar foo", "one undo restores all three");
+    h.undo();
+    assert_eq!(h.text(), TEXT);
+}
+
+#[gpui::test]
 async fn the_group_closes_on_dismiss_row_close_and_query_change(cx: &mut TestAppContext) {
     let closes: [fn(&mut Harness); 3] = [
         |h| h.dismiss(),

@@ -15,7 +15,7 @@ use editor::{Editor, EditorSettings, SelectionEffects};
 use gpui::{Action, App, Entity, EntityId, Global, Subscription, WeakEntity, Window};
 use multi_buffer::ToOffset as _;
 use search::SearchOptions;
-use search::buffer_search::{BarState, BufferSearchBar, Dismiss};
+use search::buffer_search::{BarState, BeforeReplace, BufferSearchBar, Dismiss};
 use settings::{Settings as _, SettingsStore};
 use workspace::{
     MultiWorkspace, Workspace,
@@ -29,6 +29,13 @@ mod face_tests;
 pub fn init(cx: &mut App) {
     set_interactive_face(Rc::new(open), cx);
     observe_style_switch(cx);
+    // A replacement from the bar's row opens the group when none is open, whichever way the row
+    // was opened or the query typed; only the interactive face groups.
+    cx.set_global(BeforeReplace(Rc::new(|bar, query, editor, cx| {
+        if face(cx) == Face::Interactive {
+            open_group_for(editor, bar, query, cx);
+        }
+    })));
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         register(workspace, |_: &Forward| (false, Direction::Next));
         register(workspace, |_: &Backward| (false, Direction::Prev));
@@ -118,6 +125,21 @@ impl Global for Groups {}
 /// Dropping a group's subscriptions from inside one of its own callbacks is fine: gpui takes the
 /// callbacks being run out of its subscriber set first, so the drop only marks them as gone.
 fn open_group(editor: &Entity<Editor>, bar: &Entity<BufferSearchBar>, cx: &mut App) {
+    if !bar.read(cx).replacement_enabled() {
+        return;
+    }
+    let query = bar.read(cx).query(cx);
+    open_group_for(editor, bar, query, cx);
+}
+
+/// Opens the group for a bar whose replace row is open and whose query is `query`; the bar may be
+/// mid-update, so it is not read.
+fn open_group_for(
+    editor: &Entity<Editor>,
+    bar: &Entity<BufferSearchBar>,
+    query: String,
+    cx: &mut App,
+) {
     let editor_id = editor.entity_id();
     let same_bar = cx
         .try_global::<Groups>()
@@ -128,11 +150,7 @@ fn open_group(editor: &Entity<Editor>, bar: &Entity<BufferSearchBar>, cx: &mut A
         Some(false) => close_group(editor_id, cx),
         None => {}
     }
-    if !bar.read(cx).replacement_enabled() {
-        return;
-    }
     editor.update(cx, |editor, _| editor.open_search_replace_group());
-    let query = bar.read(cx).query(cx);
     let on_bar = cx.observe(bar, move |bar, cx| {
         let Some(group) = cx
             .try_global::<Groups>()
