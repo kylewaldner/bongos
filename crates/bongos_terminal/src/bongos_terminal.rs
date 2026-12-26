@@ -14,6 +14,7 @@
 //! leaves the setting alone (see [`position`]).
 
 mod open;
+pub mod output;
 pub mod position;
 mod resolve;
 #[cfg(test)]
@@ -75,6 +76,7 @@ pub fn init(cx: &mut App) {
 }
 
 fn register(workspace: &mut Workspace) {
+    output::register(workspace);
     workspace
         .register_action(|workspace, _: &terminal::Open, window, cx| open(workspace, window, cx))
         .register_action(|workspace, _: &terminal::OpenInWorktree, window, cx| {
