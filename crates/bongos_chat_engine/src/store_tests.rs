@@ -423,3 +423,185 @@ async fn nothing_indexes_or_seeds_while_disabled(cx: &mut TestAppContext) {
         assert!(store.index().is_empty());
     });
 }
+
+/// A project source for a new-format project held in memory: its two tasks' directories are
+/// `<files>/m1` and `<files>/m2`, and every `projects()` call rescans their files from disk, as
+/// the real source does.
+struct RescanningSource {
+    files: PathBuf,
+}
+
+impl RescanningSource {
+    fn task(
+        &self,
+        slug: &str,
+        id: &str,
+        definition: &str,
+        children: Vec<bongos_work_model::store::Task>,
+    ) -> bongos_work_model::store::Task {
+        let mut file = bongos_work_model::TaskFile::new(slug, bongos_work_model::Kind::Other);
+        file.id = id.to_string();
+        let dir = self.files.join(id);
+        let mut files = std::collections::BTreeMap::new();
+        let mut errors = Vec::new();
+        bongos_work_model::store::collect_files(&dir, Path::new(""), &mut files, &mut errors);
+        bongos_work_model::store::Task {
+            slug: slug.to_string(),
+            dir,
+            definition: Some(PathBuf::from(definition)),
+            pending: None,
+            needs_conversion: false,
+            done_hold: None,
+            file: Some(file),
+            artifacts: None,
+            errors,
+            broken_edges: Vec::new(),
+            files,
+            hashes: Default::default(),
+            children,
+        }
+    }
+}
+
+impl bongos_work::seams::ProjectSource for RescanningSource {
+    fn name(&self) -> &str {
+        "rescanning"
+    }
+
+    fn projects(&self) -> Vec<bongos_work_model::store::Project> {
+        let leaf = self.task("remembered", "m2", "tasks/remembered", Vec::new());
+        let top = self.task("memory", "m1", "", vec![leaf]);
+        vec![bongos_work_model::store::Project {
+            slug: "memory".to_string(),
+            file: None,
+            task: top,
+        }]
+    }
+}
+
+/// A chat store over a work store whose only project is new-format (`RescanningSource`); returns
+/// the leaf task's directory. No state write happens after this returns.
+async fn setup_new_format(cx: &mut TestAppContext) -> (Setup, PathBuf) {
+    let setup = setup(cx, true);
+    let files = setup.root.parent().unwrap().join("files");
+    let leaf_dir = files.join("m2");
+    std::fs::create_dir_all(&leaf_dir).unwrap();
+    std::fs::create_dir_all(files.join("m1")).unwrap();
+    wait_work_loaded(cx, &setup.work).await;
+    let work = setup.work.clone();
+    cx.update(|cx| {
+        cx.set_global(bongos_work::GlobalWorkStore(work));
+        bongos_work::seams::ProjectSources::register(Arc::new(RescanningSource { files }), cx);
+    });
+    for _ in 0..200 {
+        if setup.work.read_with(cx, |store, _| {
+            store
+                .snapshot()
+                .is_some_and(|tree| tree.task_by_dir(&leaf_dir).is_some())
+        }) {
+            return (setup, leaf_dir);
+        }
+        cx.executor().timer(Duration::from_millis(50)).await;
+    }
+    panic!("timed out waiting for the new-format task");
+}
+
+#[gpui::test]
+async fn new_format_create_is_indexed(cx: &mut TestAppContext) {
+    let (setup, scope) = setup_new_format(cx).await;
+    let record = ChatRecord::new(Agent::Claude, "free", scope.clone());
+    let id = record.id.clone();
+    setup
+        .chats
+        .update(cx, |store, cx| store.create(scope.clone(), record, cx))
+        .await
+        .unwrap();
+    wait_until(cx, &setup.chats, "the created record", |store| {
+        store.find(&id).is_some()
+    })
+    .await;
+    let chat = setup
+        .chats
+        .read_with(cx, |store, _| store.find(&id).cloned().unwrap());
+    assert_eq!(chat.scope_dir, scope);
+    assert_eq!(chat.task_id.as_deref(), Some("m2"));
+}
+
+#[gpui::test]
+async fn new_format_update_is_reflected(cx: &mut TestAppContext) {
+    let (setup, scope) = setup_new_format(cx).await;
+    let mut record = ChatRecord::new(Agent::Claude, "free", scope.clone());
+    record.name = "Before".to_string();
+    let id = record.id.clone();
+    let path = setup
+        .chats
+        .update(cx, |store, cx| store.create(scope.clone(), record, cx))
+        .await
+        .unwrap();
+    wait_until(cx, &setup.chats, "the created record", |store| {
+        indexed_name(store, &id).as_deref() == Some("Before")
+    })
+    .await;
+
+    setup
+        .chats
+        .update(cx, |store, cx| {
+            store.update(
+                path,
+                |record| {
+                    record.name = "After".to_string();
+                    Ok(())
+                },
+                cx,
+            )
+        })
+        .await
+        .unwrap();
+    wait_until(cx, &setup.chats, "the renamed record", |store| {
+        indexed_name(store, &id).as_deref() == Some("After")
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn new_format_delete_is_reflected(cx: &mut TestAppContext) {
+    let (setup, scope) = setup_new_format(cx).await;
+    let record = ChatRecord::new(Agent::Claude, "free", scope.clone());
+    let id = record.id.clone();
+    let path = setup
+        .chats
+        .update(cx, |store, cx| store.create(scope.clone(), record, cx))
+        .await
+        .unwrap();
+    wait_until(cx, &setup.chats, "the created record", |store| {
+        store.find(&id).is_some()
+    })
+    .await;
+
+    let removed = setup
+        .chats
+        .update(cx, |store, cx| store.delete_if(path, |_| true, cx))
+        .await
+        .unwrap();
+    assert!(removed);
+    wait_until(cx, &setup.chats, "the deleted record to leave", |store| {
+        store.find(&id).is_none()
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn new_format_external_write_and_delete_are_reflected(cx: &mut TestAppContext) {
+    let (setup, scope) = setup_new_format(cx).await;
+    let (record, path) = external_record(&scope, "By hand");
+    wait_until(cx, &setup.chats, "the external record", |store| {
+        indexed_name(store, &record.id).as_deref() == Some("By hand")
+    })
+    .await;
+
+    std::fs::remove_file(&path).unwrap();
+    wait_until(cx, &setup.chats, "the deleted record to leave", |store| {
+        store.find(&record.id).is_none()
+    })
+    .await;
+}
