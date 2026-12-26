@@ -57,6 +57,9 @@ actions!(
         Narrow,
         /// Runs the marks: saves first, then kills, asking as each buffer needs.
         Execute,
+        /// Closes the buffer switcher and opens the buffer list, narrowed by the text typed into
+        /// the switcher.
+        OpenFromSwitcher,
     ]
 );
 
@@ -135,6 +138,16 @@ pub(crate) fn register(workspace: &mut Workspace) {
             if let Some(run) = crate::marks::execute(&model, &workspace, window, cx) {
                 run.detach();
             }
+        });
+    });
+    workspace.register_action(|_, _: &OpenFromSwitcher, window, cx| {
+        let workspace = cx.entity();
+        // Closing the switcher and showing the list update the workspace, so they wait for this
+        // update to end.
+        window.defer(cx, move |window, cx| {
+            let filter = bongos_navigation::switcher::close_taking_input(&workspace, window, cx)
+                .filter(|text| !text.is_empty());
+            crate::open(&workspace, filter, window, cx);
         });
     });
     workspace.register_action(|workspace, _: &Narrow, window, cx| {
