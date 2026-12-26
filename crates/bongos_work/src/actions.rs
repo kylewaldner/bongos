@@ -300,12 +300,14 @@ pub mod project {
             List,
             /// Opens a project. Has no handler yet.
             Open,
-            /// Shows the project's code. Has no handler yet.
+            /// Shows the view of the project of the active workspace, the focused task or one
+            /// picked.
             View,
         ]
     );
 
-    /// Opens the code of a project, in its worktree when `worktree` is set. Has no handler yet.
+    /// Opens a repository of the project in its own workspace, asking which when it has several;
+    /// with `worktree` set, focuses the focused task's worktree instead.
     #[derive(
         Clone, Debug, Default, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action,
     )]

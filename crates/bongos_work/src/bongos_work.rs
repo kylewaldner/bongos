@@ -76,7 +76,9 @@ pub use detail::{
     TaskSectionSource, TaskSectionsRegistry, lines as detail_lines, show_details,
     show_details_with_sources,
 };
-pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_top, target};
+pub use focus::{
+    FOCUS_KEY, Focus, KVP_NAMESPACE, Target, activate_paths, focus_task, is_project_top, target,
+};
 pub use focus::{ProjectLandingHook, project_landing, set_project_landing};
 pub use group_branch_commands::{
     FinishStarted, FinishStarter, GroupBranchSeams, GroupRecords, RemoteBranches,

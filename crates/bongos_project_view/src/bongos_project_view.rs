@@ -2,13 +2,17 @@
 //! views (graph, notes, repositories) above the content. The graph view draws the project's task
 //! graph. Every view of one project shares one model, so two windows show the same active view.
 
+mod code;
 mod list;
 mod model;
 mod view;
 
 #[cfg(test)]
+mod code_tests;
+#[cfg(test)]
 mod view_tests;
 
+pub use code::{CheckoutStatus, ProjectWorkspaces, checkout_label_of, code_project};
 pub use list::{
     PROJECTS_LIST_MODE, PROJECTS_LIST_NAME, ProjectsList, ProjectsListModel, open_projects_list,
     projects_list_of,
@@ -86,12 +90,15 @@ pub mod projects_list {
     );
 }
 
-/// Registers the project view's commands in every workspace.
+/// Registers the project view's commands in every workspace, and names the title of a workspace
+/// on a repository checkout or a task worktree.
 pub fn init(cx: &mut App) {
     view::register_task_at_point(cx);
+    code::install_title_hook(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         view::register(workspace);
         list::register(workspace);
+        code::register(workspace);
     })
     .detach();
 }

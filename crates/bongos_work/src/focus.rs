@@ -471,7 +471,7 @@ async fn follow_in_other_windows(
 /// `open_project` is used when it cannot close anything: it closes an active workspace with no
 /// folders (after a save prompt for its dirty untitled buffers), and without the sidebar it
 /// replaces the project; in both cases the workspace is opened beside the active one instead.
-async fn activate_paths(
+pub async fn activate_paths(
     handle: WindowHandle<MultiWorkspace>,
     paths: Vec<PathBuf>,
     cx: &mut AsyncApp,
