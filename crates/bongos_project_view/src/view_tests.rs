@@ -9,9 +9,12 @@ use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_model::store::{Project, WorkTree};
 use bongos_work_model::{ProjectFile, Status, fixtures};
 use fs::FakeFs;
-use gpui::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext};
+use gpui::{
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, TestAppContext,
+    VisualTestContext,
+};
 use project::Project as WorkspaceProject;
-use settings::Settings as _;
+use settings::{Settings as _, SettingsStore};
 use theme::LoadThemes;
 use workspace::{AppState, Workspace};
 
@@ -30,6 +33,12 @@ fn init_test(cx: &mut TestAppContext) -> Entity<WorkStore> {
         TaskGroupsSettings::register(cx);
         bongos_buffers_core::init(cx);
         crate::init(cx);
+        // The store never reads files: tests publish trees to it.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.work.get_or_insert_default().enabled = Some(false);
+            });
+        });
     });
     let fs = FakeFs::new(cx.executor());
     let store = cx.new(|cx| WorkStore::new(fs, WorkDirs::for_test("/w"), cx));
