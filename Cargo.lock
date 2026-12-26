@@ -15888,6 +15888,7 @@ dependencies = [
  "lsp",
  "menu",
  "multi_buffer",
+ "paths",
  "picker",
  "pretty_assertions",
  "project",
