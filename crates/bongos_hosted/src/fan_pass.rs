@@ -43,6 +43,7 @@ use crate::dispatch::{
     HOSTING_RATE_LIMIT, PassOptions, PassStore, PassWrite, RUNS_LIMIT, Records, SeamInput,
     SeamReport,
 };
+use crate::fan::file_records;
 
 /// One request as the pass read it, with its results.
 #[derive(Clone, Debug, PartialEq)]
@@ -535,17 +536,17 @@ fn remove(
         .map(|(_, key, version)| (key.clone(), version.clone()))
         .collect();
     // The evidence records its rounds' jobs may have written go with the results.
-    let evidence: Vec<RecordKey> = fan
-        .request
-        .rounds
-        .iter()
-        .flat_map(|round| {
-            round
-                .indexes
-                .iter()
-                .map(|index| fan::evidence_record(id, *index, round.round))
-        })
-        .collect();
+    let evidence: Vec<RecordKey> =
+        fan.request
+            .rounds
+            .iter()
+            .flat_map(|round| {
+                round.indexes.iter().flat_map(|index| {
+                    std::iter::once(fan::evidence_record(id, *index, round.round))
+                        .chain(file_records(id, *index, round.round, Some(&fan.request)))
+                })
+            })
+            .collect();
     if !evidence.is_empty() {
         let stored = store
             .read_fresh(&evidence)
