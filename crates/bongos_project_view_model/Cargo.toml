@@ -13,6 +13,7 @@ path = "src/bongos_project_view_model.rs"
 doctest = false
 
 [dependencies]
+bongos_minibuffer_model.workspace = true
 bongos_work_model.workspace = true
 gpui.workspace = true
 
