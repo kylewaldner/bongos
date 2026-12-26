@@ -7,7 +7,10 @@
 # user's again for good, so a zsh started from there on is not injected. The
 # .zshrc here then adds precmd and preexec hooks that print bongos marks.
 
-# The nonce moves into an unexported parameter, so no child process sees it.
+# The nonce moves into an unexported parameter and the environment variable is
+# unset, so children, nested shells, tmux and ssh sessions do not inherit it.
+# This is no defense against a process of the same user reading this shell's
+# own initial environment (/proc/<pid>/environ), which still holds it.
 typeset -g __bongos_nonce=${BONGOS_TERM_NONCE-}
 unset BONGOS_TERM_NONCE
 typeset -g __bongos_zdotdir=$ZDOTDIR
@@ -36,7 +39,7 @@ __bongos_keep_user_zdotdir() {
 
 __bongos_use_user_zdotdir
 if [[ -r ${ZDOTDIR:-$HOME}/.zshenv ]]; then
-    source ${ZDOTDIR:-$HOME}/.zshenv
+    source "${ZDOTDIR:-$HOME}/.zshenv"
 fi
 __bongos_keep_user_zdotdir
 if [[ -o interactive || -o login ]]; then

@@ -2,7 +2,7 @@
 
 __bongos_use_user_zdotdir
 if [[ -r ${ZDOTDIR:-$HOME}/.zprofile ]]; then
-    source ${ZDOTDIR:-$HOME}/.zprofile
+    source "${ZDOTDIR:-$HOME}/.zprofile"
 fi
 __bongos_keep_user_zdotdir
 # zsh reads .zshrc or .zlogin from here.

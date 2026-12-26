@@ -7,5 +7,5 @@ __bongos_use_user_zdotdir
 unfunction __bongos_use_user_zdotdir __bongos_keep_user_zdotdir
 unset __bongos_zdotdir __bongos_user_zdotdir
 if [[ -r ${ZDOTDIR:-$HOME}/.zlogin ]]; then
-    source ${ZDOTDIR:-$HOME}/.zlogin
+    source "${ZDOTDIR:-$HOME}/.zlogin"
 fi

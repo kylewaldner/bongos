@@ -11,7 +11,7 @@ __bongos_use_user_zdotdir
 unfunction __bongos_use_user_zdotdir __bongos_keep_user_zdotdir
 unset __bongos_zdotdir __bongos_user_zdotdir
 if [[ -r ${ZDOTDIR:-$HOME}/.zshrc ]]; then
-    source ${ZDOTDIR:-$HOME}/.zshrc
+    source "${ZDOTDIR:-$HOME}/.zshrc"
 fi
 
 if [[ -n $__bongos_nonce ]] && (( ! ${+__bongos_running} )); then

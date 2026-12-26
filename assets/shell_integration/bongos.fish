@@ -9,7 +9,13 @@
 # was accepted), C (its output starts) and D;<exit status> (it finished).
 # Nothing else changes: no prompt, option or history setting.
 
-# The nonce moves into an unexported variable, so no child process sees it.
+# The nonce moves into an unexported variable and the environment variable is
+# erased, so children, nested shells, tmux and ssh sessions started from here
+# on do not inherit it. Two limits: this is no defense against a process of the
+# same user reading this shell's own initial environment (/proc/<pid>/environ),
+# which still holds it; and since --init-command runs after conf.d and
+# config.fish, the nonce is still exported while they run, so a program they
+# start (an `exec tmux` autostart, say) inherits it.
 set -g -u __bongos_nonce $BONGOS_TERM_NONCE
 set -e BONGOS_TERM_NONCE
 
