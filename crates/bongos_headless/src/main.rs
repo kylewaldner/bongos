@@ -423,6 +423,20 @@ mod tests {
         assert_usage(&["Lanes"], "bongos-headless: unknown command `Lanes`");
     }
 
+    /// The headless binary has no window for an agent to drive, so it never starts attachable:
+    /// `--agent-attach` is an unknown command, alone or before another.
+    #[test]
+    fn dispatch_rejects_agent_attach() {
+        assert_usage(
+            &["--agent-attach"],
+            "bongos-headless: unknown command `--agent-attach`",
+        );
+        assert_usage(
+            &["--agent-attach", "run"],
+            "bongos-headless: unknown command `--agent-attach`",
+        );
+    }
+
     /// The re-entry modes run before dispatch (see `main`): the tool-call hook and the sandbox
     /// bridge by their own crates, `--askpass` by its socket, the rest by `reentry::classify`.
     #[test]

@@ -16,7 +16,7 @@ pub use bongos_project_repo_model::authority::age_ago as age;
 use bongos_workflow_model::Attention;
 use futures::future::BoxFuture;
 
-use crate::flip::FlipNeedsYou;
+use crate::flip::{CONFIRM_NEEDS_A_PERSON, FlipNeedsYou};
 use crate::github::GithubAuthority;
 
 /// The name of the system that keeps the state on this machine.
@@ -128,6 +128,11 @@ impl ViewSystem for OpenedView {
         person: PersonAtKeyboard,
         commit: String,
     ) -> BoxFuture<'static, Result<Adoption>> {
+        if person.is_refused() {
+            return Box::pin(std::future::ready(Err(anyhow::anyhow!(
+                CONFIRM_NEEDS_A_PERSON
+            ))));
+        }
         let Some(github) = self.github() else {
             return Box::pin(std::future::ready(Err(anyhow::anyhow!(
                 "this project's authority has no flip to confirm"
@@ -254,12 +259,17 @@ pub fn refresh_text(system: &str, outcome: &Result<RefreshReport, String>) -> St
     }
 }
 
-/// What the confirm button runs: confirms the flip at `button`'s commit through `system`.
+/// What the confirm button runs: confirms the flip at `button`'s commit through `system`. A
+/// marker refused because an attached agent drives the window (or agent input runs) is refused
+/// with [`CONFIRM_NEEDS_A_PERSON`] before `system` is asked, so nothing is recorded.
 pub async fn confirm_flip(
     system: &dyn ViewSystem,
     person: PersonAtKeyboard,
     button: &ConfirmButton,
 ) -> Result<Adoption> {
+    if person.is_refused() {
+        anyhow::bail!(CONFIRM_NEEDS_A_PERSON);
+    }
     system.confirm_flip(person, button.commit.clone()).await
 }
 

@@ -1962,6 +1962,8 @@ dependencies = [
  "audio",
  "bongos_app",
  "bongos_approvals",
+ "bongos_attach",
+ "bongos_attach_model",
  "bongos_authority",
  "bongos_avy",
  "bongos_buffers",
@@ -2026,6 +2028,7 @@ dependencies = [
  "bongos_version",
  "bongos_window",
  "bongos_work",
+ "bongos_work_model",
  "bongos_workflow",
  "bongos_workflow_ui",
  "breadcrumbs",
@@ -2216,6 +2219,48 @@ dependencies = [
  "futures 0.3.32",
  "ring",
  "thiserror 2.0.17",
+]
+
+[[package]]
+name = "bongos_attach"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bongos_attach_model",
+ "bongos_mcp",
+ "bongos_mcp_model",
+ "bongos_mcp_ui",
+ "bongos_minibuffer",
+ "bongos_work_model",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "gpui",
+ "image",
+ "log",
+ "menu",
+ "parking_lot",
+ "paths",
+ "picker",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "tempfile",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_attach_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_mcp_model",
+ "bongos_server_model",
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -4680,6 +4725,7 @@ name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals",
  "bongos_checks",
  "bongos_checks_model",
  "bongos_engine_host",
@@ -5625,6 +5671,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "askpass",
+ "bongos_attach_model",
  "bongos_engine_cli",
  "bongos_server_model",
  "bongos_version",
@@ -9489,6 +9536,7 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "js-sys",
  "log",

@@ -3,7 +3,8 @@
 //! root and retire a key.
 //!
 //! Only a window process registers a signer ([`init_window`]); a headless engine host registers
-//! none, so the engine never signs. The signer makes the key the first time a person approves
+//! none, so the engine never signs, and an app started attachable registers none either
+//! ([`init_attached`]). The signer makes the key the first time a person approves
 //! ([`load_or_create`]) and, since every signature is for a person's approve action, enrolls the
 //! key as the self-signed root of the trusted approvers when they have no root yet
 //! ([`enroll_root`]). A failed enrollment does not stop the approval; the next approve tries
@@ -42,14 +43,26 @@ use crate::approvers::{
 pub use crate::approvers::{Enrollment, ReEnrolled, Retired};
 use crate::keys::{ApprovalKeyStore, KeyPair, KeyStoreError, load_or_create, process_store};
 
-/// Which kind of process asks: a window, where a person acts; the headless engine host; or a
+/// Which kind of process asks: a window, where a person acts; the headless engine host; a
 /// person's own command at a terminal, which signs only its own statement explicitly (see
-/// [`crate::person_command::acquire`]) and is not a window.
+/// [`crate::person_command::acquire`]) and is not a window; or an app started attachable, which
+/// an agent may drive and so never signs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ProcessKind {
     Window,
     Headless,
     PersonCommand,
+    Attached,
+}
+
+impl ProcessKind {
+    /// Every kind of process.
+    pub const ALL: [ProcessKind; 4] = [
+        ProcessKind::Window,
+        ProcessKind::Headless,
+        ProcessKind::PersonCommand,
+        ProcessKind::Attached,
+    ];
 }
 
 /// A key store that can be used from any thread.
@@ -145,7 +158,8 @@ pub(crate) async fn enroll_on_approve(
 
 /// The signer a process of `kind` registers: a [`KeyringSigner`] on `store` in a window, none in
 /// a headless host (the engine never signs) and none in a person's command, which signs its one
-/// statement through [`crate::person_command::acquire`] and never makes a key.
+/// statement through [`crate::person_command::acquire`] and never makes a key, and none in an
+/// attachable app.
 pub fn process_signer(
     kind: ProcessKind,
     store: SharedKeyStore,
@@ -153,7 +167,7 @@ pub fn process_signer(
 ) -> Option<Arc<dyn ApprovalSigner>> {
     match kind {
         ProcessKind::Window => Some(Arc::new(KeyringSigner::new(store, approvals_dir))),
-        ProcessKind::Headless | ProcessKind::PersonCommand => None,
+        ProcessKind::Headless | ProcessKind::PersonCommand | ProcessKind::Attached => None,
     }
 }
 
@@ -235,6 +249,10 @@ pub enum TrustError {
     Malformed(String),
     #[error("this machine has no approval key; approve a change or enroll a key first")]
     NoKey,
+    #[error(
+        "agent input is not a person at the keyboard, so it cannot change the trusted approvers"
+    )]
+    NotAPerson,
     #[error("the approval key store is unavailable: {0}")]
     KeyStore(String),
     #[error("cannot change the trusted approvers: {0}")]
@@ -276,7 +294,7 @@ async fn existing_key<S: ApprovalKeyStore + ?Sized>(
 /// which must already be trusted. A key with a valid chain is left as it is. Blocks on files, so
 /// run it off the main thread.
 pub async fn trust_key_line<S: ApprovalKeyStore + ?Sized>(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: &S,
     approvals_dir: &Path,
@@ -284,6 +302,9 @@ pub async fn trust_key_line<S: ApprovalKeyStore + ?Sized>(
     line: &str,
     now: DateTime<Utc>,
 ) -> Result<Trusted, TrustError> {
+    if person.is_refused() {
+        return Err(TrustError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(TrustError::NotAWindow);
     }
@@ -304,13 +325,16 @@ pub async fn trust_key_line<S: ApprovalKeyStore + ?Sized>(
 /// `project: enroll approval key`: makes `approver`'s key when there is none and enrolls it as
 /// the self-signed root when the trusted approvers have no root (see [`enroll_root`]).
 pub async fn enroll_key<S: ApprovalKeyStore + ?Sized>(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: &S,
     approvals_dir: &Path,
     approver: &str,
     now: DateTime<Utc>,
 ) -> Result<Enrollment, TrustError> {
+    if person.is_refused() {
+        return Err(TrustError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(TrustError::NotAWindow);
     }
@@ -324,13 +348,16 @@ pub async fn enroll_key<S: ApprovalKeyStore + ?Sized>(
 /// root, signing the pin with `approver`'s key, which must be that root. The only way to change
 /// the pin.
 pub async fn re_enroll_key<S: ApprovalKeyStore + ?Sized>(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: &S,
     approvals_dir: &Path,
     approver: &str,
     now: DateTime<Utc>,
 ) -> Result<ReEnrolled, TrustError> {
+    if person.is_refused() {
+        return Err(TrustError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(TrustError::NotAWindow);
     }
@@ -342,7 +369,7 @@ pub async fn re_enroll_key<S: ApprovalKeyStore + ?Sized>(
 /// `project: retire approval key`: retires the chained key `key_id` at `now`, with a retirement
 /// entry signed by `approver`'s key, which must be trusted.
 pub async fn retire_key<S: ApprovalKeyStore + ?Sized>(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: &S,
     approvals_dir: &Path,
@@ -350,6 +377,9 @@ pub async fn retire_key<S: ApprovalKeyStore + ?Sized>(
     key_id: &str,
     now: DateTime<Utc>,
 ) -> Result<Retired, TrustError> {
+    if person.is_refused() {
+        return Err(TrustError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(TrustError::NotAWindow);
     }
@@ -452,13 +482,24 @@ impl Global for WindowKeys {}
 pub fn init_window(cx: &mut App) {
     let dir = approvals_dir(paths::data_dir());
     let store = main_thread_store(process_store(cx), cx);
-    if let Some(signer) = process_signer(ProcessKind::Window, store.clone(), &dir) {
+    if let Some(signer) = window_signer(store, dir, cx) {
         bongos_project_repo::ApprovalSigners::set(signer);
     }
+}
+
+/// Keeps `store` and `dir` as this window process's keys and returns the signer a window
+/// registers on them.
+pub(crate) fn window_signer(
+    store: SharedKeyStore,
+    dir: PathBuf,
+    cx: &mut App,
+) -> Option<Arc<dyn ApprovalSigner>> {
+    let signer = process_signer(ProcessKind::Window, store.clone(), &dir);
     cx.set_global(WindowKeys {
         store,
         approvals_dir: dir,
     });
+    signer
 }
 
 /// Marks a process that runs a person's own command at a terminal.
@@ -472,10 +513,25 @@ pub fn init_person_command(cx: &mut App) {
     cx.set_global(PersonCommandProcess);
 }
 
-/// Which kind of process this is: a window once [`init_window`] ran, a person's command once
-/// [`init_person_command`] ran, else headless.
+/// Marks an app started attachable, which an agent may drive.
+struct AttachedProcess;
+
+impl Global for AttachedProcess {}
+
+/// Marks this process as an app started attachable, in place of [`init_window`]: it registers
+/// no signer and keeps no key store, so it never opens the keyring, never makes a key and never
+/// reads the approvals directory. Every approval asks for a signature instead. Call once, at its
+/// start.
+pub fn init_attached(cx: &mut App) {
+    cx.set_global(AttachedProcess);
+}
+
+/// Which kind of process this is: attachable once [`init_attached`] ran, a window once
+/// [`init_window`] ran, a person's command once [`init_person_command`] ran, else headless.
 pub fn process_kind(cx: &App) -> ProcessKind {
-    if cx.has_global::<WindowKeys>() {
+    if cx.has_global::<AttachedProcess>() {
+        ProcessKind::Attached
+    } else if cx.has_global::<WindowKeys>() {
         ProcessKind::Window
     } else if cx.has_global::<PersonCommandProcess>() {
         ProcessKind::PersonCommand
@@ -484,9 +540,18 @@ pub fn process_kind(cx: &App) -> ProcessKind {
     }
 }
 
+/// This window process's keys; none outside a window, and none in an attachable app even if
+/// something kept keys there.
+fn keys_of_window(cx: &App) -> Option<&WindowKeys> {
+    match process_kind(cx) {
+        ProcessKind::Window => cx.try_global::<WindowKeys>(),
+        ProcessKind::Headless | ProcessKind::PersonCommand | ProcessKind::Attached => None,
+    }
+}
+
 /// `project: show approval key` for `approver`: the line to paste on another machine.
 pub fn show_approval_key(approver: String, cx: &App) -> Task<Result<String, KeyStoreError>> {
-    let Some(keys) = cx.try_global::<WindowKeys>() else {
+    let Some(keys) = keys_of_window(cx) else {
         return Task::ready(Err(KeyStoreError::Unavailable(
             "this process has no approval key store".into(),
         )));
@@ -498,12 +563,17 @@ pub fn show_approval_key(approver: String, cx: &App) -> Task<Result<String, KeyS
 
 /// `project: confirm pairing`, once the person said yes: signs `request` with this machine's key
 /// for its approver (made when missing) and returns the response line
-/// (see [`crate::pairing::confirm_request`]).
+/// (see [`crate::pairing::confirm_request`]). A refused `person` signs nothing: the "Yes" of the
+/// modal before it is a keystroke agent input can send too.
 pub fn confirm_pairing(
+    person: &PersonAtKeyboard,
     request: ApprovalStatement,
     cx: &App,
 ) -> Task<Result<String, crate::pairing::ConfirmError>> {
-    let Some(keys) = cx.try_global::<WindowKeys>() else {
+    if person.is_refused() {
+        return Task::ready(Err(crate::pairing::ConfirmError::NotAPerson));
+    }
+    let Some(keys) = keys_of_window(cx) else {
         return Task::ready(Err(crate::pairing::ConfirmError::KeyStore(
             KeyStoreError::Unavailable("this process has no approval key store".into()),
         )));
@@ -517,7 +587,7 @@ pub fn confirm_pairing(
 
 /// This window's key store and approvals directory, or why there are none.
 pub(crate) fn window_keys(cx: &App) -> Result<(SharedKeyStore, PathBuf), TrustError> {
-    cx.try_global::<WindowKeys>()
+    keys_of_window(cx)
         .map(|keys| (keys.store.clone(), keys.approvals_dir.clone()))
         .ok_or(TrustError::NotAWindow)
 }
@@ -530,6 +600,9 @@ pub fn trust_approval_key(
     line: String,
     cx: &App,
 ) -> Task<Result<Trusted, TrustError>> {
+    if person.is_refused() {
+        return Task::ready(Err(TrustError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,
@@ -547,6 +620,9 @@ pub fn enroll_approval_key(
     approver: String,
     cx: &App,
 ) -> Task<Result<Enrollment, TrustError>> {
+    if person.is_refused() {
+        return Task::ready(Err(TrustError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,
@@ -564,6 +640,9 @@ pub fn re_enroll_approval_root(
     approver: String,
     cx: &App,
 ) -> Task<Result<ReEnrolled, TrustError>> {
+    if person.is_refused() {
+        return Task::ready(Err(TrustError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,
@@ -582,6 +661,9 @@ pub fn retire_approval_key(
     key_id: String,
     cx: &App,
 ) -> Task<Result<Retired, TrustError>> {
+    if person.is_refused() {
+        return Task::ready(Err(TrustError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,

@@ -507,6 +507,17 @@ impl TestAppContext {
         .unwrap();
     }
 
+    /// Delivers `event` to the window as its platform does, through the callback the window
+    /// registered with `on_input`, so unlike [`Self::dispatch_keystroke`] a key or mouse press
+    /// raises [`Window::platform_input_count`]. Returns whether the event was handled.
+    pub fn simulate_platform_input(
+        &mut self,
+        window: AnyWindowHandle,
+        event: crate::PlatformInput,
+    ) -> bool {
+        self.test_window(window).simulate_input(event)
+    }
+
     /// Returns the `TestWindow` backing the given handle.
     pub(crate) fn test_window(&self, window: AnyWindowHandle) -> TestWindow {
         self.app
