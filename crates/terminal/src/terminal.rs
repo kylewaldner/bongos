@@ -2,6 +2,8 @@ mod mappings;
 
 mod alacritty;
 mod pty_info;
+#[cfg(unix)]
+pub mod stderr_pty;
 pub mod terminal_settings;
 
 #[cfg(not(windows))]
