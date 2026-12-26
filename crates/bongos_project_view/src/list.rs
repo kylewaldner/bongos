@@ -485,9 +485,33 @@ pub fn projects_list_of(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Projec
     item.act_as::<ProjectsList>(cx)
 }
 
-/// `project: open` and `project: focus`: a picker over the open projects by name. Without a
-/// loaded tree it says why, as every work command does; with no project it says so.
-fn open_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+/// What a pick in the `project: open` picker does with the slug picked, in the workspace that
+/// opened the picker.
+pub(crate) type OnPick = Rc<dyn Fn(&str, &Entity<Workspace>, &mut Window, &mut App)>;
+
+/// `project: open` and `project: focus`: a picker over the open projects by name.
+pub(crate) fn open_picker(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    open_picker_then(
+        "Open project: ",
+        Rc::new(|slug, target, window, cx| open_project_view(slug, target, window, cx)),
+        workspace,
+        window,
+        cx,
+    )
+}
+
+/// The `project: open` picker with `prompt`, running `on_pick` on the project picked.
+pub(crate) fn open_picker_then(
+    prompt: &'static str,
+    on_pick: OnPick,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let loaded = WorkStore::global(cx).is_some_and(|store| store.read(cx).snapshot().is_some());
     if !loaded {
         ready(workspace, cx);
@@ -507,13 +531,13 @@ fn open_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         return;
     }
     let target = cx.entity();
-    let session = Session::completing_read(OPEN_HOST, "Open project: ")
+    let session = Session::completing_read(OPEN_HOST, prompt)
         .source(Source::Fixed(candidates))
         .key_context("ProjectOpen")
         .on_confirm(move |outcome, window, cx| {
             if let Outcome::Candidate(value) = outcome {
                 if let Some(slug) = value.downcast_ref::<String>() {
-                    open_project_view(slug, &target, window, cx);
+                    on_pick(slug, &target, window, cx);
                 }
             }
         });
