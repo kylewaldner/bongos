@@ -227,7 +227,7 @@ pub fn scroll_events(position: Point<Pixels>, dx: f32, dy: f32) -> Vec<AgentEven
     ]
 }
 
-fn arguments<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+pub(crate) fn arguments<T: DeserializeOwned>(input: Value) -> Result<T, String> {
     serde_json::from_value(input).map_err(|error| format!("invalid arguments: {error}"))
 }
 

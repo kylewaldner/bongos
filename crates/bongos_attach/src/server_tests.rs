@@ -28,7 +28,7 @@ use super::*;
 const HANG_GUARD: Duration = Duration::from_secs(60);
 
 /// The pid the server under test names its files after.
-const OWN: u32 = 4101;
+pub(crate) const OWN: u32 = 4101;
 /// A pid no process has (above every system's pid limit).
 const DEAD: u32 = 999_999_999;
 
@@ -82,7 +82,7 @@ pub(crate) fn test_options(base: &Path, pid: u32) -> AttachOptions {
     }
 }
 
-fn run_dir(base: &Path) -> PathBuf {
+pub(crate) fn run_dir(base: &Path) -> PathBuf {
     base.join("data").join("run")
 }
 
@@ -91,7 +91,7 @@ fn mode(path: &Path) -> u32 {
 }
 
 /// The names in `dir`, sorted.
-fn names(dir: &Path) -> Vec<String> {
+pub(crate) fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = fs::read_dir(dir)
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -101,8 +101,8 @@ fn names(dir: &Path) -> Vec<String> {
 }
 
 /// A started server and its events.
-struct Env {
-    server: Entity<AttachServer>,
+pub(crate) struct Env {
+    pub(crate) server: Entity<AttachServer>,
     events: Receiver<AttachEvent>,
     _subscription: Subscription,
 }
@@ -113,7 +113,7 @@ impl Env {
     }
 
     /// Starts a server whose queue reports each queued call on `queued`.
-    fn start_with(
+    pub(crate) fn start_with(
         cx: &mut TestAppContext,
         options: AttachOptions,
         queued: Option<Sender<()>>,
@@ -143,7 +143,7 @@ impl Env {
             .read_with(cx, |server, _| server.state().clone())
     }
 
-    fn socket(&self, cx: &mut TestAppContext) -> PathBuf {
+    pub(crate) fn socket(&self, cx: &mut TestAppContext) -> PathBuf {
         self.server
             .read_with(cx, |server, _| server.socket_path().map(Path::to_path_buf))
             .expect("the server listens")
@@ -155,7 +155,7 @@ impl Env {
             .expect("the server listens")
     }
 
-    fn token(&self, cx: &mut TestAppContext) -> String {
+    pub(crate) fn token(&self, cx: &mut TestAppContext) -> String {
         fs::read_to_string(self.token_file(cx))
             .unwrap()
             .trim()
@@ -184,14 +184,14 @@ impl Env {
         }
     }
 
-    fn log_entries(&self, cx: &mut TestAppContext) -> Vec<LogEntry> {
+    pub(crate) fn log_entries(&self, cx: &mut TestAppContext) -> Vec<LogEntry> {
         self.server
             .read_with(cx, |server, _| server.log().entries())
     }
 }
 
 /// Runs `work` on its own thread and resolves with its answer.
-async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
+pub(crate) async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> T {
     let (sender, receiver) = smol::channel::bounded(1);
     std::thread::spawn(move || {
         sender.send_blocking(work()).ok();
@@ -200,7 +200,7 @@ async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static
 }
 
 /// A blocking client of the socket, as the bridge is.
-struct Client {
+pub(crate) struct Client {
     reader: BufReader<UnixStream>,
     writer: UnixStream,
 }
@@ -224,7 +224,7 @@ impl Client {
         }
     }
 
-    fn connect(path: &Path, token: &str) -> Result<Client, String> {
+    pub(crate) fn connect(path: &Path, token: &str) -> Result<Client, String> {
         Self::hello(
             path,
             &json!({ "bongos_mcp": 1, "token": token, "resume": false }),
@@ -240,7 +240,7 @@ impl Client {
     }
 
     /// The next line, or `None` at the end of the stream (or a reset connection).
-    fn receive(&mut self) -> Option<Value> {
+    pub(crate) fn receive(&mut self) -> Option<Value> {
         let mut line = String::new();
         match self.reader.read_line(&mut line) {
             Ok(0) => None,
@@ -257,7 +257,7 @@ impl Client {
         reply
     }
 
-    fn initialize(&mut self) {
+    pub(crate) fn initialize(&mut self) {
         let reply = self.request(0, "initialize", json!({ "protocolVersion": "2025-06-18" }));
         assert_eq!(
             reply["result"]["serverInfo"]["name"], "bongos-app",
@@ -266,7 +266,7 @@ impl Client {
     }
 
     /// Sends a `tools/call` without waiting for its answer.
-    fn send_call(&mut self, id: u64, tool: &str, arguments: Value) {
+    pub(crate) fn send_call(&mut self, id: u64, tool: &str, arguments: Value) {
         self.send(&json!({
             "jsonrpc": "2.0",
             "id": id,
