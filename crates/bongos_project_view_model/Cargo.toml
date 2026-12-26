@@ -14,8 +14,10 @@ doctest = false
 
 [dependencies]
 bongos_minibuffer_model.workspace = true
+bongos_setup_model.workspace = true
 bongos_work_model.workspace = true
 gpui.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 bongos_work_model = { workspace = true, features = ["test-support"] }
