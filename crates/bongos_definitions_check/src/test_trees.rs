@@ -19,11 +19,19 @@ pub(crate) const fn task_files(per_group: usize) -> usize {
 const PROJECT: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Large\"\n";
 
 const LANE_TABLE: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 2\n\
-                          rules = [\"implement\"]\n\n[rules.implement]\nworkflow = \"implement\"\n";
+                          rules = [\"implement\"]\n\n[kind.binding]\npools = [\"jobs\"]\n\n[rules.implement]\nworkflow = \"implement\"\n";
 
 const IMPLEMENT: &str = "schema = 1\nname = \"implement\"\nstart = \"work\"\n\n[nodes.work]\n\
                          kind = \"agent\"\nprompt = \"work.md\"\nroutes = [{ to = \"done\" }]\n\n\
                          [ends.done]\nkind = \"success\"\n";
+
+const POOLS: &str = "schema = 1\n\n[[pool]]\nname = \"jobs\"\nkind = \"rw\"\n";
+
+/// The shipped check settings with pools on, so the lane binding's pool reference and the pool references
+/// rule have real input.
+pub(crate) fn settings() -> bongos_project_repo::CheckSettings {
+    bongos_project_repo::CheckSettings::shipped().with("pools.enabled", true.into())
+}
 
 fn task(id: &str, extra: &str) -> String {
     format!(
@@ -39,14 +47,15 @@ fn write(root: &Path, relative: &str, text: &str) {
 }
 
 /// A checkout in a new temporary folder whose `definitions/` holds a valid project with one
-/// root task, 50 groups of `per_group` leaf tasks each, a lane table and one
-/// workflow. Every leaf has a todo that names that workflow.
+/// root task, 50 groups of `per_group` leaf tasks each, a lane table, a pools declaration and one
+/// workflow; the lane kind binds the declared pool. Every leaf has a todo that names that workflow.
 pub(crate) fn large_checkout(per_group: usize) -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("tempdir");
     let root = fs::canonicalize(dir.path()).expect("canonicalize");
     write(&root, "definitions/project.toml", PROJECT);
     write(&root, "definitions/task.toml", &task("root", ""));
     write(&root, "definitions/lanes/lanes.toml", LANE_TABLE);
+    write(&root, "definitions/pools/pools.toml", POOLS);
     write(
         &root,
         "definitions/workflows/implement/workflow.toml",
