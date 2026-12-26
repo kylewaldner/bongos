@@ -583,6 +583,19 @@
       "ctrl-c d w": "diagram::OpenPublished", // open the published page in the browser
       "ctrl-c d u": "diagram::Unpublish", // take the published page down
       "ctrl-c d s": "diagram::ToggleSuggestions", // turn the suggestions of diagrams on or off
+      // Terminal (C-c t). No Terminal context binds these, so C-c stays the shell's.
+      "ctrl-c t t": "terminal::Open", // open a shell in the project's repository
+      "ctrl-c t w": "terminal::OpenInWorktree", // open a shell in the task's worktree
+      "ctrl-c t d": "terminal::OpenInDirectory", // open a shell in a directory read in the minibuffer
+      "ctrl-c t ~": "terminal::OpenAtHome", // open a shell in the home directory
+      "ctrl-c t o": "terminal::OutputToKillRingStdout", // the last command's output to the kill ring
+      "ctrl-c t e": "terminal::OutputToKillRingStderr", // the last command's error output to the kill ring
+      "ctrl-c t b": "terminal::OutputToKillRingBoth", // both streams to the kill ring
+      "ctrl-c t O": "terminal::OutputToScratchStdout", // the last command's output to a scratch buffer
+      "ctrl-c t E": "terminal::OutputToScratchStderr", // the last command's error output to a scratch buffer
+      "ctrl-c t B": "terminal::OutputToScratchBoth", // both streams to a scratch buffer
+      "ctrl-c t h": "terminal::History", // pick commands, a stream and a destination
+      "ctrl-c t k": "terminal::ClearCapturedOutput", // forget the captured commands
     },
   },
   {
