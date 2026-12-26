@@ -19,9 +19,11 @@ gpui.workspace = true
 [target.'cfg(unix)'.dependencies]
 bongos_mcp.workspace = true
 bongos_mcp_model.workspace = true
+bongos_work_model = { workspace = true, features = ["gpui"] }
 log.workspace = true
 parking_lot.workspace = true
 paths.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 smol.workspace = true
 

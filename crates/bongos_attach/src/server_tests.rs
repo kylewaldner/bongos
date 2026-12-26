@@ -685,3 +685,65 @@ async fn attach_concurrent_callers_are_served_one_at_a_time_in_order(cx: &mut Te
     assert_eq!(logged, vec![json!({ "text": "a" }), json!({ "text": "b" })]);
     env.server.update(cx, |server, cx| server.detach(cx));
 }
+
+#[gpui::test]
+async fn attach_input_calls_type_into_the_window_and_the_log_holds_the_text(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, base) = short_temp();
+    let (queued, queue) = smol::channel::unbounded();
+    let env = Env::start_with(cx, test_options(&base, OWN), Some(queued));
+    env.server
+        .update(cx, |server, _| crate::input::register(server));
+    let (window, seen) = crate::input::tests::open_probe(cx);
+    let window_id = window.window_id().as_u64();
+    let socket = env.socket(cx);
+    let token = env.token(cx);
+
+    // Two agents each send a call at once; every call's keys arrive together, never mixed with
+    // the other's.
+    let clients = off_thread(move || {
+        let mut clients = Vec::new();
+        for (id, text) in [(1, "aaaa"), (2, "bbbb")] {
+            let mut client = Client::connect(&socket, &token).unwrap();
+            client.initialize();
+            client.send_call(
+                id,
+                "attach_type_text",
+                json!({ "text": text, "window": window_id }),
+            );
+            clients.push(client);
+        }
+        clients
+    })
+    .await;
+    queue.recv().await.unwrap();
+    queue.recv().await.unwrap();
+    let answers = off_thread(move || {
+        clients
+            .into_iter()
+            .map(|mut client| client.receive().unwrap())
+            .collect::<Vec<_>>()
+    })
+    .await;
+    for answer in &answers {
+        assert_eq!(
+            answer["result"]["content"][0]["text"], "typed 4 characters",
+            "{answer}"
+        );
+    }
+    cx.run_until_parked();
+    let typed: String = seen.borrow().keys.concat();
+    assert!(typed == "aaaabbbb" || typed == "bbbbaaaa", "{typed}");
+
+    let logged: Vec<Value> = env
+        .log_entries(cx)
+        .into_iter()
+        .filter(|entry| entry.tool.as_deref() == Some("attach_type_text"))
+        .map(|entry| entry.arguments["text"].clone())
+        .collect();
+    assert_eq!(logged.len(), 2);
+    assert!(logged.contains(&json!("aaaa")), "{logged:?}");
+    assert!(logged.contains(&json!("bbbb")), "{logged:?}");
+    env.server.update(cx, |server, cx| server.detach(cx));
+}

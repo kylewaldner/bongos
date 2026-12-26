@@ -115,8 +115,9 @@ fn another_thread_does_not_see_the_agent_input_scope() {
 /// the other direct consumers listed here refuse a refused marker in later work. The list makes a
 /// new consumer visible so it is checked too.
 const MARKER_CONSUMERS: &[(&str, usize)] = &[
+    ("bongos_approvals/src/change_pairing.rs", 1),
     ("bongos_approvals/src/grants.rs", 2),
-    ("bongos_approvals/src/window.rs", 8),
+    ("bongos_approvals/src/window.rs", 9),
     // `RealHandoffs` holds the person's marker for a handoff and its `new` parameter.
     ("bongos_authority/src/commands.rs", 2),
     ("bongos_authority/src/flip.rs", 1),
@@ -483,4 +484,119 @@ fn every_marker_consumer_is_in_the_census() {
          refuses a refused marker (see `PersonAtKeyboard::is_refused`), then set \
          MARKER_CONSUMERS in crates/bongos_work_model/src/author_tests.rs to:\n{table}"
     );
+}
+
+mod agent_driven_windows {
+    use gpui::{
+        AnyWindowHandle, AppContext as _, Context, IntoElement, KeyDownEvent, Keystroke,
+        MouseDownEvent, MouseMoveEvent, PlatformInput, Render, TestAppContext, Window,
+    };
+
+    use crate::{AgentDrivenWindows, AgentInput, PersonAtKeyboard};
+
+    struct Blank;
+
+    impl Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+
+    fn open(cx: &mut TestAppContext) -> AnyWindowHandle {
+        cx.add_window(|_, _| Blank).into()
+    }
+
+    fn mark(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        cx.update_window(window, |_, window, cx| AgentInput::mark(window, cx))
+            .unwrap();
+    }
+
+    fn refused(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
+        cx.update_window(window, |_, window, cx| {
+            PersonAtKeyboard::from_action(window, cx).is_refused()
+        })
+        .unwrap()
+    }
+
+    fn key_press(cx: &mut TestAppContext, window: AnyWindowHandle) {
+        cx.simulate_platform_input(
+            window,
+            PlatformInput::KeyDown(KeyDownEvent {
+                keystroke: Keystroke::parse("a").unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            }),
+        );
+    }
+
+    #[gpui::test]
+    fn a_window_never_marked_is_not_agent_driven(cx: &mut TestAppContext) {
+        let window = open(cx);
+        assert!(!refused(cx, window));
+        key_press(cx, window);
+        assert!(!refused(cx, window));
+    }
+
+    #[gpui::test]
+    fn a_mark_refuses_markers_until_the_platform_delivers_a_key_or_mouse_press(
+        cx: &mut TestAppContext,
+    ) {
+        let window = open(cx);
+        mark(cx, window);
+        assert!(!AgentInput::active(), "the mark is not a scope");
+        assert!(refused(cx, window));
+
+        // A mouse move, and input dispatched directly, keep the mark.
+        cx.simulate_platform_input(window, PlatformInput::MouseMove(MouseMoveEvent::default()));
+        cx.dispatch_keystroke(window, Keystroke::parse("b").unwrap());
+        assert!(refused(cx, window));
+
+        key_press(cx, window);
+        assert!(!refused(cx, window));
+
+        // Marked again, a mouse press from the platform ends it as well.
+        mark(cx, window);
+        assert!(refused(cx, window));
+        cx.simulate_platform_input(window, PlatformInput::MouseDown(MouseDownEvent::default()));
+        assert!(!refused(cx, window));
+    }
+
+    #[gpui::test]
+    fn a_mark_is_per_window(cx: &mut TestAppContext) {
+        let marked = open(cx);
+        let other = open(cx);
+        mark(cx, marked);
+        assert!(refused(cx, marked));
+        assert!(!refused(cx, other));
+    }
+
+    #[gpui::test]
+    fn a_closed_window_s_mark_is_dropped_at_the_next_mark(cx: &mut TestAppContext) {
+        let closed = open(cx);
+        let open_window = open(cx);
+        mark(cx, closed);
+        let closed_id = closed.window_id();
+        cx.update_window(closed, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.global::<AgentDrivenWindows>().contains(closed_id)));
+
+        mark(cx, open_window);
+        cx.update(|cx| {
+            let marks = cx.global::<AgentDrivenWindows>();
+            assert!(!marks.contains(closed_id));
+            assert!(marks.contains(open_window.window_id()));
+        });
+    }
+
+    #[gpui::test]
+    fn agent_input_refuses_in_a_window_that_is_not_marked(cx: &mut TestAppContext) {
+        let window = open(cx);
+        let refused_inside = {
+            let _guard = AgentInput::scope();
+            refused(cx, window)
+        };
+        assert!(refused_inside);
+        assert!(!refused(cx, window));
+    }
 }
