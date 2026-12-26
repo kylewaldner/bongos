@@ -2,12 +2,22 @@
 use std::num::NonZeroU32;
 #[cfg(unix)]
 use std::os::fd::AsRawFd;
-use std::{borrow::Cow, io, ops::RangeInclusive, path::PathBuf, sync::Arc};
+use std::{
+    borrow::Cow,
+    io,
+    ops::RangeInclusive,
+    panic::{self, AssertUnwindSafe},
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 mod hyperlinks;
 
 use alacritty_terminal::{
-    event::{Event as AlacTermEvent, EventListener, Notify, WindowSize},
+    event::{Event as AlacTermEvent, EventListener, Notify, OnResize, WindowSize},
     event_loop::{EventLoop, Msg, Notifier},
     grid::{Dimensions, Grid, GridIterator, Row, Scroll as AlacScroll},
     index::{Boundary, Column, Direction as AlacDirection, Line, Point as AlacPoint},
@@ -21,7 +31,7 @@ use alacritty_terminal::{
         cell::{Cell as AlacCell, Flags, Hyperlink as AlacHyperlink},
         search::{Match, RegexIter, RegexSearch},
     },
-    tty,
+    tty::{self, ChildEvent, EventedPty, EventedReadWrite},
     vi_mode::{ViModeCursor, ViMotion as AlacViMotion},
     vte::ansi::{
         ClearMode, CursorShape as AlacCursorShape, CursorStyle as AlacCursorStyle,
@@ -29,7 +39,9 @@ use alacritty_terminal::{
     },
 };
 use anyhow::{Context as _, Result};
+use bongos_terminal_capture::{CaptureHandle, Scanner, Stream};
 use futures::channel::mpsc::UnboundedSender;
+use polling::{Event as PollEvent, PollMode, Poller};
 use util::paths::PathStyle;
 use vte::ansi::Handler;
 #[cfg(target_os = "windows")]
@@ -197,12 +209,134 @@ pub(super) fn new_term(
     Arc::new(FairMutex::new(term))
 }
 
-pub(super) fn spawn_event_loop(
+/// Feeds the bytes a terminal shows to its capture scanner, one chunk at a time.
+///
+/// The store's lock is held for one chunk only. A panic in the scanner is caught and turns
+/// capture off for good (the shared `disabled` flag); the bytes still reach the display.
+pub(super) struct CaptureTap {
+    scanner: Scanner,
+    store: CaptureHandle,
+    disabled: Arc<AtomicBool>,
+    /// Makes the next [`CaptureTap::feed`] panic inside the scanner's guard.
+    #[cfg(test)]
+    pub(super) panic_on_feed: bool,
+}
+
+impl CaptureTap {
+    pub(super) fn new(nonce: String, store: CaptureHandle, disabled: Arc<AtomicBool>) -> Self {
+        Self {
+            scanner: Scanner::new(nonce),
+            store,
+            disabled,
+            #[cfg(test)]
+            panic_on_feed: false,
+        }
+    }
+
+    pub(super) fn feed(&mut self, bytes: &[u8]) {
+        if bytes.is_empty() || self.disabled.load(Ordering::Acquire) {
+            return;
+        }
+        let scanner = &mut self.scanner;
+        let store = &self.store;
+        #[cfg(test)]
+        let panic_on_feed = self.panic_on_feed;
+        let fed = panic::catch_unwind(AssertUnwindSafe(|| {
+            let mut store = store.lock();
+            #[cfg(test)]
+            if panic_on_feed {
+                panic!("capture scanner test panic");
+            }
+            scanner.feed(Stream::Stdout, bytes, &mut store);
+        }));
+        if fed.is_err() {
+            self.disabled.store(true, Ordering::Release);
+        }
+    }
+}
+
+/// A PTY whose reads also go to a [`CaptureTap`]. Every read returns the inner PTY's bytes
+/// unchanged; the tap sees the same bytes, in order, before alacritty parses them. Everything
+/// else delegates to the inner PTY.
+pub(super) struct TeePty<P> {
+    inner: P,
+    tap: CaptureTap,
+}
+
+impl<P> TeePty<P> {
+    pub(super) fn new(inner: P, tap: CaptureTap) -> Self {
+        Self { inner, tap }
+    }
+}
+
+impl<P: EventedReadWrite> io::Read for TeePty<P> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let read = self.inner.reader().read(buf)?;
+        self.tap.feed(&buf[..read]);
+        Ok(read)
+    }
+}
+
+impl<P: EventedReadWrite> EventedReadWrite for TeePty<P> {
+    type Reader = Self;
+    type Writer = P::Writer;
+
+    unsafe fn register(
+        &mut self,
+        poller: &Arc<Poller>,
+        event: PollEvent,
+        mode: PollMode,
+    ) -> io::Result<()> {
+        // SAFETY: forwards the caller's guarantee. The inner PTY is owned by `self`, so its
+        // sources outlive the registration whenever `self` does.
+        unsafe { self.inner.register(poller, event, mode) }
+    }
+
+    fn reregister(
+        &mut self,
+        poller: &Arc<Poller>,
+        event: PollEvent,
+        mode: PollMode,
+    ) -> io::Result<()> {
+        self.inner.reregister(poller, event, mode)
+    }
+
+    fn deregister(&mut self, poller: &Arc<Poller>) -> io::Result<()> {
+        self.inner.deregister(poller)
+    }
+
+    fn reader(&mut self) -> &mut Self::Reader {
+        self
+    }
+
+    fn writer(&mut self) -> &mut Self::Writer {
+        self.inner.writer()
+    }
+}
+
+impl<P: EventedPty> EventedPty for TeePty<P> {
+    fn next_child_event(&mut self) -> Option<ChildEvent> {
+        self.inner.next_child_event()
+    }
+}
+
+impl<P: OnResize> OnResize for TeePty<P> {
+    fn on_resize(&mut self, window_size: WindowSize) {
+        self.inner.on_resize(window_size);
+    }
+}
+
+/// Starts alacritty's reader thread on `pty`: the plain [`AlacrittyPty`], or a [`TeePty`]
+/// around it when the terminal captures output.
+pub(super) fn spawn_event_loop<P>(
     term: Arc<AlacrittyTermLock>,
     events_tx: UnboundedSender<PtyEvent>,
-    pty: AlacrittyPty,
+    pty: P,
     drain_on_exit: bool,
-) -> Result<PtySender> {
+) -> Result<PtySender>
+where
+    P: EventedPty + OnResize + Send + 'static,
+{
     let event_loop = EventLoop::new(term, ZedListener(events_tx), pty, drain_on_exit, false)
         .context("failed to create event loop")?;
     let pty_tx = event_loop.channel();

@@ -59,6 +59,7 @@ pub struct CaptureStore {
     records: VecDeque<CommandRecord>,
     retained_bytes: usize,
     next_id: u64,
+    prompt_seen: bool,
 }
 
 impl CaptureStore {
@@ -75,6 +76,7 @@ impl CaptureStore {
             records: VecDeque::new(),
             retained_bytes: 0,
             next_id: 1,
+            prompt_seen: false,
         }
     }
 
@@ -85,7 +87,7 @@ impl CaptureStore {
     /// Applies a shell integration mark. See the crate docs for what each does.
     pub fn push_mark(&mut self, mark: Mark) {
         match mark {
-            Mark::PromptStart => {}
+            Mark::PromptStart => self.prompt_seen = true,
             Mark::CommandStart { cwd, command } => {
                 self.close_running(None);
                 self.open_record(command, cwd);
@@ -162,6 +164,12 @@ impl CaptureStore {
         self.records.is_empty()
     }
 
+    /// True once a prompt start mark was applied: the shell's integration
+    /// scripts are running. Never reset, not even by [`CaptureStore::clear`].
+    pub fn integration_active(&self) -> bool {
+        self.prompt_seen
+    }
+
     /// Retained output bytes across all records.
     pub fn output_bytes(&self) -> usize {
         self.retained_bytes
@@ -220,6 +228,7 @@ impl fmt::Debug for CaptureStore {
             .field("records", &self.records.len())
             .field("output_bytes", &self.retained_bytes)
             .field("next_id", &self.next_id)
+            .field("integration_active", &self.prompt_seen)
             .field("limits", &self.limits)
             .finish()
     }

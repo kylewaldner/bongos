@@ -14,7 +14,8 @@
 //!
 //! # Records and marks
 //!
-//! * [`Mark::PromptStart`] does not change the records.
+//! * [`Mark::PromptStart`] does not change the records; it sets
+//!   [`CaptureStore::integration_active`], which stays true from then on.
 //! * [`Mark::CommandStart`] opens a record (ids start at 1 and only increase). A
 //!   record that was still open is closed first, with no exit status.
 //! * [`Mark::OutputStart`] opens a record with an empty command line and an empty
