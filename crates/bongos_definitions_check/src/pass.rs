@@ -18,13 +18,13 @@ use bongos_hosted_model::plan::PlanError;
 use bongos_lanes::github_host::{PlanBuildError, plan_from_files};
 use bongos_pools::{NameResolver, OtherWorkflows};
 use bongos_project_repo::{
-    CheckSettings, DefinitionRuleSet, OwnedTreeFiles, TreeFiles, entry_problems_in_files,
+    CheckSettings, DefinitionRuleSet, OwnedTreeFiles, TreeFiles, entry_problems_in_tree,
 };
+use bongos_project_repo_model::Problem;
 use bongos_project_repo_model::checks::{
-    SCHEMA_CHECK, approval_policy_problems, landing_declaration_problems, schema_problems,
+    SCHEMA_CHECK, approval_policy_problems, landing_declaration_problems, layout_problems,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
-use bongos_project_repo_model::{DefinitionTree, Problem};
 use bongos_workflow::definitions::{Report as WorkflowReport, validate_project_definitions_from};
 use bongos_workflow_model::definition::AgentKind;
 use bongos_workflow_model::layers::DEFINITION_FILE;
@@ -79,7 +79,7 @@ pub fn check(files: &DefinitionFiles, facts: &MachineFacts, settings: &CheckSett
         projects: projects_hook,
         pools: pools_hook.then_some(resolver),
     };
-    workflows(&tree, &rules, facts, settings, hooks, &mut found);
+    workflows(&view, &tree, &rules, facts, settings, hooks, &mut found);
     protected(&view, &tree, facts, &mut found);
     hosted(&tree, settings, &mut found);
 
@@ -187,15 +187,19 @@ fn check_one(view: &TreeFiles, rules: &DefinitionRuleSet, found: &mut Found) {
         .chain(rules.folder_names().map(|name| format!("{name}/")))
         .collect();
     let paths = view.paths.iter().map(String::as_str);
-    let mut problems = schema_problems(paths, view.files.to_vec(), &extra);
-    if let Ok(definitions) = DefinitionTree::parse_files(view.files.iter().cloned())
-        && let Some(project) = &definitions.project
-    {
-        let amending: Vec<&str> = rules.amending_names().collect();
-        problems.extend(landing_declaration_problems(project, &amending));
-        problems.extend(approval_policy_problems(project));
+    // The task files parse once here; the layout, the declarations and the entries all read this.
+    let mut problems = layout_problems(paths, &extra);
+    match view.parse() {
+        Ok(definitions) => {
+            if let Some(project) = &definitions.project {
+                let amending: Vec<&str> = rules.amending_names().collect();
+                problems.extend(landing_declaration_problems(project, &amending));
+                problems.extend(approval_policy_problems(project));
+            }
+            problems.extend(entry_problems_in_tree(&definitions, rules));
+        }
+        Err(parse) => problems.extend(parse),
     }
-    problems.extend(entry_problems_in_files(view.files, rules));
     for problem in &problems {
         found.problem(Group::Definitions, SCHEMA_CHECK, problem);
     }
@@ -411,6 +415,7 @@ fn workflow_errors(report: &WorkflowReport) -> Vec<WorkflowError> {
 /// the ones before it are its check's. The graph's open-projects check runs only with the facts'
 /// open projects; the pools reference hook runs with the resolver of `hooks`.
 fn workflows(
+    view: &TreeFiles,
     tree: &BTreeMap<String, Vec<u8>>,
     rules: &DefinitionRuleSet,
     facts: &MachineFacts,
@@ -471,7 +476,7 @@ fn workflows(
         found.push(Group::Definitions, WORKFLOW_RULE, file, line, message);
     }
     if let Some(resolver) = &hooks.pools {
-        pool_references(&source, resolver, facts, found);
+        pool_references(view, &source, resolver, facts, found);
     }
     if let (true, Some(open)) = (hooks.projects, &facts.open_projects) {
         found.ran.insert(OPEN_PROJECTS);
@@ -500,20 +505,34 @@ fn workflows(
 /// problems are the workflow's, as validation files a hook's; one that names a workflow the
 /// resolver does not know is a machine problem, as in the tree checks.
 fn pool_references(
+    view: &TreeFiles,
     source: &TreeSource,
     resolver: &bongos_project_repo::WorkflowResolver,
     facts: &MachineFacts,
     found: &mut Found,
 ) {
+    if !source.0.contains_key(PROJECT_FILE) {
+        return;
+    }
+    // The inputs and the problems are the whole tree's, read once; each workflow takes its own.
+    let shared = resolver.clone();
+    let other = OtherWorkflows::Resolver(NameResolver::new(move |name| shared(name)));
+    let all = bongos_pools::reference_problems(&bongos_pools::read_inputs(view, other));
     for (dir, text) in workflow_files(source) {
         let Ok(definition) = bongos_workflow_model::parse(&text) else {
             continue;
         };
-        let resolver = resolver.clone();
-        let other = OtherWorkflows::Resolver(NameResolver::new(move |name| resolver(name)));
+        let label = bongos_workflow_model::hook_folder(&definition);
         let file = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/{dir}/{DEFINITION_FILE}");
-        for diagnostic in
-            bongos_pools::workflow_reference_diagnostics_over(&definition, source, other)
+        for diagnostic in all
+            .iter()
+            .filter(|problem| problem.file == label)
+            .map(|problem| bongos_workflow_model::Diagnostic {
+                node: None,
+                line: problem.line,
+                severity: Severity::Error,
+                message: problem.message.clone(),
+            })
         {
             let line = u32::try_from(diagnostic.line).ok();
             if bongos_pools::unresolved_workflow(&diagnostic.message).is_some() {

@@ -256,6 +256,14 @@ pub fn entry_problems_in_files(
     entry_problems_in(definitions.project.as_ref(), rules)
 }
 
+/// [`entry_problems_in_files`] over definitions the caller has already parsed.
+pub fn entry_problems_in_tree(
+    definitions: &DefinitionTree,
+    rules: &DefinitionRuleSet,
+) -> Vec<Problem> {
+    entry_problems_in(definitions.project.as_ref(), rules)
+}
+
 fn entry_problems_in(project: Option<&ProjectFile>, rules: &DefinitionRuleSet) -> Vec<Problem> {
     let builtins: BTreeSet<&str> = BUILTIN_CHECKS.into_iter().collect();
     let amending: BTreeSet<&str> = rules.amending_names().collect();

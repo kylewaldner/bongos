@@ -17,4 +17,10 @@ mod git_load_tests;
 #[cfg(test)]
 mod pass_tests;
 #[cfg(test)]
+mod perf_tests;
+#[cfg(test)]
+mod read_count_tests;
+#[cfg(test)]
+mod test_trees;
+#[cfg(test)]
 mod tests;
