@@ -3234,6 +3234,7 @@ dependencies = [
  "bongos_hosted_model",
  "bongos_lanes_model",
  "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools_model",
  "bongos_project_profile_model",
  "bongos_project_repo",
