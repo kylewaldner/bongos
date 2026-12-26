@@ -29,7 +29,8 @@ fn attach_requested_follows_the_flag_and_the_switch() {
     assert!(attach_requested(true, None));
     assert!(attach_requested(true, on));
     assert!(!attach_requested(false, None));
-    assert_eq!(attach_requested(false, on), ATTACH_ENV_ON);
+    assert!(ATTACH_ENV_ON);
+    assert!(attach_requested(false, on));
     assert!(!attach_requested(false, Some(OsStr::new("true"))));
     assert_eq!(AttachMode::from_requested(true), AttachMode::On);
     assert_eq!(AttachMode::from_requested(false), AttachMode::Off);

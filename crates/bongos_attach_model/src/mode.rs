@@ -3,8 +3,8 @@ use std::ffi::OsStr;
 /// The environment variable that can request attach.
 pub const ATTACH_ENV: &str = "BONGOS_AGENT_ATTACH";
 
-/// Whether the environment variable is honored. Off: only the command line flag turns attach on.
-pub const ATTACH_ENV_ON: bool = false;
+/// Whether the environment variable is honored. On: the variable set to exactly `1` attaches.
+pub const ATTACH_ENV_ON: bool = true;
 
 /// True only when the value is exactly `1`.
 pub fn env_value_is_on(env: Option<&OsStr>) -> bool {

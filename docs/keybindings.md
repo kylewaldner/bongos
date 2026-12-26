@@ -16,6 +16,14 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `artifact::Share` (`w u`) | `ctrl-c w u` / `ctrl-c w u` | `ctrl-k b w u`, `space w u` / `cmd-k b w u`, `space w u` | `ctrl-k b w u` / `cmd-k b w u` |
 | `artifact::ShareAll` (`w shift-u`) | `ctrl-c w shift-u` / `ctrl-c w shift-u` | `ctrl-k b w shift-u`, `space w shift-u` / `cmd-k b w shift-u`, `space w shift-u` | `ctrl-k b w shift-u` / `cmd-k b w shift-u` |
 
+## attach
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `attach::DetachAgents` (`m a d`) | `ctrl-c m a d` / `ctrl-c m a d` | `ctrl-k b m a d`, `space m a d` / `cmd-k b m a d`, `space m a d` | `ctrl-k b m a d` / `cmd-k b m a d` |
+| `attach::ShowLog` (`m a l`) | `ctrl-c m a l` / `ctrl-c m a l` | `ctrl-k b m a l`, `space m a l` / `cmd-k b m a l`, `space m a l` | `ctrl-k b m a l` / `cmd-k b m a l` |
+| `attach::ShowSetup` (`m a s`) | `ctrl-c m a s` / `ctrl-c m a s` | `ctrl-k b m a s`, `space m a s` / `cmd-k b m a s`, `space m a s` | `ctrl-k b m a s` / `cmd-k b m a s` |
+
 ## buffer
 
 | Command | Emacs | Vim | VS Code |

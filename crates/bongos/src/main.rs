@@ -1904,10 +1904,8 @@ struct Args {
     #[arg(long, hide = true)]
     mcp_bridge: bool,
 
-    /// Start an app an agent can attach to. Everything on screen, including secrets, reaches the
-    /// agent and through it the model provider.
     #[cfg(not(target_os = "windows"))]
-    #[arg(long, hide = true)]
+    #[arg(long, help = bongos_attach_model::HELP)]
     agent_attach: bool,
 
     /// Relays an agent's attach stdio to the IDE; an app that is not attachable says so and exits.
@@ -2417,9 +2415,12 @@ mod attach_arg_tests {
     }
 
     #[test]
-    fn variable_alone_gives_off() {
+    fn variable_alone_gives_on() {
         let env = std::ffi::OsString::from("1");
         let mode = AttachMode::from_requested(attach_requested(false, Some(env.as_os_str())));
+        assert_eq!(mode, AttachMode::On);
+        let other = std::ffi::OsString::from("true");
+        let mode = AttachMode::from_requested(attach_requested(false, Some(other.as_os_str())));
         assert_eq!(mode, AttachMode::Off);
     }
 
