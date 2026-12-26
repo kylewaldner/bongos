@@ -1,14 +1,14 @@
 //! Tests of file buffers on the live buffer registry.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
-use bongos_buffers_core::live::{self, BufferRow};
-use bongos_buffers_model::{KillCheck, ModeName, RestoreRecord};
+use bongos_buffers_core::live::{self, BufferRow, LiveBuffersEvent};
+use bongos_buffers_model::{KillCheck, Location, ModeName, RestoreRecord};
 use bongos_window::actions::MoveBufferToPane;
 use editor::{Editor, MultiBuffer, MultiBufferOffset, PathKey, SelectionEffects};
 use gpui::{
-    AppContext as _, BorrowAppContext as _, Entity, TestAppContext, VisualContext as _,
-    VisualTestContext,
+    AppContext as _, BorrowAppContext as _, Entity, Subscription, TestAppContext,
+    VisualContext as _, VisualTestContext,
 };
 use language::{Buffer, Capability, Language, LanguageConfig, LanguageMatcher, Point};
 use project::Project;
@@ -52,7 +52,12 @@ async fn setup(cx: &mut TestAppContext) -> World {
         .as_fake()
         .insert_tree(
             "/root",
-            json!({ "a.kt": "fun a() {}\n", "b.kt": "fun b() {}\n", "notes.dat": "notes\n" }),
+            json!({
+                "a.kt": "fun a() {}\n",
+                "b.kt": "fun b() {}\n",
+                "notes.dat": "notes\n",
+                "sub": { "c.kt": "fun c() {}\n" },
+            }),
         )
         .await;
     let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
@@ -322,4 +327,57 @@ async fn the_restore_record_carries_the_unsaved_text(cx: &mut TestAppContext) {
         }
         other => panic!("expected a file record, got {other:?}"),
     }
+}
+
+/// Collects the events of the registry until the returned subscription is dropped.
+fn collect_events(world: &mut World) -> (Rc<RefCell<Vec<LiveBuffersEvent>>>, Option<Subscription>) {
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let subscription = world
+        .cx
+        .update(|_, cx| live::subscribe(cx, move |event, _| sink.borrow_mut().push(*event)));
+    (events, subscription)
+}
+
+#[gpui::test]
+async fn dirtying_a_file_emits_exactly_one_updated_and_no_changed(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let editor = world.open("a.kt").await;
+    let id = world.rows()[0].id;
+    let buffer = world.buffer_of(&editor);
+    let (events, _subscription) = collect_events(&mut world);
+
+    buffer.update(&mut world.cx, |buffer, cx| {
+        buffer.edit([(0..0, "// x\n")], None, cx)
+    });
+    world.cx.run_until_parked();
+
+    assert!(world.rows()[0].dirty);
+    assert_eq!(*events.borrow(), [LiveBuffersEvent::Updated(id)]);
+
+    // Another edit of a buffer that is modified already changes no fact of its row.
+    events.borrow_mut().clear();
+    buffer.update(&mut world.cx, |buffer, cx| {
+        buffer.edit([(0..0, "// y\n")], None, cx)
+    });
+    world.cx.run_until_parked();
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+}
+
+#[gpui::test]
+async fn a_file_row_has_its_project_relative_and_absolute_location(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    world.open("a.kt").await;
+    world.open("sub/c.kt").await;
+
+    let locations: Vec<_> = world.rows().into_iter().map(|row| row.location).collect();
+
+    assert!(locations.contains(&Location::File {
+        relative: "a.kt".into(),
+        absolute: Some(PathBuf::from("/root/a.kt")),
+    }));
+    assert!(locations.contains(&Location::File {
+        relative: "sub/c.kt".into(),
+        absolute: Some(PathBuf::from("/root/sub/c.kt")),
+    }));
 }

@@ -21,7 +21,7 @@
 
 use std::rc::Rc;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_model::{Answer, BufferId, KillCheck, KillPlan, KillPrompt, ShowRule, names};
 use bongos_minibuffer::{ReadKey, read_key, yes_or_no};
@@ -30,10 +30,11 @@ use gpui::{
     Action as _, AnyWindowHandle, App, AsyncApp, Context, Entity, EntityId, Task, WeakEntity,
     Window,
 };
-use workspace::{CloseActiveItem, Pane, SaveIntent, Workspace, item::SaveOptions};
+use workspace::{CloseActiveItem, Pane, SaveIntent, Workspace};
 
 use crate::actions::KillBuffer;
 use crate::registry::{Origin, ScratchBuffers};
+use crate::save::save_buffer;
 
 /// The minibuffer host of the kill questions.
 pub const HOST: &str = "kill_buffer";
@@ -175,7 +176,7 @@ async fn finish(
 ) {
     loop {
         if save_first {
-            if !save(id, window, cx).await {
+            if !save(id, workspace, window, cx).await {
                 return;
             }
             answered = KillCheck::Clean;
@@ -258,7 +259,7 @@ async fn ask(
 }
 
 /// Echoes `text` as an error in `window`, or logs it when the window is gone.
-fn echo_error(window: AnyWindowHandle, text: String, cx: &mut App) {
+pub(crate) fn echo_error(window: AnyWindowHandle, text: String, cx: &mut App) {
     let shown = window
         .update(cx, |_, window, cx| {
             bongos_minibuffer::error(window, cx, text.clone())
@@ -269,41 +270,23 @@ fn echo_error(window: AnyWindowHandle, text: String, cx: &mut App) {
     }
 }
 
-/// Saves buffer `id` through one of its views, the invoking window's first. Returns whether it
+/// Saves buffer `id` (see [`save_buffer`]), the invoking window's view first. Returns whether it
 /// saved; otherwise echoes why it is kept. A buffer gone already is not saved.
-async fn save(id: BufferId, invoking: AnyWindowHandle, cx: &mut AsyncApp) -> bool {
-    let Some((name, saving)) = cx.update(|cx| {
-        let name = name_of(id, cx)?;
-        let views = live::views_of(id, cx);
-        let view = views
-            .iter()
-            .find(|(window, _, _)| *window == invoking)
-            .or_else(|| views.first());
-        let saving = view.and_then(|(window, workspace, item)| {
-            let project = LiveBuffers::global(cx)
-                .and_then(|registry| registry.read(cx).project(id))
-                .and_then(|project| project.upgrade())
-                .or_else(|| Some(workspace.upgrade()?.read(cx).project().clone()))?;
-            window
-                .update(cx, |_, window, cx| {
-                    item.save(SaveOptions::default(), project, window, cx)
-                })
-                .ok()
-        });
-        Some((name, saving))
-    }) else {
-        return false;
-    };
-    let saved = match saving {
-        Some(saving) => saving.await,
-        None => Err(anyhow!("no view to save it from")),
-    };
-    match saved {
-        Ok(()) => true,
-        Err(error) => {
-            cx.update(|cx| echo_error(invoking, format!("Could not save {name}: {error:#}"), cx));
-            false
-        }
+async fn save(
+    id: BufferId,
+    workspace: &WeakEntity<Workspace>,
+    invoking: AnyWindowHandle,
+    cx: &mut AsyncApp,
+) -> bool {
+    let saving = cx.update(|cx| {
+        let workspace = workspace.upgrade()?;
+        invoking
+            .update(cx, |_, window, cx| save_buffer(id, &workspace, window, cx))
+            .ok()
+    });
+    match saving {
+        Some(saving) => saving.await.unwrap_or(false),
+        None => false,
     }
 }
 

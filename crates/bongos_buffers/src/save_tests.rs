@@ -2,10 +2,13 @@
 
 use std::{cell::RefCell, path::Path, rc::Rc, sync::Arc};
 
+use anyhow::Result;
+use bongos_buffers_core::live;
+use bongos_buffers_model::BufferId;
 use bongos_minibuffer::SessionView;
 use editor::Editor;
 use gpui::{
-    Action, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, KeyBinding,
+    Action, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, KeyBinding, Task,
     TestAppContext, VisualTestContext, WindowHandle,
 };
 use language::{Buffer, Language, LanguageConfig, LanguageMatcher};
@@ -22,7 +25,7 @@ use crate::actions::Scratch;
 use crate::registry::{ScratchAddon, ScratchBuffers};
 use crate::save::{
     OTHER_PROJECT_MESSAGE, OVERWRITE_HOST, WRITE_FILE_HOST, missing_directory_message,
-    prompt_for_path,
+    prompt_for_path, save_buffer, set_scratch_save_handler,
 };
 
 struct World {
@@ -36,6 +39,11 @@ struct World {
 /// scratch buffers on, `ctrl-x ctrl-s` bound to save and `ctrl-x ctrl-w` to save as. Messages of
 /// the echo area are collected.
 async fn setup(cx: &mut TestAppContext) -> World {
+    setup_with(cx, &["/root".as_ref()]).await
+}
+
+/// [`setup`] with `roots` as the worktrees of the project.
+async fn setup_with(cx: &mut TestAppContext, roots: &[&Path]) -> World {
     let params = cx.update(|cx| {
         let params = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -44,6 +52,7 @@ async fn setup(cx: &mut TestAppContext) -> World {
         bongos_minibuffer::init(cx);
         bongos_emacs::init(cx);
         bongos_navigation::init(cx);
+        bongos_buffers_core::init(cx);
         crate::init(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-x ctrl-s", workspace::Save { save_intent: None }, None),
@@ -69,7 +78,7 @@ async fn setup(cx: &mut TestAppContext) -> World {
         .as_fake()
         .insert_tree("/root", json!({ "notes.txt": "notes\n", "sub": {} }))
         .await;
-    let project = Project::test(params.fs.clone(), ["/root".as_ref()], cx).await;
+    let project = Project::test(params.fs.clone(), roots.iter().copied(), cx).await;
     project.read_with(cx, |project, _| {
         project.languages().add(Arc::new(Language::new(
             LanguageConfig {
@@ -200,6 +209,20 @@ impl World {
             .update(|window, cx| window.focus(&editor.focus_handle(cx), cx));
         self.cx.run_until_parked();
         editor
+    }
+
+    /// The entry of the buffer `editor` shows.
+    fn id_of(&mut self, editor: &Entity<Editor>) -> BufferId {
+        let buffer = self.buffer_of(editor);
+        self.cx
+            .read(|cx| crate::kinds::registry_id_of(&buffer, cx))
+            .expect("the buffer is in the live registry")
+    }
+
+    fn save_buffer(&mut self, id: BufferId) -> Task<Result<bool>> {
+        let workspace = self.workspace.clone();
+        self.cx
+            .update(|window, cx| save_buffer(id, &workspace, window, cx))
     }
 
     async fn file(&self, path: &str) -> Option<String> {
@@ -496,4 +519,194 @@ async fn a_failed_write_keeps_the_scratch_buffer_and_says_why(cx: &mut TestAppCo
     assert!(!world.cx.has_pending_prompt(), "no dialog");
     world.assert_still_scratch(&editor, "draft");
     assert_eq!(world.titles(), ["*scratch*"]);
+}
+
+#[gpui::test]
+async fn save_buffer_of_a_scratch_asks_for_the_name_and_writes_the_file(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let editor = world.scratch_with("fun main() {}\n");
+    let id = world.id_of(&editor);
+
+    let saving = world.save_buffer(id);
+    world.cx.run_until_parked();
+    assert!(world.prompt_open(), "the minibuffer asks for the file");
+    world.answer("Main.kt");
+
+    assert!(saving.await.expect("the save ends"));
+    assert_eq!(
+        world.file("/root/Main.kt").await.as_deref(),
+        Some("fun main() {}\n")
+    );
+    assert!(!world.prompt_open());
+    assert!(world.messages().is_empty());
+}
+
+#[gpui::test]
+async fn the_first_save_of_a_scratch_without_a_project_asks_with_the_home_directory(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup_with(cx, &[]).await;
+    let editor = world.scratch_with("draft");
+    let id = world.id_of(&editor);
+
+    let saving = world.save_buffer(id);
+    world.cx.run_until_parked();
+    assert!(world.prompt_open());
+    // The home directory is not in the test file system, so accepting the default names it.
+    world.run(minibuffer::Confirm);
+
+    assert!(!saving.await.expect("the save ends"));
+    assert_eq!(
+        world.messages(),
+        [missing_directory_message(util::paths::home_dir())]
+    );
+    world.assert_still_scratch(&editor, "draft");
+}
+
+#[gpui::test]
+async fn a_cancelled_save_of_a_scratch_is_not_saved_and_leaves_nothing_pending(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(cx).await;
+    let editor = world.scratch_with("draft");
+    let id = world.id_of(&editor);
+    let saving = world.save_buffer(id);
+    world.cx.run_until_parked();
+    assert!(world.prompt_open());
+
+    world.run(minibuffer::Cancel);
+
+    assert!(!saving.await.expect("the save ends"));
+    world.assert_still_scratch(&editor, "draft");
+    assert!(world.messages().is_empty());
+    // Nothing is pending: a new save asks again, and its answer is not the old cancel.
+    let again = world.save_buffer(id);
+    world.cx.run_until_parked();
+    assert!(world.prompt_open(), "a new save asks again");
+    world.answer("Again.txt");
+    assert!(again.await.expect("the save ends"));
+    assert_eq!(
+        world.file("/root/Again.txt").await.as_deref(),
+        Some("draft\n")
+    );
+}
+
+#[gpui::test]
+async fn a_failed_write_is_echoed_and_the_scratch_is_kept(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let editor = world.scratch_with("draft");
+    let id = world.id_of(&editor);
+    let saving = world.save_buffer(id);
+    world.cx.run_until_parked();
+
+    // A directory cannot be written as a file.
+    world.answer("/root/sub");
+
+    assert!(!saving.await.expect("the save ends"));
+    let messages = world.messages();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    assert!(
+        messages[0].starts_with("Could not save *scratch*:"),
+        "{messages:?}"
+    );
+    world.assert_still_scratch(&editor, "draft");
+}
+
+#[gpui::test]
+async fn a_second_save_of_the_same_buffer_waits_for_the_first_and_asks_nothing_more(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(cx).await;
+    let editor = world.scratch_with("draft");
+    let id = world.id_of(&editor);
+    let first = world.save_buffer(id);
+    world.cx.run_until_parked();
+    assert!(world.prompt_open());
+
+    let second = world.save_buffer(id);
+    world.cx.run_until_parked();
+    assert!(world.prompt_open(), "the first question is still open");
+
+    world.answer("Once.txt");
+
+    assert!(first.await.expect("the first save ends"));
+    assert!(second.await.expect("the second save ends"));
+    assert!(!world.prompt_open(), "no second question was asked");
+    assert_eq!(
+        world.file("/root/Once.txt").await.as_deref(),
+        Some("draft\n")
+    );
+}
+
+#[gpui::test]
+async fn a_scratch_that_goes_to_a_note_counts_as_saved(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    world.cx.update(|_, cx| {
+        set_scratch_save_handler(
+            Rc::new(|request, _, cx| {
+                // The note takes the text: nothing for the pane to write, and the scratch is gone.
+                request.reply.send(None);
+                ScratchBuffers::kill(&request.name, cx);
+            }),
+            cx,
+        );
+    });
+    let editor = world.scratch_with("a thought");
+    let id = world.id_of(&editor);
+
+    let saving = world.save_buffer(id);
+    world.cx.run_until_parked();
+
+    assert!(!world.prompt_open(), "the handler asks nothing");
+    assert!(saving.await.expect("the save ends"));
+    assert!(world.names().is_empty());
+    assert!(world.cx.read(|cx| live::row(id, cx)).is_none());
+}
+
+#[gpui::test]
+async fn save_buffer_of_a_file_saves_it_with_no_question(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let path = world
+        .cx
+        .read(|cx| {
+            world
+                .workspace
+                .read(cx)
+                .project()
+                .read(cx)
+                .find_project_path("/root/notes.txt", cx)
+        })
+        .expect("notes.txt is in the worktree");
+    let open = world
+        .workspace
+        .update_in(&mut world.cx, |workspace, window, cx| {
+            workspace.open_path(path, None, true, window, cx)
+        });
+    open.await.expect("the file opens");
+    world.cx.run_until_parked();
+    world.insert("more ");
+    let editor = world.active_editor();
+    let id = world.id_of(&editor);
+
+    let saving = world.save_buffer(id);
+    world.cx.run_until_parked();
+
+    assert!(saving.await.expect("the save ends"));
+    assert!(!world.prompt_open());
+    assert!(!world.cx.did_prompt_for_new_path());
+    assert!(!world.cx.has_pending_prompt());
+    assert_eq!(
+        world.file("/root/notes.txt").await.as_deref(),
+        Some("more notes\n")
+    );
+    assert!(world.messages().is_empty());
+}
+
+#[gpui::test]
+async fn save_buffer_of_a_buffer_that_is_gone_is_not_saved(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let saving = world.save_buffer(BufferId::new(999));
+    world.cx.run_until_parked();
+    assert!(!saving.await.expect("the save ends"));
+    assert!(!world.prompt_open());
 }
