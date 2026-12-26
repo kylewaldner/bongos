@@ -1,6 +1,7 @@
 //! Reading the files a node declares from a branch's worktree.
 
-use std::fs::File;
+use std::collections::VecDeque;
+use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -40,14 +41,31 @@ fn collect_one(root: &Path, decl: &FileDecl) -> Result<CollectedFile, String> {
         Err(Failure::Io(error)) => return Err(unreadable(error)),
     };
 
-    let file = match File::open(&resolved) {
+    // Check the kind before opening: opening a named pipe would block until a writer comes.
+    let before = match fs::metadata(&resolved) {
+        Ok(metadata) => metadata,
+        Err(error) if is_missing(&error) => return missing(decl),
+        Err(error) => return Err(unreadable(error)),
+    };
+    if !before.is_file() {
+        return Err(format!("{name}: {path} is not a regular file"));
+    }
+    let file = match open(&resolved) {
         Ok(file) => file,
-        Err(error) if error.kind() == ErrorKind::NotFound => return missing(decl),
+        Err(error) if is_missing(&error) => return missing(decl),
         Err(error) => return Err(unreadable(error)),
     };
     let metadata = file.metadata().map_err(unreadable)?;
     if !metadata.is_file() {
         return Err(format!("{name}: {path} is not a regular file"));
+    }
+    // The path could have been swapped between the checks and the open: confirm the open file
+    // is the one that was checked, and that it is still inside the worktree.
+    if !same_file(&before, &metadata) {
+        return Err(format!("{name}: {path} changed while it was being read"));
+    }
+    if !opened_inside(&file, root) {
+        return Err(format!("{name}: {path} leaves the worktree"));
     }
 
     let limit = decl.limit();
@@ -79,6 +97,61 @@ fn collect_one(root: &Path, decl: &FileDecl) -> Result<CollectedFile, String> {
         sha256,
         text: Some(text),
     })
+}
+
+/// Opens for reading without blocking, so a file swapped for a named pipe after the kind check
+/// cannot hang the call.
+#[cfg(unix)]
+fn open(path: &Path) -> std::io::Result<File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
+#[cfg(not(unix))]
+fn open(path: &Path) -> std::io::Result<File> {
+    File::open(path)
+}
+
+#[cfg(unix)]
+fn same_file(before: &fs::Metadata, after: &fs::Metadata) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    before.dev() == after.dev() && before.ino() == after.ino()
+}
+
+#[cfg(not(unix))]
+fn same_file(_before: &fs::Metadata, _after: &fs::Metadata) -> bool {
+    true
+}
+
+/// Whether the kernel's own name for the open file is inside `root`. When that name cannot be
+/// read, the device and inode check stands alone.
+#[cfg(target_os = "linux")]
+fn opened_inside(file: &File, root: &Path) -> bool {
+    use std::os::fd::AsRawFd;
+    match fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())) {
+        Ok(target) => target.starts_with(root),
+        Err(_) => true,
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn opened_inside(_file: &File, _root: &Path) -> bool {
+    true
+}
+
+/// Not found, or a component of the path is a file rather than a folder.
+fn is_missing(error: &std::io::Error) -> bool {
+    if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+        return true;
+    }
+    #[cfg(unix)]
+    if error.raw_os_error() == Some(libc::ENOTDIR) {
+        return true;
+    }
+    false
 }
 
 fn missing(decl: &FileDecl) -> Result<CollectedFile, String> {
@@ -115,38 +188,74 @@ fn resolve(root: &Path, path: &str) -> Result<Resolved, Failure> {
                 Err(Failure::Outside)
             };
         }
-        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) if is_missing(&error) => {}
         Err(error) => return Err(Failure::Io(error)),
     }
 
     // Nothing is there. Still refuse a path that would be outside the worktree if it existed:
-    // check the deepest folder that does exist.
-    let normal = normalize(&joined);
-    let mut probe = normal.as_path();
-    while !probe.exists() {
-        match probe.parent() {
-            Some(parent) => probe = parent,
-            None => return Err(Failure::Outside),
-        }
-    }
-    let canonical = probe.canonicalize().map_err(Failure::Io)?;
-    if canonical.starts_with(root) {
+    // walk it the way the system would, following every link that exists (so `link/..` is the
+    // parent of the link's target), and treat only what follows the first absent name lexically.
+    let landing = walk(root, Path::new(path)).map_err(Failure::Io)?;
+    if landing.starts_with(root) {
         Ok(Resolved::Missing)
     } else {
         Err(Failure::Outside)
     }
 }
 
-fn normalize(path: &Path) -> PathBuf {
-    let mut out = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                out.pop();
+/// The most links one walk follows before it gives up, as Linux does.
+const MAX_LINKS: usize = 40;
+
+/// Where `path`, taken from `root`, would land: existing names resolved through their links, and
+/// the rest, from the first name that does not exist (or sits under a file), applied lexically.
+fn walk(root: &Path, path: &Path) -> std::io::Result<PathBuf> {
+    let mut current = root.to_path_buf();
+    let mut pending: VecDeque<PathBuf> = components(path);
+    let mut links = 0;
+    let mut absent = false;
+    while let Some(part) = pending.pop_front() {
+        match part.components().next() {
+            Some(Component::Prefix(_) | Component::RootDir) => current.push(&part),
+            Some(Component::CurDir) | None => {}
+            Some(Component::ParentDir) => {
+                current.pop();
             }
-            Component::CurDir => {}
-            other => out.push(other.as_os_str()),
+            Some(Component::Normal(_)) => {
+                let candidate = current.join(&part);
+                if absent {
+                    current = candidate;
+                    continue;
+                }
+                match fs::symlink_metadata(&candidate) {
+                    Ok(metadata) if metadata.file_type().is_symlink() => {
+                        links += 1;
+                        if links > MAX_LINKS {
+                            return Err(std::io::Error::other("too many levels of links"));
+                        }
+                        let target = fs::read_link(&candidate)?;
+                        for (index, piece) in components(&target).into_iter().enumerate() {
+                            pending.insert(index, piece);
+                        }
+                    }
+                    Ok(metadata) => {
+                        // A name under a file cannot exist: the rest is absent.
+                        absent = !metadata.is_dir();
+                        current = candidate;
+                    }
+                    Err(error) if is_missing(&error) => {
+                        absent = true;
+                        current = candidate;
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
         }
     }
-    out
+    Ok(current)
+}
+
+fn components(path: &Path) -> VecDeque<PathBuf> {
+    path.components()
+        .map(|component| PathBuf::from(component.as_os_str()))
+        .collect()
 }

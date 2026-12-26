@@ -192,6 +192,52 @@ fn branch_files_treats_a_dangling_link_as_missing() {
     assert!(got[0].missing);
 }
 
+#[cfg(unix)]
+#[test]
+fn branch_files_fails_a_named_pipe_without_blocking() {
+    let dir = tempfile::tempdir().unwrap();
+    let pipe = dir.path().join("pipe");
+    let c_path = std::ffi::CString::new(pipe.as_os_str().as_encoded_bytes()).unwrap();
+    // SAFETY: `c_path` is a valid NUL-terminated path that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(c_path.as_ptr(), 0o600) }, 0);
+    let error = collect(dir.path(), &[decl("a", "pipe")]).unwrap_err();
+    assert_eq!(error, "a: pipe is not a regular file");
+}
+
+#[cfg(unix)]
+#[test]
+fn branch_files_fails_a_missing_path_through_a_link_and_dot_dot_to_outside() {
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("work");
+    let elsewhere = outer.path().join("elsewhere");
+    fs::create_dir_all(&root).unwrap();
+    fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, root.join("link")).unwrap();
+    let error = collect(&root, &[optional("a", "link/../x")]).unwrap_err();
+    assert_eq!(error, "a: link/../x leaves the worktree");
+}
+
+#[cfg(unix)]
+#[test]
+fn branch_files_fails_a_dangling_link_to_outside() {
+    let outer = tempfile::tempdir().unwrap();
+    let root = outer.path().join("work");
+    fs::create_dir_all(&root).unwrap();
+    std::os::unix::fs::symlink(outer.path().join("gone.txt"), root.join("link.txt")).unwrap();
+    let error = collect(&root, &[optional("a", "link.txt")]).unwrap_err();
+    assert_eq!(error, "a: link.txt leaves the worktree");
+}
+
+#[test]
+fn branch_files_treats_a_path_under_a_file_as_missing() {
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), "a.txt", b"a");
+    let got = collect(dir.path(), &[optional("a", "a.txt/b")]).unwrap();
+    assert!(got[0].missing);
+    let error = collect(dir.path(), &[decl("a", "a.txt/b")]).unwrap_err();
+    assert_eq!(error, "a: a.txt/b is missing and not marked optional");
+}
+
 #[test]
 fn branch_files_returns_one_report_per_declaration_in_order() {
     let dir = tempfile::tempdir().unwrap();
