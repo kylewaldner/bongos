@@ -5782,7 +5782,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
-    fn toolbar_section() -> [SettingsPageItem; 6] {
+    fn toolbar_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Toolbar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -5830,31 +5830,6 @@ fn editor_page() -> SettingsPage {
                             .toolbar
                             .get_or_insert_default()
                             .quick_actions = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Selections Menu",
-                description: "Show the selections menu in the editor toolbar.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("toolbar.selections_menu"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .as_ref()?
-                            .selections_menu
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .get_or_insert_default()
-                            .selections_menu = value;
                     },
                 }),
                 metadata: None,
@@ -7284,16 +7259,19 @@ fn window_and_layout_page() -> SettingsPage {
                 description: "Show the project search button in the status bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
-                    json_path: Some("search.button"),
+                    json_path: Some("status_bar.project_search_button"),
                     pick: |settings_content| {
-                        settings_content.editor.search.as_ref()?.button.as_ref()
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .project_search_button
+                            .as_ref()
                     },
                     write: |settings_content, value, _| {
                         settings_content
-                            .editor
-                            .search
+                            .status_bar
                             .get_or_insert_default()
-                            .button = value;
+                            .project_search_button = value;
                     },
                 }),
                 metadata: None,

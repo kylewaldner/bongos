@@ -104,6 +104,8 @@ mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
 #[cfg(test)]
+mod selection_actions_tests;
+#[cfg(test)]
 mod server_keymap_tests;
 #[cfg(test)]
 mod server_restore_tests;
