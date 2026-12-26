@@ -439,3 +439,129 @@ async fn query_replace_over_an_open_bar_keeps_the_query(cx: &mut TestAppContext)
     assert_eq!(h.query(), "foo");
     assert_eq!(h.bar_count(), 1);
 }
+
+impl Harness {
+    fn text(&mut self) -> String {
+        self.editor
+            .update(&mut self.cx, |editor, cx| editor.text(cx))
+    }
+
+    fn undo(&mut self) {
+        self.editor.update_in(&mut self.cx, |editor, window, cx| {
+            editor.undo(&editor::actions::Undo, window, cx)
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn group_open(&mut self) -> bool {
+        self.editor
+            .read_with(&self.cx, |editor, _| editor.search_replace_group_open())
+    }
+
+    /// Opens the replace row on the `foo` at the start with `x` as the replacement.
+    fn replace_foo_with_x(&mut self) {
+        self.select(vec![0..3]);
+        self.press(QueryReplace);
+        assert!(self.replace_row());
+        assert_eq!(self.query(), "foo");
+        self.bar
+            .update(&mut self.cx, |bar, cx| bar.set_replacement(Some("x"), cx));
+        assert!(self.group_open());
+    }
+
+    fn replace_next(&mut self) {
+        self.press(search::ReplaceNext);
+    }
+
+    /// An edit made outside the search: `!` appended as its own transaction.
+    fn outside_edit(&mut self) {
+        self.editor.update_in(&mut self.cx, |editor, window, cx| {
+            editor.finalize_last_transaction(cx);
+            let end = editor.buffer().read(cx).len(cx);
+            editor.transact(window, cx, |editor, _, cx| {
+                editor.edit([(end..end, "!")], cx)
+            });
+            editor.finalize_last_transaction(cx);
+        });
+        self.cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn replace_all_from_the_row_is_one_undo_step(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.replace_foo_with_x();
+    h.bar.update_in(&mut h.cx, |bar, window, cx| {
+        bar.replace_all(&search::ReplaceAll, window, cx)
+    });
+    h.cx.run_until_parked();
+    assert_eq!(h.text(), "x bar x bar x");
+    h.dismiss();
+    assert!(!h.group_open());
+    h.undo();
+    assert_eq!(h.text(), TEXT);
+}
+
+#[gpui::test]
+async fn three_replace_next_are_one_undo_step(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.replace_foo_with_x();
+    for _ in 0..3 {
+        h.replace_next();
+    }
+    assert_eq!(h.text(), "x bar x bar x");
+    h.dismiss();
+    h.undo();
+    assert_eq!(h.text(), TEXT, "one undo restores all three");
+}
+
+#[gpui::test]
+async fn the_group_closes_on_dismiss_row_close_and_query_change(cx: &mut TestAppContext) {
+    let closes: [fn(&mut Harness); 3] = [
+        |h| h.dismiss(),
+        |h| h.press(search::ToggleReplace),
+        |h| {
+            h.bar.update_in(&mut h.cx, |bar, window, cx| {
+                drop(bar.search("bar", None, true, window, cx))
+            });
+            h.cx.run_until_parked();
+        },
+    ];
+    let mut h = text_harness(TEXT, cx).await;
+    for (case, close) in closes.into_iter().enumerate() {
+        if h.open() {
+            h.dismiss();
+        }
+        h.replace_foo_with_x();
+        h.replace_next();
+        h.replace_next();
+        assert_eq!(h.text(), "x bar x bar foo", "case {case}");
+        close(&mut h);
+        assert!(!h.group_open(), "case {case}: the group closed");
+        h.undo();
+        assert_eq!(h.text(), TEXT, "case {case}: one undo restores both");
+    }
+}
+
+#[gpui::test]
+async fn an_outside_edit_between_replacements_stays_its_own_undo_step(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.replace_foo_with_x();
+    h.replace_next();
+    h.outside_edit();
+    h.replace_next();
+    assert_eq!(h.text(), "x bar x bar foo!");
+    h.dismiss();
+    h.undo();
+    assert_eq!(
+        h.text(),
+        "x bar x bar foo",
+        "the first undo reverts the outside edit"
+    );
+    h.undo();
+    assert_eq!(
+        h.text(),
+        "foo bar foo bar foo",
+        "the second reverts both replacements"
+    );
+}

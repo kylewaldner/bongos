@@ -1,14 +1,16 @@
 //! The interactive face of the Emacs search commands: with `search.style` set to `interactive`,
 //! `C-s`, `C-r`, `C-M-s` and `C-M-r` open the buffer search bar instead of the bare search.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use bongos_isearch::actions::{Backward, BackwardRegexp, Forward, ForwardRegexp};
 use bongos_isearch::seams::{Face, SearchRequest, face, set_interactive_face};
 use bongos_isearch_model::{CaseMode, Direction as RequestDirection};
 use bongos_query_replace::actions::{QueryReplace, QueryReplaceRegexp};
+use bongos_query_replace::edits::merge_group;
 use editor::{Editor, SelectionEffects};
-use gpui::{Action, App, Entity, Window};
+use gpui::{Action, App, Entity, EntityId, Global, Subscription, WeakEntity, Window};
 use multi_buffer::ToOffset as _;
 use search::SearchOptions;
 use search::buffer_search::{BarState, BufferSearchBar};
@@ -49,6 +51,76 @@ fn bar_of(editor: &Entity<Editor>, cx: &App) -> Option<Entity<BufferSearchBar>> 
         .toolbar()
         .read(cx)
         .item_of_type::<BufferSearchBar>()
+}
+
+/// An open group of replacements, one per editor: every replacement made from the replace row
+/// while it is open becomes one undo step when the group closes.
+struct Group {
+    editor: WeakEntity<Editor>,
+    /// The query the group replaces; another query closes the group.
+    query: String,
+    _subscriptions: [Subscription; 2],
+}
+
+#[derive(Default)]
+struct Groups(HashMap<EntityId, Group>);
+
+impl Global for Groups {}
+
+/// Opens a group on `editor` for the replace row of `bar` (keeping one already open), closed when
+/// the bar is dismissed, the replace row closes, the query changes or the editor is released.
+fn open_group(editor: &Entity<Editor>, bar: &Entity<BufferSearchBar>, cx: &mut App) {
+    let editor_id = editor.entity_id();
+    if cx
+        .try_global::<Groups>()
+        .is_some_and(|groups| groups.0.contains_key(&editor_id))
+    {
+        return;
+    }
+    if !bar.read(cx).replacement_enabled() {
+        return;
+    }
+    editor.update(cx, |editor, _| editor.open_search_replace_group());
+    let query = bar.read(cx).query(cx);
+    let on_bar = cx.observe(bar, move |bar, cx| {
+        let Some(group) = cx
+            .try_global::<Groups>()
+            .and_then(|groups| groups.0.get(&editor_id))
+        else {
+            return;
+        };
+        let bar = bar.read(cx);
+        if bar.is_dismissed() || !bar.replacement_enabled() || bar.query(cx) != group.query {
+            close_group(editor_id, cx);
+        }
+    });
+    let on_release = cx.observe_release(editor, move |editor, cx| {
+        cx.default_global::<Groups>().0.remove(&editor_id);
+        let ids = editor.take_search_replace_group();
+        merge_group(editor.buffer(), &ids, cx);
+    });
+    cx.default_global::<Groups>().0.insert(
+        editor_id,
+        Group {
+            editor: editor.downgrade(),
+            query,
+            _subscriptions: [on_bar, on_release],
+        },
+    );
+}
+
+/// Closes the group of the editor `editor_id`: its replacements become one undo step.
+fn close_group(editor_id: EntityId, cx: &mut App) {
+    let Some(group) = cx.default_global::<Groups>().0.remove(&editor_id) else {
+        return;
+    };
+    let Some(editor) = group.editor.upgrade() else {
+        return;
+    };
+    let (buffer, ids) = editor.update(cx, |editor, _| {
+        (editor.buffer().clone(), editor.take_search_replace_group())
+    });
+    merge_group(&buffer, &ids, cx);
 }
 
 /// Opens the bar for `request`: one cursor, the query seeded from a one-line selection (kept
@@ -97,6 +169,9 @@ fn open(editor: &Entity<Editor>, request: SearchRequest, window: &mut Window, cx
         };
         bar.apply(state, window, cx);
     });
+    if replace.is_some() {
+        open_group(editor, &bar, cx);
+    }
 }
 
 fn register<A: Action>(
@@ -192,4 +267,10 @@ fn replace_in_bar(
         };
         bar.apply(state, window, cx);
     });
+    let editor = workspace
+        .active_item(cx)
+        .and_then(|item| item.act_as::<Editor>(cx));
+    if let Some(editor) = editor {
+        open_group(&editor, &bar, cx);
+    }
 }

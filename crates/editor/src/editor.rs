@@ -989,6 +989,9 @@ pub struct Editor {
     select_next_state: Option<SelectNextState>,
     select_prev_state: Option<SelectNextState>,
     selection_history: SelectionHistory,
+    /// The transactions of the search bar's replacements while its replace row is open, oldest
+    /// first, so closing the row can make them one undo step. `None` when no group is open.
+    search_replace_transactions: Option<Vec<TransactionId>>,
     defer_selection_effects: bool,
     deferred_selection_effects_state: Option<DeferredSelectionEffectsState>,
     autoclose_regions: Vec<AutocloseRegion>,
@@ -2231,6 +2234,7 @@ impl Editor {
             select_next_state: None,
             select_prev_state: None,
             selection_history: SelectionHistory::default(),
+            search_replace_transactions: None,
             defer_selection_effects: false,
             deferred_selection_effects_state: None,
             autoclose_regions: Vec::new(),
@@ -8373,6 +8377,47 @@ impl Editor {
     ) {
         if self.supports_minimap(cx) {
             self.set_minimap_visibility(self.minimap_visibility.toggle_visibility(), window, cx);
+        }
+    }
+
+    /// Starts recording the transactions of the search bar's replacements (a fresh, empty group).
+    pub fn open_search_replace_group(&mut self) {
+        self.search_replace_transactions = Some(Vec::new());
+    }
+
+    /// Ends the group of search bar replacements, returning its transactions oldest first (empty
+    /// when no group was open).
+    pub fn take_search_replace_group(&mut self) -> Vec<TransactionId> {
+        self.search_replace_transactions.take().unwrap_or_default()
+    }
+
+    /// Whether a group of search bar replacements is open.
+    pub fn search_replace_group_open(&self) -> bool {
+        self.search_replace_transactions.is_some()
+    }
+
+    /// Runs a search bar replacement as a transaction. While a group is open the transaction is
+    /// closed on both sides, so it never groups with an edit made outside the search, and its id
+    /// is recorded in the group. A replacement that changes nothing (a read-only buffer) records
+    /// nothing.
+    pub(crate) fn transact_search_replace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        update: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        if self.search_replace_transactions.is_none() {
+            self.transact(window, cx, update);
+            return;
+        }
+        self.finalize_last_transaction(cx);
+        let id = self.transact(window, cx, update);
+        self.finalize_last_transaction(cx);
+        if let Some(id) = id
+            && let Some(group) = self.search_replace_transactions.as_mut()
+            && group.last() != Some(&id)
+        {
+            group.push(id);
         }
     }
 
