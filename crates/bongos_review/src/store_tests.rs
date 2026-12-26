@@ -844,8 +844,15 @@ pub(crate) mod work {
         write(&leaf, &task_toml("done"));
         wait_for_status(&work, bongos_work_model::Status::Done, cx).await;
 
+        // The refresh also emits `SnapshotsWritten` at an unspecified time; wait for the task's end.
+        let ended_event = loop {
+            match ended.next().await {
+                Some(ReviewStoreEvent::SnapshotsWritten { .. }) => continue,
+                other => break other,
+            }
+        };
         assert_eq!(
-            ended.next().await,
+            ended_event,
             Some(ReviewStoreEvent::TaskEnded {
                 task_id: TASK.into(),
                 errors: Vec::new(),
