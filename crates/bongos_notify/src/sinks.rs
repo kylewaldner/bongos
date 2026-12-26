@@ -8,6 +8,8 @@ use bongos_notify_model::{
 struct ProcessRunner;
 
 impl CommandRunner for ProcessRunner {
+    // The notifier delivers only on the background executor, so waiting here blocks no UI.
+    #[allow(clippy::disallowed_methods)]
     fn run(&self, program: &str, args: &[String]) -> Result<(), CommandError> {
         let output = std::process::Command::new(program)
             .args(args)

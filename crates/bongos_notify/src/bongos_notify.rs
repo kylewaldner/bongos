@@ -195,10 +195,10 @@ fn accept(event: Event, cx: &mut App) {
         }
         let source = event.source;
         notifier.burst.push(event, now);
-        if !notifier.timers.contains_key(&source) {
-            let timer = start_timer(source, BURST_WINDOW, cx);
-            notifier.timers.insert(source, timer);
-        }
+        notifier
+            .timers
+            .entry(source)
+            .or_insert_with(|| start_timer(source, BURST_WINDOW, cx));
     });
 }
 
