@@ -1,0 +1,173 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [],
+  "lines": [
+   "regression: person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers"
+  ],
+  "ok": false,
+  "rows": [
+   {
+    "at": 1798266977,
+    "base": "",
+    "base_runs": [],
+    "binary": "bongos_work",
+    "failure_excerpt": "FAIL [   0.482s] (1759/2268) bongos_work person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers\nFAIL [   0.482s] (1759/2268) bongos_work person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers",
+    "fb": "topic/94-desktop-notifications",
+    "gate": "test-all",
+    "head": "3848edd506ab9145a90ffd72c02106d66a45cf10",
+    "key": "3848edd506ab9145a90ffd72c02106d66a45cf10+60c17330ad9c042a",
+    "lane": "shard7",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 2.0,
+     "load1": 3.49,
+     "load15": 2.84,
+     "load5": 4.37,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798266679.893,
+     "t": 1798266968.881
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 1.34,
+      "load1": 3.29,
+      "load15": 2.83,
+      "load5": 4.31,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798266973.763
+     },
+     {
+      "cpu_psi_some_avg10": 1.78,
+      "load1": 3.11,
+      "load15": 2.82,
+      "load5": 4.26,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798266977.044
+     }
+    ],
+    "t": 1798266977.0462692,
+    "test": "person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers",
+    "tip": [
+     "fail",
+     "fail"
+    ],
+    "v": 1,
+    "verdict": "regression"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "agent_skills",
+  "agent_ui",
+  "bongos_approvals",
+  "bongos_builder_model",
+  "bongos_graph",
+  "bongos_inbox",
+  "bongos_inbox_engine",
+  "bongos_isearch",
+  "bongos_isearch_model",
+  "bongos_java",
+  "bongos_markdown_model",
+  "bongos_mcp_ui",
+  "bongos_net",
+  "bongos_pools_ui",
+  "bongos_project_repo",
+  "bongos_setup",
+  "bongos_setup_model",
+  "bongos_wait_graph",
+  "bongos_wait_graph_model",
+  "bongos_work",
+  "bongos_workflow_ui",
+  "codestral",
+  "csv_preview",
+  "debugger_ui",
+  "deepseek",
+  "feature_flags",
+  "file_icons",
+  "gpui_wgpu",
+  "html_to_markdown",
+  "input_latency_ui",
+  "language_model",
+  "language_model_core",
+  "markdown",
+  "miniprofiler_ui",
+  "outline_panel",
+  "picker",
+  "platform_title_bar",
+  "settings_json",
+  "system_specs",
+  "theme",
+  "ui_prompt",
+  "zed_extension_api"
+ ],
+ "excerpts": {
+  "person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers": "        FAIL [   0.482s] (1759/2268) bongos_work person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers ... FAILED\n\n    failures:\n\n    failures:\n        person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 369 filtered out; finished in 0.47s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers' (82233) panicked at crates/bongos_work/src/person_marker_tests.rs:130:5:\n    [\n        \"bongos_lanes_ui/src/actions.rs: calls from_action and cx.windows()\",\n    ]\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 283.534s] 2268 tests run: 2267 passed, 1 failed, 6 skipped\n        FAIL [   0.482s] (1759/2268) bongos_work person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers\nerror: test run failed\ntest-all: FAIL 289s exit=100 passed=2267 failed=1 skipped=6 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261226-063119.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_work",
+   "person_marker_tests::from_action_is_called_only_in_the_files_that_hold_action_handlers"
+  ]
+ ],
+ "flaky_blob": "4e89d9c62a380dca0f09ea848dbeac5d45368974",
+ "flaky_tests": [],
+ "head": "3848edd506ab9145a90ffd72c02106d66a45cf10",
+ "line": "test-all: FAIL failed=1 passed=2267 666s",
+ "passed": 2267,
+ "per_crate_secs": {
+  "agent_skills": 0.719,
+  "agent_ui": 1.042,
+  "bongos_approvals": 5.129,
+  "bongos_builder_model": 6.139,
+  "bongos_graph": 91.3,
+  "bongos_inbox": 33.135,
+  "bongos_inbox_engine": 3.529,
+  "bongos_isearch": 125.645,
+  "bongos_isearch_model": 0.593,
+  "bongos_java": 0.755,
+  "bongos_markdown_model": 0.576,
+  "bongos_mcp_ui": 0.59,
+  "bongos_net": 0.014,
+  "bongos_pools_ui": 3.956,
+  "bongos_project_repo": 195.008,
+  "bongos_setup": 7.467,
+  "bongos_setup_model": 0.161,
+  "bongos_wait_graph": 0.536,
+  "bongos_wait_graph_model": 0.357,
+  "bongos_work": 359.871,
+  "bongos_workflow_ui": 13.383,
+  "csv_preview": 0.064,
+  "debugger_ui": 70.701,
+  "feature_flags": 0.537,
+  "gpui_wgpu": 1.596,
+  "html_to_markdown": 0.01,
+  "language_model": 53.026,
+  "language_model_core": 0.168,
+  "markdown": 3.565,
+  "outline_panel": 77.796,
+  "picker": 10.469,
+  "settings_json": 0.053,
+  "theme": 0.043
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51907803726",
+ "secs": {
+  "classify": 8,
+  "compile": 377,
+  "setup": 0,
+  "test": 288
+ },
+ "shard": "7/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "60c17330ad9c042a295f9943444526dd2b64bd4b",
+ "v": 1,
+ "whole_run": false
+}
