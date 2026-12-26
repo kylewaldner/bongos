@@ -1809,6 +1809,10 @@ mod needs_reload_tests {
         let task_dir = PathBuf::from("/files/t");
         let disk = disk_with_task(&root, task_at(&task_dir, None));
         assert!(!reloads(&disk, task_dir.join("chats/c1.toml"), None));
-        assert!(!reloads(&disk, PathBuf::from("/elsewhere/chats/c1.toml"), None));
+        assert!(!reloads(
+            &disk,
+            PathBuf::from("/elsewhere/chats/c1.toml"),
+            None
+        ));
     }
 }
