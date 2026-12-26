@@ -5,6 +5,7 @@
 use std::ops::Range;
 
 use bongos_isearch::actions::{Backward, BackwardRegexp, Forward, ForwardRegexp};
+use bongos_query_replace::actions::{QueryReplace, QueryReplaceRegexp};
 use editor::Editor;
 use gpui::{
     Action, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
@@ -38,6 +39,7 @@ async fn harness(
         bongos_minibuffer::init(cx);
         bongos_emacs::init(cx);
         bongos_isearch::init(cx);
+        bongos_query_replace::init(cx);
         crate::init(cx);
         app_state
     });
@@ -148,6 +150,16 @@ impl Harness {
     fn has(&mut self, option: SearchOptions) -> bool {
         self.bar
             .update(&mut self.cx, |bar, _| bar.has_search_option(option))
+    }
+
+    fn replace_row(&mut self) -> bool {
+        self.bar
+            .read_with(&self.cx, |bar, _| bar.replacement_enabled())
+    }
+
+    fn within_selection(&mut self) -> bool {
+        self.bar
+            .read_with(&self.cx, |bar, _| bar.search_within_selection_enabled())
     }
 
     fn bar_count(&mut self) -> usize {
@@ -363,4 +375,67 @@ async fn the_default_style_opens_no_bar(cx: &mut TestAppContext) {
     h.press(ForwardRegexp);
     assert!(!h.open());
     assert_eq!(h.query(), "");
+}
+
+#[gpui::test]
+async fn query_replace_with_a_one_line_region_fills_the_query(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.select(vec![4..7]);
+    h.press(QueryReplace);
+    assert!(h.open());
+    assert!(h.replace_row());
+    assert_eq!(h.query(), "bar");
+    assert!(!h.has(SearchOptions::REGEX));
+}
+
+#[gpui::test]
+async fn query_replace_without_a_region_takes_the_word_at_point(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.cursor_to(5);
+    h.press(QueryReplace);
+    assert!(h.open());
+    assert!(h.replace_row());
+    assert_eq!(h.query(), "bar");
+}
+
+#[gpui::test]
+async fn query_replace_regexp_turns_regex_on(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.select(vec![8..11]);
+    h.press(QueryReplaceRegexp);
+    assert!(h.open());
+    assert!(h.replace_row());
+    assert!(h.has(SearchOptions::REGEX));
+    assert_eq!(h.query(), "foo");
+}
+
+#[gpui::test]
+async fn query_replace_over_a_multi_line_region_searches_within_it(cx: &mut TestAppContext) {
+    let mut h = text_harness("alpha beta\ngamma\n", cx).await;
+    h.select(vec![6..16]);
+    h.press(QueryReplace);
+    assert!(h.open());
+    assert!(h.replace_row());
+    assert!(h.within_selection());
+    assert_eq!(h.query(), "");
+}
+
+#[gpui::test]
+async fn query_replace_over_an_open_bar_keeps_the_query(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.select(vec![8..11]);
+    h.press(Forward);
+    assert_eq!(h.query(), "foo");
+    assert!(!h.replace_row());
+
+    h.press(QueryReplace);
+    assert!(h.open());
+    assert!(h.replace_row());
+    assert_eq!(h.query(), "foo");
+    assert_eq!(h.bar_count(), 1);
+
+    h.press(QueryReplaceRegexp);
+    assert!(h.has(SearchOptions::REGEX));
+    assert_eq!(h.query(), "foo");
+    assert_eq!(h.bar_count(), 1);
 }

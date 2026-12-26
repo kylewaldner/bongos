@@ -1374,6 +1374,16 @@ impl BufferSearchBar {
         cx.notify();
     }
 
+    /// Whether the replace row is open.
+    pub fn replacement_enabled(&self) -> bool {
+        self.replace_enabled
+    }
+
+    /// Whether the search stays within the selection.
+    pub fn search_within_selection_enabled(&self) -> bool {
+        self.selection_search_enabled.is_some()
+    }
+
     pub fn has_search_option(&mut self, search_option: SearchOptions) -> bool {
         self.search_options.contains(search_option)
     }
