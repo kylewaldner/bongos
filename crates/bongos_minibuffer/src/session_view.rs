@@ -56,6 +56,11 @@ impl SessionView {
         self.core.prompt.borrow().clone()
     }
 
+    /// The text of the input.
+    pub fn input(&self, cx: &App) -> String {
+        self.picker.read(cx).query(cx)
+    }
+
     pub(crate) fn new(
         core: Rc<Core>,
         source: Source,

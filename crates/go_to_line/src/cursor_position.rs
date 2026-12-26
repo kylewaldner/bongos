@@ -158,6 +158,16 @@ impl CursorPosition {
         });
     }
 
+    /// The text of the button: the line and column, then the selection's size when there is one.
+    fn position_text(&self, position: UserCaretPosition, cx: &App) -> String {
+        let mut text = format!(
+            "{}{FILE_ROW_COLUMN_DELIMITER}{}",
+            position.line, position.character,
+        );
+        self.write_position(&mut text, cx);
+        text
+    }
+
     fn write_position(&self, text: &mut String, cx: &App) {
         if self.selected_count
             <= (SelectionStats {
@@ -220,11 +230,7 @@ impl Render for CursorPosition {
         div()
             .debug_selector(|| "go-to-line-column".into())
             .when_some(self.position, |el, position| {
-                let mut text = format!(
-                    "{}{FILE_ROW_COLUMN_DELIMITER}{}",
-                    position.line, position.character,
-                );
-                self.write_position(&mut text, cx);
+                let text = self.position_text(position, cx);
 
                 let context = self.context.clone();
 
@@ -301,6 +307,11 @@ impl StatusItemView for CursorPosition {
 
     fn is_shown(&self, cx: &App) -> bool {
         StatusBarSettings::get_global(cx).cursor_position_button && self.position.is_some()
+    }
+
+    fn agent_text(&self, cx: &App) -> Option<String> {
+        self.position
+            .map(|position| self.position_text(position, cx))
     }
 
     fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
