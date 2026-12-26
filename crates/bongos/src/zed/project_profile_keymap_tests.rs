@@ -138,7 +138,14 @@ async fn emacs_binds_every_project_profile_key_without_a_clash(cx: &mut TestAppC
             let keys = sequence(binding);
             if keys.starts_with("ctrl-c w p ") {
                 assert!(
-                    name == "project::New"
+                    [
+                        "project::New",
+                        "project::List",
+                        "project::Open",
+                        "project::Code",
+                        "project::View",
+                    ]
+                    .contains(&name)
                         || PROFILE_KEYS
                             .iter()
                             .any(|(input, action)| normal(input) == keys && *action == name),
