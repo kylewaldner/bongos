@@ -53,6 +53,17 @@ async fn source(
     cx: &mut TestAppContext,
     change: impl FnOnce(&mut ChatRecord),
 ) -> ChatRecord {
+    source_in(h, &h.scope, agent, cx, change).await
+}
+
+/// `source`, in the task directory `scope`.
+async fn source_in(
+    h: &Harness,
+    scope: &Path,
+    agent: Agent,
+    cx: &mut TestAppContext,
+    change: impl FnOnce(&mut ChatRecord),
+) -> ChatRecord {
     let mut record = ChatRecord::new(agent, "plan", h.cwd.clone());
     record.name = "Usage audit".to_string();
     record.prompted = true;
@@ -64,15 +75,102 @@ async fn source(
         .to_string(),
     );
     change(&mut record);
-    let path = record_path(&h.scope, &record.id);
+    let path = record_path(scope, &record.id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_record(&path, &record).unwrap();
+    if scope != h.scope {
+        // A task of a project source lists its files when the source is asked again.
+        h.work.update(cx, |work, cx| work.refresh_sources(cx));
+    }
     wait_for(cx, "the source in the index", STARTUP, |cx| {
         h.store
             .read_with(cx, |store, _| store.find(&record.id).is_some())
     })
     .await;
     record
+}
+
+/// A source serving one new-format project, whose tasks have no `task.toml` anywhere.
+struct NewFormatSource(bongos_work_model::store::Project);
+
+impl bongos_work::ProjectSource for NewFormatSource {
+    fn name(&self) -> &str {
+        "new-format-test"
+    }
+
+    fn projects(&self) -> Vec<bongos_work_model::store::Project> {
+        let mut project = self.0.clone();
+        for task in &mut project.task.children {
+            task.files.clear();
+            if let Ok(entries) = std::fs::read_dir(task.dir.join("chats")) {
+                for entry in entries.flatten() {
+                    if let Ok(mtime) = entry.metadata().and_then(|meta| meta.modified()) {
+                        task.files
+                            .insert(Path::new("chats").join(entry.file_name()), mtime);
+                    }
+                }
+            }
+        }
+        vec![project]
+    }
+}
+
+fn new_format_task(
+    slug: &str,
+    id: &str,
+    dir: PathBuf,
+    worktree: Option<&Path>,
+) -> bongos_work_model::store::Task {
+    let mut file = bongos_work_model::TaskFile::new(
+        format!("Goal of {id}"),
+        bongos_work_model::Kind::Other,
+    );
+    file.id = id.to_string();
+    file.worktree = worktree.map(|path| path.to_string_lossy().into_owned());
+    bongos_work_model::store::Task {
+        slug: slug.to_string(),
+        dir,
+        definition: Some(PathBuf::from(slug)),
+        pending: None,
+        needs_conversion: false,
+        done_hold: None,
+        file: Some(file),
+        artifacts: None,
+        errors: Vec::new(),
+        broken_edges: Vec::new(),
+        files: Default::default(),
+        hashes: Default::default(),
+        children: Vec::new(),
+    }
+}
+
+/// Adds a new-format project with the task `n1` to the tree: its files folder has no `task.toml`,
+/// as such a task's never has. Returns that folder.
+async fn add_new_format_task(h: &Harness, cx: &mut TestAppContext) -> PathBuf {
+    let files = h.base.join("files");
+    let dir = files.join("n1");
+    // The chats folder is there before the task shows, as the chat index watches it from then on.
+    std::fs::create_dir_all(dir.join("chats")).unwrap();
+    assert!(!dir.join("task.toml").exists());
+    let mut top = new_format_task("newproj", "np-top", files.join("np-top"), None);
+    top.children
+        .push(new_format_task("n1", "n1", dir.clone(), Some(&h.cwd)));
+    let project = bongos_work_model::store::Project {
+        slug: "newproj".to_string(),
+        file: Some(bongos_work_model::ProjectFile::new("New project")),
+        task: top,
+    };
+    cx.update(|cx| {
+        bongos_work::ProjectSources::register(std::sync::Arc::new(NewFormatSource(project)), cx)
+    });
+    wait_for(cx, "the new-format task in the tree", STARTUP, |cx| {
+        h.work.read_with(cx, |work, _| {
+            work.snapshot()
+                .is_some_and(|tree| tree.task_by_id("n1").is_some())
+        })
+    })
+    .await;
+    dir
 }
 
 fn request(source: &ChatRecord, target: ForkTarget) -> ForkRequest {
@@ -673,4 +771,32 @@ async fn test_a_same_scope_fork_of_a_chat_on_no_task_is_refused(cx: &mut TestApp
         .unwrap_err();
     assert_eq!(error, "This chat is on no task");
     assert!(!h.runtime_root.join(&record.id).exists());
+}
+
+#[gpui::test]
+async fn test_a_same_scope_fork_of_a_chat_on_a_new_format_task_reads_its_context_from_the_tree(
+    cx: &mut TestAppContext,
+) {
+    let h = ready(cx).await;
+    let dir = add_new_format_task(&h, cx).await;
+    let source = source_in(&h, &dir, Agent::Claude, cx, |_| {}).await;
+    let forked = fork(&h, request(&source, ForkTarget::SameScope), cx)
+        .await
+        .unwrap();
+    assert_eq!(record_of(&dir, &forked.chat_id).parent, Some(source.id));
+}
+
+#[gpui::test]
+async fn test_a_fork_into_a_new_format_task_reads_its_context_from_the_tree(
+    cx: &mut TestAppContext,
+) {
+    let h = ready(cx).await;
+    let dir = add_new_format_task(&h, cx).await;
+    let source = source(&h, Agent::Claude, cx, |_| {}).await;
+    let target = ForkTarget::Task {
+        task_id: "n1".to_string(),
+        chat_type: None,
+    };
+    let forked = fork(&h, request(&source, target), cx).await.unwrap();
+    assert_eq!(record_of(&dir, &forked.chat_id).parent, Some(source.id));
 }

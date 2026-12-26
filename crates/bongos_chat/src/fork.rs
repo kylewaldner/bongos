@@ -29,7 +29,6 @@ use bongos_chat_model::{
     read_record, resolve,
 };
 use bongos_work::{pick, with_task};
-use bongos_work_model::session_context;
 use gpui::{App, AppContext as _, Context, Entity, Task, Window};
 use project::Project;
 use settings::Settings as _;
@@ -38,7 +37,7 @@ use workspace::Workspace;
 use crate::actions::chat;
 use crate::cleanup::{claude_conversation_stored, claude_transcript};
 use crate::commands::{
-    chat_name, chats_on, discard_unstarted, list_types, local_projects, open_folder,
+    chat_name, chats_on, context_of, discard_unstarted, list_types, local_projects, open_folder,
     show_when_indexed, shown_chat, snapshot,
 };
 use crate::health::wait_for_probe;
@@ -250,6 +249,7 @@ fn fork_chat_now(
         let read_home = home.clone();
         let read_env = env.clone();
         let bg = placement.clone();
+        let context_tree = tree.clone();
         let (record, source, native, handoff, resolved, context, source_session) = cx
             .background_spawn(async move {
                 let source = read_record(&source_path)
@@ -273,9 +273,7 @@ fn fork_chat_now(
                     &read_home.join(".claude"),
                 )
                 .map_err(|error| format!("The session type `{}`: {error}", bg.chat_type))?;
-                let context = session_context(&bg.scope_dir).map_err(|error| {
-                    format!("Could not read what the task shares with chats: {error}")
-                })?;
+                let context = context_of(Some(&context_tree), &bg.task_id, &bg.scope_dir)?;
                 let cwd = if bg.cwd.is_dir() {
                     bg.cwd.clone()
                 } else {
