@@ -14,7 +14,7 @@ use bongos_buffer_list_model::Mark;
 use bongos_buffers::save::save_buffer;
 use bongos_buffers_core::live;
 use bongos_buffers_model::BufferId;
-use gpui::{AnyWindowHandle, App, AsyncApp, Entity, Task, WeakEntity, Window};
+use gpui::{AnyWindowHandle, App, AsyncApp, Entity, FocusHandle, Task, WeakEntity, Window};
 use util::ResultExt as _;
 use workspace::Workspace;
 
@@ -50,6 +50,7 @@ struct Plan {
 pub(crate) fn execute(
     model: &Entity<BufferListModel>,
     workspace: &Entity<Workspace>,
+    focus: FocusHandle,
     window: &mut Window,
     cx: &mut App,
 ) -> Option<Task<()>> {
@@ -88,7 +89,9 @@ pub(crate) fn execute(
     let window = window.window_handle();
     Some(cx.spawn(async move |cx| {
         let _guard = guard;
-        run(plan, &model, &workspace, window, cx).await.log_err();
+        run(plan, &model, &workspace, focus, window, cx)
+            .await
+            .log_err();
     }))
 }
 
@@ -104,6 +107,7 @@ async fn run(
     plan: Plan,
     model: &WeakEntity<BufferListModel>,
     workspace: &WeakEntity<Workspace>,
+    focus: FocusHandle,
     window: AnyWindowHandle,
     cx: &mut AsyncApp,
 ) -> Result<()> {
@@ -151,6 +155,13 @@ async fn run(
     if let Some(killing) = killing {
         // A buffer kept by a cancel or a failure (echoed by the kill) keeps its mark.
         killing.await.log_err();
+        // Killing a buffer moves the focus to its pane; the list stays the place `x` was typed.
+        // Deferred, so it lands after the focus changes the kill and the answered prompt queued.
+        window
+            .update(cx, |_, window, cx| {
+                window.defer(cx, move |window, cx| window.focus(&focus, cx))
+            })
+            .log_err();
     }
     cx.update(|cx| model.update(cx, |model, cx| model.prune_marks(cx)))?;
 
