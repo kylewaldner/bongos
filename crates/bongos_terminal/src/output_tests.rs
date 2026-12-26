@@ -3,11 +3,18 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bongos_buffers::ScratchBuffers;
+use bongos_buffers_core::live;
 use bongos_terminal_capture::{
     CaptureHandle, FakeClock, LocalTime, Mark, Stream, StreamChoice, new_handle,
 };
 use chrono::{FixedOffset, TimeZone};
-use gpui::TestAppContext;
+use gpui::{
+    AppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle,
+};
+use project::Project;
+use terminal_view::TerminalView;
+use workspace::{AppState, MultiWorkspace, Workspace};
 
 use super::*;
 
@@ -157,7 +164,7 @@ fn scratch_names_are_unique() {
 }
 
 #[gpui::test]
-fn a_serialized_session_holds_no_output(cx: &mut TestAppContext) {
+fn the_ring_json_and_yank_hold_no_output(cx: &mut TestAppContext) {
     let handle = handle();
     run(&handle, "cat secrets", b"hunter2 token", b"");
     let plan = planned(&handle, StreamChoice::Both).unwrap();
@@ -174,6 +181,263 @@ fn a_serialized_session_holds_no_output(cx: &mut TestAppContext) {
     );
     // The text is the live newest entry.
     assert_eq!(newest(cx).unwrap().text, "hunter2 token");
+}
+
+#[test]
+fn debug_output_prints_sizes_and_never_the_text() {
+    let handle = handle();
+    run(&handle, "cat secrets", b"hunter2 token", b"");
+    let snapshot = snapshot_last(&handle);
+    let plan = plan(&snapshot.records, true, StreamChoice::Both).unwrap();
+    for printed in [format!("{snapshot:?}"), format!("{plan:?}")] {
+        assert!(!printed.contains("hunter2"), "{printed}");
+    }
+    assert!(format!("{plan:?}").contains("13"));
+}
+
+#[test]
+fn a_record_finished_after_the_snapshot_is_not_in_the_delivered_text() {
+    let handle = handle();
+    run(&handle, "first", b"one\n", b"");
+    let snapshot = snapshot_last(&handle);
+    // The next command finishes while the delivery works on its copy.
+    run(&handle, "second", b"two\n", b"");
+    assert!(
+        handle.try_lock().is_some(),
+        "snapshot_last released the lock"
+    );
+    let plan = plan(
+        &snapshot.records,
+        snapshot.integration_active,
+        StreamChoice::Both,
+    )
+    .unwrap();
+    assert_eq!(plan.text, "one");
+    assert_eq!(snapshot.records.len(), 1);
+}
+
+struct Window {
+    workspace: Entity<Workspace>,
+    cx: VisualTestContext,
+    _window: WindowHandle<MultiWorkspace>,
+}
+
+async fn open_window(cx: &mut TestAppContext) -> Window {
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        command_palette_hooks::init(cx);
+        editor::init(cx);
+        bongos_buffers_core::init(cx);
+        bongos_buffers::init(cx);
+        app_state
+    });
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window: WindowHandle<MultiWorkspace> =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .expect("the window holds a workspace");
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        register(workspace);
+        window.focus(&workspace.active_pane().read(cx).focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    Window {
+        workspace,
+        cx,
+        _window: window,
+    }
+}
+
+impl Window {
+    fn deliver(&mut self, handle: &CaptureHandle, destination: Destination) {
+        let snapshot = snapshot_last(handle);
+        self.workspace
+            .update_in(&mut self.cx, |workspace, window, cx| {
+                deliver_to(
+                    workspace,
+                    &snapshot.records,
+                    snapshot.integration_active,
+                    StreamChoice::Both,
+                    destination,
+                    window,
+                    cx,
+                )
+            });
+    }
+
+    fn last_toast(&mut self) -> String {
+        self.cx
+            .update(|_, cx| cx.try_global::<LastToast>().map(|toast| toast.0.clone()))
+            .expect("a toast was shown")
+    }
+
+    fn scratch_text(&mut self, name: &str) -> Option<String> {
+        self.cx.update(|_, cx| {
+            let registry = ScratchBuffers::global(cx)?;
+            let entry = registry.read(cx).get(name)?;
+            Some(entry.buffer.read(cx).text())
+        })
+    }
+
+    fn scratch_discardable(&mut self, name: &str) -> bool {
+        self.cx.update(|_, cx| {
+            let registry = ScratchBuffers::global(cx).expect("the registry is installed");
+            let entry = registry.read(cx).get(name).expect("the buffer exists");
+            entry.buffer.read(cx).is_discardable()
+        })
+    }
+}
+
+#[gpui::test]
+async fn scratch_delivery_names_each_new_buffer_and_stores_no_text_in_the_session(
+    cx: &mut TestAppContext,
+) {
+    let mut window = open_window(cx).await;
+    let handle = handle();
+    run(&handle, "cat secrets", b"hunter2 token", b"");
+    window
+        .cx
+        .update(|_, cx| editor::kill_ring::push_plain_text("foo".to_string(), cx));
+
+    window.deliver(&handle, Destination::ScratchNew);
+    window.cx.run_until_parked();
+    window.deliver(&handle, Destination::ScratchNew);
+    window.cx.run_until_parked();
+
+    let names: Vec<String> = window.cx.update(|_, cx| {
+        live::list(cx)
+            .into_iter()
+            .map(|row| row.name.to_string())
+            .collect()
+    });
+    for name in ["*terminal output*", "*terminal output<2>*"] {
+        assert!(names.iter().any(|n| n == name), "{name} in {names:?}");
+        assert_eq!(window.scratch_text(name).as_deref(), Some("hunter2 token"));
+        // `Editor::serialize` (editor/src/items.rs) stores an empty text for a discardable
+        // buffer. A real serialize needs a workspace with a database id, which a test
+        // workspace does not have, so this asserts the flag that selects that branch.
+        assert!(window.scratch_discardable(name), "{name} is discardable");
+    }
+    assert!(window.last_toast().contains("<2>"));
+    // The kill ring was not touched by a scratch delivery.
+    assert_eq!(newest(cx).unwrap().text, "foo");
+}
+
+#[gpui::test]
+async fn appending_to_an_open_scratch_buffer_adds_the_text(cx: &mut TestAppContext) {
+    let mut window = open_window(cx).await;
+    let handle = handle();
+    run(&handle, "ls", b"a b", b"");
+    window.deliver(&handle, Destination::ScratchNew);
+    window.cx.run_until_parked();
+    window.deliver(
+        &handle,
+        Destination::ScratchAppend(SCRATCH_BASE_NAME.to_string()),
+    );
+    window.cx.run_until_parked();
+    assert_eq!(
+        window.scratch_text(SCRATCH_BASE_NAME).as_deref(),
+        Some("a ba b")
+    );
+    assert!(window.last_toast().contains("Put terminal output in"));
+}
+
+#[gpui::test]
+async fn appending_to_a_name_that_is_not_an_open_scratch_buffer_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let mut window = open_window(cx).await;
+    let handle = handle();
+    run(&handle, "ls", b"a b", b"");
+    window
+        .cx
+        .update(|_, cx| editor::kill_ring::push_plain_text("foo".to_string(), cx));
+    window.deliver(&handle, Destination::ScratchAppend("main.rs".to_string()));
+    window.cx.run_until_parked();
+    assert!(window.last_toast().contains("not an open scratch buffer"));
+    assert_eq!(window.scratch_text("main.rs"), None, "no buffer was made");
+    assert_eq!(newest(cx).unwrap().text, "foo");
+}
+
+#[gpui::test]
+async fn a_failed_append_shows_an_error_and_leaves_the_kill_ring_alone(cx: &mut TestAppContext) {
+    let mut window = open_window(cx).await;
+    let handle = handle();
+    run(&handle, "ls", b"a b", b"");
+    window.deliver(&handle, Destination::ScratchNew);
+    window.cx.run_until_parked();
+    window
+        .cx
+        .update(|_, cx| editor::kill_ring::push_plain_text("foo".to_string(), cx));
+
+    // The buffer is killed in the same update that queues the append, before it lands.
+    let snapshot = snapshot_last(&handle);
+    window
+        .workspace
+        .update_in(&mut window.cx, |workspace, window, cx| {
+            deliver_to(
+                workspace,
+                &snapshot.records,
+                snapshot.integration_active,
+                StreamChoice::Both,
+                Destination::ScratchAppend(SCRATCH_BASE_NAME.to_string()),
+                window,
+                cx,
+            );
+            assert!(ScratchBuffers::kill(SCRATCH_BASE_NAME, cx));
+        });
+    window.cx.run_until_parked();
+    assert!(window.last_toast().contains("could not put the output"));
+    assert!(window.last_toast().contains("kill ring is unchanged"));
+    assert_eq!(newest(cx).unwrap().text, "foo");
+}
+
+#[gpui::test]
+async fn the_clear_action_empties_the_focused_terminals_store(cx: &mut TestAppContext) {
+    let mut window = open_window(cx).await;
+    let terminal = window.cx.update(|_, cx| {
+        cx.new(|cx| {
+            terminal::TerminalBuilder::new_display_only(
+                Default::default(),
+                terminal::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                util::paths::PathStyle::local(),
+            )
+            .with_capture("nonce", Arc::new(FakeClock::new(time())))
+            .subscribe(cx)
+        })
+    });
+    let store = terminal.read_with(&window.cx, |terminal, _| terminal.capture().unwrap());
+    run(&store, "ls", b"a\n", b"");
+    assert_eq!(store.lock().len(), 1);
+    let project = window
+        .workspace
+        .read_with(&window.cx, |workspace, _| workspace.project().clone());
+    window
+        .workspace
+        .update_in(&mut window.cx, |workspace, window, cx| {
+            let view = cx.new(|cx| {
+                TerminalView::new(
+                    terminal.clone(),
+                    workspace.weak_handle(),
+                    None,
+                    project.downgrade(),
+                    window,
+                    cx,
+                )
+            });
+            workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+        });
+    window.cx.run_until_parked();
+    window.cx.dispatch_action(ClearCapturedOutput);
+    window.cx.run_until_parked();
+    assert!(store.lock().is_empty());
+    assert_eq!(store.lock().output_bytes(), 0);
 }
 
 #[test]
