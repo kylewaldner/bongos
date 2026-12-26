@@ -4546,10 +4546,12 @@ dependencies = [
  "bongos_buffers_core",
  "bongos_buffers_model",
  "bongos_chat",
+ "bongos_emacs",
  "bongos_minibuffer",
  "bongos_shell_env",
  "bongos_work",
  "bongos_work_model",
+ "command_palette_hooks",
  "editor",
  "gpui",
  "project",
@@ -4563,6 +4565,7 @@ dependencies = [
  "theme_settings",
  "util",
  "workspace",
+ "zed_actions",
 ]
 
 [[package]]
