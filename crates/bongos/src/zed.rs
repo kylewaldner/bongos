@@ -5872,7 +5872,6 @@ pub(crate) mod tests {
                 "supervision_view",
                 "svg",
                 "syntax_tree_view",
-                "tab_switcher",
                 "task",
                 "task_detail",
                 "terminal",

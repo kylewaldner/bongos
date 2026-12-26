@@ -223,7 +223,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "Editor mode=single_line",
     ],
     &["Workspace", "GitPicker"],
-    &["Workspace", "TabSwitcher"],
     &["Workspace", "ToolchainSelector"],
     &["Workspace", "RunModal"],
     &["Workspace", "KeybindEditorModal", "Editor mode=single_line"],

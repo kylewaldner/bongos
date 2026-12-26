@@ -169,7 +169,7 @@ async fn helix_space_keeps_its_bindings_and_gains_the_notes_chords(cx: &mut Test
         }
         for (input, action) in [
             ("space f", "file_finder::Toggle"),
-            ("space b", "tab_switcher::ToggleAll"),
+            ("space b b", "navigation::SwitchBuffer"),
             ("space s", "outline::Toggle"),
             ("space /", "pane::DeploySearch"),
         ] {
