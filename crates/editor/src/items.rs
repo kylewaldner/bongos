@@ -10,10 +10,11 @@ use crate::{
 use anyhow::{Context as _, Result, anyhow};
 use bongos_buffers_core::modes::{ModeQuery, resolve_editor_mode};
 use bongos_buffers_model::ModeName;
+use bongos_search_backend::{Cancel, scan, scan_deleted_hunks};
 use collections::{HashMap, HashSet};
 use file_icons::FileIcons;
 use fs::MTime;
-use futures::{channel::oneshot, future::try_join_all};
+use futures::future::try_join_all;
 use git::status::GitSummary;
 use gpui::{
     AnyElement, App, AsyncWindowContext, Context, Entity, EntityId, EventEmitter, Font,
@@ -24,24 +25,22 @@ use language::{
     SelectionGoal, proto::serialize_anchor as serialize_text_anchor,
 };
 use lsp::DiagnosticSeverity;
-use multi_buffer::{BufferOffset, MultiBufferOffset, PathKey};
+use multi_buffer::{MultiBufferOffset, MultiBufferRow, PathKey, ToOffset as _};
 use project::{
     File, Project, ProjectItem as _, ProjectPath, lsp_store::FormatTrigger,
     project_settings::ProjectSettings, search::SearchQuery,
 };
-use rope::TextSummary;
 use rpc::proto::{self, update_view};
 use settings::Settings;
 use std::{
     any::{Any, TypeId},
     borrow::Cow,
     cmp::{self, Ordering},
-    num::NonZeroU32,
     ops::Range,
     path::{Path, PathBuf},
     sync::Arc,
 };
-use text::{BufferId, BufferSnapshot, OffsetRangeExt, Selection};
+use text::{BufferId, BufferSnapshot, Selection};
 use ui::{IconDecorationKind, prelude::*};
 use util::{ResultExt, TryFutureExt, paths::PathExt, rel_path::RelPath};
 use workspace::item::{Dedup, ItemSettings, SerializableItem, TabContentParams};
@@ -1731,6 +1730,42 @@ impl Editor {
     }
 }
 
+/// A search that finds more matches than this highlights only those near the visible text.
+pub const MAX_FULLY_HIGHLIGHTED_MATCHES: usize = 10_000;
+
+impl Editor {
+    /// The matches within one screen above and below the visible text, and the position of the
+    /// active match among them (`None` when it is not one of them). `matches` are in order.
+    fn matches_near_visible_text<'a>(
+        &mut self,
+        matches: &'a [Range<Anchor>],
+        active_match_index: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> (&'a [Range<Anchor>], Option<usize>) {
+        let snapshot = self.buffer().read(cx).snapshot(cx);
+        let display = self.display_snapshot(cx);
+        let visible = self.multi_buffer_visible_range(&display, cx);
+        drop(display);
+        let screen = visible.end.row.saturating_sub(visible.start.row).max(1);
+        let last_row = snapshot.max_point().row;
+        let start_row = visible.start.row.saturating_sub(screen).min(last_row);
+        let end_row = visible.end.row.saturating_add(screen).min(last_row);
+        let start = snapshot.anchor_before(Point::new(start_row, 0));
+        let end = snapshot.anchor_after(Point::new(
+            end_row,
+            snapshot.line_len(MultiBufferRow(end_row)),
+        ));
+        let first = matches.partition_point(|found| found.end.cmp(&start, &snapshot).is_lt());
+        let last = matches
+            .partition_point(|found| found.start.cmp(&end, &snapshot).is_le())
+            .clamp(first, first.saturating_add(MAX_FULLY_HIGHLIGHTED_MATCHES));
+        let active = active_match_index
+            .filter(|index| (first..last).contains(index))
+            .map(|index| index - first);
+        (&matches[first..last], active)
+    }
+}
+
 impl SearchableItem for Editor {
     type Match = Range<Anchor>;
 
@@ -1746,6 +1781,7 @@ impl SearchableItem for Editor {
     }
 
     fn clear_matches(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.search_match_count = None;
         if self
             .clear_background_highlights(HighlightKey::BufferSearchHighlights, cx)
             .is_some()
@@ -1762,14 +1798,29 @@ impl SearchableItem for Editor {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A search of a large buffer finds millions of matches: only those near the visible text
+        // are highlighted, and `ViewportChanged` asks the search bar to show them again when the
+        // text scrolls. The bar keeps the whole list for its counter and its navigation.
+        let windowed = matches.len() > MAX_FULLY_HIGHLIGHTED_MATCHES;
+        let (shown, active_match_index) = if windowed {
+            self.matches_near_visible_text(matches, active_match_index, cx)
+        } else {
+            (matches, active_match_index)
+        };
         let existing_range = self
             .background_highlights
             .get(&HighlightKey::BufferSearchHighlights)
             .map(|(_, range)| range.as_ref());
-        let updated = existing_range != Some(matches);
+        let previous_count = self.search_match_count.replace(matches.len());
+        let updated = if windowed {
+            // Showing another part of the same matches is not a new search result.
+            previous_count != Some(matches.len())
+        } else {
+            existing_range != Some(shown)
+        };
         self.highlight_background(
             HighlightKey::BufferSearchHighlights,
-            matches,
+            shown,
             move |index, theme| {
                 if active_match_index == Some(*index) {
                     theme.colors().search_active_match_background
@@ -1999,14 +2050,15 @@ impl SearchableItem for Editor {
 
         let buffer = self.buffer().read(cx).snapshot(cx);
         let new_idx = match direction {
-            Direction::Next => matches
-                .iter()
-                .position(|m| m.start.cmp(&cursor, &buffer).is_gt())
-                .unwrap_or(0),
-            Direction::Prev => matches
-                .iter()
-                .rposition(|m| m.end.cmp(&cursor, &buffer).is_lt())
-                .unwrap_or(matches.len() - 1),
+            // The matches are in order, so both are binary searches: a buffer can have millions.
+            Direction::Next => {
+                let index = matches.partition_point(|m| !m.start.cmp(&cursor, &buffer).is_gt());
+                if index == matches.len() { 0 } else { index }
+            }
+            Direction::Prev => {
+                let index = matches.partition_point(|m| m.end.cmp(&cursor, &buffer).is_lt());
+                index.checked_sub(1).unwrap_or(matches.len() - 1)
+            }
         } as isize;
 
         // We'll use `count - 1` because the first jump to the next or previous
@@ -2031,6 +2083,8 @@ impl SearchableItem for Editor {
         new_idx as usize
     }
 
+    /// Every match of `query`, live text and deleted diff hunks, in anchor order. Within the
+    /// search-within ranges when there are any. The scan stops when the returned task is dropped.
     fn find_matches(
         &mut self,
         query: Arc<project::search::SearchQuery>,
@@ -2045,82 +2099,52 @@ impl SearchableItem for Editor {
                 ranges.iter().cloned().collect::<Vec<_>>()
             });
 
-        let executor = cx.background_executor().clone();
-        cx.background_spawn(async move {
-            let mut ranges = Vec::new();
-
+        // A new scan makes the one still running stale.
+        let cancel = Cancel::new();
+        if let Some(stale) = self.search_scan_cancel.replace(cancel.clone()) {
+            stale.cancel();
+        }
+        let scan_cancel = cancel.clone();
+        let scanning = cx.background_spawn(async move {
             let search_within_ranges = if search_within_ranges.is_empty() {
                 vec![buffer.anchor_before(MultiBufferOffset(0))..buffer.anchor_after(buffer.len())]
             } else {
                 search_within_ranges
             };
-            let num_cpus = executor.num_cpus();
+            let mut ranges = Vec::new();
+            let mut has_deleted = false;
             for range in search_within_ranges {
-                for (search_buffer, search_range, deleted_hunk_anchor) in
-                    buffer.range_to_buffer_ranges_with_deleted_hunks(range)
-                {
-                    let query = query.clone();
-
-                    let mut results = Vec::new();
-                    executor
-                        .scoped(|scope| {
-                            for search_range in chunk_search_range(
-                                search_buffer.text.clone(),
-                                &query,
-                                num_cpus as u32,
-                                search_range,
-                            ) {
-                                let query = query.clone();
-                                let buffer = buffer.clone();
-
-                                let (tx, rx) = oneshot::channel();
-                                results.push(rx);
-                                scope.spawn(async move {
-                                    let chunk_result = query
-                                        .search(
-                                            search_buffer,
-                                            Some(search_range.start..search_range.end),
-                                        )
-                                        .await
-                                        .into_iter()
-                                        .filter_map(|match_range| {
-                                            if let Some(deleted_hunk_anchor) = deleted_hunk_anchor {
-                                                let start = search_buffer.anchor_after(
-                                                    search_range.start + match_range.start,
-                                                );
-                                                let end = search_buffer.anchor_before(
-                                                    search_range.start + match_range.end,
-                                                );
-                                                Some(
-                                                    deleted_hunk_anchor.with_diff_base_anchor(start)
-                                                        ..deleted_hunk_anchor
-                                                            .with_diff_base_anchor(end),
-                                                )
-                                            } else {
-                                                let start = search_buffer.anchor_after(
-                                                    search_range.start + match_range.start,
-                                                );
-                                                let end = search_buffer.anchor_before(
-                                                    search_range.start + match_range.end,
-                                                );
-                                                buffer.anchor_range_in_buffer(start..end)
-                                            }
-                                        })
-                                        .collect::<Vec<_>>();
-                                    _ = tx.send(chunk_result);
-                                });
-                            }
-                        })
-                        .await;
-
-                    for rx in results {
-                        if let Ok(results) = rx.await {
-                            ranges.extend(results);
-                        }
-                    }
-                }
+                let offsets = range.start.to_offset(&buffer)..range.end.to_offset(&buffer);
+                let Some(live) = scan(&buffer, &query, offsets, None, &scan_cancel) else {
+                    return Vec::new();
+                };
+                ranges.extend(live.ranges.into_iter().map(|found| {
+                    buffer.anchor_after(found.start)..buffer.anchor_before(found.end)
+                }));
+                let deleted = scan_deleted_hunks(&buffer, &query, range, &scan_cancel);
+                has_deleted |= !deleted.is_empty();
+                ranges.extend(deleted);
             }
-
+            if scan_cancel.is_canceled() {
+                return Vec::new();
+            }
+            if has_deleted {
+                ranges.sort_by(|a, b| {
+                    a.start
+                        .cmp(&b.start, &buffer)
+                        .then_with(|| a.end.cmp(&b.end, &buffer))
+                });
+            }
+            ranges
+        });
+        #[cfg(any(test, feature = "test-support"))]
+        search_cancels::record(&cancel);
+        // Dropping the returned task drops this future and its guard, which stops the scan, even
+        // when the future was never polled.
+        let mut stop_on_drop = StopScanOnDrop(Some(cancel));
+        cx.spawn(async move |_, _| {
+            let ranges = scanning.await;
+            stop_on_drop.0.take();
             ranges
         })
     }
@@ -2181,6 +2205,38 @@ pub fn active_match_index(
                 Ok(i) | Err(i) => Some(cmp::min(i, ranges.len() - 1)),
             },
         }
+    }
+}
+
+/// Sets its [`Cancel`] when dropped while it still holds it, so a scan whose task is dropped stops
+/// at its next check. A finished scan takes the flag out first.
+struct StopScanOnDrop(Option<Cancel>);
+
+impl Drop for StopScanOnDrop {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.0.take() {
+            cancel.cancel();
+        }
+    }
+}
+
+/// The cancel flag of every `find_matches` scan on this thread, for tests of the search bar.
+#[cfg(any(test, feature = "test-support"))]
+pub mod search_cancels {
+    use bongos_search_backend::Cancel;
+    use std::cell::RefCell;
+
+    thread_local! {
+        static CANCELS: RefCell<Vec<Cancel>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) fn record(cancel: &Cancel) {
+        CANCELS.with(|cancels| cancels.borrow_mut().push(cancel.clone()));
+    }
+
+    /// The flags of the scans started since the last call, oldest first.
+    pub fn take() -> Vec<Cancel> {
+        CANCELS.with(|cancels| std::mem::take(&mut *cancels.borrow_mut()))
     }
 }
 
@@ -2325,48 +2381,6 @@ fn deserialize_path_key(path_key: proto::PathKey) -> Option<PathKey> {
     })
 }
 
-pub fn chunk_search_range(
-    buffer: BufferSnapshot,
-    query: &SearchQuery,
-    num_cpus: u32,
-    initial_range: Range<BufferOffset>,
-) -> Box<dyn Iterator<Item = Range<usize>> + 'static> {
-    let range = initial_range.to_offset(&buffer);
-    if range.is_empty() {
-        return Box::new(std::iter::empty());
-    }
-
-    let summary: TextSummary = buffer.text_summary_for_range(initial_range);
-    let num_chunks = if !query.is_regex() && !query.as_str().contains('\n') {
-        NonZeroU32::new(summary.lines.row.saturating_add(1).min(num_cpus.max(1)))
-    } else {
-        NonZeroU32::new(1)
-    };
-
-    let Some(num_chunks) = num_chunks else {
-        return Box::new(std::iter::empty());
-    };
-
-    let mut chunk_start = range.start;
-    let rope = buffer.as_rope().clone();
-    let range_end = range.end;
-    let average_chunk_length = summary.len.div_ceil(num_chunks.get() as usize);
-    Box::new(std::iter::from_fn(move || {
-        if chunk_start >= range_end {
-            return None;
-        }
-        let candidate_position = chunk_start + average_chunk_length;
-        let adjusted = rope.ceil_char_boundary(candidate_position);
-        let mut as_point = rope.offset_to_point(adjusted);
-        as_point.row += 1;
-        as_point.column = 0;
-        let end_offset = buffer.point_to_offset(as_point).min(range_end);
-        let ret = chunk_start..end_offset;
-        chunk_start = end_offset;
-        Some(ret)
-    }))
-}
-
 #[cfg(test)]
 mod tests {
     use crate::editor_tests::init_test;
@@ -2390,115 +2404,6 @@ mod tests {
             local_root: None,
         });
         assert_eq!(path_for_file(&file, 0, false, cx), None);
-    }
-
-    #[gpui::test]
-    fn test_chunk_search_range_multi_line(cx: &mut App) {
-        let text = "line one\nline two\nline three\nline four\nline five\nline six\n";
-        let buffer = cx.new(|cx| Buffer::local(text, cx));
-        let snapshot = buffer.read(cx).snapshot();
-
-        let chunks = chunk_search_range_for_test(&snapshot, "line", 4, 0..text.len());
-
-        assert_chunks_are_contiguous(&chunks, 0..text.len());
-        assert!(
-            chunks.len() <= 4,
-            "got {} chunks, expected <= num_cpus (4)",
-            chunks.len()
-        );
-        for chunk in &chunks {
-            let end = chunk.end;
-            assert!(
-                end == text.len() || text.as_bytes()[end - 1] == b'\n',
-                "chunk ending at {end} is not a line boundary",
-            );
-        }
-    }
-
-    #[gpui::test]
-    fn test_chunk_search_range_single_line(cx: &mut App) {
-        let text = "hello world hello again";
-        let buffer = cx.new(|cx| Buffer::local(text, cx));
-        let snapshot = buffer.read(cx).snapshot();
-
-        let chunks = chunk_search_range_for_test(&snapshot, "hello", 4, 0..text.len());
-        assert_chunks_are_contiguous(&chunks, 0..text.len());
-    }
-
-    #[gpui::test]
-    fn test_chunk_search_range_empty_range(cx: &mut App) {
-        let buffer = cx.new(|cx| Buffer::local("hello world", cx));
-        let snapshot = buffer.read(cx).snapshot();
-
-        let chunks = chunk_search_range_for_test(&snapshot, "hello", 4, 5..5);
-        assert!(chunks.is_empty());
-    }
-
-    #[gpui::test]
-    fn test_chunk_search_range_does_not_start_at_zero(cx: &mut App) {
-        let line = "abcdefghij\n";
-        let text = line.repeat(20);
-        let buffer = cx.new(|cx| Buffer::local(text.clone(), cx));
-        let snapshot = buffer.read(cx).snapshot();
-
-        let start = line.len() * 7;
-        let end = line.len() * 14;
-        let chunks = chunk_search_range_for_test(&snapshot, "abc", 4, start..end);
-
-        assert_chunks_are_contiguous(&chunks, start..end);
-    }
-
-    fn chunk_search_range_for_test(
-        snapshot: &language::BufferSnapshot,
-        query: &str,
-        num_cpus: u32,
-        range: Range<usize>,
-    ) -> Vec<Range<usize>> {
-        let query = SearchQuery::text(
-            query,
-            false,
-            false,
-            false,
-            Default::default(),
-            Default::default(),
-            false,
-            None,
-        )
-        .unwrap();
-        chunk_search_range(
-            snapshot.text.clone(),
-            &query,
-            num_cpus,
-            BufferOffset(range.start)..BufferOffset(range.end),
-        )
-        .collect()
-    }
-
-    #[track_caller]
-    fn assert_chunks_are_contiguous(chunks: &[Range<usize>], expected: Range<usize>) {
-        assert!(!chunks.is_empty(), "expected at least one chunk");
-        assert_eq!(
-            chunks.first().unwrap().start,
-            expected.start,
-            "first chunk does not start at {}",
-            expected.start
-        );
-        assert_eq!(
-            chunks.last().unwrap().end,
-            expected.end,
-            "last chunk does not end at {}",
-            expected.end
-        );
-        for chunk in chunks {
-            assert!(chunk.start < chunk.end, "empty chunk: {:?}", chunk);
-        }
-        for window in chunks.windows(2) {
-            assert_eq!(
-                window[0].end, window[1].start,
-                "gap or overlap between chunks {:?} and {:?}",
-                window[0], window[1],
-            );
-        }
     }
 
     async fn deserialize_editor(
