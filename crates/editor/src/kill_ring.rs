@@ -177,6 +177,20 @@ pub fn push_plain_text(text: String, cx: &mut App) {
     update(cx, |ring| ring.push(Entry::plain(text)));
 }
 
+/// Pushes `text` as a new entry that is never saved: `to_json` leaves it out and
+/// [`yank_text_unless_secret`] yields no text for it. For captured terminal output.
+pub fn push_unpersisted_text(text: String, cx: &mut App) {
+    if text.is_empty() {
+        return;
+    }
+    update(cx, |ring| {
+        ring.push(Entry {
+            persist: false,
+            ..Entry::plain(text)
+        })
+    });
+}
+
 /// Pushes `rows` as a new rectangle entry, even when every row is empty. The
 /// clipboard's text is captured first, as a kill does, so a text copied in
 /// another app keeps its own entry; then that text is ignored, so the next
@@ -212,13 +226,13 @@ pub fn yank_text(cx: &App) -> Option<String> {
 
 /// [`yank_text`] for a consumer that persists what it yanks (incremental search saves its
 /// string to a history): `None` when the text would be secret, a concealed clipboard text or a
-/// secret ring entry.
+/// secret or non-persisted ring entry.
 pub fn yank_text_unless_secret(cx: &App) -> Option<String> {
     match clipboard_candidate(cx) {
         Some(entry) => (!entry.secret).then_some(entry.text),
         None => read(cx)?
             .newest()
-            .filter(|entry| !entry.secret)
+            .filter(|entry| !entry.secret && entry.persist)
             .map(|entry| entry.text.clone()),
     }
 }

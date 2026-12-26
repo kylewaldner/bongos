@@ -470,3 +470,19 @@ async fn test_yank_after_push_rectangle_takes_the_rectangle(cx: &mut TestAppCont
         Some("outside".to_string())
     );
 }
+
+#[gpui::test]
+async fn test_yank_text_unless_secret_skips_unpersisted_text(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+    cx.update(|_, cx| kill_ring::push_plain_text("kept".to_string(), cx));
+    cx.update(|_, cx| kill_ring::push_unpersisted_text("captured".to_string(), cx));
+    assert_eq!(
+        cx.update(|_, cx| kill_ring::yank_text(cx)).as_deref(),
+        Some("captured")
+    );
+    assert_eq!(
+        cx.update(|_, cx| kill_ring::yank_text_unless_secret(cx)),
+        None
+    );
+}
