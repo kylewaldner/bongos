@@ -5888,6 +5888,7 @@ pub(crate) mod tests {
                 "new_process_modal",
                 "notion",
                 "notes",
+                "notifications",
                 "outline",
                 "outline_panel",
                 "overrun",

@@ -3144,8 +3144,6 @@
     // applies only while the server is off; while `server.enabled` is on, the process outlives
     // its windows and the runs keep running in it.
     "on_last_window_close": "ask",
-    // Whether a lane run waiting on a person shows a desktop notification.
-    "desktop_notifications": true,
     // The most picks `lanes: dry run` lists.
     "dry_run_limit": 12,
     // Seconds a staleness script may run before it counts as failed.
@@ -3164,6 +3162,36 @@
       // The largest the engine host's log grows, in bytes, before it is rotated.
       "log_max_bytes": 1048576,
     },
+  },
+  "notifications": {
+    // The master switch for desktop notifications. Off by default. While it is off, bongos
+    // shows none.
+    "enabled": false,
+    // Whether a lane run waiting on a person shows a desktop notification. It needs the master
+    // switch.
+    "lane_gates": true,
+    // Whether new inbox items show a desktop notification. It needs the master switch.
+    "inbox": false,
+    // Which kinds of inbox item show a desktop notification while `inbox` is on.
+    "inbox_kinds": {
+      "decision_default": true,
+      "workflow_healed": true,
+      "manual_check": true,
+      "run_finished": true,
+      "run_failed": true,
+      "run_waiting": true,
+      "diagram_binding_stale": true,
+      "rebase_needed": true,
+      "pr_closed_outside": true,
+      "other": true,
+    },
+    // Whether a finished, failed or waiting run shows a desktop notification. It needs the
+    // master switch.
+    "runs": false,
+    // Whether a desktop notification plays a sound.
+    "sound": false,
+    // Whether desktop notifications still show while a bongos window has focus.
+    "when_focused": false,
   },
   "task_groups": {
     // Whether task groups may own a branch for their children. On by default.

@@ -266,6 +266,8 @@ pub struct InboxState {
     rescan_timer: RescanTimer,
     enabled: bool,
     snapshot: Option<Arc<Snapshot>>,
+    /// Whether `snapshot` is the empty placeholder of a failed first scan.
+    failed_scan: bool,
     session: Option<Session>,
     stats: Stats,
     resolvers: TargetResolvers,
@@ -317,6 +319,7 @@ impl InboxState {
             rescan_timer,
             enabled: false,
             snapshot: None,
+            failed_scan: false,
             session: None,
             stats: Stats::default(),
             resolvers: TargetResolvers::default(),
@@ -343,6 +346,11 @@ impl InboxState {
     /// The items as last scanned; `None` while disabled or before the first scan finishes.
     pub fn snapshot(&self) -> Option<Arc<Snapshot>> {
         self.snapshot.clone()
+    }
+
+    /// Whether the snapshot is the empty placeholder of a failed first scan, not what was scanned.
+    pub fn showing_failed_scan(&self) -> bool {
+        self.failed_scan
     }
 
     pub fn stats(&self) -> Stats {
@@ -444,6 +452,7 @@ impl InboxState {
             });
         } else {
             self.session = None;
+            self.failed_scan = false;
             if self.snapshot.take().is_some() {
                 cx.emit(InboxEvent::Changed);
             }
@@ -463,13 +472,17 @@ impl InboxState {
         }
         // The stats changed even when the snapshot did not.
         cx.notify();
-        let snapshot = match scan.scanned {
+        let (snapshot, failed) = match scan.scanned {
+            // The maildir recovered empty, equal to the placeholder: that is the first real
+            // snapshot, so announce it and drop the failed flag.
+            Scanned::Unchanged if self.failed_scan => (Snapshot::default(), false),
             Scanned::Unchanged => return,
-            Scanned::Changed(snapshot) => snapshot,
+            Scanned::Changed(snapshot) => (snapshot, false),
             // A failed first scan still says the inbox is on: it shows empty.
-            Scanned::Failed if self.snapshot.is_none() => Snapshot::default(),
+            Scanned::Failed if self.snapshot.is_none() => (Snapshot::default(), true),
             Scanned::Failed => return,
         };
+        self.failed_scan = failed;
         self.snapshot = Some(Arc::new(snapshot));
         cx.emit(InboxEvent::Changed);
     }
