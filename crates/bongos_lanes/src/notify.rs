@@ -1,12 +1,13 @@
 //! Desktop notifications. [`desktop`] sends one through the process's sink: `notify-send` on
 //! Linux and `osascript` on macOS when found on `PATH`, otherwise a log line. A gate notifies
-//! exactly once: [`GateNotifier`] records `notified/<run id>/<node key>` in the lanes namespace
-//! with the first notification, so repeated events and a restarted host stay quiet.
+//! exactly once, through `bongos_notify`: [`record_gate`] records `notified/<run id>/<node key>`
+//! in the lanes namespace with the first notification, so repeated events and a restarted host
+//! stay quiet.
 
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use anyhow::Result;
+use bongos_notify::{Event, Source, Target};
 use bongos_project_repo::StateTx;
 use smol::process::Command;
 
@@ -66,57 +67,40 @@ pub fn desktop(title: &str, body: &str) {
     SystemSink.notify(title, body);
 }
 
-/// Notifies once per gate.
-#[derive(Clone)]
-pub struct GateNotifier {
-    sink: Arc<dyn DesktopSink>,
+/// Records that the gate `node_key` of run `run_id` waits on a person, unless it did before, and
+/// returns the event to hand to [`bongos_notify::notify`] once the transaction has committed, or
+/// `None` when the gate was recorded before. The record (the time `now`) commits with the
+/// transaction; nothing is sent from inside it, so a rolled-back record never leaves a
+/// notification behind. A crash after the commit and before the send loses the notifications
+/// still waiting in the burst window, and never repeats one.
+pub fn record_gate(
+    tx: &mut StateTx,
+    run_id: &str,
+    node_key: &str,
+    title: &str,
+    body: &str,
+    now: &str,
+) -> Result<Option<Event>> {
+    let key = format!("{NOTIFIED_PREFIX}{run_id}/{node_key}");
+    let mut kv = tx.kv(LANES_NAMESPACE);
+    if kv.get(&key)?.is_some() {
+        return Ok(None);
+    }
+    kv.put(&key, toml::Value::String(now.to_string()))?;
+    Ok(Some(gate_event(run_id, node_key, title, body)))
 }
 
-impl GateNotifier {
-    pub fn new(sink: Arc<dyn DesktopSink>) -> Self {
-        Self { sink }
+/// The notification event of the gate `node_key` of run `run_id`.
+pub fn gate_event(run_id: &str, node_key: &str, title: &str, body: &str) -> Event {
+    Event {
+        source: Source::LaneGates,
+        kind: None,
+        title: title.to_string(),
+        body: body.to_string(),
+        target: Some(Target::Gate {
+            run: run_id.to_string(),
+            node: node_key.to_string(),
+        }),
+        key: format!("gate:{run_id}/{node_key}"),
     }
-
-    /// A notifier over the system sink.
-    pub fn system() -> Self {
-        Self::new(Arc::new(SystemSink))
-    }
-
-    /// Records that the gate `node_key` of run `run_id` waits on a person, unless it did before.
-    /// The record (the time `now`) commits with the transaction. Returns the notification to
-    /// [`send`](Self::send) once the transaction has committed, or `None` when the gate was
-    /// notified before. Nothing is sent from inside the transaction, so a rolled-back record
-    /// never leaves a notification behind.
-    pub fn notify_gate(
-        &self,
-        tx: &mut StateTx,
-        run_id: &str,
-        node_key: &str,
-        title: &str,
-        body: &str,
-        now: &str,
-    ) -> Result<Option<PendingNotification>> {
-        let key = format!("{NOTIFIED_PREFIX}{run_id}/{node_key}");
-        let mut kv = tx.kv(LANES_NAMESPACE);
-        if kv.get(&key)?.is_some() {
-            return Ok(None);
-        }
-        kv.put(&key, toml::Value::String(now.to_string()))?;
-        Ok(Some(PendingNotification {
-            title: title.to_string(),
-            body: body.to_string(),
-        }))
-    }
-
-    /// Sends a notification that [`notify_gate`](Self::notify_gate) returned.
-    pub fn send(&self, pending: &PendingNotification) {
-        self.sink.notify(&pending.title, &pending.body);
-    }
-}
-
-/// A gate notification recorded in a transaction and not sent yet.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PendingNotification {
-    pub title: String,
-    pub body: String,
 }

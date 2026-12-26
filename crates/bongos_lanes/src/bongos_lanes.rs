@@ -110,7 +110,7 @@ pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
 pub use exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
 pub use fix_facts::{GraphFacts, fix_holds, queue_plan, queue_plan_parked};
-pub use gate_notify::{notify_open_gates, observe_gates};
+pub use gate_notify::{notify_open_gates, observe_gates, record_open_gates};
 pub use group_jobs::{GroupJobs, group_job_request};
 pub use hooks::{AFTER_TREE_CREATED, BEFORE_JOB, BeforeJob, JobEnd, JobHook, JobHookCx, JobHooks};
 pub use host::{
@@ -231,7 +231,7 @@ pub fn init(cx: &mut App) {
     register_host(cx);
     read_modes::register(cx);
     github_host::register(cx);
-    observe_gates(notify::GateNotifier::system(), cx);
+    observe_gates(cx);
     WriterParticipants::register(Rc::new(recovery::LanesRecovery), cx);
     wait_graph_source::init(cx);
 }
