@@ -951,9 +951,9 @@ fn open_stderr_reader(
     term: Arc<AlacrittyTermLock>,
     events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
 ) -> Option<StderrReader> {
-    let mut tap = CaptureTap::for_stderr(nonce.to_string(), store.clone(), disabled.clone());
-    let opened =
-        StderrStream::open(size, Box::new(move |bytes| tap.feed(bytes))).and_then(|stream| {
+    let mut tap = CaptureTap::new(nonce.to_string(), store.clone(), disabled.clone());
+    let opened = StderrStream::open(size, nonce, Box::new(move |pieces| tap.feed_stderr(pieces)))
+        .and_then(|stream| {
             let mut processor = Processor::<StdSyncHandler>::new();
             let display = Arc::new((term, events_tx));
             StderrReader::spawn(stream, display, move |(term, events_tx), bytes| {
@@ -1123,7 +1123,8 @@ impl TerminalBuilder {
     /// Gives a display-only capturing terminal (see [`TerminalBuilder::with_capture`]) a real
     /// standard error PTY and its reader, as an integrated shell terminal whose shell moves fd 2
     /// gets: bytes written to its slave reach the store as standard error and the display, and
-    /// each [`Terminal::write_output`] pumps it before scanning.
+    /// [`Terminal::write_output`] waits on it after an end mark that comes before the end marker
+    /// of the command's standard error.
     #[cfg(all(test, unix))]
     pub(crate) fn with_stderr_pty(mut self) -> Self {
         let terminal = &mut self.terminal;
@@ -1144,7 +1145,6 @@ impl TerminalBuilder {
             unbounded().0,
         )
         .expect("open the standard error pty");
-        store.lock().set_streams_separable(true);
         terminal.display_capture = Some(tap.with_stderr(reader.stream().clone()));
         terminal.stderr_reader = Some(reader);
         self
@@ -1343,10 +1343,11 @@ impl TerminalBuilder {
                 ),
                 _ => None,
             };
-            #[cfg(not(unix))]
-            let stderr_reader: Option<()> = None;
+            // A record is separable only when the shell announces that its standard error is on
+            // the standard error PTY, so a shell that leaves fd 2 alone (or has no such PTY)
+            // makes records that are not.
             if let Some((store, _)) = &capture {
-                store.lock().set_streams_separable(stderr_reader.is_some());
+                store.lock().set_streams_separable(false);
             }
             #[cfg(unix)]
             if let Some(reader) = &stderr_reader {

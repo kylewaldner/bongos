@@ -470,7 +470,7 @@ mod stderr {
     use std::sync::mpsc;
     use std::time::Duration;
 
-    use bongos_terminal_capture::Stream;
+    use bongos_terminal_capture::{StderrPiece, Stream, encode_stderr_marker};
     use gpui::{Bounds, Pixels, Point as GpuiPoint, Size, VisualContext as _, VisualTestContext};
 
     use super::*;
@@ -509,7 +509,26 @@ mod stderr {
             command: text.to_string(),
         }));
         bytes.extend(mark(Mark::OutputStart));
+        bytes.extend(mark(Mark::StderrApart));
         bytes
+    }
+
+    /// What a command writes to the standard error PTY, between the shell's markers.
+    fn stderr_window(text: &[u8]) -> Vec<u8> {
+        let mut bytes = encode_stderr_marker(NONCE, &StderrPiece::Start);
+        bytes.extend_from_slice(text);
+        bytes.extend(encode_stderr_marker(NONCE, &StderrPiece::End));
+        bytes
+    }
+
+    fn open_stream(store: &CaptureHandle) -> Arc<StderrStream> {
+        let mut stderr_tap = CaptureTap::new(NONCE.to_string(), store.clone(), Arc::default());
+        StderrStream::open(
+            window_size_from_terminal_bounds(TerminalBounds::default()),
+            NONCE,
+            Box::new(move |pieces| stderr_tap.feed_stderr(pieces)),
+        )
+        .expect("open")
     }
 
     fn stream_text(record: &CommandRecord, stream: Stream) -> String {
@@ -529,7 +548,9 @@ mod stderr {
         terminal.update(cx, |terminal, cx| {
             terminal.write_output(&command_start("make"), cx);
             let mut slave = open_slave(terminal.stderr_reader.as_ref().unwrap().stream().pty());
-            slave.write_all(b"late error\n").expect("write");
+            slave
+                .write_all(&stderr_window(b"late error\n"))
+                .expect("write");
             drop(slave);
             terminal.write_output(b"out\r\n", cx);
             terminal.write_output(&mark(Mark::CommandEnd { exit: Some(2) }), cx);
@@ -546,22 +567,18 @@ mod stderr {
         });
     }
 
-    /// The drain alone, with no reader thread: the main reader's tap reads the standard error
-    /// master before it scans the end mark.
+    /// With no reader thread, the main reader's tap reads the standard error master itself after
+    /// an end mark that came before the end marker.
     #[test]
-    fn main_tap_drains_stderr_before_the_end_mark() {
+    fn main_tap_reads_stderr_to_the_end_marker_after_the_end_mark() {
         let store = new_handle(Arc::new(fake_clock()));
-        let mut stderr_tap =
-            CaptureTap::for_stderr(NONCE.to_string(), store.clone(), Arc::default());
-        let stream = StderrStream::open(
-            window_size_from_terminal_bounds(TerminalBounds::default()),
-            Box::new(move |bytes| stderr_tap.feed(bytes)),
-        )
-        .expect("open");
+        let stream = open_stream(&store);
         let mut tap = tap(&store).with_stderr(stream.clone());
         tap.feed(&command_start("cc"));
         let mut slave = open_slave(stream.pty());
-        slave.write_all(b"warning\n").expect("write");
+        slave
+            .write_all(&stderr_window(b"warning\n"))
+            .expect("write");
         drop(slave);
         tap.feed(&mark(Mark::CommandEnd { exit: Some(0) }));
 
@@ -572,51 +589,84 @@ mod stderr {
         assert_eq!(stream.pty().drain_nonblocking().unwrap(), b"", "all read");
     }
 
-    /// Standard error the reader thread reads before the main reader has scanned the command's
-    /// start waits for the record, even when start, output and end come in one chunk.
+    /// The race the markers exist for: the shell already ran the next command (typed ahead)
+    /// while the main reader had not scanned the first command's end mark, and the reader thread
+    /// read the next command's standard error. It lands in the next command's record, read
+    /// before that record even started.
     #[test]
-    fn stderr_read_before_the_start_mark_joins_the_record() {
+    fn stderr_of_the_next_command_read_before_the_end_mark_joins_its_own_record() {
         let store = new_handle(Arc::new(fake_clock()));
-        let mut stderr_tap =
-            CaptureTap::for_stderr(NONCE.to_string(), store.clone(), Arc::default());
-        let stream = StderrStream::open(
-            window_size_from_terminal_bounds(TerminalBounds::default()),
-            Box::new(move |bytes| stderr_tap.feed(bytes)),
-        )
-        .expect("open");
+        let stream = open_stream(&store);
         let mut tap = tap(&store).with_stderr(stream.clone());
-        tap.feed(&marked_command("/work", "first"));
+        tap.feed(&command_start("cat bigfile"));
+        tap.feed(b"lots\r\n");
 
         let mut slave = open_slave(stream.pty());
-        slave.write_all(b"early\n").expect("write");
+        slave.write_all(&stderr_window(b"first\n")).expect("write");
+        slave.write_all(&stderr_window(b"second\n")).expect("write");
         drop(slave);
         // What the reader thread does when the master turns readable.
         assert!(stream.pump().expect("pump"));
-        let mut chunk = command_start("second");
+        assert_eq!(stream.pty().drain_nonblocking().unwrap(), b"", "all read");
+
+        let mut chunk = mark(Mark::CommandEnd { exit: Some(0) });
+        chunk.extend(command_start("cmd2"));
         chunk.extend_from_slice(b"out\r\n");
-        chunk.extend(mark(Mark::CommandEnd { exit: Some(0) }));
+        chunk.extend(mark(Mark::CommandEnd { exit: Some(1) }));
         tap.feed(&chunk);
 
         let store = store.lock();
         let records: Vec<_> = store.records().collect();
         assert_eq!(records.len(), 2);
-        assert_eq!(stream_text(records[0], Stream::Stderr), "");
-        assert_eq!(stream_text(records[1], Stream::Stderr), "early\r\n");
+        assert_eq!(stream_text(records[0], Stream::Stdout), "lots\r\n");
+        assert_eq!(stream_text(records[0], Stream::Stderr), "first\r\n");
         assert_eq!(stream_text(records[1], Stream::Stdout), "out\r\n");
+        assert_eq!(stream_text(records[1], Stream::Stderr), "second\r\n");
+        assert!(records.iter().all(|record| !record.is_running()));
+        assert!(records.iter().all(|record| record.separable()));
     }
 
-    /// The reader thread and the main reader's drains share the stream: the standard error
-    /// bytes reach the store, and the display, once each and in order.
+    /// An end marker that never comes holds the main reader only until the deadline (zero here),
+    /// and the record closes with its end mark's status; the next command still works.
+    #[test]
+    fn a_missing_end_marker_closes_the_record_at_the_deadline() {
+        let store = new_handle(Arc::new(fake_clock()));
+        let stream = open_stream(&store);
+        let mut tap = tap(&store)
+            .with_stderr(stream.clone())
+            .with_stderr_end_deadline(Duration::ZERO);
+        tap.feed(&command_start("hangs"));
+        let mut slave = open_slave(stream.pty());
+        slave
+            .write_all(&encode_stderr_marker(NONCE, &StderrPiece::Start))
+            .expect("write");
+        slave.write_all(b"partial\n").expect("write");
+        tap.feed(&mark(Mark::CommandEnd { exit: Some(4) }));
+        {
+            let store = store.lock();
+            let record = store.last().unwrap();
+            assert!(!record.is_running());
+            assert_eq!(record.exit(), Some(4));
+            assert_eq!(stream_text(record, Stream::Stderr), "partial\r\n");
+        }
+
+        tap.feed(&command_start("next"));
+        slave.write_all(&stderr_window(b"fine\n")).expect("write");
+        drop(slave);
+        tap.feed(&mark(Mark::CommandEnd { exit: Some(0) }));
+        let store = store.lock();
+        let record = store.last().unwrap();
+        assert_eq!(store.len(), 2);
+        assert!(!record.is_running());
+        assert_eq!(stream_text(record, Stream::Stderr), "fine\r\n");
+    }
+
+    /// The reader thread and the main reader's pumps share the stream: the standard error
+    /// bytes reach the store, and the display without the markers, once each and in order.
     #[test]
     fn concurrent_readers_keep_order_within_a_stream() {
         let store = new_handle(Arc::new(fake_clock()));
-        let mut stderr_tap =
-            CaptureTap::for_stderr(NONCE.to_string(), store.clone(), Arc::default());
-        let stream = StderrStream::open(
-            window_size_from_terminal_bounds(TerminalBounds::default()),
-            Box::new(move |bytes| stderr_tap.feed(bytes)),
-        )
-        .expect("open");
+        let stream = open_stream(&store);
         let (shown_tx, shown_rx) = mpsc::channel::<Vec<u8>>();
         let _reader = crate::stderr_pty::StderrReader::spawn(
             stream.clone(),
@@ -631,11 +681,17 @@ mod stderr {
 
         let mut slave = open_slave(stream.pty());
         let writer = std::thread::spawn(move || {
+            slave
+                .write_all(&encode_stderr_marker(NONCE, &StderrPiece::Start))
+                .expect("write");
             for line in 0..2000 {
                 slave
                     .write_all(format!("e{line:04}\n").as_bytes())
                     .expect("write");
             }
+            slave
+                .write_all(&encode_stderr_marker(NONCE, &StderrPiece::End))
+                .expect("write");
         });
         let mut expected_stdout = String::new();
         for line in 0..2000 {

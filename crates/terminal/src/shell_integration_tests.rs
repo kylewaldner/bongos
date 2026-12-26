@@ -110,9 +110,12 @@ struct SessionStderr {
 impl SessionStderr {
     fn open(nonce: &str, size: WindowSize) -> Self {
         let store = new_handle(Arc::new(SystemClock));
-        let mut tap = CaptureTap::for_stderr(nonce.to_string(), store.clone(), Arc::default());
-        let stream = StderrStream::open(size, Box::new(move |bytes| tap.feed(bytes)))
-            .expect("open stderr pty");
+        // As a terminal does it: a record is separable only when the shell announces it.
+        store.lock().set_streams_separable(false);
+        let mut tap = CaptureTap::new(nonce.to_string(), store.clone(), Arc::default());
+        let stream =
+            StderrStream::open(size, nonce, Box::new(move |pieces| tap.feed_stderr(pieces)))
+                .expect("open stderr pty");
         let (shown_tx, shown_rx) = mpsc::channel();
         let reader = StderrReader::spawn(stream, Arc::new(shown_tx), |shown_tx, bytes| {
             shown_tx.send(bytes.to_vec()).ok();
@@ -165,7 +168,7 @@ impl Session {
     }
 
     /// Starts `shell` injected with a standard error PTY, read the way a terminal reads it: the
-    /// main reader feeds a capture tap that pumps the standard error stream, and a
+    /// main reader feeds a capture tap that waits on the standard error stream, and a
     /// [`StderrReader`] reads it the whole time, into one store.
     fn start_with_stderr(shell: &str) -> Option<Self> {
         Self::start_inner(shell, None, |_| Vec::new(), true)
