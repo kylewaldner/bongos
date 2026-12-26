@@ -114,7 +114,7 @@ pub fn send_keystrokes(
     Ok(total)
 }
 
-fn arguments<T: DeserializeOwned>(input: Value) -> Result<T, String> {
+pub(crate) fn arguments<T: DeserializeOwned>(input: Value) -> Result<T, String> {
     serde_json::from_value(input).map_err(|error| format!("invalid arguments: {error}"))
 }
 
