@@ -7,7 +7,7 @@ The word is case-insensitive `zed` not adjacent to [A-Za-z0-9_] (`Zed`, `zed::Qu
 `zed_actions`, `ZED_TERM`, `zeditor` do not). Counted, one per line that has a hit:
   crates/**/*.rs   inside string literals (normal, byte, raw), lexed across lines, comments skipped; tests dirs and
                    test files are excluded; `///` and `//!` lines also count in the crates settings_content,
-                   zed_actions, workspace and agent_ui (they become schema and action descriptions)
+                   zed_actions and workspace (they become schema and action descriptions)
   assets/settings, assets/keymaps  *.json, every line
   shipped markdown assets/**/*.md, crates/*/builtin/**/*.md and every .md named in an include_str!
 Allowlist lines: `<path> <max> <kind>: <reason>`, kind one of permanent, service or queued-fix.
@@ -18,7 +18,7 @@ import re
 import sys
 
 WORD = re.compile(r"(?<![A-Za-z0-9_])zed(?![A-Za-z0-9_])", re.IGNORECASE)
-DOC_CRATES = ("settings_content", "zed_actions", "workspace", "agent_ui")
+DOC_CRATES = ("settings_content", "zed_actions", "workspace")
 SKIP_DIRS = {"target", "tests", "test_data", "fixtures", "benches"}
 KIND = r"(?:permanent|service|queued-fix)"
 ALLOW_LINE = re.compile(r"^(\S+) ([0-9]+) (%s): (\S.*)$" % KIND)

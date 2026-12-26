@@ -4317,7 +4317,7 @@ next to a letter, digit or underscore (`zed_actions` and `ZED_TERM` do not count
 
 - Rust string literals under `crates/` (normal, byte and raw, across lines; comments are skipped, and
   test files and `tests`, `test_data`, `fixtures` and `benches` directories are left out). Doc comments also
-  count in `settings_content`, `zed_actions`, `workspace` and `agent_ui`, because they become schema and
+  count in `settings_content`, `zed_actions` and `workspace`, because they become schema and
   action descriptions;
 - every line of the JSON in `assets/settings` and `assets/keymaps`;
 - shipped markdown: `assets/**/*.md`, `crates/*/builtin/**/*.md` and any `.md` named in an `include_str!`.
