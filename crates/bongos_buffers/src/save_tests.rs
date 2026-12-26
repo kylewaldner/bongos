@@ -24,8 +24,8 @@ use zed_actions::minibuffer;
 use crate::actions::Scratch;
 use crate::registry::{ScratchAddon, ScratchBuffers};
 use crate::save::{
-    OTHER_PROJECT_MESSAGE, OVERWRITE_HOST, WRITE_FILE_HOST, missing_directory_message,
-    prompt_for_path, save_buffer, set_scratch_save_handler,
+    OTHER_PROJECT_MESSAGE, OVERWRITE_HOST, WRITE_FILE_HOST, begin_note_write,
+    missing_directory_message, prompt_for_path, save_buffer, set_scratch_save_handler,
 };
 
 struct World {
@@ -638,19 +638,35 @@ async fn a_second_save_of_the_same_buffer_waits_for_the_first_and_asks_nothing_m
     );
 }
 
-#[gpui::test]
-async fn a_scratch_that_goes_to_a_note_counts_as_saved(cx: &mut TestAppContext) {
-    let mut world = setup(cx).await;
+/// Installs a handler that answers the pane `None` first and writes the note later, as the real
+/// save flow does: the scratch is killed after the answer when `written`, else the write fails.
+fn install_note_handler(world: &mut World, written: bool) {
     world.cx.update(|_, cx| {
         set_scratch_save_handler(
-            Rc::new(|request, _, cx| {
-                // The note takes the text: nothing for the pane to write, and the scratch is gone.
+            Rc::new(move |request, _, cx| {
                 request.reply.send(None);
-                ScratchBuffers::kill(&request.name, cx);
+                let note = begin_note_write(&request.buffer, cx);
+                let name = request.name;
+                cx.spawn(async move |_, cx| {
+                    cx.background_spawn(async {}).await;
+                    cx.update(|cx| {
+                        if written {
+                            ScratchBuffers::kill(&name, cx);
+                        }
+                        note.finish(written);
+                    });
+                })
+                .detach();
             }),
             cx,
         );
     });
+}
+
+#[gpui::test]
+async fn a_scratch_that_goes_to_a_note_counts_as_saved(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    install_note_handler(&mut world, true);
     let editor = world.scratch_with("a thought");
     let id = world.id_of(&editor);
 
@@ -661,6 +677,24 @@ async fn a_scratch_that_goes_to_a_note_counts_as_saved(cx: &mut TestAppContext) 
     assert!(saving.await.expect("the save ends"));
     assert!(world.names().is_empty());
     assert!(world.cx.read(|cx| live::row(id, cx)).is_none());
+}
+
+#[gpui::test]
+async fn a_failed_note_write_is_not_saved_and_does_not_hang(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    install_note_handler(&mut world, false);
+    let editor = world.scratch_with("a thought");
+    let id = world.id_of(&editor);
+
+    let saving = world.save_buffer(id);
+    world.cx.run_until_parked();
+
+    assert!(!saving.await.expect("the save ends"));
+    world.assert_still_scratch(&editor, "a thought");
+    // Nothing is left in flight: a new save is handled by the handler again.
+    let again = world.save_buffer(id);
+    world.cx.run_until_parked();
+    assert!(!again.await.expect("the second save ends"));
 }
 
 #[gpui::test]

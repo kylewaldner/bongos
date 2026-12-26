@@ -16,7 +16,7 @@ use bongos_buffers_model::{BufferId, KillCheck};
 use bongos_minibuffer::{Outcome, Session, strict_yes_or_no};
 use editor::Editor;
 use futures::channel::oneshot;
-use gpui::{App, Context, Entity, Global, Task, Window};
+use gpui::{App, Context, Entity, EntityId, Global, Task, Window};
 use language::Buffer;
 use settings::Settings as _;
 use workspace::{
@@ -92,6 +92,36 @@ pub fn set_scratch_save_handler(handler: ScratchSaveHandler, cx: &mut App) {
     cx.set_global(ScratchSaveHandlerSlot(Some(handler)));
 }
 
+/// The note writes that run now, by buffer: what [`NoteWrite`] resolves, for the save of that
+/// buffer to wait for.
+#[derive(Default)]
+struct NoteWrites(HashMap<EntityId, oneshot::Receiver<bool>>);
+
+impl Global for NoteWrites {}
+
+/// A save handler's write of a note for a scratch buffer, started after it answered the pane
+/// `None`. [`save_buffer`] waits for it: `finish(true)` says the note replaced the scratch buffer;
+/// finishing otherwise, or dropping it, says it did not (a failed write cannot hang the save).
+pub struct NoteWrite(Option<oneshot::Sender<bool>>);
+
+impl NoteWrite {
+    /// Ends the write: `saved` is whether the note took the place of the scratch buffer.
+    pub fn finish(mut self, saved: bool) {
+        if let Some(sender) = self.0.take() {
+            sender.send(saved).ok();
+        }
+    }
+}
+
+/// Starts the write of a note for `buffer`; call it in the turn that answered the pane `None`.
+pub fn begin_note_write(buffer: &Entity<Buffer>, cx: &mut App) -> NoteWrite {
+    let (sender, receiver) = oneshot::channel();
+    cx.default_global::<NoteWrites>()
+        .0
+        .insert(buffer.entity_id(), receiver);
+    NoteWrite(Some(sender))
+}
+
 /// The saves of buffers that run now, by buffer: those that asked to save the same buffer meanwhile
 /// wait for the answer of the first.
 #[derive(Clone, Default)]
@@ -152,9 +182,14 @@ pub fn save_buffer(
         .find(|(view_window, _, _)| *view_window == invoking)
         .or_else(|| views.first())
         .cloned();
+    // The project of the buffer, else that of the view's workspace, else the argument's.
     let project = LiveBuffers::global(cx)
         .and_then(|registry| registry.read(cx).project(id))
         .and_then(|project| project.upgrade())
+        .or_else(|| {
+            let (_, view_workspace, _) = view.as_ref()?;
+            Some(view_workspace.upgrade()?.read(cx).project().clone())
+        })
         .unwrap_or_else(|| workspace.read(cx).project().clone());
     let mut item_saved = None;
     let saving = view.map(|(view_window, view_workspace, item)| {
@@ -200,6 +235,23 @@ pub fn save_buffer(
             Some(Err(error)) => Err(error),
             None => Err(anyhow!("no view to save it from")),
         };
+        // A note write the handler started answers for the pane, which wrote nothing.
+        let note = cx.update(|cx| {
+            let buffer = item_saved
+                .as_deref()?
+                .act_as::<Editor>(cx)?
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()?;
+            cx.default_global::<NoteWrites>()
+                .0
+                .remove(&buffer.entity_id())
+        });
+        let outcome = match (outcome, note) {
+            (Ok(false), Some(note)) => Ok(note.await.unwrap_or(false)),
+            (outcome, _) => outcome,
+        };
         let saved = cx.update(|cx| {
             let saved = match outcome {
                 Ok(written) => settled(id, written, item_saved.as_deref(), cx),
@@ -220,7 +272,8 @@ pub fn save_buffer(
     })
 }
 
-/// Whether buffer `id` is saved after its save ended: gone, or written and not modified.
+/// Whether buffer `id` is saved after its save ended: gone (whether or not this save wrote it:
+/// another path may have taken it), or written and not modified.
 fn settled(id: BufferId, written: bool, item: Option<&dyn ItemHandle>, cx: &App) -> bool {
     let Some(kind) = LiveBuffers::global(cx).and_then(|registry| registry.read(cx).kind(id)) else {
         return true;

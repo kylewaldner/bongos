@@ -286,7 +286,17 @@ async fn save(
     });
     match saving {
         Some(saving) => saving.await.unwrap_or(false),
-        None => false,
+        None => {
+            let name = cx.update(|cx| name_of(id, cx)).unwrap_or_default();
+            cx.update(|cx| {
+                echo_error(
+                    invoking,
+                    format!("Could not save {name}: no view to save it from"),
+                    cx,
+                )
+            });
+            false
+        }
     }
 }
 
