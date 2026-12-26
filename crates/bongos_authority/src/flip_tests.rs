@@ -2,7 +2,7 @@ use bongos_project_repo::{Adoption, StateError};
 use bongos_project_repo_model::PersonAtKeyboard;
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_work_model::AgentInput;
-use gpui::TestAppContext;
+use gpui::{AppContext as _, TestAppContext};
 
 use crate::connection::{Connection, forged_flip_reason};
 use crate::flip::{CONFIRM_NEEDS_A_PERSON, FlipNeedsYou};
