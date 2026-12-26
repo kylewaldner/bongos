@@ -1,0 +1,32 @@
+[package]
+name = "bongos_buffer_list"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_buffer_list.rs"
+doctest = false
+
+[dependencies]
+anyhow.workspace = true
+bongos_buffer_list_model.workspace = true
+bongos_buffers_core.workspace = true
+bongos_buffers_model.workspace = true
+gpui.workspace = true
+schemars.workspace = true
+serde.workspace = true
+util.workspace = true
+workspace.workspace = true
+
+[dev-dependencies]
+gpui = { workspace = true, features = ["test-support"] }
+project = { workspace = true, features = ["test-support"] }
+settings = { workspace = true, features = ["test-support"] }
+theme.workspace = true
+theme_settings.workspace = true
+workspace = { workspace = true, features = ["test-support"] }

@@ -49,6 +49,7 @@ const SURFACES: &[(&str, &str, &str)] = &[
         "item-default",
     ),
     ("HelpView", "help-mode", "twice"),
+    ("BufferListView", "buffer-list-mode", "twice"),
     ("InboxView", "inbox-mode", "item-default"),
     ("TerminalView", "terminal-mode", "moves"),
     ("ProposalView", "builder-proposal-mode", "item-default"),
