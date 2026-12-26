@@ -34,6 +34,22 @@ fn chain_returns_first_success() {
 }
 
 #[test]
+fn a_fallback_delivery_keeps_the_earlier_reason() {
+    let b = FakeSink::new();
+    let chain = Chain::new(vec![
+        Arc::new(failing(Undelivered::PermissionDenied)),
+        Arc::new(b.clone()),
+    ]);
+    assert_eq!(
+        chain.deliver_noted(&note()),
+        Ok(Some(Undelivered::PermissionDenied))
+    );
+    assert_eq!(b.delivered().len(), 1);
+    let clean = Chain::new(vec![Arc::new(FakeSink::new())]);
+    assert_eq!(clean.deliver_noted(&note()), Ok(None));
+}
+
+#[test]
 fn all_failing_returns_first_reason() {
     let chain = Chain::new(vec![
         Arc::new(failing(Undelivered::NoSessionBus)),

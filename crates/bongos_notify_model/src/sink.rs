@@ -5,6 +5,12 @@ use crate::notification::{Notification, is_invisible};
 /// Something that can show a notification to the user.
 pub trait NotificationSink: Send + Sync {
     fn deliver(&self, n: &Notification) -> Result<(), Undelivered>;
+
+    /// Like [`deliver`](Self::deliver), but a success carries the reason an earlier sink failed
+    /// when a later fallback delivered instead.
+    fn deliver_noted(&self, n: &Notification) -> Result<Option<Undelivered>, Undelivered> {
+        self.deliver(n).map(|()| None)
+    }
 }
 
 /// Why a notification could not be delivered.

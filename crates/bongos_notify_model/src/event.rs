@@ -122,6 +122,13 @@ fn decode(segment: &str) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
+/// The dedupe key of a run's outcome, shared by every source that reports it so one finished or
+/// failed run notifies once.
+pub fn run_key(run: &str, failed: bool) -> String {
+    let outcome = if failed { "failed" } else { "finished" };
+    format!("run:{run}:{outcome}")
+}
+
 #[cfg(test)]
 #[path = "event_tests.rs"]
 mod tests;

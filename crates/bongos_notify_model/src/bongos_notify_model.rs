@@ -24,7 +24,7 @@ pub use decide::{
     DEDUPE_CAPACITY, DEDUPE_WINDOW, Decision, Dedupe, InboxKinds, Policy, Presence, Why, decide,
 };
 pub use deliver::Chain;
-pub use event::{Event, Source, Target};
+pub use event::{Event, Source, Target, run_key};
 #[cfg(any(test, feature = "test-support"))]
 pub use fake::FakeSink;
 pub use mac_plan::{MacPath, MacPermission, MacPlan, mac_plan};

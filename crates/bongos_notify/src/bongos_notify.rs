@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use bongos_notify_model::{BURST_WINDOW, Burst, CommandRunner, Decision, Dedupe, Policy, decide};
 pub use bongos_notify_model::{
-    Clock, Event, Notification, NotificationSink, Presence, Source, Target, Undelivered,
+    Clock, Event, Notification, NotificationSink, Presence, Source, Target, Undelivered, run_key,
 };
 use fs::Fs;
 use futures::StreamExt as _;
@@ -400,12 +400,16 @@ pub fn send_test(cx: &mut App) -> Task<Result<(), Undelivered>> {
         record_test(seq, Some(Undelivered::Off.reason()), cx);
         return Task::ready(Err(Undelivered::Off));
     }
-    let delivery = cx.background_spawn(async move { sink.deliver(&Notification::test()) });
+    let delivery = cx.background_spawn(async move { sink.deliver_noted(&Notification::test()) });
     cx.spawn(async move |cx| {
         let result = delivery.await;
-        let reason = result.as_ref().err().map(Undelivered::reason);
+        let reason = match &result {
+            Ok(None) => None,
+            Ok(Some(note)) => Some(format!("Delivered by a fallback. {}", note.reason())),
+            Err(undelivered) => Some(undelivered.reason()),
+        };
         cx.update(|cx| record_test(seq, reason, cx));
-        result
+        result.map(|_| ())
     })
 }
 

@@ -19,10 +19,14 @@ pub(crate) fn log_line(n: &Notification) -> String {
 
 impl NotificationSink for Chain {
     fn deliver(&self, n: &Notification) -> Result<(), Undelivered> {
+        self.deliver_noted(n).map(|_| ())
+    }
+
+    fn deliver_noted(&self, n: &Notification) -> Result<Option<Undelivered>, Undelivered> {
         let mut first: Option<Undelivered> = None;
         for sink in &self.0 {
             match sink.deliver(n) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(first),
                 Err(reason) => {
                     first.get_or_insert(reason);
                 }

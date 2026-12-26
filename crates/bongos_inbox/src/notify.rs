@@ -95,7 +95,10 @@ pub(crate) fn event(name: &str, item: &Item) -> Event {
     };
     let (key, target) = match (run, outcome) {
         (Some(run), Some(outcome)) if !run.is_empty() => {
-            (format!("run:{run}:{outcome}"), Target::Run(run.to_string()))
+            (
+                bongos_notify::run_key(run, outcome == "failed"),
+                Target::Run(run.to_string()),
+            )
         }
         _ => (format!("inbox:{name}"), Target::InboxItem(name.to_string())),
     };

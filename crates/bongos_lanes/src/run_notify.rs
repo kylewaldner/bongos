@@ -128,7 +128,7 @@ impl RunNotifier {
             title: headline.to_string(),
             body: title(),
             target: Some(Target::Run(run.to_string())),
-            key: format!("run:{run}/{status:?}"),
+            key: bongos_notify::run_key(run, status == RunStatus::Failed),
         })
     }
 }
@@ -391,6 +391,15 @@ mod tests {
         h.event("r1", RunStatus::Failed, false, cx);
         h.event("r1", RunStatus::Failed, true, cx);
         assert!(h.delivered(cx).is_empty());
+    }
+
+    #[test]
+    fn the_run_key_matches_the_inbox_key_for_the_same_outcome() {
+        let mut notifier = RunNotifier::default();
+        let done = notifier.changed("r1", RunStatus::Succeeded, || "t".to_string());
+        assert_eq!(done.map(|e| e.key), Some("run:r1:finished".to_string()));
+        let failed = notifier.changed("r2", RunStatus::Failed, || "t".to_string());
+        assert_eq!(failed.map(|e| e.key), Some("run:r2:failed".to_string()));
     }
 
     #[test]
