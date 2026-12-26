@@ -20,6 +20,8 @@ bongos_chat_engine.workspace = true
 bongos_chat_model.workspace = true
 bongos_checks.workspace = true
 bongos_confine.workspace = true
+bongos_definitions_check.workspace = true
+bongos_definitions_check_model.workspace = true
 bongos_engine_host.workspace = true
 bongos_forge.workspace = true
 bongos_graph.workspace = true
@@ -67,6 +69,7 @@ util.workspace = true
 
 [dev-dependencies]
 bongos_notify_model = { workspace = true, features = ["test-support"] }
+bongos_workflow_model.workspace = true
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }

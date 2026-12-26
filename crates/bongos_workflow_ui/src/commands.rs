@@ -94,11 +94,12 @@ pub(crate) fn register(workspace: &mut Workspace) {
                 }
             };
             let context = WorkflowsSettings::get_global(cx).validation_context();
+            let rules = bongos_project_repo::registered_checks(cx).definition_rule_set();
             run(
                 workspace,
                 window,
                 cx,
-                move |engine| engine.validate_in(&task_dirs.dirs, None, &context),
+                move |engine| engine.validate_in(&task_dirs.dirs, None, &context, &rules),
                 |report, workspace, window, cx| {
                     open_report(
                         VALIDATE_TITLE.to_string(),

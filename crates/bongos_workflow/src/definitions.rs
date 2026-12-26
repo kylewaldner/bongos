@@ -11,15 +11,18 @@ use std::io::{self, Write as _};
 use std::path::{Component, Path, PathBuf};
 
 use crate::shipped::{self, Template};
+use bongos_project_repo::DefinitionRuleSet;
 use bongos_project_repo::{CommitId, PinGuard, ProjectRepo};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
 use bongos_work_model::layout::{WORKFLOWS_DIR, project_dir};
 use bongos_work_model::slug::slugify;
 use bongos_work_model::store::Task;
 use bongos_workflow_model::layers::{self, DEFINITION_FILE};
+use bongos_workflow_model::schema::document_from;
 use bongos_workflow_model::{
-    Definition, Diagnostic, Layer, LayerDirs, Resolved, Severity, ValidationContext, Warning,
-    parse, validate,
+    Definition, DefinitionSource, Diagnostic, FsSource, Layer, LayerDirs, Resolved, Severity,
+    ValidationContext, ValidationHook, WORKFLOWS_FOLDER, Warning, hook_folder, parse, source,
+    validate,
 };
 
 /// The work directory under the home directory (`<home>/.bongos`, as `bongos_work::WorkDirs`).
@@ -374,34 +377,6 @@ fn node_prefix(node: Option<&str>) -> String {
     node.map(|node| format!("[{node}] ")).unwrap_or_default()
 }
 
-/// The files under `dir`, relative to it with `/` separators; what `uses` and `prompt` keys may
-/// name. Symbolic links to directories are not followed.
-fn list_files(dir: &Path) -> BTreeSet<String> {
-    fn walk(dir: &Path, prefix: &str, out: &mut BTreeSet<String>) {
-        let Ok(listing) = fs::read_dir(dir) else {
-            return;
-        };
-        for item in listing.flatten() {
-            let name = item.file_name().to_string_lossy().into_owned();
-            let relative = if prefix.is_empty() {
-                name
-            } else {
-                format!("{prefix}/{name}")
-            };
-            match item.file_type() {
-                Ok(kind) if kind.is_dir() => walk(&item.path(), &relative, out),
-                Ok(_) => {
-                    out.insert(relative);
-                }
-                Err(_) => {}
-            }
-        }
-    }
-    let mut files = BTreeSet::new();
-    walk(dir, "", &mut files);
-    files
-}
-
 /// Parses and validates the definition in `dir`, with the default [`ValidationContext`] and the
 /// files found in `dir`.
 pub fn check_definition(resolved: &Resolved) -> DefinitionReport {
@@ -435,6 +410,18 @@ pub fn check_parsed_in(
     base: ValidationContext,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> (DefinitionReport, Option<Definition>) {
+    check_parsed_from(&FsSource::new(&resolved.dir), resolved, base, adjust)
+}
+
+/// [`check_parsed_in`] reading the definition's files through `source`, rooted at the definition's
+/// directory: `workflow.toml`, the output-schema documents and the file list. Each file is read
+/// once; `resolved` only names the definition in the report.
+pub fn check_parsed_from(
+    source: &dyn DefinitionSource,
+    resolved: &Resolved,
+    base: ValidationContext,
+    adjust: impl FnOnce(&Definition, &mut ValidationContext),
+) -> (DefinitionReport, Option<Definition>) {
     let mut report = DefinitionReport {
         name: resolved.name.clone(),
         layer: resolved.layer,
@@ -444,7 +431,7 @@ pub fn check_parsed_in(
         diagnostics: Vec::new(),
     };
     let file = resolved.dir.join(DEFINITION_FILE);
-    let text = match fs::read_to_string(&file) {
+    let text = match source.read(DEFINITION_FILE).and_then(source::utf8) {
         Ok(text) => text,
         Err(error) => {
             report.load_error = Some(format!("cannot read {}: {error}", file.display()));
@@ -464,7 +451,7 @@ pub fn check_parsed_in(
     let mut from_file = Vec::new();
     for node in &mut definition.nodes {
         if node.output_schema.is_some() && node.output.is_empty() {
-            match bongos_workflow_model::document(node, &resolved.dir) {
+            match document_from(node, source) {
                 Ok(schema) => {
                     from_file.push(node.name.clone());
                     node.output = schema.fields().to_vec();
@@ -475,7 +462,11 @@ pub fn check_parsed_in(
         }
     }
     let mut context = ValidationContext {
-        files: list_files(&resolved.dir),
+        files: source
+            .list("")
+            .unwrap_or_default()
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
         ..base
     };
     adjust(&definition, &mut context);
@@ -504,39 +495,88 @@ pub fn check_parsed_in(
     (report, Some(definition))
 }
 
-/// A check another crate adds to `workflow: validate`: given a parsed definition and its
-/// directory, the problems it finds.
-pub type ValidationHook = fn(&Definition, &Path) -> Vec<Diagnostic>;
+/// The source a validation hook reads (see [`bongos_workflow_model::ValidationHook`]): the project's
+/// definitions, with the definition's own files under `workflows/<name>` wherever they are.
+pub struct HookView<'a> {
+    /// The definition's own directory.
+    own: &'a dyn DefinitionSource,
+    /// Where the definition's files show up in the view.
+    folder: String,
+    /// The project's definitions, when there are any to read.
+    project: Option<&'a dyn DefinitionSource>,
+    /// A source rooted at the `workflows` folder, standing for it when `project` is none.
+    workflows: Option<&'a dyn DefinitionSource>,
+}
 
-static HOOKS: std::sync::Mutex<Vec<ValidationHook>> = std::sync::Mutex::new(Vec::new());
+/// The rest of `path` under the folder `prefix`: `""` for the folder itself.
+fn under<'p>(path: &'p str, prefix: &str) -> Option<&'p str> {
+    if path == prefix {
+        return Some("");
+    }
+    path.strip_prefix(prefix)?.strip_prefix('/')
+}
 
-/// The checks other crates add to the workflow validation entry point ([`validate_definitions`],
-/// which `workflow: validate` runs): each registered hook runs on every definition that parsed,
-/// and its diagnostics join the definition's own, in line order.
-pub struct ValidationHooks;
-
-impl ValidationHooks {
-    /// Adds `hook`; registering the same hook twice runs it once.
-    pub fn register(hook: ValidationHook) {
-        let mut hooks = HOOKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !hooks.iter().any(|known| std::ptr::fn_addr_eq(*known, hook)) {
-            hooks.push(hook);
+impl DefinitionSource for HookView<'_> {
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        if let Some(rest) = under(path, &self.folder) {
+            return self.own.read(rest);
+        }
+        if let Some(project) = self.project {
+            return project.read(path);
+        }
+        match (self.workflows, under(path, WORKFLOWS_FOLDER)) {
+            (Some(workflows), Some(rest)) => workflows.read(rest),
+            _ => Err(io::Error::from(io::ErrorKind::NotFound)),
         }
     }
 
-    /// The diagnostics every registered hook reports on `definition` in `dir`.
-    pub fn run(definition: &Definition, dir: &Path) -> Vec<Diagnostic> {
-        let hooks = HOOKS
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        hooks
-            .iter()
-            .flat_map(|hook| hook(definition, dir))
-            .collect()
+    fn list(&self, dir: &str) -> io::Result<Vec<String>> {
+        if let Some(rest) = under(dir, &self.folder) {
+            return self.own.list(rest);
+        }
+        if let Some(project) = self.project {
+            return project.list(dir);
+        }
+        let Some(workflows) = self.workflows else {
+            return Ok(Vec::new());
+        };
+        if dir.is_empty() {
+            let mut files: Vec<String> = workflows
+                .list("")?
+                .into_iter()
+                .map(|path| format!("{WORKFLOWS_FOLDER}/{path}"))
+                .collect();
+            files.sort();
+            return Ok(files);
+        }
+        match under(dir, WORKFLOWS_FOLDER) {
+            Some(rest) => workflows.list(rest),
+            None => Ok(Vec::new()),
+        }
     }
+}
+
+/// The diagnostics `hooks` report on `definition`, whose directory is `dir`: they
+/// read the project's definitions, the two folders up, through the filesystem (a [`HookView`]).
+pub fn run_hooks_on_disk(
+    hooks: &[ValidationHook],
+    definition: &Definition,
+    dir: &Path,
+) -> Vec<Diagnostic> {
+    if hooks.is_empty() {
+        return Vec::new();
+    }
+    let own = FsSource::new(dir);
+    let project = dir.parent().and_then(Path::parent).map(FsSource::new);
+    let view = HookView {
+        own: &own,
+        folder: hook_folder(definition),
+        project: project
+            .as_ref()
+            .map(|source| source as &dyn DefinitionSource),
+        workflows: None,
+    };
+    bongos_project_repo::run_hooks(hooks, definition, &view)
 }
 
 /// Resolves the layers fresh and checks the definition named `name`, or every resolved definition
@@ -545,21 +585,28 @@ pub fn validate_definitions(
     dirs: &LayerDirs,
     name: Option<&str>,
 ) -> Result<Report, DefinitionError> {
-    validate_definitions_in(dirs, name, &ValidationContext::default())
+    validate_definitions_in(
+        dirs,
+        name,
+        &ValidationContext::default(),
+        &DefinitionRuleSet::new(),
+    )
 }
 
-/// [`validate_definitions`] under `context`, such as the settings' [`ValidationContext`].
+/// [`validate_definitions`] under `context`, such as the settings' [`ValidationContext`], with the
+/// hooks of `rules` added to every definition's diagnostics.
 pub fn validate_definitions_in(
     dirs: &LayerDirs,
     name: Option<&str>,
     context: &ValidationContext,
+    rules: &DefinitionRuleSet,
 ) -> Result<Report, DefinitionError> {
     let check = |resolved: &Resolved| {
         let (mut report, definition) = check_parsed_in(resolved, context.clone(), |_, _| {});
         if let Some(definition) = definition {
             report
                 .diagnostics
-                .extend(ValidationHooks::run(&definition, &resolved.dir));
+                .extend(run_hooks_on_disk(rules.hooks(), &definition, &resolved.dir));
             report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
         }
         report
@@ -594,6 +641,121 @@ pub fn validate_definitions_in(
                 .definitions
                 .extend(resolution.resolved.iter().map(check));
         }
+    }
+    Ok(report)
+}
+
+/// A [`DefinitionSource`] seen from a subdirectory of another.
+struct SubSource<'a> {
+    inner: &'a dyn DefinitionSource,
+    prefix: &'a str,
+}
+
+impl DefinitionSource for SubSource<'_> {
+    fn read(&self, path: &str) -> io::Result<Vec<u8>> {
+        self.inner.read(&format!("{}/{path}", self.prefix))
+    }
+
+    fn list(&self, dir: &str) -> io::Result<Vec<String>> {
+        if dir.is_empty() {
+            self.inner.list(self.prefix)
+        } else {
+            self.inner.list(&format!("{}/{dir}", self.prefix))
+        }
+    }
+}
+
+/// Checks the definitions held by `source`, under `context`: each immediate directory of the
+/// source's root that holds a `workflow.toml` is one definition, named by its directory (its layer
+/// is [`Layer::Project`]). With `name`, only that directory is checked and a missing one is
+/// [`DefinitionError::NotFound`]. Layers are not resolved. Every file the definition itself reads is
+/// read once.
+///
+/// Limitation: the hooks of `rules` read the source as the `workflows` folder of the project's
+/// definitions, so nothing beside it exists for them (no `lanes/`, no `policy/`, no
+/// `project.toml`). Only hooks that read workflow files run fully here (the rebalancer and
+/// projects checks). The lane, policy and pools hooks find nothing to check and report nothing,
+/// silently. For those, use [`validate_project_definitions_from`], whose source is rooted at the
+/// project's definitions.
+pub fn validate_definitions_from(
+    source: &dyn DefinitionSource,
+    name: Option<&str>,
+    context: &ValidationContext,
+    rules: &DefinitionRuleSet,
+) -> Result<Report, DefinitionError> {
+    validate_from(source, None, name, context, rules)
+}
+
+/// [`validate_definitions_from`] over the workflows of a project's definitions: `definitions` is
+/// rooted at `definitions/`, the workflows are its `workflows` folder, and the hooks of `rules`
+/// read the whole definitions (`lanes/`, `policy/`, `project.toml`) through a [`HookView`], as
+/// [`run_hooks_on_disk`] does from a directory.
+pub fn validate_project_definitions_from(
+    definitions: &dyn DefinitionSource,
+    name: Option<&str>,
+    context: &ValidationContext,
+    rules: &DefinitionRuleSet,
+) -> Result<Report, DefinitionError> {
+    let workflows = SubSource {
+        inner: definitions,
+        prefix: WORKFLOWS_FOLDER,
+    };
+    validate_from(&workflows, Some(definitions), name, context, rules)
+}
+
+/// Checks the definitions of `source` (rooted at a workflows folder); the hooks read `project`
+/// when it is given, else `source` as the `workflows` folder alone.
+fn validate_from(
+    source: &dyn DefinitionSource,
+    project: Option<&dyn DefinitionSource>,
+    name: Option<&str>,
+    context: &ValidationContext,
+    rules: &DefinitionRuleSet,
+) -> Result<Report, DefinitionError> {
+    let listing = source
+        .list("")
+        .map_err(|error| DefinitionError::Io(PathBuf::new(), error))?;
+    let suffix = format!("/{DEFINITION_FILE}");
+    let mut names: Vec<&str> = listing
+        .iter()
+        .filter_map(|path| path.strip_suffix(&suffix))
+        .filter(|dir| !dir.contains('/'))
+        .collect();
+    names.sort_unstable();
+    names.dedup();
+    if let Some(name) = name {
+        if !names.contains(&name) {
+            return Err(DefinitionError::NotFound(name.to_string()));
+        }
+        names.retain(|dir| *dir == name);
+    }
+    let mut report = Report::default();
+    for dir in names {
+        let resolved = Resolved {
+            name: dir.to_string(),
+            layer: Layer::Project,
+            dir: PathBuf::from(dir),
+            overrides: Vec::new(),
+        };
+        let view = SubSource {
+            inner: source,
+            prefix: dir,
+        };
+        let (mut found, definition) =
+            check_parsed_from(&view, &resolved, context.clone(), |_, _| {});
+        if let Some(definition) = definition {
+            let hook_view = HookView {
+                own: &view,
+                folder: hook_folder(&definition),
+                project,
+                workflows: project.is_none().then_some(source),
+            };
+            found
+                .diagnostics
+                .extend(rules.hook_diagnostics(&definition, &hook_view));
+            found.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
+        }
+        report.definitions.push(found);
     }
     Ok(report)
 }

@@ -19,14 +19,23 @@ path = "src/main.rs"
 askpass.workspace = true
 bongos_approvals.workspace = true
 bongos_confine.workspace = true
+bongos_definitions_check.workspace = true
+bongos_definitions_check_model.workspace = true
 bongos_engine_cli.workspace = true
 bongos_engine_start.workspace = true
+bongos_project_profile.workspace = true
+bongos_project_repo.workspace = true
+bongos_project_repo_model.workspace = true
 bongos_server_model.workspace = true
 bongos_shell_env.workspace = true
 bongos_unattended_model.workspace = true
 bongos_version.workspace = true
+bongos_workflow.workspace = true
+bongos_workflow_model.workspace = true
+dirs.workspace = true
 paths.workspace = true
 sandbox.workspace = true
+tempfile.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
+serde_json.workspace = true

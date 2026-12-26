@@ -12,9 +12,12 @@ mod backup;
 mod builtin_checks;
 mod changes;
 mod check_run;
+mod check_settings;
 mod convert;
 mod create;
 mod declared_checks;
+mod definition_files;
+mod definition_rules;
 mod diffs;
 mod document_checks;
 mod git;
@@ -52,6 +55,7 @@ mod state_hooks;
 mod state_ops;
 #[cfg(feature = "test-support")]
 pub mod test_signer;
+mod tree_checks;
 mod working_copies;
 
 pub use add_existing::{AddExistingRequest, AddExistingSource, AddedProject};
@@ -100,8 +104,10 @@ pub use bongos_project_repo_model::convert::{
 pub use bongos_project_repo_model::moves::{
     DroppedEdge, MovePlan, MoveRefusal, MoveRequest, MovedTask, ProjectRef,
 };
+pub use builtin_checks::schema_check_files;
 pub use changes::{AmendCommit, ChangeFilter, ChangeRow, ChangeState};
 pub use check_run::CheckResult;
+pub use check_settings::CheckSettings;
 pub use convert::{
     ConversionPreview, ConvertError, ConvertOptions, ConvertedProject, OldFormatState,
     OldProjectClaim, OldSource, claim_old_project_start, clean_stale_conversions, convert,
@@ -109,7 +115,9 @@ pub use convert::{
 };
 pub use create::MAIN_BRANCH;
 pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
-pub use declared_checks::DeclaredCheck;
+pub use declared_checks::{DeclaredCheck, entry_problems_in_files, entry_problems_in_tree};
+pub use definition_files::definition_files_at;
+pub use definition_rules::{DefinitionRuleSet, run_hooks};
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use document_checks::{
     DOCUMENT_CHANGED, DOCUMENT_CONFINED_CHECK, DOCUMENT_UNCHANGED_CHECK, DOCUMENT_WRITES_NAMESPACE,
@@ -187,6 +195,10 @@ pub use state::{
 pub use state_branch::{SNAPSHOT_INDEX_FILE, state_ref};
 pub use state_hooks::{StateApplyChange, StateApplyHook, StateApplyHooks, TaskTouch};
 pub use state_ops::{SETTABLE_FIELDS, StateOp};
+pub use tree_checks::{
+    OwnedTreeFiles, TreeCheck, TreeCheckFn, TreeFiles, TreeProblem, contribute_builtins,
+    outcome_problems, problems_of,
+};
 pub use working_copies::{
     AbandonRefused, WorkingCopy, clean_name, fresh_name, generated_name, protect_files,
 };
@@ -283,5 +295,7 @@ mod state_ops_tests;
 mod state_tests;
 #[cfg(test)]
 mod test_support;
+#[cfg(test)]
+mod tree_checks_tests;
 #[cfg(test)]
 mod working_copies_tests;

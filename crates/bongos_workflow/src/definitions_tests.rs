@@ -8,10 +8,14 @@ use bongos_workflow_model::layers::DEFINITION_FILE;
 use bongos_workflow_model::{Ceilings, Layer, LayerDirs, Resolved, Severity, ValidationContext};
 use tempfile::TempDir;
 
+use bongos_definitions_check_model::DefinitionFiles;
+use bongos_workflow_model::definition::AgentKind;
+use bongos_workflow_model::{DefinitionSource, FsSource, MachineContext};
+
 use crate::definitions::{
     DEFAULT_NAME, DefinitionError, ShippedFile, definition_path, materialize, new_definition,
     next_free_name, profile_dir, profile_layer_dir, project_layer_dir, shipped_dir,
-    validate_definitions, validate_definitions_in,
+    validate_definitions, validate_definitions_from, validate_definitions_in,
 };
 
 /// A definition whose only node routes to a node that does not exist, so validate reports an
@@ -341,7 +345,13 @@ fn a_lowered_ceiling_setting_changes_the_verdict() {
     let dirs = profile_only(temp.path());
 
     let default = ValidationContext::default();
-    let report = validate_definitions_in(&dirs, None, &default).unwrap();
+    let report = validate_definitions_in(
+        &dirs,
+        None,
+        &default,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
 
     let lowered = ValidationContext {
@@ -351,7 +361,13 @@ fn a_lowered_ceiling_setting_changes_the_verdict() {
         },
         ..ValidationContext::default()
     };
-    let report = validate_definitions_in(&dirs, None, &lowered).unwrap();
+    let report = validate_definitions_in(
+        &dirs,
+        None,
+        &lowered,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
     assert_eq!(report.error_count(), 1, "{}", report.render());
     assert!(report.render().contains("max_turns"), "{}", report.render());
 }
@@ -383,11 +399,10 @@ fn the_definitions_dir_setting_replaces_the_default_profile_layer() {
     );
 }
 
-/// A hook that reports a problem on a definition named `hooked`, and nothing on any other, so
-/// registering it process-wide leaves every other test alone.
+/// A hook that reports a problem on a definition named `hooked`, and nothing on any other.
 fn hooked_names_are_refused(
     definition: &bongos_workflow_model::Definition,
-    dir: &Path,
+    source: &dyn DefinitionSource,
 ) -> Vec<bongos_workflow_model::Diagnostic> {
     if definition.name != "hooked" {
         return Vec::new();
@@ -398,8 +413,12 @@ fn hooked_names_are_refused(
         severity: Severity::Error,
         message: format!(
             "hooked in {}",
-            dir.file_name().unwrap_or_default().to_string_lossy()
-        ),
+            bongos_workflow_model::hook_folder(definition)
+        ) + if source.read("workflows/hooked/workflow.toml").is_ok() {
+            " (own file read)"
+        } else {
+            ""
+        },
     }]
 }
 
@@ -409,9 +428,16 @@ fn validation_hooks_add_their_diagnostics_to_workflow_validate() {
     let text = BROKEN.replace("\"broken\"", "\"hooked\"");
     write_definition(temp.path(), "hooked", &text);
     write_definition(temp.path(), "broken", BROKEN);
-    crate::ValidationHooks::register(hooked_names_are_refused);
-    crate::ValidationHooks::register(hooked_names_are_refused);
-    let report = validate_definitions(&profile_only(temp.path()), None).unwrap();
+    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
+    rules.add_hook(hooked_names_are_refused);
+    rules.add_hook(hooked_names_are_refused);
+    let report = validate_definitions_in(
+        &profile_only(temp.path()),
+        None,
+        &ValidationContext::default(),
+        &rules,
+    )
+    .unwrap();
     let hooked = report
         .definitions
         .iter()
@@ -423,7 +449,11 @@ fn validation_hooks_add_their_diagnostics_to_workflow_validate() {
         .filter(|diagnostic| diagnostic.message.starts_with("hooked"))
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
-    assert_eq!(messages, ["hooked in hooked"], "registered twice, run once");
+    assert_eq!(
+        messages,
+        ["hooked in workflows/hooked (own file read)"],
+        "added twice, run once"
+    );
     assert_eq!(hooked.diagnostics[0].line, 2, "in line order");
     let broken = report
         .definitions
@@ -469,4 +499,271 @@ fn two_loads_of_one_definition_give_equal_nodes_with_the_schema_stored() {
         &serde_json::from_str::<serde_json::Value>(document).unwrap()
     );
     assert_eq!(node.output.len(), 2);
+}
+
+/// A definition whose node takes its output from `schemas/result.json` and may use a GitHub MCP
+/// server; `prompt` is the prompt file it names.
+fn source_fixture(prompt: &str) -> String {
+    format!(
+        "schema = 1\n\
+name = \"triage\"\n\
+start = \"work\"\n\
+\n\
+[nodes.work]\n\
+kind = \"agent\"\n\
+prompt = \"{prompt}\"\n\
+allowed_tools = [\"Read\", \"mcp__github__*\"]\n\
+output_schema = \"schemas/result.json\"\n\
+routes = [{{ to = \"done\" }}]\n\
+\n\
+[ends.done]\n\
+kind = \"success\"\n"
+    )
+}
+
+const RESULT_SCHEMA: &str =
+    r#"{"type":"object","properties":{"summary":{"type":"string"}},"required":["summary"]}"#;
+
+fn fixture_files(prompt: &str) -> [(&'static str, String); 3] {
+    [
+        ("triage/workflow.toml", source_fixture(prompt)),
+        ("triage/work.md", "Do it\n".to_string()),
+        ("triage/schemas/result.json", RESULT_SCHEMA.to_string()),
+    ]
+}
+
+fn memory_fixture(prompt: &str) -> DefinitionFiles {
+    let mut files = DefinitionFiles::new();
+    for (path, text) in fixture_files(prompt) {
+        files.insert(path, text);
+    }
+    files
+}
+
+fn github_installed() -> MachineContext {
+    MachineContext {
+        mcp_servers: [(
+            AgentKind::Claude,
+            ["github".to_string()].into_iter().collect(),
+        )]
+        .into_iter()
+        .collect(),
+        ..MachineContext::default()
+    }
+}
+
+#[test]
+fn a_filesystem_source_and_a_memory_source_give_equal_reports() {
+    let temp = TempDir::new().unwrap();
+    for (path, text) in fixture_files("missing.md") {
+        let file = temp.path().join(path);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+    let files = memory_fixture("missing.md");
+    let context = ValidationContext::default();
+    let from_disk = validate_definitions_from(
+        &FsSource::new(temp.path()),
+        None,
+        &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
+    let from_memory = validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        None,
+        &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
+    assert_eq!(from_disk, from_memory);
+    assert_eq!(from_disk.definitions.len(), 1);
+    assert!(from_disk.error_count() > 0, "{}", from_disk.render());
+}
+
+#[test]
+fn an_output_schema_document_that_exists_only_in_memory_validates() {
+    let files = memory_fixture("work.md");
+    let context = ValidationContext::default().with_machine(github_installed());
+    let report = validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        Some("triage"),
+        &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
+    assert_eq!(report.error_count(), 0, "{}", report.render());
+    assert_eq!(files.reads_of("triage/schemas/result.json"), 1);
+}
+
+#[test]
+fn a_missing_prompt_file_is_reported_with_its_line() {
+    let files = memory_fixture("missing.md");
+    let context = ValidationContext::default().with_machine(github_installed());
+    let report = validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        None,
+        &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
+    let diagnostics = &report.definitions[0].diagnostics;
+    let found = diagnostics
+        .iter()
+        .find(|diagnostic| diagnostic.message.contains("missing.md"))
+        .unwrap_or_else(|| panic!("{}", report.render()));
+    assert_eq!(found.line, 7, "{}", report.render());
+}
+
+#[test]
+fn an_mcp_server_problem_follows_the_machine_part() {
+    let files = memory_fixture("work.md");
+    let source = crate::memory_source::MemorySource::new(&files);
+    let mentions_server = |context: &ValidationContext| {
+        validate_definitions_from(
+            &source,
+            None,
+            context,
+            &bongos_project_repo::DefinitionRuleSet::new(),
+        )
+        .unwrap()
+        .render()
+        .contains("MCP server 'github'")
+    };
+    let bare = ValidationContext::default();
+    assert!(mentions_server(&bare));
+    assert!(!mentions_server(
+        &bare.clone().with_machine(github_installed())
+    ));
+    assert_eq!(bare.machine_part(), MachineContext::default());
+    assert_eq!(
+        ValidationContext::from_parts(bare.definitions_part(), bare.machine_part()),
+        bare
+    );
+}
+
+#[test]
+fn no_file_is_read_twice_in_one_validation() {
+    let files = memory_fixture("work.md");
+    let context = ValidationContext::default().with_machine(github_installed());
+    validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        None,
+        &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
+    assert!(files.reads() > 0);
+    for path in files.paths() {
+        assert!(files.reads_of(path) <= 1, "{path} was read twice");
+    }
+    let source = crate::memory_source::MemorySource::new(&files);
+    assert_eq!(
+        source.read("nope").unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
+}
+
+/// A hook that reads through the `workflows` branch of the hook view: it lists the root and reads
+/// a sibling definition's file.
+fn reads_the_workflows_folder(
+    _definition: &bongos_workflow_model::Definition,
+    source: &dyn DefinitionSource,
+) -> Vec<bongos_workflow_model::Diagnostic> {
+    let listed = source.list("").unwrap_or_default();
+    let sibling = source
+        .read("workflows/sibling/notes.md")
+        .unwrap_or_default();
+    vec![bongos_workflow_model::Diagnostic {
+        node: None,
+        line: 1,
+        severity: Severity::Error,
+        message: format!(
+            "listed {}; sibling {}",
+            listed.join(","),
+            String::from_utf8_lossy(&sibling).trim()
+        ),
+    }]
+}
+
+/// A hook that needs the project's `lanes/` folder, as the lane hook does.
+fn needs_the_lane_table(
+    _definition: &bongos_workflow_model::Definition,
+    source: &dyn DefinitionSource,
+) -> Vec<bongos_workflow_model::Diagnostic> {
+    match source.read("lanes/lanes.toml") {
+        Ok(_) => vec![bongos_workflow_model::Diagnostic {
+            node: None,
+            line: 1,
+            severity: Severity::Error,
+            message: "lane table read".to_string(),
+        }],
+        Err(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn source_hooks_see_the_workflows_folder_but_not_the_lane_table() {
+    let mut files = memory_fixture("work.md");
+    files.insert("sibling/notes.md".to_string(), "beside\n".to_string());
+    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
+    rules.add_hook(reads_the_workflows_folder);
+    rules.add_hook(needs_the_lane_table);
+    let report = validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        Some("triage"),
+        &ValidationContext::default().with_machine(github_installed()),
+        &rules,
+    )
+    .unwrap();
+    let messages: Vec<&str> = report.definitions[0]
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    // The listing is the source's own files under `workflows/`, sorted; the hook that needs the
+    // lane table, a policy file or `project.toml` reports nothing from a workflows-rooted source.
+    assert!(
+        messages[0].starts_with("listed workflows/sibling/notes.md,"),
+        "{messages:?}"
+    );
+    assert!(messages[0].ends_with("; sibling beside"), "{messages:?}");
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.contains("lane table"))
+    );
+}
+
+#[test]
+fn a_refusal_text_is_the_same_through_the_source_path() {
+    let temp = TempDir::new().unwrap();
+    write_definition(temp.path(), "broken", BROKEN);
+    let from_disk = validate_definitions_in(
+        &profile_only(temp.path()),
+        Some("broken"),
+        &ValidationContext::default(),
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
+    let from_source = validate_definitions_from(
+        &FsSource::new(temp.path()),
+        Some("broken"),
+        &ValidationContext::default(),
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
+    assert_eq!(
+        from_disk.definitions[0].first_error(),
+        from_source.definitions[0].first_error()
+    );
+    assert!(from_source.definitions[0].first_error().is_some());
+    let missing = validate_definitions_from(
+        &FsSource::new(temp.path()),
+        Some("nope"),
+        &ValidationContext::default(),
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    );
+    assert!(matches!(missing, Err(DefinitionError::NotFound(_))));
 }

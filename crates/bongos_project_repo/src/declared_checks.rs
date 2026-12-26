@@ -13,12 +13,13 @@ use bongos_project_repo_model::checks::{
     STARTED_UNCHANGED_CHECK, Stamp,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
-use bongos_project_repo_model::{ChangeSummary, Problem};
+use bongos_project_repo_model::{ChangeSummary, DefinitionTree, Problem, RelPath};
 use bongos_work_model::ProjectFile;
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use globset::{Glob, GlobSet, GlobSetBuilder};
 
+use crate::definition_rules::DefinitionRuleSet;
 use crate::landing_checks::{AmendingCheck, CheckInput, CheckRegistry, LandingCheck};
 
 /// The built-in checks this crate runs, in their order (check 9, approval, is not here).
@@ -186,7 +187,11 @@ fn entries(project: Option<&ProjectFile>) -> Vec<Entry<'_>> {
 }
 
 /// The check an entry declares, or why it cannot be built.
-fn declared(entry: &Entry, registry: &CheckRegistry) -> Result<Arc<dyn LandingCheck>, String> {
+fn declared(
+    entry: &Entry,
+    rules: &DefinitionRuleSet,
+    named: &dyn Fn(&str) -> Option<Arc<dyn LandingCheck>>,
+) -> Result<Arc<dyn LandingCheck>, String> {
     let at = format!("landing check {}", entry.name);
     let phase = match entry.table.get("phase") {
         None => None,
@@ -212,17 +217,13 @@ fn declared(entry: &Entry, registry: &CheckRegistry) -> Result<Arc<dyn LandingCh
                     format!("{at}: run must name one kind, such as {{ script = ... }}")
                 })?;
             let (kind, value) = table.iter().next().expect("one key");
-            match registry.kind(kind) {
+            match rules.kind(kind) {
                 Some(parse) => parse(value).map_err(|error| format!("{at}: {error}"))?,
                 None if kind == WORKFLOW_KIND => Arc::new(NoWorkflowEngine),
                 None => return Err(format!("{at}: unknown check kind {kind}")),
             }
         }
-        None => registry
-            .checks
-            .iter()
-            .find(|check| check.name() == entry.name)
-            .cloned()
+        None => named(entry.name)
             .ok_or_else(|| format!("{at}: names no check bongos knows and has no run"))?,
     };
     Ok(Arc::new(DeclaredCheck {
@@ -239,12 +240,44 @@ pub(crate) fn entry_problems(
     project: Option<&ProjectFile>,
     registry: &CheckRegistry,
 ) -> Vec<Problem> {
+    entry_problems_in(project, &registry.definition_rule_set())
+}
+
+/// [`entry_problems`] over the `project.toml` among `files` (paths relative to `definitions/`),
+/// with the kinds and names of `rules` and no registry. Definitions that do not parse have no
+/// entries to judge; the schema check reports them.
+pub fn entry_problems_in_files(
+    files: &[(RelPath, Vec<u8>)],
+    rules: &DefinitionRuleSet,
+) -> Vec<Problem> {
+    let Ok(definitions) = DefinitionTree::parse_files(files.to_vec()) else {
+        return Vec::new();
+    };
+    entry_problems_in(definitions.project.as_ref(), rules)
+}
+
+/// [`entry_problems_in_files`] over definitions the caller has already parsed.
+pub fn entry_problems_in_tree(
+    definitions: &DefinitionTree,
+    rules: &DefinitionRuleSet,
+) -> Vec<Problem> {
+    entry_problems_in(definitions.project.as_ref(), rules)
+}
+
+fn entry_problems_in(project: Option<&ProjectFile>, rules: &DefinitionRuleSet) -> Vec<Problem> {
     let builtins: BTreeSet<&str> = BUILTIN_CHECKS.into_iter().collect();
-    let amending: BTreeSet<&str> = registry.amending.iter().map(|check| check.name()).collect();
+    let amending: BTreeSet<&str> = rules.amending_names().collect();
+    // Only whether a name is known matters here, so a known name stands for a check that runs
+    // nothing.
+    let named = |name: &str| {
+        rules
+            .has_check(name)
+            .then(|| Arc::new(NoWorkflowEngine) as Arc<dyn LandingCheck>)
+    };
     entries(project)
         .iter()
         .filter(|entry| !builtins.contains(entry.name) && !amending.contains(entry.name))
-        .filter_map(|entry| declared(entry, registry).err())
+        .filter_map(|entry| declared(entry, rules, &named).err())
         .map(|reason| Problem {
             path: PROJECT_FILE.to_string(),
             reason,
@@ -274,6 +307,14 @@ pub(crate) fn plan(project: Option<&ProjectFile>, registry: &CheckRegistry) -> C
         .collect();
     let amending_names: BTreeSet<&str> =
         registry.amending.iter().map(|check| check.name()).collect();
+    let rules = registry.definition_rule_set();
+    let named = |name: &str| {
+        registry
+            .checks
+            .iter()
+            .find(|check| check.name() == name)
+            .cloned()
+    };
     let mut declared_names = BTreeSet::new();
     let mut checks: Vec<Arc<dyn LandingCheck>> = Vec::new();
     for entry in &entries {
@@ -284,7 +325,7 @@ pub(crate) fn plan(project: Option<&ProjectFile>, registry: &CheckRegistry) -> C
         if !entry.enabled {
             continue;
         }
-        match declared(entry, registry) {
+        match declared(entry, &rules, &named) {
             Ok(check) => checks.push(check),
             // Check 1 refuses a change that adds such an entry; one already in master is
             // reported and skipped.

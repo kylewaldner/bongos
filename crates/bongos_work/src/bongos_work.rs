@@ -92,7 +92,10 @@ pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
 #[cfg(feature = "test-support")]
 pub use modals::{answer_pick, open_pick};
 pub use oneoffs::{ensure_oneoffs_project_headless, oneoffs_project_top};
-pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
+pub use opening::{
+    OpenCheck, OpenedProject, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener, ProjectOpening,
+    ProjectServed,
+};
 pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
     old_root_tasks,

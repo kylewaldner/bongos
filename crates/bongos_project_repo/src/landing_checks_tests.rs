@@ -6,12 +6,16 @@ use futures::channel::oneshot;
 use futures::executor::block_on;
 use tempfile::TempDir;
 
+use crate::builtin_checks::{schema_check, schema_check_files};
 use crate::check_fakes::FakeCheck;
 use crate::test_support::{
     PROJECT_TOML, add_task, fixture_project, land, land_as, landed, main_commit, new_copy, person,
     request, run_git, start, task_with_todos, write_definition,
 };
-use crate::{CheckOutcome, CheckPhase, LandMode, LandRequest, LandingResult};
+use crate::{
+    CheckOutcome, CheckPhase, CheckRegistry, DefinitionRuleSet, LandMode, LandRequest,
+    LandingResult,
+};
 
 fn check_only(repo: &crate::ProjectRepo, copy: &crate::WorkingCopy) -> LandingResult {
     block_on(land_as(
@@ -624,4 +628,206 @@ fn a_hung_script_check_is_stopped_with_no_verdict_and_runs_again_on_the_next_try
     repo.set_timer(crate::check_fakes::ManualTimer::default().timer());
     std::fs::write(&ready, "").unwrap();
     landed(land(&repo, &copy, &author));
+}
+
+/// A folder validator that refuses a file whose text is `bad`.
+fn refuse_bad(path: &std::path::Path, text: &str) -> Vec<Problem> {
+    if text == "bad" {
+        vec![Problem {
+            path: path.to_string_lossy().into_owned(),
+            reason: "rejected".to_string(),
+        }]
+    } else {
+        Vec::new()
+    }
+}
+
+/// The fixture project's definitions as a tree with the folder `notes` holding a bad and a good
+/// file and the folder `scratch` holding one, and the folder files the `notes` rule reads.
+fn rule_tree() -> crate::builtin_checks::TreeFacts {
+    let mut entries = Vec::new();
+    let mut files = Vec::new();
+    for (path, text) in crate::test_support::fixture_definitions() {
+        entries.push(tree_entry(&format!("definitions/{path}")));
+        let name = path.rsplit('/').next().unwrap_or(path);
+        if name == "project.toml" || name == "task.toml" {
+            files.push((
+                bongos_project_repo_model::RelPath::new(path).unwrap(),
+                text.into_bytes(),
+            ));
+        }
+    }
+    let folder_files = vec![
+        ("notes/bad.txt".to_string(), b"bad".to_vec()),
+        ("notes/ok.txt".to_string(), b"ok".to_vec()),
+    ];
+    for path in ["notes/bad.txt", "notes/ok.txt", "scratch/x.txt"] {
+        entries.push(tree_entry(&format!("definitions/{path}")));
+    }
+    let definitions = bongos_project_repo_model::DefinitionTree::parse_files(files.clone());
+    crate::builtin_checks::TreeFacts {
+        id: "tree".to_string(),
+        entries,
+        files,
+        folder_files,
+        hosted_texts: Vec::new(),
+        definitions,
+    }
+}
+
+fn tree_entry(path: &str) -> crate::git::TreeEntry {
+    crate::git::TreeEntry {
+        mode: "100644".to_string(),
+        kind: "blob".to_string(),
+        object: "0".repeat(40),
+        path: path.to_string(),
+    }
+}
+
+const NOT_KNOWN: &str = "scratch/x.txt: not a known file or folder of definitions/";
+
+#[test]
+fn a_landing_refuses_a_bad_file_of_a_registered_folder_and_a_file_of_an_unregistered_one() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    repo.add_definition_folder("notes", refuse_bad);
+    let author = copy_author();
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    write_definition(&copy, "notes/bad.txt", "bad");
+    write_definition(&copy, "notes/ok.txt", "ok");
+    write_definition(&copy, "scratch/x.txt", "x");
+    let old = main_commit(&repo);
+    assert_eq!(
+        refusals(land(&repo, &copy, &author)),
+        vec![format!("schema: {NOT_KNOWN}; notes/bad.txt: rejected")]
+    );
+    assert_eq!(main_commit(&repo), old);
+}
+
+#[test]
+fn the_file_list_form_of_the_schema_check_equals_the_tree_form() {
+    let tree = rule_tree();
+    let mut registry = CheckRegistry::default();
+    registry.folders.push(("notes".to_string(), refuse_bad));
+    let from_tree = schema_check(&tree, &registry);
+    let from_files = schema_check_files(
+        tree.paths(),
+        tree.files.clone(),
+        &tree.folder_files,
+        &registry.definition_rule_set(),
+        &[],
+    );
+    let shown: Vec<String> = from_tree.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        vec![NOT_KNOWN.to_string(), "notes/bad.txt: rejected".to_string()]
+    );
+    assert_eq!(from_files, from_tree);
+}
+
+#[test]
+fn a_folder_missing_from_the_rule_set_is_refused_by_the_file_list_form() {
+    let tree = rule_tree();
+    let problems = schema_check_files(
+        tree.paths(),
+        tree.files.clone(),
+        &tree.folder_files,
+        &DefinitionRuleSet::new(),
+        &[],
+    );
+    let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    let unknown = |path: &str| format!("{path}: not a known file or folder of definitions/");
+    assert_eq!(
+        shown,
+        vec![
+            unknown("notes/bad.txt"),
+            unknown("notes/ok.txt"),
+            unknown("scratch/x.txt"),
+        ]
+    );
+}
+
+/// The fixture project's definitions with `extra` appended to `project.toml`.
+fn definitions_with_project_extra(
+    extra: &str,
+) -> Vec<(bongos_project_repo_model::RelPath, Vec<u8>)> {
+    crate::test_support::fixture_definitions()
+        .into_iter()
+        .filter(|(path, _)| path.ends_with("project.toml") || path.ends_with("task.toml"))
+        .map(|(path, text)| {
+            let text = if path == "project.toml" {
+                format!("{text}{extra}")
+            } else {
+                text
+            };
+            (
+                bongos_project_repo_model::RelPath::new(path).unwrap(),
+                text.into_bytes(),
+            )
+        })
+        .collect()
+}
+
+const UNKNOWN_KIND_ENTRIES: &str = "\n[[landing.checks]]\nname = \"lint\"\nrun = { nope = \"x\" }\n\n[[landing.checks]]\nname = \"ghost\"\n";
+
+#[test]
+fn the_file_list_form_of_the_entry_check_equals_the_registry_form() {
+    let files = definitions_with_project_extra(UNKNOWN_KIND_ENTRIES);
+    let registry = CheckRegistry::default();
+    let tree = bongos_project_repo_model::DefinitionTree::parse_files(files.clone()).unwrap();
+    let from_registry = crate::declared_checks::entry_problems(tree.project.as_ref(), &registry);
+    let from_files = crate::entry_problems_in_files(&files, &registry.definition_rule_set());
+    let shown: Vec<String> = from_registry.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        vec![
+            "project.toml: landing check lint: unknown check kind nope".to_string(),
+            "project.toml: landing check ghost: names no check bongos knows and has no run"
+                .to_string(),
+        ]
+    );
+    assert_eq!(from_files, from_registry);
+}
+
+#[test]
+fn a_landing_check_entry_with_an_unknown_kind_is_refused_by_the_rule_set() {
+    let files = definitions_with_project_extra(UNKNOWN_KIND_ENTRIES);
+    let mut rules = DefinitionRuleSet::new();
+    rules.add_check_name("ghost");
+    let problems = crate::entry_problems_in_files(&files, &rules);
+    let shown: Vec<String> = problems.iter().map(ToString::to_string).collect();
+    assert_eq!(
+        shown,
+        vec!["project.toml: landing check lint: unknown check kind nope".to_string()]
+    );
+}
+
+#[test]
+fn the_stamp_paths_of_amending_checks_in_the_rule_set_are_admitted() {
+    let tree = rule_tree();
+    let stamp = bongos_project_repo_model::RelPath::new("notes/stamp.json").unwrap();
+    let mut rules = DefinitionRuleSet::new();
+    rules.add_amending("stamper", &[stamp]);
+    let paths = || tree.paths().chain(["definitions/notes/stamp.json"]);
+    let without = schema_check_files(paths(), tree.files.clone(), &[], &rules, &[]);
+    assert!(
+        without
+            .iter()
+            .any(|problem| problem.path == "notes/stamp.json"),
+        "{without:?}"
+    );
+    assert_eq!(rules.stamp_paths(), vec!["notes/stamp.json".to_string()]);
+    let admitted = schema_check_files(
+        paths(),
+        tree.files.clone(),
+        &[],
+        &rules,
+        &rules.stamp_paths(),
+    );
+    assert!(
+        admitted
+            .iter()
+            .all(|problem| problem.path != "notes/stamp.json"),
+        "{admitted:?}"
+    );
 }

@@ -6,11 +6,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use anyhow::Result;
+use bongos_definitions_check_model::DefinitionFiles;
 use bongos_project_repo::{
-    LoadedProject, Location, StateEvent, StateReader, StateSink, StateStore, StateWriter,
+    LoadedProject, Location, ProjectRepositorySettings, StateEvent, StateReader, StateSink,
+    StateStore, StateWriter,
 };
+use bongos_project_repo_model::checks::SizeLimits;
 use futures::channel::mpsc;
 use gpui::{App, Global};
+use settings::Settings as _;
 
 /// A project's state as an opener opened it.
 pub enum OpenedProject {
@@ -58,6 +62,51 @@ impl ProjectOpening {
         if let Some(served) = served {
             served(loaded, cx);
         }
+    }
+}
+
+/// Judges the files of `definitions/` at the commit a project shows as it opens: `Err` with the
+/// reason refuses the open. Runs on a background thread.
+pub type ProjectOpenCheckFn = Arc<dyn Fn(&DefinitionFiles) -> Result<(), String> + Send + Sync>;
+
+/// A check an open runs, with the size limits the files it reads are held to.
+#[derive(Clone)]
+pub struct OpenCheck {
+    pub check: ProjectOpenCheckFn,
+    pub limits: SizeLimits,
+}
+
+/// The app's check of a project's definitions at open, when one is installed. With none, a
+/// project opens as it always did.
+#[derive(Clone)]
+pub struct ProjectOpenCheck(pub ProjectOpenCheckFn);
+
+impl Global for ProjectOpenCheck {}
+
+impl ProjectOpenCheck {
+    /// Makes `check` run on every project that opens from now on.
+    pub fn install(check: ProjectOpenCheckFn, cx: &mut App) {
+        cx.set_global(Self(check));
+    }
+
+    /// Takes the installed check away: projects open without one again.
+    pub fn remove(cx: &mut App) {
+        if cx.has_global::<Self>() {
+            cx.remove_global::<Self>();
+        }
+    }
+
+    /// The installed check with the size limits of the project repository settings.
+    pub fn get(cx: &App) -> Option<OpenCheck> {
+        let check = cx.try_global::<Self>()?.0.clone();
+        let limits = match ProjectRepositorySettings::try_get(cx) {
+            Some(settings) => SizeLimits {
+                text_file_limit_bytes: settings.text_file_limit_bytes,
+                image_limit_bytes: settings.image_limit_bytes,
+            },
+            None => SizeLimits::default(),
+        };
+        Some(OpenCheck { check, limits })
     }
 }
 

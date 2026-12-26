@@ -69,6 +69,7 @@ filter = '''
 | (package(=bongos_server_model) & test(perf_tests::))
 | (package(=bongos) & test(perf_tests::))
 | (package(=bongos_server) & test(perf_tests::))
+| (package(=bongos_definitions_check) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 '''
 test-group = "perf-timing"
@@ -125,6 +126,7 @@ not (
 | (package(=bongos_server_model) & test(perf_tests::))
 | (package(=bongos) & test(perf_tests::))
 | (package(=bongos_server) & test(perf_tests::))
+| (package(=bongos_definitions_check) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 )
 '''
@@ -162,6 +164,7 @@ default-filter = '''
 | (package(=bongos_server_model) & test(perf_tests::))
 | (package(=bongos) & test(perf_tests::))
 | (package(=bongos_server) & test(perf_tests::))
+| (package(=bongos_definitions_check) & test(perf_tests::))
 | (package(=bongos_workflow) & (test(=runtime_tests::halt_ends_a_child_that_ignores_sigterm_within_five_seconds) | test(=runtime_tests::cancel_stops_processes_and_closes_the_run) | test(=runtime_tests::stop_kills_a_child_left_in_the_group_when_the_leader_exits_on_sigterm) | test(=runtime_tests::an_orphan_group_is_killed_even_when_its_leader_exits_on_sigterm) | test(=lifecycle_tests::gates_tests::a_gate_shows_needs_you_on_the_leaf_and_every_ancestor_while_another_branch_runs)))
 '''
 test-threads = 1

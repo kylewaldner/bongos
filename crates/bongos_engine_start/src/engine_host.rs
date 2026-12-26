@@ -388,6 +388,7 @@ fn init_engine(
     bongos_lanes::group_jobs::init(cx);
     bongos_project_profile::init(cx);
     crate::cache_facts::init(cx);
+    crate::project_check::init(cx);
     bongos_unattended::init(cx);
     bongos_supervision::init(cx);
     bongos_supervision::init_writer(false, cx);

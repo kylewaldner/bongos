@@ -9,10 +9,11 @@ use std::path::{Component, Path};
 
 use bongos_checks_model::{Finding, NamedSets, Severity, decl, effective_set, flaky, validate};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, DefinitionFolders, LandingCheck, LandingChecks,
+    CheckInput, CheckOutcome, CheckPhase, CheckSettings, DefinitionFolders, DefinitionRuleSet,
+    LandingCheck, LandingChecks, OwnedTreeFiles, TreeFiles, outcome_problems,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, TASK_FILE};
-use bongos_project_repo_model::{ChangeSummary, DefinitionTree, Problem};
+use bongos_project_repo_model::{ChangeSummary, Problem};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::App;
@@ -29,8 +30,21 @@ pub const CHECKS_VALID: &str = "checks-valid";
 /// the setting is read afresh by each run, so a registry that lands while it is off must still
 /// parse.
 pub fn register(cx: &mut App) {
-    DefinitionFolders::register(CHECKS_FOLDER, validate_folder_with_registry, cx);
+    let mut rules = DefinitionRuleSet::new();
+    contribute(&mut rules, &CheckSettings::empty());
+    DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(std::sync::Arc::new(ChecksValid), cx);
+}
+
+/// Adds the `checks` folder to `set`, whatever `settings` say: the validator also parses the
+/// flaky test registry (`checks/flaky.toml`).
+pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+    set.add_check_name(CHECKS_VALID);
+    set.add_check_name(crate::flaky_guard::FLAKY_REGISTRY);
+    set.add_folder(CHECKS_FOLDER, validate_folder_with_registry);
+    set.add_tree_check(CHECKS_VALID, |files, _| {
+        outcome_problems(CHECKS_VALID, &check_task_sets(files, None))
+    });
 }
 
 /// [`validate_folder`], and the errors of the flaky test registry (`checks/flaky.toml`) with
@@ -125,17 +139,28 @@ impl LandingCheck for ChecksValid {
             .chain(&input.summary.tasks_redefined)
             .cloned()
             .collect();
-        async move { check_task_sets(&definitions, &touched) }.boxed()
+        async move {
+            let files = OwnedTreeFiles::read(&definitions);
+            check_task_sets(&files.view(), Some(&touched))
+        }
+        .boxed()
     }
 }
 
-/// Whether `path`, relative to `definitions`, names a file there.
-fn exists_in(definitions: &Path, path: &str) -> bool {
+/// Whether `path`, relative to `definitions/`, names a file of the tree.
+fn exists_in(files: &TreeFiles, path: &str) -> bool {
     let relative = Path::new(path);
-    relative
+    if !relative
         .components()
         .all(|part| matches!(part, Component::Normal(_)))
-        && definitions.join(relative).is_file()
+    {
+        return false;
+    }
+    let normal: Vec<_> = relative
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    files.file(&normal.join("/")).is_some()
 }
 
 /// The named sets of the tree at `definitions`, read from `checks/sets/*.toml`.
@@ -160,17 +185,40 @@ pub(crate) fn named_sets(definitions: &Path) -> NamedSets {
     NamedSets::parse(files)
 }
 
-/// The errors in the `checks` tables of the tasks `touched` in the definitions at `definitions`.
-pub(crate) fn task_set_findings(definitions: &Path, touched: &BTreeSet<String>) -> Vec<String> {
+/// The named sets among `files`, from `checks/sets/*.toml`.
+fn named_sets_in(files: &TreeFiles) -> NamedSets {
+    let prefix = format!("{CHECKS_FOLDER}/{SETS_FOLDER}/");
+    let mut found: Vec<(String, String)> = files
+        .all_relative()
+        .filter(|(path, _)| {
+            path.strip_prefix(&prefix)
+                .is_some_and(|name| !name.contains('/') && name.ends_with(".toml"))
+        })
+        .filter_map(|(path, bytes)| {
+            Some((path.to_string(), String::from_utf8(bytes.to_vec()).ok()?))
+        })
+        .collect();
+    found.sort();
+    NamedSets::parse(found)
+}
+
+/// The errors in the `checks` tables of the tasks `touched` (every task when `None`) in the
+/// definitions `files` hold.
+pub(crate) fn task_set_findings(
+    files: &TreeFiles,
+    touched: Option<&BTreeSet<String>>,
+) -> Vec<String> {
     // Definitions that do not parse are refused by the schema check.
-    let Ok(tree) = DefinitionTree::parse_dir(definitions) else {
+    let Some(tree) = files.definitions() else {
         return Vec::new();
     };
-    let sets = named_sets(definitions);
+    let sets = named_sets_in(files);
     let mut found: Vec<String> = Vec::new();
     for node in tree.nodes() {
         let id = node.definition.id.as_str();
-        if !touched.contains(id) || !node.definition.extra.contains_key("checks") {
+        if touched.is_some_and(|touched| !touched.contains(id))
+            || !node.definition.extra.contains_key("checks")
+        {
             continue;
         }
         let file = if node.folder.is_empty() {
@@ -179,15 +227,16 @@ pub(crate) fn task_set_findings(definitions: &Path, touched: &BTreeSet<String>) 
             format!("{}/{TASK_FILE}", node.folder)
         };
         let mut task_findings: Vec<Finding> = Vec::new();
-        match std::fs::read_to_string(definitions.join(&file)) {
+        match files
+            .text(&file)
+            .ok_or("it is not in the tree or is not text")
+        {
             Ok(text) => match decl::parse_file(&file, &text) {
                 Ok(table) => {
                     let mut decls = table.check.clone();
                     decls.extend(table.closing.iter().cloned());
                     task_findings.extend(table.findings);
-                    task_findings.extend(validate(&file, &decls, &|path| {
-                        exists_in(definitions, path)
-                    }));
+                    task_findings.extend(validate(&file, &decls, &|path| exists_in(files, path)));
                 }
                 Err(finding) => task_findings.push(finding),
             },
@@ -218,8 +267,12 @@ pub(crate) fn task_set_findings(definitions: &Path, touched: &BTreeSet<String>) 
     found
 }
 
-/// The outcome of `checks-valid` for the definitions at `definitions`: a failure naming the file,
-/// line and check of every error, or a pass.
-pub(crate) fn check_task_sets(definitions: &Path, touched: &BTreeSet<String>) -> CheckOutcome {
-    CheckOutcome::from_refusals(task_set_findings(definitions, touched))
+/// The outcome of `checks-valid` for the definitions `files` hold: a failure naming the file,
+/// line and check of every error, or a pass. `touched` limits it to those tasks; `None` judges
+/// them all.
+pub(crate) fn check_task_sets(
+    files: &TreeFiles,
+    touched: Option<&BTreeSet<String>>,
+) -> CheckOutcome {
+    CheckOutcome::from_refusals(task_set_findings(files, touched))
 }

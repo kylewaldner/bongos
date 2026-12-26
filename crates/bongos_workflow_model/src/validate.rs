@@ -219,6 +219,83 @@ pub struct ValidationContext {
     pub fan_beside: bool,
 }
 
+/// What validation needs that the definitions themselves decide: the ceilings, the program set and
+/// the files of the definition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DefinitionsContext {
+    pub ceilings: Ceilings,
+    pub fan_out_width: u32,
+    pub loop_bound: Option<u32>,
+    pub allow_network: bool,
+    pub programs: BTreeSet<String>,
+    pub dir_exists: bool,
+    pub files: BTreeSet<String>,
+    pub spread_kinds: bool,
+    pub fan_beside: bool,
+}
+
+impl Default for DefinitionsContext {
+    fn default() -> Self {
+        ValidationContext::default().definitions_part()
+    }
+}
+
+/// What validation needs from the machine it runs on: the installed MCP servers and the spread
+/// limit of the settings. A part that names no servers produces no MCP-server problem, as a
+/// default [`ValidationContext`] does today.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct MachineContext {
+    /// The MCP servers installed for each agent CLI, after `workflows.mcp_exclude` (D8).
+    pub mcp_servers: BTreeMap<AgentKind, BTreeSet<String>>,
+    pub spread_limit: Option<SpreadLimit>,
+}
+
+impl ValidationContext {
+    /// The definitions half of this context.
+    pub fn definitions_part(&self) -> DefinitionsContext {
+        DefinitionsContext {
+            ceilings: self.ceilings.clone(),
+            fan_out_width: self.fan_out_width,
+            loop_bound: self.loop_bound,
+            allow_network: self.allow_network,
+            programs: self.programs.clone(),
+            dir_exists: self.dir_exists,
+            files: self.files.clone(),
+            spread_kinds: self.spread_kinds,
+            fan_beside: self.fan_beside,
+        }
+    }
+
+    /// The machine half of this context.
+    pub fn machine_part(&self) -> MachineContext {
+        MachineContext {
+            mcp_servers: self.mcp_servers.clone(),
+            spread_limit: self.spread_limit.clone(),
+        }
+    }
+
+    pub fn from_parts(definitions: DefinitionsContext, machine: MachineContext) -> Self {
+        Self {
+            ceilings: definitions.ceilings,
+            fan_out_width: definitions.fan_out_width,
+            loop_bound: definitions.loop_bound,
+            allow_network: definitions.allow_network,
+            mcp_servers: machine.mcp_servers,
+            programs: definitions.programs,
+            dir_exists: definitions.dir_exists,
+            files: definitions.files,
+            spread_limit: machine.spread_limit,
+            spread_kinds: definitions.spread_kinds,
+            fan_beside: definitions.fan_beside,
+        }
+    }
+
+    /// This context with its machine half replaced by `machine`.
+    pub fn with_machine(self, machine: MachineContext) -> Self {
+        Self::from_parts(self.definitions_part(), machine)
+    }
+}
+
 /// The limit on a spread fan-out's declared width.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SpreadLimit {

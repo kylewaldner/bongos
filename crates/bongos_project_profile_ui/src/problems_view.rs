@@ -88,6 +88,19 @@ impl ProblemsView {
         })
     }
 
+    /// Puts the cursor on the start of `row`.
+    #[cfg(test)]
+    pub(crate) fn put_cursor_on_row(
+        &mut self,
+        row: u32,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.update(cx, |editor, cx| {
+            editor.go_to_singleton_buffer_point(Point::new(row, 0), window, cx)
+        });
+    }
+
     /// `enter`: opens the file of the problem on the cursor's row at its line.
     pub fn jump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let row = self.cursor_row(cx);

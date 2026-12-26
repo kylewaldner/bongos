@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use bongos_definitions_check_model::DefinitionFiles;
 use bongos_forge::{CallOptions, FakeForge, RepoRef};
 use bongos_hosted::dispatch::{
     DISPATCHER_ENGINE, LaneSeen, PASS_RECORD, PassRecord, PassStore, PassWrite, Records, SeamInput,
@@ -29,11 +30,11 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, free_fix_item,
-    graph_with_verdicts, health_step, hosted_explain, hosted_view, pick_under_budget, preflight,
-    prepare, profiles_at, project_workflow_hashes, publish_hosted_view, queue_fixes,
-    set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_fix_lines,
-    with_record_results,
+    HostWatch, HostedQueues, PassHolds, PassWatchRules, PlanSettings, RunnerPreflight,
+    free_fix_item, graph_with_verdicts, health_step, hosted_explain, hosted_view, load_at,
+    pick_under_budget, plan_from_files, preflight, prepare, profiles_at, project_workflow_hashes,
+    publish_hosted_view, queue_fixes, set_runner_preflight, task_facts, watcher_files_at,
+    watchers_step, with_fix_lines, with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -5616,6 +5617,96 @@ mod changed_records {
         assert_eq!(remote.swaps.lock().len(), 2);
         assert_eq!(*remote.reads.lock(), 2);
         assert_eq!(record(&remote), None);
+    }
+}
+
+const SOLO_PROJECT: &str = r#"schema = 1
+id = "project-1"
+title = "Solo"
+repositories = ["app"]
+[release]
+version = "0.4.7"
+[code_repository.app]
+url = "https://example.com/owner/app.git"
+token = "APP_TOKEN"
+"#;
+
+const SOLO_HOSTED: &str = r#"schema = 1
+release_source = "https://example.com/owner/repo/releases"
+trigger_kind = "implement"
+[caps]
+kind = { implement = 4 }
+[tokens]
+project = "PROJECT_TOKEN"
+project_repository = "PROJECT_REPOSITORY"
+actions = "job"
+agent = "AGENT_TOKEN"
+"#;
+
+const SOLO_LANES: &str = r#"schema = 1
+[[kind]]
+name = "implement"
+runner = "ubuntu-24.04"
+"#;
+
+const SOLO_PROFILE: &str = r#"schema = 1
+name = "ci"
+[runner]
+labels = ["ubuntu-24.04"]
+[secrets.APP_TOKEN]
+from = ["env"]
+required = true
+"#;
+
+#[test]
+fn the_plan_from_the_files_is_the_plan_load_at_reads() {
+    let lanes = format!(
+        "{}/{}",
+        crate::definitions::LANES_FOLDER,
+        crate::definitions::LANES_FILE
+    );
+    let texts = [
+        ("project.toml", SOLO_PROJECT),
+        ("github/github.toml", SOLO_HOSTED),
+        (lanes.as_str(), SOLO_LANES),
+        ("profiles/ci/profile.toml", SOLO_PROFILE),
+        (
+            "profiles/broken/profile.toml",
+            "schema = 1\nname = \"B\"\nspeed = 3\n",
+        ),
+    ];
+    let root = TempDir::new().unwrap();
+    let repo = project(&root, &texts);
+    let mut files = DefinitionFiles::new();
+    for (path, text) in texts {
+        files.insert(format!("definitions/{path}"), text);
+    }
+    for (budget, warm) in [(false, false), (true, true)] {
+        let loaded = block_on(load_at(
+            &repo,
+            true,
+            PlanSettings {
+                budget,
+                warm_setup: warm,
+                cache_limits: false,
+            },
+            0,
+            None,
+        ))
+        .unwrap();
+        assert!(!loaded.plan.is_empty());
+        assert_eq!(
+            plan_from_files(
+                &files,
+                PlanSettings {
+                    budget,
+                    warm_setup: warm,
+                    cache_limits: false,
+                },
+            )
+            .unwrap(),
+            loaded.plan
+        );
     }
 }
 

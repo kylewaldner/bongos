@@ -52,10 +52,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
-use bongos_project_repo::{ApprovalHooks, LandingChecks, StateExporters};
+use bongos_project_repo::{
+    ApprovalHooks, CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks,
+    StateExporters, outcome_problems,
+};
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_engine::start_hooks::TaskStartHooks;
-use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines, ValidationHooks};
+use bongos_workflow::{GraphEditSinks, NodeStatusSources, SummaryLines};
 use gpui::App;
 
 pub use documents::Documents;
@@ -73,6 +76,36 @@ static ON: AtomicBool = AtomicBool::new(false);
 /// Whether graph edits are on now.
 pub fn is_on() -> bool {
     ON.load(Ordering::SeqCst)
+}
+
+/// The setting that turns graph edits on.
+const GRAPH_EDITS_ENABLED_KEY: &str = "graph_edits.enabled";
+
+/// Adds the rebalancer check of workflow validation, the check of a `projects` scope (while
+/// `graph_edits.enabled` is on in `settings`), the names of the landing checks this crate registers and the `rebalance` amending check
+/// with its stamp path to `set`, whatever `settings` say: they are registered in every app.
+pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
+    set.add_hook(validate_hook::check_rebalancer);
+    if settings.bool_at(GRAPH_EDITS_ENABLED_KEY, false) {
+        set.add_hook(validate_hook::check_projects);
+    }
+    set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
+    set.add_check_name(review_checks::GRAPH_SETTINGS_CHECK);
+    set.add_tree_check(review_checks::GRAPH_SETTINGS_CHECK, |files, _| {
+        let Some(project) = files.definitions().and_then(|tree| tree.project) else {
+            return Vec::new();
+        };
+        outcome_problems(
+            review_checks::GRAPH_SETTINGS_CHECK,
+            &review_checks::settings_outcome(&project),
+        )
+    });
+    set.add_check_name(repos_check::REPOSITORIES_CHECK);
+    let stamp = bongos_project_repo_model::RelPath::new(rebalance_check::stamp_path());
+    set.add_amending(
+        rebalance_check::REBALANCE_CHECK,
+        &stamp.into_iter().collect::<Vec<_>>(),
+    );
 }
 
 /// Registers the `graph_edits` settings, the approval hook of graph edits and the summary lines
@@ -190,7 +223,9 @@ fn register_rebalancer(cx: &mut App) {
         bongos_work_engine::project_repos::OpenProjectRepos::global(cx),
         cx,
     );
-    ValidationHooks::register(validate_hook::check_rebalancer);
+    let mut rules = DefinitionRuleSet::new();
+    rules.add_hook(validate_hook::check_rebalancer);
+    DefinitionFolders::register_all(&rules, cx);
 }
 
 /// The names of this machine's `work.repositories`, following the settings.
@@ -233,25 +268,16 @@ pub fn enable(sink: GraphEdits, cx: &mut App) {
     validate_hook::set_open_projects(bongos_work_engine::project_repos::OpenProjectRepos::global(
         cx,
     ));
-    ValidationHooks::register(check_projects_when_on);
+    DefinitionFolders::register_hook(validate_hook::check_projects, cx);
     ON.store(true, Ordering::SeqCst);
 }
 
 /// Unregisters the sink and the needs-you source; the validation check reports nothing.
 pub fn disable(cx: &mut App) {
     ON.store(false, Ordering::SeqCst);
+    DefinitionFolders::unregister_hook(validate_hook::check_projects, cx);
     GraphEditSinks::clear(cx);
     NeedsYouRegistry::remove_source(status::NEEDS_YOU_SOURCE, cx);
-}
-
-fn check_projects_when_on(
-    definition: &bongos_workflow_model::Definition,
-    dir: &std::path::Path,
-) -> Vec<bongos_workflow_model::Diagnostic> {
-    if !ON.load(Ordering::SeqCst) {
-        return Vec::new();
-    }
-    validate_hook::check_projects(definition, dir)
 }
 
 #[cfg(test)]

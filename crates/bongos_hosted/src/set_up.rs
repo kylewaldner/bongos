@@ -25,7 +25,7 @@ use bongos_hosted_model::plan::{HostedPlan, PlanError, SecretHome, WorkflowHost}
 use bongos_hosted_model::requirements::TIMER_ENVIRONMENT;
 
 use crate::github_words::AUTHORITY_REFUSAL;
-use crate::requirements::repo_ref_of_url;
+use crate::offline::{self, Host, HostedRule, OfflineInput, Origin};
 
 /// The branch the host's files are pushed to.
 pub const BRANCH: &str = "bongos/workflows";
@@ -175,34 +175,39 @@ pub trait Writes {
     }
 }
 
+impl SetUpInput {
+    /// The values the offline rules read; set up always read `origin`.
+    pub fn offline(&self) -> OfflineInput<'_> {
+        OfflineInput {
+            local_authority: self.local_authority,
+            plan: &self.plan,
+            options: &self.options,
+            origin: Origin::Given(self.project_repository.as_ref()),
+        }
+    }
+}
+
 /// Checks the refusals and builds the list to confirm. Reads nothing and writes nothing.
 pub fn propose(input: &SetUpInput) -> Result<Proposal, Refusal> {
-    if input.local_authority {
-        return Err(Refusal::LocalAuthority);
+    propose_with(offline::RULES, input)
+}
+
+/// [`propose`] refusing on the first refusal of `rules` (a test passes its own list).
+pub fn propose_with(rules: &[HostedRule], input: &SetUpInput) -> Result<Proposal, Refusal> {
+    if let Some(refusal) = offline::first_refusal(rules, &input.offline()) {
+        return Err(refusal);
     }
     let plan = input.plan.clone().map_err(Refusal::Plan)?;
-    if !plan.is_empty() && plan.release_source.is_none() {
-        return Err(Refusal::MissingReleaseSource);
-    }
     let files = generate_checked(&plan, &input.options).map_err(Refusal::Generate)?;
-    let (host, via) = match &plan.host {
-        WorkflowHost::ProjectRepository => (input.project_repository.clone(), Via::Landing),
-        WorkflowHost::Repository(name) => (
-            plan.repositories
-                .iter()
-                .find(|repository| &repository.name == name)
-                .and_then(|repository| repo_ref_of_url(&repository.url)),
-            Via::PullRequest,
-        ),
+    let via = match &plan.host {
+        WorkflowHost::ProjectRepository => Via::Landing,
+        WorkflowHost::Repository(_) => Via::PullRequest,
     };
-    let host = host.ok_or_else(|| {
-        Refusal::UnknownRepository("the repository that holds the workflows".to_string())
-    })?;
-    if plan.host.is_separate() && input.project_repository.is_none() {
+    let Host::Known(host) = offline::host_of(&plan, input.offline().origin) else {
         return Err(Refusal::UnknownRepository(
-            "the project repository".to_string(),
+            "the repository that holds the workflows".to_string(),
         ));
-    }
+    };
     Ok(Proposal {
         plan,
         files,

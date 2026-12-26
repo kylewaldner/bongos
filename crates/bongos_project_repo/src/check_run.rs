@@ -148,6 +148,7 @@ impl CheckRun {
             master_root: master_root.path(),
             summary: &self.facts.summary,
             meta: &self.meta,
+            hooks: &self.registry.hooks,
             live: &self.live,
             timer: self.timer.clone(),
             changed: &self.facts.changed,

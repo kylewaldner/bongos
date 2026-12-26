@@ -881,6 +881,7 @@ fn main() {
         bongos_unattended::init(cx);
         bongos_unattended_ui::init(cx);
         bongos_supervision::init(cx);
+        bongos_engine_start::project_check::init(cx);
         bongos_supervision::init_writer(true, cx);
         bongos_engine_host::init(cx);
         let user_store = cx.new(|cx| UserStore::new(client.clone(), cx));

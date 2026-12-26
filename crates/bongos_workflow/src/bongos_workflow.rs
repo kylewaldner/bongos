@@ -41,6 +41,7 @@ pub mod landing;
 pub mod launch_extras;
 pub mod lifecycle;
 pub mod mcp;
+pub mod memory_source;
 pub mod merge_repos;
 pub mod model_routing;
 pub mod node_status;
@@ -90,11 +91,12 @@ pub use admission::{
     Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
     register_admission,
 };
+pub use bongos_workflow_model::ValidationHook;
 pub use bongos_workflow_model::record::RepoTree;
 pub use builtin_nodes::{BuiltinNode, BuiltinNodes, BuiltinStart};
 pub use completion::{CompletionHook, CompletionHooks};
 pub use deferred_approval::{DeferredApprovalHook, DeferredRefusal, DeferredRelease};
-pub use definitions::{ValidationHook, ValidationHooks};
+pub use definitions::{HookView, run_hooks_on_disk};
 pub use engine::{
     EngineRoots, EngineRunner, LiveRun, LiveRunIndex, SharedLifecycle, StartOutcome,
     UnattendedTextsSource, WorkflowEngine, live_run_index,

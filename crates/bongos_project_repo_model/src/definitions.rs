@@ -3,6 +3,7 @@
 //! ([`work_tree_from`]). Pure apart from [`DefinitionTree::parse_dir`], which only reads files,
 //! and [`work_tree_from`], which only reads the files folders.
 
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -275,7 +276,18 @@ fn text<'a>(path: &RelPath, bytes: &'a [u8]) -> Result<&'a str, Problem> {
     std::str::from_utf8(bytes).map_err(|_| problem(path, "not UTF-8 text".to_string()))
 }
 
+thread_local! {
+    static TASK_PARSES: Cell<usize> = const { Cell::new(0) };
+}
+
+/// How many task files this thread has parsed so far. A tree check that parses its files more
+/// than once shows here.
+pub fn task_parses() -> usize {
+    TASK_PARSES.with(Cell::get)
+}
+
 fn parse_definition(path: &RelPath, text: &str) -> Result<TaskDefinition, Problem> {
+    TASK_PARSES.with(|parses| parses.set(parses.get() + 1));
     let definition: TaskDefinition =
         toml::from_str(text).map_err(|error| problem(path, error.message().to_string()))?;
     let reserved = reserved_keys_in(&definition);
