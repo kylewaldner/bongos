@@ -6265,18 +6265,6 @@ pub(crate) mod tests {
             image_viewer::init(cx);
             language_model::init(cx);
             language_models::init(app_state.client.clone(), cx);
-            project::AgentRegistryStore::init_global(
-                cx,
-                app_state.fs.clone(),
-                app_state.client.http_client(),
-            );
-            agent_ui::init(
-                app_state.fs.clone(),
-                app_state.languages.clone(),
-                true,
-                false,
-                cx,
-            );
 
             tasks_ui::init(cx);
             project::debugger::breakpoint_store::BreakpointStore::init(

@@ -430,7 +430,6 @@ const MOVED_OFF_DOCKS: &[&str] = &[
     "crates/tab_switcher/",
     "crates/settings_ui/",
     "crates/git_ui/",
-    "crates/agent_ui/src/agent_ui.rs",
     "crates/agent/src/tool_permissions.rs",
     "crates/editor/src/edit_prediction_tests.rs",
 ];
