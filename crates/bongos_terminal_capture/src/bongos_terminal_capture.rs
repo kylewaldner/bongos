@@ -54,6 +54,7 @@ pub mod mark;
 pub mod record;
 pub mod scanner;
 pub mod store;
+pub mod text;
 
 #[cfg(test)]
 mod store_tests;
@@ -66,3 +67,4 @@ pub use store::{
     COMMAND_LIMIT_BYTES, CaptureHandle, CaptureStore, HEAD_BYTES, Limits, MAX_RECORDS, TAIL_BYTES,
     TOTAL_LIMIT_BYTES, new_handle, system_handle,
 };
+pub use text::{Delivery, Note, StreamChoice, deliver};
