@@ -11,7 +11,8 @@ use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use bongos_project_view_model::{
-    Head, NoteGroup, Problem, RepositoryRow, RowKind, ViewKind, no_tasks_lines, repository_rows,
+    Head, NoteGroup, Problem, RepositoryRow, RowKind, ViewKind, declared_of, no_tasks_lines,
+    repository_rows,
 };
 use bongos_work::graph::{Key, activate_task, render_line};
 use bongos_work::{
@@ -237,7 +238,8 @@ impl ProjectView {
         self.repo_probe = cx.spawn(async move |this, cx| {
             let rows = cx
                 .background_spawn(async move {
-                    repository_rows(&project, &tree, &[], &|name| {
+                    let declared = declared_of(&project);
+                    repository_rows(&project, &tree, &declared, &|name| {
                         known
                             .iter()
                             .find(|repo| repo.name == name)
@@ -261,6 +263,9 @@ impl ProjectView {
     }
 
     pub(crate) fn add_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).active() != ViewKind::Repositories {
+            return;
+        }
         let Some(workspace) = self.workspace.upgrade() else {
             return;
         };
@@ -427,8 +432,8 @@ impl ProjectView {
     }
 
     fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // On a repository row RET does nothing yet.
         if self.model.read(cx).active() == ViewKind::Repositories {
+            self.open_selected_repository(window, cx);
             return;
         }
         if self.model.read(cx).active() == ViewKind::Notes {
@@ -443,6 +448,35 @@ impl ProjectView {
         };
         window.defer(cx, move |window, cx| {
             activate_task(&id, &workspace, window, cx)
+        });
+    }
+
+    /// Opens the repository at point in an editor workspace, or says why it cannot.
+    fn open_selected_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let Some(rows) = self.repo_rows.as_ref() else {
+            return;
+        };
+        let Some(row) = rows
+            .get(self.repo_selected.min(rows.len().saturating_sub(1)))
+            .cloned()
+        else {
+            return;
+        };
+        let (slug, name) = {
+            let model = self.model.read(cx);
+            (model.slug().to_string(), model.name().to_string())
+        };
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |_, cx| {
+                if row.kind == RowKind::NoRepository {
+                    crate::code::echo(format!("{name} has no repository"), window, cx);
+                } else {
+                    crate::code::open_row(slug, &row, window, cx);
+                }
+            })
         });
     }
 

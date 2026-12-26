@@ -15,6 +15,7 @@ doctest = false
 [dependencies]
 bongos_minibuffer_model.workspace = true
 bongos_notes_model.workspace = true
+bongos_project_repo_model.workspace = true
 bongos_setup_model.workspace = true
 bongos_work_model.workspace = true
 gpui.workspace = true

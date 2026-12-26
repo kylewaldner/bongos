@@ -24,7 +24,8 @@ use theme::LoadThemes;
 use workspace::{AppState, MultiWorkspace, OpenOptions, Workspace};
 
 use crate::code::{CheckoutStatus, LastEcho, ProjectWorkspaces, WorkspaceOpener};
-use crate::{open_project_view, project_view_of};
+use crate::{Activate, AddRepository, open_project_view, project_view_of};
+use bongos_project_view_model::ViewKind;
 
 const SAVED: &str = "fn main() {}\n";
 
@@ -411,4 +412,107 @@ async fn an_entry_goes_when_its_workspace_is_released(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(cx.update(|_, cx| ProjectWorkspaces::slug_of(id, cx)), None);
     assert_eq!(cx.update(|_, cx| ProjectWorkspaces::count(cx)), 0);
+}
+
+fn show_repositories_and(
+    env: &Env,
+    slug: &str,
+    action: Box<dyn gpui::Action>,
+    cx: &mut VisualTestContext,
+) {
+    env.open_view(slug, cx);
+    let view = env.home.read_with(cx, |workspace, cx| {
+        workspace
+            .active_item(cx)
+            .and_then(|item| project_view_of(&*item, cx))
+            .expect("the view is shown")
+    });
+    cx.update(|_, cx| view.update(cx, |view, cx| view.show(ViewKind::Repositories, cx)));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let focus = gpui::Focusable::focus_handle(view.read(cx), cx);
+        window.focus(&focus, cx);
+    });
+    dispatch(action, cx);
+}
+
+#[gpui::test]
+async fn ret_on_a_good_repository_row_opens_its_workspace(cx: &mut TestAppContext) {
+    let (env, cx) = env(cx).await;
+    let app = env.checkout("app").await;
+    set_repositories(&[("app", &app)], cx);
+    env.publish(vec![named_project("alpha", "Alpha", &["app"])], cx);
+
+    show_repositories_and(&env, "alpha", Box::new(Activate), cx);
+    let opened = env.active(cx);
+    assert_ne!(opened, env.home);
+    assert_eq!(env.roots(&opened, cx), std::slice::from_ref(&app));
+    assert_eq!(slug_of(&opened, cx).as_deref(), Some("alpha"));
+}
+
+#[gpui::test]
+async fn ret_on_a_problem_row_explains_and_opens_nothing(cx: &mut TestAppContext) {
+    let (env, cx) = env(cx).await;
+    let gone = std::fs::canonicalize(env.temp.path()).unwrap().join("gone");
+    set_repositories(&[("gone", &gone)], cx);
+    env.publish(vec![named_project("alpha", "Alpha", &["gone"])], cx);
+
+    show_repositories_and(&env, "alpha", Box::new(Activate), cx);
+    assert_eq!(
+        last_echo(cx),
+        Some(format!(
+            "path {} is missing; fix it in Settings > Work > Repositories",
+            gone.display()
+        ))
+    );
+    assert_eq!(env.active(cx), env.home);
+    assert_eq!(env.workspace_count(cx), 1);
+}
+
+#[gpui::test]
+async fn add_repository_does_nothing_outside_the_repositories_view(cx: &mut TestAppContext) {
+    let (env, cx) = env(cx).await;
+    env.publish(vec![named_project("alpha", "Alpha", &[])], cx);
+    env.open_view("alpha", cx);
+    dispatch(Box::new(AddRepository), cx);
+    let asked = env
+        .home
+        .read_with(cx, |workspace, cx| bongos_work::open_pick(workspace, cx));
+    assert_eq!(asked, None);
+}
+
+#[gpui::test]
+async fn project_code_for_a_worktree_uses_the_selected_task_not_another_projects_focused_one(
+    cx: &mut TestAppContext,
+) {
+    let (env, cx) = env(cx).await;
+    let app = env.checkout("app").await;
+    set_repositories(&[("app", &app)], cx);
+    env.publish(
+        vec![named_project("alpha", "Alpha", &["app"]), {
+            let mut beta = fixtures::project("beta", vec![fixtures::leaf("two", Status::Open)]);
+            let mut file = ProjectFile::new("Beta");
+            file.repositories = vec!["app".to_string()];
+            beta.file = Some(file);
+            beta
+        }],
+        cx,
+    );
+    env.open_view("alpha", cx);
+    cx.update(|_, cx| {
+        bongos_work::init_focus_for_test(cx);
+        bongos_work::Focus::global(cx)
+            .expect("focus")
+            .update(cx, |focus, cx| focus.set(Some("two".to_string()), cx))
+    });
+    assert_eq!(env.workspace_count(cx), 1, "focusing set opened nothing");
+    dispatch(Box::new(project::Code { worktree: true }), cx);
+    let focused = cx.update(|_, cx| {
+        bongos_work::Focus::global(cx)
+            .and_then(|focus| focus.read(cx).task_id().map(str::to_string))
+    });
+    assert!(
+        focused.is_some_and(|id| id != "two"),
+        "alpha's task is focused"
+    );
 }

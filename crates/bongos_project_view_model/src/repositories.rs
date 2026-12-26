@@ -67,6 +67,24 @@ impl RepositoryRow {
     }
 }
 
+/// The `[code_repository.<name>]` tables of `project`, as names with no path of their own (a
+/// declaration holds a url, so the path comes from the repository settings).
+pub fn declared_of(project: &Project) -> Vec<DeclaredRepo> {
+    project
+        .file
+        .as_ref()
+        .map(|file| {
+            bongos_project_repo_model::declared_repositories(file)
+                .into_iter()
+                .map(|repo| DeclaredRepo {
+                    name: repo.name,
+                    path: None,
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// The rows of `project`: the names its file lists, then the declared names not yet seen, each once.
 /// A path is the declaration's, else `find(name)`. The paths are probed on the file system; the
 /// head is read only for a repository whose problem is [`Problem::Ok`].
@@ -295,5 +313,26 @@ mod tests {
         let names: Vec<_> = rows.iter().map(|row| row.name.as_deref()).collect();
         assert_eq!(names, [Some("app"), Some("zeta"), Some("extra")]);
         assert_eq!(rows[2].problem, Problem::NoPath);
+    }
+
+    #[test]
+    fn a_table_only_repository_gets_a_row_from_the_project_file() {
+        let mut project = project("alpha", "Alpha", &["app"]);
+        let file = bongos_work_model::parse_project(
+            "schema = 1\nid = \"p\"\ntitle = \"Alpha\"\nrepositories = [\"app\"]\n\n[code_repository.docs]\nurl = \"https://example.test/docs.git\"\n",
+        )
+        .expect("a project file");
+        project.file = Some(file);
+        let declared = declared_of(&project);
+        assert_eq!(
+            declared,
+            [DeclaredRepo {
+                name: "docs".to_string(),
+                path: None
+            }]
+        );
+        let rows = repository_rows(&project, &tree(), &declared, &|_| None);
+        let names: Vec<_> = rows.iter().map(|row| row.name.as_deref()).collect();
+        assert_eq!(names, [Some("app"), Some("docs")]);
     }
 }

@@ -13,8 +13,8 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use bongos_project_view_model::{
-    CheckoutKind, CheckoutLabel, RepoRef, RepositoryRow, RowKind, checkout_label, project_name,
-    repository_rows,
+    CheckoutKind, CheckoutLabel, RepoRef, RepositoryRow, RowKind, checkout_label, declared_of,
+    project_name, repository_rows,
 };
 use bongos_work::{Focus, WorkStore, pick, project, task_at_point};
 use bongos_work_model::rules::Place;
@@ -76,7 +76,7 @@ pub(crate) struct LastEcho(pub(crate) Option<String>);
 impl Global for LastEcho {}
 
 /// Shows `text` in the echo area.
-fn echo(text: String, window: &mut Window, cx: &mut App) {
+pub(crate) fn echo(text: String, window: &mut Window, cx: &mut App) {
     #[cfg(test)]
     cx.set_global(LastEcho(Some(text.clone())));
     log::debug!("project: {text}");
@@ -234,13 +234,9 @@ fn code(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    if action.worktree {
-        let focused =
-            Focus::global(cx).and_then(|focus| focus.read(cx).task_id().map(str::to_string));
-        match focused {
-            Some(id) => bongos_work::focus_task(&id, workspace, window, cx),
-            None => echo("No task is focused".to_string(), window, cx),
-        }
+    let prefix = bongos_emacs::prefix_arg::take(window, cx).is_some();
+    if action.worktree || prefix {
+        focus_task_worktree(workspace, window, cx);
         return;
     }
     match resolve_project(workspace, window, cx) {
@@ -254,6 +250,32 @@ fn code(
             window,
             cx,
         ),
+    }
+}
+
+/// Focuses the worktree of the task at point (the selected row of the project's view), else the
+/// focused task, when it belongs to the project the command acts on.
+fn focus_task_worktree(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let tree = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot());
+    let project = resolve_project(workspace, window, cx);
+    let belongs = |id: &String| match (&project, &tree) {
+        (Some(slug), Some(tree)) => project_of_task(tree, id).as_deref() == Some(slug.as_str()),
+        _ => true,
+    };
+    let task = task_at_point(workspace, window, cx)
+        .filter(belongs)
+        .or_else(|| {
+            Focus::global(cx)
+                .and_then(|focus| focus.read(cx).task_id().map(str::to_string))
+                .filter(belongs)
+        });
+    match task {
+        Some(id) => bongos_work::focus_task(&id, workspace, window, cx),
+        None => echo("No task is focused".to_string(), window, cx),
     }
 }
 
@@ -273,7 +295,8 @@ pub fn code_project(slug: String, window: &mut Window, cx: &mut Context<Workspac
     cx.spawn_in(window, async move |workspace, cx| {
         let rows = cx
             .background_spawn(async move {
-                repository_rows(&project, &tree, &[], &|name| {
+                let declared = declared_of(&project);
+                repository_rows(&project, &tree, &declared, &|name| {
                     known
                         .iter()
                         .find(|repo| repo.name == name)
@@ -321,7 +344,12 @@ fn choose_repository(
 }
 
 /// Opens the repository of `row` as the window's active workspace, or says why it cannot.
-fn open_row(slug: String, row: &RepositoryRow, window: &mut Window, cx: &mut Context<Workspace>) {
+pub(crate) fn open_row(
+    slug: String,
+    row: &RepositoryRow,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let repo = row.name.as_deref().unwrap_or_default();
     if let Some(problem) = problem_text(repo, row.path.as_deref(), row.problem) {
         echo(problem, window, cx);

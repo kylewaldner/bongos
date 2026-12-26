@@ -76,6 +76,8 @@ pub use detail::{
     TaskSectionSource, TaskSectionsRegistry, lines as detail_lines, show_details,
     show_details_with_sources,
 };
+#[cfg(feature = "test-support")]
+pub use focus::init as init_focus_for_test;
 pub use focus::{
     FOCUS_KEY, Focus, KVP_NAMESPACE, Target, activate_paths, focus_task, is_project_top, target,
 };

@@ -432,5 +432,24 @@ async fn view_seam_graph_lines_match_the_panels(cx: &mut TestAppContext) {
             .map(|line| line.plain())
             .collect()
     });
-    assert_eq!(shown, expected);
+    // The panel reads the real clock, so a row's trailing age may differ by a boundary between
+    // the two reads; everything else must match.
+    assert_eq!(without_ages(shown), without_ages(expected));
+}
+
+/// `lines` with a trailing age (`now`, `5m`, `3h`, `2d`) of each line removed.
+fn without_ages(lines: Vec<String>) -> Vec<String> {
+    let is_age = |token: &str| {
+        token == "now"
+            || token.strip_suffix(['m', 'h', 'd']).is_some_and(|digits| {
+                !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit())
+            })
+    };
+    lines
+        .into_iter()
+        .map(|line| match line.trim_end().rsplit_once(' ') {
+            Some((head, last)) if is_age(last) => head.trim_end().to_string(),
+            _ => line,
+        })
+        .collect()
 }
