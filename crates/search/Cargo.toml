@@ -23,6 +23,8 @@ doctest = false
 [dependencies]
 anyhow.workspace = true
 bongos_buffers_model.workspace = true
+bongos_isearch_model.workspace = true
+bongos_search_backend.workspace = true
 any_vec.workspace = true
 bitflags.workspace = true
 collections.workspace = true
@@ -57,6 +59,7 @@ editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 lsp.workspace = true
+paths.workspace = true
 pretty_assertions.workspace = true
 unindent.workspace = true
 workspace = { workspace = true, features = ["test-support"] }

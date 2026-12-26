@@ -97,6 +97,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "QueryReplacePrompt", "Editor mode=single_line"],
     &["Workspace", "Pane", "Editor mode=full QueryReplaceBatch"],
     &["Workspace", "NavSwitcher", "Picker", "Editor mode=full"],
+    &["Workspace", "ProjectOpen", "Picker", "Editor mode=full"],
     &["Workspace", "FindInFiles", "Picker", "Editor mode=full"],
     &["Workspace", "TextFinder"],
     &[

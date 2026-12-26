@@ -212,7 +212,7 @@ fn assert_shows(window: &Window, cx: &mut VisualTestContext, expected: &str) {
 async fn focusing_a_project_names_the_window_after_its_title_not_its_id(cx: &mut TestAppContext) {
     let (window, cx) = window(cx).await;
     let top = Path::new(FILES).join(TOP_ID);
-    window.focus(cx, "project::Focus", "invoicing", &top).await;
+    window.focus(cx, "task::Focus", "rollout", &top).await;
     assert_shows(&window, cx, TITLE);
     assert!(!cx.window_title().unwrap().contains(TOP_ID));
 }
@@ -237,7 +237,7 @@ async fn an_ordinary_folder_keeps_its_folder_name_before_and_after_a_focus(
     assert_shows(&window, cx, "code");
 
     let top = Path::new(FILES).join(TOP_ID);
-    window.focus(cx, "project::Focus", "invoicing", &top).await;
+    window.focus(cx, "task::Focus", "rollout", &top).await;
     dispatch(cx, "task::Unfocus");
     wait_until(cx, "the home workspace", |cx| {
         window.active(cx) == window.home

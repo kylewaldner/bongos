@@ -853,6 +853,12 @@ impl SettingsStore {
             };
             SettingsContentType::parse_json(content)
         };
+        // Replaced keys fold into their new keys in memory only: the file is not rewritten and
+        // no migration is reported.
+        let mut settings = settings;
+        if let Some(settings) = settings.as_mut() {
+            settings.fold_legacy_keys();
+        }
 
         let result = SettingsParseResult {
             parse_status,
@@ -3469,5 +3475,102 @@ mod tests {
 
         assert!(user_schema_str.contains("\"helix_mode\""));
         assert!(!project_schema_str.contains("\"helix_mode\""));
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct ProjectSearchButtonSetting(bool);
+
+    impl Settings for ProjectSearchButtonSetting {
+        fn from_settings(content: &SettingsContent) -> Self {
+            Self(
+                content
+                    .status_bar
+                    .as_ref()
+                    .unwrap()
+                    .project_search_button
+                    .unwrap(),
+            )
+        }
+    }
+
+    #[gpui::test]
+    async fn an_old_search_button_key_hides_the_button_without_rewriting_the_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let text = r#"{ "search": { "button": false } }"#;
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.create_dir(paths::settings_file().parent().unwrap())
+            .await
+            .unwrap();
+        fs.insert_file(paths::settings_file(), text.as_bytes().to_vec())
+            .await;
+        cx.run_until_parked();
+
+        let parse_results = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            let mut store = SettingsStore::new(cx, &default_settings());
+            store.register_setting::<ProjectSearchButtonSetting>();
+            store.watch_settings_files(fs.clone(), cx, {
+                let parse_results = parse_results.clone();
+                move |_, result, _| {
+                    parse_results.borrow_mut().push(result);
+                }
+            });
+            cx.set_global(store);
+        });
+        cx.run_until_parked();
+
+        let success = SettingsParseResult {
+            parse_status: ParseStatus::Success,
+            migration_status: MigrationStatus::NotNeeded,
+        };
+        assert!(
+            parse_results
+                .borrow()
+                .iter()
+                .all(|result| *result == success),
+            "{:?}",
+            parse_results.borrow()
+        );
+        cx.update(|cx| {
+            let store = cx.global::<SettingsStore>();
+            assert_eq!(
+                store.get::<ProjectSearchButtonSetting>(None),
+                &ProjectSearchButtonSetting(false)
+            );
+            assert!(store.error_for_file(SettingsFile::User).is_none());
+        });
+        assert_eq!(fs.load(paths::settings_file()).await.unwrap(), text);
+    }
+
+    #[gpui::test]
+    fn the_active_profile_new_key_decides_over_the_user_file_old_key(cx: &mut App) {
+        let text = r#"{
+            "search": { "button": false },
+            "profiles": {
+                "shown": { "settings": { "status_bar": { "project_search_button": true } } }
+            }
+        }"#;
+        let mut store = SettingsStore::new(cx, &default_settings());
+        store.register_setting::<ProjectSearchButtonSetting>();
+        cx.set_global(ActiveSettingsProfileName("shown".to_string()));
+        assert!(store.set_user_settings(text, cx).result().is_ok());
+        assert_eq!(
+            store.get::<ProjectSearchButtonSetting>(None),
+            &ProjectSearchButtonSetting(true)
+        );
+
+        // With no profile active, the user file's old key decides.
+        cx.remove_global::<ActiveSettingsProfileName>();
+        assert!(
+            store
+                .set_user_settings(&format!("{text}\n"), cx)
+                .result()
+                .is_ok()
+        );
+        assert_eq!(
+            store.get::<ProjectSearchButtonSetting>(None),
+            &ProjectSearchButtonSetting(false)
+        );
     }
 }

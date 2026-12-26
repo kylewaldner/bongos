@@ -182,9 +182,11 @@ bongos_lanes_ui.workspace = true
 bongos_hosted_ui.workspace = true
 bongos_linear.workspace = true
 bongos_notion.workspace = true
+bongos_notify.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
 bongos_modes.workspace = true
+bongos_project_view.workspace = true
 bongos_scratch.workspace = true
 bongos_settings_editor.workspace = true
 bongos_setup.workspace = true
@@ -192,6 +194,8 @@ bongos_shell_env.workspace = true
 bongos_shell_env_ui.workspace = true
 bongos_settings_import.workspace = true
 bongos_server_model.workspace = true
+bongos_attach.workspace = true
+bongos_attach_model.workspace = true
 bongos_mcp.workspace = true
 bongos_mcp_ui.workspace = true
 bongos_notes.workspace = true
@@ -204,6 +208,7 @@ bongos_project_profile.workspace = true
 bongos_project_profile_ui.workspace = true
 bongos_prompts.workspace = true
 bongos_query_replace.workspace = true
+bongos_search_face.workspace = true
 bongos_server.workspace = true
 bongos_slack.workspace = true
 bongos_terraform.workspace = true
@@ -292,6 +297,7 @@ image.workspace = true
 bongos_buffers = { workspace = true, features = ["test-support"] }
 bongos_server = { workspace = true, features = ["test-support"] }
 bongos_shell_env = { workspace = true, features = ["test-support"] }
+bongos_work_model = { workspace = true, features = ["gpui"] }
 command_palette = { workspace = true, features = ["test-support"] }
 command_palette_hooks.workspace = true
 dap = { workspace = true, features = ["test-support"] }

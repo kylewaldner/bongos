@@ -283,6 +283,47 @@ fn a_local_quick_edit_is_signed_and_lands_under_enforcement() {
     assert_eq!(UNSIGNED_PEER_GRANTS.with(|count| count.get()), 0);
 }
 
+/// A quick edit whose attestation was built while agent input ran is refused before a branch,
+/// a row or an approval is made; one that is not refused starts as before.
+#[test]
+fn a_refused_attestation_starts_no_quick_edit() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    repo.set_clock(Arc::new(start));
+    repo.set_approval_signer(Some(Arc::new(FakeSigner::new())));
+    let loaded = loaded(&repo);
+    let refs_before = crate::test_support::refs(&repo);
+    let ctx = keyboard();
+    let tree = loaded.work_tree().unwrap();
+    let change = rename("l1", "Backfill events")(&tree, &ctx).unwrap();
+    let edit = quick_edit_of(&loaded, &tree, &change, &ctx.author);
+
+    let error =
+        block_on(repo.quick_edit(edit, Some(PersonAtKeyboard::for_test_refused()), start()))
+            .unwrap_err();
+    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert!(repo.read_state(|read| read.changes()).unwrap().is_empty());
+    assert_eq!(crate::test_support::refs(&repo), refs_before);
+
+    let started = start_edit(&repo, &loaded, keyboard(), rename("l1", "Backfill events"));
+    let approvals = repo.approvals(&started.change_id).unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].basis, ApprovalBasis::PersonEdit);
+}
+
+/// A refused marker makes no person's grant, whoever the author is.
+#[test]
+fn a_refused_marker_makes_no_grant() {
+    let person = keyboard().author;
+    assert!(
+        crate::approval::PersonGrant::from_marker(&person, PersonAtKeyboard::for_test_refused())
+            .is_none()
+    );
+    assert!(
+        crate::approval::PersonGrant::from_marker(&person, PersonAtKeyboard::for_test()).is_some()
+    );
+}
+
 #[test]
 fn a_person_quick_edit_lands_when_an_amending_check_amends_it() {
     let root = TempDir::new().unwrap();

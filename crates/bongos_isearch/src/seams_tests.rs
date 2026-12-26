@@ -4,11 +4,20 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
+use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
 use multi_buffer::ToOffset as _;
 
-use crate::actions::{Forward, QueryReplace, QueryReplaceRegexp};
-use crate::seams::{QueryReplaceSeed, set_query_replace_starter};
+use bongos_isearch_model::{CaseMode, Direction};
+use editor::EditorSettings;
+use settings::{SearchStyle, Settings as _, SettingsStore};
+
+use crate::actions::{
+    Backward, BackwardRegexp, Forward, ForwardRegexp, QueryReplace, QueryReplaceRegexp,
+};
+use crate::seams::{
+    Face, InteractiveFace, QueryReplaceSeed, SearchRequest, face, set_interactive_face,
+    set_query_replace_starter,
+};
 use crate::session_tests::{
     cursor, input, keys, session_open, set_selections, start, text, type_slowly, workspace_text,
 };
@@ -107,4 +116,125 @@ async fn without_a_starter_the_echo_area_says_so_and_the_session_stays(cx: &mut 
     keys("ctrl-g", cx);
     assert!(!session_open(&workspace, cx));
     let _: Entity<_> = editor;
+}
+
+/// Sets `search.style` as the user settings file would, `None` for a value the schema rejects.
+fn set_style(style: Option<SearchStyle>, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.editor.search.get_or_insert_default().style = style;
+            });
+        });
+    });
+}
+
+fn set_user_text(text: &str, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            let _ = store.set_user_settings(text, cx);
+        });
+    });
+}
+
+fn install_face(cx: &mut VisualTestContext) -> Rc<RefCell<Vec<SearchRequest>>> {
+    let requests = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|_, cx| {
+        let requests = requests.clone();
+        let face: InteractiveFace =
+            Rc::new(move |_, request, _, _| requests.borrow_mut().push(request));
+        set_interactive_face(face, cx);
+    });
+    requests
+}
+
+fn style(cx: &mut VisualTestContext) -> SearchStyle {
+    cx.update(|_, cx| EditorSettings::get_global(cx).search.style)
+}
+
+#[gpui::test]
+async fn the_style_setting_defaults_to_interactive_and_parses_both_values(cx: &mut TestAppContext) {
+    let (_workspace, _editor, mut cx) = workspace_text(TEXT, true, cx).await;
+    let cx = &mut cx;
+    assert_eq!(style(cx), SearchStyle::Interactive);
+    set_style(Some(SearchStyle::Interactive), cx);
+    assert_eq!(style(cx), SearchStyle::Interactive);
+    set_style(Some(SearchStyle::Emacs), cx);
+    assert_eq!(style(cx), SearchStyle::Emacs);
+    for (text, expected) in [
+        (
+            r#"{"search": {"style": "interactive"}}"#,
+            SearchStyle::Interactive,
+        ),
+        (r#"{"search": {"style": "emacs"}}"#, SearchStyle::Emacs),
+        (r#"{"search": {"button": false}}"#, SearchStyle::Interactive),
+    ] {
+        set_user_text(text, cx);
+        assert_eq!(style(cx), expected, "{text}");
+    }
+}
+
+#[gpui::test]
+async fn an_unknown_style_falls_back_to_the_default(cx: &mut TestAppContext) {
+    let (_workspace, _editor, mut cx) = workspace_text(TEXT, true, cx).await;
+    let cx = &mut cx;
+    set_user_text(r#"{"search": {"style": "interactive"}}"#, cx);
+    assert_eq!(style(cx), SearchStyle::Interactive);
+    set_user_text(r#"{"search": {"style": "sparkly", "button": false}}"#, cx);
+    assert_eq!(style(cx), SearchStyle::Interactive);
+    assert!(!cx.update(|_, cx| workspace::StatusBarSettings::get_global(cx).project_search_button));
+}
+
+#[gpui::test]
+async fn an_installed_face_is_used_only_while_the_style_is_interactive(cx: &mut TestAppContext) {
+    let (_workspace, _editor, mut cx) = workspace_text(TEXT, true, cx).await;
+    let cx = &mut cx;
+    set_style(Some(SearchStyle::Interactive), cx);
+    assert_eq!(
+        cx.update(|_, cx| face(cx)),
+        Face::Emacs,
+        "no face installed"
+    );
+    install_face(cx);
+    assert_eq!(cx.update(|_, cx| face(cx)), Face::Interactive);
+    set_style(Some(SearchStyle::Emacs), cx);
+    assert_eq!(cx.update(|_, cx| face(cx)), Face::Emacs);
+}
+
+#[gpui::test]
+async fn the_four_starters_hand_their_direction_and_regexp_to_the_interactive_face(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, _editor, mut cx) = workspace_text(TEXT, true, cx).await;
+    let cx = &mut cx;
+    let requests = install_face(cx);
+    set_style(Some(SearchStyle::Interactive), cx);
+    cx.dispatch_action(Forward);
+    cx.dispatch_action(Backward);
+    cx.dispatch_action(ForwardRegexp);
+    cx.dispatch_action(BackwardRegexp);
+    cx.run_until_parked();
+    let expected = [
+        (Direction::Forward, false),
+        (Direction::Backward, false),
+        (Direction::Forward, true),
+        (Direction::Backward, true),
+    ]
+    .map(|(direction, regexp)| SearchRequest {
+        direction,
+        regexp,
+        case: CaseMode::Smart,
+        replace: None,
+    });
+    assert_eq!(*requests.borrow(), expected);
+    assert!(!session_open(&workspace, cx), "no Emacs session opens");
+}
+
+#[gpui::test]
+async fn with_no_face_installed_the_emacs_session_opens(cx: &mut TestAppContext) {
+    let (workspace, _editor, mut cx) = workspace_text(TEXT, true, cx).await;
+    let cx = &mut cx;
+    set_style(Some(SearchStyle::Interactive), cx);
+    start(Forward, &workspace, cx);
+    assert!(session_open(&workspace, cx));
 }

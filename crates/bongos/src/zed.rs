@@ -1,5 +1,9 @@
 mod app_menus;
 #[cfg(test)]
+mod attach_allowlist_tests;
+#[cfg(test)]
+mod attach_input_tests;
+#[cfg(test)]
 mod avy_keymap_tests;
 #[cfg(test)]
 mod bongos_tests;
@@ -87,6 +91,8 @@ mod open_listener;
 #[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
+mod project_view_keymap_tests;
+#[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
@@ -99,6 +105,8 @@ mod review_keymap_tests;
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
+#[cfg(test)]
+mod selection_actions_tests;
 #[cfg(test)]
 mod server_keymap_tests;
 #[cfg(test)]
@@ -809,6 +817,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
+        let checkout_status =
+            cx.new(|cx| bongos_project_view::CheckoutStatus::new(workspace.weak_handle(), cx));
         let source_note = cx.new(bongos_work::SourceNoteStatus::refreshing);
         let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
         let workflow_status = cx.new(bongos_workflow_ui::WorkflowStatus::new);
@@ -841,6 +851,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             );
             status_bar.add_item(StatusSlot::NeedsYou, needs_you_pill, window, cx);
             status_bar.add_item(StatusSlot::Task, work_focus, window, cx);
+            status_bar.add_item(StatusSlot::Checkout, checkout_status, window, cx);
             status_bar.add_item(StatusSlot::SourceNote, source_note, window, cx);
             status_bar.add_item(StatusSlot::Workflow, workflow_status, window, cx);
             status_bar.add_item(StatusSlot::Suggest, suggest_status, window, cx);
@@ -1457,9 +1468,8 @@ fn initialize_pane(
                     cx,
                 )
             });
-            toolbar.add_item(buffer_search_bar.clone(), window, cx);
-            let quick_action_bar =
-                cx.new(|cx| QuickActionBar::new(buffer_search_bar, workspace, cx));
+            toolbar.add_item(buffer_search_bar, window, cx);
+            let quick_action_bar = cx.new(|cx| QuickActionBar::new(workspace, cx));
             toolbar.add_item(quick_action_bar, window, cx);
             let diagnostic_editor_controls = cx.new(|_| diagnostics::ToolbarControls::new());
             toolbar.add_item(diagnostic_editor_controls, window, cx);
@@ -3671,6 +3681,10 @@ pub(crate) mod tests {
                         StatusSlot::Task,
                     ),
                     (
+                        status_bar.slot_of_item::<bongos_project_view::CheckoutStatus>(),
+                        StatusSlot::Checkout,
+                    ),
+                    (
                         status_bar.slot_of_item::<bongos_workflow_ui::WorkflowStatus>(),
                         StatusSlot::Workflow,
                     ),
@@ -3759,6 +3773,68 @@ pub(crate) mod tests {
                 assert!(placed.windows(2).all(|pair| pair[0] <= pair[1]));
             })
             .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_quick_action_bar_has_no_buffer_search_button(cx: &mut TestAppContext) {
+        let app_state = init_test(cx);
+        cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.search.get_or_insert_default().button = Some(false);
+                });
+            });
+        });
+        cx.update(|cx| {
+            open_new(
+                Default::default(),
+                app_state.clone(),
+                cx,
+                |workspace, window, cx| {
+                    Editor::new_file(workspace, &Default::default(), window, cx)
+                },
+            )
+        })
+        .await
+        .unwrap();
+        cx.run_until_parked();
+
+        let multi_workspace = cx
+            .update(|cx| cx.windows().first().unwrap().downcast::<MultiWorkspace>())
+            .unwrap();
+        multi_workspace
+            .update(cx, |multi_workspace, _, cx| {
+                multi_workspace.workspace().update(cx, |workspace, cx| {
+                    let editor = workspace
+                        .active_item(cx)
+                        .unwrap()
+                        .downcast::<editor::Editor>()
+                        .unwrap();
+                    assert_eq!(
+                        editor.read(cx).buffer_kind(cx),
+                        workspace::item::ItemBufferKind::Singleton
+                    );
+                })
+            })
+            .unwrap();
+
+        let cx = &mut VisualTestContext::from_window(*multi_workspace, cx);
+        cx.simulate_resize(gpui::size(px(1200.), px(800.)));
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("ICON-Sliders").is_some(),
+            "the quick action bar should render its editor controls"
+        );
+        assert!(
+            cx.debug_bounds("QUICK-ACTION-BAR").is_some(),
+            "the quick action bar should render"
+        );
+        // The status bar's project search button is hidden above, so any
+        // magnifying glass icon would come from the quick action bar.
+        assert!(
+            cx.debug_bounds("ICON-MagnifyingGlass").is_none(),
+            "a singleton editor's quick action bar must not render a buffer search button"
+        );
     }
 
     #[gpui::test]
@@ -5764,6 +5840,7 @@ pub(crate) mod tests {
                 "artifact",
                 "assistant",
                 "assistant2",
+                "attach",
                 "avy",
                 "branch_picker",
                 "bedrock",
@@ -5830,6 +5907,7 @@ pub(crate) mod tests {
                 "new_process_modal",
                 "notion",
                 "notes",
+                "notifications",
                 "outline",
                 "outline_panel",
                 "overrun",
@@ -5845,7 +5923,9 @@ pub(crate) mod tests {
                 "project_search",
                 "project_symbols",
                 "project_tree",
+                "project_view",
                 "projects",
+                "projects_list",
                 "prompts",
                 "proposal",
                 "query_replace",

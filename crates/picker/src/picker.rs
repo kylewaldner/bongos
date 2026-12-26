@@ -306,6 +306,12 @@ pub trait PickerDelegate: Sized + 'static {
         None
     }
 
+    /// Whether the minibuffer presentation shows the `3/417` count before the prompt. A delegate
+    /// without a candidate source says no, so that it shows no `0/0`.
+    fn minibuffer_shows_count(&self) -> bool {
+        true
+    }
+
     /// The text of match `ix` that TAB completes over in the minibuffer presentation: the input
     /// is extended to the common prefix of these texts. `None` for a delegate that cannot say,
     /// which makes TAB call [`Self::confirm_completion`] instead.

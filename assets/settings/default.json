@@ -517,8 +517,6 @@
     "breadcrumbs": true,
     // Whether to show quick action buttons.
     "quick_actions": true,
-    // Whether to show the Selections menu in the editor toolbar.
-    "selections_menu": true,
     // Whether to show agent review buttons in the editor toolbar.
     "agent_review": true,
     // Whether to show code action buttons in the editor toolbar.
@@ -717,8 +715,6 @@
   "search_wrap": true,
   // Search options to enable by default when opening new project and buffer searches.
   "search": {
-    // Whether to show the project search button in the status bar.
-    "button": true,
     // Whether to only match on whole words.
     "whole_word": false,
     // Whether to match case sensitively.
@@ -729,6 +725,9 @@
     "regex": false,
     // Whether to center the cursor on each search match when navigating.
     "center_on_match": false,
+    // How buffer search looks: "interactive", the clickable search bar with buttons, or
+    // "emacs", the bare search in the minibuffer strip. Takes effect for the next search.
+    "style": "interactive",
   },
   // When to populate a new search's query based on the text under the cursor.
   // This setting can take the following three values:
@@ -1791,6 +1790,9 @@
     "line_endings_button": false,
     // Control when to show the active encoding in the status bar.
     "active_encoding_button": "non_utf8",
+    // Whether to show the project search button in the status bar. Hiding it keeps
+    // the project search command and its key.
+    "project_search_button": true,
   },
   // Settings specific to the terminal
   "terminal": {
@@ -2661,8 +2663,8 @@
     // "scratch_save_project", "scratch_overwrite", "notes_list",
     // "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete",
     // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
-    // "notion_confirm", "notion_new_page", "setup_repository_path", "buffer_list_filter",
-    // "buffer_list_choose".
+    // "notion_confirm", "notion_new_page", "setup_repository_path", "project_open",
+    // "projects_list_filter", "buffer_list_filter", "buffer_list_choose".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2712,6 +2714,8 @@
       "notion_confirm",
       "notion_new_page",
       "setup_repository_path",
+      "project_open",
+      "projects_list_filter",
       "buffer_list_filter",
       "buffer_list_choose"
     ],
@@ -3143,8 +3147,6 @@
     // applies only while the server is off; while `server.enabled` is on, the process outlives
     // its windows and the runs keep running in it.
     "on_last_window_close": "ask",
-    // Whether a lane run waiting on a person shows a desktop notification.
-    "desktop_notifications": true,
     // The most picks `lanes: dry run` lists.
     "dry_run_limit": 12,
     // Seconds a staleness script may run before it counts as failed.
@@ -3163,6 +3165,36 @@
       // The largest the engine host's log grows, in bytes, before it is rotated.
       "log_max_bytes": 1048576,
     },
+  },
+  "notifications": {
+    // The master switch for desktop notifications. Off by default. While it is off, bongos
+    // shows none.
+    "enabled": false,
+    // Whether a lane run waiting on a person shows a desktop notification. It needs the master
+    // switch.
+    "lane_gates": true,
+    // Whether new inbox items show a desktop notification. It needs the master switch.
+    "inbox": false,
+    // Which kinds of inbox item show a desktop notification while `inbox` is on.
+    "inbox_kinds": {
+      "decision_default": true,
+      "workflow_healed": true,
+      "manual_check": true,
+      "run_finished": true,
+      "run_failed": true,
+      "run_waiting": true,
+      "diagram_binding_stale": true,
+      "rebase_needed": true,
+      "pr_closed_outside": true,
+      "other": true,
+    },
+    // Whether a finished, failed or waiting run shows a desktop notification. It needs the
+    // master switch.
+    "runs": false,
+    // Whether a desktop notification plays a sound.
+    "sound": false,
+    // Whether desktop notifications still show while a bongos window has focus.
+    "when_focused": false,
   },
   "task_groups": {
     // Whether task groups may own a branch for their children. On by default.

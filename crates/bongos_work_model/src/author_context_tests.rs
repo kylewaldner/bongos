@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::commands::Context;
 use crate::fixtures::*;
 use crate::store::{Task, WorkTree};
-use crate::{Author, AuthorKind, PersonAtKeyboard, Status};
+use crate::{AgentInput, Author, AuthorKind, PersonAtKeyboard, Status};
 
 #[test]
 fn a_new_context_is_unattributed_with_by_verbatim() {
@@ -29,9 +29,42 @@ fn at_keyboard_is_a_person_whose_attestation_is_taken_once_and_never_cloned() {
     assert!(context.take_attestation().is_none());
 }
 
-#[cfg(feature = "person-proof")]
 #[test]
-fn a_verified_proof_is_consumed_into_one_person() {
+fn at_keyboard_with_a_refused_marker_is_the_attached_agent_without_attestation() {
+    let mut context = Context::at_keyboard(PersonAtKeyboard::for_test_refused());
+    assert_eq!(context.author.kind(), AuthorKind::Agent);
+    assert_eq!(context.author.name, "attach");
+    assert_eq!(context.by, "attach");
+    assert!(!context.has_attestation());
+    assert!(context.take_attestation().is_none());
+}
+
+#[test]
+fn at_keyboard_with_an_unrefused_marker_is_still_a_person_with_attestation() {
+    let marker = PersonAtKeyboard::for_test();
+    assert!(!marker.is_refused());
+    let mut context = Context::at_keyboard(marker);
+    assert_eq!(context.author.kind(), AuthorKind::Person);
+    assert!(context.has_attestation());
+    assert!(context.take_attestation().is_some());
+}
+
+#[test]
+fn at_keyboard_inside_agent_input_is_the_attached_agent() {
+    let context = {
+        let _guard = AgentInput::scope();
+        Context::at_keyboard(PersonAtKeyboard::on_this_thread())
+    };
+    assert_eq!(context.author.kind(), AuthorKind::Agent);
+    assert!(!context.has_attestation());
+
+    let context = Context::at_keyboard(PersonAtKeyboard::on_this_thread());
+    assert_eq!(context.author.kind(), AuthorKind::Person);
+    assert!(context.has_attestation());
+}
+
+#[cfg(feature = "person-proof")]
+fn verified_proof() -> bongos_approvals_model::VerifiedPersonProof {
     use bongos_approvals_model::{
         FixedApprovers, FixedKey, ProofMethod, ProofMode, ProofPolicy, ProofVerb,
         ProtectedChangeStatement, WeakerRule, generate_pkcs8, key_id, public_key,
@@ -76,13 +109,41 @@ fn a_verified_proof_is_consumed_into_one_person() {
     .unwrap();
     assert_eq!(proof.mode(), ProofMode::Verified);
     assert_eq!(proof.key_id(), key_id(&person));
+    proof
+}
 
+#[cfg(feature = "person-proof")]
+#[test]
+fn a_verified_proof_is_consumed_into_one_person() {
+    let proof = verified_proof();
     // `from_proof` takes the proof by value, and the proof cannot be cloned: it makes one
     // person, whose attestation is taken once.
     let mut context = Context::at_keyboard(PersonAtKeyboard::from_proof(proof));
     assert_eq!(context.author.kind(), AuthorKind::Person);
     assert!(context.take_attestation().is_some());
     assert!(context.take_attestation().is_none());
+}
+
+#[cfg(feature = "person-proof")]
+#[test]
+fn a_proof_used_inside_agent_input_is_the_attached_agent() {
+    let _guard = AgentInput::scope();
+    let marker = PersonAtKeyboard::from_proof(verified_proof());
+    assert!(marker.is_refused());
+
+    let context = Context::proven(verified_proof());
+    assert_eq!(context.author.kind(), AuthorKind::Agent);
+    assert_eq!(context.by, "attach");
+    assert!(!context.has_attestation());
+}
+
+#[cfg(feature = "person-proof")]
+#[test]
+fn a_proof_used_outside_agent_input_is_proven_as_its_approver() {
+    let mut context = Context::proven(verified_proof());
+    assert_eq!(context.author.kind(), AuthorKind::Person);
+    assert_eq!(context.by, "alice");
+    assert!(context.take_attestation().is_some());
 }
 
 #[test]

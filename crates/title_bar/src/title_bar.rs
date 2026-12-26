@@ -123,6 +123,10 @@ impl Render for TitleBar {
 
         let mut children = <ArrayVec<_, 5>>::new();
 
+        let title_label = self
+            .workspace
+            .upgrade()
+            .and_then(|workspace| workspace::title_label(workspace.read(cx), cx));
         let mut project_name = None;
         let mut repository = None;
         let mut linked_worktree_name = None;
@@ -155,7 +159,10 @@ impl Render for TitleBar {
                     identity.file_name()
                 };
 
-                if let Some(repo_name) = display_name.and_then(|n| n.to_str()) {
+                if let Some(repo_name) = display_name
+                    .and_then(|n| n.to_str())
+                    .filter(|_| title_label.is_none())
+                {
                     let visible_worktrees_in_repo = self.visible_worktrees_in_repository(repo, cx);
                     let name = if visible_worktrees_in_repo == 1 {
                         if let Ok(relative) =
@@ -176,6 +183,8 @@ impl Render for TitleBar {
                 }
             }
         }
+
+        let project_name = displayed_project_name(title_label, project_name);
 
         children.push(
             h_flex()
@@ -255,6 +264,15 @@ impl Render for TitleBar {
             self.platform_titlebar.clone().into_any_element()
         }
     }
+}
+
+/// The project name the bar shows: the title label hook's answer when there is one, else the
+/// project or repository name.
+fn displayed_project_name(
+    title_label: Option<SharedString>,
+    project_name: Option<SharedString>,
+) -> Option<SharedString> {
+    title_label.or(project_name)
 }
 
 impl TitleBar {
@@ -664,5 +682,46 @@ impl TitleBar {
                 })
                 .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs::{FakeFs, Fs as _};
+    use gpui::TestAppContext;
+    use util::path;
+
+    #[gpui::test]
+    async fn test_title_label_hook_names_the_project(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            cx.set_global(db::AppDatabase::test_new());
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+        let fs = FakeFs::new(cx.executor());
+        fs.create_dir(path!("/root").as_ref()).await.unwrap();
+        let project = Project::test(fs, [path!("/root").as_ref()], cx).await;
+        let (workspace, cx) =
+            cx.add_window_view(|window, cx| Workspace::test_new(project, window, cx));
+        let computed = Some(SharedString::from("repo"));
+
+        // No hook, or a hook answering None: the computed name stays.
+        let label = workspace.read_with(cx, |workspace, cx| workspace::title_label(workspace, cx));
+        assert_eq!(label, None);
+        assert_eq!(displayed_project_name(label, computed.clone()), computed);
+        cx.update(|_, cx| workspace::set_title_label_hook(|_, _| None, cx));
+        let label = workspace.read_with(cx, |workspace, cx| workspace::title_label(workspace, cx));
+        assert_eq!(displayed_project_name(label, computed.clone()), computed);
+
+        // A hook answering Some replaces it.
+        cx.update(|_, cx| workspace::set_title_label_hook(|_, _| Some("custom".into()), cx));
+        let label = workspace.read_with(cx, |workspace, cx| workspace::title_label(workspace, cx));
+        assert_eq!(
+            displayed_project_name(label, computed),
+            Some(SharedString::from("custom"))
+        );
+        cx.update(|_, cx| workspace::clear_title_label_hook(cx));
     }
 }

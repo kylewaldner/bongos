@@ -1962,6 +1962,8 @@ dependencies = [
  "audio",
  "bongos_app",
  "bongos_approvals",
+ "bongos_attach",
+ "bongos_attach_model",
  "bongos_authority",
  "bongos_avy",
  "bongos_buffer_list",
@@ -1997,16 +1999,19 @@ dependencies = [
  "bongos_modes",
  "bongos_navigation",
  "bongos_notes",
+ "bongos_notify",
  "bongos_notion",
  "bongos_pools",
  "bongos_pools_ui",
  "bongos_project_profile",
  "bongos_project_profile_ui",
+ "bongos_project_view",
  "bongos_prompts",
  "bongos_query_replace",
  "bongos_review",
  "bongos_save_flow",
  "bongos_scratch",
+ "bongos_search_face",
  "bongos_server",
  "bongos_server_model",
  "bongos_settings_editor",
@@ -2026,6 +2031,7 @@ dependencies = [
  "bongos_version",
  "bongos_window",
  "bongos_work",
+ "bongos_work_model",
  "bongos_workflow",
  "bongos_workflow_ui",
  "breadcrumbs",
@@ -2215,6 +2221,48 @@ dependencies = [
  "futures 0.3.32",
  "ring",
  "thiserror 2.0.17",
+]
+
+[[package]]
+name = "bongos_attach"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bongos_attach_model",
+ "bongos_mcp",
+ "bongos_mcp_model",
+ "bongos_mcp_ui",
+ "bongos_minibuffer",
+ "bongos_work_model",
+ "command_palette_hooks",
+ "db",
+ "editor",
+ "gpui",
+ "image",
+ "log",
+ "menu",
+ "parking_lot",
+ "paths",
+ "picker",
+ "project",
+ "serde",
+ "serde_json",
+ "settings",
+ "smol",
+ "tempfile",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_attach_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_mcp_model",
+ "bongos_server_model",
+ "schemars 1.0.4",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -2614,13 +2662,13 @@ dependencies = [
  "bongos_diagram_model",
  "bongos_diagram_share",
  "bongos_emacs",
- "bongos_isearch",
  "bongos_isearch_model",
  "bongos_minibuffer",
  "bongos_notes",
  "bongos_notes_model",
  "bongos_review",
  "bongos_review_model",
+ "bongos_search_backend",
  "bongos_suggest_model",
  "bongos_window",
  "bongos_work",
@@ -2751,6 +2799,7 @@ dependencies = [
  "bongos_authority",
  "bongos_checks",
  "bongos_engine_cli",
+ "bongos_notify_model",
  "bongos_project_profile_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -2795,6 +2844,8 @@ dependencies = [
  "bongos_mcp",
  "bongos_mcp_model",
  "bongos_net",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools",
  "bongos_project_profile",
  "bongos_project_repo",
@@ -3105,6 +3156,8 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_project_repo_model",
  "bongos_window",
  "bongos_work_model",
@@ -3171,7 +3224,7 @@ dependencies = [
  "bongos_emacs_model",
  "bongos_isearch_model",
  "bongos_minibuffer",
- "buffer_diff",
+ "bongos_search_backend",
  "command_palette_hooks",
  "editor",
  "futures 0.3.32",
@@ -3179,7 +3232,6 @@ dependencies = [
  "language",
  "multi_buffer",
  "project",
- "regex",
  "settings",
  "util",
  "workspace",
@@ -3269,6 +3321,8 @@ dependencies = [
  "bongos_hosted",
  "bongos_hosted_model",
  "bongos_lanes_model",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools_model",
  "bongos_project_profile_model",
  "bongos_project_repo",
@@ -3324,6 +3378,8 @@ dependencies = [
  "bongos_engine_host",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_wait_graph",
@@ -3348,6 +3404,7 @@ dependencies = [
  "serde_json",
  "settings",
  "tempfile",
+ "toml 0.8.23",
  "ui",
  "util",
  "workspace",
@@ -3697,6 +3754,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_notify"
+version = "0.1.0"
+dependencies = [
+ "bongos_notify_linux",
+ "bongos_notify_macos",
+ "bongos_notify_model",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "serde_json",
+ "settings",
+]
+
+[[package]]
+name = "bongos_notify_linux"
+version = "0.1.0"
+dependencies = [
+ "bongos_notify_model",
+ "log",
+ "zbus",
+]
+
+[[package]]
+name = "bongos_notify_macos"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "bongos_notify_model",
+ "objc2 0.6.3",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "bongos_notify_model"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bongos_notion"
 version = "0.1.0"
 dependencies = [
@@ -3767,6 +3867,8 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -3978,6 +4080,50 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_project_view"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_notes",
+ "bongos_project_repo",
+ "bongos_project_view_model",
+ "bongos_work",
+ "bongos_work_engine",
+ "bongos_work_model",
+ "db",
+ "editor",
+ "fs",
+ "gpui",
+ "log",
+ "paths",
+ "project",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_project_view_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_minibuffer_model",
+ "bongos_notes_model",
+ "bongos_project_repo_model",
+ "bongos_setup_model",
+ "bongos_work_model",
+ "gpui",
+ "tempfile",
+]
+
+[[package]]
 name = "bongos_prompts"
 version = "0.1.0"
 dependencies = [
@@ -4030,6 +4176,7 @@ dependencies = [
  "bongos_isearch_model",
  "bongos_minibuffer",
  "bongos_query_replace_model",
+ "bongos_search_backend",
  "buffer_diff",
  "command_palette_hooks",
  "editor",
@@ -4201,6 +4348,42 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_search_backend"
+version = "0.1.0"
+dependencies = [
+ "bongos_isearch_model",
+ "buffer_diff",
+ "futures 0.3.32",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "project",
+ "regex",
+ "settings",
+ "util",
+]
+
+[[package]]
+name = "bongos_search_face"
+version = "0.1.0"
+dependencies = [
+ "bongos_emacs",
+ "bongos_isearch",
+ "bongos_isearch_model",
+ "bongos_minibuffer",
+ "bongos_query_replace",
+ "command_palette_hooks",
+ "editor",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "project",
+ "search",
+ "settings",
+ "workspace",
 ]
 
 [[package]]
@@ -4502,6 +4685,8 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -4606,6 +4791,7 @@ name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals",
  "bongos_checks",
  "bongos_checks_model",
  "bongos_engine_host",
@@ -4676,6 +4862,8 @@ dependencies = [
  "bongos_lanes_model",
  "bongos_lanes_ui",
  "bongos_minibuffer",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_unattended",
@@ -5546,6 +5734,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "askpass",
+ "bongos_attach_model",
  "bongos_engine_cli",
  "bongos_server_model",
  "bongos_version",
@@ -7123,7 +7312,6 @@ dependencies = [
  "unindent",
  "util",
  "workspace",
- "zed_actions",
  "zlog",
 ]
 
@@ -7519,6 +7707,7 @@ dependencies = [
  "bongos_buffers_core",
  "bongos_buffers_model",
  "bongos_emacs_model",
+ "bongos_search_backend",
  "breadcrumbs",
  "buffer_diff",
  "client",
@@ -9410,6 +9599,7 @@ dependencies = [
  "etagere",
  "gpui",
  "gpui_util",
+ "image",
  "itertools 0.14.0",
  "js-sys",
  "log",
@@ -15916,6 +16106,8 @@ dependencies = [
  "anyhow",
  "bitflags 2.10.0",
  "bongos_buffers_model",
+ "bongos_isearch_model",
+ "bongos_search_backend",
  "collections",
  "editor",
  "file_icons",
@@ -15927,6 +16119,7 @@ dependencies = [
  "lsp",
  "menu",
  "multi_buffer",
+ "paths",
  "picker",
  "pretty_assertions",
  "project",
@@ -16345,6 +16538,7 @@ dependencies = [
  "bongos_approvals_model",
  "bongos_confine",
  "bongos_linear",
+ "bongos_notify",
  "bongos_notion",
  "bongos_pools",
  "bongos_supervision",
@@ -17936,6 +18130,8 @@ dependencies = [
  "settings",
  "smallvec",
  "telemetry",
+ "theme",
+ "theme_settings",
  "ui",
  "util",
  "windows 0.61.3",

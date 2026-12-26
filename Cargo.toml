@@ -207,6 +207,8 @@ members = [
     "crates/bongos_mcp",
     "crates/bongos_mcp_ui",
     "crates/bongos_mcp_model",
+    "crates/bongos_attach",
+    "crates/bongos_attach_model",
     "crates/bongos_checks",
     "crates/bongos_checks_ui",
     "crates/bongos_checks_model",
@@ -234,6 +236,8 @@ members = [
     "crates/bongos_query_replace_model",
     "crates/bongos_review",
     "crates/bongos_review_model",
+    "crates/bongos_search_backend",
+    "crates/bongos_search_face",
     "crates/bongos_scratch_model",
     "crates/bongos_save_flow_model",
     "crates/bongos_save_flow",
@@ -257,6 +261,10 @@ members = [
     "crates/bongos_window",
     "crates/bongos_net",
     "crates/bongos_notes_model",
+    "crates/bongos_notify",
+    "crates/bongos_notify_linux",
+    "crates/bongos_notify_macos",
+    "crates/bongos_notify_model",
     "crates/bongos_notion",
     "crates/bongos_notion_model",
     "crates/bongos_engine_cli",
@@ -296,6 +304,8 @@ members = [
     "crates/bongos_project_profile",
     "crates/bongos_project_profile_model",
     "crates/bongos_project_profile_ui",
+    "crates/bongos_project_view",
+    "crates/bongos_project_view_model",
     "crates/bongos_suggest",
     "crates/bongos_suggest_model",
     "crates/bongos_supervision",
@@ -552,6 +562,8 @@ bongos_chat_model = { path = "crates/bongos_chat_model" }
 bongos_mcp = { path = "crates/bongos_mcp" }
 bongos_mcp_ui = { path = "crates/bongos_mcp_ui" }
 bongos_mcp_model = { path = "crates/bongos_mcp_model" }
+bongos_attach = { path = "crates/bongos_attach" }
+bongos_attach_model = { path = "crates/bongos_attach_model" }
 bongos_checks = { path = "crates/bongos_checks" }
 bongos_checks_ui = { path = "crates/bongos_checks_ui" }
 bongos_checks_model = { path = "crates/bongos_checks_model" }
@@ -584,6 +596,8 @@ bongos_save_flow = { path = "crates/bongos_save_flow" }
 bongos_save_flow_model = { path = "crates/bongos_save_flow_model" }
 bongos_review = { path = "crates/bongos_review" }
 bongos_review_model = { path = "crates/bongos_review_model" }
+bongos_search_backend = { path = "crates/bongos_search_backend" }
+bongos_search_face = { path = "crates/bongos_search_face" }
 bongos_scratch_model = { path = "crates/bongos_scratch_model" }
 bongos_settings_editor = { path = "crates/bongos_settings_editor" }
 bongos_settings_model = { path = "crates/bongos_settings_model" }
@@ -605,6 +619,10 @@ bongos_slack_model = { path = "crates/bongos_slack_model" }
 bongos_window = { path = "crates/bongos_window" }
 bongos_net = { path = "crates/bongos_net" }
 bongos_notes_model = { path = "crates/bongos_notes_model" }
+bongos_notify = { path = "crates/bongos_notify" }
+bongos_notify_linux = { path = "crates/bongos_notify_linux" }
+bongos_notify_macos = { path = "crates/bongos_notify_macos" }
+bongos_notify_model = { path = "crates/bongos_notify_model" }
 bongos_notion = { path = "crates/bongos_notion" }
 bongos_notion_model = { path = "crates/bongos_notion_model" }
 bongos_graph = { path = "crates/bongos_graph" }
@@ -640,6 +658,8 @@ bongos_pools_ui = { path = "crates/bongos_pools_ui" }
 bongos_project_profile = { path = "crates/bongos_project_profile" }
 bongos_project_profile_model = { path = "crates/bongos_project_profile_model" }
 bongos_project_profile_ui = { path = "crates/bongos_project_profile_ui" }
+bongos_project_view = { path = "crates/bongos_project_view" }
+bongos_project_view_model = { path = "crates/bongos_project_view_model" }
 bongos_suggest = { path = "crates/bongos_suggest" }
 bongos_suggest_model = { path = "crates/bongos_suggest_model" }
 bongos_supervision = { path = "crates/bongos_supervision" }
@@ -710,6 +730,7 @@ aws-smithy-types = { version = "1.3.4", features = ["http-body-1-x"] }
 backtrace = "0.3"
 base64 = "0.22"
 bitflags = "2.6.0"
+block2 = { version = "0.6", default-features = false, features = ["std"] }
 brotli = "8.0.2"
 bytes = "1.0"
 cargo_metadata = "0.19"
@@ -1126,6 +1147,7 @@ bongos_minibuffer_model = { opt-level = 3 }
 bongos_navigation_model = { opt-level = 3 }
 # The incremental search perf gate (bongos_isearch perf_tests) needs these optimized.
 bongos_isearch = { opt-level = 3 }
+bongos_search_backend = { opt-level = 3 }
 aho-corasick = { opt-level = 3 }
 regex-automata = { opt-level = 3 }
 fancy-regex = { opt-level = 3 }

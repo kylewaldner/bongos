@@ -1,8 +1,7 @@
-use editor::EditorSettings;
 use gpui::{App, FocusHandle};
 use settings::Settings as _;
 use ui::{ButtonCommon, Clickable, Context, Render, Tooltip, Window, prelude::*};
-use workspace::{HideStatusItem, ItemHandle, StatusItemView};
+use workspace::{HideStatusItem, ItemHandle, StatusBarSettings, StatusItemView};
 
 pub const SEARCH_ICON: IconName = IconName::MagnifyingGlass;
 
@@ -22,7 +21,7 @@ impl Render for SearchButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl ui::IntoElement {
         let button = div();
 
-        if !EditorSettings::get_global(cx).search.button {
+        if !StatusBarSettings::get_global(cx).project_search_button {
             return button.hidden();
         }
 
@@ -65,7 +64,18 @@ impl StatusItemView for SearchButton {
 
     fn hide_setting(&self, _: &App) -> Option<HideStatusItem> {
         Some(HideStatusItem::new(|settings| {
-            settings.editor.search.get_or_insert_default().button = Some(false);
+            settings
+                .status_bar
+                .get_or_insert_default()
+                .project_search_button = Some(false);
         }))
     }
+
+    fn is_shown(&self, cx: &App) -> bool {
+        StatusBarSettings::get_global(cx).project_search_button
+    }
 }
+
+#[cfg(test)]
+#[path = "search_status_button_tests.rs"]
+mod tests;

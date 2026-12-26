@@ -294,6 +294,27 @@ every landing on `main` again. Enforcement is always on; there is no setting for
   `weaker (unconfined agents can reach the key)`. The Confinement section of the Work page in
   the settings window states which case applies on this machine.
 
+## Project view
+
+A project has a buffer of its own, in `project-view-mode`, with a heading of three views over the
+project: the graph of its tasks, its notes (one group per task, and a line saying new notes wait when
+a change to the task is still landing) and its repositories (a row for each, with its path, branch and
+worktrees, and the problem when the path is missing or is not a git repository). A project with no
+tasks says "<name> has no tasks yet"; one with no repository says so; an id is never shown. The
+projects list (`*Projects*`, in `projects-list-mode`) shows one row per project with its task rollup.
+`project: open` picks a project among the open ones and shows its view, and `project: code` opens one
+of the project's repositories in a workspace of its own (a repository with a problem only says why).
+
+- **Keys.** `C-c w p a` shows the projects list, `C-c w p o` opens a project, `C-c w p e` opens its
+  code, `C-c w p h` shows its view, `C-c w P` focuses a project and `C-c w p n` makes a new one. In
+  the project view `1`, `2` and `3` show the graph, the notes and the repositories, `TAB` and `S-TAB`
+  step through the views, `RET` switches to the task under the cursor, `n` asks for a new note, `a`
+  adds a repository and `d` removes the one under the cursor. In the list `RET` opens the project,
+  `n` makes a new one, `A` archives and `U` unarchives, `a` shows or hides the archived projects and
+  `/` filters by name.
+- **First run.** First-run setup still ends by focusing the Work panel; it does not open the projects
+  list.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
@@ -405,6 +426,32 @@ tools).
   `mcp: toggle write tools` refuses or allows the write tools until the next start, and
   `mcp: restart server` restarts the server, keeping the socket path so bridges reconnect. The
   `C-c m` keys are in the Emacs keymap; other profiles have their own (see `docs/keybindings.md`).
+
+## Agent attach
+
+An agent can drive a running bongos: look at its windows and use its tools. Register the bridge
+with the agent once:
+
+    claude mcp add bongos-app -- bongos --attach-bridge
+
+Start bongos with `bongos --agent-attach`, or with `BONGOS_AGENT_ATTACH=1` set (only the value `1`
+counts). A second instance needs its own `--user-data-dir`.
+
+- **Everything on screen reaches the agent.** That includes secrets, and through the agent the
+  model provider.
+- **What the agent cannot do.** The agent's keys, commands and clicks never count as a person's:
+  through them it cannot approve a change, approve a workflow gate or allow a run without a
+  sandbox (each is refused with "... needs a person at a bongos window"), and a forbidden command
+  is refused by name. A person's own key or click ends that, until the agent sends input again.
+  Terminals and tasks started after attach do not inherit the variable.
+- **Approving in an attachable app.** An app started attachable keeps no approval key and signs
+  nothing, so a person's approval of a signed change there also needs a signature from elsewhere;
+  approve such changes in a bongos started without `--agent-attach`.
+- **No per-call approval.** Once attached, the agent's calls need no approval; `C-c m a l`
+  (`attach: show log`) lists every call it made, and `C-c m a s` (`attach: show setup`) prints the
+  setup line.
+- **Stopping.** `C-c m a d` (`attach: detach agents`) stops the server for good until bongos is
+  restarted.
 
 ## Prompt editor
 
@@ -1243,10 +1290,13 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   mismatch (stop the host with `bongos host stop` when its jobs end, then run the command again).
 - **Settings.** All under `lanes`, user level: `enabled` (true), `reevaluate_interval` (60
   seconds between looks for work), `exit_when_idle` (false), `on_interruption` (`ask`),
-  `on_last_window_close` (`ask`), `desktop_notifications` (true), `dry_run_limit` (12),
+  `on_last_window_close` (`ask`), `dry_run_limit` (12),
   `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760) and `host` with
   `idle_exit_seconds` (300), `start_timeout_seconds` (15), `handover_timeout_seconds` (1800) and
-  `log_max_bytes` (1048576).
+  `log_max_bytes` (1048576). A lane run waiting on a person shows a desktop notification only
+  while `notifications.enabled` (false) and `notifications.lane_gates` (true) are both on. The
+  old `lanes.desktop_notifications` setting migrates to the notifications settings: true turns
+  `notifications.enabled` and `notifications.lane_gates` on, false turns `lane_gates` off.
 - **In the Lanes view.** On the row at point: `enter` opens the run's record (`run.toml`), `t`
   focuses the task, `p` pauses, `c` resumes, `S` stops the lane, `o` adopts, `d` shows a dry run
   and `g` refreshes. A lane job runs in the lane's own trees. `dry-run` and `pick` are served by
@@ -3028,17 +3078,25 @@ The keys of every command under each profile are in [docs/keybindings.md](docs/k
 
 ## Incremental search
 
-C-s and C-r search as you type, as in Emacs. The prompt opens in the minibuffer strip, the cursor
-moves to the nearest match with every character, and the matches near the visible text are
-highlighted. Folds that hide the match open while it is the current one. Under the Emacs base
-keymap (the default) these keys start a search in an editor:
+The `search.style` setting picks how a search looks. `interactive` (the default) opens the search
+bar at the top of the editor, with its query box, buttons for case, whole word and regexp, and the
+match count. C-s and C-r step to the next and previous match while the bar is open, C-M-s and
+C-M-r turn regexp mode on in the same bar, RET steps, and ESC closes the bar with the cursor at
+the match. The bar has no button in the toolbar; it opens from the keys. `emacs` gives the bare
+Emacs search described below. To get it back, set `"search.style": "emacs"` in the settings file
+or pick it in the settings editor; it takes effect with the next search.
+
+With `"search.style": "emacs"`, C-s and C-r search as you type, as in Emacs. The prompt opens in
+the minibuffer strip, the cursor moves to the nearest match with every character, and the matches
+near the visible text are highlighted. Folds that hide the match open while it is the current one.
+Under the Emacs base keymap (the default) these keys start a search in an editor, in either style:
 
 | Key | Command |
 |---|---|
 | C-s, C-r | search forward, search backward |
 | C-M-s, C-M-r | regexp search forward, backward |
 
-Inside a search these keys apply (Linux names; they are in `assets/keymaps/specific-overrides.json`
+Inside an `emacs` style search these keys apply (Linux names; they are in `assets/keymaps/specific-overrides.json`
 and the macOS file):
 
 | Key | Command |
@@ -3076,8 +3134,9 @@ search.
 Occur lists the lines that match in a read-only tab, up to 10,000 lines (a message says when it
 stopped); open a result with the open-excerpts command to jump to its line in the buffer.
 
-`minibuffer.enabled_for` names `isearch` by default, so the search prompt is in the strip. Remove
-`"isearch"` from that list to get the prompt as a centered modal; the keys are the same.
+With `"search.style": "emacs"`, `minibuffer.enabled_for` names `isearch` by default, so the search
+prompt is in the strip. Remove `"isearch"` from that list to get the prompt as a centered modal; the
+keys are the same.
 
 On a large file typing never waits. A search runs in the background in line-aligned windows,
 nearest to the cursor first: the first is 64 KB and each next one doubles up to 4 MB, so a match
@@ -3088,8 +3147,13 @@ and reads `3/10000+`.
 
 ## Query replace
 
-M-% replaces a string, asking about each match, as in Emacs. The prompts and the questions show in
-the minibuffer strip. Under the Emacs base keymap (the default) these keys start it in an editor:
+M-% replaces a string, asking about each match, as in Emacs. With `search.style` set to
+`interactive` (the default) M-% and C-M-% open the search bar with its replace row, the query
+filled from the selection and the cursor in the replacement box; type the replacement, RET
+replaces the current match and C-RET replaces every match in one undo step. With
+`"search.style": "emacs"` you get the bare Emacs query replace described here: the prompts and the
+questions show in the minibuffer strip. Under the Emacs base keymap (the default) these keys start
+it in an editor:
 
 | Key | Command |
 |---|---|
@@ -3137,8 +3201,8 @@ The whole replace is one undo step: after it, undo (C-/) puts back every replace
 the answered ones, the `!` ones and the ones of `replace-string` alike. The echo area says what
 happened, such as `Replaced 12 occurrences` or `Replaced 12, skipped 3`.
 
-`minibuffer.enabled_for` names `query_replace` by default, so the prompts and the questions are in
-the strip. Remove it from that list to get them as a centered modal; the keys are the same.
+With the `emacs` style, `minibuffer.enabled_for` names `query_replace` by default, so the prompts
+and the questions are in the strip. Remove it from that list to get them as a centered modal; the keys are the same.
 
 ## Navigation pickers
 
@@ -3855,6 +3919,30 @@ mv "$inbox/tmp/$name" "$inbox/new/$name"
 
 Bongos ships no helper program for posting: the file format above is the interface.
 
+## Desktop notifications
+
+Bongos can show a desktop notification for three things: a lane run waiting on a person
+(`notifications.lane_gates`, on by default), a new inbox item (`notifications.inbox`, off by
+default; `notifications.inbox_kinds` picks which kinds of item) and a finished, failed or waiting
+run (`notifications.runs`, off by default). Nothing shows until the master switch
+`notifications.enabled` (off by default) is on. Items that arrive close together become one
+notification, such as "5 new inbox items", and the same event never notifies twice. While a bongos
+window has focus no notification shows, unless `notifications.when_focused` is on;
+`notifications.sound` adds a sound. Items already in the inbox when the app starts, or that arrived
+while notifications were off, are never announced.
+
+- **Settings page.** The Notifications page of the settings editor holds every switch above.
+- **Commands.** `notifications: send test` sends a test notification and says in the echo area
+  whether it was delivered, or why not (the switch is off, no notification service is running, or
+  the notification command is not installed). `notifications: toggle` flips
+  `notifications.enabled` in your settings file and says which way it went.
+- **Platforms.** On Linux bongos talks to the session's notification service over D-Bus and falls
+  back to the `notify-send` command; on macOS it uses Notification Center and falls back to
+  `osascript`.
+- **Clicking a notification.** It brings the bongos window forward and opens what the
+  notification is about: the inbox for a burst of items, the item itself for a single one. When no
+  window is open, the click starts bongos with that target, or hands it to the system's opener.
+
 ## Everything is a buffer
 
 The project tree, outline, git view, terminals, Work, chats and the like are buffers: each lives in
@@ -4235,6 +4323,15 @@ JetBrains and stay under JetBrains' terms.
   `show_user_picture`, `show_user_menu`, `show_sign_in`), `telemetry`, `auto_update`, `server_url`,
   `collaboration_panel` and the audio input device. Old files that still hold these keys load without an
   error; the keys do nothing.
+- **Selection controls button.** The toolbar's Selection Controls button and its
+  `toolbar.selections_menu` setting are gone. Every selection command stays on its key and in the command
+  palette (for example `editor: add selection below`). An old `toolbar.selections_menu` key loads without an
+  error; it does nothing.
+- **Project search button setting.** The project search button in the status bar is now
+  `status_bar.project_search_button` (true by default; "Show project search button" in the settings
+  editor). The old `search.button` key is still honored: it applies when `status_bar.project_search_button`
+  is not set in the same file, and the new key wins when both are set. The project search key and
+  command work whether the button is shown or not.
 - **Links.** Buttons, banners and messages that pointed at Zed documentation, the extension marketplace
   or other Zed pages are removed.
 

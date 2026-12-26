@@ -1033,6 +1033,12 @@ pub struct Window {
     active: Rc<Cell<bool>>,
     hovered: Rc<Cell<bool>>,
     pub(crate) needs_present: Rc<Cell<bool>>,
+    /// The number of frames drawn, from the platform frame callback or from
+    /// [`Self::draw_if_dirty`].
+    draw_count: u64,
+    /// The number of key-down and mouse-down events the platform delivered
+    /// through `PlatformWindow::on_input`.
+    platform_input_count: Rc<Cell<u64>>,
     /// Tracks recent input event timestamps to determine if input is arriving at a high rate.
     /// Used to selectively enable VRR optimization only when input rate exceeds 60fps.
     pub(crate) input_rate_tracker: Rc<RefCell<InputRateTracker>>,
@@ -1351,6 +1357,7 @@ impl Window {
         let active = Rc::new(Cell::new(platform_window.is_active()));
         let hovered = Rc::new(Cell::new(platform_window.is_hovered()));
         let needs_present = Rc::new(Cell::new(false));
+        let platform_input_count = Rc::new(Cell::new(0));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
         let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
         let last_frame_time = Rc::new(Cell::new(None));
@@ -1616,7 +1623,14 @@ impl Window {
         }));
         platform_window.on_input({
             let mut cx = cx.to_async();
+            let platform_input_count = platform_input_count.clone();
             Box::new(move |event| {
+                if matches!(
+                    event,
+                    PlatformInput::KeyDown(_) | PlatformInput::MouseDown(_)
+                ) {
+                    platform_input_count.set(platform_input_count.get() + 1);
+                }
                 handle
                     .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
                     .log_err()
@@ -1740,6 +1754,8 @@ impl Window {
             active,
             hovered,
             needs_present,
+            draw_count: 0,
+            platform_input_count,
             input_rate_tracker,
             #[cfg(feature = "input-latency-histogram")]
             input_latency_tracker: InputLatencyTracker::new()?,
@@ -2727,6 +2743,7 @@ impl Window {
         self.refreshing = false;
         self.invalidator.set_phase(DrawPhase::None);
         self.needs_present.set(true);
+        self.draw_count += 1;
 
         if let Some(draw_start) = draw_started_at {
             profiler::record_frame_timing(profiler::FrameTiming {
@@ -2782,6 +2799,47 @@ impl Window {
         if self.needs_present.get() {
             self.present();
         }
+    }
+
+    /// Draws the window if it is dirty or has never drawn, without presenting.
+    ///
+    /// The drawn frame is marked as pending presentation, so the next platform
+    /// frame presents it even when nothing is dirty by then. This lets a hidden
+    /// window, which gets no platform frames, produce a current scene. Returns
+    /// whether a draw happened. Does nothing while the window is drawing.
+    pub fn draw_if_dirty(&mut self, cx: &mut App) -> bool {
+        if !self.invalidator.not_drawing() {
+            return false;
+        }
+        if self.draw_count > 0 && !self.invalidator.is_dirty() {
+            return false;
+        }
+        self.draw(cx).clear();
+        true
+    }
+
+    /// The number of frames this window has drawn, from the platform frame
+    /// callback or from [`Self::draw_if_dirty`].
+    pub fn draw_count(&self) -> u64 {
+        self.draw_count
+    }
+
+    /// The number of key-down and mouse-down events the platform delivered to
+    /// this window. Events dispatched directly (for example through
+    /// [`Self::dispatch_event`] or [`Self::dispatch_keystroke`]) are not counted.
+    pub fn platform_input_count(&self) -> u64 {
+        self.platform_input_count.get()
+    }
+
+    /// Captures the window's current contents as an image.
+    ///
+    /// Draws first if the window is dirty or has never drawn, then asks the
+    /// platform window to render the last drawn scene. Returns an error on a
+    /// platform without capture support.
+    pub fn capture_image(&mut self, cx: &mut App) -> Result<image::RgbaImage> {
+        self.draw_if_dirty(cx);
+        self.platform_window
+            .capture_scene(&self.rendered_frame.scene)
     }
 
     /// Returns a snapshot of the current input-latency histograms.
@@ -5240,12 +5298,22 @@ impl Window {
             .collect::<Vec<_>>();
 
         let receiver = match &prompt_builder {
-            PromptBuilder::Default => self
-                .platform_window
-                .prompt(level, message, detail, &answers)
-                .unwrap_or_else(|| {
-                    self.build_custom_prompt(&prompt_builder, level, message, detail, &answers, cx)
-                }),
+            PromptBuilder::Default => {
+                match self
+                    .platform_window
+                    .prompt(level, message, detail, &answers)
+                {
+                    Some(receiver) => cx.track_native_dialog(receiver),
+                    None => self.build_custom_prompt(
+                        &prompt_builder,
+                        level,
+                        message,
+                        detail,
+                        &answers,
+                        cx,
+                    ),
+                }
+            }
             PromptBuilder::Custom(_) => {
                 self.build_custom_prompt(&prompt_builder, level, message, detail, &answers, cx)
             }
@@ -6329,5 +6397,203 @@ pub fn outline(
         border_widths: (1.).into(),
         border_color: border_color.into(),
         border_style,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::{
+        self as gpui, AnyWindowHandle, AppContext as _, Empty, KeyDownEvent, Keystroke,
+        MouseDownEvent, MouseMoveEvent, PathPromptOptions, PlatformInput, PromptLevel,
+        TestAppContext, WindowOptions,
+    };
+    use futures::FutureExt as _;
+    use std::path::Path;
+
+    fn open_hidden_window(cx: &mut TestAppContext) -> AnyWindowHandle {
+        let window = cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    show: false,
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| Empty),
+            )
+            .unwrap()
+        });
+        cx.run_until_parked();
+        window.into()
+    }
+
+    fn draw_count(cx: &mut TestAppContext, window: AnyWindowHandle) -> u64 {
+        cx.update_window(window, |_, window, _| window.draw_count())
+            .unwrap()
+    }
+
+    fn platform_input_count(cx: &mut TestAppContext, window: AnyWindowHandle) -> u64 {
+        cx.update_window(window, |_, window, _| window.platform_input_count())
+            .unwrap()
+    }
+
+    fn path_options() -> PathPromptOptions {
+        PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: None,
+        }
+    }
+
+    #[gpui::test]
+    fn test_draw_if_dirty_draws_hidden_window_once_and_next_frame_presents(
+        cx: &mut TestAppContext,
+    ) {
+        let window = open_hidden_window(cx);
+        let test_window = cx.test_window(window);
+        // Present whatever the window drew while opening.
+        test_window.simulate_frame();
+        let draws = draw_count(cx, window);
+        let presented = test_window.presented_frame_count();
+
+        // Refresh and draw in one update: the test app draws dirty windows
+        // itself when an update ends.
+        let drew = cx
+            .update_window(window, |_, window, cx| {
+                window.refresh();
+                window.draw_if_dirty(cx)
+            })
+            .unwrap();
+        assert!(drew);
+        assert_eq!(draw_count(cx, window), draws + 1);
+        assert_eq!(test_window.presented_frame_count(), presented);
+
+        let drew_again = cx
+            .update_window(window, |_, window, cx| window.draw_if_dirty(cx))
+            .unwrap();
+        assert!(!drew_again);
+        assert_eq!(draw_count(cx, window), draws + 1);
+
+        // The next platform frame presents the pending draw without drawing again.
+        test_window.simulate_frame();
+        assert_eq!(test_window.presented_frame_count(), presented + 1);
+        assert_eq!(draw_count(cx, window), draws + 1);
+
+        // Nothing is pending afterwards.
+        test_window.simulate_frame();
+        assert_eq!(test_window.presented_frame_count(), presented + 1);
+    }
+
+    #[gpui::test]
+    fn test_native_dialog_count_for_prompt_for_paths(cx: &mut TestAppContext) {
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 0);
+        let receiver = cx.update(|cx| cx.prompt_for_paths(path_options()));
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 1);
+        cx.simulate_path_prompt_response(|_| None);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 0);
+        let answer = receiver.now_or_never().unwrap().unwrap().unwrap();
+        assert_eq!(answer, None);
+
+        let receiver = cx.update(|cx| cx.prompt_for_paths(path_options()));
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 1);
+        drop(receiver);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 0);
+    }
+
+    #[gpui::test]
+    fn test_native_dialog_count_for_prompt_for_new_path(cx: &mut TestAppContext) {
+        let receiver = cx.update(|cx| cx.prompt_for_new_path(Path::new("/dir"), None));
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 1);
+        cx.simulate_new_path_selection(|dir| Some(dir.join("file")));
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 0);
+        let answer = receiver.now_or_never().unwrap().unwrap().unwrap();
+        assert_eq!(answer, Some(Path::new("/dir/file").to_path_buf()));
+
+        let receiver = cx.update(|cx| cx.prompt_for_new_path(Path::new("/dir"), None));
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 1);
+        drop(receiver);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 0);
+    }
+
+    #[gpui::test]
+    fn test_native_dialog_count_for_platform_window_prompt(cx: &mut TestAppContext) {
+        let window = open_hidden_window(cx);
+        let prompt = |cx: &mut TestAppContext| {
+            cx.update_window(window, |_, window, cx| {
+                window.prompt(PromptLevel::Info, "Save?", None, &["Yes", "No"], cx)
+            })
+            .unwrap()
+        };
+
+        let receiver = prompt(cx);
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 1);
+        cx.simulate_prompt_answer("No");
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 0);
+        assert_eq!(receiver.now_or_never().unwrap().unwrap(), 1);
+
+        let receiver = prompt(cx);
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 1);
+        drop(receiver);
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.native_dialogs_open()), 0);
+    }
+
+    #[gpui::test]
+    fn test_platform_input_count_counts_only_platform_key_and_mouse_downs(cx: &mut TestAppContext) {
+        let window = open_hidden_window(cx);
+        let mut test_window = cx.test_window(window);
+        assert_eq!(platform_input_count(cx, window), 0);
+
+        test_window.simulate_input(PlatformInput::KeyDown(KeyDownEvent {
+            keystroke: Keystroke::parse("a").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }));
+        assert_eq!(platform_input_count(cx, window), 1);
+
+        test_window.simulate_input(PlatformInput::MouseDown(MouseDownEvent::default()));
+        assert_eq!(platform_input_count(cx, window), 2);
+
+        test_window.simulate_input(PlatformInput::MouseMove(MouseMoveEvent::default()));
+        assert_eq!(platform_input_count(cx, window), 2);
+
+        cx.dispatch_keystroke(window, Keystroke::parse("b").unwrap());
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(PlatformInput::MouseDown(MouseDownEvent::default()), cx);
+        })
+        .unwrap();
+        assert_eq!(platform_input_count(cx, window), 2);
+    }
+
+    #[gpui::test]
+    fn test_capture_image_draws_dirty_window_first(cx: &mut TestAppContext) {
+        let window = open_hidden_window(cx);
+        // Opening a window always draws it once.
+        assert!(draw_count(cx, window) >= 1);
+        let draws = draw_count(cx, window);
+
+        let drawn_before_capture = cx
+            .update_window(window, |_, window, cx| {
+                window.refresh();
+                let _ = window.capture_image(cx);
+                window.draw_count()
+            })
+            .unwrap();
+        assert_eq!(drawn_before_capture, draws + 1);
+        assert_eq!(draw_count(cx, window), draws + 1);
+    }
+
+    #[gpui::test]
+    fn test_capture_image_without_platform_support_returns_error(cx: &mut TestAppContext) {
+        let window = open_hidden_window(cx);
+        let result = cx
+            .update_window(window, |_, window, cx| window.capture_image(cx))
+            .unwrap();
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("not supported"));
     }
 }

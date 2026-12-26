@@ -12,6 +12,8 @@ const ALLOWED: &[&str] = &[
     // `project: authority` confirms a stopped handoff as the person who pressed the button.
     "bongos_work/src/authority_commands.rs",
     "bongos_work/src/structure.rs",
+    // `A` and `U` of the Projects list archive the project as the person who pressed the key.
+    "bongos_project_view/src/list.rs",
     "bongos_builder/src/apply.rs",
     "bongos_builder/src/plan.rs",
     "bongos_builder/src/auto_apply.rs",
@@ -37,6 +39,8 @@ const ALLOWED: &[&str] = &[
     "bongos_unattended_ui/src/decision_command.rs",
     // `workflow: resume` of a judge-halted run passes the judge as the person who pressed the key.
     "bongos_workflow_ui/src/commands.rs",
+    // The gate card's Approve and Cancel step buttons answer as the person who pressed them.
+    "bongos_workflow_ui/src/run_view.rs",
     // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
     "bongos_notes/src/commands.rs",
     // `notes: move to project` and `notes: move to task` move the note as the person who chose it.
@@ -56,6 +60,8 @@ const ALLOWED: &[&str] = &[
     "bongos_diagram/src/actions.rs",
     // The hosted set up actions act as the person who pressed the key.
     "bongos_hosted_ui/src/actions.rs",
+    // Yes, sign of an approval key pairing or a change pairing signs as the person who chose it.
+    "bongos_work/src/approval_key_commands.rs",
 ];
 
 /// The one file that defines `from_action`.

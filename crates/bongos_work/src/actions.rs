@@ -183,7 +183,7 @@ pub mod project {
             Unarchive,
             /// Picks a project and opens its directory as a folder in this workspace.
             OpenFolder,
-            /// Picks a project and focuses its top group, like `task: focus`.
+            /// Picks a project and shows its view, like `project: open`.
             Focus,
             /// Asks for a name, makes a working copy of the project repository from the
             /// verified commit and opens it in a new window.
@@ -296,8 +296,28 @@ pub mod project {
             /// Breaks a lock another engine holds on the remote. Hidden and refused while
             /// `project_authority.enabled` is off. Bound to `ctrl-c w g u`.
             BreakLock,
+            /// Lists the projects in the `*Projects*` buffer.
+            List,
+            /// Opens a project's view, asking which when none is named.
+            Open,
+            /// Shows the view of the project of the active workspace, the focused task or one
+            /// picked.
+            View,
         ]
     );
+
+    /// Opens a repository of the project in its own workspace, asking which when it has several;
+    /// with `worktree` set, focuses the focused task's worktree instead.
+    #[derive(
+        Clone, Debug, Default, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action,
+    )]
+    #[action(namespace = project)]
+    #[serde(deny_unknown_fields)]
+    pub struct Code {
+        /// Whether to open the worktree rather than the project folder.
+        #[serde(default)]
+        pub worktree: bool,
+    }
 }
 
 /// Actions in the `work` namespace.

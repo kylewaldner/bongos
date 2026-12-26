@@ -6,6 +6,9 @@ use strum::{EnumMessage, IntoDiscriminant as _, VariantArray};
 use theme::SystemAppearance;
 use ui::IntoElement;
 
+mod notifications;
+pub(crate) use notifications::test_notification_status;
+
 use crate::{
     ActionLink, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
     SettingsPage, SettingsPageItem, SettingsWindow, SubPageLink, USER, active_language,
@@ -94,6 +97,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         review_page(),
         diagram_page(),
         chats_page(),
+        notifications::notifications_page(cx),
         developer_page(cx),
     ]
 }
@@ -1362,7 +1366,7 @@ fn work_page_with(
         ]
     }
 
-    fn lanes_section() -> [SettingsPageItem; 10] {
+    fn lanes_section() -> [SettingsPageItem; 9] {
         macro_rules! lanes_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1428,11 +1432,6 @@ fn work_page_with(
                 "What closing the last window does while lanes run in it: ask, keep them running in an engine host, or stop them. Edit in settings.json.",
                 on_last_window_close,
                 unimplemented
-            ),
-            lanes_item!(
-                "Desktop Notifications",
-                "Whether a lane run waiting on a person shows one desktop notification while no window is attached.",
-                desktop_notifications
             ),
             lanes_item!(
                 "Dry Run Limit",
@@ -5783,7 +5782,7 @@ fn editor_page() -> SettingsPage {
         ]
     }
 
-    fn toolbar_section() -> [SettingsPageItem; 6] {
+    fn toolbar_section() -> [SettingsPageItem; 5] {
         [
             SettingsPageItem::SectionHeader("Toolbar"),
             SettingsPageItem::SettingItem(SettingItem {
@@ -5831,31 +5830,6 @@ fn editor_page() -> SettingsPage {
                             .toolbar
                             .get_or_insert_default()
                             .quick_actions = value;
-                    },
-                }),
-                metadata: None,
-                files: USER,
-            }),
-            SettingsPageItem::SettingItem(SettingItem {
-                title: "Selections Menu",
-                description: "Show the selections menu in the editor toolbar.",
-                field: Box::new(SettingField {
-                    organization_override: None,
-                    json_path: Some("toolbar.selections_menu"),
-                    pick: |settings_content| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .as_ref()?
-                            .selections_menu
-                            .as_ref()
-                    },
-                    write: |settings_content, value, _| {
-                        settings_content
-                            .editor
-                            .toolbar
-                            .get_or_insert_default()
-                            .selections_menu = value;
                     },
                 }),
                 metadata: None,
@@ -7285,16 +7259,19 @@ fn window_and_layout_page() -> SettingsPage {
                 description: "Show the project search button in the status bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
-                    json_path: Some("search.button"),
+                    json_path: Some("status_bar.project_search_button"),
                     pick: |settings_content| {
-                        settings_content.editor.search.as_ref()?.button.as_ref()
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .project_search_button
+                            .as_ref()
                     },
                     write: |settings_content, value, _| {
                         settings_content
-                            .editor
-                            .search
+                            .status_bar
                             .get_or_insert_default()
-                            .button = value;
+                            .project_search_button = value;
                     },
                 }),
                 metadata: None,

@@ -34,6 +34,8 @@ perf-timing = { max-threads = 1 }
 #   editor perf_tests: shaping lines with no monospace highlight must stay within 5 percent of the
 #     same shaping through the plain path, and shaping with row text scales within 5 percent of no
 #     scales, best of several runs.
+#   search perf_tests: typing 20 characters into the buffer search bar on a 64 MB file with many
+#     matches keeps every main-thread call under 8 ms, best of 3 runs.
 #   bongos_inbox_model perf_tests: scanning 2,000 items in an inbox directory stays within a
 #     generous budget.
 #   bongos_scratch perf_tests: on a 1 MB note, the edit handler, the autosave timer callback and
@@ -62,6 +64,7 @@ filter = '''
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))
+| (package(=search) & test(perf_tests::))
 | (package(=bongos_inbox_model) & test(perf_tests::))
 | (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_unattended_model) & test(perf_tests::))
@@ -118,6 +121,7 @@ not (
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))
+| (package(=search) & test(perf_tests::))
 | (package(=bongos_inbox_model) & test(perf_tests::))
 | (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_unattended_model) & test(perf_tests::))
@@ -155,6 +159,7 @@ default-filter = '''
 | (package(=bongos_markdown_model) & test(perf_tests::))
 | (package(=bongos_markdown) & test(perf_tests::))
 | (package(=editor) & test(perf_tests::))
+| (package(=search) & test(perf_tests::))
 | (package(=bongos_inbox_model) & test(perf_tests::))
 | (package(=bongos_scratch) & test(perf_tests::))
 | (package(=bongos_unattended_model) & test(perf_tests::))

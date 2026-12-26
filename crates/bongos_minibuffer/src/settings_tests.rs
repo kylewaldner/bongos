@@ -15,7 +15,7 @@ use workspace::{
 use crate::MinibufferSettings;
 
 /// The default of `minibuffer.enabled_for`: every surface the minibuffer hosts.
-const DEFAULT_ROUTES: [&str; 48] = [
+const DEFAULT_ROUTES: [&str; 50] = [
     "command_palette",
     "file_finder",
     "work",
@@ -62,6 +62,8 @@ const DEFAULT_ROUTES: [&str; 48] = [
     "notion_confirm",
     "notion_new_page",
     "setup_repository_path",
+    "project_open",
+    "projects_list_filter",
     "buffer_list_filter",
     "buffer_list_choose",
 ];

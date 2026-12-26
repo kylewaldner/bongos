@@ -9,7 +9,7 @@ use futures::executor::block_on;
 use futures::future::BoxFuture;
 use parking_lot::Mutex;
 
-use crate::flip::FlipNeedsYou;
+use crate::flip::{CONFIRM_NEEDS_A_PERSON, FlipNeedsYou};
 use crate::view::{
     AttentionSink, ConfirmButton, EngineRow, FlipState, NOTHING_TO_REFRESH, ViewSystem, age,
     collect, confirm_flip, post_needs_you, refresh_text, render,
@@ -193,6 +193,28 @@ fn the_confirm_button_confirms_the_flip_it_names() {
     let fake = Fake::github(stopped());
     let rows = render(&block_on(collect(&fake)), NOW);
     let button = rows.confirm.unwrap();
+    let adoption = block_on(confirm_flip(&fake, PersonAtKeyboard::for_test(), &button));
+    assert!(matches!(adoption, Ok(Adoption::Unchanged)));
+    assert_eq!(*fake.confirmed.lock(), vec![COMMIT.to_string()]);
+}
+
+#[test]
+fn the_confirm_button_refuses_an_agent_and_confirms_nothing() {
+    let fake = Fake::github(stopped());
+    let button = render(&block_on(collect(&fake)), NOW).confirm.unwrap();
+    let refused = block_on(confirm_flip(
+        &fake,
+        PersonAtKeyboard::for_test_refused(),
+        &button,
+    ));
+    let error = format!(
+        "{:#}",
+        refused.expect_err("an agent's press confirms nothing")
+    );
+    assert!(error.contains(CONFIRM_NEEDS_A_PERSON), "{error}");
+    assert!(fake.confirmed.lock().is_empty(), "nothing was recorded");
+
+    // A person's press on the same button still confirms.
     let adoption = block_on(confirm_flip(&fake, PersonAtKeyboard::for_test(), &button));
     assert!(matches!(adoption, Ok(Adoption::Unchanged)));
     assert_eq!(*fake.confirmed.lock(), vec![COMMIT.to_string()]);

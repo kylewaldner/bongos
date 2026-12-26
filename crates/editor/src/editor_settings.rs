@@ -8,8 +8,8 @@ pub use settings::{
     CodeLens, CompletionDetailAlignment, CompletionMenuItemKind, CurrentLineHighlight, DelayMs,
     DiffViewStyle, DisplayIn, DocumentColorsRenderMode, DoubleClickInMultibuffer,
     GoToDefinitionFallback, GoToDefinitionScrollStrategy, MinimapThumb, MinimapThumbBorder,
-    MultiCursorModifier, ScrollBeyondLastLine, ScrollbarDiagnostics, SeedQuerySetting, ShowMinimap,
-    SnippetSortOrder,
+    MultiCursorModifier, ScrollBeyondLastLine, ScrollbarDiagnostics, SearchStyle, SeedQuerySetting,
+    ShowMinimap, SnippetSortOrder,
 };
 use std::time::Duration;
 use ui::scrollbars::ShowScrollbar;
@@ -100,7 +100,6 @@ pub struct NavigationHistory {
 pub struct Toolbar {
     pub breadcrumbs: bool,
     pub quick_actions: bool,
-    pub selections_menu: bool,
     pub agent_review: bool,
     pub code_actions: bool,
 }
@@ -186,8 +185,6 @@ pub struct DragAndDropSelection {
 /// Default options for buffer and project search items.
 #[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
 pub struct SearchSettings {
-    /// Whether to show the project search button in the status bar.
-    pub button: bool,
     /// Whether to only match on whole words.
     pub whole_word: bool,
     /// Whether to match case sensitively.
@@ -198,6 +195,8 @@ pub struct SearchSettings {
     pub regex: bool,
     /// Whether to center the cursor on each search match when navigating.
     pub center_on_match: bool,
+    /// How buffer search looks.
+    pub style: SearchStyle,
 }
 
 /// The cursor shape the session toggle (`cursor: toggle style`) forces on every editor, or
@@ -317,7 +316,6 @@ impl Settings for EditorSettings {
             toolbar: Toolbar {
                 breadcrumbs: toolbar.breadcrumbs.unwrap(),
                 quick_actions: toolbar.quick_actions.unwrap(),
-                selections_menu: toolbar.selections_menu.unwrap(),
                 agent_review: toolbar.agent_review.unwrap(),
                 code_actions: toolbar.code_actions.unwrap(),
             },
@@ -386,12 +384,12 @@ impl Settings for EditorSettings {
             double_click_in_multibuffer: editor.double_click_in_multibuffer.unwrap(),
             search_wrap: editor.search_wrap.unwrap(),
             search: SearchSettings {
-                button: search.button.unwrap(),
                 whole_word: search.whole_word.unwrap(),
                 case_sensitive: search.case_sensitive.unwrap(),
                 include_ignored: search.include_ignored.unwrap(),
                 regex: search.regex.unwrap(),
                 center_on_match: search.center_on_match.unwrap(),
+                style: search.style.unwrap(),
             },
             auto_signature_help: editor.auto_signature_help.unwrap(),
             show_signature_help_after_edits: editor.show_signature_help_after_edits.unwrap(),
@@ -479,5 +477,30 @@ mod tests {
                 Duration::from_millis(250)
             );
         });
+    }
+
+    fn load_user_text(cx: &mut TestAppContext, text: &str) {
+        init_settings(cx);
+        let default_toolbar = cx.update(|cx| EditorSettings::get_global(cx).toolbar.clone());
+        cx.update(|cx| {
+            let result =
+                cx.update_global::<SettingsStore, _>(|store, cx| store.set_user_settings(text, cx));
+            assert_eq!(result.parse_status, settings::ParseStatus::Success);
+            assert_eq!(
+                result.migration_status,
+                settings::MigrationStatus::NotNeeded
+            );
+            assert_eq!(EditorSettings::get_global(cx).toolbar, default_toolbar);
+        });
+    }
+
+    #[gpui::test]
+    fn test_removed_selections_menu_false_still_loads(cx: &mut TestAppContext) {
+        load_user_text(cx, r#"{ "toolbar": { "selections_menu": false } }"#);
+    }
+
+    #[gpui::test]
+    fn test_removed_selections_menu_true_still_loads(cx: &mut TestAppContext) {
+        load_user_text(cx, r#"{ "toolbar": { "selections_menu": true } }"#);
     }
 }
