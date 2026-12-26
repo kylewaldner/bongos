@@ -1,7 +1,11 @@
 //! The in-app side of agent attach: the attach server, started only in an app started with attach.
 
 #[cfg(unix)]
+pub mod commands;
+#[cfg(unix)]
 pub mod describe;
+#[cfg(unix)]
+pub mod indicator;
 #[cfg(unix)]
 pub mod input;
 #[cfg(unix)]
@@ -20,7 +24,10 @@ pub use server::{AttachEvent, AttachOptions, AttachServer, AttachState, ToolHand
 /// nothing is created. Elsewhere than on Unix this does nothing.
 pub fn init(cx: &mut gpui::App, mode: AttachMode) {
     #[cfg(unix)]
-    init_with(cx, mode, AttachOptions::from_env);
+    {
+        init_with(cx, mode, AttachOptions::from_env);
+        commands::register_everywhere(cx);
+    }
     #[cfg(not(unix))]
     let _ = (cx, mode);
 }
@@ -36,6 +43,7 @@ fn init_with(cx: &mut gpui::App, mode: AttachMode, options: impl FnOnce() -> Att
             screenshot::register(server);
             settle::register(server);
         });
+        indicator::install(&server, cx);
     }
 }
 

@@ -5766,6 +5766,7 @@ pub(crate) mod tests {
                 "artifact",
                 "assistant",
                 "assistant2",
+                "attach",
                 "avy",
                 "branch_picker",
                 "bedrock",

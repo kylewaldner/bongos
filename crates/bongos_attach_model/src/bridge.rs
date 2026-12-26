@@ -166,6 +166,8 @@ mod tests {
         let text = crate::setup_text();
         assert!(text.contains(SETUP_LINE), "{text}");
         assert!(text.contains("bongos --agent-attach"), "{text}");
+        assert!(text.contains("including secrets"), "{text}");
+        assert!(text.contains("without asking for approval"), "{text}");
     }
 
     #[test]
