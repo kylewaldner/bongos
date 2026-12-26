@@ -9,9 +9,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use bongos_buffers_core::live;
+use bongos_buffers_core::live::{self, LiveBuffers, LiveBuffersEvent};
 use bongos_buffers_core::modes::{ModeKind, ModeRegistry};
-use bongos_buffers_model::{BufferId, ModeName};
+use bongos_buffers_model::{Activity, BufferId, Location, ModeName};
 use bongos_chat_model::channel::report::{AgentName, ChatId, Event, Report, Token};
 use bongos_chat_model::{Agent, ChatRecord, Layout, read_record, record_path, write_record};
 use bongos_minibuffer::ReadKeyView;
@@ -25,10 +25,11 @@ use gpui::{
 use settings::{KeymapFile, Settings as _, SettingsStore};
 use tempfile::TempDir;
 use terminal::{Terminal, TerminalBuilder, terminal_settings::AlternateScroll};
+use ui::DotState;
 use util::paths::PathStyle;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Pane, Workspace};
 
-use crate::buffer::{CHAT_MODE, ChatBufferView, FailClose, RUNNING_TURN_REASON};
+use crate::buffer::{CHAT_MODE, ChatBufferView, FailClose, RUNNING_TURN_REASON, activity_of};
 use crate::list_view::{ChatListView, Row};
 use crate::runtime_tests::{set_chat_settings, wait_for, write};
 use crate::{ChatDirs, ChatRuntime, ChatState, ChatStore, ChatsSettings, init_surface};
@@ -1282,4 +1283,75 @@ async fn restoring_a_chat_the_store_has_no_record_of_registers_nothing(cx: &mut 
     });
     assert!(kept.await.unwrap().is_some());
     assert_eq!(world.chat_rows(), 1);
+}
+
+#[test]
+fn a_chat_state_maps_to_the_activity_of_its_row() {
+    assert_eq!(activity_of(ChatState::Running), Activity::Running);
+    assert_eq!(activity_of(ChatState::Waiting), Activity::Waiting);
+    assert_eq!(activity_of(ChatState::Idle), Activity::Idle);
+    assert_eq!(
+        activity_of(ChatState::Exited { code: Some(1) }),
+        Activity::Exited
+    );
+    assert_eq!(activity_of(ChatState::Closed), Activity::Exited);
+}
+
+#[gpui::test]
+async fn a_chat_buffer_reports_its_location_and_each_state_change_once(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let record = world.record("Reporting chat").await;
+    let chat = world.run(&record, true);
+    assert!(world.reveal(&record.id));
+    let id = world.buffer_of(&record.id).expect("the chat buffer");
+
+    let updates = Rc::new(RefCell::new(0usize));
+    let _subscription = world.cx.update(|_, cx| {
+        let registry = LiveBuffers::global(cx).expect("the registry");
+        let updates = updates.clone();
+        cx.subscribe(&registry, move |_, event: &LiveBuffersEvent, _| {
+            if *event == LiveBuffersEvent::Updated(id) {
+                *updates.borrow_mut() += 1;
+            }
+        })
+    });
+    let row = |world: &mut World| world.cx.update(|_, cx| live::row(id, cx).expect("the row"));
+    assert_eq!(
+        row(&mut world).location,
+        Location::Session("Reporting chat".to_string())
+    );
+
+    let before = row(&mut world).activity;
+    assert_eq!(before, activity_of(world.state(&record.id)));
+    world.report(&chat, Event::TurnDone, 1_000);
+    assert_eq!(world.state(&record.id), ChatState::Idle);
+    assert_eq!(row(&mut world).activity, Activity::Idle);
+    assert_eq!(*updates.borrow(), usize::from(before != Activity::Idle));
+    let seen = *updates.borrow();
+
+    // The same state again changes nothing.
+    world.report(&chat, Event::TurnDone, 1_100);
+    assert_eq!(*updates.borrow(), seen);
+
+    world.report(&chat, Event::PromptSubmitted, 2_000);
+    assert_eq!(row(&mut world).activity, Activity::Running);
+    assert_eq!(*updates.borrow(), seen + 1);
+}
+
+#[gpui::test]
+async fn the_chats_list_draws_the_dot_of_each_open_chat(cx: &mut TestAppContext) {
+    let mut world = setup(cx).await;
+    let busy = world.record("Busy chat").await;
+    let ended = world.record("Ended chat").await;
+    let busy_run = world.run(&busy, true);
+    let _ended_run = world.run(&ended, true);
+    world.report(&busy_run, Event::PromptSubmitted, 1_000);
+    assert_eq!(world.list_row("Busy chat").dot, Some(DotState::InProgress));
+
+    world.runtime.update(&mut world.cx, |runtime, cx| {
+        runtime.close(&ended.id, cx);
+    });
+    world.cx.run_until_parked();
+    assert_eq!(world.state(&ended.id), ChatState::Closed);
+    assert_eq!(world.list_row("Ended chat").dot, Some(DotState::Ring));
 }
