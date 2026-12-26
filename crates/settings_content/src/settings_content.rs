@@ -2368,7 +2368,7 @@ pub struct ProjectCheckSettingsContent {
     /// `bongos-headless project check` runs, and only its problems with the definitions refuse:
     /// a problem that depends on this machine never does. False opens the project as always.
     ///
-    /// Default: false
+    /// Default: true
     pub refuse_at_start: Option<bool>,
 }
 

@@ -12,6 +12,7 @@ use serde_json::{Map, Value, json};
 pub struct DefinitionFiles {
     files: BTreeMap<String, Vec<u8>>,
     reads: Mutex<BTreeMap<String, usize>>,
+    skipped: Vec<(String, String)>,
 }
 
 impl DefinitionFiles {
@@ -21,6 +22,17 @@ impl DefinitionFiles {
 
     pub fn insert(&mut self, path: impl Into<String>, bytes: impl Into<Vec<u8>>) {
         self.files.insert(path.into(), bytes.into());
+    }
+
+    /// Records a file the reader left out, with the reason, so a check of these files can report
+    /// it as a problem of its own.
+    pub fn skip(&mut self, path: impl Into<String>, reason: impl Into<String>) {
+        self.skipped.push((path.into(), reason.into()));
+    }
+
+    /// The files left out and why, in the order they were recorded.
+    pub fn skipped(&self) -> &[(String, String)] {
+        &self.skipped
     }
 
     /// The bytes of `path`, counting one read of it when it exists.

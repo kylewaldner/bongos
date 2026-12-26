@@ -149,6 +149,121 @@ fn one_problem_of_each_kind_is_reported_in_one_run() {
     assert_eq!(report.count(Group::HostedOffline), 0, "{}", shown(&report));
 }
 
+/// Every kind of definition holds one problem, and each is reported in the same run, under its
+/// own rule. The task reference problem stands for a task naming something no definition has.
+#[test]
+fn every_kind_of_definition_reports_its_problem_in_one_run() {
+    let texts = with(
+        clean(),
+        &[
+            ("notes.txt", "stray\n"),
+            (
+                "tasks/build/task.toml",
+                &task(
+                    "l1",
+                    "after = [{ task = \"ghost\", unblock = \"merged\" }]\n",
+                ),
+            ),
+            (
+                "lanes/lanes.toml",
+                &format!("{HOSTED_LANES}\n[[pin]]\nkind = \"ghost\"\n"),
+            ),
+            ("pools/pools.toml", "schema = 1\nbogus = true\n"),
+            ("project.toml", HOSTED_PROJECT),
+            ("github/github.toml", HOSTED_SETTINGS),
+            ("profiles/Bad_Name/notes.txt", "x\n"),
+            (
+                "routing/routing.toml",
+                "mystery = 1\n[tiers.a]\nrunner = \"r\"\n",
+            ),
+            (
+                "queues/queues.toml",
+                "schema = 1\n[[queue]]\nname = \"fixes\"\nitem = { test = { type = \"text\" } }\n\
+                 task_field = \"task\"\n",
+            ),
+            (
+                "triggers/triggers.toml",
+                "schema = 1\n[[trigger]]\nname = \"t\"\non = { timer = { every = \"1d\" } }\n\
+                 action = { push = { queue = \"fixes\", fields = { a = \"run.task\" } } }\n",
+            ),
+            (
+                "checks/sets/neither.toml",
+                "[[check]]\nname = \"neither\"\n",
+            ),
+            (
+                "checks/flaky.toml",
+                "version = 2\n[registry]\nqueue = \"fixes\"\n",
+            ),
+        ],
+    );
+    let report = run(&texts, &MachineFacts::none());
+    one(&report, "schema", "not a known file or folder");
+    one(&report, "references", "ghost");
+    assert!(!find(&report, "lanes", "").is_empty(), "{}", shown(&report));
+    assert!(!find(&report, "pools", "").is_empty(), "{}", shown(&report));
+    one(
+        &report,
+        "hosted-release-source",
+        "release_source is not set",
+    );
+    one(&report, "profiles", "is not a profile name");
+    one(&report, "routing", "unknown key 'mystery'");
+    one(&report, "queues", "task_field `task` is not an item field");
+    one(&report, "pool-references", "field `a` reads \"run.task\"");
+    one(&report, "checks", "neither run nor command");
+    one(&report, "checks", "version must be 1");
+    assert_eq!(report.count(Group::Machine), 0, "{}", shown(&report));
+}
+
+const BESIDE_PROFILE: &str = "schema = 1\nname = \"ci\"\n[runner]\nlabels = [\"ubuntu-24.04\"]\n\
+    [[cache]]\nname = \"cargo\"\npaths = [\"{home}/.cargo/registry\"]\nkey_files_in = [\"crates\"]\n\
+    writer = \"warm\"\nmax_bytes = 1000000000\nkey_toolchain = [\"rustc --version\"]\n\
+    [warm]\nrun = \"cargo build\"\nrepository = \"app\"\nevery_hours = 6\n";
+
+const BESIDE_NODE: &str = "\n[nodes.perf]\nkind = \"agent\"\nprompt = \"review.md\"\n\
+    output = { summary = { type = \"text\" } }\nroutes = [{ to = \"test\" }]\n";
+
+/// A definition that uses the fields of the 112 features (`fan_out.beside`, a cache's
+/// `write_roots`, `max_bytes` and `key_toolchain`) checks clean with the shipped settings on.
+#[test]
+fn a_definition_using_fan_beside_and_cache_limits_checks_clean() {
+    let workflow = include_str!("../../bongos_workflow_model/test-fixtures/valid.toml").replacen(
+        "width = 8",
+        "width = 8, spread = true, beside = [\"perf\"]",
+        1,
+    );
+    let workflow = format!("{workflow}{BESIDE_NODE}");
+    let project = HOSTED_PROJECT.replace("https://example.com/", "https://github.com/");
+    let mut changes = vec![
+        ("workflows/implement-pr/workflow.toml", workflow.as_str()),
+        ("profiles/ci/profile.toml", BESIDE_PROFILE),
+        ("project.toml", project.as_str()),
+        (
+            "github/github.toml",
+            "schema = 1\ntrigger_kind = \"implement\"\nrelease_source = \"https://example.com/owner/app/releases\"\n\
+             [cache]\nkeyed = true\nwrite_roots = [\"/opt/app\"]\n[caps]\nkind = { implement = 4 }\n\
+             [tokens]\nproject = \"PROJECT_TOKEN\"\nproject_repository = \"PROJECT_REPOSITORY\"\n\
+             actions = \"job\"\nagent = \"AGENT_TOKEN\"\n",
+        ),
+        ("lanes/lanes.toml", HOSTED_LANES),
+    ];
+    for file in [
+        "triage.md",
+        "plan.md",
+        "implement_item.md",
+        "run_tests.py",
+        "fix.md",
+        "review.md",
+    ] {
+        changes.push((
+            Box::leak(format!("workflows/implement-pr/{file}").into_boxed_str()),
+            "Do it.\n",
+        ));
+    }
+    let report = run(&with(clean(), &changes), &MachineFacts::none());
+    assert!(report.is_clean(), "{}", shown(&report));
+}
+
 #[test]
 fn an_unknown_file_under_definitions_is_a_schema_problem() {
     let report = run(

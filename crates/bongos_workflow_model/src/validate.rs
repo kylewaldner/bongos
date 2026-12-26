@@ -231,6 +231,7 @@ pub struct DefinitionsContext {
     pub dir_exists: bool,
     pub files: BTreeSet<String>,
     pub spread_kinds: bool,
+    pub fan_beside: bool,
 }
 
 impl Default for DefinitionsContext {
@@ -261,6 +262,7 @@ impl ValidationContext {
             dir_exists: self.dir_exists,
             files: self.files.clone(),
             spread_kinds: self.spread_kinds,
+            fan_beside: self.fan_beside,
         }
     }
 
@@ -284,6 +286,7 @@ impl ValidationContext {
             files: definitions.files,
             spread_limit: machine.spread_limit,
             spread_kinds: definitions.spread_kinds,
+            fan_beside: definitions.fan_beside,
         }
     }
 
