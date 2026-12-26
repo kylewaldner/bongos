@@ -1307,6 +1307,32 @@ pub fn open_gate_notification(target: &bongos_notify::Target, cx: &mut App) -> b
         .is_ok()
 }
 
+/// Opens the run a run result notification names, in the active window (else the first), as
+/// `workflow: show run` does. False for any other target, or when no window is open.
+pub fn open_run_notification(target: &bongos_notify::Target, cx: &mut App) -> bool {
+    let bongos_notify::Target::Run(run) = target else {
+        return false;
+    };
+    let Some(window) = notification_window(cx) else {
+        return false;
+    };
+    window
+        .update(cx, |multi, window, cx| {
+            window.activate_window();
+            multi.workspace().update(cx, |workspace, cx| {
+                let held = cx
+                    .try_global::<bongos_workflow::WorkflowEngine>()
+                    .is_some_and(|engine| engine.lifecycle().shown_state(run).is_some());
+                if held {
+                    bongos_workflow_ui::run_view::focus_run(run, workspace, window, cx);
+                } else {
+                    open_run_record(workspace, run, window, cx);
+                }
+            });
+        })
+        .is_ok()
+}
+
 /// Carries out what a key of the view asked for: a command on a lane goes to the writer, the dry
 /// run opens its buffer, a task is focused and a run is shown (its record when it is not loaded).
 pub(crate) fn carry_out_view_command(

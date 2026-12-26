@@ -115,7 +115,7 @@ pub fn observe_gates(cx: &mut App) {
 }
 
 /// The writer of the only project repository open here.
-fn sole_writer(cx: &App) -> Option<Arc<StateWriter>> {
+pub(crate) fn sole_writer(cx: &App) -> Option<Arc<StateWriter>> {
     let repos = bongos_work_engine::project_repos::OpenProjectRepos::listed(cx);
     let [project] = repos.as_slice() else {
         return None;

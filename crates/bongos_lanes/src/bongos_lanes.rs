@@ -59,6 +59,7 @@ pub mod read_modes;
 mod recovery;
 pub mod remote_claims;
 mod roots;
+mod run_notify;
 mod runs;
 mod scope;
 mod settings;
@@ -232,6 +233,7 @@ pub fn init(cx: &mut App) {
     read_modes::register(cx);
     github_host::register(cx);
     observe_gates(cx);
+    run_notify::init(cx);
     WriterParticipants::register(Rc::new(recovery::LanesRecovery), cx);
     wait_graph_source::init(cx);
 }
