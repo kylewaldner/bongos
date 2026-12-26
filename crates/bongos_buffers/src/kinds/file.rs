@@ -10,18 +10,20 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
+    sync::Arc,
 };
 
 use anyhow::{Result, anyhow};
 use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
-use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use bongos_buffers_model::{BufferId, KillCheck, Location, ModeName, RestoreRecord, ShowRule};
 use editor::{
     Editor, MultiBufferOffset, SelectionEffects, ToOffset as _, items::buffer_major_mode,
 };
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, Window,
+    App, AppContext as _, Context, Entity, EntityId, Global, SharedString, Subscription, Task,
+    WeakEntity, Window,
 };
-use language::Buffer;
+use language::{Buffer, BufferEvent};
 use project::{Project, ProjectPath};
 use workspace::{Workspace, item::ItemHandle};
 
@@ -53,6 +55,34 @@ enum FileState {
 pub struct FileBuffer {
     project: WeakEntity<Project>,
     state: Rc<RefCell<FileState>>,
+    watch: Rc<RefCell<Option<Watch>>>,
+}
+
+/// What follows the buffer of a watched file buffer: the registry's callback and the subscription
+/// to the buffer it is called from.
+struct Watch {
+    changed: Rc<dyn Fn(&mut App)>,
+    _buffer: Option<Subscription>,
+}
+
+/// Calls the watch callback of `watch`, if any, whenever `buffer` becomes or stops being modified
+/// or its file handle changes.
+fn follow(watch: &Rc<RefCell<Option<Watch>>>, buffer: &Entity<Buffer>, cx: &mut App) {
+    let changed = match &*watch.borrow() {
+        Some(watching) => watching.changed.clone(),
+        None => return,
+    };
+    let subscription = cx.subscribe(buffer, move |_, event: &BufferEvent, cx| {
+        if matches!(
+            event,
+            BufferEvent::DirtyChanged | BufferEvent::FileHandleChanged
+        ) {
+            changed(cx);
+        }
+    });
+    if let Some(watching) = &mut *watch.borrow_mut() {
+        watching._buffer = Some(subscription);
+    }
 }
 
 impl FileBuffer {
@@ -91,6 +121,38 @@ impl BufferKind for FileBuffer {
                 .into(),
             FileState::Released(released) => released.name.clone(),
         }
+    }
+
+    fn location(&self, cx: &App) -> Location {
+        match &*self.state.borrow() {
+            FileState::Parsed { buffer, .. } => {
+                let Some(file) = buffer.read(cx).file() else {
+                    return Location::None;
+                };
+                Location::File {
+                    relative: Arc::from(file.path().as_unix_str()),
+                    absolute: file.as_local().map(|file| file.abs_path(cx)),
+                }
+            }
+            FileState::Released(released) => Location::File {
+                relative: Arc::from(released.path.path.as_unix_str()),
+                absolute: released.abs_path.clone(),
+            },
+        }
+    }
+
+    fn watch(&self, changed: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
+        *self.watch.borrow_mut() = Some(Watch {
+            changed,
+            _buffer: None,
+        });
+        if let Some(buffer) = self.buffer() {
+            follow(&self.watch, &buffer, cx);
+        }
+        let watch = self.watch.clone();
+        Some(Subscription::new(move || {
+            watch.borrow_mut().take();
+        }))
     }
 
     fn major_mode(&self, cx: &App) -> ModeName {
@@ -209,6 +271,7 @@ impl BufferKind for FileBuffer {
         };
         let opening = project.update(cx, |project, cx| project.open_buffer(path, cx));
         let state = self.state.clone();
+        let watch = self.watch.clone();
         Some(cx.spawn(async move |cx| {
             let buffer = opening.await?;
             cx.update(|cx| {
@@ -221,6 +284,7 @@ impl BufferKind for FileBuffer {
                 cx.global_mut::<FileBuffers>()
                     .ids
                     .insert(buffer.entity_id(), id);
+                follow(&watch, &buffer, cx);
                 *state = FileState::Parsed {
                     buffer,
                     editor: WeakEntity::new_invalid(),
@@ -330,6 +394,7 @@ fn item_added(
             editor: editor.downgrade(),
             restore_cursor: None,
         };
+        follow(&kind.watch, &buffer, cx);
         id
     } else {
         let kind = Rc::new(FileBuffer {
@@ -339,6 +404,7 @@ fn item_added(
                 editor: editor.downgrade(),
                 restore_cursor: None,
             })),
+            watch: Rc::default(),
         });
         let weak = Rc::downgrade(&kind);
         let Some(id) = live::register(kind, Some(workspace.project().downgrade()), cx) else {
@@ -386,6 +452,7 @@ pub(crate) fn register_hidden(
             editor: WeakEntity::new_invalid(),
             restore_cursor: Some(cursor_offset),
         })),
+        watch: Rc::default(),
     });
     let weak = Rc::downgrade(&kind);
     let id = live::register(kind.clone(), Some(project.downgrade()), cx)?;
