@@ -60,6 +60,7 @@ impl ProbeView {
         Self {
             seen: Rc::default(),
             focus: cx.focus_handle(),
+            panes: [cx.focus_handle(), cx.focus_handle()],
         }
     }
 }
@@ -736,6 +737,10 @@ async fn the_command_list_is_the_runnable_allowlist_with_palette_text(cx: &mut T
     let outcome = cx.update(|cx| commands(json!({}), cx)).await;
     let listed: AttachCommandsOutput = serde_json::from_str(&text_of(&outcome)).unwrap();
     let expected = cx.update(|cx| allowlist::runnable(cx.all_action_names().iter().copied()));
+    assert!(
+        expected.contains(&"pane::SplitDown"),
+        "the workspace's actions are registered in the test app: {expected:?}"
+    );
     assert_eq!(
         listed
             .commands
