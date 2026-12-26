@@ -4545,19 +4545,12 @@ pub mod tests {
         })
     }
 
-    fn close_item(
-        workspace: &Entity<Workspace>,
-        view_id: EntityId,
-        window: AnyWindowHandle,
-        cx: &mut App,
-    ) {
+    /// Drops the item by closing its window. A test window never draws a frame, and the
+    /// next-frame callback that focusing the item queued holds the item until one, so closing
+    /// just the item's tab would not drop it here.
+    fn close_window(window: AnyWindowHandle, cx: &mut App) {
         window
-            .update(cx, |_, window, cx| {
-                let pane = workspace.read(cx).pane_for_item_id(view_id).unwrap();
-                pane.update(cx, |pane, cx| {
-                    pane.remove_item(view_id, false, false, window, cx)
-                });
-            })
+            .update(cx, |_, window, _| window.remove_window())
             .unwrap();
     }
 
@@ -4889,7 +4882,7 @@ pub mod tests {
     }
 
     #[gpui::test]
-    async fn test_adopt_results_item_dropped(cx: &mut TestAppContext) {
+    async fn test_adopt_results_item_dropped_while_populating(cx: &mut TestAppContext) {
         let (_fs, workspace, window) = adopt_fixture(needle_files(40), cx).await;
         let cx = &mut VisualTestContext::from_window(window, cx);
         let query = handed_query("needle");
@@ -4897,43 +4890,47 @@ pub mod tests {
         let streamed = matches.split_off(30);
         let (tx, rest) = gated_stream(streamed);
 
-        // Dropped while the handed matches are filling in.
         let (view, outcome) = adopt(
             &workspace,
             HandedOver {
-                query: query.clone(),
+                query,
                 matches,
                 rest: Some(rest),
                 limit_reached: false,
             },
             cx,
         );
-        let view_id = view.entity_id();
         let weak_view = view.downgrade();
-        drop(view);
+        let entity = cx.read(|cx| view.read(cx).entity.clone());
+        drop((view, workspace));
         let fired = Rc::new(Cell::new(false));
         let _subscription = cx.update(|_, cx| {
-            let entity = weak_view.upgrade().unwrap().read(cx).entity.clone();
-            let workspace = workspace.clone();
             let fired = fired.clone();
             cx.observe(&entity, move |entity, cx| {
                 if !fired.get() && entity.read(cx).match_ranges.len() >= 50 {
                     fired.set(true);
-                    close_item(&workspace, view_id, window, cx);
+                    close_window(window, cx);
                 }
             })
         });
+        drop(entity);
         cx.run_until_parked();
+
         assert!(fired.get());
         assert!(weak_view.upgrade().is_none(), "the item is gone");
         assert!(outcome.take().unwrap().is_none());
         assert!(tx.is_closed(), "the handed search was cancelled");
+    }
 
-        // Dropped after the streaming hand-off is hooked up, before its end.
-        let mut matches = find_matches(&workspace, query, cx).await;
-        let streamed = matches.split_off(30);
-        let (tx, rest) = gated_stream(streamed);
+    #[gpui::test]
+    async fn test_adopt_results_item_dropped_before_stream_end(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(4), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
         let query = handed_query("needle");
+        let mut matches = find_matches(&workspace, query.clone(), cx).await;
+        let streamed = matches.split_off(2);
+        let (tx, rest) = gated_stream(streamed);
+
         let (view, outcome) = adopt(
             &workspace,
             HandedOver {
@@ -4945,12 +4942,34 @@ pub mod tests {
             cx,
         );
         cx.run_until_parked();
-        assert!(outcome.borrow().is_none());
-        let view_id = view.entity_id();
+        assert!(outcome.borrow().is_none(), "the stream has not ended");
+        assert_eq!(shown_matches(&view, cx).len(), 20);
+
         let weak_view = view.downgrade();
-        drop(view);
-        cx.update(|_, cx| close_item(&workspace, view_id, window, cx));
+        let weak_workspace = workspace.downgrade();
+        let weak_entity = cx.read(|cx| view.read(cx).entity.downgrade());
+        let plain = workspace.update_in(cx, |workspace, window, cx| {
+            let entity = cx.new(|cx| ProjectSearch::new(workspace.project().clone(), cx));
+            let weak = cx.entity().downgrade();
+            cx.new(|cx| ProjectSearchView::new(weak, entity, window, cx, None)).downgrade()
+        });
+        let opened = workspace.update_in(cx, |workspace, window, cx| {
+            ProjectSearchView::open_with_query(workspace, handed_query("needle"), window, cx)
+                .detach();
+            workspace.active_item(cx).unwrap().downcast::<ProjectSearchView>().unwrap().downgrade()
+        });
         cx.run_until_parked();
+        eprintln!("DEBUG plain alive {} opened alive {}", plain.upgrade().is_some(), opened.upgrade().is_some());
+        drop((view, workspace));
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        eprintln!(
+            "DEBUG opened alive {} workspace alive {} entity alive {} view alive {}",
+            opened.upgrade().is_some(),
+            weak_workspace.upgrade().is_some(),
+            weak_entity.upgrade().is_some(),
+            weak_view.upgrade().is_some()
+        );
         assert!(weak_view.upgrade().is_none(), "the item is gone");
         assert!(outcome.take().unwrap().is_none());
         assert!(tx.is_closed(), "the handed search was cancelled");
