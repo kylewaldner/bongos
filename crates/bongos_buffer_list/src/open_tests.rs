@@ -4,7 +4,7 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferKind};
-use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use bongos_buffers_model::{Activity, BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     IntoElement, Render, SharedString, Task, TestAppContext, Window,
@@ -48,7 +48,10 @@ impl Item for PlainView {
     }
 }
 
-struct PlainKind;
+#[derive(Default)]
+pub(crate) struct PlainKind {
+    pub(crate) activity: Activity,
+}
 
 impl BufferKind for PlainKind {
     fn kind_name(&self) -> &'static str {
@@ -94,9 +97,13 @@ impl BufferKind for PlainKind {
     fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
         None
     }
+
+    fn activity(&self, _: &App) -> Activity {
+        self.activity
+    }
 }
 
-fn init_test(cx: &mut TestAppContext) {
+pub(crate) fn init_test(cx: &mut TestAppContext) {
     cx.update(|cx| {
         AppState::test(cx);
         theme_settings::init(LoadThemes::JustBase, cx);
@@ -119,7 +126,7 @@ fn show_plain(
     cx: &mut TestAppContext,
 ) -> BufferId {
     cx.update_window(window, |_, window, cx| {
-        let id = live::register(Rc::new(PlainKind), None, cx).expect("the registry is installed");
+        let id = live::register(Rc::new(PlainKind::default()), None, cx).expect("the registry is installed");
         let pane = workspace.read(cx).active_pane().clone();
         live::show(id, workspace, &pane, window, cx);
         id

@@ -1,25 +1,43 @@
-//! A view of the buffer list: a plain text rendering of its listing.
+//! A view of the buffer list: a header line and a `uniform_list` of group and buffer lines.
 
-use bongos_buffer_list_model::{Line, ListState, Listing, RowInput, Windows, build, columns};
+use std::ops::Range;
+use std::time::Duration;
+
+use bongos_buffer_list_model::{
+    Line, ListState, Listing, RowInput, TaskWorktree, Windows, build, columns, row_path, task_for,
+};
 use bongos_buffers_core::{
+    activity,
     live::{self, BufferRow},
     modes::{self, Mode, ModeKind, ModeRegistry},
 };
 use bongos_buffers_model::{BufferId, ModeName};
 use gpui::{
-    App, Context, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, KeyContext, ParentElement as _, Render, SharedString, Styled as _, Subscription,
-    Window, div,
+    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Task, UniformListScrollHandle,
+    Window, WindowId, div, px, uniform_list,
+};
+use ui::{
+    Badge, BadgeKind, Color, Disclosure, DotState, Label, LabelCommon as _, ListItem,
+    StatusDot, StatusRow, Toggleable as _, h_flex, v_flex,
 };
 use util::ResultExt as _;
-use workspace::item::{Item, ItemHandle};
+use workspace::{
+    MultiWorkspace,
+    item::{Item, ItemHandle},
+};
 
 use crate::kind::{BUFFER_LIST_NAME, BufferListModel};
+use crate::tasks::task_worktrees;
 
 /// The major mode of the buffer list.
 pub const BUFFER_LIST_MODE: &str = "buffer-list-mode";
 
 const BUFFER_LIST_CONTEXT: &str = "BufferList";
+
+/// How often the last-visited texts refresh while the view is shown.
+const VISITED_REFRESH: Duration = Duration::from_secs(30);
 
 /// Registers `buffer-list-mode`, once.
 pub(crate) fn register_mode(cx: &mut App) {
@@ -37,8 +55,20 @@ pub struct BufferListView {
     model: Entity<BufferListModel>,
     focus_handle: FocusHandle,
     listing: Listing,
+    /// The open windows that hold a `MultiWorkspace`, ascending; a window's number is its index
+    /// plus one.
+    window_ids: Vec<WindowId>,
+    /// The number of the window this view was last drawn in.
+    here: Option<u32>,
     stale: bool,
     previous: Option<BufferId>,
+    scroll: UniformListScrollHandle,
+    rebuilds: usize,
+    rendered_lines: usize,
+    last_range: Range<usize>,
+    /// Set by every draw, cleared by the refresh timer: a view nobody draws is not refreshed.
+    drawn: bool,
+    _refresh: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -51,13 +81,34 @@ impl BufferListView {
         }) {
             subscriptions.push(subscription);
         }
-        let listing = build_listing(model.read(cx).state(), cx);
+        let (listing, window_ids) = build_listing(model.read(cx).state(), cx);
+        let refresh = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(VISITED_REFRESH).await;
+                let alive = this.update(cx, |this, cx| {
+                    if std::mem::take(&mut this.drawn) {
+                        this.mark_stale(cx);
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        });
         Self {
             model,
             focus_handle: cx.focus_handle(),
             listing,
+            window_ids,
+            here: None,
             stale: false,
             previous: None,
+            scroll: UniformListScrollHandle::new(),
+            rebuilds: 0,
+            rendered_lines: 0,
+            last_range: 0..0,
+            drawn: false,
+            _refresh: refresh,
             _subscriptions: subscriptions,
         }
     }
@@ -67,9 +118,34 @@ impl BufferListView {
         &self.listing
     }
 
+    /// How many times the listing was rebuilt after the view was made.
+    pub fn rebuild_count(&self) -> usize {
+        self.rebuilds
+    }
+
+    /// How many lines the list has laid out in total, and the range of the last layout.
+    pub fn layout_stats(&self) -> (usize, Range<usize>) {
+        (self.rendered_lines, self.last_range.clone())
+    }
+
+    /// The dot the row of buffer `id` draws, if the listing has the row.
+    pub fn dot_of(&self, id: BufferId) -> Option<DotState> {
+        self.listing.lines.iter().find_map(|line| match line {
+            Line::Row { row, .. } if row.id == id => activity::dot(row.activity),
+            _ => None,
+        })
+    }
+
+    fn windows(&self) -> Windows {
+        Windows {
+            count: self.window_ids.len() as u32,
+            here: self.here,
+        }
+    }
+
     /// The text the view shows: the header, then one line per group and row.
-    pub fn text(&self, cx: &App) -> String {
-        let windows = windows(cx);
+    pub fn text(&self, _: &App) -> String {
+        let windows = self.windows();
         let mut text = self.listing.header.clone();
         for line in &self.listing.lines {
             text.push('\n');
@@ -90,20 +166,31 @@ impl BufferListView {
                 Line::Row { row, depth } => {
                     let c = columns(row, &windows);
                     text.push_str(&format!(
-                        "{}{}{} {}  {}  {}  {}  {}",
+                        "{}{}{} {}  {}  {}  {}  {}  {}  {}",
                         "  ".repeat(*depth),
                         c.mark,
                         c.modified,
                         c.name,
                         c.mode,
                         c.project,
+                        c.task,
                         c.file,
-                        c.state
+                        c.state,
+                        c.last_visited
                     ));
                 }
             }
         }
         text
+    }
+
+    /// Writes [`Self::text`] to `logs/buffer-list.txt`.
+    #[cfg(debug_assertions)]
+    pub(crate) fn dump(&self, cx: &App) -> std::io::Result<std::path::PathBuf> {
+        let path = paths::logs_dir().join("buffer-list.txt");
+        std::fs::create_dir_all(paths::logs_dir())?;
+        std::fs::write(&path, self.text(cx))?;
+        Ok(path)
     }
 
     /// The buffer the pane showed before this view.
@@ -129,8 +216,72 @@ impl BufferListView {
 
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
-        self.listing = build_listing(self.model.read(cx).state(), cx);
+        self.rebuilds += 1;
+        (self.listing, self.window_ids) = build_listing(self.model.read(cx).state(), cx);
         cx.notify();
+    }
+
+    fn render_line(&self, ix: usize, windows: &Windows) -> Option<AnyElement> {
+        let line = self.listing.lines.get(ix)?;
+        let selected = ix == self.listing.cursor;
+        let element = match line {
+            Line::Group {
+                title,
+                count,
+                folded,
+                depth,
+                ..
+            } => ListItem::new(ix)
+                .toggle_state(selected)
+                .start_slot(Disclosure::new(("group", ix), !*folded))
+                .child(
+                    h_flex()
+                        .gap(px(8.))
+                        .pl(px(16. * *depth as f32))
+                        .child(Label::new(title.clone()))
+                        .child(Label::new(format!("({count})")).color(Color::Muted)),
+                )
+                .into_any_element(),
+            Line::Row { row, depth } => {
+                let c = columns(row, windows);
+                let leading = h_flex()
+                    .gap(px(4.))
+                    .pl(px(16. * *depth as f32))
+                    .child(Label::new(c.mark).color(Color::Warning))
+                    .child(Label::new(c.modified).color(Color::Modified))
+                    .children(activity::dot(row.activity).map(StatusDot::new));
+                let column = |width: f32, text: String| {
+                    div()
+                        .w(px(width))
+                        .flex_none()
+                        .child(Label::new(text).color(Color::Muted).truncate())
+                };
+                let project_task = if c.task == "-" {
+                    c.project
+                } else {
+                    format!("{} {}", c.project, c.task)
+                };
+                let end = h_flex()
+                    .gap(px(12.))
+                    .child(column(120., c.mode))
+                    .child(column(200., project_task))
+                    .child(column(240., c.file))
+                    .child(column(160., c.state))
+                    .child(column(40., c.last_visited));
+                let mut status = StatusRow::new(c.name)
+                    .leading(leading)
+                    .selected(selected)
+                    .end(end);
+                if row.activity == bongos_buffers_model::Activity::Waiting {
+                    status = status.badge(Badge::new(BadgeKind::NeedsYou));
+                }
+                ListItem::new(ix)
+                    .toggle_state(selected)
+                    .child(status)
+                    .into_any_element()
+            }
+        };
+        Some(element)
     }
 
     fn dispatch_context() -> KeyContext {
@@ -141,22 +292,27 @@ impl BufferListView {
     }
 }
 
-/// The 1-based numbers of the open windows, in the order the app lists them.
-fn windows(cx: &App) -> Windows {
-    Windows {
-        count: cx.windows().len() as u32,
-        here: None,
-    }
+/// The ids of the open windows that hold a `MultiWorkspace`, in ascending order.
+fn numbered_windows(cx: &App) -> Vec<WindowId> {
+    let mut ids: Vec<WindowId> = cx
+        .windows()
+        .into_iter()
+        .filter(|window| window.downcast::<MultiWorkspace>().is_some())
+        .map(|window| window.window_id())
+        .collect();
+    ids.sort_by_key(WindowId::as_u64);
+    ids
 }
 
-fn row_input(row: &BufferRow, windows: &[gpui::AnyWindowHandle]) -> RowInput {
-    let shown_in = windows
+fn row_input(row: &BufferRow, windows: &[WindowId], worktrees: &[TaskWorktree]) -> RowInput {
+    let mut shown_in: Vec<u32> = windows
         .iter()
         .enumerate()
-        .filter(|(_, window)| row.shown_in.contains(window))
+        .filter(|(_, id)| row.shown_in.iter().any(|window| window.window_id() == **id))
         .map(|(index, _)| index as u32 + 1)
         .collect();
-    RowInput {
+    shown_in.sort_unstable();
+    let mut input = RowInput {
         id: row.id,
         name: row.name.as_ref().into(),
         mode: row.mode.clone(),
@@ -175,16 +331,21 @@ fn row_input(row: &BufferRow, windows: &[gpui::AnyWindowHandle]) -> RowInput {
             }),
         visited_ago: row.visited.elapsed(),
         task: None,
-    }
+    };
+    input.task = row_path(&input)
+        .and_then(|path| task_for(path, worktrees))
+        .cloned();
+    input
 }
 
-fn build_listing(state: &ListState, cx: &App) -> Listing {
-    let open = cx.windows();
+fn build_listing(state: &ListState, cx: &App) -> (Listing, Vec<WindowId>) {
+    let windows = numbered_windows(cx);
+    let worktrees = task_worktrees(cx);
     let rows: Vec<RowInput> = live::list(cx)
         .iter()
-        .map(|row| row_input(row, &open))
+        .map(|row| row_input(row, &windows, &worktrees))
         .collect();
-    build(&rows, state, None)
+    (build(&rows, state, None), windows)
 }
 
 /// The buffer list view `item` is, if it is one.
@@ -201,14 +362,40 @@ impl Focusable for BufferListView {
 }
 
 impl Render for BufferListView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let text = self.text(cx);
-        div()
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.drawn = true;
+        let id = window.window_handle().window_id();
+        self.here = self
+            .window_ids
+            .iter()
+            .position(|window_id| *window_id == id)
+            .map(|index| index as u32 + 1);
+        v_flex()
             .id("buffer-list")
             .key_context(Self::dispatch_context())
             .track_focus(&self.focus_handle)
             .size_full()
-            .children(text.lines().map(|line| div().child(line.to_string())))
+            .child(
+                div()
+                    .px(px(8.))
+                    .child(Label::new(self.listing.header.clone()).color(Color::Muted)),
+            )
+            .child(
+                uniform_list(
+                    "buffer-list-lines",
+                    self.listing.lines.len(),
+                    cx.processor(|this, range: Range<usize>, _, _| {
+                        this.rendered_lines += range.len();
+                        this.last_range = range.clone();
+                        let windows = this.windows();
+                        range
+                            .filter_map(|ix| this.render_line(ix, &windows))
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .flex_1(),
+            )
     }
 }
 
