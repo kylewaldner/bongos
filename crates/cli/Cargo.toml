@@ -46,6 +46,9 @@ walkdir = "2.5"
 [dev-dependencies]
 util = { workspace = true, features = ["test-support"] }
 
+[target.'cfg(unix)'.dependencies]
+bongos_attach_model.workspace = true
+
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 exec.workspace = true
 fork.workspace = true
