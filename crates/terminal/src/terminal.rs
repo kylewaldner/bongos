@@ -1150,6 +1150,18 @@ impl TerminalBuilder {
         self
     }
 
+    /// Replaces the deadline [`Terminal::write_output`] waits for the end marker of standard
+    /// error (the production 2 s one races a real PTY under load). Call after
+    /// [`TerminalBuilder::with_stderr_pty`]; it changes nothing without a standard error tap.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_stderr_end_deadline(mut self, deadline: std::time::Duration) -> Self {
+        let terminal = &mut self.terminal;
+        if let Some(tap) = terminal.display_capture.take() {
+            terminal.display_capture = Some(tap.with_stderr_end_deadline(deadline));
+        }
+        self
+    }
+
     pub fn new(
         working_directory: Option<PathBuf>,
         task: Option<TaskState>,

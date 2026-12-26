@@ -491,6 +491,7 @@ mod stderr {
             builder(cx)
                 .with_capture(NONCE, clock)
                 .with_stderr_pty()
+                .with_stderr_end_deadline(DEADLINE)
                 .subscribe(cx)
         })
     }
