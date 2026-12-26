@@ -59,6 +59,7 @@ util.workspace = true
 
 [dev-dependencies]
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
+bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }

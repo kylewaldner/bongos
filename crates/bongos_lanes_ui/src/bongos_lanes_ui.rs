@@ -11,7 +11,7 @@ pub use actions::{
     AdoptArgs, AdoptPrompt, DROP_CHOICES, ENGINE_HOST_MESSAGE, LanesToast,
     NOTHING_TO_ADOPT_MESSAGE, ONE_PROJECT_MESSAGE, action_types, adopt_as_person, adopt_prompt,
     adoptable_tasks, init_palette, lanes, open_gate_notification, open_lanes_notification,
-    register, start_lanes_headless, task,
+    open_run_notification, register, start_lanes_headless, task,
 };
 pub use lanes_view::{
     LanesSource, LanesView, LanesViewCommand, LanesViewSection, LanesViewSections, PointRow,
@@ -33,6 +33,7 @@ pub fn init(cx: &mut gpui::App) {
     lanes_view::register_mode(cx);
     bongos_notify::TargetOpeners::register(actions::open_gate_notification, cx);
     bongos_notify::TargetOpeners::register(actions::open_lanes_notification, cx);
+    bongos_notify::TargetOpeners::register(actions::open_run_notification, cx);
 }
 
 #[cfg(test)]
