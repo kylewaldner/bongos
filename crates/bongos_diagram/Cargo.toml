@@ -19,13 +19,13 @@ bongos_chat.workspace = true
 bongos_diagram_model.workspace = true
 bongos_diagram_share.workspace = true
 bongos_emacs.workspace = true
-bongos_isearch.workspace = true
 bongos_isearch_model.workspace = true
 bongos_minibuffer.workspace = true
 bongos_notes.workspace = true
 bongos_notes_model.workspace = true
 bongos_review.workspace = true
 bongos_review_model.workspace = true
+bongos_search_backend.workspace = true
 bongos_suggest_model.workspace = true
 bongos_window.workspace = true
 bongos_work.workspace = true
@@ -57,6 +57,7 @@ zed_actions.workspace = true
 
 [dev-dependencies]
 bongos_review_model.workspace = true
+bongos_search_backend.workspace = true
 bongos_work = { workspace = true, features = ["test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }

@@ -26,13 +26,13 @@ use std::time::{Duration, Instant};
 use bongos_emacs::recenter::scroll_row_to;
 use bongos_emacs_model::recenter::Cycle;
 use bongos_isearch::display::Display;
-use bongos_isearch::engine::Cancel;
 use bongos_isearch_model::CaseMode;
 use bongos_query_replace_model::session::{Effect, End, Found, Key, Phase, Reason, Session};
 use bongos_query_replace_model::template::{self, Template};
 use bongos_query_replace_model::text::{
     SHOWN_PROMPT, WALKING_PROMPT, counter, decision_prompt, end_message, help, notice,
 };
+use bongos_search_backend::Cancel;
 use editor::{Addon, Editor, EditorEvent, HighlightKey, SelectionEffects, scroll::Autoscroll};
 use futures::StreamExt as _;
 use futures::channel::mpsc;

@@ -2010,6 +2010,7 @@ dependencies = [
  "bongos_review",
  "bongos_save_flow",
  "bongos_scratch",
+ "bongos_search_face",
  "bongos_server",
  "bongos_server_model",
  "bongos_settings_editor",
@@ -2623,13 +2624,13 @@ dependencies = [
  "bongos_diagram_model",
  "bongos_diagram_share",
  "bongos_emacs",
- "bongos_isearch",
  "bongos_isearch_model",
  "bongos_minibuffer",
  "bongos_notes",
  "bongos_notes_model",
  "bongos_review",
  "bongos_review_model",
+ "bongos_search_backend",
  "bongos_suggest_model",
  "bongos_window",
  "bongos_work",
@@ -3185,7 +3186,7 @@ dependencies = [
  "bongos_emacs_model",
  "bongos_isearch_model",
  "bongos_minibuffer",
- "buffer_diff",
+ "bongos_search_backend",
  "command_palette_hooks",
  "editor",
  "futures 0.3.32",
@@ -3193,7 +3194,6 @@ dependencies = [
  "language",
  "multi_buffer",
  "project",
- "regex",
  "settings",
  "util",
  "workspace",
@@ -4139,6 +4139,7 @@ dependencies = [
  "bongos_isearch_model",
  "bongos_minibuffer",
  "bongos_query_replace_model",
+ "bongos_search_backend",
  "buffer_diff",
  "command_palette_hooks",
  "editor",
@@ -4310,6 +4311,42 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+]
+
+[[package]]
+name = "bongos_search_backend"
+version = "0.1.0"
+dependencies = [
+ "bongos_isearch_model",
+ "buffer_diff",
+ "futures 0.3.32",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "project",
+ "regex",
+ "settings",
+ "util",
+]
+
+[[package]]
+name = "bongos_search_face"
+version = "0.1.0"
+dependencies = [
+ "bongos_emacs",
+ "bongos_isearch",
+ "bongos_isearch_model",
+ "bongos_minibuffer",
+ "bongos_query_replace",
+ "command_palette_hooks",
+ "editor",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "project",
+ "search",
+ "settings",
+ "workspace",
 ]
 
 [[package]]
@@ -7284,7 +7321,6 @@ dependencies = [
  "unindent",
  "util",
  "workspace",
- "zed_actions",
  "zlog",
 ]
 
@@ -7680,6 +7716,7 @@ dependencies = [
  "bongos_buffers_core",
  "bongos_buffers_model",
  "bongos_emacs_model",
+ "bongos_search_backend",
  "breadcrumbs",
  "buffer_diff",
  "client",
@@ -16078,6 +16115,8 @@ dependencies = [
  "anyhow",
  "bitflags 2.10.0",
  "bongos_buffers_model",
+ "bongos_isearch_model",
+ "bongos_search_backend",
  "collections",
  "editor",
  "file_icons",

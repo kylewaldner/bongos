@@ -1,4 +1,4 @@
-//! The search engine: finds, counts and lists matches of a compiled pattern in a multibuffer
+//! The search engine: finds and lists matches of a compiled pattern in a multibuffer
 //! snapshot. Every operation is a plain sync function over a cheap-to-clone snapshot, meant to run
 //! in `cx.background_spawn`. Text is searched in line-aligned windows so a search can stop between
 //! them when its [`Cancel`] is set. Deleted diff hunks are not searched.
@@ -16,7 +16,7 @@ use std::thread;
 use util::paths::PathMatcher;
 
 /// Size of the windows `count` walks; each one is split into pieces searched in parallel.
-pub const COUNT_WINDOW: usize = 1024 * 1024;
+pub(crate) const COUNT_WINDOW: usize = 1024 * 1024;
 /// Size of the pieces of a count window. The cancel flag is checked before each piece.
 const COUNT_PIECE: usize = 64 * 1024;
 
@@ -44,11 +44,11 @@ pub struct InvalidPattern(pub String);
 
 /// Holds the query compiled from the last spec, so a repeated search does not compile it again.
 #[derive(Default)]
-pub struct Engine {
+pub struct QueryCache {
     cached: Option<(Compiled, Result<Arc<SearchQuery>, InvalidPattern>)>,
 }
 
-impl Engine {
+impl QueryCache {
     pub fn new() -> Self {
         Self::default()
     }
@@ -70,13 +70,22 @@ impl Engine {
 /// Builds the zed search query for a compiled pattern. A regexp that does not compile is an
 /// [`InvalidPattern`].
 pub fn build_query(compiled: &Compiled) -> Result<Arc<SearchQuery>, InvalidPattern> {
+    build_query_with(compiled, false)
+}
+
+/// [`build_query`] for a regexp that keeps one match per line when `one_match_per_line` is set. A
+/// text pattern has no such flag and ignores it.
+pub fn build_query_with(
+    compiled: &Compiled,
+    one_match_per_line: bool,
+) -> Result<Arc<SearchQuery>, InvalidPattern> {
     let query = if compiled.regex {
         SearchQuery::regex(
             &compiled.pattern,
             compiled.whole_word,
             compiled.case_sensitive,
             false,
-            false,
+            one_match_per_line,
             PathMatcher::default(),
             PathMatcher::default(),
             false,
@@ -117,21 +126,9 @@ impl FindOutcome {
 
 /// The match nearest to `from`: the first one starting at or after it going forward, or the last
 /// one ending at or before it going backward. `from` past the end means the end. With `wrap`, a
-/// search that reaches an end of the multibuffer goes on from the other end. `None` when nothing
-/// matches or the search was canceled; [`find_outcome`] tells them apart.
+/// search that reaches an end of the multibuffer goes on from the other end. Live text only;
+/// deleted diff hunks are not searched.
 pub fn find(
-    snapshot: &MultiBufferSnapshot,
-    query: &SearchQuery,
-    from: MultiBufferOffset,
-    direction: Direction,
-    wrap: bool,
-    cancel: &Cancel,
-) -> Option<Range<MultiBufferOffset>> {
-    find_outcome(snapshot, query, from, direction, wrap, cancel).found()
-}
-
-/// [`find`], telling a canceled search apart from one that found nothing.
-pub fn find_outcome(
     snapshot: &MultiBufferSnapshot,
     query: &SearchQuery,
     from: MultiBufferOffset,
@@ -142,7 +139,7 @@ pub fn find_outcome(
     find_with_hook(snapshot, query, from, direction, wrap, cancel, |_| {})
 }
 
-/// [`find_outcome`] calling `after_window` with each window searched without a match, before the
+/// [`find`] calling `after_window` with each window searched without a match, before the
 /// cancel flag is checked for the next one.
 pub(crate) fn find_with_hook(
     snapshot: &MultiBufferSnapshot,
@@ -295,73 +292,56 @@ pub fn forward_candidates(
         .collect()
 }
 
-/// The starts of every match, in order, up to `cap` of them.
+/// The matches of a scan, in order.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct Count {
-    pub starts: Vec<MultiBufferOffset>,
-    /// The count stopped at the cap; there may be more matches.
+pub struct Matches {
+    pub ranges: Vec<Range<MultiBufferOffset>>,
+    /// The scan stopped at the cap; there may be more matches.
     pub capped: bool,
 }
 
-impl Count {
+impl Matches {
     /// The zero-based index of the match starting at `start`.
     pub fn index_of(&self, start: MultiBufferOffset) -> Option<usize> {
-        self.starts.binary_search(&start).ok()
+        self.ranges
+            .binary_search_by_key(&start, |range| range.start)
+            .ok()
     }
 }
 
-/// Counts the matches of the whole multibuffer, stopping at `cap`: [`count_in`] over all of it.
+/// Lists the matches lying wholly inside `range` of the live text, in order and not overlapping,
+/// stopping at `cap` (`capped` is set when more existed). Walks 1 MB windows, each split into
+/// pieces searched in parallel over the available cpus. `None` when canceled. The text is searched
+/// from `range.start` as it stands, without the rest of its line before it.
 ///
 /// The parallel part runs on `std::thread::scope` workers, one 64 KB piece at a time, not on the
 /// gpui executor: the engine's functions are plain sync functions, callable both from tests and
 /// from inside a `cx.background_spawn` task, and scoped threads let the workers borrow the
 /// snapshot and query without spawning tasks or cloning them per piece.
-pub fn count(
-    snapshot: &MultiBufferSnapshot,
-    query: &SearchQuery,
-    cap: usize,
-    cancel: &Cancel,
-) -> Option<Count> {
-    count_with_threads(snapshot, query, cap, cancel, available_threads())
-}
-
-/// Counts the matches lying wholly inside `range`, stopping at `cap`. Walks 1 MB windows, each
-/// split into pieces searched in parallel over the available cpus. `None` when canceled. The text
-/// is searched from `range.start` as it stands, without the rest of its line before it.
-pub fn count_in(
+pub fn scan(
     snapshot: &MultiBufferSnapshot,
     query: &SearchQuery,
     range: Range<MultiBufferOffset>,
-    cap: usize,
+    cap: Option<usize>,
     cancel: &Cancel,
-) -> Option<Count> {
-    count_in_with_threads(snapshot, query, range, cap, cancel, available_threads())
+) -> Option<Matches> {
+    scan_with_threads(snapshot, query, range, cap, cancel, available_threads())
 }
 
-pub(crate) fn count_with_threads(
-    snapshot: &MultiBufferSnapshot,
-    query: &SearchQuery,
-    cap: usize,
-    cancel: &Cancel,
-    threads: usize,
-) -> Option<Count> {
-    let all = MultiBufferOffset(0)..snapshot.len();
-    count_in_with_threads(snapshot, query, all, cap, cancel, threads)
-}
-
-fn count_in_with_threads(
+pub(crate) fn scan_with_threads(
     snapshot: &MultiBufferSnapshot,
     query: &SearchQuery,
     range: Range<MultiBufferOffset>,
-    cap: usize,
+    cap: Option<usize>,
     cancel: &Cancel,
     threads: usize,
-) -> Option<Count> {
+) -> Option<Matches> {
+    let cap = cap.unwrap_or(usize::MAX);
     let len = snapshot.len().0;
     let range = range.start.0.min(len)..range.end.0.min(len);
     let multiline = is_multiline(query);
     let line_start = |offset| line_start(snapshot, offset);
-    let mut starts = Vec::new();
+    let mut ranges = Vec::new();
     for window in split(range.clone(), COUNT_WINDOW, line_start) {
         if cancel.is_canceled() {
             return None;
@@ -372,31 +352,31 @@ fn count_in_with_threads(
         } else {
             split(window, COUNT_PIECE, line_start)
         };
-        let piece_starts = count_pieces(
+        let piece_ranges = scan_pieces(
             snapshot, query, &pieces, range.end, multiline, cancel, threads,
         )?;
-        for piece_starts in piece_starts {
-            for start in piece_starts {
-                if starts.len() >= cap {
-                    return Some(Count {
-                        starts,
+        for piece_ranges in piece_ranges {
+            for found in piece_ranges {
+                if ranges.len() >= cap {
+                    return Some(Matches {
+                        ranges,
                         capped: true,
                     });
                 }
-                starts.push(start);
+                ranges.push(found);
             }
         }
     }
-    Some(Count {
-        starts,
+    Some(Matches {
+        ranges,
         capped: false,
     })
 }
 
-/// The match starts of each piece, in piece order. A multiline match may run past its piece up
+/// The matches of each piece, in piece order. A multiline match may run past its piece up
 /// to `bound`. Pieces are dealt round-robin to `threads` workers; every worker checks the cancel
 /// flag before each of its pieces.
-fn count_pieces(
+fn scan_pieces(
     snapshot: &MultiBufferSnapshot,
     query: &SearchQuery,
     pieces: &[Range<usize>],
@@ -404,9 +384,9 @@ fn count_pieces(
     multiline: bool,
     cancel: &Cancel,
     threads: usize,
-) -> Option<Vec<Vec<MultiBufferOffset>>> {
+) -> Option<Vec<Vec<Range<MultiBufferOffset>>>> {
     let threads = threads.clamp(1, pieces.len().max(1));
-    let work = |worker: usize| -> Option<Vec<(usize, Vec<MultiBufferOffset>)>> {
+    let work = |worker: usize| -> Option<Vec<(usize, Vec<Range<MultiBufferOffset>>)>> {
         let mut done = Vec::new();
         for index in (worker..pieces.len()).step_by(threads) {
             if cancel.is_canceled() {
@@ -418,13 +398,12 @@ fn count_pieces(
             } else {
                 piece.clone()
             };
-            let starts = search_range(snapshot, query, searched)
+            let found = search_range(snapshot, query, searched)
                 .into_iter()
-                .map(|found| found.start)
-                .filter(|start| !multiline || piece.contains(start))
-                .map(MultiBufferOffset)
+                .filter(|found| !multiline || piece.contains(&found.start))
+                .map(|found| MultiBufferOffset(found.start)..MultiBufferOffset(found.end))
                 .collect();
-            done.push((index, starts));
+            done.push((index, found));
         }
         Some(done)
     };
@@ -449,28 +428,44 @@ fn count_pieces(
     };
     let mut slots = vec![Vec::new(); pieces.len()];
     for done in per_worker {
-        for (index, starts) in done? {
-            slots[index] = starts;
+        for (index, found) in done? {
+            slots[index] = found;
         }
     }
     Some(slots)
 }
 
-/// Every match inside `range`, as anchors, for highlighting the visible matches.
-pub fn in_range(
+/// Every match of `query` in the deleted diff hunks inside `range`, as anchors. Live text is not
+/// searched; [`scan`] covers it. The cancel flag is checked before each buffer range.
+pub fn scan_deleted_hunks(
     snapshot: &MultiBufferSnapshot,
     query: &SearchQuery,
-    range: Range<MultiBufferOffset>,
+    range: Range<Anchor>,
+    cancel: &Cancel,
 ) -> Vec<Range<Anchor>> {
-    let len = snapshot.len().0;
-    let range = range.start.0.min(len)..range.end.0.min(len);
-    search_range(snapshot, query, range)
-        .into_iter()
-        .map(|found| {
-            snapshot.anchor_after(MultiBufferOffset(found.start))
-                ..snapshot.anchor_before(MultiBufferOffset(found.end))
-        })
-        .collect()
+    let mut found = Vec::new();
+    for (buffer, buffer_range, deleted_hunk_anchor) in
+        snapshot.range_to_buffer_ranges_with_deleted_hunks(range)
+    {
+        if cancel.is_canceled() {
+            break;
+        }
+        let Some(deleted_hunk_anchor) = deleted_hunk_anchor else {
+            continue;
+        };
+        let buffer_range = buffer_range.start.0..buffer_range.end.0;
+        found.extend(
+            block_on(query.search(buffer, Some(buffer_range.clone())))
+                .into_iter()
+                .map(|found| {
+                    let start = buffer.anchor_after(buffer_range.start + found.start);
+                    let end = buffer.anchor_before(buffer_range.start + found.end);
+                    deleted_hunk_anchor.with_diff_base_anchor(start)
+                        ..deleted_hunk_anchor.with_diff_base_anchor(end)
+                }),
+        );
+    }
+    found
 }
 
 /// A pattern with a newline can match across lines, so its windows are searched as one string
