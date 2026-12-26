@@ -759,3 +759,105 @@ fn of_a_window_and_an_attachable_app_only_the_window_signs(
     assert_eq!(attached_store.created(), 0);
     assert!(!attached_approvals.exists());
 }
+
+/// Runs the key function `name` as a window process on `store` and `dir`, by `person`.
+async fn run_key_function(
+    name: &str,
+    person: PersonAtKeyboard,
+    store: &FakeKeyStore,
+    dir: &Path,
+    now: DateTime<Utc>,
+) -> Result<(), TrustError> {
+    let (line, _) = fresh_line("Ada Lovelace");
+    let kind = ProcessKind::Window;
+    match name {
+        "trust" => trust_key_line(person, kind, store, dir, ROOT_PERSON, &line, now)
+            .await
+            .map(|_| ()),
+        "enroll" => enroll_key(person, kind, store, dir, ROOT_PERSON, now)
+            .await
+            .map(|_| ()),
+        "re-enroll" => re_enroll_key(person, kind, store, dir, ROOT_PERSON, now)
+            .await
+            .map(|_| ()),
+        "retire" => retire_key(person, kind, store, dir, ROOT_PERSON, "some-key-id", now)
+            .await
+            .map(|_| ()),
+        other => panic!("no key function {other}"),
+    }
+}
+
+#[test]
+fn a_refused_marker_is_refused_by_every_key_function_before_any_write() {
+    let now = clock();
+    for name in ["trust", "enroll", "re-enroll", "retire"] {
+        let root = TempDir::new().unwrap();
+        let store = FakeKeyStore::new();
+        let refused = block_on(run_key_function(
+            name,
+            PersonAtKeyboard::for_test_refused(),
+            &store,
+            root.path(),
+            now,
+        ));
+        assert_eq!(refused, Err(TrustError::NotAPerson), "{name}");
+        assert_eq!(store.created(), 0, "{name} made no key");
+        assert_eq!(
+            std::fs::read_dir(root.path()).unwrap().count(),
+            0,
+            "{name} wrote nothing"
+        );
+
+        // A marker that is not refused goes on as before: past the refusal, into the work.
+        let allowed = block_on(run_key_function(
+            name,
+            PersonAtKeyboard::for_test(),
+            &store,
+            root.path(),
+            now,
+        ));
+        assert_ne!(allowed, Err(TrustError::NotAPerson), "{name}");
+        if name == "enroll" {
+            assert_eq!(allowed, Ok(()), "{name}");
+            assert_eq!(store.created(), 1, "{name} made its key");
+        } else {
+            assert_eq!(allowed, Err(TrustError::NoKey), "{name}");
+        }
+    }
+}
+
+#[gpui::test]
+async fn a_refused_marker_is_refused_by_every_key_command_before_the_window_check(
+    cx: &mut gpui::TestAppContext,
+) {
+    // The commands refuse before they look for a window, which this app has none of.
+    let refused = PersonAtKeyboard::for_test_refused;
+    let (line, _) = fresh_line("Ada Lovelace");
+    let approver = || ROOT_PERSON.to_string();
+    let trusted = cx
+        .update(|cx| crate::window::trust_approval_key(refused(), approver(), line.clone(), cx))
+        .await;
+    assert_eq!(trusted, Err(TrustError::NotAPerson));
+    let enrolled = cx
+        .update(|cx| crate::window::enroll_approval_key(refused(), approver(), cx))
+        .await;
+    assert_eq!(enrolled.map(|_| ()), Err(TrustError::NotAPerson));
+    let re_enrolled = cx
+        .update(|cx| crate::window::re_enroll_approval_root(refused(), approver(), cx))
+        .await;
+    assert_eq!(re_enrolled.map(|_| ()), Err(TrustError::NotAPerson));
+    let retired = cx
+        .update(|cx| {
+            crate::window::retire_approval_key(refused(), approver(), "some-key-id".to_string(), cx)
+        })
+        .await;
+    assert_eq!(retired.map(|_| ()), Err(TrustError::NotAPerson));
+
+    // Not refused, the same commands reach the window check as before.
+    let allowed = cx
+        .update(|cx| {
+            crate::window::enroll_approval_key(PersonAtKeyboard::for_test(), approver(), cx)
+        })
+        .await;
+    assert_eq!(allowed.map(|_| ()), Err(TrustError::NotAWindow));
+}
