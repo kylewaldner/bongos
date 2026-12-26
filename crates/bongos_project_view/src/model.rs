@@ -1,8 +1,12 @@
 //! The state every view of one project shares.
 
 use std::rc::Rc;
+use std::time::SystemTime;
 
-use bongos_project_view_model::{Clock, SystemClock, ViewKind, project_name};
+use bongos_notes::NoteCounts;
+use bongos_project_view_model::{
+    Clock, NoteGroup, SystemClock, ViewKind, note_groups, project_name,
+};
 use bongos_work::graph::{Key, Level, LineKind, project_level};
 use bongos_work::{WorkStore, WorkStoreEvent};
 use gpui::{App, Context, SharedString, Subscription};
@@ -21,7 +25,14 @@ pub struct ProjectViewModel {
     stale: bool,
     rebuilds: usize,
     clock: Rc<dyn Clock>,
+    /// The notes groups; `None` while notes are off.
+    notes: Option<Vec<NoteGroup>>,
+    /// The id of the project's top task, which owns the project's own notes.
+    top_task: Option<String>,
+    /// The time of the last rebuild, as the clock said it.
+    now: Option<SystemTime>,
     _store: Option<Subscription>,
+    _counts: Option<Subscription>,
 }
 
 impl ProjectViewModel {
@@ -31,6 +42,8 @@ impl ProjectViewModel {
                 this.mark_stale(cx)
             })
         });
+        let counts = NoteCounts::global(cx)
+            .map(|counts| cx.observe(&counts, |this, _, cx| this.mark_stale(cx)));
         let mut this = Self {
             slug: slug.to_string(),
             name: SharedString::from(slug.to_string()),
@@ -42,7 +55,11 @@ impl ProjectViewModel {
             stale: false,
             rebuilds: 0,
             clock: Rc::new(SystemClock),
+            notes: None,
+            top_task: None,
+            now: None,
             _store: store,
+            _counts: counts,
         };
         this.rebuild(cx);
         this
@@ -85,6 +102,21 @@ impl ProjectViewModel {
         &self.tasks
     }
 
+    /// The groups of notes of the project, or `None` while notes are off.
+    pub fn note_groups(&self) -> Option<&[NoteGroup]> {
+        self.notes.as_deref()
+    }
+
+    /// The id of the project's top task.
+    pub fn top_task(&self) -> Option<&str> {
+        self.top_task.as_deref()
+    }
+
+    /// The time of the last rebuild.
+    pub fn now(&self) -> Option<SystemTime> {
+        self.now
+    }
+
     /// How many times the lines were rebuilt.
     pub fn rebuild_count(&self) -> usize {
         self.rebuilds
@@ -122,16 +154,31 @@ impl ProjectViewModel {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
         self.rebuilds += 1;
-        let (project, now) = {
+        let (project, now, notes) = {
             let app: &App = cx;
-            let project = WorkStore::global(app)
-                .and_then(|store| store.read(app).snapshot())
+            let tree = WorkStore::global(app).and_then(|store| store.read(app).snapshot());
+            let project = tree
+                .as_ref()
                 .and_then(|tree| tree.projects.iter().find(|p| p.slug == self.slug).cloned());
-            (project, self.clock.now())
+            let notes = tree
+                .as_ref()
+                .zip(project.as_ref())
+                .and_then(|(tree, project)| {
+                    let counts = NoteCounts::global(app)?;
+                    let counts = counts.read(app);
+                    counts.tree()?;
+                    Some(note_groups(project, tree, &|dir| {
+                        counts.notes(dir).map(|scope| scope.entries.as_slice())
+                    }))
+                });
+            (project, self.clock.now(), notes)
         };
+        self.now = bongos_work_model::activity::to_utc(&now).map(SystemTime::from);
+        self.notes = notes;
         match project {
             Some(project) => {
                 self.exists = true;
+                self.top_task = project.task.id().map(str::to_string);
                 self.name = project_name(&project);
                 self.repositories = project
                     .file
@@ -155,6 +202,7 @@ impl ProjectViewModel {
             }
             None => {
                 self.exists = false;
+                self.top_task = None;
                 self.repositories.clear();
                 self.level = Level::default();
                 self.tasks.clear();

@@ -5,12 +5,13 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::time::SystemTime;
 
 use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use bongos_project_view_model::{
-    Head, Problem, RepositoryRow, RowKind, ViewKind, no_tasks_lines, repository_rows,
+    Head, NoteGroup, Problem, RepositoryRow, RowKind, ViewKind, no_tasks_lines, repository_rows,
 };
 use bongos_work::graph::{Key, activate_task, render_line};
 use bongos_work::{
@@ -24,6 +25,7 @@ use gpui::{
 };
 use ui::{
     Button, ButtonCommon as _, ButtonStyle, Clickable as _, Label, LabelCommon as _, LabelSize,
+    StatusRow,
 };
 use ui::{h_flex, prelude::*, v_flex};
 use workspace::Workspace;
@@ -167,6 +169,8 @@ pub struct ProjectView {
     probed: Option<usize>,
     /// Whether the repositories view was the active one when the model last changed.
     was_repositories: bool,
+    /// The selected line of the notes view, counted over its selectable lines.
+    note_selected: usize,
 }
 
 impl ProjectView {
@@ -193,6 +197,7 @@ impl ProjectView {
             repo_probe: Task::ready(()),
             probed: None,
             was_repositories: false,
+            note_selected: 0,
         };
         this.model_changed(cx);
         this
@@ -388,6 +393,17 @@ impl ProjectView {
             cx.notify();
             return;
         }
+        if self.model.read(cx).active() == ViewKind::Notes {
+            let last = self.note_targets(cx).len().saturating_sub(1);
+            let current = self.note_selected.min(last);
+            self.note_selected = if forward {
+                (current + 1).min(last)
+            } else {
+                current.saturating_sub(1)
+            };
+            cx.notify();
+            return;
+        }
         let Some(current) = self.selected_task(cx) else {
             return;
         };
@@ -419,6 +435,10 @@ impl ProjectView {
         if self.model.read(cx).active() == ViewKind::Repositories {
             return;
         }
+        if self.model.read(cx).active() == ViewKind::Notes {
+            self.open_selected_note(window, cx);
+            return;
+        }
         let Some(id) = self.selected_task(cx) else {
             return;
         };
@@ -427,6 +447,63 @@ impl ProjectView {
         };
         window.defer(cx, move |window, cx| {
             activate_task(&id, &workspace, window, cx)
+        });
+    }
+
+    /// The selectable lines of the notes view, in order.
+    fn note_targets(&self, cx: &App) -> Vec<Target> {
+        let model = self.model.read(cx);
+        notes_lines(model.note_groups(), model.now())
+            .into_iter()
+            .filter_map(|line| line.target)
+            .collect()
+    }
+
+    fn selected_note(&self, cx: &App) -> Option<Target> {
+        let targets = self.note_targets(cx);
+        let last = targets.len().checked_sub(1)?;
+        targets.get(self.note_selected.min(last)).copied()
+    }
+
+    /// Opens the note at point.
+    fn open_selected_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let path = self.selected_note(cx).and_then(|target| {
+            let group = self.model.read(cx).note_groups()?.get(target.group)?;
+            let row = group.rows.get(target.row?)?;
+            Some(group.dir.join(&row.path))
+        });
+        let Some(path) = path else {
+            return;
+        };
+        window.defer(cx, move |window, cx| {
+            bongos_notes::open::open_note(path, &workspace, window, cx)
+        });
+    }
+
+    /// Starts a new note in the scope of the line at point.
+    fn new_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).active() != ViewKind::Notes {
+            return;
+        }
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let owner = self.selected_note(cx).and_then(|target| {
+            let model = self.model.read(cx);
+            let group = model.note_groups()?.get(target.group)?;
+            group
+                .task_id
+                .clone()
+                .or_else(|| model.top_task().map(str::to_string))
+        });
+        let Some(owner) = owner else {
+            return;
+        };
+        window.defer(cx, move |window, cx| {
+            bongos_notes::commands::new_note_for(&owner, &workspace, window, cx)
         });
     }
 
@@ -530,7 +607,10 @@ fn content_text(model: &ProjectViewModel, repo_rows: Option<&[RepositoryRow]>) -
             .iter()
             .map(|line| line.text.clone())
             .collect(),
-        ViewKind::Notes => vec![NO_NOTES.to_string()],
+        ViewKind::Notes => notes_lines(model.note_groups(), model.now())
+            .iter()
+            .map(NoteLine::text)
+            .collect(),
         ViewKind::Repositories => match repo_rows {
             None => vec![CHECKING.to_string()],
             Some(rows) => rows.iter().map(row_text).collect(),
@@ -644,6 +724,151 @@ fn repositories_content(
 
 const NO_PROJECT: &str = "This project no longer exists";
 const NO_NOTES: &str = "no notes yet";
+const NOTES_OFF: &str = "notes are off";
+const REFUSED: &str = "new notes wait until this task's changes land";
+
+/// A selectable line of the notes view: a group header (`row` is `None`) or one of its notes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target {
+    group: usize,
+    row: Option<usize>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LineStyle {
+    Header,
+    Row,
+    Muted,
+}
+
+struct NoteLine {
+    style: LineStyle,
+    title: String,
+    end: String,
+    target: Option<Target>,
+}
+
+impl NoteLine {
+    fn new(style: LineStyle, title: String, end: String, target: Option<Target>) -> Self {
+        Self {
+            style,
+            title,
+            end,
+            target,
+        }
+    }
+
+    fn muted(text: &str) -> Self {
+        Self::new(LineStyle::Muted, text.to_string(), String::new(), None)
+    }
+
+    fn text(&self) -> String {
+        if self.end.is_empty() {
+            self.title.clone()
+        } else {
+            format!("{}  {}", self.title, self.end)
+        }
+    }
+}
+
+/// How long ago `then` was as of `now`: `now`, `3m`, `2h` or `4d`.
+fn age_text(now: Option<SystemTime>, then: SystemTime) -> String {
+    let seconds = now
+        .and_then(|now| now.duration_since(then).ok())
+        .map_or(0, |age| age.as_secs());
+    if seconds < 60 {
+        "now".to_string()
+    } else if seconds < 3600 {
+        format!("{}m", seconds / 60)
+    } else if seconds < 86_400 {
+        format!("{}h", seconds / 3600)
+    } else {
+        format!("{}d", seconds / 86_400)
+    }
+}
+
+/// The lines of the notes view: a header per group (the project's always, a task's when it has
+/// notes or refuses new ones), its notes, and a refusal row where one applies.
+fn notes_lines(groups: Option<&[NoteGroup]>, now: Option<SystemTime>) -> Vec<NoteLine> {
+    let Some(groups) = groups else {
+        return vec![NoteLine::muted(NOTES_OFF)];
+    };
+    let mut lines = Vec::new();
+    for (index, group) in groups.iter().enumerate() {
+        if index > 0 && group.rows.is_empty() && !group.refused {
+            continue;
+        }
+        lines.push(NoteLine::new(
+            LineStyle::Header,
+            group.title.to_string(),
+            format!("({})", group.rows.len()),
+            Some(Target {
+                group: index,
+                row: None,
+            }),
+        ));
+        for (row_index, row) in group.rows.iter().enumerate() {
+            lines.push(NoteLine::new(
+                LineStyle::Row,
+                row.title.clone(),
+                format!("{}  {}", row.kind.word(), age_text(now, row.modified)),
+                Some(Target {
+                    group: index,
+                    row: Some(row_index),
+                }),
+            ));
+        }
+        if group.refused {
+            lines.push(NoteLine::muted(REFUSED));
+        }
+    }
+    if groups.iter().all(|group| group.rows.is_empty()) {
+        lines.push(NoteLine::muted(NO_NOTES));
+    }
+    lines
+}
+
+/// The notes view: one header per group over its notes, the line at point highlighted.
+fn notes_content(
+    groups: Option<&[NoteGroup]>,
+    now: Option<SystemTime>,
+    selected: usize,
+    cx: &App,
+) -> gpui::AnyElement {
+    let lines = notes_lines(groups, now);
+    let count = lines.iter().filter(|line| line.target.is_some()).count();
+    let selected = selected.min(count.saturating_sub(1));
+    let mut seen = 0;
+    v_flex()
+        .children(lines.into_iter().map(|line| {
+            let is_selected = line.target.is_some() && {
+                seen += 1;
+                seen - 1 == selected
+            };
+            let row = h_flex().px_2().w_full().when(is_selected, |this| {
+                this.bg(cx.theme().colors().element_selected)
+            });
+            match line.style {
+                LineStyle::Muted => row
+                    .child(Label::new(line.title).color(Color::Muted))
+                    .into_any_element(),
+                LineStyle::Header => row
+                    .gap_3()
+                    .child(Label::new(line.title))
+                    .child(Label::new(line.end).color(Color::Muted))
+                    .into_any_element(),
+                LineStyle::Row => row
+                    .pl_4()
+                    .child(
+                        StatusRow::new(line.title)
+                            .selected(is_selected)
+                            .end(Label::new(line.end).color(Color::Muted)),
+                    )
+                    .into_any_element(),
+            }
+        }))
+        .into_any_element()
+}
 
 impl EventEmitter<()> for ProjectView {}
 
@@ -664,7 +889,10 @@ impl Render for ProjectView {
         } else {
             match active {
                 ViewKind::Graph => self.graph(cx),
-                ViewKind::Notes => Label::new(NO_NOTES).color(Color::Muted).into_any_element(),
+                ViewKind::Notes => {
+                    let model = self.model.read(cx);
+                    notes_content(model.note_groups(), model.now(), self.note_selected, cx)
+                }
                 ViewKind::Repositories => {
                     repositories_content(self.repo_rows.as_deref(), self.repo_selected, cx)
                 }
@@ -684,8 +912,7 @@ impl Render for ProjectView {
             .on_action(cx.listener(|this, _: &Activate, window, cx| this.activate(window, cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(false, cx)))
-            // Does nothing yet: its handler arrives with the notes view.
-            .on_action(cx.listener(|_, _: &NewNote, _, _| {}))
+            .on_action(cx.listener(|this, _: &NewNote, window, cx| this.new_note(window, cx)))
             .on_action(
                 cx.listener(|this, _: &AddRepository, window, cx| this.add_repository(window, cx)),
             )
