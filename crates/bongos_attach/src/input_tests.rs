@@ -5,10 +5,12 @@ use std::cell::RefCell;
 use std::rc::Rc;
 
 use bongos_work_model::{AgentDrivenWindows, AgentInput, PersonAtKeyboard};
+use editor::Editor;
 use gpui::{
-    AnyWindowHandle, AppContext as _, Context, FocusHandle, InteractiveElement as _, IntoElement,
-    KeyBinding, KeyDownEvent, Keystroke, MouseMoveEvent, PlatformInput, Render, Styled as _,
-    TestAppContext, Window, actions, div,
+    AnyWindowHandle, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, PlatformInput, Render, StatefulInteractiveElement as _, Styled as _,
+    TestAppContext, Window, actions, div, px,
 };
 use serde_json::json;
 
@@ -25,11 +27,33 @@ pub(crate) struct Seen {
     pub probes: Vec<(bool, bool)>,
     /// Whether the window was agent-driven when `CloseThisWindow` ran.
     pub driven_at_close: Option<bool>,
+    /// Each press and release that reached the root: `down <x> <click count>` or `up <x> <click
+    /// count>`.
+    pub mouse: Vec<String>,
+    /// Ends the matching the confirm button starts; while it is open the confirm waits.
+    pub matching: Option<smol::channel::Receiver<()>>,
+    /// For each confirm, once its matching ended: whether its marker was refused.
+    pub confirmed: Vec<bool>,
 }
 
 pub(crate) struct ProbeView {
     seen: Rc<RefCell<Seen>>,
     focus: FocusHandle,
+    /// Two focusable panes, side by side.
+    panes: [FocusHandle; 2],
+}
+
+/// The width of each of the root's children, laid out in a row from the top left corner: the
+/// two panes, the probe button and the confirm button.
+pub(crate) const CELL: f32 = 100.;
+
+/// The middle of the `index`th child of the probe window's row.
+pub(crate) fn cell(index: usize) -> (f32, f32) {
+    (CELL * index as f32 + CELL / 2., CELL / 2.)
+}
+
+fn sized(id: &'static str) -> gpui::Stateful<gpui::Div> {
+    div().id(id).w(px(CELL)).h(px(CELL))
 }
 
 impl Render for ProbeView {
@@ -37,9 +61,54 @@ impl Render for ProbeView {
         let seen = self.seen.clone();
         let probes = self.seen.clone();
         let closes = self.seen.clone();
+        let downs = self.seen.clone();
+        let ups = self.seen.clone();
+        let confirms = self.seen.clone();
         div()
             .size_full()
+            .flex()
+            .flex_row()
+            .items_start()
             .track_focus(&self.focus)
+            .capture_any_mouse_down(move |event: &MouseDownEvent, _, _| {
+                downs.borrow_mut().mouse.push(format!(
+                    "down {} {}",
+                    f32::from(event.position.x),
+                    event.click_count
+                ));
+            })
+            .capture_any_mouse_up(move |event: &MouseUpEvent, _, _| {
+                ups.borrow_mut().mouse.push(format!(
+                    "up {} {}",
+                    f32::from(event.position.x),
+                    event.click_count
+                ));
+            })
+            .child(sized("left").track_focus(&self.panes[0]))
+            .child(sized("right").track_focus(&self.panes[1]))
+            .child(sized("probe").on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(Probe), cx);
+            }))
+            .child(sized("confirm").on_click(move |_, window, cx| {
+                // Like a picker confirming once its matching ends: the confirm runs later, in a
+                // task, after the click's call has returned.
+                let matching = confirms.borrow().matching.clone();
+                let confirms = confirms.clone();
+                window
+                    .spawn(cx, async move |cx| {
+                        if let Some(matching) = matching {
+                            matching.recv().await.ok();
+                        }
+                        cx.update(|window, cx| {
+                            confirms
+                                .borrow_mut()
+                                .confirmed
+                                .push(PersonAtKeyboard::from_action(window, cx).is_refused());
+                        })
+                        .ok();
+                    })
+                    .detach();
+            }))
             .on_key_down(move |event: &KeyDownEvent, _, _| {
                 let keystroke = &event.keystroke;
                 seen.borrow_mut().keys.push(
@@ -80,7 +149,11 @@ pub(crate) fn open_probe(cx: &mut TestAppContext) -> (AnyWindowHandle, Rc<RefCel
         |window, cx| {
             let focus = cx.focus_handle();
             window.focus(&focus, cx);
-            ProbeView { seen, focus }
+            ProbeView {
+                seen,
+                focus,
+                panes: [cx.focus_handle(), cx.focus_handle()],
+            }
         }
     });
     cx.run_until_parked();
@@ -103,6 +176,41 @@ async fn type_into(cx: &mut TestAppContext, window: AnyWindowHandle, text: &str)
     let outcome = cx.update(|cx| type_text(input, cx)).await;
     cx.run_until_parked();
     outcome
+}
+
+async fn click_at(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    (x, y): (f32, f32),
+) -> ToolOutcome {
+    let input = json!({ "x": x, "y": y, "window": id(window) });
+    let outcome = cx.update(|cx| click(input, cx)).await;
+    cx.run_until_parked();
+    outcome
+}
+
+async fn scroll_at(
+    cx: &mut TestAppContext,
+    window: AnyWindowHandle,
+    (x, y): (f32, f32),
+    dy: f32,
+) -> ToolOutcome {
+    let input = json!({ "x": x, "y": y, "dx": 0, "dy": dy, "window": id(window) });
+    let outcome = cx.update(|cx| scroll(input, cx)).await;
+    cx.run_until_parked();
+    outcome
+}
+
+/// Which of the probe window's panes has focus, if either does.
+fn focused_pane(cx: &mut TestAppContext, window: AnyWindowHandle) -> Option<usize> {
+    cx.update_window(window, |root, window, cx| {
+        let view = root.downcast::<ProbeView>().unwrap();
+        view.read(cx)
+            .panes
+            .iter()
+            .position(|pane| pane.is_focused(window))
+    })
+    .unwrap()
 }
 
 fn marked(cx: &mut TestAppContext, window: AnyWindowHandle) -> bool {
@@ -148,6 +256,7 @@ async fn with_nothing_focused_keys_are_dispatched_as_a_person_s_would_be(cx: &mu
         .add_window(|_, cx| ProbeView {
             seen: Rc::default(),
             focus: cx.focus_handle(),
+            panes: [cx.focus_handle(), cx.focus_handle()],
         })
         .into();
     cx.run_until_parked();
@@ -299,6 +408,213 @@ async fn the_default_window_is_the_active_one_else_the_first(cx: &mut TestAppCon
     assert_eq!(text_of(&outcome), "typed 1 characters");
     assert_eq!(seen.borrow().keys, vec!["x"]);
     assert!(marked(cx, window));
+}
+
+#[gpui::test]
+async fn a_click_focuses_the_pane_under_it(cx: &mut TestAppContext) {
+    let (window, seen) = open_probe(cx);
+    assert_eq!(focused_pane(cx, window), None);
+
+    let outcome = click_at(cx, window, cell(1)).await;
+    assert_eq!(text_of(&outcome), "clicked at (150, 50)");
+    assert_eq!(focused_pane(cx, window), Some(1));
+    assert_eq!(seen.borrow().mouse, vec!["down 150 1", "up 150 1"]);
+
+    click_at(cx, window, cell(0)).await.unwrap();
+    assert_eq!(focused_pane(cx, window), Some(0));
+}
+
+#[gpui::test]
+async fn a_double_click_counts_its_clicks_and_another_button_can_be_named(cx: &mut TestAppContext) {
+    let (window, seen) = open_probe(cx);
+    let (x, y) = cell(0);
+    let input = json!({ "x": x, "y": y, "count": 2, "button": "right", "window": id(window) });
+    cx.update(|cx| click(input, cx)).await.unwrap();
+    assert_eq!(
+        seen.borrow().mouse,
+        vec!["down 50 1", "up 50 1", "down 50 2", "up 50 2"]
+    );
+}
+
+#[gpui::test]
+async fn a_button_s_click_handler_dispatching_an_action_gets_a_refused_marker(
+    cx: &mut TestAppContext,
+) {
+    let (window, seen) = open_probe(cx);
+    click_at(cx, window, cell(2)).await.unwrap();
+    assert_eq!(
+        seen.borrow().probes,
+        vec![(true, true)],
+        "the deferred action ran inside the guard"
+    );
+    assert!(!AgentInput::active());
+}
+
+#[gpui::test]
+async fn a_click_whose_confirm_waits_for_matching_gets_a_refused_marker_when_it_ends(
+    cx: &mut TestAppContext,
+) {
+    let (window, seen) = open_probe(cx);
+    let (open, matching) = smol::channel::bounded::<()>(1);
+    seen.borrow_mut().matching = Some(matching);
+
+    click_at(cx, window, cell(3)).await.unwrap();
+    assert!(
+        seen.borrow().confirmed.is_empty(),
+        "the confirm waits for its matching"
+    );
+    assert!(!AgentInput::active(), "the call and its guard are over");
+
+    open.send(()).await.unwrap();
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().confirmed, vec![true]);
+}
+
+#[gpui::test]
+async fn a_scroll_moves_an_editor_under_the_point(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        workspace::AppState::test(cx);
+        editor::init(cx);
+    });
+    let text = (0..200)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let editor: Entity<Editor> = cx
+        .add_window(|window, cx| {
+            let mut editor = Editor::multi_line(window, cx);
+            editor.set_text(text, window, cx);
+            editor
+        })
+        .root(cx)
+        .unwrap();
+    let window = cx.update(|cx| cx.windows()[0]);
+    cx.run_until_parked();
+    let before = editor.update(cx, |editor, cx| editor.scroll_position(cx));
+
+    // A negative `dy` scrolls down, as a wheel turned toward the person.
+    let outcome = scroll_at(cx, window, (50., 50.), -10.).await;
+    assert_eq!(text_of(&outcome), "scrolled at (50, 50)");
+    let after = editor.update(cx, |editor, cx| editor.scroll_position(cx));
+    assert!(
+        after.y > before.y,
+        "the editor scrolled down: {before:?} {after:?}"
+    );
+    assert!(marked(cx, window));
+}
+
+#[gpui::test]
+async fn a_window_is_marked_only_from_its_first_click_or_scroll(cx: &mut TestAppContext) {
+    let (clicked, _) = open_probe(cx);
+    let (scrolled, _) = open_probe(cx);
+    assert!(!marked(cx, clicked));
+    assert!(!refused(cx, clicked));
+    assert!(!marked(cx, scrolled));
+
+    click_at(cx, clicked, cell(0)).await.unwrap();
+    assert!(marked(cx, clicked));
+    assert!(!marked(cx, scrolled), "another window keeps no mark");
+
+    scroll_at(cx, scrolled, cell(0), 1.).await.unwrap();
+    assert!(marked(cx, scrolled));
+}
+
+#[gpui::test]
+async fn a_closed_window_is_not_found_by_click_or_scroll(cx: &mut TestAppContext) {
+    let (closed, _) = open_probe(cx);
+    cx.update_window(closed, |_, window, _| window.remove_window())
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        click_at(cx, closed, cell(0)).await,
+        Err(WINDOW_NOT_FOUND.to_string())
+    );
+    assert_eq!(
+        scroll_at(cx, closed, cell(0), 1.).await,
+        Err(WINDOW_NOT_FOUND.to_string())
+    );
+}
+
+#[gpui::test]
+async fn the_mark_of_a_click_or_scroll_lasts_until_a_person_presses_a_key(cx: &mut TestAppContext) {
+    let (window, seen) = open_probe(cx);
+    for scrolls in [false, true] {
+        if scrolls {
+            scroll_at(cx, window, cell(0), 1.).await.unwrap();
+        } else {
+            click_at(cx, window, cell(0)).await.unwrap();
+        }
+        assert!(!AgentInput::active(), "the guard was dropped");
+        assert!(refused(cx, window), "the mark is still set");
+
+        // A mouse move from the platform is not a person pressing anything.
+        cx.simulate_platform_input(window, PlatformInput::MouseMove(MouseMoveEvent::default()));
+        assert!(refused(cx, window));
+
+        person_presses_a_key(cx, window);
+        assert!(!refused(cx, window));
+    }
+    // A person's click on the probe button is a person's action.
+    let position = gpui::point(px(cell(2).0), px(cell(2).1));
+    cx.simulate_platform_input(
+        window,
+        PlatformInput::MouseDown(MouseDownEvent {
+            position,
+            click_count: 1,
+            ..MouseDownEvent::default()
+        }),
+    );
+    cx.simulate_platform_input(
+        window,
+        PlatformInput::MouseUp(MouseUpEvent {
+            position,
+            click_count: 1,
+            ..MouseUpEvent::default()
+        }),
+    );
+    cx.run_until_parked();
+    assert_eq!(seen.borrow().probes.last(), Some(&(false, false)));
+}
+
+#[gpui::test]
+async fn bad_points_buttons_and_counts_send_nothing_and_mark_nothing(cx: &mut TestAppContext) {
+    let (window, seen) = open_probe(cx);
+    let (width, height) = cx
+        .update_window(window, |_, window, _| {
+            let size = window.viewport_size();
+            (f32::from(size.width), f32::from(size.height))
+        })
+        .unwrap();
+    let (x, y) = cell(0);
+    let calls = [
+        (json!({ "x": -1, "y": y }), "outside the window"),
+        (json!({ "x": x, "y": -0.5 }), "outside the window"),
+        (json!({ "x": width, "y": y }), "outside the window"),
+        (json!({ "x": x, "y": height + 10. }), "outside the window"),
+        (
+            json!({ "x": x, "y": y, "button": "back" }),
+            "`back` is not a mouse button",
+        ),
+        (json!({ "x": x, "y": y, "count": 0 }), "at least 1"),
+        (
+            json!({ "x": x, "y": y, "count": 4 }),
+            "count 4 is more than 3",
+        ),
+        (json!({ "x": "left", "y": y }), "invalid arguments"),
+    ];
+    for (mut input, expected) in calls {
+        input["window"] = json!(id(window));
+        let error = cx.update(|cx| click(input, cx)).await.unwrap_err();
+        assert!(error.contains(expected), "{error}");
+    }
+    for (x, y) in [(-1., y), (x, height)] {
+        let input = json!({ "x": x, "y": y, "dx": 0, "dy": 1, "window": id(window) });
+        let error = cx.update(|cx| scroll(input, cx)).await.unwrap_err();
+        assert!(error.contains("outside the window"), "{error}");
+    }
+    cx.run_until_parked();
+    assert!(seen.borrow().mouse.is_empty(), "nothing was sent");
+    assert!(!marked(cx, window), "nothing was marked");
 }
 
 #[test]

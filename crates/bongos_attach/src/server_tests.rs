@@ -747,3 +747,71 @@ async fn attach_input_calls_type_into_the_window_and_the_log_holds_the_text(
     assert!(logged.contains(&json!("bbbb")), "{logged:?}");
     env.server.update(cx, |server, cx| server.detach(cx));
 }
+
+#[gpui::test]
+async fn attach_two_agents_clicks_on_one_window_are_served_whole_one_after_the_other(
+    cx: &mut TestAppContext,
+) {
+    let (_temp, base) = short_temp();
+    let (queued, queue) = smol::channel::unbounded();
+    let env = Env::start_with(cx, test_options(&base, OWN), Some(queued));
+    env.server
+        .update(cx, |server, _| crate::input::register(server));
+    let (window, seen) = crate::input::tests::open_probe(cx);
+    let window_id = window.window_id().as_u64();
+    let socket = env.socket(cx);
+    let token = env.token(cx);
+
+    // Two agents each double-click a different pane at once; every call's presses and releases
+    // arrive together, never mixed with the other's.
+    let points = [crate::input::tests::cell(0), crate::input::tests::cell(1)];
+    let clients = off_thread(move || {
+        let mut clients = Vec::new();
+        for (id, (x, y)) in [1, 2].into_iter().zip(points) {
+            let mut client = Client::connect(&socket, &token).unwrap();
+            client.initialize();
+            client.send_call(
+                id,
+                "attach_click",
+                json!({ "x": x, "y": y, "count": 2, "window": window_id }),
+            );
+            clients.push(client);
+        }
+        clients
+    })
+    .await;
+    queue.recv().await.unwrap();
+    queue.recv().await.unwrap();
+    let answers = off_thread(move || {
+        clients
+            .into_iter()
+            .map(|mut client| client.receive().unwrap())
+            .collect::<Vec<_>>()
+    })
+    .await;
+    assert_eq!(
+        answers[0]["result"]["content"][0]["text"], "clicked at (50, 50)",
+        "{answers:?}"
+    );
+    assert_eq!(
+        answers[1]["result"]["content"][0]["text"], "clicked at (150, 50)",
+        "{answers:?}"
+    );
+    cx.run_until_parked();
+    let double_click = |x: u32| {
+        vec![
+            format!("down {x} 1"),
+            format!("up {x} 1"),
+            format!("down {x} 2"),
+            format!("up {x} 2"),
+        ]
+    };
+    let seen = seen.borrow().mouse.clone();
+    let first_then_second = [double_click(50), double_click(150)].concat();
+    let second_then_first = [double_click(150), double_click(50)].concat();
+    assert!(
+        seen == first_then_second || seen == second_then_first,
+        "{seen:?}"
+    );
+    env.server.update(cx, |server, cx| server.detach(cx));
+}
