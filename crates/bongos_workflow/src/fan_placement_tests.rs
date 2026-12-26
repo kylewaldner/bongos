@@ -1146,6 +1146,7 @@ fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: Default::default(),
+        files: Default::default(),
     };
     assert!(matches!(
         fan::request(None, request),

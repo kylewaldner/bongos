@@ -327,6 +327,7 @@ fn request() -> FanRequest {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     }
 }
 
