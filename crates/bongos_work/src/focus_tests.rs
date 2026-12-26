@@ -737,3 +737,19 @@ async fn unfocus_returns_both_windows(cx: &mut TestAppContext) {
     wait_until(cx, "window one home", |cx| one.active(cx) == one.home).await;
     assert_eq!(one.focused(cx), None);
 }
+
+#[gpui::test]
+async fn view_seam_without_a_landing_hook_focus_is_as_it_was(cx: &mut TestAppContext) {
+    let (_harness, cx) = crate::command_tests::harness(cx, true, true).await;
+    cx.update(|_, cx| {
+        cx.set_global(AppDatabase::test_new());
+        crate::focus::init(cx);
+        assert!(crate::focus::project_landing(cx).is_none());
+        let focus = Focus::global(cx).unwrap();
+        focus.update(cx, |focus, cx| focus.set(Some("l1".to_string()), cx));
+        assert_eq!(focus.read(cx).task_id(), Some("l1"));
+        assert!(crate::focus::project_landing(cx).is_none());
+        crate::focus::set_project_landing(cx, std::rc::Rc::new(|_, _, _| {}));
+        assert!(crate::focus::project_landing(cx).is_some());
+    });
+}
