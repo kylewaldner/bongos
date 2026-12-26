@@ -229,6 +229,62 @@ The command `shell environment: show` opens a read-only buffer with the shell in
 setting, the status (waiting, ready, off or failed), the extra folders (one that is missing is marked)
 and every folder of `PATH`, one per line. It has no key binding in any keymap.
 
+## Terminal
+
+A terminal is a buffer in the center, like a file. `terminal: open` starts a shell in the primary
+repository of the focused task's project (else the first project folder of the window); the others
+choose the folder:
+
+| Command | Keys (Emacs) | Starts the shell in |
+| --- | --- | --- |
+| `terminal: open` | `C-c t t` | the project's primary repository |
+| `terminal: open in worktree` | `C-c t w` | the focused task's worktree |
+| `terminal: open in directory` | `C-c t d` | a folder read in the minibuffer |
+| `terminal: open at home` | `C-c t ~` | the home directory (the buffer belongs to no project) |
+
+With shell integration on, bongos keeps the commands a terminal ran and their output in memory, and
+three sets of commands read them. Each works on the focused terminal, else the first terminal of the
+active pane:
+
+- `terminal: output to kill ring stdout`, `... stderr`, `... both` (`C-c t o`, `C-c t e`, `C-c t b`)
+  push the last command's output onto the kill ring; yank it with `C-y`.
+- `terminal: output to scratch stdout`, `... stderr`, `... both` (`C-c t O`, `C-c t E`, `C-c t B`)
+  put it in a new scratch buffer.
+- `terminal: history` (`C-c t h`) lists the commands, newest first. Pick one or more (`M-m` marks),
+  then a stream, then a destination: a new scratch buffer, an open scratch buffer or the kill ring.
+- `terminal: clear captured output` (`C-c t k`) forgets every captured command of the terminal.
+
+Under Vim the same keys are `space t t` and so on; under VS Code they are `ctrl-k b t t` (`cmd-k b`
+on macOS); see `docs/keybindings.md`. The terminal's own keys are unchanged: `C-c` inside a terminal
+goes to the shell, and no key of the terminal context is bound to these commands. A prefix argument
+on an open command asks for the position in the minibuffer, once.
+
+Settings (`terminal` in `settings.json`):
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `shell_integration` | `true` | Start bash, zsh and fish with a script that marks each prompt, command and result. Off starts shells untouched, and the output commands then find nothing. A change applies to terminals opened afterwards. |
+| `default_position` | `"right_side_column"` | Where a new terminal opens: `bottom`, `right_side_column`, `left_side_column`, `right_side_full`, `left_side_full` or `full_screen`. |
+| `home_directory` | `null` | The folder `terminal: open at home` starts in; unset uses the platform's home. It is only the start folder: the shell's own `$HOME` is not set. |
+
+Supported shells are bash, zsh and fish. The stream commands differ by shell:
+
+- bash 4.1 or newer keeps standard error apart, so `stdout` and `stderr` give each stream alone.
+- zsh stays on the fallback: both streams arrive as one, so `stdout` and `stderr` are not offered and
+  only `both` works (the history asks for `both` when any picked command is not separable).
+- fish and bash before 4.1 are on the same fallback as zsh.
+
+Limits are fixed, not settings: 10 MiB kept per command (the first 5 MiB and the last 5 MiB, with a
+line `... output cut here, N lines omitted ...` between), 100 MiB across a terminal and 200 commands
+(the oldest go first). A full-screen program (an editor, `less`) is not captured as text. Carriage
+returns and backspaces are applied and escape sequences dropped, so a progress bar gives its last state.
+
+Privacy: captured output lives in memory only. It is never written to disk or to a log, the kill ring
+entry is never saved with the session, and the scratch buffer is discardable, so no session stores
+the text. A crash loses it. Each terminal's marks carry a secret that is not in the environment
+of the programs the shell runs, so a program cannot forge a command. Set `shell_integration` to
+`false` to capture nothing.
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of
