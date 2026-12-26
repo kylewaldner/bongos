@@ -183,7 +183,7 @@ pub mod project {
             Unarchive,
             /// Picks a project and opens its directory as a folder in this workspace.
             OpenFolder,
-            /// Picks a project and focuses its top group, like `task: focus`.
+            /// Picks a project and shows its view, like `project: open`.
             Focus,
             /// Asks for a name, makes a working copy of the project repository from the
             /// verified commit and opens it in a new window.

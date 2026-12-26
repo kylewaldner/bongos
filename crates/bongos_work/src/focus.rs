@@ -1,6 +1,6 @@
-//! `task: focus`, `task: unfocus` and `project: focus` (D21): the window switches to the focused
-//! task's worktree, or to its directory for a group or a leaf with no worktree, without saving or
-//! closing anything. The workspace left behind stays alive in the same window (a `MultiWorkspace`)
+//! `task: focus` and `task: unfocus` (D21): the window switches to the focused task's worktree, or
+//! to its directory for a group or a leaf with no worktree, without saving or closing anything. A
+//! project's top task lands on the project's view instead, through the [`ProjectLandingHook`]. The workspace left behind stays alive in the same window (a `MultiWorkspace`)
 //! with its unsaved buffers, and focusing back reactivates it.
 //!
 //! The window's project is never replaced: that path runs `Workspace::prepare_to_close`, which
@@ -23,8 +23,8 @@ use gpui::{
 use util::ResultExt as _;
 use workspace::{MultiWorkspace, OpenMode, PathList, SessionProjects, Workspace};
 
-use crate::actions::{project, task};
-use crate::commands::{ready, show_toast, task_choices, with_project};
+use crate::actions::task;
+use crate::commands::{ready, show_toast, task_choices};
 use crate::worktrees::expand_home;
 use crate::{WorkStore, WorkStoreEvent, modals};
 
@@ -35,13 +35,13 @@ pub const FOCUS_KEY: &str = "focus";
 pub fn register(workspace: &mut Workspace) {
     workspace
         .register_action(|w, _: &task::Focus, window, cx| focus(w, window, cx))
-        .register_action(|w, _: &task::Unfocus, window, cx| unfocus(w, window, cx))
-        .register_action(|w, _: &project::Focus, window, cx| focus_project(w, window, cx));
+        .register_action(|w, _: &task::Unfocus, window, cx| unfocus(w, window, cx));
 }
 
-/// What focusing a project would do instead of switching to its top task. Nothing installs one
-/// yet, and [`focus_task_then`] does not consult it.
-pub type ProjectLandingHook = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+/// What focusing a project's top task shows instead of switching the window to its directory:
+/// called with the project's slug and the workspace focus ran in. While one is installed,
+/// [`focus_task_then`] records the focus and calls it, and opens no workspace.
+pub type ProjectLandingHook = Rc<dyn Fn(&str, &Entity<Workspace>, &mut Window, &mut App)>;
 
 struct GlobalProjectLanding(ProjectLandingHook);
 
@@ -185,6 +185,12 @@ impl Focus {
         self.set(Some(id), cx);
     }
 
+    /// How many windows focus switched, for tests.
+    #[cfg(test)]
+    pub(crate) fn switched_windows(&self) -> usize {
+        self.switched.len()
+    }
+
     /// Remembers `prior` as what `window` showed before focus switched it, unless it is known.
     fn switched(&mut self, window: WindowHandle<MultiWorkspace>, prior: WeakEntity<Workspace>) {
         if !self.switched.iter().any(|(known, _)| *known == window) {
@@ -277,9 +283,41 @@ pub fn target(tree: &WorkTree, id: &str) -> Result<Target, String> {
 /// Whether `id` is a project's top task: focusing a project focuses this task, and a chat on it is
 /// a project chat.
 pub fn is_project_top(tree: &WorkTree, id: &str) -> bool {
+    project_top_slug(tree, id).is_some()
+}
+
+/// The slug of the project whose top task is `id`.
+fn project_top_slug<'a>(tree: &'a WorkTree, id: &str) -> Option<&'a str> {
     tree.projects
         .iter()
-        .any(|project| project.task.id() == Some(id))
+        .find(|project| project.task.id() == Some(id))
+        .map(|project| project.slug.as_str())
+}
+
+/// Focuses the project top `id` in place: records the focus, shows what `land` shows for `slug`
+/// in this window, then runs `after` here. No workspace opens and no other window follows; what
+/// `task: unfocus` returns to is left as it was.
+fn land_on_project(
+    id: &str,
+    slug: String,
+    land: ProjectLandingHook,
+    after: Option<AfterFocus>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    if let Some(focus) = Focus::global(cx) {
+        focus.update(cx, |focus, cx| focus.set(Some(id.to_string()), cx));
+    }
+    if let Some(store) = WorkStore::global(cx) {
+        store.update(cx, |store, cx| store.refresh_rebase(cx));
+    }
+    let workspace = cx.entity();
+    window.defer(cx, move |window, cx| {
+        land(&slug, &workspace, window, cx);
+        if let Some(after) = after {
+            workspace.update(cx, |workspace, cx| after(workspace, window, cx));
+        }
+    });
 }
 
 fn focus(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
@@ -310,37 +348,13 @@ fn focus(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Worksp
     );
 }
 
-fn focus_project(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    with_project(
-        workspace,
-        window,
-        cx,
-        "Focus which project?",
-        "There is no project",
-        |_| true,
-        Box::new(|slug, workspace, window, cx| {
-            let Some(tree) = ready(workspace, cx) else {
-                return;
-            };
-            let id = tree
-                .projects
-                .iter()
-                .find(|project| project.slug == slug)
-                .and_then(|project| project.task.id().map(str::to_string));
-            match id {
-                Some(id) => focus_task(&id, workspace, window, cx),
-                None => show_toast(workspace, format!("{slug} has no task.toml"), cx),
-            }
-        }),
-    );
-}
-
 /// What runs in the workspace focus switched to, once it is active.
 pub(crate) type AfterFocus =
     Box<dyn FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static>;
 
 /// Focuses the task `id`: switches the window to its [`target`], and records the focus once that
-/// has worked (a failed open leaves the focus as it was).
+/// has worked (a failed open leaves the focus as it was). A project's top task, while a
+/// [`ProjectLandingHook`] is installed, lands on what the hook shows instead and opens nothing.
 pub fn focus_task(
     id: &str,
     workspace: &mut Workspace,
@@ -361,6 +375,12 @@ pub(crate) fn focus_task_then(
     let Some(tree) = ready(workspace, cx) else {
         return;
     };
+    if let Some(slug) = project_top_slug(&tree, id)
+        && let Some(land) = project_landing(cx)
+    {
+        land_on_project(id, slug.to_string(), land, after, window, cx);
+        return;
+    }
     let Target { path, note } = match target(&tree, id) {
         Ok(target) => target,
         Err(message) => {

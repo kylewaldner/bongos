@@ -437,9 +437,7 @@ async fn without_the_sidebar_or_folders_the_workspace_left_keeps_its_untitled_bu
 }
 
 #[gpui::test]
-async fn a_group_a_leaf_without_a_worktree_and_a_project_focus_their_directories(
-    cx: &mut TestAppContext,
-) {
+async fn a_group_and_a_leaf_without_a_worktree_focus_their_directories(cx: &mut TestAppContext) {
     let (window, cx) = window(cx, true, true).await;
     let phase = task_dir(&window.root, &["phase"]);
     window.focus(cx, "task::Focus", "phase", &phase).await;
@@ -452,14 +450,127 @@ async fn a_group_a_leaf_without_a_worktree_and_a_project_focus_their_directories
         window.status(cx).as_deref(),
         Some("invoicing > phase > alpha [implement] pr-ship")
     );
+    assert!(window.workspaces(cx).contains(&window.home));
+}
 
-    let project = task_dir(&window.root, &[]);
-    window
-        .focus(cx, "project::Focus", "invoicing", &project)
-        .await;
+/// The slugs the installed landing hook was called with.
+type Landed = std::rc::Rc<std::cell::RefCell<Vec<String>>>;
+
+/// Installs a landing hook that records the slug it lands on.
+fn install_landing(cx: &mut VisualTestContext) -> Landed {
+    let landed = Landed::default();
+    let seen = landed.clone();
+    cx.update(|_, cx| {
+        focus::set_project_landing(
+            cx,
+            std::rc::Rc::new(move |slug, _, _, _| seen.borrow_mut().push(slug.to_string())),
+        )
+    });
+    landed
+}
+
+#[gpui::test]
+async fn focusing_a_project_top_lands_on_the_hook_and_opens_no_workspace(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    let landed = install_landing(cx);
+    let (editor, buffer) = dirty_main(&window, cx).await;
+
+    window.run(cx, "task::Focus", &["Invoicing"]).await;
+    wait_until(cx, "the landing", |_| !landed.borrow().is_empty()).await;
+    assert_eq!(*landed.borrow(), ["invoicing"]);
     assert_eq!(window.focused(cx).as_deref(), Some("g1"));
     assert_eq!(window.status(cx).as_deref(), Some("invoicing"));
-    assert!(window.workspaces(cx).contains(&window.home));
+    wait_until(cx, "the focus to be written", |cx| {
+        window.persisted(cx).as_deref() == Some("\"g1\"")
+    })
+    .await;
+    // The window stays where it was: the bare project directory never opens.
+    assert_eq!(window.active(cx), window.home);
+    assert_eq!(window.workspaces(cx), std::slice::from_ref(&window.home));
+    assert_eq!(window.roots(cx), [PathBuf::from("/code")]);
+    assert_unsaved_and_alive(&window, &editor, &buffer, cx).await;
+}
+
+#[gpui::test]
+async fn a_leaf_focus_still_opens_its_worktree_with_a_landing_hook(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    let landed = install_landing(cx);
+    let (editor, buffer) = dirty_main(&window, cx).await;
+
+    window
+        .focus(cx, "task::Focus", "backfill", &window.worktree.clone())
+        .await;
+    assert_ne!(window.active(cx), window.home);
+    assert_eq!(window.focused(cx).as_deref(), Some("l1"));
+    assert!(landed.borrow().is_empty(), "a leaf never lands on the hook");
+    assert_unsaved_and_alive(&window, &editor, &buffer, cx).await;
+
+    // A group that is not a project top still focuses its directory.
+    let phase = task_dir(&window.root, &["phase"]);
+    window.focus(cx, "task::Focus", "phase", &phase).await;
+    assert!(landed.borrow().is_empty());
+}
+
+#[gpui::test]
+async fn a_project_focus_after_runs_in_the_current_workspace(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    let landed = install_landing(cx);
+    let ran_in = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let seen = ran_in.clone();
+    let home = window.home.clone();
+    home.update_in(cx, |workspace, window, cx| {
+        focus::focus_task_then(
+            "g1",
+            Some(Box::new(move |_, _, cx| {
+                *seen.borrow_mut() = Some(cx.entity());
+            })),
+            workspace,
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    assert_eq!(*landed.borrow(), ["invoicing"]);
+    assert_eq!(ran_in.borrow().as_ref(), Some(&window.home));
+    assert_eq!(window.workspaces(cx), std::slice::from_ref(&window.home));
+}
+
+#[gpui::test]
+async fn a_persisted_project_focus_is_restored_without_opening_anything(cx: &mut TestAppContext) {
+    let (window, cx) = window(cx, true, true).await;
+    let landed = install_landing(cx);
+    let db = cx.update(|_, cx| KeyValueStore::global(cx));
+    db.scoped(KVP_NAMESPACE)
+        .write(FOCUS_KEY.to_string(), "\"g1\"".to_string())
+        .await
+        .unwrap();
+    cx.update(|_, cx| focus::init(cx));
+    cx.run_until_parked();
+    assert_eq!(window.focused(cx).as_deref(), Some("g1"));
+    assert!(landed.borrow().is_empty(), "a restored focus shows nothing");
+    assert_eq!(window.workspaces(cx), std::slice::from_ref(&window.home));
+}
+
+#[gpui::test]
+async fn a_project_focus_from_one_window_leaves_the_other_with_the_session_on(
+    cx: &mut TestAppContext,
+) {
+    let (one, cx) = window(cx, true, true).await;
+    let landed = install_landing(cx);
+    cx.update(|_, cx| SessionProjects::set_enabled(true, cx))
+        .unwrap();
+    let (two, mut cx2) = second_window(&one, cx).await;
+
+    two.run(&mut cx2, "task::Focus", &["Invoicing"]).await;
+    wait_until(&mut cx2, "the landing", |_| !landed.borrow().is_empty()).await;
+    cx.run_until_parked();
+    assert_eq!(landed.borrow().len(), 1, "only the focusing window lands");
+    assert_eq!(two.workspaces(&mut cx2), std::slice::from_ref(&two.home));
+    assert_eq!(one.active(cx), one.home);
+    assert_eq!(one.workspaces(cx), std::slice::from_ref(&one.home));
+    assert_eq!(one.roots(cx), [PathBuf::from("/code")]);
+    let switched = cx.update(|_, cx| Focus::global(cx).unwrap().read(cx).switched_windows());
+    assert_eq!(switched, 0, "no window was switched");
 }
 
 #[gpui::test]
@@ -521,15 +632,13 @@ async fn the_label_uses_the_slug_for_an_empty_goal(cx: &mut TestAppContext) {
 #[gpui::test]
 async fn the_label_of_a_group_has_no_stage(cx: &mut TestAppContext) {
     let (window, cx) = window(cx, true, true).await;
-    let project = task_dir(&window.root, &[]);
-    window
-        .focus(cx, "project::Focus", "invoicing", &project)
-        .await;
+    let phase = task_dir(&window.root, &["phase"]);
+    window.focus(cx, "task::Focus", "phase", &phase).await;
     assert_eq!(
         window.label(cx),
         Some(vec![
             ("task: ".to_string(), StatusTone::Muted),
-            ("Invoicing".to_string(), StatusTone::Text),
+            ("Phase".to_string(), StatusTone::Text),
         ])
     );
 }
@@ -627,13 +736,9 @@ async fn open_and_copy_commands_by_name(cx: &mut TestAppContext) {
     .await;
     assert_eq!(window.active(cx), home, "open worktree switches nothing");
 
-    // Every new action opens its picker while the store is on.
-    for name in [
-        "task::Focus",
-        "project::Focus",
-        "task::OpenWorktree",
-        "task::OpenPr",
-    ] {
+    // Every new action opens its picker while the store is on. `project::Focus` is the project
+    // view's `project::Open` picker, tested with that crate.
+    for name in ["task::Focus", "task::OpenWorktree", "task::OpenPr"] {
         dispatch(cx, name);
         assert!(window.picker(cx).is_some(), "{name} opened no picker");
         cx.dispatch_action(menu::Cancel);
@@ -749,7 +854,7 @@ async fn view_seam_without_a_landing_hook_focus_is_as_it_was(cx: &mut TestAppCon
         focus.update(cx, |focus, cx| focus.set(Some("l1".to_string()), cx));
         assert_eq!(focus.read(cx).task_id(), Some("l1"));
         assert!(crate::focus::project_landing(cx).is_none());
-        crate::focus::set_project_landing(cx, std::rc::Rc::new(|_, _, _| {}));
+        crate::focus::set_project_landing(cx, std::rc::Rc::new(|_, _, _, _| {}));
         assert!(crate::focus::project_landing(cx).is_some());
     });
 }

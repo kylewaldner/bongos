@@ -189,6 +189,14 @@
       "ctrl-k": "navigation::KillBuffer",
     },
   },
+  // The `project: open` picker (the `ProjectOpen` context of its session): closes it and shows the
+  // Projects list filtered by its text.
+  {
+    "context": "ProjectOpen > Editor",
+    "bindings": {
+      "ctrl-c ctrl-b": "projects_list::OpenFromPicker",
+    },
+  },
   {
     "context": "ChatList",
     "bindings": {

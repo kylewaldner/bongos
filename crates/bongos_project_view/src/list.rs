@@ -9,7 +9,7 @@ use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use bongos_minibuffer::{Candidate, Outcome, Session, SessionHandle, Source};
 use bongos_project_view_model::{ProjectRow, SystemClock, project_rows};
-use bongos_work::{ProjectRef, WorkStore, new_project_then, project, show_toast};
+use bongos_work::{ProjectRef, WorkStore, new_project_then, project, ready, show_toast};
 use bongos_work_model::commands::{
     self as work_commands, Context as WorkContext, Outcome as Command,
 };
@@ -41,6 +41,8 @@ const FILTER_HOST: &str = "projects_list_filter";
 const OPEN_HOST: &str = "project_open";
 
 const NO_PROJECTS: &str = "no projects";
+/// What `project: open` says when there is no project to pick.
+pub(crate) const NO_OPEN_PROJECTS: &str = "No projects";
 
 /// What every view of the list shares: whether archived projects show, and the name filter.
 #[derive(Default)]
@@ -487,7 +489,7 @@ pub fn projects_list_of(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Projec
 /// opened the picker.
 pub(crate) type OnPick = Rc<dyn Fn(&str, &Entity<Workspace>, &mut Window, &mut App)>;
 
-/// `project: open`: a picker over the open projects by name.
+/// `project: open` and `project: focus`: a picker over the open projects by name.
 pub(crate) fn open_picker(
     workspace: &mut Workspace,
     window: &mut Window,
@@ -510,6 +512,11 @@ pub(crate) fn open_picker_then(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let loaded = WorkStore::global(cx).is_some_and(|store| store.read(cx).snapshot().is_some());
+    if !loaded {
+        ready(workspace, cx);
+        return;
+    }
     let candidates: Vec<Candidate> = {
         let model = ProjectsListModel::default();
         current_rows(&model, cx)
@@ -517,6 +524,12 @@ pub(crate) fn open_picker_then(
             .map(|row| Candidate::new(row.name, row.slug))
             .collect()
     };
+    if candidates.is_empty() {
+        window.defer(cx, |window, cx| {
+            bongos_minibuffer::message(window, cx, NO_OPEN_PROJECTS)
+        });
+        return;
+    }
     let target = cx.entity();
     let session = Session::completing_read(OPEN_HOST, prompt)
         .source(Source::Fixed(candidates))
@@ -564,6 +577,9 @@ pub(crate) fn register(workspace: &mut Workspace) {
             });
         })
         .register_action(|workspace, _: &project::Open, window, cx| {
+            open_picker(workspace, window, cx)
+        })
+        .register_action(|workspace, _: &project::Focus, window, cx| {
             open_picker(workspace, window, cx)
         })
         .register_action(|_, _: &OpenFromPicker, window, cx| open_from_picker(window, cx));

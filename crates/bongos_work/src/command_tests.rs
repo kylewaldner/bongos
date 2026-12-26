@@ -784,7 +784,12 @@ async fn while_disabled_the_actions_are_hidden_and_refuse(cx: &mut TestAppContex
     };
     assert!(hidden(cx).iter().all(|hidden| *hidden), "hidden while off");
 
-    for name in names.iter().copied() {
+    // `project::Focus` is handled by the project view, which this crate does not register.
+    for name in names
+        .iter()
+        .copied()
+        .filter(|name| *name != "project::Focus")
+    {
         harness.clear_toasts(cx);
         dispatch(cx, name);
         assert!(harness.picker(cx).is_none(), "{name} opened a picker");

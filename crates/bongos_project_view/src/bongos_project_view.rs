@@ -20,6 +20,8 @@ pub use list::{
 pub use model::ProjectViewModel;
 pub use view::{PROJECT_VIEW_MODE, ProjectView, open_project_view, project_view_of};
 
+use std::rc::Rc;
+
 use gpui::{App, actions};
 use workspace::Workspace;
 
@@ -90,11 +92,16 @@ pub mod projects_list {
     );
 }
 
-/// Registers the project view's commands in every workspace, and names the title of a workspace
-/// on a repository checkout or a task worktree.
+/// Registers the project view's commands in every workspace, makes focusing a project's top
+/// task land on the project's view, and names the title of a workspace on a repository checkout
+/// or a task worktree.
 pub fn init(cx: &mut App) {
     view::register_task_at_point(cx);
     code::install_title_hook(cx);
+    bongos_work::set_project_landing(
+        cx,
+        Rc::new(|slug, workspace, window, cx| open_project_view(slug, workspace, window, cx)),
+    );
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         view::register(workspace);
         list::register(workspace);
