@@ -313,6 +313,7 @@ fn one_read() -> bongos_hosted::dispatch::Records {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),

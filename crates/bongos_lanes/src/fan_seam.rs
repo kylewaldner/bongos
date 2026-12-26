@@ -52,7 +52,7 @@ use bongos_hosted::fan::{
 use bongos_hosted::finish::class_word;
 use bongos_hosted_model::budget::derive;
 use bongos_hosted_model::dispatch::WorkClass;
-use bongos_hosted_model::fan::{IndexState, request_id_with_nodes};
+use bongos_hosted_model::fan::{IndexState, request_id_with_sides};
 use bongos_hosted_model::note::EndClass;
 use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::{HostedSettings, WaitPolicy};
@@ -913,20 +913,24 @@ impl RunWorker<'_> {
         };
         // The same request still being ended (canceled, its refs deleted) would lose a new
         // placement to that end.
-        let id = request_id_with_nodes(
+        // Side nodes are hashed only when the fan has some, so a fan without sides keeps the
+        // id it always had.
+        let id = request_id_with_sides(
             &spec.run,
             spec.attempt,
             &spec.fan.to_string(),
             &spec.node,
             &head,
             &nodes,
+            &spec.sides,
         );
         if self.ending.contains(&id) {
             return self.config.not_placed(format!(
                 "request {id} of an earlier placement is still being ended"
             ));
         }
-        if spec.items.is_empty() {
+        // A side is one more branch job, so a fan of sides alone is placed like one with items.
+        if spec.items.is_empty() && spec.sides.is_empty() {
             return Placed::Kept("no items".to_string());
         }
         let run_branch = spec.branch.clone();
@@ -955,6 +959,8 @@ impl RunWorker<'_> {
                 .and_then(|value| value.as_str().map(str::to_string))
                 .unwrap_or_default(),
             nodes,
+            // Each side node runs one more index, after the items', on its own branch job.
+            sides: spec.sides.clone(),
             task: Some(spec.task_id.clone()).filter(|task| !task.is_empty()),
             results: spec.results.clone(),
             branch: spec.task_branch.clone(),
@@ -1252,9 +1258,14 @@ impl RunWorker<'_> {
                     .get(index as usize)
                     .copied()
                     .unwrap_or(IndexState::Requested);
+                // A side index has no item: its row names its side node.
+                let side = (index as usize)
+                    .checked_sub(fan.items.len())
+                    .and_then(|side| view.sides.get(side))
+                    .map(|node| Value::String(node.clone()));
                 index_progress(
                     index,
-                    fan.items.get(index as usize),
+                    fan.items.get(index as usize).or(side.as_ref()),
                     state,
                     self.ended.get(&(id.to_string(), index)).copied(),
                     jobs.get(&index),

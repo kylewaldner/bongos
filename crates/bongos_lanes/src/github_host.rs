@@ -679,13 +679,16 @@ pub(crate) fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
 }
 
 /// The settings that shape the plan [`load`] builds, read together from `github_lanes`: the job
-/// budget and the warm setup. Both are on when no settings are registered, as the default has it.
+/// budget, the warm setup and the cache limits. All are on when no settings are registered, as the
+/// default has it.
 #[derive(Clone, Copy, Debug)]
 pub struct PlanSettings {
     /// `github_lanes.job_budget`.
     pub budget: bool,
     /// `github_lanes.warm_setup`.
     pub warm_setup: bool,
+    /// `github_lanes.cache_limits`.
+    pub cache_limits: bool,
 }
 
 /// The plan settings now in `cx`.
@@ -694,6 +697,7 @@ pub fn plan_settings(cx: &App) -> PlanSettings {
     PlanSettings {
         budget: settings.is_none_or(|settings| settings.job_budget),
         warm_setup: settings.is_none_or(|settings| settings.warm_setup),
+        cache_limits: settings.is_none_or(|settings| settings.cache_limits),
     }
 }
 
@@ -5608,7 +5612,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
-/// `github cache-key`, `cache-budget`, `cache-prune` and `cache-place`: what the keys of a profile's keyed caches are read from
+/// `github cache-key`, `cache-budget`, `cache-prune`, `cache-place` and `cache-fit`: what the keys of a profile's keyed caches are read from
 /// ([`bongos_hosted::cache_words::KeyRequest`]), taken from the plan. The calling process reads
 /// the tree with the warm repository's token and writes the step's output file from its own
 /// environment: this host may serve several steps and holds neither. A plan that does not load
@@ -5692,7 +5696,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             };
             return verify_job(repo, nonce, cx);
         }
-        "cache-key" | "cache-budget" | "cache-prune" | "cache-place" => {
+        "cache-key" | "cache-budget" | "cache-prune" | "cache-place" | "cache-fit" => {
             let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
                 return Task::ready(Err(anyhow!("github {verb} names no profile")));
             };
@@ -5758,7 +5762,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, release or clear-pause",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release or clear-pause",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;
@@ -5997,7 +6001,11 @@ pub async fn load_at(
     now: u64,
     alerts_record: Option<&bongos_hosted_model::alerts::AlertsRecord>,
 ) -> Result<Loaded> {
-    let PlanSettings { budget, warm_setup } = settings;
+    let PlanSettings {
+        budget,
+        warm_setup,
+        cache_limits,
+    } = settings;
     let commit = repo.shown_commit().await?.0;
     let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
     let hosted = match file_at(repo, &commit, &hosted_path).await? {
@@ -6029,7 +6037,8 @@ pub async fn load_at(
     let plan = HostedPlan::build_with_budget(&project, &hosted, &lanes, &profiles, budget)
         .map_err(PlanBuildError)?
         .with_push_branches(push_branches(&triggers_text_at(repo, &commit).await))
-        .with_warm_setup(warm_setup);
+        .with_warm_setup(warm_setup)
+        .with_cache_limits(cache_limits);
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo

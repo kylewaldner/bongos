@@ -73,6 +73,21 @@ pub fn request_id_with_nodes(
     head_commit: &str,
     nodes: &[String],
 ) -> String {
+    request_id_with_sides(run_id, attempt, fan_key, node, head_commit, nodes, &[])
+}
+
+/// [`request_id_with_nodes`] of a fan that also runs the side nodes `sides`. An empty list hashes
+/// nothing more, so every request without sides keeps its id; a list is hashed after the nodes,
+/// its length first.
+pub fn request_id_with_sides(
+    run_id: &str,
+    attempt: u32,
+    fan_key: &str,
+    node: &str,
+    head_commit: &str,
+    nodes: &[String],
+    sides: &[String],
+) -> String {
     let mut encoded = Vec::new();
     push_part(&mut encoded, run_id.as_bytes());
     push_part(&mut encoded, attempt.to_string().as_bytes());
@@ -83,6 +98,12 @@ pub fn request_id_with_nodes(
         push_part(&mut encoded, nodes.len().to_string().as_bytes());
         for node in nodes {
             push_part(&mut encoded, node.as_bytes());
+        }
+    }
+    if !sides.is_empty() {
+        push_part(&mut encoded, sides.len().to_string().as_bytes());
+        for side in sides {
+            push_part(&mut encoded, side.as_bytes());
         }
     }
     let hash = sha256_hex(&encoded);
@@ -311,7 +332,7 @@ pub struct FanRequest {
     /// The results of the keys upstream of the fan the node reads, by key.
     #[serde(with = "json_text")]
     pub upstream: BTreeMap<String, Value>,
-    /// One state per item.
+    /// One state per item, then one per side.
     pub indexes: Vec<IndexState>,
     /// The hosted job that wrote the request.
     pub driver: HostedRun,
@@ -325,6 +346,11 @@ pub struct FanRequest {
     /// The node of each index, in branch order; empty when every index runs `node`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub nodes: Vec<String>,
+    /// The node of each side index, which run with no item. Indexes `0..items.len()` run `node`
+    /// (or `nodes[i]` when `nodes` is non-empty) with their item; indexes
+    /// `items.len()..items.len() + sides.len()` run `sides[i - items.len()]` with no item.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sides: Vec<String>,
     /// The task the run works on, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<String>,
@@ -350,16 +376,31 @@ pub struct FanRequest {
 }
 
 impl FanRequest {
-    /// This request's [`request_id_with_nodes`].
+    /// This request's [`request_id_with_sides`].
     pub fn id(&self) -> String {
-        request_id_with_nodes(
+        request_id_with_sides(
             &self.run,
             self.attempt,
             &self.fan,
             &self.node,
             &self.head,
             &self.nodes,
+            &self.sides,
         )
+    }
+
+    /// The node index `i` runs and its item (none for a side index); `None` past the last index.
+    pub fn index_node(&self, i: usize) -> Option<(&str, Option<&Value>)> {
+        let items = self.items.len();
+        if i < items {
+            let node = if self.nodes.is_empty() {
+                self.node.as_str()
+            } else {
+                self.nodes.get(i)?.as_str()
+            };
+            return Some((node, Some(&self.items[i])));
+        }
+        self.sides.get(i - items).map(|side| (side.as_str(), None))
     }
 
     /// Reads a TOML body.
@@ -479,6 +520,7 @@ fn differing_field(existing: &FanRequest, new: &FanRequest) -> Option<&'static s
         ("node", existing.node == new.node),
         ("head", existing.head == new.head),
         ("nodes", existing.nodes == new.nodes),
+        ("sides", existing.sides == new.sides),
         ("task", existing.task == new.task),
         ("branch_list", existing.branch_list == new.branch_list),
         (
@@ -499,11 +541,11 @@ pub fn request(existing: Option<&FanRequest>, new: FanRequest) -> Result<Request
             "request {id}: branch_list does not match its items"
         )));
     }
-    if new.indexes.len() != new.items.len()
+    if new.indexes.len() != new.items.len() + new.sides.len()
         || new.indexes.iter().any(|s| *s != IndexState::Requested)
     {
         return Err(Refused(format!(
-            "request {id}: it needs one requested state per item"
+            "request {id}: it needs one requested state per item and side"
         )));
     }
     let Some(existing) = existing else {

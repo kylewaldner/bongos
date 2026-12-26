@@ -47,6 +47,7 @@ fn request(indexes: Vec<IndexState>, rounds: Vec<Round>, age_minutes: u64) -> Fa
         rounds,
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -911,5 +912,146 @@ fn fan_pass_a_program_fan_above_caps_fan_out_waits_whole() {
             request: id,
             cap: "fan-out".to_string(),
         }]
+    );
+}
+
+/// A request of `items` waiting items and the side node `perf` after them.
+fn with_side(items: usize, age_minutes: u64) -> FanRequest {
+    let mut request = request(vec![IndexState::Requested; items], Vec::new(), age_minutes);
+    request.sides = vec!["perf".to_string()];
+    request.indexes.push(IndexState::Requested);
+    request
+}
+
+/// Pass options under the job budget with `jobs` hosted jobs in all, every one of them fan room.
+fn room_opts(jobs: u32) -> PassOptions {
+    let text = format!(
+        "schema = 1\n[switches]\ndispatch = true\n[caps]\naccount_jobs = 20\ntotal = {jobs}\n\
+         fan_room = {jobs}\nfan_out = {jobs}\n[caps.kind]\nbuild = 1\n"
+    );
+    let mut options = options(
+        bongos_hosted_model::HostedSettings::parse(&text).unwrap(),
+        &["build"],
+    );
+    options.now = NOW;
+    options.budget = true;
+    options
+}
+
+fn indexes_input(call: &[String]) -> Option<String> {
+    call.iter()
+        .find_map(|input| input.strip_prefix("indexes=").map(str::to_string))
+}
+
+#[test]
+fn fan_pass_budget_room_for_the_items_only_starts_no_side() {
+    let forge = forge();
+    let req = with_side(2, 1);
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &room_opts(2)).unwrap();
+
+    let calls = fan_dispatches(&forge);
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert_eq!(indexes_input(&calls[0]).as_deref(), Some("[0,1]"));
+    assert_eq!(
+        stored_request(&store, &id).unwrap().indexes,
+        vec![
+            IndexState::Dispatched(1),
+            IndexState::Dispatched(1),
+            IndexState::Requested
+        ]
+    );
+    let record = store.pass_record().unwrap();
+    assert!(
+        record.waiting.iter().any(|wait| wait.id == id),
+        "{:?}",
+        record.waiting
+    );
+}
+
+#[test]
+fn fan_pass_budget_room_freed_by_a_slice_starts_the_side_next() {
+    let forge = forge();
+    let req = with_side(2, 1);
+    let id = req.id();
+    let mut store = store_with(&forge, &req);
+    let mut options = room_opts(2);
+    run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &options).unwrap();
+    assert_eq!(fan_dispatches(&forge).len(), 1);
+
+    // One slice is back: its job is free, and the side index takes it in round 2.
+    add_result(&mut store, &req, 0, 1);
+    forge.default_runs_list(Ok(vec![fan_run(9, &round_run_name(&id, 1), "in_progress")]));
+    options.now = NOW + 60;
+    run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &options).unwrap();
+    let calls = fan_dispatches(&forge);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(calls[1].contains(&"round=2".to_string()), "{calls:?}");
+    assert_eq!(indexes_input(&calls[1]).as_deref(), Some("[2]"));
+    assert_eq!(
+        stored_request(&store, &id).unwrap().indexes[2],
+        IndexState::Dispatched(2)
+    );
+}
+
+#[test]
+fn fan_pass_budget_zero_room_starts_no_item_and_no_side() {
+    let forge = forge();
+    // The one hosted job of the budget is a live lane run: no room is left.
+    forge.push_runs_list(Ok(vec![crate::dispatch_tests::run(
+        "bongos build-1",
+        "in_progress",
+    )]));
+    let req = with_side(1, 1);
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &room_opts(1)).unwrap();
+
+    assert!(fan_dispatches(&forge).is_empty());
+    assert_eq!(
+        stored_request(&store, &id).unwrap().indexes,
+        vec![IndexState::Requested; 2]
+    );
+    let record = store.pass_record().unwrap();
+    assert!(record.fan_started.is_empty());
+    assert!(
+        record.fan_waiting.iter().any(|wait| wait.request == id),
+        "{:?}",
+        record.fan_waiting
+    );
+}
+
+#[test]
+fn fan_pass_budget_an_older_demand_starts_ahead_of_a_newer_fans_side() {
+    let forge = forge();
+    let older = FanRequest {
+        fan: "lint".into(),
+        ..request(vec![IndexState::Requested], Vec::new(), 10)
+    };
+    let newer = with_side(1, 1);
+    let (older_id, newer_id) = (older.id(), newer.id());
+    let mut store = store_with(&forge, &newer);
+    let key = request_record(&older_id);
+    store.listed.push(hosted_name(&key));
+    store.put(key, &older.to_toml_string());
+    run_pass(&store, &*forge, &mut EmptySeams, &ready(&[]), &room_opts(2)).unwrap();
+
+    // Two jobs: the older demand's one index first, then the newer fan's item; its side waits.
+    let calls = fan_dispatches(&forge);
+    assert_eq!(calls.len(), 2, "{calls:?}");
+    assert!(
+        calls[0].contains(&format!("request={older_id}")),
+        "{calls:?}"
+    );
+    assert_eq!(indexes_input(&calls[0]).as_deref(), Some("[0]"));
+    assert!(
+        calls[1].contains(&format!("request={newer_id}")),
+        "{calls:?}"
+    );
+    assert_eq!(indexes_input(&calls[1]).as_deref(), Some("[0]"));
+    assert_eq!(
+        stored_request(&store, &newer_id).unwrap().indexes,
+        vec![IndexState::Dispatched(1), IndexState::Requested]
     );
 }

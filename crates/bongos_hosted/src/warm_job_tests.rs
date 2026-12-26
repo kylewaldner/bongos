@@ -213,6 +213,7 @@ fn request(url: &str, caches: Vec<KeyedCacheRequest>, run: &str) -> WarmRequest 
             }),
             caches,
             quota_bytes: 0,
+            write_roots: None,
         },
         run: Some(WarmRun {
             run: run.to_string(),
