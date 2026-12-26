@@ -178,17 +178,26 @@ pub fn push_plain_text(text: String, cx: &mut App) {
 }
 
 /// Pushes `text` as a new entry that is never saved: `to_json` leaves it out and
-/// [`yank_text_unless_secret`] yields no text for it. For captured terminal output.
+/// [`yank_text_unless_secret`] yields no text for it. For captured terminal output. Like
+/// [`push_rectangle`], the clipboard's text is captured first and then ignored, so the next yank
+/// takes this entry and not the clipboard's text. The clipboard is never written.
 pub fn push_unpersisted_text(text: String, cx: &mut App) {
     if text.is_empty() {
         return;
     }
+    capture_clipboard(cx);
     update(cx, |ring| {
         ring.push(Entry {
             persist: false,
             ..Entry::plain(text)
         })
     });
+    if let Some(entry) = cx
+        .read_from_clipboard()
+        .and_then(|item| entry_from_clipboard(&item))
+    {
+        ignore_clipboard_text(&entry.text, cx);
+    }
 }
 
 /// Pushes `rows` as a new rectangle entry, even when every row is empty. The
