@@ -6,6 +6,9 @@ use strum::{EnumMessage, IntoDiscriminant as _, VariantArray};
 use theme::SystemAppearance;
 use ui::IntoElement;
 
+mod notifications;
+pub(crate) use notifications::test_notification_status;
+
 use crate::{
     ActionLink, DynamicItem, PROJECT, SettingField, SettingItem, SettingsFieldMetadata,
     SettingsPage, SettingsPageItem, SettingsWindow, SubPageLink, USER, active_language,
@@ -94,6 +97,7 @@ pub(crate) fn settings_data(cx: &App) -> Vec<SettingsPage> {
         review_page(),
         diagram_page(),
         chats_page(),
+        notifications::notifications_page(cx),
         developer_page(cx),
     ]
 }
@@ -1218,7 +1222,7 @@ fn work_page_with(
         items
     }
 
-    fn github_lanes_section() -> [SettingsPageItem; 9] {
+    fn github_lanes_section() -> [SettingsPageItem; 10] {
         macro_rules! github_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1280,6 +1284,11 @@ fn work_page_with(
                 "Hosted Job Budget",
                 "Whether fan room, caps and fair dispatch of hosted jobs are all derived from the one caps.hosted_jobs setting.",
                 job_budget
+            ),
+            github_item!(
+                "Cache Limits",
+                "Whether hosted runs apply cache size limits and eviction. On by default.",
+                cache_limits
             ),
         ]
     }
@@ -1357,7 +1366,7 @@ fn work_page_with(
         ]
     }
 
-    fn lanes_section() -> [SettingsPageItem; 10] {
+    fn lanes_section() -> [SettingsPageItem; 9] {
         macro_rules! lanes_item {
             ($title:expr, $description:expr, $key:ident) => {
                 SettingsPageItem::SettingItem(SettingItem {
@@ -1423,11 +1432,6 @@ fn work_page_with(
                 "What closing the last window does while lanes run in it: ask, keep them running in an engine host, or stop them. Edit in settings.json.",
                 on_last_window_close,
                 unimplemented
-            ),
-            lanes_item!(
-                "Desktop Notifications",
-                "Whether a lane run waiting on a person shows one desktop notification while no window is attached.",
-                desktop_notifications
             ),
             lanes_item!(
                 "Dry Run Limit",

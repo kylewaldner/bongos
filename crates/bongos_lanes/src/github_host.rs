@@ -678,6 +678,33 @@ pub(crate) fn job_budget_async(cx: &gpui::AsyncApp) -> bool {
     cx.update(|cx| job_budget(cx))
 }
 
+/// The settings that shape the plan [`load`] builds, read together from `github_lanes`: the job
+/// budget, the warm setup and the cache limits. All are on when no settings are registered, as the
+/// default has it.
+#[derive(Clone, Copy, Debug)]
+pub struct PlanSettings {
+    /// `github_lanes.job_budget`.
+    pub budget: bool,
+    /// `github_lanes.warm_setup`.
+    pub warm_setup: bool,
+    /// `github_lanes.cache_limits`.
+    pub cache_limits: bool,
+}
+
+/// The plan settings now in `cx`.
+pub fn plan_settings(cx: &App) -> PlanSettings {
+    let settings = GithubLanesSettings::try_get(cx);
+    PlanSettings {
+        budget: settings.is_none_or(|settings| settings.job_budget),
+        warm_setup: settings.is_none_or(|settings| settings.warm_setup),
+        cache_limits: settings.is_none_or(|settings| settings.cache_limits),
+    }
+}
+
+pub fn plan_settings_async(cx: &gpui::AsyncApp) -> PlanSettings {
+    cx.update(|cx| plan_settings(cx))
+}
+
 /// The most branches one fan-out may start and the name of the setting behind it: the settings'
 /// own limit, or under the job budget the derived one (which no kind list changes).
 pub(crate) fn spread_limit_of(settings: &HostedSettings, budget: bool) -> (u32, String) {
@@ -861,7 +888,7 @@ pub(crate) fn prepare(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
             hosted_settings_read_kept(&project, read, cx);
             watch_hosted_settings(&repo, cx);
         });
-        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
+        let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
         cx.update(|cx| install_fan_seam(&repo, &loaded, cx));
         // What the evidence of this job's runs is scrubbed of: the job's secrets and the
         // private repositories' names.
@@ -4381,7 +4408,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             hosted_settings_read(&project, settings, cx);
             watch_hosted_settings(&repo, cx);
         });
-        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
+        let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
         let (mut lanes, mut tree) =
             crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
         // The results live in the engines' work stores, not in the definitions: the tasks' remote
@@ -5118,8 +5145,8 @@ pub(crate) fn desktop_hosted_view<'a>(
 /// project's tasks, of every planned lane slot (whose progress carries the fan branches the Lanes
 /// view and the Runs panel show) and of the fans, and the runs of the lane workflows. Its forge
 /// calls block, so it runs on a background thread.
-pub async fn read_hosted_view(repo: &ProjectRepo, budget: bool) -> Result<HostedView> {
-    let loaded = load(repo, true, budget).await?;
+pub async fn read_hosted_view(repo: &ProjectRepo, settings: PlanSettings) -> Result<HostedView> {
+    let loaded = load(repo, true, settings).await?;
     let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX).await?;
     let keys: Vec<RecordKey> = lanes
         .graph
@@ -5473,7 +5500,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
             system.settled().await;
         }
         let project = repo.location().id.clone();
-        let loaded = load(&repo, true, job_budget_async(&cx)).await?;
+        let loaded = load(&repo, true, plan_settings_async(&cx)).await?;
 
         let sandbox = cx
             .background_spawn(async {
@@ -5585,7 +5612,7 @@ fn verify_job(repo: ProjectRepo, nonce: String, cx: &mut App) -> Task<Result<Val
     })
 }
 
-/// `github cache-key`, `cache-budget`, `cache-prune` and `cache-place`: what the keys of a profile's keyed caches are read from
+/// `github cache-key`, `cache-budget`, `cache-prune`, `cache-place` and `cache-fit`: what the keys of a profile's keyed caches are read from
 /// ([`bongos_hosted::cache_words::KeyRequest`]), taken from the plan. The calling process reads
 /// the tree with the warm repository's token and writes the step's output file from its own
 /// environment: this host may serve several steps and holds neither. A plan that does not load
@@ -5596,7 +5623,7 @@ fn cache_key(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Va
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let plan = load(&repo, true, job_budget_async(&cx))
+        let plan = load(&repo, true, plan_settings_async(&cx))
             .await
             .map(|loaded| (loaded.plan, loaded.hosted.cache.quota_gb))
             .map_err(|error| format!("{error:#}"));
@@ -5621,7 +5648,7 @@ fn warm(repo: ProjectRepo, profile: String, cx: &mut App) -> Task<Result<Value>>
         if in_transaction(&repo).await {
             bail!(AUTHORITY_REFUSAL);
         }
-        let plan = load(&repo, true, job_budget_async(&cx))
+        let plan = load(&repo, true, plan_settings_async(&cx))
             .await
             .map(|loaded| loaded.plan)
             .map_err(|error| format!("{error:#}"));
@@ -5669,7 +5696,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             };
             return verify_job(repo, nonce, cx);
         }
-        "cache-key" | "cache-budget" | "cache-prune" | "cache-place" => {
+        "cache-key" | "cache-budget" | "cache-prune" | "cache-place" | "cache-fit" => {
             let Some(profile) = payload["profile"].as_str().map(str::to_string) else {
                 return Task::ready(Err(anyhow!("github {verb} names no profile")));
             };
@@ -5702,7 +5729,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
     }
     let limits = api_limits(cx);
     let reporting = run_reporting(cx);
-    let budget = job_budget(cx);
+    let settings = plan_settings(cx);
     cx.background_spawn(async move {
         let message = match run(
             &repo,
@@ -5711,7 +5738,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             true,
             reporting,
             limits,
-            budget,
+            settings,
             unix_now(),
         )
         .await
@@ -5735,7 +5762,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
         let Some((verb, rest)) = args.split_first() else {
             return Err(anyhow::Error::new(ReadExit::message(
                 2,
-                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, release or clear-pause",
+                "github needs a verb: requirements, status, dispatch, job, finish, prepare, verify-job, branch, cache-key, warm, cache-budget, cache-prune, cache-place, cache-fit, release or clear-pause",
             )));
         };
         let repo = read_only_repo(&location(cx)?)?;
@@ -5747,7 +5774,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
     };
     let limits = api_limits(cx);
     let reporting = run_reporting(cx);
-    let budget = job_budget(cx);
+    let settings = plan_settings(cx);
     cx.background_spawn(async move {
         run(
             &repo,
@@ -5756,7 +5783,7 @@ fn github_mode(args: &[String], _reader: &StateReader, cx: &mut App) -> Task<Res
             true,
             reporting,
             limits,
-            budget,
+            settings,
             unix_now(),
         )
         .await
@@ -5783,16 +5810,19 @@ async fn run(
     enabled: bool,
     run_reporting: bool,
     limits: bongos_hosted::requirements_api::ApiLimits,
-    budget: bool,
+    settings: PlanSettings,
     now: u64,
 ) -> Result<String, Refusal> {
+    let budget = settings.budget;
     let local = in_transaction(repo).await;
     let mut loaded = if !local && matches!(verb, "requirements" | "status") {
-        let mut loaded = load(repo, enabled, budget).await.map_err(|error| Refusal {
-            code: 1,
-            message: format!("{error:#}"),
-            report: false,
-        })?;
+        let mut loaded = load(repo, enabled, settings)
+            .await
+            .map_err(|error| Refusal {
+                code: 1,
+                message: format!("{error:#}"),
+                report: false,
+            })?;
         loaded.limits = limits;
         loaded.run_reporting = run_reporting;
         Some(loaded)
@@ -6003,22 +6033,22 @@ async fn plan_files_at(repo: &ProjectRepo, commit: &str) -> Result<DefinitionFil
 }
 
 /// The hosted plan of `files` (checkout-relative paths, as [`DefinitionFiles`] holds them), under
-/// the job budget with `budget` and with `warm_setup`. Pure: no Git, forge or clock. Fails as
+/// the job budget, warm setup and cache limits of `settings`. Pure: no Git, forge or clock. Fails as
 /// [`load`] fails, with [`PlanBuildError`] when the plan cannot be built.
-pub fn plan_from_files(
-    files: &DefinitionFiles,
-    budget: bool,
-    warm_setup: bool,
-) -> Result<HostedPlan> {
-    hosted_and_plan_from_files(files, budget, warm_setup).map(|(_, plan)| plan)
+pub fn plan_from_files(files: &DefinitionFiles, settings: PlanSettings) -> Result<HostedPlan> {
+    hosted_and_plan_from_files(files, settings).map(|(_, plan)| plan)
 }
 
 /// [`plan_from_files`] with the hosted settings it read.
 fn hosted_and_plan_from_files(
     files: &DefinitionFiles,
-    budget: bool,
-    warm_setup: bool,
+    settings: PlanSettings,
 ) -> Result<(HostedSettings, HostedPlan)> {
+    let PlanSettings {
+        budget,
+        warm_setup,
+        cache_limits,
+    } = settings;
     let text = |path: &str| {
         files
             .read(path)
@@ -6063,7 +6093,8 @@ fn hosted_and_plan_from_files(
     let plan = HostedPlan::build_with_budget(&project, &hosted, &lanes, &profiles, budget)
         .map_err(PlanBuildError)?
         .with_push_branches(push_branches(&triggers))
-        .with_warm_setup(warm_setup);
+        .with_warm_setup(warm_setup)
+        .with_cache_limits(cache_limits);
     Ok((hosted, plan))
 }
 
@@ -6072,33 +6103,33 @@ fn hosted_and_plan_from_files(
 /// Owners known to be personal accounts are not known here: a secret missing from a repository
 /// stays `unknown`. With `budget` (`github_lanes.job_budget`) the plan's caps are the derived
 /// ones, so the files set up writes and the ones verify expects agree under the budget.
-pub async fn load(repo: &ProjectRepo, enabled: bool, budget: bool) -> Result<Loaded> {
-    load_warm(repo, enabled, budget, false).await
+pub async fn load(repo: &ProjectRepo, enabled: bool, settings: PlanSettings) -> Result<Loaded> {
+    load_at(repo, enabled, settings, unix_now(), None).await
 }
 
-/// [`load`] with the plan's `warm_setup` set from `github_lanes.warm_setup`, which the caller
-/// reads from the settings.
-pub async fn load_warm(
-    repo: &ProjectRepo,
-    enabled: bool,
-    budget: bool,
-    warm_setup: bool,
-) -> Result<Loaded> {
-    load_at(repo, enabled, budget, warm_setup, unix_now(), None).await
-}
-
-/// [`load_warm`] with the caller's clock and the alerts record read from the shared state, if any.
+/// [`load`] with the caller's clock and the alerts record read from the shared state, if any.
 pub async fn load_at(
     repo: &ProjectRepo,
     enabled: bool,
-    budget: bool,
-    warm_setup: bool,
+    settings: PlanSettings,
     now: u64,
     alerts_record: Option<&bongos_hosted_model::alerts::AlertsRecord>,
 ) -> Result<Loaded> {
+    let PlanSettings {
+        budget,
+        warm_setup,
+        cache_limits,
+    } = settings;
     let commit = repo.shown_commit().await?.0;
     let files = plan_files_at(repo, &commit).await?;
-    let (hosted, plan) = hosted_and_plan_from_files(&files, budget, warm_setup)?;
+    let (hosted, plan) = hosted_and_plan_from_files(
+        &files,
+        PlanSettings {
+            budget,
+            warm_setup,
+            cache_limits,
+        },
+    )?;
     // The project repository is the project's own `origin`; its owner is not known to be a person,
     // so a secret missing there stays `unknown`.
     let remote = repo

@@ -192,6 +192,8 @@ mod engine_seam_tests;
 #[cfg(test)]
 mod focus_tests;
 #[cfg(test)]
+mod focus_title_tests;
+#[cfg(test)]
 mod group_branch_commands_tests;
 #[cfg(test)]
 mod group_branch_seams_tests;

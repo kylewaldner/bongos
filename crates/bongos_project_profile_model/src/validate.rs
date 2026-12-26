@@ -261,6 +261,42 @@ impl Check<'_> {
                     }
                 }
             }
+            if cache.max_bytes == Some(0) {
+                self.error(
+                    &format!("{at}.max_bytes"),
+                    format!(
+                        "cache `{}` max_bytes is 0; it must be at least 1",
+                        cache.name
+                    ),
+                );
+            }
+            for (index, command) in cache.key_toolchain.iter().enumerate() {
+                if command.trim().is_empty() {
+                    self.error(
+                        &format!("{at}.key_toolchain.{index}"),
+                        format!("cache `{}` key_toolchain command is empty", cache.name),
+                    );
+                }
+            }
+            // The size walk of the cache limits does not expand a glob: such a path counts 0 bytes
+            // and would pass the cap unmeasured. The validator does not know the cache limits
+            // setting, so it refuses a glob only in a cache that uses the surfaces added for those
+            // limits, `max_bytes` or `key_toolchain`; a cache that only has `key_files_in` keeps
+            // working with a glob, as it did before.
+            let measured = cache.max_bytes.is_some() || !cache.key_toolchain.is_empty();
+            if measured {
+                for (index, path) in cache.paths.iter().enumerate() {
+                    if path.contains(['*', '?', '[']) {
+                        self.error(
+                            &format!("{at}.paths.{index}"),
+                            format!(
+                                "cache `{}` path `{path}` is a glob; the cache limits measure plain folders and files, so name them",
+                                cache.name
+                            ),
+                        );
+                    }
+                }
+            }
             self.keyed_cache(&at, cache);
         }
         let keyed = profile.cache.iter().any(|c| !c.key_files_in.is_empty());
@@ -324,6 +360,21 @@ impl Check<'_> {
                         &format!("{at}.{field}"),
                         format!(
                             "cache `{name}` sets `{field}`, which only a cache with key_files_in uses"
+                        ),
+                    );
+                }
+            }
+            // Only a keyed cache's save is capped and its key mixes in the toolchain, so on any
+            // other cache these would be ignored without a word.
+            for (field, set) in [
+                ("max_bytes", cache.max_bytes.is_some()),
+                ("key_toolchain", !cache.key_toolchain.is_empty()),
+            ] {
+                if set {
+                    self.error(
+                        &format!("{at}.{field}"),
+                        format!(
+                            "cache `{name}` sets `{field}`, which needs a keyed cache (one with key_files_in)"
                         ),
                     );
                 }

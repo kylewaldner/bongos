@@ -1139,6 +1139,7 @@ fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
         started_by: String::new(),
         class: Default::default(),
         nodes: spec.nodes.clone(),
+        sides: Vec::new(),
         task: None,
         results: Default::default(),
         branch: String::new(),
@@ -2453,4 +2454,193 @@ fn a_run_with_no_task_names_the_declared_repository_of_its_tree() {
         assert_eq!(of(tree, &["docs", "app"], &checkouts), none(), "{tree:?}");
         assert_eq!(of(tree, &[], &checkouts), none(), "{tree:?}");
     }
+}
+
+/// [`SPREAD`] with the side node `perf` beside the `each` branches, which also joins at `gather`.
+fn sided() -> String {
+    let text = SPREAD.replace("spread = true }", "spread = true, beside = [\"perf\"] }");
+    assert_ne!(text, SPREAD);
+    text.replace(
+        "[nodes.gather]",
+        "[nodes.perf]\nkind = \"agent\"\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"gather\" }]\n\n[nodes.gather]",
+    )
+}
+
+fn side(index: u32) -> NodeKey {
+    NodeKey::new("perf", 1).in_branch("split", index)
+}
+
+fn sided_runner() -> FakeRunner {
+    let mut runner = runner();
+    runner.script("perf", json!({ "summary": "measured" }));
+    runner
+}
+
+fn sided_runtime(
+    root: &Path,
+    text: &str,
+    placement: Option<&FakePlacement>,
+) -> Runtime<FakeRunner> {
+    let mut runtime = Runtime::new(Limits::default(), sided_runner());
+    if let Some(placement) = placement {
+        runtime.set_fan_placement(Box::new(placement.clone()));
+    }
+    runtime.add(spec(root, text)).unwrap();
+    runtime
+}
+
+fn started_side(runtime: &Runtime<FakeRunner>) -> Vec<NodeKey> {
+    runtime
+        .runner()
+        .started
+        .iter()
+        .map(|(_, key)| key.clone())
+        .filter(|key| key.node == "perf")
+        .collect()
+}
+
+#[test]
+fn a_spec_with_sides_names_its_items_and_its_side_nodes_apart() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = sided_runtime(temp.path(), &sided(), Some(&placement));
+    settle(&mut runtime);
+
+    let seam = placement.seam();
+    assert_eq!(seam.specs.len(), 1);
+    let spec = &seam.specs[0];
+    assert_eq!(spec.node, "each");
+    assert_eq!(spec.nodes, vec!["each", "each", "each"]);
+    assert_eq!(spec.sides, vec!["perf"]);
+    assert_eq!(spec.items, vec![json!("a"), json!("b"), json!("c")]);
+    let mut expected = keys();
+    expected.push(side(3));
+    assert_eq!(spec.keys, expected);
+}
+
+#[test]
+fn an_auto_width_with_one_side_on_n_free_slots_is_n_minus_one_and_all_start_at_once() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().width = Some(5);
+    placement.seam().answer = Some(Placed::Kept("run here".to_string()));
+    let text = sided().replace(
+        "spread = true,",
+        "spread = true, width = \"auto\", min_width = 1, max_width = 8,",
+    );
+    let mut runtime = sided_runtime(temp.path(), &text, Some(&placement));
+    settle(&mut runtime);
+
+    assert_eq!(chosen(&events(&runtime)), vec![4]);
+    let spec_keys = placement.seam().specs[0].keys.clone();
+    assert_eq!(spec_keys.len(), 5);
+    assert_eq!(started_each(&runtime), (0..4).map(each).collect::<Vec<_>>());
+    assert_eq!(started_side(&runtime), vec![side(4)]);
+    // Item and side keys start in the same step: the first started keys hold them all.
+    let first: Vec<NodeKey> = runtime
+        .runner()
+        .started
+        .iter()
+        .map(|(_, key)| key.clone())
+        .filter(|key| key.node == "each" || key.node == "perf")
+        .take(5)
+        .collect();
+    assert_eq!(first.len(), 5);
+}
+
+#[test]
+fn a_local_budget_is_unchanged_by_sides() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let text = sided().replace(
+        "spread = true,",
+        "spread = true, width = \"auto\", min_width = 2, max_width = 8,",
+    );
+    let limits = Limits {
+        fan_out_width: 4,
+        ..Limits::default()
+    };
+    let mut runtime = Runtime::new(limits, sided_runner());
+    runtime.add(spec(temp.path(), &text)).unwrap();
+    settle(&mut runtime);
+
+    assert_eq!(chosen(&events(&runtime)), vec![4]);
+    assert_eq!(started_each(&runtime), (0..4).map(each).collect::<Vec<_>>());
+    assert_eq!(started_side(&runtime), vec![side(4)]);
+}
+
+#[test]
+fn a_kept_fan_runs_its_side_here_under_max_parallel_branches() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    placement.seam().answer = Some(Placed::Kept("no runner is free".to_string()));
+    let mut runtime = sided_runtime(temp.path(), &sided(), Some(&placement));
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    assert_eq!(placed_count(&events), 0);
+    assert_eq!(started_each(&runtime), keys());
+    assert_eq!(started_side(&runtime), vec![side(3)]);
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+}
+
+#[test]
+fn static_checks_apply_to_each_side_node() {
+    let text = sided().replace(
+        "[nodes.perf]\nkind = \"agent\"",
+        "[nodes.perf]\nkind = \"agent\"\nwith = { note = \"{{run.id}}\" }",
+    );
+    assert_ne!(text, sided());
+    let definition = parse(&text).unwrap();
+    let state = replay(&[Event::Created]);
+    let mut all = keys();
+    all.push(side(3));
+    let result = fan_placement::spec_for(
+        RUN,
+        &definition,
+        None,
+        &state,
+        &NodeKey::new("split", 1),
+        &all,
+        false,
+    );
+    assert_eq!(
+        result,
+        Err("node 'perf' reads run.id, which is not frozen into the request".to_string())
+    );
+}
+
+#[test]
+fn a_placed_sides_result_is_adopted_like_a_branchs() {
+    let _limit = LimitGuard::none();
+    let temp = TempDir::new().unwrap();
+    let placement = FakePlacement::default();
+    let mut runtime = sided_runtime(temp.path(), &sided(), Some(&placement));
+    settle(&mut runtime);
+    for index in (0..3).rev() {
+        placement.tell(finished(each(index), "did it"));
+    }
+    placement.tell(finished(side(3), "measured"));
+    settle(&mut runtime);
+
+    let events = events(&runtime);
+    let state = replay(&events);
+    let perf = state
+        .finished
+        .iter()
+        .find(|finished| finished.key == side(3))
+        .expect("the side's finish is in the log");
+    assert!(perf.succeeded());
+    assert_eq!(perf.result, Some(json!({ "summary": "measured" })));
+    assert!(started_side(&runtime).is_empty());
+    assert_eq!(
+        runtime.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
 }

@@ -24,6 +24,7 @@ mod badge;
 #[cfg(debug_assertions)]
 mod dump;
 mod item;
+mod notify;
 pub mod rows;
 mod view;
 
@@ -115,6 +116,7 @@ pub fn init(dirs: InboxDirs, fs: Arc<dyn Fs>, cx: &mut App) {
         inbox.update(cx, |inbox, _| wire(inbox));
     }
     register_actions(cx);
+    notify::init(cx);
 }
 
 /// Points the engine's reporter at the active window's minibuffer and its relative-path targets at
@@ -243,3 +245,6 @@ mod filter_tests;
 
 #[cfg(test)]
 mod surface_tests;
+
+#[cfg(test)]
+mod notify_tests;

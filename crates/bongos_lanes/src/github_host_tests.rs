@@ -30,11 +30,11 @@ use gpui::{Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::github_host::{
-    HostWatch, HostedQueues, PassHolds, PassWatchRules, RunnerPreflight, free_fix_item,
-    graph_with_verdicts, health_step, hosted_explain, hosted_view, load_at, pick_under_budget,
-    plan_from_files, preflight, prepare, profiles_at, project_workflow_hashes, publish_hosted_view,
-    queue_fixes, set_runner_preflight, task_facts, watcher_files_at, watchers_step, with_fix_lines,
-    with_record_results,
+    HostWatch, HostedQueues, PassHolds, PassWatchRules, PlanSettings, RunnerPreflight,
+    free_fix_item, graph_with_verdicts, health_step, hosted_explain, hosted_view, load_at,
+    pick_under_budget, plan_from_files, preflight, prepare, profiles_at, project_workflow_hashes,
+    publish_hosted_view, queue_fixes, set_runner_preflight, task_facts, watcher_files_at,
+    watchers_step, with_fix_lines, with_record_results,
 };
 use crate::remote_claims_tests::FakeRemote;
 
@@ -1641,6 +1641,7 @@ fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -1710,6 +1711,7 @@ fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -4307,6 +4309,8 @@ mod warm_seam {
                 writer: Some("warm".into()),
                 keep: None,
                 budget: CacheBudget::First,
+                key_toolchain: Vec::new(),
+                max_bytes: None,
             }),
         }
     }
@@ -5678,8 +5682,216 @@ fn the_plan_from_the_files_is_the_plan_load_at_reads() {
         files.insert(format!("definitions/{path}"), text);
     }
     for (budget, warm) in [(false, false), (true, true)] {
-        let loaded = block_on(load_at(&repo, true, budget, warm, 0, None)).unwrap();
+        let loaded = block_on(load_at(
+            &repo,
+            true,
+            PlanSettings {
+                budget,
+                warm_setup: warm,
+                cache_limits: false,
+            },
+            0,
+            None,
+        ))
+        .unwrap();
         assert!(!loaded.plan.is_empty());
-        assert_eq!(plan_from_files(&files, budget, warm).unwrap(), loaded.plan);
+        assert_eq!(
+            plan_from_files(
+                &files,
+                PlanSettings {
+                    budget,
+                    warm_setup: warm,
+                    cache_limits: false,
+                },
+            )
+            .unwrap(),
+            loaded.plan
+        );
+    }
+}
+
+/// The four settings that gate later work: all off by default, read when set, and carried to the
+/// hosted plan and the validation context.
+mod gate_flag_tests {
+    use bongos_checks::TaskChecksSettings;
+    use bongos_project_repo::GithubLanesSettings;
+    use bongos_workflow::WorkflowsSettings;
+    use bongos_workflow_model::ValidationContext;
+    use futures::executor::block_on;
+    use settings::{RootUserSettings as _, Settings as _, SettingsContent};
+    use tempfile::TempDir;
+
+    use super::{GITHUB_AUTHORITY, project};
+    use crate::github_host::{PlanSettings, load_at};
+
+    fn settings_with_cache_limits(cache_limits: bool) -> PlanSettings {
+        PlanSettings {
+            budget: false,
+            warm_setup: false,
+            cache_limits,
+        }
+    }
+
+    fn shipped() -> SettingsContent {
+        SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap()
+    }
+
+    fn flags(content: &SettingsContent) -> [bool; 4] {
+        [
+            WorkflowsSettings::from_settings(content).fan_beside,
+            TaskChecksSettings::from_settings(content).flaky_slices,
+            TaskChecksSettings::from_settings(content).flaky_project_close,
+            GithubLanesSettings::from_settings(content).cache_limits,
+        ]
+    }
+
+    /// The shipped settings with the four gates turned off.
+    fn turned_off() -> SettingsContent {
+        let mut content = shipped();
+        content.workflows.as_mut().unwrap().fan_beside = Some(false);
+        content.task_checks.as_mut().unwrap().flaky_slices = Some(false);
+        content.task_checks.as_mut().unwrap().flaky_project_close = Some(false);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(false);
+        content
+    }
+
+    #[test]
+    fn the_four_gate_settings_default_on() {
+        assert_eq!(flags(&shipped()), [true; 4]);
+        assert!(WorkflowsSettings::default().fan_beside);
+        assert!(ValidationContext::default().fan_beside);
+    }
+
+    #[test]
+    fn the_four_gate_settings_overrides_are_read() {
+        let mut content = turned_off();
+        assert_eq!(flags(&content), [false; 4]);
+        content.workflows.as_mut().unwrap().fan_beside = Some(true);
+        content.task_checks.as_mut().unwrap().flaky_slices = Some(true);
+        assert_eq!(flags(&content), [true, true, false, false]);
+        content.task_checks.as_mut().unwrap().flaky_project_close = Some(true);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(true);
+        assert_eq!(flags(&content), [true; 4]);
+    }
+
+    #[test]
+    fn the_hosted_plan_cache_limits_flag_follows_the_setting() {
+        let root = TempDir::new().unwrap();
+        let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+        let mut content = turned_off();
+        let off = GithubLanesSettings::from_settings(&content).cache_limits;
+        let plan = block_on(load_at(
+            &repo,
+            true,
+            settings_with_cache_limits(off),
+            0,
+            None,
+        ))
+        .unwrap()
+        .plan;
+        assert!(!plan.cache_limits);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(true);
+        let on = GithubLanesSettings::from_settings(&content).cache_limits;
+        let plan = block_on(load_at(
+            &repo,
+            true,
+            settings_with_cache_limits(on),
+            0,
+            None,
+        ))
+        .unwrap()
+        .plan;
+        assert!(plan.cache_limits);
+    }
+
+    #[test]
+    fn the_validation_context_fan_beside_flag_follows_the_setting() {
+        let mut content = turned_off();
+        let off = WorkflowsSettings::from_settings(&content);
+        assert!(!off.validation_context_with(None).fan_beside);
+        content.workflows.as_mut().unwrap().fan_beside = Some(true);
+        let on = WorkflowsSettings::from_settings(&content);
+        assert!(on.validation_context_with(None).fan_beside);
+    }
+}
+
+/// The production plan from `load` against the `github_lanes.warm_setup` setting.
+mod warm_setup_reaches_the_plan {
+    use bongos_hosted_model::generate::{GenerateOptions, WARM_INSTALL_STEP, generate_checked};
+    use bongos_project_repo::GithubLanesSettings;
+    use futures::executor::block_on;
+    use gpui::{TestAppContext, UpdateGlobal as _};
+    use settings::{Settings as _, SettingsStore};
+    use tempfile::TempDir;
+
+    use super::project;
+    use crate::github_host::{PlanSettings, load, plan_settings};
+
+    const PROJECT: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\nrepositories = [\"app\"]\n[authority]\nsystem = \"github\"\nhandoff = 1\n[release]\nversion = \"0.4.7\"\n[code_repository.app]\nurl = \"https://github.com/owner/app.git\"\ntoken = \"APP_TOKEN\"\n";
+    const HOSTED: &str = "schema = 1\nrelease_source = \"https://example.com/owner/repo/releases\"\ntrigger_kind = \"implement\"\n[switches]\ndispatch = true\n[caps]\nkind = { implement = 4 }\n[tokens]\nproject = \"PROJECT_TOKEN\"\nproject_repository = \"PROJECT_REPOSITORY\"\nactions = \"job\"\nagent = \"AGENT_TOKEN\"\n[cache]\nkeyed = true\n";
+    const LANES: &str = "schema = 1\n[[kind]]\nname = \"implement\"\nrunner = \"ubuntu-24.04\"\n[[kind]]\nname = \"review\"\ncount = 1\n";
+    const PROFILE: &str = "schema = 1\nname = \"ci\"\n[runner]\nlabels = [\"ubuntu-24.04\"]\n[secrets.APP_TOKEN]\nfrom = [\"env\"]\nrequired = true\n[[variable]]\nscope = \"kind:implement\"\nname = \"GH_TOKEN\"\nsecret = \"APP_TOKEN\"\n[[cache]]\nname = \"cargo\"\npaths = [\"/home/runner/.cargo/registry\"]\nkey_files_in = [\"crates\"]\nwriter = \"warm\"\n[warm]\nrun = \"cargo build\"\nrepository = \"app\"\nevery_hours = 6\n";
+
+    /// The plan settings as a caller reads them from the settings store.
+    fn warm_setup_setting(cx: &mut TestAppContext, off: bool) -> PlanSettings {
+        cx.update(|cx| {
+            let store = SettingsStore::test(cx);
+            cx.set_global(store);
+            GithubLanesSettings::register(cx);
+            if off {
+                SettingsStore::update_global(cx, |store, cx| {
+                    store.update_user_settings(cx, |content| {
+                        content.github_lanes.get_or_insert_default().warm_setup = Some(false);
+                    });
+                });
+            }
+            plan_settings(cx)
+        })
+    }
+
+    /// The loaded plan's `warm_setup` and the text of its generated warm workflow.
+    fn loaded_plan(settings: PlanSettings) -> (bool, String) {
+        let root = TempDir::new().unwrap();
+        let repo = project(
+            &root,
+            &[
+                ("project.toml", PROJECT),
+                ("github/github.toml", HOSTED),
+                ("lanes/lanes.toml", LANES),
+                ("profiles/ci/profile.toml", PROFILE),
+            ],
+        );
+        let loaded = block_on(load(&repo, true, settings)).unwrap();
+        let options = GenerateOptions {
+            definitions_commit: super::main_commit(&repo),
+        };
+        let files = generate_checked(&loaded.plan, &options)
+            .unwrap_or_else(|error| panic!("the plan is refused: {error}"));
+        let warm = files
+            .iter()
+            .find(|file| file.content.contains("Warm build"))
+            .expect("a warm workflow is generated");
+        (loaded.plan.warm_setup, warm.content.clone())
+    }
+
+    #[gpui::test]
+    fn the_default_setting_puts_the_warm_install_step_before_the_build(cx: &mut TestAppContext) {
+        let settings = warm_setup_setting(cx, false);
+        assert!(settings.warm_setup);
+        let (plan_warm_setup, warm) = loaded_plan(settings);
+        assert!(plan_warm_setup, "the loaded plan ignores warm_setup");
+        let install = warm.find(WARM_INSTALL_STEP).expect("Warm install step");
+        let build = warm.find("Warm build").unwrap();
+        assert!(install < build, "{warm}");
+    }
+
+    #[gpui::test]
+    fn the_setting_off_leaves_the_warm_install_step_out(cx: &mut TestAppContext) {
+        let settings = warm_setup_setting(cx, true);
+        assert!(!settings.warm_setup);
+        let (plan_warm_setup, warm) = loaded_plan(settings);
+        assert!(!plan_warm_setup);
+        assert!(!warm.contains(WARM_INSTALL_STEP), "{warm}");
+        assert!(!warm.contains("Warm install"), "{warm}");
     }
 }

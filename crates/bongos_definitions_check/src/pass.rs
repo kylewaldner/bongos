@@ -15,7 +15,7 @@ use bongos_hosted::offline::{OfflineInput, Origin, RULES, named_refusals};
 use bongos_hosted::set_up::Refusal;
 use bongos_hosted_model::generate::GenerateOptions;
 use bongos_hosted_model::plan::PlanError;
-use bongos_lanes::github_host::{PlanBuildError, plan_from_files};
+use bongos_lanes::github_host::{PlanBuildError, PlanSettings, plan_from_files};
 use bongos_pools::{NameResolver, OtherWorkflows};
 use bongos_project_repo::{
     CheckSettings, DefinitionRuleSet, OwnedTreeFiles, TreeFiles, entry_problems_in_tree,
@@ -599,8 +599,14 @@ fn hosted(tree: &BTreeMap<String, Vec<u8>>, settings: &CheckSettings, found: &mu
         }
     }
     let budget = settings.bool_at("github_lanes.job_budget", false);
-    let warm = settings.bool_at("github_lanes.warm_setup", false);
-    let plan = match plan_from_files(&inputs, budget, warm) {
+    let warm_setup = settings.bool_at("github_lanes.warm_setup", false);
+    let cache_limits = settings.bool_at("github_lanes.cache_limits", false);
+    let plan_settings = PlanSettings {
+        budget,
+        warm_setup,
+        cache_limits,
+    };
+    let plan = match plan_from_files(&inputs, plan_settings) {
         Ok(plan) => Ok(plan),
         Err(error) => match error.downcast_ref::<PlanBuildError>() {
             Some(PlanBuildError(errors)) => Err(errors.clone()),

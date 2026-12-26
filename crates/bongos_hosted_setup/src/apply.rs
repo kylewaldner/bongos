@@ -419,13 +419,13 @@ pub(crate) fn apply_mode(
     let approvals = approvals_dir(paths::data_dir());
     let times = crate::set_up::verify_times(cx);
     let limits = bongos_lanes::github_host::api_limits(cx);
-    let budget = bongos_lanes::github_host::job_budget(cx);
+    let settings = bongos_lanes::github_host::plan_settings(cx);
     cx.background_spawn(async move {
         let line = read_proof_line();
         let env = |name: &str| std::env::var(name).ok();
         let refused =
             |text: String| anyhow::Error::new(ReadExit::message(ExitClass::Refused.code(), text));
-        let input = read_input(&repo, budget)
+        let input = read_input(&repo, settings)
             .await
             .map_err(|error| refused(fallback_scrub(&env).text(&error)))?;
         let approval = approval_policy_at(&repo, &input.options.definitions_commit).await;

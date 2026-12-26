@@ -1996,6 +1996,7 @@ dependencies = [
  "bongos_modes",
  "bongos_navigation",
  "bongos_notes",
+ "bongos_notify",
  "bongos_notion",
  "bongos_pools",
  "bongos_pools_ui",
@@ -2530,6 +2531,7 @@ dependencies = [
  "bongos_work_model",
  "chrono",
  "command_palette_hooks",
+ "fs",
  "futures 0.3.32",
  "gpui",
  "menu",
@@ -2746,6 +2748,7 @@ dependencies = [
  "bongos_authority",
  "bongos_checks",
  "bongos_engine_cli",
+ "bongos_notify_model",
  "bongos_project_profile_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -2792,6 +2795,8 @@ dependencies = [
  "bongos_mcp",
  "bongos_mcp_model",
  "bongos_net",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools",
  "bongos_project_profile",
  "bongos_project_repo",
@@ -3112,6 +3117,8 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_project_repo_model",
  "bongos_window",
  "bongos_work_model",
@@ -3277,6 +3284,8 @@ dependencies = [
  "bongos_hosted",
  "bongos_hosted_model",
  "bongos_lanes_model",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools_model",
  "bongos_project_profile_model",
  "bongos_project_repo",
@@ -3332,6 +3341,8 @@ dependencies = [
  "bongos_engine_host",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_wait_graph",
@@ -3356,6 +3367,7 @@ dependencies = [
  "serde_json",
  "settings",
  "tempfile",
+ "toml 0.8.23",
  "ui",
  "util",
  "workspace",
@@ -3706,6 +3718,49 @@ dependencies = [
 ]
 
 [[package]]
+name = "bongos_notify"
+version = "0.1.0"
+dependencies = [
+ "bongos_notify_linux",
+ "bongos_notify_macos",
+ "bongos_notify_model",
+ "fs",
+ "futures 0.3.32",
+ "gpui",
+ "log",
+ "serde_json",
+ "settings",
+]
+
+[[package]]
+name = "bongos_notify_linux"
+version = "0.1.0"
+dependencies = [
+ "bongos_notify_model",
+ "log",
+ "zbus",
+]
+
+[[package]]
+name = "bongos_notify_macos"
+version = "0.1.0"
+dependencies = [
+ "block2 0.6.2",
+ "bongos_notify_model",
+ "objc2 0.6.3",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "bongos_notify_model"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "bongos_notion"
 version = "0.1.0"
 dependencies = [
@@ -3776,6 +3831,8 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -4517,6 +4574,8 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_lanes",
  "bongos_lanes_model",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_pools",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -4691,6 +4750,8 @@ dependencies = [
  "bongos_lanes_model",
  "bongos_lanes_ui",
  "bongos_minibuffer",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_project_repo",
  "bongos_project_repo_model",
  "bongos_unattended",
@@ -16363,6 +16424,7 @@ dependencies = [
  "bongos_approvals_model",
  "bongos_confine",
  "bongos_linear",
+ "bongos_notify",
  "bongos_notion",
  "bongos_pools",
  "bongos_supervision",

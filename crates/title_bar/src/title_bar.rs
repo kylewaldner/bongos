@@ -129,11 +129,8 @@ impl Render for TitleBar {
         if let Some(worktree) = self.effective_active_worktree(cx) {
             repository = self.get_repository_for_worktree(&worktree, cx);
             let worktree_abs_path = worktree.read(cx).abs_path();
-            project_name = worktree
-                .read(cx)
-                .root_name()
-                .file_name()
-                .map(|name| SharedString::from(name.to_string()));
+            project_name =
+                Some(workspace::root_label(worktree.read(cx), cx)).filter(|name| !name.is_empty());
             if let Some(repo) = &repository {
                 let repo = repo.read(cx);
                 linked_worktree_name = repo

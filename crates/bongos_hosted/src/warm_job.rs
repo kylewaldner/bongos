@@ -12,7 +12,8 @@
 //! `<state dir>/repositories/<name>` with [`crate::checkouts`] (a leftover directory is reused
 //! only when it is a valid clone, else removed and cloned again), moves it to the tip of the
 //! remote's default branch, and computes every keyed cache's key from the commit's own blob shas
-//! with the functions `cache-key` uses, so the same tree gives the same keys. The outputs
+//! with the functions `cache-key` uses (running a cache's `key_toolchain` commands in the clone),
+//! so the same tree and toolchain give the same keys. The outputs
 //! `key-<n>` and `restore-<n>` (formatted as `cache-key` writes them), `key-set` and `commit` are
 //! appended to the file named by [`OUTPUT_ENV`] in one write, once every key is known: a failed
 //! clone or fetch, or a key file missing from the tree, fails the phase with nothing written.
@@ -47,7 +48,7 @@ use bongos_confine::safe_git::SafeGit;
 use bongos_hosted_model::cache_key;
 use bongos_hosted_model::plan::HostedPlan;
 use bongos_project_profile_model::confirmation::{Files, sha256_hex};
-use bongos_project_profile_model::format::{Cache, Profile, parse_profile};
+use bongos_project_profile_model::format::{Profile, parse_profile};
 use bongos_project_profile_model::machine::{command_env, runner_machine, value_text};
 use bongos_project_profile_model::manifest::PathState;
 use bongos_project_profile_model::plan::{self, PlanLine, Planned};
@@ -55,7 +56,10 @@ use bongos_project_profile_model::warm_install;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::cache_words::{self, CacheKeys, KeyFailure, KeyRequest, KeyedOutcome, OUTPUT_ENV};
+use crate::cache_words::{
+    self, KeyRequest, KeyedOutcome, OUTPUT_ENV, ProcessToolRunner, SystemToolClock, ToolClock,
+    ToolRunner, Toolchain,
+};
 use crate::checkouts::{self, GitSetup, Repository};
 
 /// What `warm` says when it reaches the read mode: it is a process mode of its own.
@@ -259,27 +263,22 @@ pub fn keys_from_blobs(
     request: &KeyRequest,
     blobs: &BTreeMap<String, String>,
 ) -> Vec<KeyedOutcome> {
+    keys_from_blobs_with(request, blobs, None)
+}
+
+/// [`keys_from_blobs`] with `tools` running the caches' `key_toolchain` commands, through the
+/// function `cache-key` computes each key with ([`cache_words::keyed_outcome`]).
+pub fn keys_from_blobs_with(
+    request: &KeyRequest,
+    blobs: &BTreeMap<String, String>,
+    tools: Option<&Toolchain<'_>>,
+) -> Vec<KeyedOutcome> {
     request
         .caches
         .iter()
         .enumerate()
         .map(|(index, cache)| {
-            let model = Cache {
-                name: cache.name.clone(),
-                key_files: cache.key_files.clone(),
-                key_files_in: cache.key_files_in.clone(),
-                ..Cache::default()
-            };
-            KeyedOutcome {
-                index,
-                cache: cache.name.clone(),
-                keys: cache_key::cache_key(&request.profile, &model, blobs)
-                    .map(|key| CacheKeys {
-                        key,
-                        restore: cache.restore.clone(),
-                    })
-                    .map_err(KeyFailure::Missing),
-            }
+            cache_words::keyed_outcome(&request.profile, index, cache, blobs, tools)
         })
         .collect()
 }
@@ -379,12 +378,17 @@ async fn local_blobs(git: &SafeGit, commit: &str) -> Result<BTreeMap<String, Str
 }
 
 /// The checkout phase with `setup` running git: the clone of the warm repository at the tip of
-/// its default branch under `state_dir`, then the text of the outputs. Writes nothing.
+/// its default branch under `state_dir`, then the text of the outputs. Writes nothing. A cache's
+/// `key_toolchain` commands run in the clone through `runner` on `clock`, with `tool_env` alone.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn checkout_with(
     request: &WarmRequest,
     state_dir: &Path,
     headless: &Path,
     setup: &GitSetup<'_>,
+    runner: &dyn ToolRunner,
+    clock: &dyn ToolClock,
+    tool_env: Vec<(String, String)>,
     delimiter: &str,
 ) -> Result<String, String> {
     run_of(request)?;
@@ -425,7 +429,13 @@ pub(crate) async fn checkout_with(
     .await
     .map_err(failed)?;
     let blobs = local_blobs(&git, &commit).await.map_err(failed)?;
-    let outcomes = keys_from_blobs(&request.keys, &blobs);
+    let tools = Toolchain {
+        runner,
+        clock,
+        env: tool_env,
+        cwd: clone.clone(),
+    };
+    let outcomes = keys_from_blobs_with(&request.keys, &blobs, Some(&tools));
     let missing: Vec<String> = outcomes
         .iter()
         .filter_map(|outcome| outcome.keys.as_ref().err())
@@ -985,7 +995,14 @@ pub(crate) fn run_answer_with(
             let mut setup = GitSetup::new(&lookup);
             setup.envs = git_envs;
             let text = match smol::block_on(checkout_with(
-                &request, state_dir, headless, &setup, delimiter,
+                &request,
+                state_dir,
+                headless,
+                &setup,
+                &ProcessToolRunner,
+                &SystemToolClock,
+                Toolchain::env_of(env),
+                delimiter,
             )) {
                 Ok(text) => text,
                 Err(error) => {

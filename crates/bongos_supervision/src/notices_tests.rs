@@ -70,7 +70,7 @@ impl ClientPresence for Seams {
     }
 }
 impl DesktopNotifier for Seams {
-    fn notify(&self, _: &str, body: &str) {
+    fn notify(&self, _: &str, _: &str, _: &str, body: &str) {
         self.desktop.lock().unwrap().push(body.to_string());
     }
 }
@@ -332,7 +332,7 @@ impl ClientPresence for People {
     }
 }
 impl DesktopNotifier for People {
-    fn notify(&self, _: &str, body: &str) {
+    fn notify(&self, _: &str, _: &str, _: &str, body: &str) {
         self.desktop.lock().unwrap().push(body.to_string());
     }
 }

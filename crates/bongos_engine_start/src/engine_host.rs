@@ -364,6 +364,24 @@ fn init_engine(
     );
     bongos_checks::init(cx);
     bongos_lanes::init(cx);
+    bongos_notify::init(cx);
+    bongos_notify::set_presence_provider(
+        cx,
+        Box::new(|cx| bongos_notify::Presence::Host {
+            window_clients: bongos_engine_host::WriterHosts::notifications(cx)
+                .iter()
+                .map(bongos_engine_host::HostNotifications::window_clients)
+                .sum(),
+        }),
+    );
+    bongos_notify::set_forwarder(
+        cx,
+        Box::new(|event, cx| {
+            for notifications in bongos_engine_host::WriterHosts::notifications(cx) {
+                notifications.broadcast(event.clone());
+            }
+        }),
+    );
     bongos_hosted_setup::init(cx);
     bongos_graph::init(cx);
     bongos_pools::init(cx);

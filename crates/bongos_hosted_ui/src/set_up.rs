@@ -15,7 +15,7 @@ use bongos_hosted::setup_listing::listing;
 use bongos_hosted::verify_wait::{RealClock, WaitOptions, after_set_up, new_nonce};
 pub use bongos_hosted::verify_wait::{VerifyTimes, files_not_landed_line};
 use bongos_hosted_model::generate::GenerateOptions;
-use bongos_lanes::github_host::{PlanBuildError, actions_call, in_transaction, load};
+use bongos_lanes::github_host::{PlanBuildError, PlanSettings, actions_call, in_transaction, load};
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use bongos_project_repo_model::authority::RecordKey;
 use gpui::App;
@@ -32,9 +32,10 @@ pub const CONFIRM_QUESTION: &str = "Set up GitHub-hosted lanes? These files are 
 
 pub use crate::git_writes::GitWrites;
 
-/// What set up reads, from the project repository, with the plan under `budget`
-/// (`github_lanes.job_budget`). Blocks; use it off the main thread.
-pub fn read_input(repo: &ProjectRepo, budget: bool) -> Result<SetUpInput, String> {
+/// What set up reads, from the project repository, with the plan under `settings`
+/// (`github_lanes.job_budget`, `github_lanes.warm_setup` and `github_lanes.cache_limits`).
+/// Blocks; use it off the main thread.
+pub fn read_input(repo: &ProjectRepo, settings: PlanSettings) -> Result<SetUpInput, String> {
     if smol::block_on(in_transaction(repo)) {
         return Ok(SetUpInput {
             local_authority: true,
@@ -44,7 +45,7 @@ pub fn read_input(repo: &ProjectRepo, budget: bool) -> Result<SetUpInput, String
             project_repository: None,
         });
     }
-    let loaded = match smol::block_on(load(repo, true, budget)) {
+    let loaded = match smol::block_on(load(repo, true, settings)) {
         Ok(loaded) => loaded,
         // An unbuildable plan is the refusal that names its reasons, not a failed read.
         Err(error) => match error.downcast_ref::<PlanBuildError>() {
@@ -112,8 +113,8 @@ pub fn refusal_text(refusal: &Refusal) -> String {
 
 /// Proposes for `repo` under `budget` (`github_lanes.job_budget`): the proposal, or the text to
 /// show instead.
-pub fn proposal_for(repo: &ProjectRepo, budget: bool) -> Result<Proposal, String> {
-    let input = read_input(repo, budget)?;
+pub fn proposal_for(repo: &ProjectRepo, settings: PlanSettings) -> Result<Proposal, String> {
+    let input = read_input(repo, settings)?;
     propose(&input).map_err(|refusal| refusal_text(&refusal))
 }
 

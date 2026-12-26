@@ -31,6 +31,7 @@ bongos_forge.workspace = true
 bongos_hosted.workspace = true
 bongos_hosted_model.workspace = true
 bongos_lanes_model.workspace = true
+bongos_notify.workspace = true
 bongos_pools_model.workspace = true
 bongos_project_profile_model.workspace = true
 bongos_project_repo.workspace = true
@@ -59,6 +60,7 @@ util.workspace = true
 
 [dev-dependencies]
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
+bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui", "test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }

@@ -868,6 +868,9 @@ pub struct FanOut {
     /// The fewest items per branch when sizing by `size`; needs `size`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_per_branch: Option<u32>,
+    /// Side nodes that run once beside a spread fan, each joining the fan's join.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beside: Vec<String>,
 }
 
 /// The width of a fan-out: a number, or the string "auto" for a width chosen at run time.

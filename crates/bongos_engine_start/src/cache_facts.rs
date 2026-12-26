@@ -14,7 +14,7 @@ use bongos_engine_host::ReadProject;
 use bongos_forge::GhForge;
 use bongos_hosted::cache_facts::{FactResult, cache_facts};
 use bongos_hosted::cache_words::key_request;
-use bongos_lanes::github_host::{job_budget, load, workflow_repository};
+use bongos_lanes::github_host::{load, plan_settings, workflow_repository};
 use bongos_lanes::read_modes::read_only_repo;
 use bongos_project_profile::cache_facts::{CacheFact, CacheFacts, CacheOutcome};
 use bongos_project_repo::ProjectRepo;
@@ -29,12 +29,12 @@ impl CacheFacts for HostCacheFacts {
         let repo = project_repo(project, cx);
         let profile = profile.to_string();
         let executor = cx.background_executor().clone();
-        let budget = job_budget(cx);
+        let settings = plan_settings(cx);
         cx.spawn(async move |_cx| {
             let Some(repo) = repo else {
                 return Vec::new();
             };
-            let loaded = match load(&repo, true, budget).await {
+            let loaded = match load(&repo, true, settings).await {
                 Ok(loaded) => loaded,
                 Err(error) => {
                     log::info!("cache facts: the hosted plan did not load: {error:#}");

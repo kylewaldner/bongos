@@ -8,7 +8,7 @@ use bongos_workflow_model::FailureReason;
 
 use crate::checkouts::{
     CheckoutError, GitSetup, REPOSITORIES_DIR, Repository, classify_git_failure,
-    configure_checkout, credential_helper, prepare_with,
+    configure_checkout, credential_helper, prepare_at_tip_with, prepare_with,
 };
 
 const TOKEN: &str = "tok-91c2e7-secret-value";
@@ -130,6 +130,18 @@ impl Fixture {
         }
     }
 
+    fn prepare_at_tip(&self, repositories: &[Repository]) -> Result<Vec<PathBuf>, CheckoutError> {
+        let lookup = |name: &str| (name == SECRET).then(|| OsString::from(TOKEN));
+        let mut setup = GitSetup::new(&lookup);
+        setup.envs = self.envs();
+        smol::block_on(prepare_at_tip_with(
+            &self.state_dir(),
+            &self.headless,
+            repositories,
+            &setup,
+        ))
+    }
+
     fn prepare(&self, repositories: &[Repository]) -> Result<Vec<PathBuf>, CheckoutError> {
         let lookup = |name: &str| (name == SECRET).then(|| OsString::from(TOKEN));
         let mut setup = GitSetup::new(&lookup);
@@ -231,6 +243,51 @@ fn prepare_again_fetches_new_commits() {
     );
     // Fetched in place, not cloned again.
     assert!(marker.exists());
+}
+
+#[test]
+fn prepare_at_tip_moves_an_existing_work_tree_to_the_new_tip_and_keeps_untracked_files() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let repositories = [fixture.repository("app", &url)];
+    fixture.prepare_at_tip(&repositories).unwrap();
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    let marker = clone.join("untracked-marker");
+    fs::write(&marker, "kept").unwrap();
+
+    fs::write(source.join("README"), "two\n").unwrap();
+    fixture.git(&source, &["commit", "-q", "-am", "two"]);
+    let bare = fixture.base.join("app.git");
+    fixture.git(&source, &["push", "-q", bare.to_str().unwrap(), "main"]);
+    let new_head = fixture.git(&source, &["rev-parse", "HEAD"]);
+
+    fixture.prepare_at_tip(&repositories).unwrap();
+    assert_eq!(fixture.git(&clone, &["rev-parse", "HEAD"]), new_head);
+    assert_eq!(fs::read_to_string(clone.join("README")).unwrap(), "two\n");
+    assert!(marker.exists());
+}
+
+#[test]
+fn prepare_at_tip_never_overwrites_a_changed_file() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let repositories = [fixture.repository("app", &url)];
+    fixture.prepare_at_tip(&repositories).unwrap();
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    fs::write(clone.join("README"), "local edit\n").unwrap();
+
+    fs::write(source.join("README"), "two\n").unwrap();
+    fixture.git(&source, &["commit", "-q", "-am", "two"]);
+    let bare = fixture.base.join("app.git");
+    fixture.git(&source, &["push", "-q", bare.to_str().unwrap(), "main"]);
+
+    let error = fixture.prepare_at_tip(&repositories).unwrap_err();
+    assert_eq!(error.repository(), "app");
+    assert!(!error.to_string().contains(TOKEN));
+    assert_eq!(
+        fs::read_to_string(clone.join("README")).unwrap(),
+        "local edit\n"
+    );
 }
 
 #[test]
