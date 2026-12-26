@@ -21,6 +21,7 @@
       "right": "vim::Right",
       "l": "vim::Right",
       "space": "vim::WrappingRight",
+      "space b l": "buffer_list::Open", // list-buffers
       "end": "vim::EndOfLine",
       "$": "vim::EndOfLine",
       "^": "vim::FirstNonWhitespace",
