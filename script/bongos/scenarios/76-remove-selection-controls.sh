@@ -2,15 +2,18 @@
 # flow (the app is quit), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME, DISPLAY, the
 # proxy and the helpers of lib.sh.
 #
-# Setup: a settings.json that holds the legacy keys `toolbar.selections_menu: false` and
-# `search.button: true`, and a small Rust project.
-#   1. The app starts with no error toast, no migration banner and no settings error in the log.
-#   2. With a Rust file and a project search result open, at window widths of 800 and 1600 pixels:
-#      the toolbar is captured, hovering where the Selection Controls button stood opens no tooltip,
-#      and the remaining toolbar buttons are evenly spaced.
+# Setup: a settings.json (written in place, cursor blink off) that holds the legacy keys
+# `toolbar.selections_menu: false` and `search.button: true`, and a small Rust project.
+#   1. The app starts with no error toast, no migration banner under the tab bar and no settings
+#      error in the log.
+#   2. With a Rust file open at window widths of 800 and 1600: the toolbar buttons are evenly spaced,
+#      hovering a remaining button changes the screen (a tooltip) and hovering the slot where the
+#      Selection Controls button stood does not. The project search tab's toolbar is capture-only.
 #   3. `editor: add selection below` from the palette adds a second cursor.
-#   4. With the default `status_bar.project_search_button` (shown), the magnifier glyph is in the
-#      status bar and the project search key opens search.
+#   4. With the default `status_bar.project_search_button` (shown) the magnifier is in the status bar
+#      and the project search key opens a search tab. With `status_bar.project_search_button: false`
+#      (the legacy `search.button: true` still present) the magnifier is gone and the key still opens
+#      search; with it true again the magnifier returns. The settings editor is not driven.
 # The scenario leaves the app quit and restores settings.
 
 if [ -n "${stock:-}" ]; then
@@ -49,8 +52,21 @@ trap scenario_exit EXIT
 write_legacy_settings() {
   cat >"$SETTINGS_FILE" <<'JSON'
 {
+  "cursor_blink": false,
   "toolbar": { "selections_menu": false },
   "search": { "button": true }
+}
+JSON
+}
+
+# write_bar_settings <true|false>: the legacy keys plus the new key, which must win over search.button.
+write_bar_settings() {
+  cat >"$SETTINGS_FILE" <<JSON
+{
+  "cursor_blink": false,
+  "toolbar": { "selections_menu": false },
+  "search": { "button": true },
+  "status_bar": { "project_search_button": $1 }
 }
 JSON
 }
@@ -126,8 +142,16 @@ TOOLBAR_Y2=94
 # toolbar_check <label> <width>: with the window <width> wide and a tab active, the toolbar is
 # captured, hovering where the Selection Controls button stood opens no tooltip, and the buttons
 # are evenly spaced.
+# The hover checks watch the toolbar and the editor below it (where a tooltip is drawn), not the
+# status bar, which repaints on its own.
+hover_hash() {
+  DISPLAY="$BONGOS_DISPLAY" import -window root -crop 300x180+$((HOVER_W - 300))+30 +repage rgb:- | md5sum
+}
+hover_changed() { [ "$(hover_hash)" != "$HOVER_BEFORE" ]; }
+
 toolbar_check() {
   local label=$1 width=$2 centers count first last pitch i prev cur
+  HOVER_W=$width
   xdo mousemove 5 790
   wait_for_settled
   capture "toolbar-$label-$width"
@@ -150,23 +174,31 @@ toolbar_check() {
     fi
     prev=$cur
   done
-  # Where the button stood: the middle of the two rightmost buttons.
+  # The slot where the Selection Controls button stood: one pitch left of the leftmost remaining button.
+  first=$(echo "$centers" | head -n1)
   last=$(echo "$centers" | tail -n1)
-  first=$(echo "$centers" | tail -n2 | head -n1)
-  local hx hy=$(((TOOLBAR_Y1 + TOOLBAR_Y2) / 2)) hover_before hover_after
-  hx=$(awk -v a="$first" -v b="$last" 'BEGIN { printf "%d", (a + b) / 2 }')
-  # A positive control: hovering a remaining button does open a tooltip, so the check below could see one.
-  hover_before=$(screen_hash)
-  xdo mousemove "${last%.*}" "$hy"
-  sleep 1.5
-  [ "$(screen_hash)" != "$hover_before" ] || fail "toolbar $label at $width: hovering the last button changed nothing"
+  local hx hy=$(((TOOLBAR_Y1 + TOOLBAR_Y2) / 2)) t0 waited
+  hx=$(awk -v a="$first" -v p="$pitch" 'BEGIN { printf "%d", a - p }')
+  # A positive control: hovering a remaining button changes the screen (its tooltip), so the check
+  # below could see one. It also tells how long a tooltip takes.
   xdo mousemove 5 790
   wait_for_settled
-  hover_before=$(screen_hash)
+  HOVER_BEFORE=$(hover_hash)
+  t0=$SECONDS
+  xdo mousemove "${last%.*}" "$hy"
+  poll 20 "a tooltip over the last button" hover_changed ||
+    fail "toolbar $label at $width: hovering the last button changed nothing"
+  waited=$((SECONDS - t0))
+  xdo mousemove 5 790
+  wait_for_settled
+  HOVER_BEFORE=$(hover_hash)
   xdo mousemove "$hx" "$hy"
-  sleep 1.5
-  capture "toolbar-hover-$label-$width"
-  say "smoke: hovered $hx,$hy, where the Selection Controls button stood"
+  # Twice the tooltip's time plus a margin: a change in that window is a tooltip.
+  if poll $((2 * waited + 4)) "no tooltip at the removed button's slot" hover_changed 2>/dev/null; then
+    capture "toolbar-hover-$label-$width"
+    fail "toolbar $label at $width: hovering $hx,$hy, where the Selection Controls button stood, changed the screen"
+  fi
+  say "smoke: hovered $hx,$hy, where the Selection Controls button stood: the screen stayed the same for $((2 * waited + 4)) seconds"
   xdo mousemove 5 790
   wait_for_settled
 }
@@ -187,6 +219,9 @@ toast_colors=$(convert "$RUN/selection-start.png" -crop 340x120+440+740 +repage 
 if grep -qiE 'failed to (parse|load|migrate)|settings error|invalid settings|out of date' "$LOG_FILE" 2>/dev/null; then
   fail "the log reports a settings error: $(grep -iE 'failed to (parse|load|migrate)|settings error|invalid settings|out of date' "$LOG_FILE" | head -n3)"
 fi
+BANNER_COLORS=$(convert "$RUN/selection-start.png" -crop 330x110+450+103 +repage -format %k info:)
+say "smoke: colors in the empty part of the first lines: $BANNER_COLORS"
+[ "$BANNER_COLORS" -le 8 ] || fail "something is drawn at the top of the editor, like a migration banner ($BANNER_COLORS colors)"
 toolbar_check rust 800
 act keys ctrl+shift+f
 act type_text second
@@ -221,26 +256,61 @@ say "smoke: cursor color $cursor_color; line 3 before $(pixel selection-one-curs
 [ "$(pixel selection-two-cursors 265 161)" = "$cursor_color" ] || fail "no second cursor on line 3 after add selection below"
 
 # ---------------------------------------------------------------------------------------------
-step "Selection controls: the project search status bar button is shown by default"
+step "Selection controls: the project search status bar button, shown by default and hidden by its key"
 BAR_Y1=877
-BAR_Y2=893
-# The magnifier glyph, cut out of the frame with the button shown (x 517 to 531 at this width).
+tabs_hash() {
+  DISPLAY="$BONGOS_DISPLAY" import -window root -crop 680x28+50+35 +repage rgb:- | md5sum
+}
+tabs_changed() { [ "$(tabs_hash)" != "$TABS_BASE" ]; }
+tabs_base() { [ "$(tabs_hash)" = "$TABS_BASE" ]; }
+bar_not_on() { [ "$(bar_hash)" != "$ON_BAR" ]; }
 glyph_score() {
   convert "$RUN/$1.png" -crop "800x30+0+870" +repage "$RUN/bar-$1.png"
   { compare -metric RMSE -subimage-search "$RUN/bar-$1.png" "$RUN/magnifier.png" null: 2>&1 || true; } | sed -n 's/.*(\([0-9.e-]*\)).*/\1/p' | head -n1
 }
-capture bar-button-on
-convert "$RUN/bar-button-on.png" -crop "14x16+517+877" +repage "$RUN/magnifier.png"
-on_score=$(glyph_score bar-button-on)
-say "smoke: magnifier glyph match with the button on: $on_score"
-awk -v s="$on_score" 'BEGIN { exit !(s < 0.01) }' || fail "the magnifier is not in the status bar with the button on (match $on_score)"
-# The key opens project search.
-act keys ctrl+shift+f
-act type_text first
-act keys Return
+glyph_present() { awk -v s="$1" 'BEGIN { exit !(s < 0.01) }'; }
+bar_glyph_live() {
+  shot bar-live
+  glyph_present "$(glyph_score bar-live)"
+}
+# open_search_and_close: the project search key opens a search tab (the tab bar changes), which is then closed.
+open_search_and_close() {
+  act keys ctrl+shift+f
+  act type_text first
+  act keys Return
+  poll 30 "the project search key to open a search tab" tabs_changed
+  wait_for_settled
+  capture "$1"
+  palette "pane: close active item"
+  poll 30 "the search tab to close" tabs_base
+  wait_for_settled
+}
+# Close the earlier search tab, leaving the Rust tab: a new tab must come from the key.
+palette "pane: close other items"
 wait_for_settled
-capture search-key
-poll 30 "a project search result tab" test "$(convert "$RUN/search-key.png" -crop 200x30+50+35 +repage -format %k info:)" -ge 8
+xdo mousemove 5 790
+wait_for_settled
+TABS_BASE=$(tabs_hash)
+capture bar-button-on
+ON_BAR=$(bar_hash)
+# The magnifier, cut out of this frame (x 517 to 531 after add selection below); the checks below look for it in other frames.
+convert "$RUN/bar-button-on.png" -crop "14x16+517+877" +repage "$RUN/magnifier.png"
+[ "$(convert "$RUN/magnifier.png" -format %k info:)" -ge 3 ] || fail "no magnifier glyph in the status bar with the button shown"
+open_search_and_close search-key
+# The new key hides the button although search.button is still true.
+write_bar_settings false
+poll 30 "the status bar to change with the button hidden" bar_not_on
+wait_for_settled
+capture bar-button-off
+off_score=$(glyph_score bar-button-off)
+say "smoke: magnifier match with the button hidden: $off_score"
+! glyph_present "$off_score" || fail "the magnifier is still in the status bar with status_bar.project_search_button false (match $off_score)"
+[ "$(convert "$RUN/bar-button-on.png" -crop 14x16+517+877 +repage rgb:- | md5sum)" != "$(convert "$RUN/bar-button-off.png" -crop 14x16+517+877 +repage rgb:- | md5sum)" ] ||
+  fail "the magnifier's place is the same with the button shown and hidden"
+open_search_and_close search-key-hidden
+write_bar_settings true
+poll 30 "the magnifier to return with the button shown" bar_glyph_live
+say "smoke: magnifier match after the button is shown again: $(glyph_score bar-live)"
 quit_app
 trap - EXIT
 cp "$RUN/config-backup/settings-76.json" "$SETTINGS_FILE"
