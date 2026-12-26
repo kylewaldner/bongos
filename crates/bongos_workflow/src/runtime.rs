@@ -4189,6 +4189,29 @@ impl<R: Runner> Runtime<R> {
             Ok(value) => (Some(value), None),
             Err(failure) => (None, Some(failure)),
         };
+        // The files a try that ran here declares land before its finish; a placed key's come
+        // from where it ran.
+        let mut landed = None;
+        let landing = if failure.is_none() && !placed {
+            self.land_files(index, &finish.key, finish.try_number)
+        } else {
+            None
+        };
+        let (result, failure) = match landing {
+            Some(Ok(event)) => {
+                landed = Some(event);
+                (result, failure)
+            }
+            Some(Err(detail)) => (
+                None,
+                Some(Failure::new(
+                    FailureReason::OutputFileInvalid,
+                    Some(finish.key.clone()),
+                    detail,
+                )),
+            ),
+            None => (result, failure),
+        };
         let limited = failure
             .as_ref()
             .is_some_and(|failure| failure.reason == FailureReason::UsageLimit);
@@ -4206,7 +4229,7 @@ impl<R: Runner> Runtime<R> {
             policy: _,
         } = finish.agent;
         let run = &mut self.runs[index];
-        run.append(Event::NodeFinished {
+        let finished = Event::NodeFinished {
             key: key.clone(),
             try_number: finish.try_number,
             result,
@@ -4218,7 +4241,12 @@ impl<R: Runner> Runtime<R> {
             confinement_refusals: finish.confinement_refusals,
             tokens,
             stop,
-        });
+        };
+        // A landing and its finish are written together, so no log holds one without the other.
+        match landed {
+            Some(event) => run.append_all(vec![event, finished]),
+            None => run.append(finished),
+        }
         if limited {
             let limit = limit.unwrap_or_default();
             run.append(Event::UsageLimited {
@@ -4260,6 +4288,28 @@ impl<R: Runner> Runtime<R> {
         if self.env_waits {
             self.append_reports(index, &key);
         }
+    }
+
+    /// Lands the files try `try_number` of `key` of run `index` declares
+    /// ([`crate::branch_files::land_key`]); `None` for a run with no binding or a key with nothing
+    /// to land.
+    fn land_files(
+        &self,
+        index: usize,
+        key: &NodeKey,
+        try_number: u32,
+    ) -> Option<Result<Event, String>> {
+        let run = &self.runs[index];
+        let binding = run.binding.as_ref()?;
+        // Checked here too so a finish of a node with no files does not replay the log.
+        if run
+            .definition
+            .node(&key.node)
+            .is_none_or(|node| node.files.is_empty())
+        {
+            return None;
+        }
+        crate::branch_files::land_key(&run.definition, &run.state(), binding, key, try_number)
     }
 
     /// Appends what the engine-owned fields of `key`'s last finish and the stop list call for

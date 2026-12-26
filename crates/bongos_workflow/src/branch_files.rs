@@ -1,12 +1,217 @@
-//! Reading the files a node declares from a branch's worktree.
+//! Reading the files a node declares from a branch's worktree, and landing them in the run's
+//! folder, outside every worktree.
 
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
-use bongos_workflow_model::branch_files::{CollectedFile, FileDecl, size_text};
+use bongos_workflow_model::branch_files::{
+    BranchRole, CollectedFile, FileDecl, FileEntry, roles, size_text,
+};
+use bongos_workflow_model::{Definition, Event, NodeKey, RunState};
 use sha2::{Digest, Sha256};
+
+use crate::runtime::RunBinding;
+use crate::worktrees::branch_worktree_path;
+
+/// The marker of the round a node's folder holds, read only to decide whether to clear it.
+const ROUND_MARKER: &str = ".round";
+const STAGING_PREFIX: &str = ".staging-";
+const OLD_PREFIX: &str = ".old-";
+
+/// The files the finished try `try_number` of `key` declares, collected from its branch's
+/// worktree and landed in the current attempt's folder (a restarted run's fresh log starts its
+/// rounds again, so it starts with no files): `FilesLanded` to append before its finish, or the
+/// detail its try fails `OutputFileInvalid` with. `None` when there is nothing to land: the node
+/// declares no files or does not run in a fan's branch.
+pub fn land_key(
+    definition: &Definition,
+    state: &RunState,
+    binding: &RunBinding,
+    key: &NodeKey,
+    try_number: u32,
+) -> Option<Result<Event, String>> {
+    let node = definition.node(&key.node)?;
+    if node.files.is_empty() {
+        return None;
+    }
+    let (fan, index) = key.branch.last()?;
+    let role = roles(definition).remove(&key.node)?;
+    let (BranchRole::Item { fan: role_fan } | BranchRole::Once { fan: role_fan }) = &role;
+    if role_fan != fan {
+        return None;
+    }
+    let worktree = if binding.setup.branchless() {
+        binding.worktree.path.clone()
+    } else {
+        branch_worktree_path(&binding.worktree.run_dir, fan, *index)
+    };
+    let round = round(state, key);
+    let branch = matches!(role, BranchRole::Item { .. }).then_some(*index);
+    let landed = collect(&worktree, &node.files).and_then(|collected| {
+        if collected.len() < node.files.len() {
+            return Err(format!(
+                "{} of {} declared files were collected",
+                collected.len(),
+                node.files.len()
+            ));
+        }
+        land(&binding.attempt_dir, key, round, branch, &collected)
+    });
+    Some(landed.map(|files| Event::FilesLanded {
+        key: key.clone(),
+        try_number,
+        round,
+        files,
+    }))
+}
+
+/// The pass of the fan `key`'s branch runs under: the last finished pass of the fan's source
+/// node in the branch around it, 1 before any.
+pub fn round(state: &RunState, key: &NodeKey) -> u32 {
+    let Some(((fan, _), outer)) = key.branch.split_last() else {
+        return 1;
+    };
+    state
+        .finished
+        .iter()
+        .filter(|finished| finished.key.node == *fan && finished.key.branch == outer)
+        .map(|finished| finished.key.pass)
+        .max()
+        .unwrap_or(1)
+}
+
+/// Writes the files `key`'s try collected into `<attempt_dir>/files/<node>`: each file as `<name>`
+/// for a node that runs once for its fan (`branch` none), or the branch's folder `<branch>` of
+/// them for a node that runs per item. A folder holding an earlier round is cleared first, and
+/// what this key landed before is replaced: a missing optional file leaves no file. Every file is
+/// written to a staging folder and renamed into place; leftovers of an interrupted landing are
+/// swept here. Any write fails the whole landing.
+pub fn land(
+    attempt_dir: &Path,
+    key: &NodeKey,
+    round: u32,
+    branch: Option<u32>,
+    collected: &[CollectedFile],
+) -> Result<Vec<FileEntry>, String> {
+    let node = key.node.as_str();
+    for file in collected {
+        if !is_plain_name(&file.name) {
+            return Err(format!("{}: not a name a file can land under", file.name));
+        }
+    }
+    let files = attempt_dir.join("files");
+    let failed = |what: &str, path: &Path, error: std::io::Error| {
+        format!("could not {what} {}: {error}", path.display())
+    };
+    fs::create_dir_all(&files).map_err(|error| failed("create", &files, error))?;
+    sweep(&files, OLD_PREFIX)?;
+
+    let folder = files.join(node);
+    let marker = folder.join(ROUND_MARKER);
+    let held = match fs::read_to_string(&marker) {
+        Ok(text) => Some(text.trim().parse::<u32>().unwrap_or(0)),
+        Err(error) if is_missing(&error) => None,
+        Err(error) => return Err(failed("read", &marker, error)),
+    };
+    if folder.exists() && held.is_none_or(|held| held < round) {
+        let old = files.join(format!("{OLD_PREFIX}{node}-{round}"));
+        if old.exists() {
+            fs::remove_dir_all(&old).map_err(|error| failed("remove", &old, error))?;
+        }
+        fs::rename(&folder, &old).map_err(|error| failed("move", &folder, error))?;
+        fs::remove_dir_all(&old).map_err(|error| failed("remove", &old, error))?;
+    }
+    if !folder.exists() {
+        fs::create_dir_all(&folder).map_err(|error| failed("create", &folder, error))?;
+        fs::write(&marker, round.to_string()).map_err(|error| failed("write", &marker, error))?;
+    }
+    sweep(&folder, STAGING_PREFIX)?;
+
+    let label = format!("{}-{}", key.branch_label(), key.pass);
+    let staging = folder.join(format!("{STAGING_PREFIX}{label}"));
+    fs::create_dir_all(&staging).map_err(|error| failed("create", &staging, error))?;
+    for file in collected.iter().filter(|file| !file.missing) {
+        let path = staging.join(&file.name);
+        let content = file.text.as_deref().unwrap_or_default();
+        fs::write(&path, content).map_err(|error| failed("write", &path, error))?;
+    }
+
+    match branch {
+        Some(index) => {
+            let target = folder.join(index.to_string());
+            if fs::symlink_metadata(&target).is_ok() {
+                remove_any(&target).map_err(|error| failed("remove", &target, error))?;
+            }
+            fs::rename(&staging, &target).map_err(|error| failed("move", &staging, error))?;
+        }
+        None => {
+            for file in collected {
+                let target = folder.join(&file.name);
+                if file.missing {
+                    match fs::remove_file(&target) {
+                        Ok(()) => {}
+                        Err(error) if is_missing(&error) => {}
+                        Err(error) => return Err(failed("remove", &target, error)),
+                    }
+                } else {
+                    let staged = staging.join(&file.name);
+                    fs::rename(&staged, &target).map_err(|error| failed("move", &staged, error))?;
+                }
+            }
+            fs::remove_dir(&staging).map_err(|error| failed("remove", &staging, error))?;
+        }
+    }
+
+    Ok(collected
+        .iter()
+        .map(|file| FileEntry {
+            name: file.name.clone(),
+            path: file.path.clone(),
+            bytes: file.bytes,
+            missing: file.missing,
+            sha256: file.sha256.clone(),
+            branch,
+        })
+        .collect())
+}
+
+/// One path component that does not start with a dot (the landing's own names do).
+fn is_plain_name(name: &str) -> bool {
+    !name.starts_with('.')
+        && matches!(
+            Path::new(name).components().collect::<Vec<_>>().as_slice(),
+            [Component::Normal(_)]
+        )
+}
+
+/// Removes every entry of `dir` whose name starts with `prefix`.
+fn sweep(dir: &Path, prefix: &str) -> Result<(), String> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if is_missing(&error) => return Ok(()),
+        Err(error) => return Err(format!("could not read {}: {error}", dir.display())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("could not read {}: {error}", dir.display()))?;
+        if entry.file_name().to_string_lossy().starts_with(prefix) {
+            let path = entry.path();
+            remove_any(&path)
+                .map_err(|error| format!("could not remove {}: {error}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Removes a folder with what it holds, or a file or link.
+fn remove_any(path: &Path) -> std::io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
 
 /// Reads every declared file of `worktree`, one result per declaration in declared order. The
 /// first file that is not acceptable fails the whole call with a detail that starts with its
@@ -259,3 +464,7 @@ fn components(path: &Path) -> VecDeque<PathBuf> {
         .map(|component| PathBuf::from(component.as_os_str()))
         .collect()
 }
+
+#[cfg(test)]
+#[path = "branch_files_land_tests.rs"]
+mod land_tests;
