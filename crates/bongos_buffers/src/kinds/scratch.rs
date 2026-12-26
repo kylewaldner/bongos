@@ -14,7 +14,10 @@ use bongos_buffers_core::{
 };
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule, names};
 use editor::Editor;
-use gpui::{App, Context, Entity, EntityId, Global, SharedString, Task, WeakEntity, Window};
+use gpui::{
+    App, Context, Entity, EntityId, Global, SharedString, Subscription, Task, WeakEntity, Window,
+};
+use language::BufferEvent;
 use project::Project;
 use settings::Settings as _;
 use util::ResultExt as _;
@@ -70,6 +73,19 @@ impl BufferKind for ScratchBuffer {
 
     fn has_live_process(&self, _cx: &App) -> bool {
         false
+    }
+
+    fn watch(&self, changed: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
+        let buffer = ScratchBuffers::global(cx)?
+            .read(cx)
+            .get(&self.name)?
+            .buffer
+            .clone();
+        Some(cx.subscribe(&buffer, move |_, event: &BufferEvent, cx| {
+            if matches!(event, BufferEvent::DirtyChanged) {
+                changed(cx);
+            }
+        }))
     }
 
     fn restore_record(&self, _cx: &App) -> Option<RestoreRecord> {
