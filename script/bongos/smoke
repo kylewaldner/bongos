@@ -125,7 +125,7 @@ act keys ctrl+backslash
 shot split
 
 step "6 terminal"
-act keys ctrl+grave
+act keys ctrl+k b t t
 wait_for_terminal
 type_text 'pwd > terminal-ok.txt'
 keys Return
