@@ -486,7 +486,7 @@ async fn focusing_a_project_top_lands_on_the_hook_and_opens_no_workspace(cx: &mu
     .await;
     // The window stays where it was: the bare project directory never opens.
     assert_eq!(window.active(cx), window.home);
-    assert_eq!(window.workspaces(cx), [window.home.clone()]);
+    assert_eq!(window.workspaces(cx), std::slice::from_ref(&window.home));
     assert_eq!(window.roots(cx), [PathBuf::from("/code")]);
     assert_unsaved_and_alive(&window, &editor, &buffer, cx).await;
 }
@@ -532,7 +532,7 @@ async fn a_project_focus_after_runs_in_the_current_workspace(cx: &mut TestAppCon
     cx.run_until_parked();
     assert_eq!(*landed.borrow(), ["invoicing"]);
     assert_eq!(ran_in.borrow().as_ref(), Some(&window.home));
-    assert_eq!(window.workspaces(cx), [window.home.clone()]);
+    assert_eq!(window.workspaces(cx), std::slice::from_ref(&window.home));
 }
 
 #[gpui::test]
@@ -548,7 +548,7 @@ async fn a_persisted_project_focus_is_restored_without_opening_anything(cx: &mut
     cx.run_until_parked();
     assert_eq!(window.focused(cx).as_deref(), Some("g1"));
     assert!(landed.borrow().is_empty(), "a restored focus shows nothing");
-    assert_eq!(window.workspaces(cx), [window.home.clone()]);
+    assert_eq!(window.workspaces(cx), std::slice::from_ref(&window.home));
 }
 
 #[gpui::test]
@@ -565,9 +565,9 @@ async fn a_project_focus_from_one_window_leaves_the_other_with_the_session_on(
     wait_until(&mut cx2, "the landing", |_| !landed.borrow().is_empty()).await;
     cx.run_until_parked();
     assert_eq!(landed.borrow().len(), 1, "only the focusing window lands");
-    assert_eq!(two.workspaces(&mut cx2), [two.home.clone()]);
+    assert_eq!(two.workspaces(&mut cx2), std::slice::from_ref(&two.home));
     assert_eq!(one.active(cx), one.home);
-    assert_eq!(one.workspaces(cx), [one.home.clone()]);
+    assert_eq!(one.workspaces(cx), std::slice::from_ref(&one.home));
     assert_eq!(one.roots(cx), [PathBuf::from("/code")]);
     let switched = cx.update(|_, cx| Focus::global(cx).unwrap().read(cx).switched_windows());
     assert_eq!(switched, 0, "no window was switched");
