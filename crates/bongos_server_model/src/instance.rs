@@ -11,9 +11,9 @@
 //! socket by then is an error, never a second instance.
 
 use std::fs::{self, DirBuilder, File, OpenOptions};
-use std::io;
+use std::io::{self, Read as _};
 use std::os::fd::AsRawFd as _;
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{DirBuilderExt as _, FileExt as _, MetadataExt as _, OpenOptionsExt as _};
 use std::os::unix::net::UnixDatagram;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -129,6 +129,9 @@ pub fn claim(location: &InstanceLocation, clock: &dyn Clock) -> io::Result<Claim
             if live.connect(&location.socket).is_ok() {
                 return Ok(Claim::Secondary(live));
             }
+            // Before the bind, so any process that reaches the socket reads this holder's pid
+            // and never a crashed holder's.
+            write_pid(&lock)?;
             let socket = bind(&location.socket)?;
             return Ok(Claim::Primary(InstanceGuard {
                 socket,
@@ -181,6 +184,28 @@ pub fn probe(location: &InstanceLocation) -> io::Result<Presence> {
     } else {
         Presence::Running
     })
+}
+
+/// The pid the instance at `location` wrote into its lock file. `None` when the file is missing,
+/// empty or holds no positive pid. A pid is only meaningful while [`probe`] says
+/// [`Presence::Running`]: a crashed holder's pid stays in the file until the next instance
+/// overwrites it.
+pub fn holder_pid(location: &InstanceLocation) -> Option<i32> {
+    let mut text = String::new();
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&location.lock)
+        .ok()?
+        .read_to_string(&mut text)
+        .ok()?;
+    text.trim().parse::<i32>().ok().filter(|pid| *pid > 0)
+}
+
+/// Replaces the content of the held lock file with this process's pid.
+fn write_pid(lock: &File) -> io::Result<()> {
+    lock.set_len(0)?;
+    lock.write_all_at(format!("{}\n", std::process::id()).as_bytes(), 0)
 }
 
 fn create_dir(dir: &Path) -> io::Result<()> {
@@ -507,6 +532,104 @@ mod tests {
         assert_eq!(probe(&location).unwrap(), Presence::Running);
         drop(holder);
         assert_eq!(probe(&location).unwrap(), Presence::Absent);
+    }
+
+    /// A clock that never reaches the deadline; its pause only yields to the other threads.
+    struct YieldClock;
+
+    impl Clock for YieldClock {
+        fn now(&self) -> Duration {
+            Duration::ZERO
+        }
+
+        fn pause(&self, _step: Duration) {
+            std::thread::yield_now();
+        }
+    }
+
+    fn own_pid() -> i32 {
+        i32::try_from(std::process::id()).unwrap()
+    }
+
+    #[test]
+    fn first_primary_writes_its_pid_into_the_lock_file() {
+        let root = tempfile::tempdir().unwrap();
+        let location = location(root.path());
+        assert_eq!(holder_pid(&location), None);
+        let guard = primary(claim(&location, &StepClock::default()));
+        assert_eq!(holder_pid(&location), Some(own_pid()));
+        assert_eq!(
+            fs::read_to_string(&location.lock).unwrap(),
+            format!("{}\n", own_pid())
+        );
+        // A secondary leaves the holder's pid alone.
+        let _client = secondary(claim(&location, &StepClock::default()));
+        assert_eq!(holder_pid(&location), Some(own_pid()));
+        drop(guard);
+    }
+
+    #[test]
+    fn holder_pid_is_none_without_a_positive_pid() {
+        let root = tempfile::tempdir().unwrap();
+        let location = location(root.path());
+        fs::create_dir_all(&location.dir).unwrap();
+        for content in ["", "\n", "pid", "12x", "0", "-7", "99999999999"] {
+            fs::write(&location.lock, content).unwrap();
+            assert_eq!(holder_pid(&location), None, "{content:?}");
+        }
+        fs::write(&location.lock, " 42\n").unwrap();
+        assert_eq!(holder_pid(&location), Some(42));
+    }
+
+    #[test]
+    fn crashed_holders_pid_is_overwritten_by_the_next_primary() {
+        let root = tempfile::tempdir().unwrap();
+        let location = location(root.path());
+        fs::create_dir_all(&location.dir).unwrap();
+        // A longer pid than this process's, so a write without truncation would leave digits.
+        fs::write(&location.lock, "2147483647\nleft over\n").unwrap();
+        drop(UnixDatagram::bind(&location.socket).unwrap());
+        let _guard = primary(claim(&location, &StepClock::default()));
+        assert_eq!(holder_pid(&location), Some(own_pid()));
+        assert_eq!(
+            fs::read_to_string(&location.lock).unwrap(),
+            format!("{}\n", own_pid())
+        );
+    }
+
+    #[test]
+    fn racing_secondary_reads_the_winners_pid_as_soon_as_it_connects() {
+        let root = tempfile::tempdir().unwrap();
+        let location = location(root.path());
+        fs::create_dir_all(&location.dir).unwrap();
+        // An old holder's pid that is not this process's: a secondary that connected before the
+        // winner wrote its pid would read it.
+        fs::write(&location.lock, "1\n").unwrap();
+        let start = Arc::new(Barrier::new(2));
+        let threads: Vec<_> = (0..2)
+            .map(|_| {
+                let location = location.clone();
+                let start = start.clone();
+                std::thread::spawn(move || {
+                    start.wait();
+                    let claim = claim(&location, &YieldClock).unwrap();
+                    (claim, holder_pid(&location))
+                })
+            })
+            .collect();
+        let mut guards = Vec::new();
+        let mut clients = Vec::new();
+        for thread in threads {
+            let (claim, pid) = thread.join().unwrap();
+            assert_eq!(pid, Some(own_pid()));
+            match claim {
+                Claim::Primary(guard) => guards.push(guard),
+                Claim::Secondary(client) => clients.push(client),
+            }
+        }
+        assert_eq!(guards.len(), 1);
+        assert_eq!(clients.len(), 1);
+        assert_answers(&guards[0], &clients[0]);
     }
 
     #[test]

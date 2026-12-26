@@ -208,6 +208,8 @@ pub async fn confirm_request<S: ApprovalKeyStore + ?Sized>(
 /// Why a pairing request was not signed.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ConfirmError {
+    #[error("agent input is not a person at the keyboard, so it cannot sign an approval")]
+    NotAPerson,
     #[error("this machine cannot reach its approval key store: {0}")]
     KeyStore(KeyStoreError),
     #[error("signing the approval failed: {0}")]

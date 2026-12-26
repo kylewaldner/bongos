@@ -9,12 +9,16 @@ use chrono::{DateTime, Duration, Utc};
 use gpui::{AppContext as _, Entity};
 
 use super::*;
+use crate::commands::{APPROVE_NEEDS_A_PERSON, GATE_NEEDS_A_PERSON};
 use crate::run_view::RunView;
+use bongos_work_model::{AgentInput, PersonAtKeyboard};
 use bongos_workflow::lifecycle::NOTHING_TO_ANSWER;
+use bongos_workflow::remote::ALLOW_NEEDS_PERSON;
 use bongos_workflow::run_view::{
     ALLOW_UNSANDBOXED_LABEL, Mode, STOP_LABEL, Snapshot, UNSANDBOXED_NOTE, dump, try_dir,
 };
 pub(super) use bongos_workflow::test_world::run_view::{engine_of, start, world};
+use gpui::VisualTestContext;
 
 const MARKER: &str = "WORKTREE-MARKER-9f3a1";
 
@@ -97,14 +101,63 @@ fn approving_a_gate_card_approves_the_gate(cx: &mut TestAppContext) {
         })
     });
     assert_eq!(engine.open_gates(&run), vec![key.clone()]);
-    cx.update(|cx| view.update(cx, |view, cx| view.approve_gate(&key, cx)))
-        .unwrap();
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.approve_gate(&key, PersonAtKeyboard::for_test(), cx)
+        })
+    })
+    .unwrap();
     assert!(engine.open_gates(&run).is_empty());
     cx.update(|cx| {
         view.update(cx, |view, _| {
             assert!(view.snapshot().unwrap().gates.is_empty());
         })
     });
+}
+
+#[gpui::test]
+fn a_click_on_approve_in_an_agent_driven_window_is_refused_and_a_person_s_approves(
+    cx: &mut TestAppContext,
+) {
+    let world = world();
+    let engine = engine_of(&world, cx);
+    let run = start(&engine, &world, "gated", cx);
+    let view = view(&engine, &run, cx);
+    let key = engine.open_gates(&run).into_iter().next().unwrap();
+    let window = cx.add_empty_window();
+
+    // The marker the click handler builds, in a window an attached agent drives.
+    let refused = window.update(|window, cx| {
+        AgentInput::mark(window, cx);
+        let person = PersonAtKeyboard::from_action(window, cx);
+        view.update(cx, |view, cx| view.approve_gate(&key, person, cx))
+    });
+    assert_eq!(refused, Err(APPROVE_NEEDS_A_PERSON.to_string()));
+    assert_eq!(
+        engine.open_gates(&run),
+        vec![key.clone()],
+        "the gate stays open"
+    );
+
+    // Inside agent input too, whatever the window.
+    let refused = window.update(|window, cx| {
+        let _agent = AgentInput::scope();
+        let person = PersonAtKeyboard::from_action(window, cx);
+        view.update(cx, |view, cx| view.approve_gate(&key, person, cx))
+    });
+    assert_eq!(refused, Err(APPROVE_NEEDS_A_PERSON.to_string()));
+    assert_eq!(engine.open_gates(&run), vec![key.clone()]);
+
+    // A person's press in a window no agent drives approves.
+    let other = cx.add_empty_window();
+    other
+        .update(|window, cx| {
+            let person = PersonAtKeyboard::from_action(window, cx);
+            assert!(!person.is_refused());
+            view.update(cx, |view, cx| view.approve_gate(&key, person, cx))
+        })
+        .unwrap();
+    assert!(engine.open_gates(&run).is_empty());
 }
 
 #[gpui::test]
@@ -392,8 +445,12 @@ fn cancelling_a_start_gate_card_fails_the_step_without_a_retry(cx: &mut TestAppC
     });
     assert_eq!(engine.start_gates(&run), vec![key.clone()]);
 
-    cx.update(|cx| view.update(cx, |view, cx| view.cancel_gate(&key, cx)))
-        .unwrap();
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.cancel_gate(&key, PersonAtKeyboard::for_test(), cx)
+        })
+    })
+    .unwrap();
     tick(&engine, cx);
     assert_cancelled(&engine, &run, &node);
     cx.update(|cx| {
@@ -403,7 +460,11 @@ fn cancelling_a_start_gate_card_fails_the_step_without_a_retry(cx: &mut TestAppC
         })
     });
     // A second cancel finds no gate.
-    let again = cx.update(|cx| view.update(cx, |view, cx| view.cancel_gate(&key, cx)));
+    let again = cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.cancel_gate(&key, PersonAtKeyboard::for_test(), cx)
+        })
+    });
     assert!(again.is_err(), "{again:?}");
 }
 
@@ -419,7 +480,11 @@ fn a_static_gate_card_is_not_a_start_gate_and_cannot_be_cancelled(cx: &mut TestA
         snapshot.gates[0].key.clone()
     });
     assert!(engine.start_gates(&run).is_empty());
-    let cancelled = cx.update(|cx| view.update(cx, |view, cx| view.cancel_gate(&key, cx)));
+    let cancelled = cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.cancel_gate(&key, PersonAtKeyboard::for_test(), cx)
+        })
+    });
     assert!(cancelled.is_err(), "{cancelled:?}");
     assert_eq!(engine.open_gates(&run), vec![key]);
 }
@@ -518,6 +583,18 @@ fn fake_now() -> DateTime<Utc> {
 /// A run of `sandboxed` whose node finds no OS sandbox, so it asks, on an engine whose answers
 /// are timed by the fake clock, with a view of it.
 fn asked_run(cx: &mut TestAppContext) -> (WorkflowEngine, String, Entity<RunView>, World) {
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        WorkflowsSettings::register(cx);
+    });
+    let (engine, run, world) = asked_engine(cx);
+    let view = view(&engine, &run, cx);
+    (engine, run, view, world)
+}
+
+/// The engine and run of [`asked_run`], on the settings already installed.
+fn asked_engine(cx: &mut TestAppContext) -> (WorkflowEngine, String, World) {
     let world = world();
     write_definition(world.profile(), "sandboxed", SANDBOXED);
     fs::write(
@@ -525,13 +602,8 @@ fn asked_run(cx: &mut TestAppContext) -> (WorkflowEngine, String, Entity<RunView
         "print('ok')\n",
     )
     .unwrap();
-    cx.update(|cx| {
-        let store = SettingsStore::test(cx);
-        cx.set_global(store);
-        WorkflowsSettings::register(cx);
-        // An unattended run is refused rather than asked, so the project default is off here.
-        bongos_workflow::ProjectUnattended::set(|_, _| false, cx);
-    });
+    // An unattended run is refused rather than asked, so the project default is off here.
+    cx.update(|cx| bongos_workflow::ProjectUnattended::set(|_, _| false, cx));
     let mut runner = FakeRunner::new();
     runner.no_sandbox.insert("lint".to_string());
     let worktrees = DirWorktrees {
@@ -546,8 +618,7 @@ fn asked_run(cx: &mut TestAppContext) -> (WorkflowEngine, String, Entity<RunView
     lifecycle.set_wall_clock(Arc::new(fake_now));
     let engine = WorkflowEngine::with_lifecycle(world.dirs.clone(), lifecycle);
     let run = start(&engine, &world, "sandboxed", cx);
-    let view = view(&engine, &run, cx);
-    (engine, run, view, world)
+    (engine, run, world)
 }
 
 #[gpui::test]
@@ -567,13 +638,21 @@ fn the_buttons_answer_the_ask_through_the_lifecycle(cx: &mut TestAppContext) {
         engine.lifecycle().status(&run),
         Some(RunStatus::WaitingOnYou)
     );
-    cx.update(|cx| view.update(cx, |view, cx| view.allow_unsandboxed(cx)))
-        .unwrap();
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.allow_unsandboxed(PersonAtKeyboard::for_test(), cx)
+        })
+    })
+    .unwrap();
     assert_eq!(engine.lifecycle().consent_question(&run), None);
     assert!(engine.lifecycle().consent_grant(&run).is_some());
     // A second window answering finds nothing to answer.
     let other_window = self::view(&engine, &run, cx);
-    let second = cx.update(|cx| other_window.update(cx, |view, cx| view.allow_unsandboxed(cx)));
+    let second = cx.update(|cx| {
+        other_window.update(cx, |view, cx| {
+            view.allow_unsandboxed(PersonAtKeyboard::for_test(), cx)
+        })
+    });
     assert_eq!(second, Err(NOTHING_TO_ANSWER.to_string()));
     let text = cx.update(|cx| view.read(cx).text());
     assert!(!text.contains("sandbox ask:"), "{text}");
@@ -602,8 +681,12 @@ fn the_unsandboxed_note_shows_only_while_a_grant_is_live(cx: &mut TestAppContext
         })
     };
     assert!(!shows(cx), "no note while the ask is open");
-    cx.update(|cx| view.update(cx, |view, cx| view.allow_unsandboxed(cx)))
-        .unwrap();
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.allow_unsandboxed(PersonAtKeyboard::for_test(), cx)
+        })
+    })
+    .unwrap();
     assert!(shows(cx), "the note shows while the grant is live");
     cx.update(|cx| engine.cancel(&run, cx)).unwrap();
     assert_eq!(engine.lifecycle().consent_grant(&run), None);
@@ -613,8 +696,12 @@ fn the_unsandboxed_note_shows_only_while_a_grant_is_live(cx: &mut TestAppContext
 #[gpui::test]
 fn history_rows_show_the_time_of_the_fake_clock(cx: &mut TestAppContext) {
     let (_engine, _run, view, _world) = asked_run(cx);
-    cx.update(|cx| view.update(cx, |view, cx| view.allow_unsandboxed(cx)))
-        .unwrap();
+    cx.update(|cx| {
+        view.update(cx, |view, cx| {
+            view.allow_unsandboxed(PersonAtKeyboard::for_test(), cx)
+        })
+    })
+    .unwrap();
     let expected = format!(
         "sandbox answer: allowed to run without a sandbox by {} at {}",
         bongos_workflow::lifecycle::BY_PERSON,
@@ -622,6 +709,188 @@ fn history_rows_show_the_time_of_the_fake_clock(cx: &mut TestAppContext) {
     );
     let text = cx.update(|cx| view.read(cx).text());
     assert!(text.contains(&expected), "{text}");
+}
+
+#[gpui::test]
+fn a_cancel_or_allow_press_in_an_agent_driven_window_is_refused_and_a_person_s_goes_through(
+    cx: &mut TestAppContext,
+) {
+    // Cancel step on a start gate card.
+    let world = asking_world();
+    let node = Arc::new(AskingNode::default());
+    engine_of(&world, cx);
+    let engine = asking_engine(&world, &node);
+    let run = start(&engine, &world, "asking", cx);
+    let view = view(&engine, &run, cx);
+    let key = engine.start_gates(&run).into_iter().next().unwrap();
+    let window = cx.add_empty_window();
+    let refused = window.update(|window, cx| {
+        AgentInput::mark(window, cx);
+        let person = PersonAtKeyboard::from_action(window, cx);
+        view.update(cx, |view, cx| view.cancel_gate(&key, person, cx))
+    });
+    assert_eq!(refused, Err(GATE_NEEDS_A_PERSON.to_string()));
+    tick(&engine, window);
+    assert_eq!(
+        engine.start_gates(&run),
+        vec![key.clone()],
+        "the gate stays open"
+    );
+    assert_eq!(engine.lifecycle().state(&run).unwrap().ended, None);
+    let other = cx.add_empty_window();
+    other
+        .update(|window, cx| {
+            let person = PersonAtKeyboard::from_action(window, cx);
+            view.update(cx, |view, cx| view.cancel_gate(&key, person, cx))
+        })
+        .unwrap();
+    tick(&engine, other);
+    assert_cancelled(&engine, &run, &node);
+
+    // Run once without a sandbox.
+    let (engine, run, view, _world) = asked_run(cx);
+    let window = cx.add_empty_window();
+    let refused = window.update(|window, cx| {
+        AgentInput::mark(window, cx);
+        let person = PersonAtKeyboard::from_action(window, cx);
+        view.update(cx, |view, cx| view.allow_unsandboxed(person, cx))
+    });
+    assert_eq!(refused, Err(ALLOW_NEEDS_PERSON.to_string()));
+    assert!(
+        engine.lifecycle().consent_question(&run).is_some(),
+        "still asked"
+    );
+    assert_eq!(
+        engine.lifecycle().consent_grant(&run),
+        None,
+        "nothing granted"
+    );
+    let other = cx.add_empty_window();
+    other
+        .update(|window, cx| {
+            let person = PersonAtKeyboard::from_action(window, cx);
+            view.update(cx, |view, cx| view.allow_unsandboxed(person, cx))
+        })
+        .unwrap();
+    assert!(engine.lifecycle().consent_grant(&run).is_some());
+}
+
+/// Dispatches the action named `name` in the window of `cx`.
+fn dispatch_in(name: &str, cx: &mut VisualTestContext) {
+    let action = cx.update(|_, cx| cx.build_action(name, None).unwrap());
+    cx.update(|window, cx| window.dispatch_action(action, cx));
+    cx.run_until_parked();
+}
+
+fn last_toast(cx: &mut VisualTestContext) -> String {
+    cx.update(|_, cx| cx.global::<crate::actions::LastToast>().0.clone())
+}
+
+/// A key press the platform delivers to the window of `cx`: the person is at the keyboard again.
+fn person_presses_a_key(cx: &mut VisualTestContext) {
+    let window = cx.update(|window, _| window.window_handle());
+    cx.simulate_platform_input(
+        window,
+        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("a").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }),
+    );
+    cx.run_until_parked();
+}
+
+fn enable_workflows(cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.workflows.get_or_insert_default().enabled = Some(true);
+            });
+        })
+    });
+}
+
+#[gpui::test]
+async fn gate_commands_in_an_agent_driven_window_are_refused_and_a_person_s_go_through(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, _, cx) = crate::actions_tests::workspace_with_actions(cx).await;
+    enable_workflows(cx);
+    let world = asking_world();
+    let node = Arc::new(AskingNode::default());
+    let engine = asking_engine(&world, &node);
+    cx.update(|_, cx| cx.set_global(engine.clone()));
+    let run = start(&engine, &world, "asking", cx);
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::run_view::show(engine.clone(), run.clone(), workspace, window, cx)
+    });
+    cx.run_until_parked();
+    let gates = engine.start_gates(&run);
+    assert_eq!(gates.len(), 1);
+
+    cx.update(|window, cx| AgentInput::mark(window, cx));
+    for (name, refusal) in [
+        ("workflow::Approve", APPROVE_NEEDS_A_PERSON),
+        ("workflow::Revise", GATE_NEEDS_A_PERSON),
+        ("workflow::CancelGate", GATE_NEEDS_A_PERSON),
+    ] {
+        dispatch_in(name, cx);
+        assert_eq!(last_toast(cx), refusal, "{name}");
+        tick(&engine, cx);
+        assert_eq!(engine.start_gates(&run), gates, "{name} decided nothing");
+        assert_eq!(engine.lifecycle().state(&run).unwrap().ended, None);
+        assert_eq!(node.starts(), 0, "{name} started nothing");
+    }
+
+    // The person's own key press ends the mark: revise is no longer refused and cancel gate
+    // cancels.
+    person_presses_a_key(cx);
+    cx.update(|_, cx| cx.set_global(crate::actions::LastToast(String::new())));
+    dispatch_in("workflow::Revise", cx);
+    assert_ne!(last_toast(cx), GATE_NEEDS_A_PERSON);
+    dispatch_in("workflow::CancelGate", cx);
+    assert_eq!(last_toast(cx), GATE_CANCELLED);
+    tick(&engine, cx);
+    assert_cancelled(&engine, &run, &node);
+}
+
+#[gpui::test]
+async fn allowing_without_a_sandbox_in_an_agent_driven_window_is_refused(cx: &mut TestAppContext) {
+    let (workspace, _, cx) = crate::actions_tests::workspace_with_actions(cx).await;
+    enable_workflows(cx);
+    let (engine, run, _world) = asked_engine(cx);
+    cx.update(|_, cx| cx.set_global(engine.clone()));
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::run_view::show(engine.clone(), run.clone(), workspace, window, cx)
+    });
+    cx.run_until_parked();
+    let view = workspace
+        .read_with(cx, |workspace, cx| workspace.active_item_as::<RunView>(cx))
+        .expect("the run view is in front");
+    assert!(engine.lifecycle().consent_question(&run).is_some());
+
+    cx.update(|window, cx| AgentInput::mark(window, cx));
+    dispatch_in("workflow::AllowUnsandboxedOnce", cx);
+    assert_eq!(last_toast(cx), ALLOW_NEEDS_PERSON);
+    view.update_in(cx, |view, window, cx| view.press_consent(true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(last_toast(cx), ALLOW_NEEDS_PERSON);
+    assert!(
+        engine.lifecycle().consent_question(&run).is_some(),
+        "still asked"
+    );
+    assert_eq!(
+        engine.lifecycle().consent_grant(&run),
+        None,
+        "nothing granted"
+    );
+
+    // The person's press of the same button allows.
+    person_presses_a_key(cx);
+    view.update_in(cx, |view, window, cx| view.press_consent(true, window, cx));
+    cx.run_until_parked();
+    assert_eq!(engine.lifecycle().consent_question(&run), None);
+    assert!(engine.lifecycle().consent_grant(&run).is_some());
 }
 
 #[test]

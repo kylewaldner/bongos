@@ -627,6 +627,59 @@ fn write_confirmation_records_every_file_and_replaces_the_old_copy() {
     );
 }
 
+/// A marker built while agent input ran writes no confirmation: nothing is created on disk and an
+/// earlier confirmation stays as it was. A marker that is not refused writes as before.
+#[test]
+fn a_refused_marker_writes_no_confirmation() {
+    let home = tempfile::tempdir().unwrap();
+    let root = home.path().join("project-profiles");
+    let store = Store::new(root.clone());
+    let at = Utc.with_ymd_and_hms(2030, 1, 2, 3, 4, 5).unwrap();
+    let c1 = folder(&[
+        ("profile.toml", PROFILE),
+        ("scripts/probe.sh", "#!/bin/sh\necho ok\n"),
+    ]);
+
+    let refused = store
+        .write_confirmation(
+            PROJECT,
+            "desk",
+            "c1",
+            at,
+            "someone",
+            &c1,
+            PersonAtKeyboard::for_test_refused(),
+        )
+        .unwrap_err();
+    assert!(
+        format!("{refused:#}").contains(crate::install_review::NOT_A_PERSON),
+        "{refused:#}"
+    );
+    assert!(!root.exists(), "nothing is written for a refused marker");
+    assert!(store.read_confirmation(PROJECT, "desk").unwrap().is_none());
+
+    store
+        .write_confirmation(PROJECT, "desk", "c1", at, "someone", &c1, person())
+        .unwrap();
+    let c2 = folder(&[("profile.toml", PROFILE)]);
+    assert!(
+        store
+            .write_confirmation(
+                PROJECT,
+                "desk",
+                "c2",
+                at,
+                "someone",
+                &c2,
+                PersonAtKeyboard::for_test_refused(),
+            )
+            .is_err()
+    );
+    let read = store.read_confirmation(PROJECT, "desk").unwrap().unwrap();
+    assert_eq!(read.record.commit, "c1");
+    assert_eq!(read.files, c1);
+}
+
 /// A crash between two writes leaves files that do not match the record: `compare` reports
 /// them and none of them is trusted to run. A copy whose record was never written compares as
 /// never confirmed.

@@ -19,6 +19,7 @@ use bongos_approvals::pairing::ConfirmScreen;
 use bongos_approvals::window::{self as approval_keys, Enrollment, Retired, Trusted};
 use bongos_approvals_model::ApprovalStatement;
 use bongos_project_repo::{ApprovalPolicy, ChangeFilter};
+use bongos_work_model::PersonAtKeyboard;
 use gpui::{App, AppContext as _, ClipboardItem, Context, Task, Window};
 use util::ResultExt as _;
 use workspace::Workspace;
@@ -175,8 +176,10 @@ fn confirm_change_pairing(
                         if choice != 0 {
                             return;
                         }
-                        let signing =
-                            change_pairing::window_confirm_change(request, person, key_id, cx);
+                        let marker = PersonAtKeyboard::from_action(window, cx);
+                        let signing = change_pairing::window_confirm_change(
+                            &marker, request, person, key_id, cx,
+                        );
                         let signing = cx.background_spawn(async move {
                             signing.await.map_err(|error| error.to_string())
                         });
@@ -244,7 +247,8 @@ fn confirm_pairing(workspace: &mut Workspace, window: &mut Window, cx: &mut Cont
                     if choice != 0 {
                         return;
                     }
-                    let signing = approval_keys::confirm_pairing(request, cx);
+                    let marker = PersonAtKeyboard::from_action(window, cx);
+                    let signing = approval_keys::confirm_pairing(&marker, request, cx);
                     let signing = cx.background_spawn(async move {
                         signing.await.map_err(|error| error.to_string())
                     });

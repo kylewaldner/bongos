@@ -1,5 +1,9 @@
 mod app_menus;
 #[cfg(test)]
+mod attach_allowlist_tests;
+#[cfg(test)]
+mod attach_input_tests;
+#[cfg(test)]
 mod avy_keymap_tests;
 #[cfg(test)]
 mod bongos_tests;
@@ -5764,6 +5768,7 @@ pub(crate) mod tests {
                 "artifact",
                 "assistant",
                 "assistant2",
+                "attach",
                 "avy",
                 "branch_picker",
                 "bedrock",

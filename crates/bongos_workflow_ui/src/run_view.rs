@@ -6,6 +6,7 @@
 //! view only through [`bongos_workflow::ViewHooks`].
 
 use bongos_work::Focus;
+use bongos_work_model::PersonAtKeyboard;
 use bongos_workflow_model::layout::{GraphLayout, LayoutNode, Status};
 use bongos_workflow_model::record::{NodeKey, branch_label};
 use gpui::{
@@ -22,11 +23,14 @@ use workspace::item::{Item, ItemEvent};
 use workspace::{MultiWorkspace, OpenOptions, OpenVisible, Workspace};
 
 use crate::actions::{show_toast, workflow};
-use crate::commands::{on, on_run, open_report, open_worktree};
+use crate::commands::{
+    self, APPROVE_NEEDS_A_PERSON, GATE_NEEDS_A_PERSON, on, on_run, open_report, open_worktree,
+};
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::actions::OFF_MESSAGE;
 use bongos_workflow::engine::WorkflowEngine;
 use bongos_workflow::lifecycle::{RunId, RunStatus};
+use bongos_workflow::remote::ALLOW_NEEDS_PERSON;
 use bongos_workflow::run_view::{
     ALLOW_UNSANDBOXED_LABEL, Mode, NO_LOG, RunData, STOP_LABEL, Selection, Snapshot,
     TOOL_POLICY_OFF, dump, format_cost, format_ms, log_target, no_such_run, refresh_views,
@@ -140,23 +144,51 @@ impl RunView {
         self.refresh(cx);
     }
 
-    /// Approves the gate of a card: the same call `workflow: approve` makes.
-    pub fn approve_gate(&mut self, key: &NodeKey, cx: &mut Context<Self>) -> Result<(), String> {
+    /// Approves the gate of a card: the same call `workflow: approve` makes. `person` is the
+    /// marker of the click; a refused one (agent input, or a window an attached agent drives) is
+    /// refused with [`APPROVE_NEEDS_A_PERSON`] and the gate stays open.
+    pub fn approve_gate(
+        &mut self,
+        key: &NodeKey,
+        person: PersonAtKeyboard,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if person.is_refused() {
+            return Err(APPROVE_NEEDS_A_PERSON.to_string());
+        }
         let approved = self.engine.approve(&self.run, key, None, cx);
         self.refresh(cx);
         approved.map_err(|refusal| refusal.to_string())
     }
 
     /// Cancels the start gate of a card: the same call `workflow: cancel gate` makes. The step
-    /// fails with `GateCancelled` and is not retried.
-    pub fn cancel_gate(&mut self, key: &NodeKey, cx: &mut Context<Self>) -> Result<(), String> {
+    /// fails with `GateCancelled` and is not retried. `person` is the marker of the click; a
+    /// refused one is refused with [`GATE_NEEDS_A_PERSON`] and the gate stays open.
+    pub fn cancel_gate(
+        &mut self,
+        key: &NodeKey,
+        person: PersonAtKeyboard,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if person.is_refused() {
+            return Err(GATE_NEEDS_A_PERSON.to_string());
+        }
         let cancelled = self.engine.cancel_gate(&self.run, key, cx);
         self.refresh(cx);
         cancelled.map_err(|refusal| refusal.to_string())
     }
 
     /// "Run this once without a sandbox": the same call `workflow: allow unsandboxed once` makes.
-    pub fn allow_unsandboxed(&mut self, cx: &mut Context<Self>) -> Result<(), String> {
+    /// `person` is the marker of the press; a refused one is refused with [`ALLOW_NEEDS_PERSON`]
+    /// and the run is not allowed.
+    pub fn allow_unsandboxed(
+        &mut self,
+        person: PersonAtKeyboard,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if person.is_refused() {
+            return Err(ALLOW_NEEDS_PERSON.to_string());
+        }
         self.answer_unsandboxed(true, cx)
     }
 
@@ -180,15 +212,27 @@ impl RunView {
     /// `workflow: allow unsandboxed once` or `workflow: refuse unsandboxed` with this view in
     /// front, so a run held by another process's writer is answered through the remote and a
     /// refusal or error shows as a toast, as for the command. It answers this view's run, which
-    /// is not the active item's when the view is in an inactive pane.
+    /// is not the active item's when the view is in an inactive pane. The answer runs once this
+    /// view's update ends, since answering on the local engine refreshes this view.
     pub fn press_consent(&mut self, allowed: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace) = self.workspace.as_ref().and_then(WeakEntity::upgrade) else {
+        let Some(workspace) = self.workspace.clone() else {
             return;
         };
         let run = self.run.clone();
-        workspace.update(cx, |workspace, cx| {
-            crate::commands::answer_consent(workspace, run, allowed, window, cx)
+        window.defer(cx, move |window, cx| {
+            workspace
+                .update(cx, |workspace, cx| {
+                    crate::commands::answer_consent(workspace, run, allowed, window, cx)
+                })
+                .ok();
         });
+    }
+
+    /// Shows `message` as a toast in the workspace the view was added to.
+    fn toast(&self, message: String, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.as_ref().and_then(WeakEntity::upgrade) {
+            workspace.update(cx, |workspace, cx| show_toast(workspace, message, cx));
+        }
     }
 
     fn render_consent(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
@@ -464,15 +508,24 @@ impl RunView {
                 let second = if gate.start_gate {
                     let key = gate.key.clone();
                     Button::new(("run-view-cancel-gate", index), "Cancel step").on_click(
-                        cx.listener(move |this, _, _, cx| {
-                            if let Err(message) = this.cancel_gate(&key, cx) {
+                        cx.listener(move |this, _, window, cx| {
+                            let person = PersonAtKeyboard::from_action(window, cx);
+                            if let Err(message) = this.cancel_gate(&key, person, cx) {
                                 log::warn!("workflows: cancel gate from the run view: {message}");
+                                this.toast(message, cx);
                             }
                         }),
                     )
                 } else {
+                    // `workflow: revise` refuses an agent-driven window itself.
                     Button::new(("run-view-revise", index), "Revise").on_click(cx.listener(
-                        |_, _, window, cx| window.dispatch_action(Box::new(workflow::Revise), cx),
+                        |this, _, window, cx| {
+                            if commands::agent_drives(window, cx) {
+                                this.toast(GATE_NEEDS_A_PERSON.to_string(), cx);
+                                return;
+                            }
+                            window.dispatch_action(Box::new(workflow::Revise), cx)
+                        },
                     ))
                 };
                 v_flex()
@@ -497,15 +550,18 @@ impl RunView {
                                     .style(ButtonStyle::Filled)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         // Halted for an approval given in a verified window:
-                                        // `workflow: approve` releases it.
+                                        // `workflow: approve` releases it (and refuses an
+                                        // agent-driven window itself).
                                         if this.engine.refuse_deferred(&this.run, cx).is_err() {
                                             window.dispatch_action(Box::new(workflow::Approve), cx);
                                             return;
                                         }
-                                        if let Err(message) = this.approve_gate(&key, cx) {
+                                        let person = PersonAtKeyboard::from_action(window, cx);
+                                        if let Err(message) = this.approve_gate(&key, person, cx) {
                                             log::warn!(
                                                 "workflows: approve from the run view: {message}"
                                             );
+                                            this.toast(message, cx);
                                         }
                                     })),
                             )

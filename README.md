@@ -464,6 +464,32 @@ tools).
   `mcp: restart server` restarts the server, keeping the socket path so bridges reconnect. The
   `C-c m` keys are in the Emacs keymap; other profiles have their own (see `docs/keybindings.md`).
 
+## Agent attach
+
+An agent can drive a running bongos: look at its windows and use its tools. Register the bridge
+with the agent once:
+
+    claude mcp add bongos-app -- bongos --attach-bridge
+
+Start bongos with `bongos --agent-attach`, or with `BONGOS_AGENT_ATTACH=1` set (only the value `1`
+counts). A second instance needs its own `--user-data-dir`.
+
+- **Everything on screen reaches the agent.** That includes secrets, and through the agent the
+  model provider.
+- **What the agent cannot do.** The agent's keys, commands and clicks never count as a person's:
+  through them it cannot approve a change, approve a workflow gate or allow a run without a
+  sandbox (each is refused with "... needs a person at a bongos window"), and a forbidden command
+  is refused by name. A person's own key or click ends that, until the agent sends input again.
+  Terminals and tasks started after attach do not inherit the variable.
+- **Approving in an attachable app.** An app started attachable keeps no approval key and signs
+  nothing, so a person's approval of a signed change there also needs a signature from elsewhere;
+  approve such changes in a bongos started without `--agent-attach`.
+- **No per-call approval.** Once attached, the agent's calls need no approval; `C-c m a l`
+  (`attach: show log`) lists every call it made, and `C-c m a s` (`attach: show setup`) prints the
+  setup line.
+- **Stopping.** `C-c m a d` (`attach: detach agents`) stops the server for good until bongos is
+  restarted.
+
 ## Prompt editor
 
 `prompts.txt`, the file beside a task or project that its chat reads prompts from, gets an editing
