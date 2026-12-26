@@ -1,70 +1,40 @@
-//! Desktop notifications. [`desktop`] sends one through the process's sink: `notify-send` on
-//! Linux and `osascript` on macOS when found on `PATH`, otherwise a log line. A gate notifies
-//! exactly once, through `bongos_notify`: [`record_gate`] records `notified/<run id>/<node key>`
-//! in the lanes namespace with the first notification, so repeated events and a restarted host
-//! stay quiet.
-
-use std::path::PathBuf;
+//! Desktop notifications of the lanes, all sent through `bongos_notify`. A gate notifies exactly
+//! once: [`record_gate`] records `notified/<run id>/<node key>` in the lanes namespace with the
+//! first notification, so repeated events and a restarted host stay quiet. [`lane_notice`] is the
+//! way for other lane-adjacent senders (queues, unattended waits) to tell a person something.
 
 use anyhow::Result;
 use bongos_notify::{Event, Source, Target};
 use bongos_project_repo::StateTx;
-use smol::process::Command;
+use gpui::App;
 
 use crate::store::LANES_NAMESPACE;
 
 /// The key prefix of the gate notification records, followed by `<run id>/<node key>`.
 pub const NOTIFIED_PREFIX: &str = "notified/";
 
-/// Where a notification goes.
-pub trait DesktopSink: Send + Sync {
-    fn notify(&self, title: &str, body: &str);
-}
-
-/// The system sink: the platform's notifier when found on `PATH`, else a log line.
-pub struct SystemSink;
-
-fn on_path(program: &str) -> Option<PathBuf> {
-    let path = std::env::var_os("PATH")?;
-    std::env::split_paths(&path)
-        .map(|dir| dir.join(program))
-        .find(|candidate| candidate.is_file())
-}
-
-impl DesktopSink for SystemSink {
-    fn notify(&self, title: &str, body: &str) {
-        let command = if cfg!(target_os = "macos") {
-            on_path("osascript").map(|program| {
-                let escape = |text: &str| text.replace('\\', "\\\\").replace('"', "\\\"");
-                let mut command = Command::new(program);
-                command.arg("-e").arg(format!(
-                    "display notification \"{}\" with title \"{}\"",
-                    escape(body),
-                    escape(title)
-                ));
-                command
-            })
-        } else {
-            on_path("notify-send").map(|program| {
-                let mut command = Command::new(program);
-                command.arg(title).arg(body);
-                command
-            })
-        };
-        match command {
-            Some(mut command) => {
-                if let Err(error) = command.spawn() {
-                    log::warn!("lanes: the desktop notification failed: {error}: {title}: {body}");
-                }
-            }
-            None => log::info!("lanes: {title}: {body}"),
-        }
+/// The event of a notice for a person that is not a gate: the lane gates source, so it obeys the
+/// master switch and `notifications.lane_gates`. `key` says which notice it is, for repeats.
+pub fn notice_event(key: &str, title: &str, body: &str) -> Event {
+    Event {
+        source: Source::LaneGates,
+        kind: None,
+        title: title.to_string(),
+        body: body.to_string(),
+        target: Some(Target::Lanes),
+        key: format!("notice:{key}"),
     }
 }
 
-/// Sends a desktop notification through the system sink.
-pub fn desktop(title: &str, body: &str) {
-    SystemSink.notify(title, body);
+/// Tells a person `title` and `body` through `bongos_notify` as a lane gate event (`key` names the
+/// notice, so a repeat within the dedupe window is dropped). Nothing is sent while the master
+/// switch or the lane gates switch is off; returns whether the notice was handed on.
+pub fn lane_notice(key: &str, title: &str, body: &str, cx: &mut App) -> bool {
+    if !bongos_notify::enabled(Source::LaneGates, cx) {
+        return false;
+    }
+    bongos_notify::notify(notice_event(key, title, body), cx);
+    true
 }
 
 /// Records that the gate `node_key` of run `run_id` waits on a person, unless it did before, and

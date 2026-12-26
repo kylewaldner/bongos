@@ -1,5 +1,5 @@
 //! The window half of wait keeping: a toast in the first window with a workspace, else a desktop
-//! notification.
+//! notification through `bongos_notify`.
 
 use gpui::App;
 use workspace::notifications::NotificationId;
@@ -26,6 +26,10 @@ pub fn notify(title: &str, body: &str, cx: &mut App) {
                 .is_ok()
         });
     if !shown {
-        bongos_lanes::notify::desktop(title, body);
+        bongos_unattended::wait_keeping::desktop(title, body, cx);
     }
 }
+
+#[cfg(test)]
+#[path = "wait_keeping_window_tests.rs"]
+mod tests;

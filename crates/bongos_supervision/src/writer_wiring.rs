@@ -39,6 +39,9 @@ use bongos_workflow::runtime::EVENTS_FILE;
 use bongos_workflow::{RunStatus, WorkflowEngine, WorkflowEvent};
 use bongos_workflow_model::record::{Attention as RunAttention, EndState};
 use bongos_workflow_model::{FailureReason, RunState};
+use bongos_notify::{Event, Source, Target as NotifyTarget};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
 use gpui::{App, Global};
 use settings::Settings as _;
 
@@ -593,12 +596,48 @@ impl ClientPresence for ProcessPresence {
     }
 }
 
-/// The desktop's notifications.
-pub struct SystemDesktop;
+/// The notification event of an alert for the person: an inbox event of the alert's `kind`, keyed
+/// by the key of its inbox item.
+pub fn alert_event(kind: &str, key: &str, title: &str, body: &str) -> Event {
+    Event {
+        source: Source::Inbox,
+        kind: Some(kind.to_string()),
+        title: title.to_string(),
+        body: body.to_string(),
+        target: Some(NotifyTarget::Inbox),
+        key: format!("inbox:{key}"),
+    }
+}
+
+/// The desktop's notifications, through `bongos_notify`. The router calls from a background
+/// thread with no `App`, so the events go through a channel to one task on the main thread.
+pub struct SystemDesktop {
+    events: mpsc::UnboundedSender<Event>,
+}
+
+impl SystemDesktop {
+    /// A notifier whose events one foreground task of `cx` hands to `bongos_notify`.
+    pub fn new(cx: &mut App) -> Self {
+        let (events, mut receiver) = mpsc::unbounded::<Event>();
+        cx.spawn(async move |cx| {
+            while let Some(event) = receiver.next().await {
+                cx.update(|cx| bongos_notify::notify(event, cx));
+            }
+        })
+        .detach();
+        Self { events }
+    }
+}
 
 impl DesktopNotifier for SystemDesktop {
-    fn notify(&self, title: &str, body: &str) {
-        bongos_lanes::notify::desktop(title, body);
+    fn notify(&self, kind: &str, key: &str, title: &str, body: &str) {
+        if self
+            .events
+            .unbounded_send(alert_event(kind, key, title, body))
+            .is_err()
+        {
+            log::warn!("supervision: the main thread stopped taking desktop notifications");
+        }
     }
 }
 
@@ -766,7 +805,7 @@ pub fn router_seams(
         healer: Arc::new(LoggingHealSink),
         environment: Arc::new(HandlerEnvironmentSink(context.queue().clone())),
         presence: Arc::new(ProcessPresence { window }),
-        desktop: Arc::new(SystemDesktop),
+        desktop: context.desktop().clone(),
         inbox: context_inbox(context),
         fix_queue,
     }

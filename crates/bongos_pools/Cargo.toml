@@ -60,6 +60,8 @@ toml.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_notify.workspace = true
+bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_work_engine = { workspace = true, features = ["test-support"] }
 bongos_workflow = { workspace = true, features = ["test-support"] }

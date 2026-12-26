@@ -19,9 +19,6 @@ pub struct LanesSettings {
     pub on_interruption: LanesOnInterruption,
     /// What closing the last window does while lanes run in it.
     pub on_last_window_close: LanesOnLastWindowClose,
-    /// Whether a lane run waiting on a person shows a desktop notification: the
-    /// `notifications.enabled` master switch and `notifications.lane_gates` both on.
-    pub desktop_notifications: bool,
     /// The most picks `lanes: dry run` lists.
     pub dry_run_limit: u32,
     /// How long a staleness script may run before it counts as failed.
@@ -45,21 +42,18 @@ pub struct LanesHostSettings {
     pub log_max_bytes: u64,
 }
 
-const DEFINED: &str = "default.json defines every `lanes` and `notifications` setting";
+const DEFINED: &str = "default.json defines every `lanes` setting";
 
 impl Settings for LanesSettings {
     fn from_settings(content: &SettingsContent) -> Self {
         let lanes = content.lanes.clone().expect(DEFINED);
         let host = lanes.host.expect(DEFINED);
-        let notifications = content.notifications.clone().expect(DEFINED);
         Self {
             enabled: lanes.enabled.expect(DEFINED),
             reevaluate_interval: Duration::from_secs(lanes.reevaluate_interval.expect(DEFINED)),
             exit_when_idle: lanes.exit_when_idle.expect(DEFINED),
             on_interruption: lanes.on_interruption.expect(DEFINED),
             on_last_window_close: lanes.on_last_window_close.expect(DEFINED),
-            desktop_notifications: notifications.enabled.expect(DEFINED)
-                && notifications.lane_gates.expect(DEFINED),
             dry_run_limit: lanes.dry_run_limit.expect(DEFINED),
             staleness_timeout: Duration::from_secs(lanes.staleness_timeout_seconds.expect(DEFINED)),
             save_max_file_bytes: lanes.save_max_file_bytes.expect(DEFINED),
