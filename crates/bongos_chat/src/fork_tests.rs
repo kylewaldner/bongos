@@ -121,10 +121,8 @@ fn new_format_task(
     dir: PathBuf,
     worktree: Option<&Path>,
 ) -> bongos_work_model::store::Task {
-    let mut file = bongos_work_model::TaskFile::new(
-        format!("Goal of {id}"),
-        bongos_work_model::Kind::Other,
-    );
+    let mut file =
+        bongos_work_model::TaskFile::new(format!("Goal of {id}"), bongos_work_model::Kind::Other);
     file.id = id.to_string();
     file.worktree = worktree.map(|path| path.to_string_lossy().into_owned());
     bongos_work_model::store::Task {
