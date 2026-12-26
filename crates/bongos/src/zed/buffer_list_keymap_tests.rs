@@ -116,7 +116,11 @@ async fn the_list_opens_from_every_profile(cx: &mut TestAppContext) {
         assert!(!pending);
 
         let keymap = Keymap::new(load_profile(BaseKeymap::VSCode, false, macos, cx));
-        let key = if macos { "cmd-k cmd-b" } else { "ctrl-k ctrl-b" };
+        let key = if macos {
+            "cmd-k cmd-b"
+        } else {
+            "ctrl-k ctrl-b"
+        };
         for context in [&["Workspace"][..], &EDITOR[..]] {
             let (names, pending) = resolve(&keymap, key, context);
             assert_eq!(
