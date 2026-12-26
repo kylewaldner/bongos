@@ -346,35 +346,87 @@ fn bash_keeps_bashrc_alias_and_debug_trap() {
     );
 }
 
-#[test]
-fn bash_extdebug_runs_commands_after_a_failure() {
+/// A prompt no command output contains, so a C mark printed before the prompt shows.
+const TRACED_PROMPT: &str = "TRACED_PROMPT_9f3";
+
+/// Functions inherit the DEBUG trap under `bashrc`'s setting: the hooks' own commands must not
+/// move the marks, so every record holds the typed line, its own output and no prompt.
+fn bash_traced_functions_keep_marks_in_place(bashrc: &str) {
     let Some(mut session) = Session::start("bash", None, |home| {
-        fs::write(home.join(".bashrc"), "shopt -s extdebug\n").expect("write .bashrc");
+        fs::write(
+            home.join(".bashrc"),
+            format!("{bashrc}\nPS1='{TRACED_PROMPT}$ '\n"),
+        )
+        .expect("write .bashrc");
         Vec::new()
     }) else {
         return;
     };
     session.wait_for_prompt();
-    session.run("false");
-    session.run("false; echo AFTER_FALSE");
-    assert!(
-        session.last_output().contains("AFTER_FALSE"),
-        "{:?}",
-        session.last_output()
-    );
-    session.run("false || echo OR_RAN");
-    assert!(
-        session.last_output().contains("OR_RAN"),
-        "{:?}",
-        session.last_output()
-    );
+    let lines = [
+        ("false", 1, None),
+        ("false; echo AFTER_FALSE", 0, Some("AFTER_FALSE")),
+        ("false || echo OR_RAN", 0, Some("OR_RAN")),
+        ("cd /", 0, None),
+        ("echo IN_ROOT", 0, Some("IN_ROOT")),
+    ];
+    for (line, _, _) in lines {
+        session.run(line);
+    }
+    let everything = String::from_utf8_lossy(&session.output).into_owned();
     assert_eq!(
         kinds(&session.marks()),
         [
-            "A", "B", "C", "D;1", "A", "B", "C", "D;0", "A", "B", "C", "D;0", "A"
+            "A", "B", "C", "D;1", "A", "B", "C", "D;0", "A", "B", "C", "D;0", "A", "B", "C", "D;0",
+            "A", "B", "C", "D;0", "A"
         ],
-        "{:?}",
-        String::from_utf8_lossy(&session.output)
+        "{bashrc}: {everything:?}"
+    );
+    let store = session.store();
+    let records: Vec<_> = store.records().collect();
+    assert_eq!(records.len(), lines.len(), "{bashrc}: {everything:?}");
+    for (index, (record, (line, exit, printed))) in records.iter().zip(lines).enumerate() {
+        let output = output_text(record);
+        assert_eq!(record.command(), line, "{bashrc}: {everything:?}");
+        assert_eq!(record.exit(), Some(exit), "{bashrc}: {line}: {output:?}");
+        // The cd line starts in HOME; only the line after it runs in the root.
+        let directory = if index < 4 {
+            session.home.clone()
+        } else {
+            PathBuf::from("/")
+        };
+        assert_eq!(record.directory(), directory, "{bashrc}: {line}");
+        assert!(
+            !output.contains(TRACED_PROMPT),
+            "{bashrc}: the prompt is inside {line:?}'s output {output:?}"
+        );
+        if let Some(printed) = printed {
+            assert!(output.contains(printed), "{bashrc}: {line}: {output:?}");
+        }
+    }
+}
+
+#[test]
+fn bash_extdebug_runs_commands_after_a_failure() {
+    bash_traced_functions_keep_marks_in_place("shopt -s extdebug");
+}
+
+#[test]
+fn bash_functrace_keeps_marks_in_place() {
+    bash_traced_functions_keep_marks_in_place("set -T");
+}
+
+#[test]
+fn bash_extdebug_with_user_trap_keeps_marks_in_place() {
+    bash_traced_functions_keep_marks_in_place(
+        "shopt -s extdebug\ntrap 'printf \"%s\\n\" \"$BASH_COMMAND\" >> \"$HOME/trap.log\"' DEBUG",
+    );
+}
+
+#[test]
+fn bash_functrace_with_user_trap_keeps_marks_in_place() {
+    bash_traced_functions_keep_marks_in_place(
+        "set -T\ntrap 'printf \"%s\\n\" \"$BASH_COMMAND\" >> \"$HOME/trap.log\"' DEBUG",
     );
 }
 
