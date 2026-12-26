@@ -5,6 +5,9 @@
 //!   `bongos_engine_cli`, which starts this same executable as the engine host when it needs one;
 //! - `--engine-host <project id>` (with `--probe` or `--read <mode> ...`) and
 //!   `--engine-host --checkout <path>`, the engine host itself;
+//! - `project check [<checkout>] [--json] [--machine]`, the definitions check of a checkout, in a
+//!   home and data directory of its own (see [`project_check`]); the other `project` words are
+//!   the lanes';
 //! - `--person-proof <plan document>`, the proof of a person the `github` words acquire;
 //! - `--version`;
 //! - `--git-credential <NAME> <operation>`, the git credential helper a hosted checkout
@@ -16,6 +19,8 @@
 //! bridge, `--askpass`, then the modes `bongos_engine_start::reentry` decides (`--chat-report`,
 //! `--slack`, `--mcp-bridge`, `--engine-host`, `--watcher-host`). The workflow engine this
 //! executable hosts starts it again in those modes. Anything else prints the usage and exits 2.
+
+mod project_check;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -161,6 +166,11 @@ fn main() -> ExitCode {
     run_askpass_if_invoked();
     reentry::run_if_invoked(&start_env);
     run_person_proof_if_invoked(&args);
+    // `project check` makes its own home and data directory, so it runs before anything below
+    // reads either; the other `project` words are the lanes'.
+    if let Some(code) = project_check::run_if_invoked(&args) {
+        return code;
+    }
 
     let decision = dispatch(&args);
 
