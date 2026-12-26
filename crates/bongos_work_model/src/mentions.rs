@@ -11,6 +11,7 @@
 //! "/" in a path is optional. The module is pure: it works on strings only and knows nothing
 //! about the task tree.
 
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 
 /// The strings by which one task can be mentioned.
@@ -144,73 +145,155 @@ fn match_at(text: &[char], start: usize, pattern: &[Tok]) -> Option<usize> {
     Some(at)
 }
 
-/// Finds every mention of any target in `text`, sorted by span start. For one target, mentions
-/// that overlap keep only the longest; a target mentioned at separate places appears once per
-/// place.
-pub fn find(text: &str, targets: &[MentionTarget]) -> Vec<Mention> {
-    let positions: Vec<(usize, char)> = text.char_indices().collect();
-    let folded: Vec<char> = positions.iter().map(|(_, c)| fold(*c)).collect();
-    let byte_at = |index: usize| positions.get(index).map_or(text.len(), |(byte, _)| *byte);
+/// The patterns of a list of targets, built once and reused for many texts. Each pattern is
+/// indexed by its leading run of literal characters, so a text position is checked only against
+/// the patterns that can start there.
+#[derive(Debug, Clone)]
+pub struct Matcher {
+    ids: Vec<String>,
+    /// For each pattern: its target's index in `ids`, its kind and its tokens. Patterns of one
+    /// target are consecutive, in the order they are tried.
+    patterns: Vec<(usize, MatchKind, Vec<Tok>)>,
+    /// Patterns by their leading literal characters.
+    by_lead: HashMap<Vec<char>, Vec<usize>>,
+    /// The distinct lengths of the keys of `by_lead`, ascending.
+    lead_lengths: Vec<usize>,
+    /// Patterns with no leading literal character, tried at every position.
+    unkeyed: Vec<usize>,
+}
 
-    let mut found: Vec<(usize, Mention)> = Vec::new();
-    for (order, target) in targets.iter().enumerate() {
-        let mut patterns: Vec<(MatchKind, Vec<Tok>)> = Vec::new();
-        if !target.id.trim().is_empty() {
-            patterns.push((MatchKind::Id, literal_pattern(target.id.trim())));
-            let id_chars: Vec<char> = target.id.trim().chars().collect();
-            if id_chars.len() >= ID_PREFIX_CHARS {
-                let prefix: String = id_chars[..ID_PREFIX_CHARS].iter().collect();
-                patterns.push((MatchKind::IdPrefix, literal_pattern(&prefix)));
+impl Matcher {
+    pub fn new(targets: &[MentionTarget]) -> Self {
+        let mut patterns: Vec<(usize, MatchKind, Vec<Tok>)> = Vec::new();
+        for (order, target) in targets.iter().enumerate() {
+            if !target.id.trim().is_empty() {
+                patterns.push((order, MatchKind::Id, literal_pattern(target.id.trim())));
+                let id_chars: Vec<char> = target.id.trim().chars().collect();
+                if id_chars.len() >= ID_PREFIX_CHARS {
+                    let prefix: String = id_chars[..ID_PREFIX_CHARS].iter().collect();
+                    patterns.push((order, MatchKind::IdPrefix, literal_pattern(&prefix)));
+                }
+            }
+            if let Some(tokens) = target.display_path.as_deref().and_then(path_pattern) {
+                patterns.push((order, MatchKind::DisplayPath, tokens));
+            }
+            if let Some(tokens) = target.slug_path.as_deref().and_then(path_pattern) {
+                patterns.push((order, MatchKind::SlugPath, tokens));
+            }
+            if let Some(tokens) = target.goal.as_deref().and_then(goal_pattern) {
+                patterns.push((order, MatchKind::Goal, tokens));
             }
         }
-        if let Some(tokens) = target.display_path.as_deref().and_then(path_pattern) {
-            patterns.push((MatchKind::DisplayPath, tokens));
+        let mut by_lead: HashMap<Vec<char>, Vec<usize>> = HashMap::new();
+        let mut unkeyed = Vec::new();
+        for (index, (_, _, tokens)) in patterns.iter().enumerate() {
+            let lead: Vec<char> = tokens
+                .iter()
+                .map_while(|token| match token {
+                    Tok::Ch(c) => Some(*c),
+                    Tok::WsPlus | Tok::WsStar => None,
+                })
+                .collect();
+            if lead.is_empty() {
+                unkeyed.push(index);
+            } else {
+                by_lead.entry(lead).or_default().push(index);
+            }
         }
-        if let Some(tokens) = target.slug_path.as_deref().and_then(path_pattern) {
-            patterns.push((MatchKind::SlugPath, tokens));
+        let lead_lengths: Vec<usize> = by_lead
+            .keys()
+            .map(Vec::len)
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        Self {
+            ids: targets.iter().map(|target| target.id.clone()).collect(),
+            patterns,
+            by_lead,
+            lead_lengths,
+            unkeyed,
         }
-        if let Some(tokens) = target.goal.as_deref().and_then(goal_pattern) {
-            patterns.push((MatchKind::Goal, tokens));
-        }
+    }
 
-        let mut candidates: Vec<(usize, usize, MatchKind)> = Vec::new();
+    /// Finds every mention of any target in `text`, sorted by span start. For one target,
+    /// mentions that overlap keep only the longest; a target mentioned at separate places appears
+    /// once per place.
+    pub fn find(&self, text: &str) -> Vec<Mention> {
+        let positions: Vec<(usize, char)> = text.char_indices().collect();
+        let folded: Vec<char> = positions.iter().map(|(_, c)| fold(*c)).collect();
+        let byte_at = |index: usize| positions.get(index).map_or(text.len(), |(byte, _)| *byte);
+
+        // Per target: (start, pattern index, end, kind) of every match.
+        let mut candidates: BTreeMap<usize, Vec<(usize, usize, usize, MatchKind)>> =
+            BTreeMap::new();
+        let mut tried: Vec<usize> = Vec::new();
         for start in 0..folded.len() {
             if start > 0 && positions[start - 1].1.is_alphanumeric() {
                 continue;
             }
-            for (kind, pattern) in &patterns {
+            tried.clear();
+            tried.extend_from_slice(&self.unkeyed);
+            for &length in &self.lead_lengths {
+                let Some(lead) = folded.get(start..start + length) else {
+                    break;
+                };
+                if let Some(indices) = self.by_lead.get(lead) {
+                    tried.extend_from_slice(indices);
+                }
+            }
+            for &index in &tried {
+                let (order, kind, pattern) = &self.patterns[index];
                 if let Some(end) = match_at(&folded, start, pattern)
                     && end > start
                     && !positions.get(end).is_some_and(|(_, c)| c.is_alphanumeric())
                 {
-                    candidates.push((start, end, *kind));
+                    candidates
+                        .entry(*order)
+                        .or_default()
+                        .push((start, index, end, *kind));
                 }
             }
         }
 
-        // Longest first, so a shorter overlapping match of the same target is dropped.
-        candidates.sort_by_key(|(start, end, _)| (std::cmp::Reverse(end - start), *start));
-        let mut kept: Vec<(usize, usize, MatchKind)> = Vec::new();
-        for candidate in candidates {
-            if kept
-                .iter()
-                .all(|(start, end, _)| candidate.1 <= *start || candidate.0 >= *end)
-            {
-                kept.push(candidate);
+        let mut found: Vec<(usize, Mention)> = Vec::new();
+        for (order, mut matches) in candidates {
+            // The order the patterns were tried in: by start, then the target's pattern order.
+            matches.sort_by_key(|(start, index, _, _)| (*start, *index));
+            let mut matches: Vec<(usize, usize, MatchKind)> = matches
+                .into_iter()
+                .map(|(start, _, end, kind)| (start, end, kind))
+                .collect();
+            // Longest first, so a shorter overlapping match of the same target is dropped.
+            matches.sort_by_key(|(start, end, _)| (std::cmp::Reverse(end - start), *start));
+            let mut kept: Vec<(usize, usize, MatchKind)> = Vec::new();
+            for candidate in matches {
+                if kept
+                    .iter()
+                    .all(|(start, end, _)| candidate.1 <= *start || candidate.0 >= *end)
+                {
+                    kept.push(candidate);
+                }
+            }
+            for (start, end, kind) in kept {
+                found.push((
+                    order,
+                    Mention {
+                        target: self.ids[order].clone(),
+                        span: byte_at(start)..byte_at(end),
+                        matched: kind,
+                    },
+                ));
             }
         }
-        for (start, end, kind) in kept {
-            found.push((
-                order,
-                Mention {
-                    target: target.id.clone(),
-                    span: byte_at(start)..byte_at(end),
-                    matched: kind,
-                },
-            ));
-        }
-    }
 
-    found.sort_by_key(|(order, mention)| (mention.span.start, *order, mention.span.end));
-    found.into_iter().map(|(_, mention)| mention).collect()
+        found.sort_by_key(|(order, mention)| (mention.span.start, *order, mention.span.end));
+        found.into_iter().map(|(_, mention)| mention).collect()
+    }
+}
+
+/// Finds every mention of any target in `text`, sorted by span start. For one target, mentions
+/// that overlap keep only the longest; a target mentioned at separate places appears once per
+/// place. To search many texts for the same targets, build a [`Matcher`] once instead.
+pub fn find(text: &str, targets: &[MentionTarget]) -> Vec<Mention> {
+    Matcher::new(targets).find(text)
 }
