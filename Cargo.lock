@@ -2569,8 +2569,11 @@ name = "bongos_definitions_check"
 version = "0.1.0"
 dependencies = [
  "bongos_checks",
+ "bongos_confine",
  "bongos_definitions_check_model",
  "bongos_graph",
+ "bongos_hosted",
+ "bongos_hosted_model",
  "bongos_lanes",
  "bongos_pools",
  "bongos_project_profile",
@@ -2579,8 +2582,10 @@ dependencies = [
  "bongos_supervision",
  "bongos_unattended",
  "bongos_workflow",
+ "bongos_workflow_model",
  "gpui",
  "libc",
+ "serde_json",
  "settings",
  "tempfile",
 ]

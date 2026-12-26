@@ -99,13 +99,14 @@ pub struct CheckProblem {
 }
 
 /// What the check does not look at, by default.
-pub const DEFAULT_NOT_CHECKED: [&str; 7] = [
+pub const DEFAULT_NOT_CHECKED: [&str; 8] = [
     "token reach",
     "secrets",
     "repository settings",
     "workflow files on the host",
     "project repository remote",
     "change-relative landing checks",
+    "usage-dependent start rules",
     "files outside definitions/",
 ];
 
