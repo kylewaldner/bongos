@@ -329,7 +329,7 @@ pub fn write_scripts(base_dir: &Path) -> io::Result<PathBuf> {
     if holds_scripts(&target) {
         return Ok(target);
     }
-    fs::create_dir_all(base_dir)?;
+    create_base_dir(base_dir)?;
     let temp = base_dir.join(format!(
         "{TEMP_PREFIX}{}-{}",
         std::process::id(),
@@ -365,6 +365,43 @@ fn write_tree(directory: &Path) -> io::Result<()> {
     Ok(())
 }
 
+/// Creates `base_dir` (its parents as the umask says, the base itself only for this user) when it
+/// is missing. On unix a base that others can change and that belongs to someone else is refused:
+/// they could swap the scripts between the check and the shell reading them.
+fn create_base_dir(base_dir: &Path) -> io::Result<()> {
+    if let Some(parent) = base_dir.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    match create_private_dir(base_dir) {
+        Ok(()) => {}
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && base_dir.is_dir() => {}
+        Err(error) => return Err(error),
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        let metadata = fs::metadata(base_dir)?;
+        if metadata.uid() != effective_uid() && metadata.mode() & 0o022 != 0 {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                format!(
+                    "{} belongs to another user and others can change it",
+                    base_dir.display()
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn effective_uid() -> libc::uid_t {
+    // SAFETY: geteuid has no preconditions and cannot fail.
+    unsafe { libc::geteuid() }
+}
+
 fn create_private_dir(path: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     #[cfg(unix)]
@@ -397,6 +434,17 @@ fn install(temp: &Path, target: &Path) -> io::Result<()> {
         to_hex(&rand::random::<[u8; 8]>())
     ));
     match fs::rename(target, &aside) {
+        // A concurrent writer renamed its valid directory in after the check above: put it back
+        // (or keep the one yet another writer put in meanwhile) rather than delete it.
+        Ok(()) if holds_scripts(&aside) => {
+            if fs::rename(&aside, target).is_ok() {
+                return Ok(());
+            }
+            remove_entry(&aside).log_err();
+            if holds_scripts(target) {
+                return Ok(());
+            }
+        }
         Ok(()) => {
             remove_entry(&aside).log_err();
         }
@@ -456,9 +504,7 @@ fn is_private(path: &Path, is_dir: bool) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt as _;
-        // SAFETY: getuid has no preconditions and cannot fail.
-        let uid = unsafe { libc::getuid() };
-        if metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+        if metadata.uid() != effective_uid() || metadata.mode() & 0o022 != 0 {
             return false;
         }
     }

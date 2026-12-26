@@ -24,9 +24,7 @@ if [ -n "${BONGOS_SHELL_LOGIN-}" ]; then
     # The configured shell asked for a login shell: read the profile files.
     # Bash itself still runs as a non-login shell (--rcfile needs one), so
     # `logout` does not work, ~/.bash_logout is not read on exit and
-    # `shopt login_shell` is off. A profile with `set -T` makes functions
-    # inherit the DEBUG trap, so it may fire inside these hooks and print a
-    # spurious B mark.
+    # `shopt login_shell` is off.
     unset BONGOS_SHELL_LOGIN
     if [ -r /etc/profile ]; then
         . /etc/profile
@@ -90,7 +88,12 @@ if [ -n "$__bongos_nonce" ] && [ -z "${__bongos_installed-}" ]; then
     # user's DEBUG trap runs after this one; $2 is the $_ the command would see.
     __bongos_debug() {
         local exit_status=$? last_arg=$2
-        if [ "$BASH_COMMAND" = __bongos_precmd ]; then
+        if [[ ${FUNCNAME[1]-} == __bongos_* ]]; then
+            # Functions inherit the DEBUG trap under `set -T` or
+            # `shopt -s extdebug`, so it also fires inside these hooks; those
+            # commands are not the user's and must not move any mark.
+            :
+        elif [ "$BASH_COMMAND" = __bongos_precmd ]; then
             __bongos_last_arg=$last_arg
             __bongos_ready=
         elif [ -n "$__bongos_ready" ] && [ -z "${COMP_LINE-}" ]; then
