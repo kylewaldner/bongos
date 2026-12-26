@@ -486,3 +486,28 @@ async fn test_yank_text_unless_secret_skips_unpersisted_text(cx: &mut TestAppCon
         None
     );
 }
+
+#[gpui::test]
+async fn test_yank_after_push_unpersisted_text_takes_the_pushed_text(cx: &mut TestAppContext) {
+    init_test(cx, |_| {});
+    let mut cx = EditorTestContext::new(cx).await;
+
+    // A kill leaves its text on the clipboard.
+    cx.write_to_clipboard(ClipboardItem::new_string("foo".to_string()));
+    cx.update(|_, cx| kill_ring::push_unpersisted_text("captured".to_string(), cx));
+    assert_eq!(ring_texts(&mut cx), ["captured", "foo"]);
+    assert_eq!(
+        cx.update(|_, cx| kill_ring::yank_text(cx)).as_deref(),
+        Some("captured")
+    );
+    assert_eq!(
+        cx.update(|_, cx| kill_ring::yank_text_unless_secret(cx)),
+        None
+    );
+    assert!(!cx.update(|_, cx| capture_clipboard(cx)));
+    // The clipboard is left as it was.
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()),
+        Some("foo".to_string())
+    );
+}

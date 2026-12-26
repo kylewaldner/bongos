@@ -57,19 +57,34 @@ pub const NOT_SEPARABLE: &str = "this command's streams cannot be told apart, us
 pub const RUNNING_SUFFIX: &str = "command still running, output so far";
 
 /// Where a delivery goes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Destination {
     /// The kill ring, as an entry that is never saved.
     KillRing,
     /// A new scratch buffer named `*terminal output*`, `*terminal output<2>*`, ...
     ScratchNew,
+    /// Appends to the open scratch buffer of this name (never a file buffer). The hand-off for
+    /// the history modal's append-to-buffer picker: it offers the scratch buffers and passes the
+    /// picked name. A name that is not an open scratch buffer is refused with a toast, and the
+    /// kill ring is never touched.
+    ScratchAppend(String),
 }
 
 /// What a snapshot of a terminal's store held.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct Snapshot {
     pub records: Vec<CommandRecord>,
     pub integration_active: bool,
+}
+
+// By hand: the derived `Debug` would print the captured output.
+impl std::fmt::Debug for Snapshot {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Snapshot")
+            .field("records", &self.records.len())
+            .field("integration_active", &self.integration_active)
+            .finish()
+    }
 }
 
 /// Copies the last record out of the store and releases the lock before returning.
@@ -82,11 +97,21 @@ pub fn snapshot_last(handle: &CaptureHandle) -> Snapshot {
 }
 
 /// The text to deliver and what to say about it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Plan {
     pub text: String,
     /// Notes to add after the destination message (a running command).
     pub notes: Vec<&'static str>,
+}
+
+// By hand: the derived `Debug` would print the captured output.
+impl std::fmt::Debug for Plan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Plan")
+            .field("text_bytes", &self.text.len())
+            .field("notes", &self.notes)
+            .finish()
+    }
 }
 
 fn note_text(note: Note) -> &'static str {
@@ -190,31 +215,67 @@ pub fn deliver_to(
 ) {
     let plan = match plan(records, integration_active, choice) {
         Ok(plan) => plan,
-        Err(message) => return show_toast(workspace, message, cx),
+        Err(message) => return toast(workspace, message, cx),
     };
     match destination {
         Destination::KillRing => {
             let message = push_to_kill_ring(&plan, cx);
-            show_toast(workspace, message, cx);
+            toast(workspace, message, cx);
         }
-        Destination::ScratchNew => deliver_to_scratch(workspace, plan, window, cx),
+        Destination::ScratchNew => {
+            let name = unique_scratch_name(|name| api::exists(name, cx));
+            if api::open(workspace, &name, OpenOptions::default(), window, cx).is_none() {
+                return toast(
+                    workspace,
+                    "could not open a scratch buffer for the output".to_string(),
+                    cx,
+                );
+            }
+            append_to_scratch(workspace, name, plan, window, cx);
+        }
+        Destination::ScratchAppend(name) => {
+            if !is_open_scratch(&name, cx) {
+                return toast(
+                    workspace,
+                    format!("{name} is not an open scratch buffer; the kill ring is unchanged"),
+                    cx,
+                );
+            }
+            append_to_scratch(workspace, name, plan, window, cx);
+        }
     }
 }
 
-fn deliver_to_scratch(
+/// Whether `name` is an open scratch buffer: in the scratch registry and listed on the live
+/// registry as a scratch kind, so never a file buffer that happens to share the name.
+fn is_open_scratch(name: &str, cx: &App) -> bool {
+    api::exists(name, cx)
+        && bongos_buffers_core::live::list(cx)
+            .iter()
+            .any(|row| row.kind == "scratch" && row.name.as_ref() == name)
+}
+
+/// Shows `message`; under test it is also kept for [`LastToast`].
+fn toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+    #[cfg(test)]
+    cx.set_global(LastToast(message.clone()));
+    show_toast(workspace, message, cx);
+}
+
+/// The last message [`toast`] showed, for tests.
+#[cfg(test)]
+pub(crate) struct LastToast(pub(crate) String);
+
+#[cfg(test)]
+impl gpui::Global for LastToast {}
+
+fn append_to_scratch(
     workspace: &mut Workspace,
+    name: String,
     plan: Plan,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let name = unique_scratch_name(|name| api::exists(name, cx));
-    if api::open(workspace, &name, OpenOptions::default(), window, cx).is_none() {
-        return show_toast(
-            workspace,
-            "could not open a scratch buffer for the output".to_string(),
-            cx,
-        );
-    }
     let appended = api::append(&cx.entity(), &name, plan.text.clone(), cx);
     cx.spawn_in(window, async move |this, cx| {
         let result = appended.await;
@@ -225,9 +286,9 @@ fn deliver_to_scratch(
                     format!("Put terminal output in {name} ({})", size(&plan.text)),
                     &plan.notes,
                 );
-                show_toast(workspace, message, cx);
+                toast(workspace, message, cx);
             }
-            Err(_) => show_toast(
+            Err(_) => toast(
                 workspace,
                 format!("could not put the output in {name}; the kill ring is unchanged"),
                 cx,
@@ -267,7 +328,7 @@ fn output_command(
     cx: &mut Context<Workspace>,
 ) {
     let Some(handle) = focused_capture(workspace, cx) else {
-        return show_toast(workspace, NO_TERMINAL.to_string(), cx);
+        return toast(workspace, NO_TERMINAL.to_string(), cx);
     };
     let snapshot = snapshot_last(&handle);
     deliver_to(
@@ -305,7 +366,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
             }
             None => NO_TERMINAL.to_string(),
         };
-        show_toast(workspace, message, cx);
+        toast(workspace, message, cx);
     });
 }
 
