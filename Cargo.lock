@@ -5540,6 +5540,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "askpass",
+ "bongos_attach_model",
  "bongos_engine_cli",
  "bongos_server_model",
  "bongos_version",

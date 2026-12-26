@@ -18,7 +18,7 @@ use parking_lot::Mutex;
 use std::{
     collections::{BTreeMap, BTreeSet},
     env,
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     fs, io,
     path::{Path, PathBuf},
     process::ExitStatus,
@@ -41,7 +41,13 @@ struct Detect;
 
 trait InstalledApp {
     fn version_string(&self) -> String;
-    fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()>;
+    /// Hands `ipc_url` to the running instance, or starts the app; `attach` starts it attachable.
+    fn launch(
+        &self,
+        ipc_url: String,
+        user_data_dir: Option<&str>,
+        attach: bool,
+    ) -> anyhow::Result<()>;
     /// Hands `ipc_url` to the running instance and never starts the app. Only platforms with an
     /// instance socket (Unix) have this.
     fn connect(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
@@ -52,8 +58,122 @@ trait InstalledApp {
         &self,
         ipc_url: String,
         user_data_dir: Option<&str>,
+        attach: bool,
     ) -> io::Result<ExitStatus>;
     fn path(&self) -> PathBuf;
+}
+
+const AGENT_ATTACH_FLAG: &str = "--agent-attach";
+
+/// The editor's arguments for a start from this launcher, in every path: the handshake URL, the
+/// data directory when one is set, and `--agent-attach` when the app is started attachable.
+fn editor_args(url: &str, user_data_dir: Option<&str>, attach: bool) -> Vec<OsString> {
+    let mut args = vec![OsString::from(url)];
+    if let Some(dir) = user_data_dir {
+        args.push(OsString::from("--user-data-dir"));
+        args.push(OsString::from(dir));
+    }
+    if attach {
+        args.push(OsString::from(AGENT_ATTACH_FLAG));
+    }
+    args
+}
+
+/// The whole argument list of the editor at `editor` started in the background (the program
+/// first, as `execvp` takes it).
+#[cfg_attr(target_os = "macos", allow(dead_code))]
+fn exec_args(editor: &Path, url: &str, user_data_dir: Option<&str>, attach: bool) -> Vec<OsString> {
+    std::iter::once(editor.as_os_str().to_owned())
+        .chain(editor_args(url, user_data_dir, attach))
+        .collect()
+}
+
+/// The command that starts the editor at `editor` attachable, detached from this launcher: in its
+/// own process group, with no stdin or stdout. LaunchServices passes no arguments to an app it
+/// starts, so the attachable start runs the bundle's binary directly.
+fn attach_spawn_command(
+    editor: &Path,
+    url: &str,
+    user_data_dir: Option<&str>,
+) -> std::process::Command {
+    let mut command = std::process::Command::new(editor);
+    command
+        .env(cli::FORCE_CLI_MODE_ENV_VAR_NAME, "")
+        .args(editor_args(url, user_data_dir, true))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
+}
+
+/// Spawns `command` (the editor at `editor`) and leaves it running; a failure names the path.
+fn spawn_detached(mut command: std::process::Command, editor: &Path) -> Result<()> {
+    command
+        .spawn()
+        .with_context(|| format!("cannot start {}", editor.display()))?;
+    Ok(())
+}
+
+/// The command line `--attach-bridge` runs: the editor's own bridge, with this launch's data
+/// directory when one is set.
+fn attach_bridge_args(editor: &Path, user_data_dir: Option<&str>) -> Vec<OsString> {
+    let mut args = vec![
+        editor.as_os_str().to_owned(),
+        OsString::from("--attach-bridge"),
+    ];
+    if let Some(dir) = user_data_dir {
+        args.push(OsString::from("--user-data-dir"));
+        args.push(OsString::from(dir));
+    }
+    args
+}
+
+/// Replaces this process with the editor's attach bridge, its stdio inherited. Returns only when
+/// the exec fails.
+#[cfg(unix)]
+fn exec_attach_bridge(editor: &Path, user_data_dir: Option<&str>) -> anyhow::Error {
+    use std::os::unix::process::CommandExt as _;
+    let args = attach_bridge_args(editor, user_data_dir);
+    let error = std::process::Command::new(editor)
+        .args(args.iter().skip(1))
+        .exec();
+    anyhow::anyhow!("cannot run {}: {error}", editor.display())
+}
+
+/// Reads the attach variable and removes it from the launcher's environment, so no child (the
+/// editor this starts included) inherits it. Nothing on Windows.
+#[cfg(unix)]
+fn take_attach_env() -> Option<OsString> {
+    let value = env::var_os(bongos_attach_model::ATTACH_ENV);
+    // No thread is started yet.
+    unsafe { env::remove_var(bongos_attach_model::ATTACH_ENV) };
+    value
+}
+
+#[cfg(not(unix))]
+fn take_attach_env() -> Option<OsString> {
+    None
+}
+
+/// Whether a launch with `attach` must refuse the instance running at `location` rather than
+/// hand it anything: one is running and its pid has no live attach socket in the directories of
+/// `inputs`. Nothing running (or no location) starts the app attachable.
+#[cfg(unix)]
+fn attach_refused(
+    attach: bool,
+    location: Option<&bongos_server_model::InstanceLocation>,
+    inputs: &bongos_attach_model::SocketDirInputs,
+) -> bool {
+    use bongos_attach_model::{RunningInstance, running_instance};
+    let Some(location) = location.filter(|_| attach) else {
+        return false;
+    };
+    matches!(
+        bongos_server_model::probe(location),
+        Ok(bongos_server_model::Presence::Running)
+    ) && running_instance(bongos_server_model::holder_pid(location), inputs)
+        == RunningInstance::Refuse
 }
 
 #[derive(Parser, Debug)]
@@ -155,6 +275,17 @@ struct Args {
     /// by having bongos act like netcat communicating over a Unix socket.
     #[arg(long, hide = true)]
     askpass: Option<String>,
+
+    /// Start an app an agent can attach to. Everything on screen, including secrets, reaches the
+    /// agent and through it the model provider.
+    #[cfg(unix)]
+    #[arg(long, hide = true)]
+    agent_attach: bool,
+
+    /// Relays an agent's attach stdio to the IDE; an app that is not attachable says so and exits.
+    #[cfg(unix)]
+    #[arg(long, hide = true)]
+    attach_bridge: bool,
 }
 
 impl Args {
@@ -687,6 +818,213 @@ mod tests {
     }
 
     #[test]
+    fn editor_args_put_url_then_data_dir_then_attach() {
+        assert_eq!(
+            editor_args("bongos-cli://x", None, false),
+            ["bongos-cli://x"]
+        );
+        assert_eq!(
+            editor_args("bongos-cli://x", Some("/data"), true),
+            [
+                "bongos-cli://x",
+                "--user-data-dir",
+                "/data",
+                "--agent-attach"
+            ]
+        );
+        assert_eq!(
+            editor_args("bongos-cli://x", Some("/data"), false),
+            ["bongos-cli://x", "--user-data-dir", "/data"]
+        );
+    }
+
+    #[test]
+    fn background_exec_list_carries_the_url_and_agent_attach() {
+        let editor = Path::new("/opt/bongos/libexec/bongos-editor");
+        assert_eq!(
+            exec_args(editor, "bongos-cli://x", None, true),
+            [
+                "/opt/bongos/libexec/bongos-editor",
+                "bongos-cli://x",
+                "--agent-attach"
+            ]
+        );
+        assert_eq!(
+            exec_args(editor, "bongos-cli://x", None, false),
+            ["/opt/bongos/libexec/bongos-editor", "bongos-cli://x"]
+        );
+    }
+
+    #[test]
+    fn attachable_bundle_start_runs_the_bundle_binary_with_agent_attach() {
+        let editor = Path::new("/Applications/bongos.app/Contents/MacOS/bongos");
+        let command = attach_spawn_command(editor, "bongos-cli://x", Some("/data"));
+        assert_eq!(command.get_program(), editor.as_os_str());
+        let args: Vec<&OsStr> = command.get_args().collect();
+        assert_eq!(
+            args,
+            [
+                "bongos-cli://x",
+                "--user-data-dir",
+                "/data",
+                "--agent-attach"
+            ]
+        );
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == cli::FORCE_CLI_MODE_ENV_VAR_NAME && value.is_some())
+        );
+    }
+
+    #[test]
+    fn failed_attachable_start_names_the_path() {
+        let root = tempfile::tempdir().unwrap();
+        let editor = root.path().join("missing").join("bongos");
+        let error = spawn_detached(
+            attach_spawn_command(&editor, "bongos-cli://x", None),
+            &editor,
+        )
+        .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            format!("cannot start {}", editor.display())
+        );
+    }
+
+    #[test]
+    fn attach_bridge_runs_the_editor_bridge_with_the_data_dir() {
+        let editor = Path::new("/opt/bongos/libexec/bongos-editor");
+        assert_eq!(
+            attach_bridge_args(editor, Some("/data")),
+            [
+                "/opt/bongos/libexec/bongos-editor",
+                "--attach-bridge",
+                "--user-data-dir",
+                "/data"
+            ]
+        );
+        assert_eq!(
+            attach_bridge_args(editor, None),
+            ["/opt/bongos/libexec/bongos-editor", "--attach-bridge"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn attach_flags_parse_and_the_variable_alone_does_not_attach_while_gated() {
+        use bongos_attach_model::{ATTACH_ENV_ON, attach_requested};
+        let none = parse(&[]);
+        assert!(!none.agent_attach && !none.attach_bridge);
+        let flags = parse(&["--agent-attach", "--attach-bridge"]);
+        assert!(flags.agent_attach && flags.attach_bridge);
+        assert!(attach_requested(flags.agent_attach, None));
+        assert_eq!(
+            attach_requested(none.agent_attach, Some(OsStr::new("1"))),
+            ATTACH_ENV_ON
+        );
+        assert!(!ATTACH_ENV_ON || attach_requested(false, Some(OsStr::new("1"))));
+    }
+
+    #[cfg(unix)]
+    fn socket_inputs(data_dir: &Path) -> bongos_attach_model::SocketDirInputs {
+        bongos_attach_model::SocketDirInputs {
+            xdg_runtime_dir: None,
+            data_dir: data_dir.to_path_buf(),
+            custom_data_dir: true,
+            uid: 0,
+            pid: std::process::id(),
+            host: false,
+        }
+    }
+
+    #[cfg(unix)]
+    fn test_location(root: &Path) -> bongos_server_model::InstanceLocation {
+        let dir = root.join("run");
+        bongos_server_model::InstanceLocation {
+            socket: dir.join("bongos-test.sock"),
+            lock: dir.join("bongos-test.lock"),
+            dir,
+            data_dir: None,
+        }
+    }
+
+    /// Leaves a socket file of `pid` that nothing listens on, as a crashed app does.
+    #[cfg(unix)]
+    fn stale_attach_socket(data_dir: &Path, pid: i32) {
+        let dir = data_dir.join("run");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(bongos_attach_model::attach_socket_name(pid));
+        drop(std::os::unix::net::UnixListener::bind(&path).unwrap());
+        assert!(path.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn running_instance_that_is_not_attachable_is_refused_and_sent_nothing() {
+        let root = tempfile::tempdir().unwrap();
+        let location = test_location(root.path());
+        let bongos_server_model::Claim::Primary(guard) =
+            bongos_server_model::claim(&location, &bongos_server_model::RealClock::new()).unwrap()
+        else {
+            panic!("expected the primary");
+        };
+        let data_dir = root.path().join("data");
+        let pid = bongos_server_model::holder_pid(&location).unwrap();
+        stale_attach_socket(&data_dir, pid);
+        let inputs = socket_inputs(&data_dir);
+
+        assert!(attach_refused(true, Some(&location), &inputs));
+        assert!(!attach_refused(false, Some(&location), &inputs));
+        guard.socket().set_nonblocking(true).unwrap();
+        let mut buf = [0u8; 64];
+        assert_eq!(
+            guard.socket().recv(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock,
+            "nothing is sent to a refused instance"
+        );
+        assert!(bongos_attach_model::NOT_ATTACHABLE_RUNNING.contains("not attachable"));
+
+        // The same instance listening on its own attach socket is handed the launch.
+        let socket = data_dir
+            .join("run")
+            .join(bongos_attach_model::attach_socket_name(pid));
+        fs::remove_file(&socket).unwrap();
+        let _listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        assert!(!attach_refused(true, Some(&location), &inputs));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_running_instance_starts_the_app_attachable() {
+        let root = tempfile::tempdir().unwrap();
+        let location = test_location(root.path());
+        let inputs = socket_inputs(&root.path().join("data"));
+        assert!(!attach_refused(true, Some(&location), &inputs));
+        assert!(!attach_refused(true, None, &inputs));
+        assert!(
+            exec_args(Path::new("/bin/bongos"), "bongos-cli://x", None, true)
+                .contains(&OsString::from("--agent-attach"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_attach_socket_of_a_dead_pid_is_not_live() {
+        use bongos_attach_model::{RunningInstance, live_attach_socket, running_instance};
+        let root = tempfile::tempdir().unwrap();
+        let data_dir = root.path().join("data");
+        let pid = 999_999_999;
+        stale_attach_socket(&data_dir, pid);
+        let inputs = socket_inputs(&data_dir);
+        assert_eq!(live_attach_socket(&inputs, pid), None);
+        assert_eq!(
+            running_instance(Some(pid), &inputs),
+            RunningInstance::Refuse
+        );
+    }
+
+    #[test]
     fn path_with_line_and_column_still_parses() {
         let args = parse(&["src/main.rs:12:3"]);
         assert_eq!(args.paths_with_position, vec!["src/main.rs:12:3"]);
@@ -722,6 +1060,9 @@ fn run() -> Result<()> {
             return mac_os::spawn_channel_cli(channel, std::env::args().skip(2).collect());
         }
     }
+
+    // Before any thread or child: the editor this starts sees attach only as `--agent-attach`.
+    let attach_env = take_attach_env();
 
     // Must happen before clap — SSH invokes cli.exe directly as SSH_ASKPASS
     // and passes the socket path via env var to avoid argument parsing.
@@ -776,6 +1117,20 @@ fn run() -> Result<()> {
     }
 
     let app = Detect::detect(args.editor.as_deref()).context("Bundle detection")?;
+
+    // `--attach-bridge` is the editor's bridge, run in place of this process.
+    #[cfg(unix)]
+    if args.attach_bridge {
+        return Err(exec_attach_bridge(&app.path(), user_data_dir.as_deref()));
+    }
+
+    #[cfg(unix)]
+    let attach = bongos_attach_model::attach_requested(args.agent_attach, attach_env.as_deref());
+    #[cfg(not(unix))]
+    let attach = {
+        let _ = attach_env;
+        false
+    };
 
     if let Some(shell) = &args.completions {
         let file_path = std::env::current_exe()?;
@@ -1024,12 +1379,25 @@ fn run() -> Result<()> {
         .collect();
 
     if args.foreground {
-        app.run_foreground(url, user_data_dir.as_deref())?;
+        app.run_foreground(url, user_data_dir.as_deref(), attach)?;
     } else {
         if connect_only {
             app.connect(url, user_data_dir.as_deref())?;
         } else {
-            app.launch(url, user_data_dir.as_deref())?;
+            // An attachable launch is handed only to an instance that is attachable itself.
+            #[cfg(unix)]
+            if attach_refused(
+                attach,
+                instance_location(user_data_dir.as_deref()).ok().as_ref(),
+                &bongos_attach_model::SocketDirInputs::from_env(
+                    paths::data_dir().clone(),
+                    paths::has_custom_data_dir(),
+                ),
+            ) {
+                eprintln!("{}", bongos_attach_model::NOT_ATTACHABLE_RUNNING);
+                std::process::exit(1);
+            }
+            app.launch(url, user_data_dir.as_deref(), attach)?;
         }
         sender.join().unwrap()?;
         if let Some(handle) = stdin_pipe_handle {
@@ -1128,9 +1496,7 @@ fn prompt_open_behavior() -> Option<cli::CliBehaviorSetting> {
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod linux {
     use std::{
-        env,
-        ffi::OsString,
-        io,
+        env, io,
         os::unix::net::{SocketAddr, UnixDatagram},
         path::{Path, PathBuf},
         process::{self, ExitStatus},
@@ -1191,14 +1557,19 @@ mod linux {
             )
         }
 
-        fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+        fn launch(
+            &self,
+            ipc_url: String,
+            user_data_dir: Option<&str>,
+            attach: bool,
+        ) -> anyhow::Result<()> {
             // With no usable location the app is started, and reports why.
             let location = crate::instance_location(user_data_dir).ok();
             cli::launch::launch_or_connect(
                 location.as_ref(),
                 &ipc_url,
                 &bongos_server_model::RealClock::new(),
-                || self.boot_background(ipc_url.clone(), user_data_dir),
+                || self.boot_background(ipc_url.clone(), user_data_dir, attach),
             )
         }
 
@@ -1217,13 +1588,11 @@ mod linux {
             &self,
             ipc_url: String,
             user_data_dir: Option<&str>,
+            attach: bool,
         ) -> io::Result<ExitStatus> {
-            let mut cmd = std::process::Command::new(self.0.clone());
-            cmd.arg(ipc_url);
-            if let Some(dir) = user_data_dir {
-                cmd.arg("--user-data-dir").arg(dir);
-            }
-            cmd.status()
+            std::process::Command::new(self.0.clone())
+                .args(crate::editor_args(&ipc_url, user_data_dir, attach))
+                .status()
         }
 
         fn path(&self) -> PathBuf {
@@ -1236,6 +1605,7 @@ mod linux {
             &self,
             ipc_url: String,
             user_data_dir: Option<&str>,
+            attach: bool,
         ) -> anyhow::Result<()> {
             let path = &self.0;
 
@@ -1250,12 +1620,7 @@ mod linux {
                     if fork::close_fd().is_err() {
                         eprintln!("failed to close_fd: {}", std::io::Error::last_os_error());
                     }
-                    let mut args: Vec<OsString> =
-                        vec![path.as_os_str().to_owned(), OsString::from(ipc_url)];
-                    if let Some(dir) = user_data_dir {
-                        args.push(OsString::from("--user-data-dir"));
-                        args.push(OsString::from(dir));
-                    }
+                    let args = crate::exec_args(path, &ipc_url, user_data_dir, attach);
                     let error = exec::execvp(path.clone(), &args);
                     // if exec succeeded, we never get here.
                     eprintln!("failed to exec {:?}: {}", path, error);
@@ -1335,7 +1700,12 @@ mod windows {
             )
         }
 
-        fn launch(&self, ipc_url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+        fn launch(
+            &self,
+            ipc_url: String,
+            user_data_dir: Option<&str>,
+            _attach: bool,
+        ) -> anyhow::Result<()> {
             if check_single_instance() {
                 let mut cmd = std::process::Command::new(self.0.clone());
                 cmd.arg(ipc_url);
@@ -1370,6 +1740,7 @@ mod windows {
             &self,
             ipc_url: String,
             user_data_dir: Option<&str>,
+            _attach: bool,
         ) -> io::Result<ExitStatus> {
             let mut cmd = std::process::Command::new(self.0.clone());
             cmd.arg(ipc_url).arg("--foreground");
@@ -1500,7 +1871,12 @@ mod mac_os {
             format!("bongos {} – {}", self.version(), self.path().display(),)
         }
 
-        fn launch(&self, url: String, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+        fn launch(
+            &self,
+            url: String,
+            user_data_dir: Option<&str>,
+            attach: bool,
+        ) -> anyhow::Result<()> {
             // A running instance is reached on its socket, as on Linux; `open -a` (the app
             // bundle's LaunchServices call) only starts it.
             let location = crate::instance_location(user_data_dir).ok();
@@ -1508,7 +1884,7 @@ mod mac_os {
                 location.as_ref(),
                 &url,
                 &bongos_server_model::RealClock::new(),
-                || self.start(&url, user_data_dir),
+                || self.start(&url, user_data_dir, attach),
             )
         }
 
@@ -1527,18 +1903,11 @@ mod mac_os {
             &self,
             ipc_url: String,
             user_data_dir: Option<&str>,
+            attach: bool,
         ) -> io::Result<ExitStatus> {
-            let path = match self {
-                Bundle::App { app_bundle, .. } => app_bundle.join("Contents/MacOS/bongos"),
-                Bundle::LocalPath { executable, .. } => executable.clone(),
-            };
-
-            let mut cmd = std::process::Command::new(path);
-            cmd.arg(ipc_url);
-            if let Some(dir) = user_data_dir {
-                cmd.arg("--user-data-dir").arg(dir);
-            }
-            cmd.status()
+            Command::new(InstalledApp::path(self))
+                .args(crate::editor_args(&ipc_url, user_data_dir, attach))
+                .status()
         }
 
         fn path(&self) -> PathBuf {
@@ -1564,8 +1933,19 @@ mod mac_os {
             }
         }
 
-        /// Starts the app with `url` as its first argument.
-        fn start(&self, url: &str, user_data_dir: Option<&str>) -> anyhow::Result<()> {
+        /// Starts the app with `url` as its first argument. An attachable start runs the editor
+        /// binary itself, never LaunchServices, which would drop `--agent-attach`.
+        fn start(
+            &self,
+            url: &str,
+            user_data_dir: Option<&str>,
+            attach: bool,
+        ) -> anyhow::Result<()> {
+            if attach {
+                let editor = InstalledApp::path(self);
+                let command = crate::attach_spawn_command(&editor, url, user_data_dir);
+                return crate::spawn_detached(command, &editor);
+            }
             let url = url.to_string();
             match self {
                 Self::App { app_bundle, .. } => {
