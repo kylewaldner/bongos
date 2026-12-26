@@ -24,9 +24,7 @@ use persistence::TerminalDb;
 use project::{Project, ProjectEntryId, search::SearchQuery};
 use schemars::JsonSchema;
 use serde::Deserialize;
-use settings::{
-    SeedQuerySetting, Settings, SettingsStore, TerminalBell, TerminalBlink, WorkingDirectory,
-};
+use settings::{SeedQuerySetting, Settings, SettingsStore, TerminalBell, TerminalBlink};
 use std::{
     any::Any,
     cmp,
@@ -53,8 +51,8 @@ use ui::{
 };
 use util::ResultExt;
 use workspace::{
-    CloseActiveItem, DraggedSelection, DraggedTab, NewCenterTerminal, NewTerminal, Pane,
-    ToolbarItemLocation, Workspace, WorkspaceId, delete_unloaded_items,
+    CloseActiveItem, DraggedSelection, DraggedTab, Pane, ToolbarItemLocation, Workspace,
+    WorkspaceId, delete_unloaded_items,
     item::{
         HighlightedText, Item, ItemEvent, SerializableItem, TabContentParams, TabTooltipContent,
     },
@@ -99,8 +97,6 @@ actions!(
     [
         /// Reruns the last executed task in the terminal.
         RerunTask,
-        /// Shows the most recent terminal buffer of the project, opening one when there is none.
-        Toggle,
     ]
 );
 
@@ -115,11 +111,6 @@ pub fn init(cx: &mut App) {
     buffer::register_restorer(cx);
 
     register_serializable_item::<TerminalView>(cx);
-
-    cx.observe_new(|workspace: &mut Workspace, _window, _cx| {
-        workspace.register_action(TerminalView::deploy);
-    })
-    .detach();
 }
 
 pub struct BlockProperties {
@@ -213,16 +204,6 @@ impl Focusable for TerminalView {
 }
 
 impl TerminalView {
-    ///Create a new Terminal in the current working directory or the user's home directory
-    pub fn deploy(
-        workspace: &mut Workspace,
-        action: &NewCenterTerminal,
-        window: &mut Window,
-        cx: &mut Context<Workspace>,
-    ) {
-        buffer::open_terminal_buffer(workspace, action.local, window, cx);
-    }
-
     pub fn new(
         terminal: Entity<Terminal>,
         workspace: WeakEntity<Workspace>,
@@ -503,15 +484,13 @@ impl TerminalView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let open = cx.build_action("terminal::Open", None).ok();
         let context_menu = ContextMenu::build(window, cx, |menu, _, _| {
-            menu.context(self.focus_handle.clone())
-                .action("New Terminal", Box::new(NewTerminal::default()))
-                .action(
-                    "New Center Terminal",
-                    Box::new(NewCenterTerminal::default()),
-                )
-                .separator()
-                .action("Copy", Box::new(Copy))
+            let mut menu = menu.context(self.focus_handle.clone());
+            if let Some(open) = open {
+                menu = menu.action("New Terminal", open).separator();
+            }
+            menu.action("Copy", Box::new(Copy))
                 .action("Paste", Box::new(Paste))
                 .action("Paste Text", Box::new(PasteText))
                 .action("Select All", Box::new(SelectAll))
@@ -1836,7 +1815,7 @@ impl SerializableItem for TerminalView {
                     } else {
                         workspace
                             .upgrade()
-                            .and_then(|workspace| default_working_directory(workspace.read(cx), cx))
+                            .and_then(|workspace| first_project_directory(workspace.read(cx), cx))
                     };
                     let custom_title = db
                         .get_custom_title(item_id, workspace_id)
@@ -2028,48 +2007,6 @@ impl SearchableItem for TerminalView {
     }
 }
 
-/// Gets the working directory for the given workspace, respecting the user's settings.
-/// Falls back to home directory when no project directory is available.
-///
-/// For remote projects, local-only resolution (home dir fallback, shell expansion,
-/// local `is_dir` checks) is skipped -- returning `None` lets the remote shell
-/// open in the remote user's home directory by default.
-pub fn default_working_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
-    let is_remote = workspace.project().read(cx).is_remote();
-    let directory = match &TerminalSettings::get_global(cx).working_directory {
-        WorkingDirectory::CurrentFileDirectory => workspace
-            .project()
-            .read(cx)
-            .active_entry_directory(cx)
-            .or_else(|| current_project_directory(workspace, cx)),
-        WorkingDirectory::CurrentProjectDirectory => current_project_directory(workspace, cx),
-        WorkingDirectory::FirstProjectDirectory => first_project_directory(workspace, cx),
-        WorkingDirectory::AlwaysHome => None,
-        WorkingDirectory::Always { directory } if !is_remote => shellexpand::full(directory)
-            .ok()
-            .map(|dir| Path::new(&dir.to_string()).to_path_buf())
-            .filter(|dir| dir.is_dir()),
-        WorkingDirectory::Always { .. } => None,
-    };
-
-    if is_remote {
-        directory
-    } else {
-        directory.or_else(dirs::home_dir)
-    }
-}
-
-fn current_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
-    workspace
-        .project()
-        .read(cx)
-        .active_project_directory(cx)
-        .as_deref()
-        .map(Path::to_path_buf)
-        .or_else(|| first_project_directory(workspace, cx))
-}
-
-///Gets the first project's home directory, or the home directory
 /// The first folder of the workspace's project, or its parent when that is a file.
 pub fn first_project_directory(workspace: &Workspace, cx: &App) -> Option<PathBuf> {
     let worktree = workspace.worktrees(cx).next()?.read(cx);
@@ -2087,7 +2024,6 @@ mod tests {
     use super::*;
     use gpui::{TestAppContext, VisualTestContext};
     use project::{Entry, Project, ProjectPath, Worktree};
-    use remote::RemoteClient;
     use std::path::{Path, PathBuf};
     use util::paths::PathStyle;
     use util::rel_path::RelPath;
@@ -2411,26 +2347,8 @@ mod tests {
             assert!(active_entry.is_none());
             assert!(workspace.worktrees(cx).next().is_none());
 
-            let res = default_working_directory(workspace, cx);
-            assert_eq!(res, dirs::home_dir());
             let res = first_project_directory(workspace, cx);
             assert_eq!(res, None);
-        });
-    }
-
-    #[gpui::test]
-    async fn remote_no_worktree_uses_remote_shell_default_cwd(
-        cx: &mut TestAppContext,
-        server_cx: &mut TestAppContext,
-    ) {
-        let (_project, workspace) = init_remote_test(cx, server_cx).await;
-
-        cx.read(|cx| {
-            let workspace = workspace.read(cx);
-
-            assert!(workspace.project().read(cx).is_remote());
-            assert!(workspace.worktrees(cx).next().is_none());
-            assert_eq!(default_working_directory(workspace, cx), None);
         });
     }
 
@@ -2448,8 +2366,6 @@ mod tests {
             assert!(active_entry.is_none());
             assert!(workspace.worktrees(cx).next().is_some());
 
-            let res = default_working_directory(workspace, cx);
-            assert_eq!(res, Some(Path::new("/").to_path_buf()));
             let res = first_project_directory(workspace, cx);
             assert_eq!(res, Some(Path::new("/").to_path_buf()));
         });
@@ -2468,8 +2384,6 @@ mod tests {
             assert!(active_entry.is_none());
             assert!(workspace.worktrees(cx).next().is_some());
 
-            let res = default_working_directory(workspace, cx);
-            assert_eq!(res, Some(Path::new("/root/").to_path_buf()));
             let res = first_project_directory(workspace, cx);
             assert_eq!(res, Some(Path::new("/root/").to_path_buf()));
         });
@@ -2490,8 +2404,6 @@ mod tests {
 
             assert!(active_entry.is_some());
 
-            let res = default_working_directory(workspace, cx);
-            assert_eq!(res, Some(Path::new("/root1/").to_path_buf()));
             let res = first_project_directory(workspace, cx);
             assert_eq!(res, Some(Path::new("/root1/").to_path_buf()));
         });
@@ -2512,8 +2424,6 @@ mod tests {
 
             assert!(active_entry.is_some());
 
-            let res = default_working_directory(workspace, cx);
-            assert_eq!(res, Some(Path::new("/root2/").to_path_buf()));
             let res = first_project_directory(workspace, cx);
             assert_eq!(res, Some(Path::new("/root1/").to_path_buf()));
         });
@@ -2763,64 +2673,6 @@ mod tests {
             .unwrap();
 
         (project, workspace, window_handle)
-    }
-
-    async fn init_remote_test(
-        cx: &mut TestAppContext,
-        server_cx: &mut TestAppContext,
-    ) -> (Entity<Project>, Entity<Workspace>) {
-        cx.update(|cx| {
-            release_channel::init(semver::Version::new(0, 0, 0), cx);
-        });
-        server_cx.update(|cx| {
-            release_channel::init(semver::Version::new(0, 0, 0), cx);
-        });
-
-        let params = cx.update(AppState::test);
-        let (opts, server_session, connect_guard) = RemoteClient::fake_server(cx, server_cx);
-        let ping_handler = server_cx.new(|_| ());
-        server_session.add_request_handler::<rpc::proto::Ping, _, _, _>(
-            ping_handler.downgrade(),
-            |_entity, _envelope, _cx| async { Ok(rpc::proto::Ack {}) },
-        );
-        drop(connect_guard);
-
-        let remote_client = RemoteClient::connect_mock(opts, cx).await;
-        let project = cx.update(|cx| {
-            Project::remote(
-                remote_client,
-                params.client.clone(),
-                params.node_runtime.clone(),
-                params.user_store.clone(),
-                params.languages.clone(),
-                params.fs.clone(),
-                false,
-                cx,
-            )
-        });
-
-        let window_handle = cx.add_window({
-            let params = params.clone();
-            let project_for_workspace = project.clone();
-            move |window, cx| {
-                window.activate_window();
-                let workspace = cx.new(|cx| {
-                    Workspace::new(
-                        None,
-                        project_for_workspace.clone(),
-                        params.clone(),
-                        window,
-                        cx,
-                    )
-                });
-                MultiWorkspace::new(workspace, window, cx)
-            }
-        });
-        let workspace = window_handle
-            .read_with(cx, |mw, _| mw.workspace().clone())
-            .unwrap();
-
-        (project, workspace)
     }
 
     /// Creates a file in the given worktree and returns its entry.

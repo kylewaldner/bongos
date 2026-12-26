@@ -17,6 +17,8 @@ pub mod history;
 mod open;
 pub mod output;
 pub mod position;
+#[cfg(test)]
+mod removal_tests;
 mod resolve;
 #[cfg(test)]
 mod terminal_tests;
@@ -44,13 +46,31 @@ pub const MINIBUFFER_NAME: &str = "terminal";
 
 /// Actions in the `terminal` namespace; `terminal_view` holds the others.
 pub mod terminal {
-    use gpui::actions;
+    use gpui::{Action, actions};
+    use schemars::JsonSchema;
+    use serde::Deserialize;
+
+    /// Opens a shell in the primary repository of the focused project. The three old
+    /// open and toggle actions are its deprecated aliases, so an old user keymap still loads and
+    /// opens a terminal.
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema, Action)]
+    #[action(
+        namespace = terminal,
+        deprecated_aliases = [
+            "workspace::NewTerminal",
+            "workspace::NewCenterTerminal",
+            "terminal::Toggle"
+        ]
+    )]
+    pub struct Open {
+        /// Accepted for old keymaps; every shell starts where the project runs.
+        #[serde(default)]
+        pub local: bool,
+    }
 
     actions!(
         terminal,
         [
-            /// Opens a shell in the primary repository of the focused project.
-            Open,
             /// Opens a shell in the focused task's worktree.
             OpenInWorktree,
             /// Reads a directory in the minibuffer and opens a shell there.
@@ -63,7 +83,7 @@ pub mod terminal {
 
 pub fn init(cx: &mut App) {
     use bongos_emacs::prefix_arg::{self, Meaning};
-    use gpui::Action as _;
+    use gpui::Action;
     for name in [
         terminal::Open::name_for_type(),
         terminal::OpenInWorktree::name_for_type(),
@@ -81,6 +101,9 @@ fn register(workspace: &mut Workspace) {
     history::register(workspace);
     workspace
         .register_action(|workspace, _: &terminal::Open, window, cx| open(workspace, window, cx))
+        .register_action(|workspace, action: &workspace::OpenTerminal, window, cx| {
+            open_terminal_in(workspace, action, window, cx)
+        })
         .register_action(|workspace, _: &terminal::OpenInWorktree, window, cx| {
             open_in_worktree(workspace, window, cx)
         })
@@ -96,6 +119,21 @@ fn register(workspace: &mut Workspace) {
                 cx,
             )
         });
+}
+
+/// `workspace::OpenTerminal`, dispatched by the editor and the panels (their "open in terminal"
+/// entries): opens a shell in the directory the action names, placed as the settings say.
+fn open_terminal_in(
+    workspace: &mut Workspace,
+    action: &workspace::OpenTerminal,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let directory = action.working_directory.clone();
+    let project = workspace.project().clone();
+    window.defer(cx, move |window, cx| {
+        open_shell_terminal_placed(directory, Some(project), Placement::Setting, window, cx)
+    });
 }
 
 /// The Work tree, while the Work store is on and has loaded it.
