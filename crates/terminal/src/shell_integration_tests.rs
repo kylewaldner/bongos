@@ -370,7 +370,9 @@ fn bash_extdebug_runs_commands_after_a_failure() {
     );
     assert_eq!(
         kinds(&session.marks()),
-        ["A", "B", "C", "D;1", "A", "B", "C", "D;0", "A", "B", "C", "D;0", "A"],
+        [
+            "A", "B", "C", "D;1", "A", "B", "C", "D;0", "A", "B", "C", "D;0", "A"
+        ],
         "{:?}",
         String::from_utf8_lossy(&session.output)
     );
@@ -706,15 +708,25 @@ fn symlinked_or_open_hash_dir_is_replaced() {
 
     assert_eq!(write_scripts(&base).expect("write"), target);
     let metadata = fs::symlink_metadata(&target).expect("target metadata");
-    assert!(metadata.is_dir(), "the symlink is replaced by a real directory");
+    assert!(
+        metadata.is_dir(),
+        "the symlink is replaced by a real directory"
+    );
     assert_eq!(tree(&target), tree(&real));
-    assert!(real.join("bongos.bash").is_file(), "the link's target is left alone");
+    assert!(
+        real.join("bongos.bash").is_file(),
+        "the link's target is left alone"
+    );
 
     // A script others can change is not used either.
     let script = target.join("bongos.bash");
     fs::set_permissions(&script, fs::Permissions::from_mode(0o622)).expect("chmod");
     assert_eq!(write_scripts(&base).expect("rewrite"), target);
-    let mode = fs::metadata(&script).expect("metadata").permissions().mode() & 0o777;
+    let mode = fs::metadata(&script)
+        .expect("metadata")
+        .permissions()
+        .mode()
+        & 0o777;
     assert_eq!(mode, 0o600);
 
     let entries: Vec<_> = fs::read_dir(&base)
@@ -727,5 +739,9 @@ fn symlinked_or_open_hash_dir_is_replaced() {
                 .into_owned()
         })
         .collect();
-    assert_eq!(entries, [content_hash()], "the damaged entries are cleaned up");
+    assert_eq!(
+        entries,
+        [content_hash()],
+        "the damaged entries are cleaned up"
+    );
 }
