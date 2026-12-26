@@ -148,6 +148,17 @@ pub async fn prepare(
     prepare_with(state_dir, headless, repositories, &GitSetup::new(&lookup)).await
 }
 
+/// [`prepare`], and a clone that was already there is then moved to the tip of the remote's
+/// default branch (see [`prepare_at_tip_with`]).
+pub async fn prepare_at_tip(
+    state_dir: &Path,
+    headless: &Path,
+    repositories: &[Repository],
+) -> Result<Vec<PathBuf>, CheckoutError> {
+    let lookup = |name: &str| std::env::var_os(name);
+    prepare_at_tip_with(state_dir, headless, repositories, &GitSetup::new(&lookup)).await
+}
+
 /// Configures the credential helper `headless --git-credential <token_variable>` in the
 /// repository-local configuration of the project checkout `checkout` (its `.git`).
 pub async fn configure_checkout(
@@ -199,9 +210,33 @@ pub(crate) async fn prepare_with(
     repositories: &[Repository],
     setup: &GitSetup<'_>,
 ) -> Result<Vec<PathBuf>, CheckoutError> {
+    prepare_each(state_dir, headless, repositories, setup, false).await
+}
+
+/// [`prepare_with`], and a clone that was there already is moved to the tip of the remote's
+/// default branch after its fetch: `git remote set-head origin --auto`, then a detached checkout
+/// of `refs/remotes/origin/HEAD`, without `--force`, so a change in the work tree that the move
+/// would overwrite fails it (an error naming the repository) instead of being lost. A fresh
+/// clone is on that tip already.
+pub(crate) async fn prepare_at_tip_with(
+    state_dir: &Path,
+    headless: &Path,
+    repositories: &[Repository],
+    setup: &GitSetup<'_>,
+) -> Result<Vec<PathBuf>, CheckoutError> {
+    prepare_each(state_dir, headless, repositories, setup, true).await
+}
+
+async fn prepare_each(
+    state_dir: &Path,
+    headless: &Path,
+    repositories: &[Repository],
+    setup: &GitSetup<'_>,
+    at_tip: bool,
+) -> Result<Vec<PathBuf>, CheckoutError> {
     let mut clones = Vec::with_capacity(repositories.len());
     for repository in repositories {
-        clones.push(prepare_one(state_dir, headless, repository, setup).await?);
+        clones.push(prepare_one(state_dir, headless, repository, setup, at_tip).await?);
     }
     Ok(clones)
 }
@@ -211,6 +246,7 @@ async fn prepare_one(
     headless: &Path,
     repository: &Repository,
     setup: &GitSetup<'_>,
+    at_tip: bool,
 ) -> Result<PathBuf, CheckoutError> {
     let unavailable = |detail: String| {
         CheckoutError::new(repository, FailureReason::RepositoryUnavailable, detail)
@@ -256,6 +292,22 @@ async fn prepare_one(
             run(&in_clone(), &["fetch", "--quiet", "--prune", "origin"])
                 .await
                 .map_err(failed)?;
+            if at_tip {
+                run(&in_clone(), &["remote", "set-head", "origin", "--auto"])
+                    .await
+                    .map_err(failed)?;
+                run(
+                    &in_clone(),
+                    &[
+                        "checkout",
+                        "--quiet",
+                        "--detach",
+                        "refs/remotes/origin/HEAD",
+                    ],
+                )
+                .await
+                .map_err(failed)?;
+            }
             return Ok(clone);
         }
         held = hold_kept(&clone, &hold, &repository.keep);

@@ -113,6 +113,7 @@ pub fn open(
         tree,
         file_flaky: true,
         env: None,
+        rerun_by: None,
     })
 }
 

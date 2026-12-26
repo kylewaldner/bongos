@@ -281,6 +281,7 @@ fn spec(items: Vec<Value>) -> FanSpec {
         local_branch: Box::new(|index| format!("fan/tests/{index}")),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -1888,4 +1889,43 @@ fn fan_job_time_limit_loss_of_a_program_branch_names_fan_job_minutes() {
     };
     assert_eq!(*class, Some(EndClass::JobTimeLimit));
     assert!(reason.contains("fan.job_minutes"), "{reason}");
+}
+
+#[test]
+fn fan_wait_policy_give_back_cancels_the_side_rounds_too() {
+    let fake = Fake::new();
+    let mut driver = budget_driver(&fake, WaitPolicy::GiveBack);
+    let id = match driver.place(FanSpec {
+        sides: vec!["perf".to_string()],
+        ..spec(items(2))
+    }) {
+        Placed::Request(id) => id,
+        kept => panic!("not placed: {kept:?}"),
+    };
+    assert_eq!(fake.request(&id).indexes, vec![IndexState::Requested; 3]);
+    // The items run in round 1 and the side index in round 2.
+    fake.dispatch(&id, &[0, 1], 1, NOW);
+    fake.dispatch(&id, &[2], 2, NOW);
+    fake.runs(vec![
+        run(&id, 1, 901, "queued", None),
+        run(&id, 2, 902, "queued", None),
+    ]);
+    fake.now.set(NOW + WAIT);
+    let report = driver.poll();
+    assert!(report.problems.is_empty(), "{:?}", report.problems);
+    assert!(
+        matches!(
+            &report.news[..],
+            [News::GiveBack {
+                class: EndClass::FanWaited,
+                ..
+            }]
+        ),
+        "{report:?}"
+    );
+    let mut canceled = fake.canceled_runs();
+    canceled.sort();
+    assert_eq!(canceled, vec!["901".to_string(), "902".to_string()]);
+    assert!(fake.records.borrow().is_empty(), "the request is gone");
+    assert!(fake.refs.borrow().is_empty());
 }

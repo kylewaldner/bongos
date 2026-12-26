@@ -1551,6 +1551,56 @@ fn a_local_checks_node_renders_node_results_and_the_item_in_its_with() {
 }
 
 #[test]
+fn a_local_checks_node_with_max_minutes_reruns_its_slice_only_before_that_limit() {
+    use crate::pools::CheckClock as _;
+    // The fan of `fan_with`, its checks node setting `max_minutes = 7`.
+    let limited = parse(
+        r#"
+schema = 1
+name = "fan"
+start = "split"
+
+[nodes.split]
+kind = "agent"
+prompt = "split.md"
+output = { items = { type = "list", of = "text" } }
+routes = [{ fan_out = { over = "items", to = "verify" } }]
+
+[nodes.verify]
+kind = "program"
+use = "checks"
+with = { item = "{{item}}" }
+max_minutes = 7
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#,
+    )
+    .unwrap();
+    let clock = FakeClock::manual();
+    let start = clock.now();
+    let job = read_branch(&limited, 0).unwrap();
+    assert_eq!(job.max_minutes, Some(7));
+    assert_eq!(
+        job.rerun_by(start),
+        Some(start + Duration::from_secs(7 * 60))
+    );
+    // Later on the clock, the limit counts from that try's start.
+    clock.advance(Duration::from_secs(60));
+    assert_eq!(
+        job.rerun_by(clock.now()),
+        Some(start + Duration::from_secs(8 * 60))
+    );
+
+    // A node without `max_minutes` sets no limit on its reruns.
+    let unlimited = fan_with(r#"item = "{{item}}""#);
+    let job = read_branch(&unlimited, 0).unwrap();
+    assert_eq!(job.max_minutes, None);
+    assert_eq!(job.rerun_by(start), None);
+}
+
+#[test]
 fn a_local_checks_node_fails_on_an_unknown_name_in_its_with() {
     let definition = fan_with(r#"item = "{{nodes.nope.x}}""#);
     let failure = read_branch(&definition, 0).unwrap_err();

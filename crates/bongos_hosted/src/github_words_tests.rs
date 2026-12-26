@@ -142,6 +142,7 @@ fn cache_budget_and_cache_prune_are_verbs_and_say_where_they_run_without_a_host(
     for (verb, process) in [
         ("cache-budget", crate::cache_words::CACHE_BUDGET_PROCESS),
         ("cache-prune", crate::cache_words::CACHE_PRUNE_PROCESS),
+        ("cache-fit", crate::cache_words::CACHE_FIT_PROCESS),
     ] {
         assert!(VERBS.contains(&verb));
         let forge = FakeForge::new();
@@ -360,6 +361,7 @@ fn fan_request(dispatched: u32, requested: u32) -> FanRequest {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -723,6 +725,7 @@ fn budget_loaded(caps_text: &str, kinds: &[&str], live: u32) -> Loaded {
             at: "1".into(),
         }],
         fan_file_pending: false,
+        sides: Vec::new(),
     };
     loaded
 }
@@ -1147,4 +1150,40 @@ fn status_has_no_fix_waits_field_or_line_when_nothing_waits() {
         let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
         assert!(doc.get("fix_waits").is_none(), "{doc}");
     }
+}
+
+#[test]
+fn status_lists_a_waiting_side_index() {
+    // Two items dispatched and the side node `perf` still waiting for a hosted job.
+    let mut request = fan_request(2, 0);
+    request.sides = vec!["perf".to_string()];
+    request.indexes.push(IndexState::Requested);
+    let id = request.id();
+    let mut records = Records::new();
+    records.insert(request_record(&id), stored(&request.to_toml_string()));
+    let mut loaded = loaded();
+    loaded.budget = BudgetStatus::read(false, NOW, &records, false);
+
+    let text = status_text(&loaded, false);
+    assert!(
+        text.contains(&format!("waits: fan {id} side perf (index 2): requested\n")),
+        "{text}"
+    );
+    let doc: serde_json::Value = serde_json::from_str(&status_text(&loaded, true)).unwrap();
+    assert_eq!(
+        doc["side_waits"],
+        json!([{ "request": id, "index": 2, "node": "perf", "state": "requested" }])
+    );
+
+    // A request with no sides lists none, and once the side is dispatched it no longer waits.
+    let plain = fan_request(2, 1);
+    let mut records = Records::new();
+    records.insert(request_record(&plain.id()), stored(&plain.to_toml_string()));
+    loaded.budget = BudgetStatus::read(false, NOW, &records, false);
+    assert!(!status_text(&loaded, false).contains("waits: fan"));
+    request.indexes[2] = IndexState::Dispatched(2);
+    let mut records = Records::new();
+    records.insert(request_record(&id), stored(&request.to_toml_string()));
+    loaded.budget = BudgetStatus::read(false, NOW, &records, false);
+    assert!(!status_text(&loaded, false).contains("waits: fan"));
 }

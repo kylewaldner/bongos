@@ -149,18 +149,30 @@ fn keys_of(
             ..Cache::default()
         };
         match cache_key::cache_key(profile, &model, &blobs) {
-            Ok(key) => names.push((key, keyed.budget == CacheBudget::First)),
+            Ok(key) => names.push((
+                key,
+                keyed.namespace.clone(),
+                keyed.budget == CacheBudget::First,
+            )),
             Err(error) => return Ok(Err(error)),
         }
     }
     let mut keys = Vec::new();
-    for (key, first_budget) in names {
+    for (key, namespace, first_budget) in names {
         // Only a `first` cache's exact entry decides; a `last` cache's is not read.
         let has_entry = first_budget
             && pass
                 .forge
-                .caches_list(pass.call, pass.repo, &key)
-                .map(|entries| entries.iter().any(|entry| entry.key == key))
+                .caches_list(pass.call, pass.repo, &namespace)
+                .map(|entries| {
+                    // A cache with toolchain commands is keyed under a toolchain tag this pass
+                    // does not read: its entry of any toolchain for these files counts as
+                    // present, so a toolchain change alone starts no warm run before
+                    // `every_hours` is due; only a change of the key files does.
+                    entries.iter().any(|entry| {
+                        cache_key::same_files_any_toolchain(&namespace, &key, &entry.key)
+                    })
+                })
                 .map_err(|error| {
                     format!("warm `{profile}`: the cache entries could not be listed: {error}")
                 })?;

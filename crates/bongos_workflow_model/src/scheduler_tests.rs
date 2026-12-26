@@ -1589,3 +1589,205 @@ fn a_spread_list_fan_merges_in_list_order_at_the_join() {
         ]
     );
 }
+
+/// A side node beside a spread fan, joining the fan's join.
+const PERF: &str = r#"
+[nodes.perf]
+kind = "agent"
+output = { summary = { type = "text" } }
+routes = [{ to = "gather" }]
+"#;
+
+/// [`per_item`] with a spread fan of `width` and the `perf` side node beside it.
+fn beside_text(width: u32) -> String {
+    let text = per_item("all", Some(width));
+    let fan = format!("width = {width} }}");
+    assert_eq!(text.matches(&fan).count(), 1);
+    let sided = format!("width = {width}, spread = true, beside = [\"perf\"] }}");
+    text.replace(&fan, &sided) + PERF
+}
+
+fn beside_runner(width: u32, count: usize) -> FakeRunner {
+    let mut run = runner(&beside_text(width));
+    scripted(&mut run, count);
+    run.script("perf", [ok(json!({ "summary": "fast enough" }))]);
+    run
+}
+
+fn failed_finish(key: &NodeKey, reason: FailureReason) -> Event {
+    let mut event = finished(key, json!({}));
+    if let Event::NodeFinished {
+        result, failure, ..
+    } = &mut event
+    {
+        *result = None;
+        *failure = Some(Failure::new(reason, Some(key.clone()), "it broke"));
+    }
+    event
+}
+
+fn merged_branches(events: &[Event]) -> Vec<u32> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::BranchMerged { join, branch, .. } if join == "gather" => Some(branch[0].1),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_side_starts_with_the_item_branches_in_one_step() {
+    let definition = definition(&beside_text(8));
+    let state = replay(&spread_log(1));
+    assert_eq!(
+        step(&definition, &state, &Limits::default(), 6),
+        vec![
+            Command::Start(item("work", "plan", 0)),
+            Command::Start(item("perf", "plan", 1)),
+        ]
+    );
+}
+
+#[test]
+fn the_join_waits_for_a_slow_side() {
+    let definition = definition(&beside_text(8));
+    let limits = Limits::default();
+    let side = item("perf", "plan", 2);
+    let mut events = spread_log(2);
+    for key in work_keys(2).iter().chain([&side]) {
+        events.push(started(key));
+    }
+    for key in work_keys(2) {
+        events.push(finished(&key, json!({ "summary": "did it" })));
+    }
+    let state = replay(&events);
+    assert_eq!(step(&definition, &state, &limits, 6), Vec::new());
+    assert_eq!(
+        plan(&definition, &state, &limits).running,
+        vec![side.clone()]
+    );
+    events.push(finished(&side, json!({ "summary": "slow" })));
+    let commands = step(&definition, &replay(&events), &limits, 6);
+    let merges: Vec<u32> = commands
+        .iter()
+        .filter_map(|command| match command {
+            Command::MergeBranch { branch, .. } => Some(branch[0].1),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(merges, vec![0, 1, 2]);
+}
+
+#[test]
+fn a_join_all_merges_the_items_then_the_sides() {
+    let side = item("perf", "plan", 2);
+    let work = work_keys(2);
+    let mut events = spread_log(2);
+    for key in work.iter().chain([&side]) {
+        events.push(started(key));
+    }
+    // The side finishes first, then the items in reverse.
+    events.push(finished(&side, json!({ "summary": "fast" })));
+    events.push(finished(&work[1], json!({ "summary": "b" })));
+    events.push(finished(&work[0], json!({ "summary": "a" })));
+    let mut run = FakeRunner::with_events(definition(&beside_text(8)), Limits::default(), events);
+    run.script("gather", [ok(json!({ "status": "joined" }))]);
+    assert_succeeded(&run.run());
+    assert_eq!(merged_branches(&run.events), vec![0, 1, 2]);
+}
+
+#[test]
+fn the_fan_width_limit_counts_items_only() {
+    let mut run = beside_runner(2, 2);
+    assert_succeeded(&run.run());
+    assert_eq!(run.starts_of("work"), 2);
+    assert_eq!(run.tries(&item("perf", "plan", 2)), 1);
+
+    let mut run = beside_runner(2, 3);
+    let failure = failure_of(&run.run());
+    assert_eq!(failure.reason, FailureReason::BranchLimitExceeded);
+    assert!(failure.detail.starts_with("3 items"), "{}", failure.detail);
+    assert_eq!(run.starts_of("perf"), 0);
+}
+
+#[test]
+fn an_empty_list_with_a_side_runs_the_side_then_the_join() {
+    let mut run = beside_runner(8, 0);
+    assert_succeeded(&run.run());
+    assert_eq!(
+        run.started,
+        vec![key("plan", 1), item("perf", "plan", 0), key("gather", 1)]
+    );
+    assert_eq!(merged_branches(&run.events), vec![0]);
+}
+
+#[test]
+fn a_side_failure_fails_the_run_once_running_keys_end() {
+    let definition = definition(&beside_text(8));
+    let limits = Limits {
+        retries: 0,
+        ..Limits::default()
+    };
+    let work = item("work", "plan", 0);
+    let side = item("perf", "plan", 1);
+    let mut events = spread_log(1);
+    events.push(started(&work));
+    events.push(started(&side));
+    events.push(failed_finish(&side, FailureReason::AgentExitedNonzero));
+    // The item branch still runs: nothing new starts and the run does not end yet.
+    assert_eq!(step(&definition, &replay(&events), &limits, 6), Vec::new());
+    events.push(finished(&work, json!({ "summary": "did it" })));
+    let commands = step(&definition, &replay(&events), &limits, 6);
+    let [Command::End { state, failure }] = commands.as_slice() else {
+        panic!("expected one end, got {commands:?}");
+    };
+    assert_eq!(*state, EndState::Failed);
+    let failure = failure.clone().expect("a failure");
+    assert_eq!(failure.reason, FailureReason::AgentExitedNonzero);
+    assert_eq!(failure.node, Some(side));
+}
+
+#[test]
+fn a_replayed_log_never_starts_a_side_key_twice() {
+    let definition = definition(&beside_text(8));
+    let limits = Limits::default();
+    let mut run = beside_runner(8, 2);
+    assert_succeeded(&run.run());
+    assert_eq!(run.tries(&item("perf", "plan", 2)), 1);
+    for end in 1..=run.events.len() {
+        let state = replay(&run.events[..end]);
+        let commands = step(&definition, &state, &limits, 6);
+        let again = step(&definition, &replay(&run.events[..end]), &limits, 6);
+        assert_eq!(commands, again, "the same log gives the same commands");
+        for command in &commands {
+            if let Command::Start(key) = command {
+                assert!(!state.running.contains_key(key), "{key:?} started twice");
+            }
+        }
+    }
+}
+
+#[test]
+fn choose_width_carries_the_side_count() {
+    let auto = r#"to = "work", width = "auto", max_width = 4, spread = true"#;
+    let plain = per_item("all", None).replace(r#"to = "work""#, auto);
+    assert_eq!(plain.matches(auto).count(), 1);
+    let sided = plain.replace(auto, &format!("{auto}, beside = [\"perf\"]")) + PERF;
+    let state = replay(&spread_log(2));
+    for (text, sides) in [(plain, 0), (sided, 1)] {
+        assert_eq!(
+            step(&definition(&text), &state, &Limits::default(), 6),
+            vec![Command::ChooseWidth {
+                fan: key("plan", 1),
+                min: 1,
+                max: 4,
+                local: 4,
+                spread: true,
+                work: None,
+                over: "items".to_string(),
+                sides,
+            }]
+        );
+    }
+}

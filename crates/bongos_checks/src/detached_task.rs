@@ -158,6 +158,7 @@ pub fn open(spec: EphemeralTask, cx: &App) -> Result<PreparedRun, Refusal> {
         },
         file_flaky: false,
         env: spec.env,
+        rerun_by: None,
     })
 }
 
