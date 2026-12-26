@@ -13,7 +13,8 @@ use workspace::Workspace;
 
 use crate::focus::focus_task;
 use crate::panel::{detail_text, title_row};
-use crate::view::{self, Inputs, Key, Level, Line, LineKind};
+use crate::view::{self, Inputs};
+pub use crate::view::{Key, Level, Line, LineKind};
 
 /// The level of the group `top_id` drawn as a graph: what the Work panel shows after drilling
 /// into the group with the graph view on. `inputs.graph` is ignored (it is taken as true).
@@ -23,6 +24,64 @@ pub fn level_lines(top_id: &str, inputs: &Inputs) -> Level {
         ..*inputs
     };
     view::build(&[Key::Task(top_id.to_string())], &inputs)
+}
+
+/// The graph lines of the task group `top_id` read from the global store at `now`, with the
+/// panel's fade and stale thresholds and no filters. `None` while the store has no snapshot or
+/// has no such group.
+pub fn project_level(top_id: &str, now: chrono::DateTime<chrono::Utc>, cx: &App) -> Option<Level> {
+    use std::collections::{BTreeMap, HashSet};
+
+    use settings::Settings as _;
+
+    use crate::detail::TaskSectionsRegistry;
+    use crate::filters::Filters;
+    use crate::registry::{GroupRecordCache, LiveModesRegistry, RowChipsRegistry};
+    use crate::{WorkSettings, WorkStore};
+    use bongos_work_engine::group_settings::TaskGroupsSettings;
+
+    let store = WorkStore::global(cx)?;
+    let store = store.read(cx);
+    let tree = store.snapshot()?;
+    tree.task_by_id(top_id)?;
+    let settings = WorkSettings::get_global(cx);
+    let days = |days: f64| {
+        chrono::TimeDelta::try_milliseconds((days * 86_400_000.0) as i64)
+            .unwrap_or(chrono::TimeDelta::MAX)
+    };
+    let live = |id: &str| LiveModesRegistry::live_modes(id, cx);
+    let changed = |id: &str| store.changed_files(id);
+    let chips = |id: &str| RowChipsRegistry::chips(id, cx);
+    let branches_on = TaskGroupsSettings::get_global(cx).branches;
+    let group_records = |id: &str| branches_on.then(|| GroupRecordCache::get(id, cx));
+    let badges = |id: &str| RowChipsRegistry::badges(id, cx);
+    let summaries = |id: &str| TaskSectionsRegistry::summaries(id, cx);
+    let repositories: BTreeMap<String, _> = store
+        .repository_overview()
+        .iter()
+        .map(|row| (row.name.clone(), row.checkout.clone()))
+        .collect();
+    let expanded = HashSet::new();
+    let filters = Filters::default();
+    let inputs = Inputs {
+        tree: &tree,
+        needs_you: store.needs_you(),
+        rebase: store.rebase_states(),
+        live_modes: &live,
+        row_chips: &chips,
+        group_records: &group_records,
+        row_badges: &badges,
+        task_summaries: &summaries,
+        changed_files: &changed,
+        now,
+        expanded: &expanded,
+        filters: &filters,
+        fade: days(settings.fade_after_days),
+        stale: days(settings.stale_after_days),
+        graph: true,
+        repositories: &repositories,
+    };
+    Some(level_lines(top_id, &inputs))
 }
 
 /// What RET does on the task `id`: switches the window to it, like `task: focus`. Deferred by

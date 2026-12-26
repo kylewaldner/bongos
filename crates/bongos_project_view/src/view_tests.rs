@@ -1,0 +1,330 @@
+use std::sync::Arc;
+
+use bongos_buffers_core::live::{self, LiveBuffers};
+use bongos_project_repo::ProjectRepositorySettings;
+use bongos_project_view_model::ViewKind;
+use bongos_work::{WorkDirs, WorkSettings, WorkStore};
+use bongos_work_engine::GlobalWorkStore;
+use bongos_work_engine::group_settings::TaskGroupsSettings;
+use bongos_work_model::store::{Project, WorkTree};
+use bongos_work_model::{ProjectFile, Status, fixtures};
+use fs::FakeFs;
+use gpui::{
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, TestAppContext,
+    VisualTestContext,
+};
+use project::Project as WorkspaceProject;
+use settings::{Settings as _, SettingsStore};
+use theme::LoadThemes;
+use workspace::{AppState, Workspace};
+
+use crate::{ProjectView, open_project_view, project_view_of};
+
+const UUID: &str = "0193e5a0-7b1c-7cc2-9d4e-5f6a7b8c9d0e";
+
+fn init_test(cx: &mut TestAppContext) -> Entity<WorkStore> {
+    cx.executor().allow_parking();
+    cx.update(|cx| {
+        AppState::test(cx);
+        theme_settings::init(LoadThemes::JustBase, cx);
+        editor::init(cx);
+        WorkSettings::register(cx);
+        ProjectRepositorySettings::register(cx);
+        TaskGroupsSettings::register(cx);
+        bongos_buffers_core::init(cx);
+        crate::init(cx);
+        // The store never reads files: tests publish trees to it.
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.work.get_or_insert_default().enabled = Some(false);
+            });
+        });
+    });
+    let fs = FakeFs::new(cx.executor());
+    let store = cx.new(|cx| WorkStore::new(fs, WorkDirs::for_test("/w"), cx));
+    cx.update(|cx| cx.set_global(GlobalWorkStore(store.clone())));
+    store
+}
+
+fn named_project(slug: &str, title: &str, tasks: &[&str]) -> Project {
+    let children = tasks
+        .iter()
+        .map(|slug| fixtures::leaf(slug, Status::Open))
+        .collect();
+    let mut project = fixtures::project(slug, children);
+    let mut file = ProjectFile::new(title);
+    file.id = Some(UUID.to_string());
+    project.file = Some(file);
+    project
+}
+
+fn publish(store: &Entity<WorkStore>, projects: Vec<Project>, cx: &mut TestAppContext) {
+    let tree = Arc::new(WorkTree {
+        root: "/w".into(),
+        projects,
+        ..Default::default()
+    });
+    cx.update(|cx| store.update(cx, |store, cx| store.publish_for_test(tree, cx)));
+    cx.run_until_parked();
+}
+
+async fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
+    let fs = FakeFs::new(cx.executor());
+    let project = WorkspaceProject::test(fs, None, cx).await;
+    let window = cx.add_window(|window, cx| Workspace::test_new(project, window, cx));
+    let workspace = window.root(cx).expect("the window holds a workspace");
+    (window.into(), workspace)
+}
+
+fn open(
+    slug: &str,
+    workspace: &Entity<Workspace>,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) -> Entity<ProjectView> {
+    cx.update_window(window, |_, window, cx| {
+        open_project_view(slug, workspace, window, cx)
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let item = workspace
+            .read(cx)
+            .active_item(cx)
+            .expect("the project view is active");
+        project_view_of(&*item, cx).expect("the active item is a project view")
+    })
+}
+
+fn text(view: &Entity<ProjectView>, cx: &mut TestAppContext) -> String {
+    cx.update(|cx| view.read(cx).visible_text(cx))
+}
+
+fn rows(slug: &str, cx: &mut TestAppContext) -> usize {
+    cx.update(|cx| {
+        live::list(cx)
+            .into_iter()
+            .filter(|row| row.name == format!("{slug} (project)"))
+            .count()
+    })
+}
+
+#[gpui::test]
+async fn opening_twice_gives_one_buffer(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let first = open("alpha", &workspace, window, cx);
+    let second = open("alpha", &workspace, window, cx);
+    assert_eq!(first.entity_id(), second.entity_id());
+    assert_eq!(rows("Alpha", cx), 1);
+}
+
+#[gpui::test]
+async fn kill_then_open_makes_a_new_buffer(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    open("alpha", &workspace, window, cx);
+    let old = cx.update(|cx| {
+        live::list(cx)
+            .into_iter()
+            .find(|r| r.name == "Alpha (project)")
+    });
+    let old = old.expect("the buffer is listed").id;
+    assert!(cx.update(|cx| live::remove(old, cx)));
+    open("alpha", &workspace, window, cx);
+    let new = cx
+        .update(|cx| {
+            live::list(cx)
+                .into_iter()
+                .find(|r| r.name == "Alpha (project)")
+        })
+        .expect("a new buffer is listed")
+        .id;
+    assert_ne!(old, new);
+    assert!(cx.update(|cx| LiveBuffers::global(cx).is_some()));
+}
+
+#[gpui::test]
+async fn a_killed_buffer_stops_rebuilding(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    let model = cx.update(|cx| view.read(cx).model().clone());
+    let id = cx
+        .update(|cx| {
+            live::list(cx)
+                .into_iter()
+                .find(|r| r.name == "Alpha (project)")
+        })
+        .expect("the buffer is listed")
+        .id;
+    let kind = cx
+        .update(|cx| LiveBuffers::global(cx).and_then(|registry| registry.read(cx).kind(id)))
+        .expect("the buffer has a kind");
+    cx.update_window(window, |_, window, cx| {
+        kind.kill(window, cx).detach();
+    })
+    .expect("the window is open");
+    assert!(cx.update(|cx| live::remove(id, cx)));
+    // The real kill closes the views the panes still show.
+    let pane = cx.update(|cx| workspace.read(cx).active_pane().clone());
+    cx.update_window(window, |_, window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.close_all_items(&workspace::CloseAllItems::default(), window, cx)
+                .detach();
+        })
+    })
+    .expect("the window is open");
+    drop(view);
+    drop(kind);
+    cx.run_until_parked();
+    let weak = model.downgrade();
+    drop(model);
+    publish(&store, vec![named_project("alpha", "Alpha 2", &[])], cx);
+    assert!(
+        weak.upgrade().is_none(),
+        "the killed buffer's model is gone"
+    );
+}
+
+#[gpui::test]
+async fn an_empty_project_shows_its_name_and_the_empty_state_until_a_task_appears(
+    cx: &mut TestAppContext,
+) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    let shown = text(&view, cx);
+    assert!(shown.starts_with("Alpha\n"), "{shown}");
+    assert!(shown.contains("Alpha has no tasks yet"), "{shown}");
+    assert!(
+        shown.contains("press `C-c w n` to add the first task"),
+        "{shown}"
+    );
+
+    publish(
+        &store,
+        vec![named_project("alpha", "Alpha", &["write-docs"])],
+        cx,
+    );
+    let shown = text(&view, cx);
+    assert!(!shown.contains("has no tasks yet"), "{shown}");
+    assert!(shown.contains("write-docs"), "{shown}");
+}
+
+#[gpui::test]
+async fn two_windows_share_the_active_view_and_both_update(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window_a, workspace_a) = open_window(cx).await;
+    let (window_b, workspace_b) = open_window(cx).await;
+    let a = open("alpha", &workspace_a, window_a, cx);
+    let b = open("alpha", &workspace_b, window_b, cx);
+    assert_ne!(a.entity_id(), b.entity_id());
+
+    cx.update(|cx| a.update(cx, |view, cx| view.show(ViewKind::Notes, cx)));
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(b.read(cx).model().read(cx).active(), ViewKind::Notes));
+    assert!(text(&b, cx).contains("[Notes]"));
+
+    cx.update(|cx| b.update(cx, |view, cx| view.show(ViewKind::Graph, cx)));
+    publish(
+        &store,
+        vec![named_project("alpha", "Alpha", &["write-docs"])],
+        cx,
+    );
+    assert!(text(&a, cx).contains("write-docs"));
+    assert!(text(&b, cx).contains("write-docs"));
+}
+
+#[gpui::test]
+async fn two_hundred_store_events_give_one_rebuild(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &["one"])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    let model = cx.update(|cx| view.read(cx).model().clone());
+    let before = cx.update(|cx| model.read(cx).rebuild_count());
+    let tree = Arc::new(WorkTree {
+        root: "/w".into(),
+        projects: vec![named_project("alpha", "Alpha", &["one", "two"])],
+        ..Default::default()
+    });
+    cx.update(|cx| {
+        for _ in 0..200 {
+            let tree = tree.clone();
+            store.update(cx, |store, cx| store.publish_for_test(tree, cx));
+        }
+    });
+    cx.run_until_parked();
+    let after = cx.update(|cx| model.read(cx).rebuild_count());
+    assert_eq!(after - before, 1);
+    assert!(text(&view, cx).contains("two"));
+}
+
+#[gpui::test]
+async fn five_hundred_tasks_lay_out_visible_lines_only(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    let names: Vec<String> = (0..500).map(|index| format!("task-{index:03}")).collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    publish(&store, vec![named_project("alpha", "Alpha", &names)], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.run_until_parked();
+    let (lines, rendered) = visual.update(|_, cx| {
+        let view = view.read(cx);
+        (
+            view.model().read(cx).level().lines.len(),
+            view.rendered_rows(),
+        )
+    });
+    assert!(lines >= 500, "{lines}");
+    assert!(rendered > 0, "nothing was laid out");
+    assert!(rendered < 100, "{rendered} rows laid out of {lines}");
+}
+
+#[gpui::test]
+async fn no_id_appears_in_the_rendered_text(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    let project = named_project("alpha", "Alpha", &["write-docs"]);
+    let mut ids = vec![UUID.to_string()];
+    ids.extend(
+        project
+            .task
+            .walk()
+            .iter()
+            .filter_map(|t| t.id().map(str::to_string)),
+    );
+    publish(&store, vec![project], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    for kind in ViewKind::ALL {
+        cx.update(|cx| view.update(cx, |view, cx| view.show(kind, cx)));
+        let shown = text(&view, cx);
+        for id in &ids {
+            assert!(!shown.contains(id.as_str()), "{id} in {shown}");
+        }
+    }
+    let names = cx.update(|cx| {
+        live::list(cx)
+            .into_iter()
+            .map(|r| r.name)
+            .collect::<Vec<_>>()
+    });
+    assert!(names.iter().all(|name| !name.contains(UUID)), "{names:?}");
+}
+
+#[gpui::test]
+async fn a_removed_project_says_it_no_longer_exists(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &["one"])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    publish(&store, Vec::new(), cx);
+    assert!(text(&view, cx).contains("This project no longer exists"));
+}
