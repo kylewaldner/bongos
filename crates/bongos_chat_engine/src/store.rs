@@ -192,7 +192,8 @@ impl ChatStore {
         change: impl FnOnce(&mut ChatRecord) -> bongos_chat_model::Result<()> + Send + 'static,
         cx: &mut gpui::Context<Self>,
     ) -> Task<Result<ChatRecord, ChatWriteError>> {
-        self.queue(update_job(path, change), cx)
+        let scope_dir = scope_of(&path);
+        self.queue(update_job(path, change), scope_dir, cx)
     }
 
     /// [`ChatStore::update`] for a caller that waits off the main thread (the app-quit hook, which
@@ -215,6 +216,7 @@ impl ChatStore {
         record: ChatRecord,
         cx: &mut gpui::Context<Self>,
     ) -> Task<Result<PathBuf, ChatWriteError>> {
+        let scope = Some(scope_dir.clone());
         self.queue(
             move || {
                 if !is_valid_id(&record.id) {
@@ -226,6 +228,7 @@ impl ChatStore {
                 create_record(&scope_dir, &record)
                     .map_err(|error| ChatWriteError::Failed(error.to_string()))
             },
+            scope,
             cx,
         )
     }
@@ -239,6 +242,7 @@ impl ChatStore {
         delete: impl FnOnce(&ChatRecord) -> bool + Send + 'static,
         cx: &mut gpui::Context<Self>,
     ) -> Task<Result<bool, ChatWriteError>> {
+        let scope_dir = scope_of(&path);
         self.queue(
             move || {
                 if !path.is_file() {
@@ -256,6 +260,7 @@ impl ChatStore {
                     Err(error) => Err(ChatWriteError::Failed(error.to_string())),
                 }
             },
+            scope_dir,
             cx,
         )
     }
@@ -281,16 +286,30 @@ impl ChatStore {
         response
     }
 
+    /// Queues `job`. After a write succeeds, a new-format task `scope_dir` has its sources read
+    /// again, because the Work store does not watch the task's files folder on its own.
     fn queue<T: Send + 'static>(
         &mut self,
         job: impl FnOnce() -> Result<T, ChatWriteError> + Send + 'static,
+        scope_dir: Option<PathBuf>,
         cx: &mut gpui::Context<Self>,
     ) -> Task<Result<T, ChatWriteError>> {
         let response = self.queue_reply(job);
         cx.spawn(async move |this, cx| {
             let result = response.await.unwrap_or(Err(ChatWriteError::Off));
             if result.is_ok() {
-                this.update(cx, |this, _| this.stats.writes += 1).ok();
+                this.update(cx, |this, cx| {
+                    this.stats.writes += 1;
+                    let new_format = scope_dir.is_some_and(|dir| {
+                        let tree = this.work.read(cx).snapshot();
+                        let task = tree.as_ref().and_then(|tree| tree.task_by_dir(&dir));
+                        task.is_some_and(|task| task.definition.is_some())
+                    });
+                    if new_format {
+                        this.work.update(cx, |work, cx| work.refresh_sources(cx));
+                    }
+                })
+                .ok();
             }
             result
         })
@@ -494,6 +513,11 @@ pub fn expand_home(dir: &str) -> PathBuf {
 }
 
 /// The writer job of [`ChatStore::update`].
+/// The scope directory of the record file at `path` (`<scope>/chats/<id>.toml`).
+fn scope_of(path: &Path) -> Option<PathBuf> {
+    path.parent()?.parent().map(Path::to_path_buf)
+}
+
 fn update_job(
     path: PathBuf,
     change: impl FnOnce(&mut ChatRecord) -> bongos_chat_model::Result<()> + Send + 'static,
