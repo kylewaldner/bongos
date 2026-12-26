@@ -11,6 +11,7 @@ use workspace::Workspace;
 
 use crate::actions::work;
 use crate::commands::show_toast;
+use crate::modals::Then;
 pub(crate) use crate::repositories_engine::worktree_root_status;
 pub use crate::repositories_engine::{
     default_kind, find_repository, merge_is_ship, resolve_repository,
@@ -58,6 +59,17 @@ fn dump_repositories(workspace: &mut Workspace, cx: &mut Context<Workspace>) {
 /// `work: add repository`: picks a folder, asks for a name (the folder's name to start with) and
 /// a setup command (which may stay empty), then appends the repository to the user settings.
 fn add_repository(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    add_repository_then(workspace, None, window, cx)
+}
+
+/// [`add_repository`], then `then` gets the name of the repository once it is written to the
+/// settings. A canceled or refused add never calls it.
+pub fn add_repository_then(
+    workspace: &mut Workspace,
+    then: Option<Then<String>>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     if !WorkSettings::get_global(cx).enabled {
         show_toast(workspace, WriteError::Off.to_string(), cx);
         return;
@@ -69,7 +81,7 @@ fn add_repository(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         prompt: Some("Add repository".into()),
     });
     cx.spawn_in(window, async move |workspace, cx| {
-        // A cancelled or failed prompt adds nothing; a failure is worth a toast.
+        // A canceled or failed prompt adds nothing; a failure is worth a toast.
         let folder = match picked.await {
             Ok(Ok(Some(paths))) => paths.into_iter().next(),
             Ok(Err(error)) => {
@@ -85,7 +97,7 @@ fn add_repository(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
         if let Some(folder) = folder {
             workspace
                 .update_in(cx, |workspace, window, cx| {
-                    ask_name(workspace, folder, window, cx)
+                    ask_name(workspace, folder, then, window, cx)
                 })
                 .ok();
         }
@@ -96,6 +108,7 @@ fn add_repository(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 fn ask_name(
     workspace: &mut Workspace,
     folder: PathBuf,
+    then: Option<Then<String>>,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
@@ -118,11 +131,11 @@ fn ask_name(
                 "Command that sets up a new worktree of it (empty for none)",
                 "",
                 true,
-                Box::new(move |command, workspace, _, cx| {
+                Box::new(move |command, workspace, window, cx| {
                     let setup_command = (!command.is_empty()).then_some(command);
                     // Written the way the user would write it: `~` for the home directory.
                     let path = folder.compact().to_string_lossy().into_owned();
-                    write_repository(workspace, name, path, setup_command, cx);
+                    write_repository(workspace, name, path, setup_command, then, window, cx);
                 }),
                 window,
                 cx,
@@ -143,6 +156,8 @@ fn write_repository(
     name: String,
     path: String,
     setup_command: Option<String>,
+    then: Option<Then<String>>,
+    window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
     if let Some(refusal) = duplicate(&name, cx) {
@@ -150,6 +165,7 @@ fn write_repository(
         return;
     }
     let fs = workspace.app_state().fs.clone();
+    let added = name.clone();
     let entry = WorkRepositoryContent {
         name,
         path,
@@ -162,9 +178,18 @@ fn write_repository(
     let written = settings::update_settings_file_with_completion(fs, cx, move |content, _| {
         append_repository(content, entry)
     });
-    cx.spawn(async move |workspace, cx| {
+    cx.spawn_in(window, async move |workspace, cx| {
         let failure = match written.await {
-            Ok(Ok(())) => return,
+            Ok(Ok(())) => {
+                if let Some(then) = then {
+                    workspace
+                        .update_in(cx, |workspace, window, cx| {
+                            then(added, workspace, window, cx)
+                        })
+                        .ok();
+                }
+                return;
+            }
             Ok(Err(error)) => error.to_string(),
             Err(_) => "the settings write was cancelled".to_string(),
         };

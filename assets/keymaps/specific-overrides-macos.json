@@ -197,6 +197,14 @@
       "ctrl-k": "navigation::KillBuffer",
     },
   },
+  // The `project: open` picker (the `ProjectOpen` context of its session): closes it and shows the
+  // Projects list filtered by its text.
+  {
+    "context": "ProjectOpen > Editor",
+    "bindings": {
+      "ctrl-c ctrl-b": "projects_list::OpenFromPicker",
+    },
+  },
   {
     "context": "ChatList",
     "bindings": {
@@ -206,6 +214,40 @@
       "r": "chat::Rename",
       "a": "chat::Archive",
       "u": "chat::Restore",
+    },
+  },
+  // The project view (one project: graph, notes, repositories) and the Projects list.
+  {
+    "context": "major_mode == project-view-mode",
+    "bindings": {
+      "1": "project_view::ShowGraph",
+      "2": "project_view::ShowNotes",
+      "3": "project_view::ShowRepositories",
+      "tab": "project_view::NextView",
+      "shift-tab": "project_view::PreviousView",
+      "enter": "project_view::Activate",
+      "down": "project_view::Next",
+      "ctrl-n": "project_view::Next",
+      "up": "project_view::Previous",
+      "ctrl-p": "project_view::Previous",
+      "n": "project_view::NewNote",
+      "a": "project_view::AddRepository",
+      "d": "project_view::RemoveRepository",
+    },
+  },
+  {
+    "context": "major_mode == projects-list-mode",
+    "bindings": {
+      "enter": "projects_list::Activate",
+      "down": "projects_list::Next",
+      "ctrl-n": "projects_list::Next",
+      "up": "projects_list::Previous",
+      "ctrl-p": "projects_list::Previous",
+      "n": "projects_list::New",
+      "shift-a": "projects_list::Archive",
+      "shift-u": "projects_list::Unarchive",
+      "a": "projects_list::ToggleArchived",
+      "/": "projects_list::Filter",
     },
   },
   {

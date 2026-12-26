@@ -884,3 +884,98 @@ fn own_branch_is_refused_when_a_child_has_started() {
     ));
     assert!(said.starts_with("g has a started child c"), "{said}");
 }
+
+fn with_repositories(names: &[&str], tables: &str) -> WorkTree {
+    let mut t = tree(vec![]);
+    let file = t.projects[0].file.as_mut().unwrap();
+    file.repositories = names.iter().map(|name| name.to_string()).collect();
+    file.extra = tables.parse().unwrap();
+    t
+}
+
+fn project_file(change: &Change) -> &ProjectFile {
+    change
+        .writes
+        .iter()
+        .find_map(|write| match write {
+            Write::Project { file, .. } => Some(file),
+            _ => None,
+        })
+        .unwrap()
+}
+
+#[test]
+fn attach_repository_appends_and_refuses_a_duplicate() {
+    let t = with_repositories(&["app"], "");
+    let change = project_attach_repository(&t, &ctx(), "p", "  lib ").unwrap();
+    assert_eq!(project_file(&change).repositories, ["app", "lib"]);
+    assert_eq!(change.entry.event, "repository attached");
+    assert_eq!(change.entry.detail.as_deref(), Some("lib"));
+    assert_eq!(
+        refusal(project_attach_repository(&t, &ctx(), "p", "app")),
+        "p already has the repository app"
+    );
+    assert_eq!(
+        refusal(project_attach_repository(&t, &ctx(), "p", "  ")),
+        "a repository needs a name"
+    );
+    assert_eq!(
+        refusal(project_attach_repository(&t, &ctx(), "q", "lib")),
+        "no project is named q"
+    );
+}
+
+#[test]
+fn detach_repository_removes_only_its_name_and_table() {
+    let tables =
+        "other = 1\n[code_repository.app]\nurl = \"a\"\n[code_repository.lib]\nurl = \"l\"\n";
+    let mut t = with_repositories(&["app", "lib"], tables);
+    let change = project_detach_repository(&t, &ctx(), "p", "app").unwrap();
+    let file = project_file(&change);
+    assert_eq!(file.repositories, ["lib"]);
+    let expected: Extra = "other = 1\n[code_repository.lib]\nurl = \"l\"\n"
+        .parse()
+        .unwrap();
+    assert_eq!(file.extra, expected);
+    assert_eq!(change.entry.event, "repository detached");
+    assert_eq!(change.entry.detail.as_deref(), Some("app"));
+
+    // The only repository: none are left, and the empty `code_repository` key goes with it.
+    apply_project(&mut t, &change);
+    let change = project_detach_repository(&t, &ctx(), "p", "lib").unwrap();
+    let file = project_file(&change);
+    assert!(file.repositories.is_empty());
+    assert_eq!(file.extra, "other = 1\n".parse::<Extra>().unwrap());
+
+    // The second of two detaches finds the name gone.
+    apply_project(&mut t, &change);
+    assert_eq!(
+        refusal(project_detach_repository(&t, &ctx(), "p", "lib")),
+        "lib is already removed from p"
+    );
+}
+
+#[test]
+fn repository_changes_write_only_the_project_and_its_history() {
+    let t = with_repositories(&["app"], "");
+    for change in [
+        project_attach_repository(&t, &ctx(), "p", "lib").unwrap(),
+        project_detach_repository(&t, &ctx(), "p", "app").unwrap(),
+    ] {
+        let dir = t.projects[0].task.dir.clone();
+        assert_eq!(change.dir, dir);
+        assert!(change.moves.is_empty());
+        assert_eq!(change.writes.len(), 2);
+        assert!(matches!(&change.writes[0], Write::Task { dir: d, .. } if *d == dir));
+        assert!(matches!(&change.writes[1], Write::Project { dir: d, .. } if *d == dir));
+        let Write::Task { file, .. } = &change.writes[0] else {
+            unreachable!()
+        };
+        assert_eq!(file.history.last(), Some(&change.entry));
+        assert_eq!(file.history.len(), 1);
+    }
+}
+
+fn apply_project(tree: &mut WorkTree, change: &Change) {
+    tree.projects[0].file = Some(project_file(change).clone());
+}

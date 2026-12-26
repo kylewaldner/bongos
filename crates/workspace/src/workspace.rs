@@ -35,7 +35,9 @@ pub mod workspace_error;
 mod workspace_settings;
 
 pub use bongos_buffers_model::{ModeName, ShowRule};
-pub use buffers::{root_label, set_root_label_hook};
+pub use buffers::{
+    clear_title_label_hook, root_label, set_root_label_hook, set_title_label_hook, title_label,
+};
 pub use multi_workspace::{
     CloseWindowGuard, MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NewThread,
     NextProject, NextThread, PreviousProject, PreviousThread, ProjectGroup, ProjectGroupKey,
@@ -6233,13 +6235,17 @@ impl Workspace {
         let project = self.project().read(cx);
         let mut title = String::new();
 
-        for (i, worktree) in project.visible_worktrees(cx).enumerate() {
-            let name = root_label(worktree.read(cx), cx);
+        if let Some(label) = title_label(self, cx) {
+            title.push_str(&label);
+        } else {
+            for (i, worktree) in project.visible_worktrees(cx).enumerate() {
+                let name = root_label(worktree.read(cx), cx);
 
-            if i > 0 {
-                title.push_str(", ");
+                if i > 0 {
+                    title.push_str(", ");
+                }
+                title.push_str(&name);
             }
-            title.push_str(&name);
         }
 
         if title.is_empty() {
@@ -9979,6 +9985,24 @@ mod tests {
                     .entry_for_path(&(worktree_id, rel_path("one.txt")).into(), cx)
                     .map(|e| e.id)
             );
+        });
+        assert_eq!(cx.window_title().as_deref(), Some("root1 — one.txt"));
+
+        // A title label hook answering None leaves the title alone, one answering Some replaces
+        // the root names and keeps the file suffix.
+        cx.update(|_, cx| set_title_label_hook(|_, _| None, cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.update_window_title(window, cx)
+        });
+        assert_eq!(cx.window_title().as_deref(), Some("root1 — one.txt"));
+        cx.update(|_, cx| set_title_label_hook(|_, _| Some("custom".into()), cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.update_window_title(window, cx)
+        });
+        assert_eq!(cx.window_title().as_deref(), Some("custom — one.txt"));
+        cx.update(|_, cx| clear_title_label_hook(cx));
+        workspace.update_in(cx, |workspace, window, cx| {
+            workspace.update_window_title(window, cx)
         });
         assert_eq!(cx.window_title().as_deref(), Some("root1 — one.txt"));
 

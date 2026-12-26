@@ -208,12 +208,15 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `project::BackupStatus` (`w g s`) | `ctrl-c w g s` / `ctrl-c w g s` | `ctrl-k b w g s`, `space w g s` / `cmd-k b w g s`, `space w g s` | `ctrl-k b w g s` / `cmd-k b w g s` |
 | `project::BreakLock` (`w g u`) | `ctrl-c w g u` / `ctrl-c w g u` | `ctrl-k b w g u`, `space w g u` / `cmd-k b w g u`, `space w g u` | `ctrl-k b w g u` / `cmd-k b w g u` |
 | `project::Check` (`w g c`) | `ctrl-c w g c` / `ctrl-c w g c` | `ctrl-k b w g c`, `space w g c` / `cmd-k b w g c`, `space w g c` | `ctrl-k b w g c` / `cmd-k b w g c` |
+| `project::Code` (`w p e`) | `ctrl-c w p e` / `ctrl-c w p e` | `ctrl-k b w p e`, `space w p e` / `cmd-k b w p e`, `space w p e` | `ctrl-k b w p e` / `cmd-k b w p e` |
 | `project::Convert` (`w g shift-c`) | `ctrl-c w g shift-c` / `ctrl-c w g shift-c` | `ctrl-k b w g shift-c`, `space w g shift-c` / `cmd-k b w g shift-c`, `space w g shift-c` | `ctrl-k b w g shift-c` / `cmd-k b w g shift-c` |
 | `project::Edit` (`w g e`) | `ctrl-c w g e` / `ctrl-c w g e` | `ctrl-k b w g e`, `space w g e` / `cmd-k b w g e`, `space w g e` | `ctrl-k b w g e` / `cmd-k b w g e` |
 | `project::Focus` (`w shift-p`) | `ctrl-c w shift-p` / `ctrl-c w shift-p` | `ctrl-k b w shift-p`, `space w shift-p` / `cmd-k b w shift-p`, `space w shift-p` | `ctrl-k b w shift-p` / `cmd-k b w shift-p` |
 | `project::HandOverAuthority` (`w g shift-h`) | `ctrl-c w g shift-h` / `ctrl-c w g shift-h` | `ctrl-k b w g shift-h`, `space w g shift-h` / `cmd-k b w g shift-h`, `space w g shift-h` | `ctrl-k b w g shift-h` / `cmd-k b w g shift-h` |
 | `project::Land` (`w g l`) | `ctrl-c w g l` / `ctrl-c w g l` | `ctrl-k b w g l`, `space w g l` / `cmd-k b w g l`, `space w g l` | `ctrl-k b w g l` / `cmd-k b w g l` |
+| `project::List` (`w p a`) | `ctrl-c w p a` / `ctrl-c w p a` | `ctrl-k b w p a`, `space w p a` / `cmd-k b w p a`, `space w p a` | `ctrl-k b w p a` / `cmd-k b w p a` |
 | `project::New` (`w p n`) | `ctrl-c w p n` / `ctrl-c w p n` | `ctrl-k b w p n`, `space w p n` / `cmd-k b w p n`, `space w p n` | `ctrl-k b w p n` / `cmd-k b w p n` |
+| `project::Open` (`w p o`) | `ctrl-c w p o` / `ctrl-c w p o` | `ctrl-k b w p o`, `space w p o` / `cmd-k b w p o`, `space w p o` | `ctrl-k b w p o` / `cmd-k b w p o` |
 | `project::OpenRepository` (`w g o`) | `ctrl-c w g o` / `ctrl-c w g o` | `ctrl-k b w g o`, `space w g o` / `cmd-k b w g o`, `space w g o` | `ctrl-k b w g o` / `cmd-k b w g o` |
 | `project::OpenWorkingCopy` (`w g w`) | `ctrl-c w g w` / `ctrl-c w g w` | `ctrl-k b w g w`, `space w g w` / `cmd-k b w g w`, `space w g w` | `ctrl-k b w g w` / `cmd-k b w g w` |
 | `project::RefreshFromRemote` (`w g f`) | `ctrl-c w g f` / `ctrl-c w g f` | `ctrl-k b w g f`, `space w g f` / `cmd-k b w g f`, `space w g f` | `ctrl-k b w g f` / `cmd-k b w g f` |
@@ -223,6 +226,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `project::ShowChanges` (`w g v`) | `ctrl-c w g v` / `ctrl-c w g v` | `ctrl-k b w g v`, `space w g v` / `cmd-k b w g v`, `space w g v` | `ctrl-k b w g v` / `cmd-k b w g v` |
 | `project::ShowHistory` (`w g h`) | `ctrl-c w g h` / `ctrl-c w g h` | `ctrl-k b w g h`, `space w g h` / `cmd-k b w g h`, `space w g h` | `ctrl-k b w g h` / `cmd-k b w g h` |
 | `project::VerifyApprovals` (`w g shift-v`) | `ctrl-c w g shift-v` / `ctrl-c w g shift-v` | `ctrl-k b w g shift-v`, `space w g shift-v` / `cmd-k b w g shift-v`, `space w g shift-v` | `ctrl-k b w g shift-v` / `cmd-k b w g shift-v` |
+| `project::View` (`w p h`) | `ctrl-c w p h` / `ctrl-c w p h` | `ctrl-k b w p h`, `space w p h` / `cmd-k b w p h`, `space w p h` | `ctrl-k b w p h` / `cmd-k b w p h` |
 
 ## project_profile
 

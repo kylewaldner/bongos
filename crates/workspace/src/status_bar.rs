@@ -17,6 +17,7 @@ pub enum StatusSlot {
     NeedsYou,
     Inbox,
     Task,
+    Checkout,
     SourceNote,
     Workflow,
     PromptsMode,
@@ -96,12 +97,13 @@ pub const TASK_MIN_WIDTH: Pixels = px(230.);
 pub const STATUS_DIVIDER_HEIGHT: Pixels = px(14.);
 
 impl StatusSlot {
-    pub const ALL: [StatusSlot; 32] = [
+    pub const ALL: [StatusSlot; 33] = [
         StatusSlot::LeftDock,
         StatusSlot::BottomDock,
         StatusSlot::NeedsYou,
         StatusSlot::Inbox,
         StatusSlot::Task,
+        StatusSlot::Checkout,
         StatusSlot::SourceNote,
         StatusSlot::Workflow,
         StatusSlot::PromptsMode,
@@ -136,7 +138,7 @@ impl StatusSlot {
         match self {
             LeftDock | BottomDock => StatusGroup::Docks,
             NeedsYou | Inbox => StatusGroup::Attention,
-            Task | SourceNote | Workflow | PromptsMode => StatusGroup::Task,
+            Task | Checkout | SourceNote | Workflow | PromptsMode => StatusGroup::Task,
             KeyHint | ExtensionBuild | ExtensionOffer | KotlinServer | LanguageServer
             | LspServers | Activity | Mcp | Suggest | Slack | Diagnostics | Search
             | MergeConflict | FileName | VimMode | Mode | Toolchain | Encoding | LineEnding
@@ -155,6 +157,7 @@ impl StatusSlot {
             NeedsYou => "needs-you",
             Inbox => "inbox",
             Task => "task",
+            Checkout => "checkout",
             SourceNote => "source-note",
             Workflow => "workflow",
             PromptsMode => "prompts-mode",
@@ -200,7 +203,7 @@ impl StatusSlot {
                 factor: SERVER_SHRINK,
                 min_width: px(0.),
             },
-            KeyHint => SlotShrink::Shrink {
+            KeyHint | Checkout => SlotShrink::Shrink {
                 factor: KEY_HINT_SHRINK,
                 min_width: px(0.),
             },
