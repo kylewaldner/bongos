@@ -19,9 +19,7 @@ use bongos_notify::{Event, Source, Target};
 use bongos_work_engine::WorkStore;
 use bongos_workflow::{RunId, RunStatus, WorkflowEngine, WorkflowEvent};
 use gpui::App;
-use settings::Settings as _;
 
-use crate::LanesSettings;
 use crate::gate_notify::sole_writer;
 
 /// How many runs the notifier remembers; the oldest seen is forgotten first.
@@ -63,6 +61,25 @@ impl RunNotifier {
             }
         }
         self.baselined = true;
+    }
+
+    /// Handles one engine event. The first one baselines every run in `held` (the load batch,
+    /// this event's run included), so it sends nothing for a run already over; later events go
+    /// straight to [`Self::changed`].
+    pub(crate) fn observe(
+        &mut self,
+        held: Vec<(RunId, RunStatus)>,
+        run: &str,
+        status: RunStatus,
+        title: impl FnOnce() -> String,
+    ) -> Option<Event> {
+        if !self.baselined {
+            self.baseline(held);
+            if self.last_seen.contains_key(run) {
+                return None;
+            }
+        }
+        self.changed(run, status, title)
     }
 
     /// Records `status` for `run` and returns the event to send when the run just finished or
@@ -135,37 +152,27 @@ fn held_runs(engine: &WorkflowEngine) -> Vec<(RunId, RunStatus)> {
         .collect()
 }
 
-/// Starts notifying the ends of runs in this process. The runs held when an event first arrives
-/// (the load) and those that appear without a start (a reload) are the baseline.
+/// Starts notifying the ends of runs in this process. The engine loads its runs lazily and hands
+/// them to the observer as one batch, so the first event baselines every run the engine holds,
+/// the event's own included. Later events record only their own run; a run not seen counts as not
+/// over. The engine has no load or reload event: a reload (a handover only) announces runs again,
+/// and those already seen are in `last_seen`, so nothing is sent twice.
 pub(crate) fn init(cx: &mut App) {
     let notifier = Rc::new(RefCell::new(RunNotifier::default()));
-    if let Some(engine) = cx.try_global::<WorkflowEngine>().cloned() {
-        notifier.borrow_mut().baseline(held_runs(&engine));
-    }
     WorkflowEngine::observe(cx, move |event, cx| {
         let WorkflowEvent::Changed {
             run,
             task_id,
             state,
         } = event;
-        let engine = cx.try_global::<WorkflowEngine>().cloned();
         let mut notifier = notifier.borrow_mut();
-        if let Some(engine) = &engine {
-            // The first event after a load announces every loaded run, this one included; later,
-            // the other runs that appeared are a reload's.
-            let first = !notifier.baselined;
-            let held = held_runs(engine)
-                .into_iter()
-                .filter(|(held, _)| first || held != run);
-            notifier.baseline(held);
-        }
-        if !LanesSettings::get_global(cx).enabled {
-            notifier.record(run, *state);
-            return;
-        }
+        let held = cx
+            .try_global::<WorkflowEngine>()
+            .map(held_runs)
+            .unwrap_or_default();
         let holds_writer = sole_writer(cx).is_some();
         let title = || task_title(task_id, cx);
-        let event = notifier.changed(run, *state, title);
+        let event = notifier.observe(held, run, *state, title);
         deliver(event, holds_writer, cx);
     });
 }
@@ -177,7 +184,7 @@ mod tests {
     use bongos_notify::NotificationSettings;
     use bongos_notify_model::{BURST_WINDOW, FakeClock, FakeSink, Policy};
     use gpui::TestAppContext;
-    use settings::SettingsStore;
+    use settings::{Settings as _, SettingsStore};
 
     use super::*;
 
@@ -261,6 +268,41 @@ mod tests {
         h.event("a", RunStatus::Succeeded, true, cx);
         h.event("b", RunStatus::Failed, true, cx);
         assert!(h.delivered(cx).is_empty());
+    }
+
+    fn t() -> String {
+        "Ship usage".to_string()
+    }
+
+    #[test]
+    fn a_load_batch_after_an_empty_engine_is_the_baseline() {
+        let mut n = RunNotifier::default();
+        let batch = vec![
+            ("a".to_string(), RunStatus::Succeeded),
+            ("b".to_string(), RunStatus::Failed),
+        ];
+        assert!(
+            n.observe(batch.clone(), "a", RunStatus::Succeeded, t)
+                .is_none()
+        );
+        assert!(n.observe(batch, "b", RunStatus::Failed, t).is_none());
+    }
+
+    #[test]
+    fn a_new_run_failing_first_sends_even_after_another_runs_event() {
+        let mut n = RunNotifier::default();
+        let load = vec![("a".to_string(), RunStatus::Succeeded)];
+        assert!(n.observe(load, "a", RunStatus::Succeeded, t).is_none());
+        let held = vec![
+            ("a".to_string(), RunStatus::Succeeded),
+            ("b".to_string(), RunStatus::Failed),
+        ];
+        assert!(
+            n.observe(held.clone(), "a", RunStatus::Succeeded, t)
+                .is_none()
+        );
+        let sent = n.observe(held, "b", RunStatus::Failed, t);
+        assert_eq!(sent.map(|e| e.title), Some("Run failed".to_string()));
     }
 
     #[gpui::test]

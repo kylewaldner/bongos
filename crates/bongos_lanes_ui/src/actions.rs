@@ -1320,7 +1320,14 @@ pub fn open_run_notification(target: &bongos_notify::Target, cx: &mut App) -> bo
         .update(cx, |multi, window, cx| {
             window.activate_window();
             multi.workspace().update(cx, |workspace, cx| {
-                bongos_workflow_ui::run_view::focus_run(run, workspace, window, cx);
+                let held = cx
+                    .try_global::<bongos_workflow::WorkflowEngine>()
+                    .is_some_and(|engine| engine.lifecycle().shown_state(run).is_some());
+                if held {
+                    bongos_workflow_ui::run_view::focus_run(run, workspace, window, cx);
+                } else {
+                    open_run_record(workspace, run, window, cx);
+                }
             });
         })
         .is_ok()
