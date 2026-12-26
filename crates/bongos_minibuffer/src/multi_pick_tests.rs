@@ -5,9 +5,9 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
-use gpui::{Entity, TestAppContext, VisualTestContext};
-use settings::{KeymapFile, KeymapFileLoadResult};
-use workspace::Workspace;
+use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext};
+use settings::{KeymapFile, KeymapFileLoadResult, MinibufferStyleContent, SettingsStore};
+use workspace::{MinibufferHost, Workspace};
 use zed_actions::minibuffer;
 
 use crate::session_tests::{HOST, open_session, shown, text_of, view, window};
@@ -152,13 +152,8 @@ async fn toggling_a_mark_again_unmarks_the_row(cx: &mut TestAppContext) {
     assert_eq!(*picked.borrow(), [["alpha"]]);
 }
 
-#[gpui::test]
-async fn meta_m_marks_only_in_a_multi_pick_and_elsewhere_stays_the_editors(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx) = window(cx, &[HOST]).await;
-    let cx = &mut cx;
-    // The shipped Emacs keymap and the minibuffer overrides, loaded as the app loads them.
+/// The shipped Emacs keymap and the minibuffer overrides, loaded as the app loads them.
+fn bind_shipped_keymaps(cx: &mut VisualTestContext) {
     let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../assets/keymaps/");
     for file in ["linux/emacs.json", "specific-overrides.json"] {
         let contents = std::fs::read_to_string(format!("{root}{file}")).expect("a shipped keymap");
@@ -169,6 +164,44 @@ async fn meta_m_marks_only_in_a_multi_pick_and_elsewhere_stays_the_editors(
         });
         cx.update(|_, cx| cx.bind_keys(bindings));
     }
+}
+
+#[gpui::test]
+async fn meta_m_marks_in_the_centered_dialog_too(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    bind_shipped_keymaps(cx);
+    cx.update(|_, cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.minibuffer.get_or_insert_default().style =
+                    Some(MinibufferStyleContent::Modal);
+            });
+        });
+    });
+    cx.run_until_parked();
+
+    open_session(
+        &workspace,
+        cx,
+        multi(&Picked::default(), plain(&["alpha", "beta"])),
+    );
+    let host = view(&workspace, cx)
+        .expect("a session is open")
+        .read_with(cx, |view, _| view.host());
+    assert_eq!(host, Some(MinibufferHost::Dialog));
+    cx.simulate_keystrokes("alt-m");
+    cx.run_until_parked();
+    assert_eq!(marks(&workspace, cx), [true, false]);
+}
+
+#[gpui::test]
+async fn meta_m_marks_only_in_a_multi_pick_and_elsewhere_stays_the_editors(
+    cx: &mut TestAppContext,
+) {
+    let (workspace, mut cx) = window(cx, &[HOST]).await;
+    let cx = &mut cx;
+    bind_shipped_keymaps(cx);
 
     let picked = Picked::default();
     open_session(&workspace, cx, multi(&picked, plain(&["alpha", "beta"])));
