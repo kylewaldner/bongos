@@ -911,6 +911,51 @@ async fn navigation_commands_dispatch_by_name(cx: &mut TestAppContext) {
     });
 }
 
+/// The quick project search commands, with the palette text of each.
+const PROJECT_SEARCH_ACTIONS: [(&str, &str); 16] = [
+    ("project_search::Quick", "project search: quick"),
+    ("project_search::QuickRegex", "project search: quick regex"),
+    ("project_search::QuickCaseSensitive", "project search: quick case sensitive"),
+    ("project_search::QuickWholeWord", "project search: quick whole word"),
+    ("project_search::QuickInclude", "project search: quick include"),
+    ("project_search::QuickExclude", "project search: quick exclude"),
+    ("project_search::QuickToBuffer", "project search: quick to buffer"),
+    ("project_search::QuickToggleRegex", "project search: quick toggle regex"),
+    ("project_search::QuickToggleCaseSensitive", "project search: quick toggle case sensitive"),
+    ("project_search::QuickToggleWholeWord", "project search: quick toggle whole word"),
+    ("project_search::QuickSetInclude", "project search: quick set include"),
+    ("project_search::QuickSetExclude", "project search: quick set exclude"),
+    ("project_search::QuickScopeDirectory", "project search: quick scope directory"),
+    ("project_search::QuickScopeOpenBuffers", "project search: quick scope open buffers"),
+    ("project_search::QuickToggleReplace", "project search: quick toggle replace"),
+    ("project_search::QuickReplaceAll", "project search: quick replace all"),
+];
+
+#[gpui::test]
+async fn project_search_commands_dispatch_by_name(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        for (name, humanized) in PROJECT_SEARCH_ACTIONS {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"));
+            assert_eq!(action.name(), name);
+            assert_eq!(command_palette::humanize_action_name(name), humanized);
+        }
+        let names = cx
+            .all_action_names()
+            .iter()
+            .filter(|name| name.starts_with("project_search::"))
+            .count();
+        assert_eq!(names, PROJECT_SEARCH_ACTIONS.len());
+        assert!(
+            cx.build_action("project_search::Quick", None)
+                .unwrap()
+                .partial_eq(&bongos_navigation::quick::actions::Quick)
+        );
+    });
+}
+
 /// The `emacs` commands, with the palette text of each.
 const EMACS_ACTIONS: [(&str, &str); 81] = [
     ("emacs::KeyboardQuit", "emacs: keyboard quit"),
