@@ -688,7 +688,7 @@ fn machine_facts(profiles: &ProjectProfiles, project: &str) -> MachineFacts {
 /// view titled `title`, or shows a toast when the checkout cannot be checked. The one path of
 /// `project: check definitions` and `project profile: validate`.
 pub(crate) fn open_check_report(
-    workspace: &mut Workspace,
+    _workspace: &mut Workspace,
     title: String,
     checkout: PathBuf,
     facts: MachineFacts,
