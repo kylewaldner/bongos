@@ -590,6 +590,74 @@ fn q_runs_nothing(cx: &mut TestAppContext) {
     assert!(!setup.path("ws").exists() && !setup.path("tool.conf").exists());
 }
 
+/// A `y` or `A` whose marker was built while agent input ran installs nothing: the view says
+/// why, and neither the lock, the confirmation nor any action is written. A marker that is not
+/// refused then installs as before.
+#[gpui::test]
+fn a_refused_marker_installs_nothing(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let prepared = setup.review("c1", false, cx);
+    let (view, cx) = open_view(prepared, cx);
+    draw(&view, cx);
+    for anyway in [false, true] {
+        view.update(cx, |view, cx| {
+            view.confirm(anyway, PersonAtKeyboard::for_test_refused(), cx)
+        });
+        cx.run_until_parked();
+        let shown = text(&view, cx);
+        assert!(
+            shown.contains(&format!("Not installed: {NOT_A_PERSON}.")),
+            "{shown}"
+        );
+    }
+    let project_dir = setup.store().project_dir(PROJECT).unwrap();
+    assert!(!project_dir.join(INSTALL_LOCK_FILE).exists());
+    assert!(!setup.record().exists());
+    assert!(
+        setup
+            .store()
+            .read_manifest(PROJECT, SLUG)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!setup.path("ws").exists() && !setup.path("tool.conf").exists());
+
+    press_y(&view, cx);
+    assert!(text(&view, cx).contains("Installed 3 of 3."));
+    assert!(setup.record().exists() && setup.path("ws").is_dir());
+}
+
+/// The install itself refuses a refused marker before it takes the lock or writes anything.
+#[gpui::test]
+fn the_install_refuses_a_refused_marker_before_the_lock(cx: &mut TestAppContext) {
+    let setup = Setup::new(cx);
+    setup.master("c1", setup.files(PROFILE));
+    let (target, review) = setup.review("c1", false, cx);
+    let job = Job::new(&target, &review, options(true), false);
+    let refused = futures::executor::block_on(install(
+        job,
+        Confirming::Person {
+            by: "someone".to_string(),
+            person: PersonAtKeyboard::for_test_refused(),
+        },
+    ))
+    .err()
+    .expect("a refused marker installs nothing");
+    assert_eq!(refused, NOT_A_PERSON);
+    let project_dir = setup.store().project_dir(PROJECT).unwrap();
+    assert!(!project_dir.join(INSTALL_LOCK_FILE).exists());
+    assert!(!setup.record().exists());
+    assert!(
+        setup
+            .store()
+            .read_manifest(PROJECT, SLUG)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!setup.path("ws").exists());
+}
+
 #[gpui::test]
 fn master_moving_while_the_view_is_open_refuses_y(cx: &mut TestAppContext) {
     let setup = Setup::new(cx);
@@ -935,6 +1003,24 @@ fn the_uninstall_view_always_asks_then_removes_and_reports(cx: &mut TestAppConte
     );
     press_anyway(&uninstall, cx);
     assert!(setup.path("ws").is_dir());
+    // A `y` whose marker was built while agent input ran removes nothing.
+    uninstall.update(cx, |view, cx| {
+        view.confirm(false, PersonAtKeyboard::for_test_refused(), cx)
+    });
+    cx.run_until_parked();
+    assert!(
+        text(&uninstall, cx).contains(&format!("Not removed: {NOT_A_PERSON}.")),
+        "{}",
+        text(&uninstall, cx)
+    );
+    assert!(setup.path("ws").is_dir());
+    assert!(
+        setup
+            .store()
+            .read_manifest(PROJECT, SLUG)
+            .unwrap()
+            .is_some()
+    );
 
     press_y(&uninstall, cx);
     let shown = text(&uninstall, cx);
