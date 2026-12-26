@@ -15,8 +15,8 @@ use bongos_hosted::fan::{CANCELLED, FanClock, FanGit, FanStore};
 use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{
     FAN_FILE, FanRequest, FanResult, IndexState, branch_job_name, branch_ref, evidence_key,
-    evidence_record, head_ref, mark_dispatched, request_id, request_id_with_nodes, request_record,
-    result_record, round_run_name,
+    evidence_record, head_ref, mark_dispatched, request_id, request_id_with_nodes,
+    request_id_with_sides, request_record, result_record, round_run_name,
 };
 use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::{HostedSettings, WaitPolicy};
@@ -918,6 +918,7 @@ fn a_mixed_list_fan_is_placed_carrying_its_nodes_identity_and_frozen_history() {
         fan: NodeKey::new("split", 2),
         node: "lint".to_string(),
         nodes: nodes.clone(),
+        sides: Vec::new(),
         items: vec![json!("lint"), json!("verify")],
         keys: vec![NodeKey::new("lint", 0), NodeKey::new("verify", 1)],
         inputs: BTreeMap::new(),
@@ -974,6 +975,85 @@ fn a_per_item_fan_request_names_no_nodes_so_its_id_is_unchanged() {
 }
 
 #[test]
+fn a_fan_with_sides_is_placed_carrying_them_so_each_side_index_runs_on_a_job() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, _id) = placed(&root, &world);
+    let mut seam = slot.seam().unwrap().clone();
+    let sides = vec!["lint".to_string()];
+    let mut spec = spread_spec(vec![json!("a"), json!("b")]);
+    spec.fan = NodeKey::new("split", 4);
+    spec.sides = sides.clone();
+    spec.keys = vec![each(0), each(1), NodeKey::new("lint", 2)];
+    let placed = seam.place(spec);
+    let Placed::Request(id) = placed else {
+        panic!("kept: {placed:?}");
+    };
+    assert_eq!(
+        id,
+        request_id_with_sides(
+            RUN,
+            1,
+            &NodeKey::new("split", 4).to_string(),
+            "each",
+            HEAD,
+            &[],
+            &sides
+        )
+    );
+    assert_ne!(
+        id,
+        request_id(RUN, 1, &NodeKey::new("split", 4).to_string(), "each", HEAD)
+    );
+    let request = world.request(&id);
+    assert_eq!(request.sides, sides);
+    assert_eq!(request.items, vec![json!("a"), json!("b")]);
+    // One index per item and one per side.
+    assert_eq!(request.indexes.len(), 3);
+}
+
+#[test]
+fn a_fan_of_sides_alone_is_placed_like_one_with_items() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, _id) = placed(&root, &world);
+    let mut seam = slot.seam().unwrap().clone();
+    let mut spec = spread_spec(Vec::new());
+    spec.fan = NodeKey::new("split", 5);
+    spec.sides = vec!["lint".to_string(), "verify".to_string()];
+    spec.keys = vec![NodeKey::new("lint", 0), NodeKey::new("verify", 1)];
+    let placed = seam.place(spec);
+    let Placed::Request(id) = placed else {
+        panic!("kept: {placed:?}");
+    };
+    let request = world.request(&id);
+    assert!(request.items.is_empty());
+    assert_eq!(
+        request.sides,
+        vec!["lint".to_string(), "verify".to_string()]
+    );
+    assert_eq!(request.indexes.len(), 2);
+}
+
+#[test]
+fn a_fan_without_sides_keeps_the_request_id_it_had_before_sides() {
+    let root = TempDir::new().unwrap();
+    let world = World::new();
+    let (_runtime, slot, _id) = placed(&root, &world);
+    let mut seam = slot.seam().unwrap().clone();
+    let mut spec = spread_spec(vec![json!("a")]);
+    spec.fan = NodeKey::new("split", 6);
+    let placed = seam.place(spec);
+    let Placed::Request(id) = placed else {
+        panic!("kept: {placed:?}");
+    };
+    let fan = NodeKey::new("split", 6).to_string();
+    assert_eq!(id, request_id(RUN, 1, &fan, "each", HEAD));
+    assert_eq!(id, request_id_with_nodes(RUN, 1, &fan, "each", HEAD, &[]));
+    assert!(world.request(&id).sides.is_empty());
+}
+
+#[test]
 fn a_checks_result_passes_its_bundle_on_to_the_run() {
     let root = TempDir::new().unwrap();
     let world = World::new();
@@ -1021,6 +1101,7 @@ fn a_request_still_being_ended_is_not_placed_again() {
         fan: NodeKey::new("split", 1),
         node: "each".to_string(),
         nodes: vec!["each".to_string(); 3],
+        sides: Vec::new(),
         items: vec![json!("a"), json!("b"), json!("c")],
         keys: (0..3).map(each).collect(),
         inputs: BTreeMap::new(),
@@ -1179,40 +1260,78 @@ fn under_wait_a_failed_placement_is_tried_again_once_per_poll_interval() {
 }
 
 #[test]
-fn under_wait_a_placement_failing_for_wait_minutes_gives_the_run_back_uncounted() {
-    let root = TempDir::new().unwrap();
+fn under_wait_a_placement_failing_past_wait_minutes_keeps_waiting_and_tells_once() {
     let world = budget_world(true, WaitPolicy::Wait);
-    let (mut runtime, slot) = failing_push(&root, &world);
-    settle(&mut runtime);
-    let wait = u64::from(budget_settings(WaitPolicy::Wait).fan.wait_minutes) * 60;
+    world.push_fails.store(true, Ordering::SeqCst);
+    let mut seam = world.seam();
+    let wait_minutes = u64::from(budget_settings(WaitPolicy::Wait).fan.wait_minutes);
+    let wait = wait_minutes * 60;
+    let long_count = |told: &[FanNews]| {
+        told.iter()
+            .filter(|news| matches!(news, FanNews::WaitedLong { .. }))
+            .count()
+    };
+    let mut told: Vec<FanNews> = Vec::new();
 
-    // Tried once per interval, still waiting just before `fan.wait_minutes`.
+    assert!(matches!(
+        seam.place(spread_spec(vec![json!("a")])),
+        Placed::Wait(_)
+    ));
+    told.extend(seam.news());
+
+    // Tried once per interval, still waiting and nothing told just before `fan.wait_minutes`.
     let mut waited = 0;
     while waited + poll_seconds() < wait {
         world.advance(poll_seconds());
         waited += poll_seconds();
-        runtime.tick();
-        assert_eq!(runtime.given_back(RUN), None, "after {waited} s");
+        let answer = seam.place(spread_spec(vec![json!("a")]));
+        assert!(
+            matches!(answer, Placed::Wait(_)),
+            "{answer:?} after {waited} s"
+        );
+        told.extend(seam.news());
+        assert_eq!(long_count(&told), 0, "told too early, after {waited} s");
     }
     world.advance(wait - waited);
-    runtime.tick();
+    let answer = seam.place(spread_spec(vec![json!("a")]));
+    assert!(
+        matches!(answer, Placed::Wait(_)),
+        "{answer:?} at wait_minutes"
+    );
+    told.extend(seam.news());
+    assert_eq!(long_count(&told), 1, "{told:?}");
 
-    let given = runtime.given_back(RUN).cloned().unwrap();
-    assert_eq!(given.class, "fan-waited");
-    assert!(
-        given.reason.contains("was not placed within"),
-        "{}",
-        given.reason
-    );
-    assert!(
-        given.reason.contains("the head was not pushed"),
-        "{}",
-        given.reason
-    );
-    assert!(kept_reasons(&events(&runtime)).is_empty());
-    assert!(started_each(&runtime).is_empty(), "no branch runs here");
-    runtime.cancel(RUN).unwrap();
-    assert!(slot.seam().unwrap().wait_stopped(RUN, HANG_GUARD));
+    // Past the limit the seam keeps waiting, trying every interval, and never tells again.
+    for _ in 0..5 {
+        world.advance(poll_seconds());
+        let answer = seam.place(spread_spec(vec![json!("a")]));
+        assert!(
+            matches!(answer, Placed::Wait(_)),
+            "{answer:?} past wait_minutes"
+        );
+        told.extend(seam.news());
+    }
+
+    let long: Vec<&FanNews> = told
+        .iter()
+        .filter(|news| matches!(news, FanNews::WaitedLong { .. }))
+        .collect();
+    assert_eq!(long.len(), 1, "{told:?}");
+    match long[0] {
+        FanNews::WaitedLong {
+            run,
+            minutes,
+            policy,
+            ..
+        } => {
+            assert_eq!(run, RUN);
+            assert_eq!(*minutes, wait_minutes);
+            assert_eq!(policy, "wait");
+        }
+        other => panic!("{other:?}"),
+    }
+    seam.cancel(RUN);
+    assert!(seam.wait_stopped(RUN, HANG_GUARD));
 }
 
 #[test]
@@ -1332,6 +1451,7 @@ fn spread_spec(items: Vec<serde_json::Value>) -> FanSpec {
         fan: NodeKey::new("split", 1),
         node: "each".to_string(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         keys: (0..items.len() as u32).map(each).collect(),
         items,
         inputs: BTreeMap::new(),

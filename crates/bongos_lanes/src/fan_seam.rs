@@ -29,7 +29,8 @@
 //! ([`SeamConfig::not_placed`]); one the run's own record rules out is still kept inside the run.
 //! Under `wait` the seam tries such a fan again once per `fan.poll_seconds` of its clock
 //! ([`FanSeam::with_clock`]): between tries it answers [`Placed::Wait`] without asking the worker,
-//! and once the fan has waited `fan.wait_minutes` the run gives its task back (`fan-waited`). A
+//! and once the fan has waited `fan.wait_minutes` the run gives its task back (`fan-waited`),
+//! except under `wait`, which keeps waiting and tells [`FanNews::WaitedLong`] once. A
 //! worker that stopped or did not answer is a failure for now as well and follows the same policy
 //! ([`SeamConfig::worker_failed`]); under `wait` the seam keeps waiting for that answer and sends
 //! the run's worker no other placement until it comes. With the budget off everything is as
@@ -52,7 +53,7 @@ use bongos_hosted::fan::{
 use bongos_hosted::finish::class_word;
 use bongos_hosted_model::budget::derive;
 use bongos_hosted_model::dispatch::WorkClass;
-use bongos_hosted_model::fan::{IndexState, request_id_with_nodes};
+use bongos_hosted_model::fan::{IndexState, request_id_with_sides};
 use bongos_hosted_model::note::EndClass;
 use bongos_hosted_model::note::HostedRun;
 use bongos_hosted_model::{HostedSettings, WaitPolicy};
@@ -279,6 +280,8 @@ struct FanWait {
     /// The answer of a worker that did not answer in time, still awaited: its placement was
     /// sent once and is not sent again while this waits.
     answer: Option<Receiver<Placed>>,
+    /// Whether the long wait was told already (once per wait).
+    told: bool,
 }
 
 /// The class of a job's subject in the fair order: a fix job is `Fix`, every other job `Step`.
@@ -578,7 +581,8 @@ impl FanSeam {
 
     /// Follows the wait of the spread `key` with the answer `placed` got at `now`: a wait is
     /// tried again after `fan.poll_seconds`, and gives the run's task back once it has lasted
-    /// `fan.wait_minutes`; any other answer ends the wait. A wait keeps `answer`, the answer
+    /// `fan.wait_minutes`, except under the `wait` policy, which keeps waiting and tells
+    /// [`FanNews::WaitedLong`] once; any other answer ends the wait. A wait keeps `answer`, the answer
     /// still to come of a worker that did not answer in time; once `answer` drops, an answer
     /// sent later fails to send and the worker ends that request.
     fn follow_wait(
@@ -595,7 +599,25 @@ impl FanSeam {
         };
         let fan = &self.inner.config.settings.fan;
         let since = waits.get(&key).map_or(now, |wait| wait.since);
-        if now.saturating_sub(since) >= u64::from(fan.wait_minutes) * 60 {
+        let mut told = waits.get(&key).is_some_and(|wait| wait.told);
+        let long = now.saturating_sub(since) >= u64::from(fan.wait_minutes) * 60;
+        if long && fan.wait_policy == WaitPolicy::Wait {
+            if !told {
+                told = true;
+                log::info!(
+                    "fan placement: run {}: request {} waited {} minutes for a hosted job (wait)",
+                    key.0,
+                    key.1,
+                    fan.wait_minutes
+                );
+                lock(&self.inner.outbox).news.push(FanNews::WaitedLong {
+                    run: key.0.clone(),
+                    request: key.1.to_string(),
+                    minutes: u64::from(fan.wait_minutes),
+                    policy: "wait".to_string(),
+                });
+            }
+        } else if long {
             waits.remove(&key);
             return Placed::GiveBack {
                 class: class_word(EndClass::FanWaited).to_string(),
@@ -613,6 +635,7 @@ impl FanSeam {
                 next,
                 reason: reason.clone(),
                 answer,
+                told,
             },
         );
         Placed::Wait(reason)
@@ -913,20 +936,24 @@ impl RunWorker<'_> {
         };
         // The same request still being ended (canceled, its refs deleted) would lose a new
         // placement to that end.
-        let id = request_id_with_nodes(
+        // Side nodes are hashed only when the fan has some, so a fan without sides keeps the
+        // id it always had.
+        let id = request_id_with_sides(
             &spec.run,
             spec.attempt,
             &spec.fan.to_string(),
             &spec.node,
             &head,
             &nodes,
+            &spec.sides,
         );
         if self.ending.contains(&id) {
             return self.config.not_placed(format!(
                 "request {id} of an earlier placement is still being ended"
             ));
         }
-        if spec.items.is_empty() {
+        // A side is one more branch job, so a fan of sides alone is placed like one with items.
+        if spec.items.is_empty() && spec.sides.is_empty() {
             return Placed::Kept("no items".to_string());
         }
         let run_branch = spec.branch.clone();
@@ -955,6 +982,8 @@ impl RunWorker<'_> {
                 .and_then(|value| value.as_str().map(str::to_string))
                 .unwrap_or_default(),
             nodes,
+            // Each side node runs one more index, after the items', on its own branch job.
+            sides: spec.sides.clone(),
             task: Some(spec.task_id.clone()).filter(|task| !task.is_empty()),
             results: spec.results.clone(),
             branch: spec.task_branch.clone(),
@@ -1252,9 +1281,14 @@ impl RunWorker<'_> {
                     .get(index as usize)
                     .copied()
                     .unwrap_or(IndexState::Requested);
+                // A side index has no item: its row names its side node.
+                let side = (index as usize)
+                    .checked_sub(fan.items.len())
+                    .and_then(|side| view.sides.get(side))
+                    .map(|node| Value::String(node.clone()));
                 index_progress(
                     index,
-                    fan.items.get(index as usize),
+                    fan.items.get(index as usize).or(side.as_ref()),
                     state,
                     self.ended.get(&(id.to_string(), index)).copied(),
                     jobs.get(&index),

@@ -544,8 +544,8 @@ pub fn compute_plan(request: &PlanRequest<'_>) -> Result<PlanOutput, PlanRefusal
 }
 
 /// What set up reads from the project repository, for a process with no window, with the plan
-/// under `settings` (`github_lanes.job_budget` and `github_lanes.warm_setup`). Blocks on the store reads; run it off the main
-/// thread.
+/// under `settings` (`github_lanes.job_budget`, `github_lanes.warm_setup` and
+/// `github_lanes.cache_limits`). Blocks on the store reads; run it off the main thread.
 pub async fn read_input(
     repo: &ProjectRepo,
     settings: bongos_lanes::github_host::PlanSettings,

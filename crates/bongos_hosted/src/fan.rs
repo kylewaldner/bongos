@@ -125,6 +125,9 @@ pub struct FanSpec {
     pub started_by: String,
     /// The node of each index ([`FanRequest::nodes`]); empty when every index runs `node`.
     pub nodes: Vec<String>,
+    /// The side nodes beside the fan ([`FanRequest::sides`]), each one more index after the
+    /// items, run with no item; empty for a fan with none.
+    pub sides: Vec<String>,
     /// The run's task, when it has one.
     pub task: Option<String>,
     /// The results of the run's nodes the branches read, by node ([`FanRequest::results`]).
@@ -240,6 +243,8 @@ pub struct BranchProgress {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct FanView {
     pub states: Vec<IndexState>,
+    /// The node of each side index, after the items' indexes ([`FanRequest::sides`]).
+    pub sides: Vec<String>,
     pub run_urls: BTreeMap<u32, String>,
 }
 
@@ -251,6 +256,8 @@ struct Fan {
     count: u32,
     /// Each index's state, as last read or written.
     states: Vec<IndexState>,
+    /// The request's side nodes ([`FanRequest::sides`]).
+    sides: Vec<String>,
     local_branch: Box<dyn Fn(u32) -> String>,
     /// The indexes whose news was emitted.
     reported: BTreeSet<u32>,
@@ -483,7 +490,7 @@ impl<'a> Driver<'a> {
 
     /// Pushes the fan's head, then writes its request (or adopts the same one).
     pub fn place(&mut self, spec: FanSpec) -> Placed {
-        if spec.items.is_empty() {
+        if spec.items.is_empty() && spec.sides.is_empty() {
             return Placed::Kept("no items".to_string());
         }
         let new = FanRequest {
@@ -500,7 +507,7 @@ impl<'a> Driver<'a> {
             created_at: self.clock.now(),
             class: spec.class,
             branch_list: fan::branch_list(&spec.items),
-            indexes: vec![IndexState::Requested; spec.items.len()],
+            indexes: vec![IndexState::Requested; spec.items.len() + spec.sides.len()],
             items: spec.items,
             inputs: spec.inputs,
             upstream: spec.upstream,
@@ -508,6 +515,7 @@ impl<'a> Driver<'a> {
             rounds: Vec::new(),
             started_by: spec.started_by,
             nodes: spec.nodes,
+            sides: spec.sides,
             task: spec.task.filter(|task| !task.is_empty()),
             results: spec.results,
             branch: spec.branch,
@@ -533,6 +541,7 @@ impl<'a> Driver<'a> {
             definition_commit: new.definition_commit,
             count: new.indexes.len() as u32,
             states: new.indexes,
+            sides: new.sides,
             local_branch: spec.local_branch,
             reported: BTreeSet::new(),
             runs: BTreeMap::new(),
@@ -621,6 +630,7 @@ impl<'a> Driver<'a> {
             definition_commit: request.definition_commit,
             count: request.indexes.len() as u32,
             states: request.indexes,
+            sides: request.sides,
             local_branch,
             reported: BTreeSet::new(),
             runs: BTreeMap::new(),
@@ -683,6 +693,7 @@ impl<'a> Driver<'a> {
         let fan = self.fans.get(id)?;
         Some(FanView {
             states: fan.states.clone(),
+            sides: fan.sides.clone(),
             run_urls: fan
                 .runs
                 .iter()
