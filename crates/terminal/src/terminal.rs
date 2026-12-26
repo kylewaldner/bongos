@@ -3658,6 +3658,7 @@ mod tests {
     /// Turns shell integration off, so a test that starts a real system shell injects nothing
     /// into the shared data directory.
     fn disable_shell_integration(cx: &mut App) {
+        use gpui::BorrowAppContext as _;
         cx.update_global::<settings::SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
                 content.terminal.get_or_insert_default().shell_integration = Some(false);

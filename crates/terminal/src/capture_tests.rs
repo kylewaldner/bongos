@@ -547,7 +547,9 @@ mod stderr {
                             counted.ends.fetch_add(1, Ordering::SeqCst);
                         }
                         StderrPiece::Output(bytes) => {
-                            counted.output_bytes.fetch_add(bytes.len(), Ordering::SeqCst);
+                            counted
+                                .output_bytes
+                                .fetch_add(bytes.len(), Ordering::SeqCst);
                         }
                         StderrPiece::Start => {}
                     }
@@ -567,7 +569,10 @@ mod stderr {
         stream.pump().expect("pump");
         while !done() {
             let remaining = deadline.saturating_duration_since(std::time::Instant::now());
-            assert!(!remaining.is_zero(), "the standard error bytes never arrived");
+            assert!(
+                !remaining.is_zero(),
+                "the standard error bytes never arrived"
+            );
             let mut fd = libc::pollfd {
                 fd: stream.pty().master_fd().as_raw_fd(),
                 events: libc::POLLIN,
