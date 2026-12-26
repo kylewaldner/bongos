@@ -1,5 +1,5 @@
 //! The check of a project's definitions when the project opens, behind
-//! `project_check.refuse_at_start` (off by default).
+//! `project_check.refuse_at_start` (on by default).
 //!
 //! While the setting is on, a project opens only when the definitions at the commit it shows pass
 //! the pass `bongos-headless project check` runs, with no machine facts and the shipped settings.
