@@ -3,6 +3,8 @@
 //! dependency.
 
 pub mod allowlist;
+#[cfg(unix)]
+pub mod bridge;
 mod image;
 mod mode;
 mod redact;

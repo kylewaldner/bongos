@@ -335,11 +335,19 @@ fn main() {
     // early exits below, which keep the start for the app when they are given.
     bongos_engine_start::reentry::run_if_invoked(&start_env);
 
-    // `--attach-bridge` is an attach relay for an app that is not attachable: say so and exit.
+    // `--attach-bridge` relays an agent's stdio to the attachable app, or says there is none.
     #[cfg(not(target_os = "windows"))]
     if args.attach_bridge {
-        println!("{}", bongos_attach_model::NOT_ATTACHABLE);
-        std::process::exit(1);
+        let data_dir_override =
+            bongos_server_model::data_dir_override(args.user_data_dir.as_deref());
+        let custom = data_dir_override.is_some();
+        if let Some(dir) = &data_dir_override {
+            paths::set_custom_data_dir(dir);
+        }
+        std::process::exit(bongos_attach_model::bridge::main(
+            paths::data_dir().clone(),
+            custom,
+        ));
     }
 
     #[cfg(target_os = "windows")]
