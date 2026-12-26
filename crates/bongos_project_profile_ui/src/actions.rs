@@ -20,6 +20,9 @@
 //!   profile of master read-only; `project profile: validate` lists the problems of the working
 //!   copy of the focused editor, else of master ([`crate::authoring`]).
 //!
+//! - `project: check definitions` runs the definitions check over the open project's repository and
+//!   shows the report in the same view as `validate`, which shows the same report of the checked
+//!   folder's checkout.
 //! - `project profile: switch` sets which profile is active (see [`crate::switch`]).
 //!
 //! The handlers that change something take the person from the window's action: `new` builds its
@@ -29,6 +32,7 @@ use std::any::TypeId;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bongos_definitions_check::MachineFacts;
 use bongos_lanes_ui::open_text_buffer;
 use bongos_project_repo::{ChangeFilter, ProjectRepositorySettings, clean_name};
 use bongos_project_repo_model::layout::DEFINITIONS_DIR;
@@ -41,6 +45,7 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
+use crate::check_report::{check_report, report_view};
 use crate::install_view::project_profile_install;
 use crate::problems_view::{ProblemsView, project_profile_problems};
 use crate::view::project_profile_status;
@@ -90,6 +95,18 @@ pub mod project_profile {
             /// Makes another project profile the active one on this machine; it installs and
             /// uninstalls nothing, and is refused while a lane runs.
             Switch,
+        ]
+    );
+}
+
+pub mod project {
+    use gpui::actions;
+
+    actions!(
+        project,
+        [
+            /// Checks the definitions of the open project's repository and lists the problems.
+            CheckDefinitions,
         ]
     );
 }
@@ -161,6 +178,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<project_profile::New>(),
         TypeId::of::<project_profile::Show>(),
         TypeId::of::<project_profile::Validate>(),
+        TypeId::of::<project::CheckDefinitions>(),
         TypeId::of::<project_profile_status::VerifyNow>(),
         TypeId::of::<project_profile_problems::OpenProblem>(),
         TypeId::of::<project_profile::Switch>(),
@@ -617,7 +635,7 @@ fn validate_action(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some((_, project)) = gate(workspace, cx) else {
+    let Some((profiles, project)) = gate(workspace, cx) else {
         return;
     };
     let Some(repo) = repo_of(&project, cx) else {
@@ -643,32 +661,87 @@ fn validate_action(
         authoring::Checked::WorkingCopy { name } => format!("working copy {name}"),
         authoring::Checked::Master => "master".to_string(),
     };
-    let rules = bongos_project_profile::current_rules(cx);
+    let checkout = definitions
+        .parent()
+        .map_or_else(|| definitions.clone(), PathBuf::from);
+    let facts = machine_facts(&profiles, &project);
+    open_check_report(
+        workspace,
+        format!("Project profile problems of {what}"),
+        checkout,
+        facts,
+        window,
+        cx,
+    );
+}
+
+/// The machine facts read cheaply from the running app: the active project profile's slug. Every
+/// other fact stays unread, so its machine check is listed as not run.
+fn machine_facts(profiles: &ProjectProfiles, project: &str) -> MachineFacts {
+    MachineFacts {
+        active_profile: profiles.active(project).map(|active| active.slug),
+        ..MachineFacts::none()
+    }
+}
+
+/// Runs the definitions check of `checkout` off the main thread and opens the report in a problems
+/// view titled `title`, or shows a toast when the checkout cannot be checked. The one path of
+/// `project: check definitions` and `project profile: validate`.
+pub(crate) fn open_check_report(
+    _workspace: &mut Workspace,
+    title: String,
+    checkout: PathBuf,
+    facts: MachineFacts,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let weak = cx.entity().downgrade();
-    let validating = {
-        let definitions = definitions.clone();
-        cx.background_spawn(async move { authoring::validate_definitions(&definitions, &rules) })
+    let checking = {
+        let checkout = checkout.clone();
+        cx.background_spawn(async move { check_report(&checkout, &facts) })
     };
     cx.spawn_in(window, async move |workspace, cx| {
-        let found = validating.await;
-        let (text, rows) = authoring::problems_text(&what, &definitions, &found);
+        let report = checking.await;
         workspace
-            .update_in(cx, |workspace, window, cx| {
-                let view = cx.new(|cx| {
-                    ProblemsView::new(
-                        format!("Project profile problems of {what}"),
-                        text,
-                        rows,
-                        weak,
-                        window,
-                        cx,
-                    )
-                });
-                workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+            .update_in(cx, |workspace, window, cx| match report {
+                Ok(report) => {
+                    let (text, rows) = report_view(&report, &checkout);
+                    let view = cx.new(|cx| ProblemsView::new(title, text, rows, weak, window, cx));
+                    workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+                }
+                Err(error) => show_toast(
+                    workspace,
+                    &format!("Could not check the definitions: {error}"),
+                    cx,
+                ),
             })
             .ok();
     })
     .detach();
+}
+
+fn check_definitions_action(
+    workspace: &mut Workspace,
+    _: &project::CheckDefinitions,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some((profiles, project)) = gate(workspace, cx) else {
+        return;
+    };
+    let Some(repo) = repo_of(&project, cx) else {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return;
+    };
+    let facts = machine_facts(&profiles, &project);
+    open_check_report(
+        workspace,
+        "Definitions check".to_string(),
+        repo.location().repository.clone(),
+        facts,
+        window,
+        cx,
+    );
 }
 
 fn uninstall_action(
@@ -726,6 +799,7 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(show_action);
     workspace.register_action(new_action);
     workspace.register_action(validate_action);
+    workspace.register_action(check_definitions_action);
     workspace.register_action(verify_action);
     workspace.register_action(deep_verify_action);
     workspace.register_action(dump_action);
