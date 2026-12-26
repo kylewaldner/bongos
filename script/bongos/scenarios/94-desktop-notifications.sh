@@ -15,7 +15,7 @@
 #      gets exactly one more line, "5 new inbox items".
 #   3. The app is quit and settings.json holds only the old `lanes.desktop_notifications: true`. The app
 #      is started again: the setting migrates in memory to `notifications.enabled: true`, so
-#      `notifications: send test` puts a second line in the sink file.
+#      `notifications: send test` puts a third line in the sink file.
 #   4. Started once more with no sink file and no session bus, `notifications: send test` puts the
 #      reason in the echo area.
 # Deviations:
@@ -107,6 +107,7 @@ dump_until() {
 }
 
 has_two_lines() { [ "$(sink_lines)" -ge 2 ]; }
+has_three_lines() { [ "$(sink_lines)" -ge 3 ]; }
 has_line() { [ "$(sink_lines)" -ge 1 ]; }
 # launch_window: starts the app on the base flow's project and focuses its window.
 launch_window() {
@@ -185,8 +186,8 @@ cat >"$SETTINGS_FILE" <<'JSON'
 JSON
 launch_window
 palette "notifications: send test"
-poll 30 "the test notification in the sink file" has_two_lines
-[ "$(sink_lines)" = 2 ] || fail "expected two lines in the sink file, got $(sink_lines): $(cat "$SINK")"
+poll 30 "the test notification in the sink file" has_three_lines
+[ "$(sink_lines)" = 3 ] || fail "expected three lines in the sink file, got $(sink_lines): $(cat "$SINK")"
 say "smoke: test notification line: $(tail -n1 "$SINK")"
 quit_app
 
@@ -200,5 +201,5 @@ poll 30 "the echo area to change" strip_changed
 wait_for_settled
 shot notifications-test
 say "smoke: screenshot $RUN/notifications-test.png (the echo area gives the reason: no session bus)"
-[ "$(sink_lines)" = 2 ] || fail "the sink file changed without the sink variable: $(cat "$SINK")"
+[ "$(sink_lines)" = 3 ] || fail "the sink file changed without the sink variable: $(cat "$SINK")"
 quit_app
