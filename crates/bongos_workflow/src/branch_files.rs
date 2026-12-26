@@ -6,6 +6,7 @@ use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
+use bongos_hosted::fan::FinishedFile;
 use bongos_workflow_model::branch_files::{
     BranchRole, CollectedFile, FileDecl, FileEntry, roles, size_text,
 };
@@ -32,6 +33,53 @@ pub fn land_key(
     key: &NodeKey,
     try_number: u32,
 ) -> Option<Result<Event, String>> {
+    let worktree = |fan: &str, index: u32| {
+        if binding.setup.branchless() {
+            binding.worktree.path.clone()
+        } else {
+            branch_worktree_path(&binding.worktree.run_dir, fan, index)
+        }
+    };
+    land_with(
+        definition,
+        state,
+        binding,
+        key,
+        try_number,
+        |decls, fan, index| collect(&worktree(fan, index), decls),
+    )
+}
+
+/// [`land_key`] for a key placed elsewhere: the files come from the hosted branch's reports, one
+/// per declared file in slot order ([`hosted_collected`]), and no worktree is read.
+pub fn land_hosted(
+    definition: &Definition,
+    state: &RunState,
+    binding: &RunBinding,
+    key: &NodeKey,
+    try_number: u32,
+    files: &[FinishedFile],
+) -> Option<Result<Event, String>> {
+    land_with(
+        definition,
+        state,
+        binding,
+        key,
+        try_number,
+        |decls, _, _| hosted_collected(decls, files),
+    )
+}
+
+/// What [`land_key`] and [`land_hosted`] share: `read` gives the files of the node's declarations
+/// (`fan` and `index` name the branch), which land in the attempt's folder.
+fn land_with(
+    definition: &Definition,
+    state: &RunState,
+    binding: &RunBinding,
+    key: &NodeKey,
+    try_number: u32,
+    read: impl FnOnce(&[FileDecl], &str, u32) -> Result<Vec<CollectedFile>, String>,
+) -> Option<Result<Event, String>> {
     let node = definition.node(&key.node)?;
     if node.files.is_empty() {
         return None;
@@ -42,14 +90,9 @@ pub fn land_key(
     if role_fan != fan {
         return None;
     }
-    let worktree = if binding.setup.branchless() {
-        binding.worktree.path.clone()
-    } else {
-        branch_worktree_path(&binding.worktree.run_dir, fan, *index)
-    };
     let round = round(state, key);
     let branch = matches!(role, BranchRole::Item { .. }).then_some(*index);
-    let landed = collect(&worktree, &node.files).and_then(|collected| {
+    let landed = read(&node.files, fan, *index).and_then(|collected| {
         if collected.len() < node.files.len() {
             return Err(format!(
                 "{} of {} declared files were collected",
@@ -65,6 +108,73 @@ pub fn land_key(
         round,
         files,
     }))
+}
+
+/// The files a hosted branch reported for the declarations `decls`, checked again here as the
+/// local [`collect`] would read them: one report per declaration, in slot order, under its
+/// declared name and path; a missing file only when it is optional, with no body; a present one
+/// with a body within its `max_bytes`. Its size and digest are the body's, the text that lands
+/// (the branch job scrubs a file before it writes its record). The first report that is not
+/// acceptable fails the whole call with a detail that starts with its name.
+pub fn hosted_collected(
+    decls: &[FileDecl],
+    files: &[FinishedFile],
+) -> Result<Vec<CollectedFile>, String> {
+    if files.len() != decls.len() {
+        return Err(format!(
+            "{} of {} declared files were reported",
+            files.len(),
+            decls.len()
+        ));
+    }
+    decls
+        .iter()
+        .zip(files)
+        .enumerate()
+        .map(|(slot, (decl, file))| {
+            let report = &file.report;
+            let (name, path) = (&decl.name, &decl.path);
+            if usize::from(report.slot) != slot || report.name != *name || report.path != *path {
+                return Err(format!(
+                    "{name}: slot {slot} was reported as {} at {} in slot {}",
+                    report.name, report.path, report.slot
+                ));
+            }
+            if report.missing {
+                if file.body.is_some() {
+                    return Err(format!("{name}: {path} was reported missing with a body"));
+                }
+                return missing(decl);
+            }
+            let Some(text) = &file.body else {
+                return Err(format!("{name}: {path} was reported with no body"));
+            };
+            let limit = decl.limit();
+            let bytes = text.len() as u64;
+            if bytes > limit {
+                return Err(format!(
+                    "{name}: {path} is {}, above max_bytes {}",
+                    size_text(bytes),
+                    size_text(limit)
+                ));
+            }
+            Ok(CollectedFile {
+                name: name.clone(),
+                path: path.clone(),
+                bytes,
+                missing: false,
+                sha256: sha256_text(text.as_bytes()),
+                text: Some(text.clone()),
+            })
+        })
+        .collect()
+}
+
+fn sha256_text(content: &[u8]) -> String {
+    Sha256::digest(content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 /// The pass of the fan `key`'s branch runs under: the last finished pass of the fan's source
@@ -287,10 +397,7 @@ fn collect_one(root: &Path, decl: &FileDecl) -> Result<CollectedFile, String> {
         ));
     }
 
-    let sha256 = Sha256::digest(&content)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let sha256 = sha256_text(&content);
     let bytes = content.len() as u64;
     let text =
         String::from_utf8(content).map_err(|_| format!("{name}: {path} is not UTF-8 text"))?;

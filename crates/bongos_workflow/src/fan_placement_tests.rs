@@ -188,6 +188,7 @@ fn finished(key: NodeKey, summary: &str) -> FanNews {
         cost_usd: 0.0,
         elapsed_ms: 0,
         bundle: None,
+        files: Vec::new(),
     }
 }
 
@@ -613,6 +614,7 @@ fn news_of_a_key_not_placed_changes_nothing() {
         cost_usd: 0.0,
         elapsed_ms: 0,
         bundle: None,
+        files: Vec::new(),
     });
     settle(&mut runtime);
 
@@ -1532,6 +1534,7 @@ fn bundled(key: NodeKey, bundle: &str) -> FanNews {
         cost_usd: 0.5,
         elapsed_ms: 7,
         bundle: Some(bundle.to_string()),
+        files: Vec::new(),
     }
 }
 
@@ -2645,3 +2648,6 @@ fn a_placed_sides_result_is_adopted_like_a_branchs() {
         Lifecycle::Ended(EndState::Succeeded)
     );
 }
+
+#[path = "fan_placement_files_tests.rs"]
+mod files_tests;

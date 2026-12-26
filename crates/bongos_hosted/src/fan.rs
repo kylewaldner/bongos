@@ -161,6 +161,8 @@ pub struct FanSpec {
     pub base_branch: String,
     /// What each detached built-in node froze for its branches, by node.
     pub frozen: BTreeMap<String, String>,
+    /// The file names each node declares, by node ([`FanRequest::files`]).
+    pub files: BTreeMap<String, Vec<String>>,
     /// The local fan-out branch of an index, which its branch is fetched into.
     pub local_branch: Box<dyn Fn(u32) -> String>,
 }
@@ -553,7 +555,7 @@ impl<'a> Driver<'a> {
             run_branch: spec.run_branch,
             base_branch: spec.base_branch,
             frozen: spec.frozen,
-            files: Default::default(),
+            files: spec.files,
         };
         let id = new.id();
         if let Err(error) = self.git.push_create(&head_ref(&id), &new.head) {
