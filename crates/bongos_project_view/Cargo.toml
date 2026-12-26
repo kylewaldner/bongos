@@ -16,9 +16,10 @@ doctest = false
 anyhow.workspace = true
 bongos_buffers_core.workspace = true
 bongos_buffers_model.workspace = true
+bongos_minibuffer.workspace = true
 bongos_project_view_model.workspace = true
 bongos_work.workspace = true
-bongos_work_model.workspace = true
+bongos_work_model = { workspace = true, features = ["gpui"] }
 gpui.workspace = true
 log.workspace = true
 paths.workspace = true

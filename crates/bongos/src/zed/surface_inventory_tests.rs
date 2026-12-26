@@ -55,6 +55,7 @@ const SURFACES: &[(&str, &str, &str)] = &[
     ("ChatBufferView", "chat-mode", "moves"),
     ("NoteView", "notes-mode", "item-default"),
     ("ProjectView", "project-view-mode", "twice"),
+    ("ProjectsList", "projects-list-mode", "twice"),
     ("ScratchListView", "scratch-list-mode", "item-default"),
     ("UndoTreePanel", "undo-tree-mode", "item-default"),
     // The surface wrapper: its mode and show rule come from its `SurfaceSpec`.
