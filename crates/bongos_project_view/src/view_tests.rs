@@ -1,15 +1,20 @@
+use std::cell::RefCell;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use bongos_buffers_core::live::{self, LiveBuffers};
+use bongos_notes::NotesSettings;
+use bongos_notes::commands::PENDING_MESSAGE;
 use bongos_project_repo::ProjectRepositorySettings;
+use bongos_project_view_model::FixedClock;
 use bongos_project_view_model::ViewKind;
 use bongos_work::{WorkDirs, WorkSettings, WorkStore};
 use bongos_work_engine::GlobalWorkStore;
 use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_model::store::{Project, WorkTree};
 use bongos_work_model::{ProjectFile, Status, fixtures};
-use fs::FakeFs;
+use fs::{FakeFs, Fs as _};
 use gpui::{
     AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, Focusable as _,
     TestAppContext, VisualTestContext,
@@ -19,11 +24,11 @@ use settings::WorkRepositoryContent;
 use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 use theme::LoadThemes;
-use workspace::{AppState, Workspace};
+use workspace::{AppState, MinibufferRouting, Workspace};
 
 use crate::{
-    AddRepository, ProjectView, ProjectsList, RemoveRepository, open_project_view,
-    open_projects_list, project_view_of, projects_list, projects_list_of,
+    Activate, AddRepository, NewNote, Next, ProjectView, ProjectsList, RemoveRepository,
+    open_project_view, open_projects_list, project_view_of, projects_list, projects_list_of,
 };
 
 const UUID: &str = "0193e5a0-7b1c-7cc2-9d4e-5f6a7b8c9d0e";
@@ -33,6 +38,10 @@ fn init_test(cx: &mut TestAppContext) -> Entity<WorkStore> {
 }
 
 fn init_with(cx: &mut TestAppContext, enabled: bool) -> Entity<WorkStore> {
+    init_on(cx, enabled, FakeFs::new(cx.executor()))
+}
+
+fn init_on(cx: &mut TestAppContext, enabled: bool, fs: Arc<FakeFs>) -> Entity<WorkStore> {
     cx.executor().allow_parking();
     cx.update(|cx| {
         AppState::test(cx);
@@ -50,7 +59,6 @@ fn init_with(cx: &mut TestAppContext, enabled: bool) -> Entity<WorkStore> {
             });
         });
     });
-    let fs = FakeFs::new(cx.executor());
     let store = cx.new(|cx| WorkStore::new(fs, WorkDirs::for_test("/w"), cx));
     cx.update(|cx| cx.set_global(GlobalWorkStore(store.clone())));
     store
@@ -79,7 +87,13 @@ fn publish(store: &Entity<WorkStore>, projects: Vec<Project>, cx: &mut TestAppCo
 }
 
 async fn open_window(cx: &mut TestAppContext) -> (AnyWindowHandle, Entity<Workspace>) {
-    let fs = FakeFs::new(cx.executor());
+    open_window_on(FakeFs::new(cx.executor()), cx).await
+}
+
+async fn open_window_on(
+    fs: Arc<FakeFs>,
+    cx: &mut TestAppContext,
+) -> (AnyWindowHandle, Entity<Workspace>) {
     let project = WorkspaceProject::test(fs, None, cx).await;
     let window = cx.add_window(|window, cx| Workspace::test_new(project, window, cx));
     let workspace = window.root(cx).expect("the window holds a workspace");
@@ -582,6 +596,173 @@ async fn remove_asks_with_the_counts_and_cancel_changes_nothing(cx: &mut TestApp
     assert!(Arc::ptr_eq(&before, &after));
     assert_eq!(cx.update(|cx| store.read(cx).stats().writes), writes);
     assert!(text(&view, cx).contains("app"));
+}
+
+const ALPHA: &str = "/w/projects/alpha";
+const ONE: &str = "/w/projects/alpha/tasks/one";
+
+/// Notes on or off, over a fake file system the window shares.
+fn init_notes(cx: &mut TestAppContext, enabled: bool) -> (Entity<WorkStore>, Arc<FakeFs>) {
+    let fs = FakeFs::new(cx.executor());
+    let store = init_on(cx, false, fs.clone());
+    cx.update(|cx| {
+        NotesSettings::register(cx);
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.notes.get_or_insert_default().enabled = Some(enabled);
+            });
+        });
+        bongos_notes::counts::init(cx);
+    });
+    (store, fs)
+}
+
+/// The project `alpha` with the task `one`, whose ids are their slugs.
+fn noted_project(pending: bool) -> Project {
+    let mut project = named_project("alpha", "Alpha", &["one"]);
+    project.task.walk_mut(&mut |task| {
+        if let Some(file) = task.file.as_mut() {
+            file.id = task.slug.clone();
+        }
+        if pending && task.slug == "one" {
+            task.pending = Some(bongos_work_model::store::PendingMark {
+                change_id: "c1".to_string(),
+                label: "landing".to_string(),
+                reason: None,
+            });
+        }
+    });
+    project
+}
+
+async fn write_note(fs: &FakeFs, dir: &str, name: &str, text: &str) {
+    let path = Path::new(dir).join("notes").join(name);
+    fs.create_dir(path.parent().unwrap()).await.unwrap();
+    fs.insert_file(&path, text.as_bytes().to_vec()).await;
+}
+
+fn show_notes(view: &Entity<ProjectView>, cx: &mut TestAppContext) {
+    cx.update(|cx| view.update(cx, |view, cx| view.show(ViewKind::Notes, cx)));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn note_rows_follow_a_note_written_on_disk_with_no_key(cx: &mut TestAppContext) {
+    let (store, fs) = init_notes(cx, true);
+    fs.create_dir(Path::new(ALPHA)).await.unwrap();
+    fs.create_dir(Path::new(ONE)).await.unwrap();
+    publish(&store, vec![noted_project(false)], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    show_notes(&view, cx);
+    let shown = text(&view, cx);
+    assert!(shown.contains("Alpha  (0)"), "{shown}");
+    assert!(shown.contains("no notes yet"), "{shown}");
+
+    write_note(&fs, ONE, "idea.md", "# Big idea\n").await;
+    cx.run_until_parked();
+    let shown = text(&view, cx);
+    assert!(shown.contains("one  (1)"), "{shown}");
+    assert!(shown.contains("Big idea  text  "), "{shown}");
+    assert!(!shown.contains("no notes yet"), "{shown}");
+}
+
+#[gpui::test]
+async fn rows_show_their_age_by_the_models_clock(cx: &mut TestAppContext) {
+    let (store, fs) = init_notes(cx, true);
+    write_note(&fs, ALPHA, "project.md", "# Plan\n").await;
+    publish(&store, vec![noted_project(false)], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    let model = cx.update(|cx| view.read(cx).model().clone());
+    let later = "2099-01-01T00:00:00Z".parse().expect("a timestamp");
+    cx.update(|cx| {
+        model.update(cx, |model, cx| {
+            model.set_clock(Rc::new(FixedClock(later)), cx)
+        })
+    });
+    show_notes(&view, cx);
+    let shown = text(&view, cx);
+    let row = shown
+        .lines()
+        .find(|line| line.starts_with("Plan"))
+        .unwrap_or_else(|| panic!("no row in {shown}"));
+    assert!(row.ends_with('d'), "{row}");
+    assert!(shown.contains("Alpha  (1)"), "{shown}");
+}
+
+#[gpui::test]
+async fn new_note_on_a_refused_group_echoes_the_message_and_opens_no_prompt(
+    cx: &mut TestAppContext,
+) {
+    let (store, fs) = init_notes(cx, true);
+    // The task's folder is checked on the real disk before the pending mark is.
+    let root = TempDir::new().unwrap();
+    let mut project = noted_project(true);
+    fixtures::place(&mut project.task, root.path());
+    std::fs::create_dir_all(root.path().join("alpha/tasks/one")).unwrap();
+    publish(&store, vec![project], cx);
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let messages = messages.clone();
+        cx.default_global::<MinibufferRouting>()
+            .set_message_hook(Some(Rc::new(move |_, _, text, _| {
+                messages.borrow_mut().push(text.to_string());
+                true
+            })));
+    });
+    let (window, workspace) = open_window_on(fs.clone(), cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    show_notes(&view, cx);
+    let shown = text(&view, cx);
+    assert!(shown.contains("one  (0)"), "{shown}");
+    assert!(
+        shown.contains("new notes wait until this task's changes land"),
+        "{shown}"
+    );
+    // Point moves from the project's header to the refused task's header.
+    dispatch_in(&view, &Next, window, cx);
+    dispatch_in(&view, &NewNote, window, cx);
+    assert_eq!(*messages.borrow(), [PENDING_MESSAGE.to_string()]);
+    let prompt = cx.update(|cx| {
+        workspace
+            .read(cx)
+            .active_modal::<bongos_minibuffer::SessionView>(cx)
+            .is_some()
+    });
+    assert!(!prompt, "no prompt opens for a refused task");
+}
+
+#[gpui::test]
+async fn return_opens_the_note_at_point(cx: &mut TestAppContext) {
+    let (store, fs) = init_notes(cx, true);
+    write_note(&fs, ALPHA, "project.md", "# Plan\n").await;
+    publish(&store, vec![noted_project(false)], cx);
+    let (window, workspace) = open_window_on(fs.clone(), cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    show_notes(&view, cx);
+    // The header is first; the note is the next line.
+    dispatch_in(&view, &Next, window, cx);
+    dispatch_in(&view, &Activate, window, cx);
+    let opened = cx.update(|cx| {
+        let workspace = workspace.read(cx);
+        let item = workspace.active_item(cx)?;
+        let path = item.project_path(cx)?;
+        workspace.project().read(cx).absolute_path(&path, cx)
+    });
+    assert_eq!(opened, Some(Path::new(ALPHA).join("notes/project.md")));
+}
+
+#[gpui::test]
+async fn the_notes_view_says_when_notes_are_off(cx: &mut TestAppContext) {
+    let (store, _fs) = init_notes(cx, false);
+    publish(&store, vec![noted_project(false)], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    show_notes(&view, cx);
+    let shown = text(&view, cx);
+    assert!(shown.contains("notes are off"), "{shown}");
+    assert!(!shown.contains("no notes yet"), "{shown}");
 }
 
 fn open_list(
