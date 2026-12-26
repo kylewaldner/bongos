@@ -89,9 +89,7 @@ impl Global for TargetOpeners {}
 impl TargetOpeners {
     /// Adds `opener`, which returns true when it opened the target.
     pub fn register(opener: impl Fn(&Target, &mut App) -> bool + 'static, cx: &mut App) {
-        cx.default_global::<TargetOpeners>()
-            .0
-            .push(Rc::new(opener));
+        cx.default_global::<TargetOpeners>().0.push(Rc::new(opener));
     }
 }
 

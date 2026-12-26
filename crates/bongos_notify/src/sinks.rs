@@ -76,7 +76,10 @@ pub(crate) fn json_line(n: &bongos_notify_model::Notification) -> String {
 
 #[cfg(debug_assertions)]
 impl NotificationSink for FileSink {
-    fn deliver(&self, n: &bongos_notify_model::Notification) -> Result<(), bongos_notify_model::Undelivered> {
+    fn deliver(
+        &self,
+        n: &bongos_notify_model::Notification,
+    ) -> Result<(), bongos_notify_model::Undelivered> {
         use std::io::Write as _;
         let mut file = std::fs::OpenOptions::new()
             .create(true)

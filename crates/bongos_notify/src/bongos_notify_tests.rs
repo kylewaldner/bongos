@@ -144,10 +144,7 @@ fn a_host_with_a_window_client_forwards(cx: &mut TestAppContext) {
         notify(event(Source::LaneGates, "forwarded"), cx);
     });
     advance(&harness, BURST_WINDOW, cx);
-    assert_eq!(
-        *forwarded.borrow(),
-        [event(Source::LaneGates, "forwarded")]
-    );
+    assert_eq!(*forwarded.borrow(), [event(Source::LaneGates, "forwarded")]);
     assert!(harness.sink.delivered().is_empty());
 
     // With no window attached the host shows it itself.
@@ -271,7 +268,10 @@ async fn the_newer_test_wins(cx: &mut TestAppContext) {
     // Both in flight report their own outcome.
     assert_eq!(second.await, Err(Undelivered::NoDaemon));
     assert_eq!(first.await, Err(Undelivered::NoDaemon));
-    assert_eq!(cx.update(|cx| LastTest::get(cx).map(|last| last.seq)), Some(2));
+    assert_eq!(
+        cx.update(|cx| LastTest::get(cx).map(|last| last.seq)),
+        Some(2)
+    );
 
     // An older test that reports late changes nothing.
     cx.update(|cx| record_test(1, None, cx));
@@ -308,7 +308,10 @@ fn target_openers_open_the_first_that_takes_it(cx: &mut TestAppContext) {
 fn the_crate_depends_on_neither_the_engine_host_nor_the_workflows() {
     let manifest = include_str!("../Cargo.toml");
     for forbidden in ["bongos_engine_host", "bongos_workflow"] {
-        assert!(!manifest.contains(forbidden), "Cargo.toml names {forbidden}");
+        assert!(
+            !manifest.contains(forbidden),
+            "Cargo.toml names {forbidden}"
+        );
     }
 }
 

@@ -91,7 +91,10 @@ impl Global for ReceivedNotifications {}
 impl HostNotifications {
     /// Calls `hook` on the main thread for every notification event a client of this process
     /// hears from a writer elsewhere (a window attached to an engine host), from now on.
-    pub fn observe_received(cx: &mut App, hook: impl Fn(bongos_notify_model::Event, &mut App) + 'static) {
+    pub fn observe_received(
+        cx: &mut App,
+        hook: impl Fn(bongos_notify_model::Event, &mut App) + 'static,
+    ) {
         cx.default_global::<ReceivedNotifications>()
             .hooks
             .push(Rc::new(hook));
