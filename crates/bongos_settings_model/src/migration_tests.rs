@@ -148,6 +148,19 @@ fn a_stray_enabled_for_name_loads_and_is_a_problem() {
 }
 
 #[test]
+fn a_removed_selections_menu_key_is_not_a_problem() {
+    for file in [
+        r#"{ "toolbar": { "selections_menu": false } }"#,
+        r#"{ "toolbar": { "selections_menu": true } }"#,
+    ] {
+        let parsed: SettingsContent = serde_json::from_str(file).unwrap();
+        assert!(parsed.editor.toolbar.is_some());
+        let found = problems(file, &schema());
+        assert!(found.is_empty(), "{found:#?}");
+    }
+}
+
+#[test]
 fn shell_environment_has_an_inherit_switch_and_a_folder_list() {
     let rows = all_rows();
     let inherit = row_at(&rows, &["shell_environment", "inherit"]);
