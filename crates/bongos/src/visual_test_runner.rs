@@ -106,7 +106,7 @@ use {
     image::RgbaImage,
     project::Project,
     project_panel::ProjectPanel,
-    settings::{NotifyWhenAgentWaiting, PlaySoundWhenAgentDone, Settings as _},
+    settings::Settings as _,
     settings_ui::SettingsWindow,
     std::{
         path::{Path, PathBuf},
@@ -192,22 +192,9 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
             },
             wrap_div_with_search_actions: search::buffer_search::register_pane_search_actions,
         });
-        prompt_store::init(cx);
         language_model::init(cx);
         language_models::init(app_state.client.clone(), cx);
         git_ui::init(cx);
-        project::AgentRegistryStore::init_global(
-            cx,
-            app_state.fs.clone(),
-            app_state.client.http_client(),
-        );
-        agent_ui::init(
-            app_state.fs.clone(),
-            app_state.languages.clone(),
-            true,
-            false,
-            cx,
-        );
         settings_ui::init(cx);
 
         // Load default keymaps so tooltips can show keybindings like "f9" for ToggleBreakpoint
@@ -217,16 +204,6 @@ fn run_visual_tests(project_path: PathBuf, update_baseline: bool) -> Result<()> 
             editor::actions::ToggleBreakpoint,
             Some("Editor"),
         )]);
-
-        // Disable agent notifications during visual tests to avoid popup windows
-        agent_settings::AgentSettings::override_global(
-            agent_settings::AgentSettings {
-                notify_when_agent_waiting: NotifyWhenAgentWaiting::Never,
-                play_sound_when_agent_done: PlaySoundWhenAgentDone::Never,
-                ..agent_settings::AgentSettings::get_global(cx).clone()
-            },
-            cx,
-        );
     });
 
     // Run until all initialization tasks complete

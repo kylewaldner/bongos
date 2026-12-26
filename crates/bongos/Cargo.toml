@@ -38,7 +38,6 @@ visual-tests = [
     "image_viewer/test-support",
     "clock/test-support",
     "acp_thread/test-support",
-    "agent_ui/test-support",
     "db/test-support",
     "agent/test-support",
     "language_model/test-support",
@@ -62,7 +61,6 @@ agent.workspace = true
 agent-client-protocol.workspace = true
 agent_settings.workspace = true
 agent_skills.workspace = true
-agent_ui = { workspace = true, features = ["audio"] }
 ai_settings.workspace = true
 anyhow.workspace = true
 askpass.workspace = true
@@ -316,7 +314,6 @@ terminal_view = { workspace = true, features = ["test-support"] }
 title_bar = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
 image.workspace = true
-agent_ui = { workspace = true, features = ["test-support"] }
 search = { workspace = true, features = ["test-support"] }
 bongos_inbox_model.workspace = true
 tempfile.workspace = true
