@@ -74,7 +74,6 @@ fn lanes_settings_are_on_by_default(cx: &mut TestAppContext) {
                 exit_when_idle: false,
                 on_interruption: LanesOnInterruption::Ask,
                 on_last_window_close: LanesOnLastWindowClose::Ask,
-                desktop_notifications: false,
                 dry_run_limit: 12,
                 staleness_timeout: Duration::from_secs(60),
                 save_max_file_bytes: 10_485_760,
@@ -101,7 +100,6 @@ fn desktop_notifications_are_off_by_default(cx: &mut TestAppContext) {
             "the master switch is off"
         );
         assert_eq!(notifications.lane_gates, Some(true));
-        assert!(!LanesSettings::get_global(cx).desktop_notifications);
     });
 }
 

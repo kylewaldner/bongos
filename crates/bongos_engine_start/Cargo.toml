@@ -66,6 +66,7 @@ sysinfo.workspace = true
 util.workspace = true
 
 [dev-dependencies]
+bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 settings = { workspace = true, features = ["test-support"] }

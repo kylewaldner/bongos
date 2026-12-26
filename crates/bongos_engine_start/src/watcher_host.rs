@@ -16,6 +16,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bongos_engine_host::project_hex;
 use bongos_lanes::LanesSettings;
+use bongos_notify::{Event, Presence, Source};
 use bongos_project_profile::ProfileDrive;
 use bongos_project_repo::{Git, Location};
 use bongos_supervision::bongos_supervision_model::host_exit::Decision;
@@ -32,6 +33,9 @@ use bongos_unattended::UnattendedRunsSettings;
 use bongos_unattended::mounts::{MountCheck, SystemMounts, expected_present};
 use bongos_workflow::process::{ProcessRecord, record_alive};
 use fs::{Fs, RealFs};
+use futures::StreamExt as _;
+use futures::channel::mpsc;
+use gpui::App;
 use settings::Settings;
 use util::rotating_log::RotatingLogFile;
 
@@ -138,6 +142,52 @@ fn init_log(project_id: &str, max_bytes: u64) {
 struct Started {
     location: Location,
     config: HostConfig,
+    /// Where the pass thread's notices go to be sent on the main thread.
+    notices: mpsc::UnboundedSender<Event>,
+}
+
+/// The notification event of a watcher notice: a run event, keyed by its text.
+fn notice_event(title: &str, body: &str) -> Event {
+    Event {
+        source: Source::Runs,
+        kind: None,
+        title: title.to_string(),
+        body: body.to_string(),
+        target: None,
+        key: format!("watcher:{title}:{body}"),
+    }
+}
+
+/// Sets up the notifier of this process, which has no window and so is always detached.
+fn init_notifier(cx: &mut App) {
+    bongos_notify::init(cx);
+    set_presence(cx);
+}
+
+fn set_presence(cx: &mut App) {
+    bongos_notify::set_presence_provider(cx, Box::new(|_| Presence::Detached));
+}
+
+/// Starts the one foreground task that sends what the pass thread hands over; the sender of
+/// those events.
+fn start_notices(cx: &mut App) -> mpsc::UnboundedSender<Event> {
+    let (sender, mut receiver) = mpsc::unbounded::<Event>();
+    cx.spawn(async move |cx| {
+        while let Some(event) = receiver.next().await {
+            cx.update(|cx| bongos_notify::notify(event, cx));
+        }
+    })
+    .detach();
+    sender
+}
+
+/// The watcher host's way to show a notice: hands it to the foreground task.
+fn notice_sender(notices: mpsc::UnboundedSender<Event>) -> Box<dyn FnMut(&str, &str)> {
+    Box::new(move |title, body| {
+        if notices.unbounded_send(notice_event(title, body)).is_err() {
+            log::warn!("watchers: the main thread stopped taking notifications: {title}");
+        }
+    })
 }
 
 /// Runs the watcher host of `project_id` and never returns.
@@ -183,6 +233,8 @@ pub fn run(project_id: String) -> ! {
         if let Err(error) = write_shipped_layer(&shipped_layer_dir(paths::data_dir(), &version)) {
             log::warn!("watchers: could not write the shipped declarations: {error}");
         }
+        init_notifier(cx);
+        let notices = start_notices(cx);
         let pid = process::id();
         let started = Started {
             location,
@@ -197,6 +249,7 @@ pub fn run(project_id: String) -> ! {
                 start_time: bongos_workflow::process::start_time(pid).unwrap_or(0),
                 bongos_version: version.clone(),
             },
+            notices,
         };
         log::info!("watcher host of {project_id} starting (pid {pid})");
         // The passes block on files, git and scripts, so they run on a thread of their own.
@@ -218,7 +271,11 @@ pub fn run(project_id: String) -> ! {
 const MIN_WAIT: Duration = Duration::from_secs(1);
 
 fn pass_loop(started: Started) {
-    let Started { location, config } = started;
+    let Started {
+        location,
+        config,
+        notices,
+    } = started;
     let git = match Git::locate() {
         Ok(git) => git,
         Err(error) => fail(1, error),
@@ -229,7 +286,7 @@ fn pass_loop(started: Started) {
         scripts: Box::new(ProgramScripts::new(
             std::env::vars().collect::<BTreeMap<_, _>>(),
         )),
-        notify: Box::new(|title, body| bongos_lanes::notify::desktop(title, body)),
+        notify: notice_sender(notices),
     };
     let mut host = match WatcherHost::start(HostPaths::new(&location.state), config, seams) {
         Ok(host) => host,
@@ -252,3 +309,7 @@ fn pass_loop(started: Started) {
         std::thread::sleep(host.next_wait(now_ms(), MIN_WAIT));
     }
 }
+
+#[cfg(test)]
+#[path = "watcher_host_tests.rs"]
+mod tests;
