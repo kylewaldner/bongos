@@ -22,7 +22,7 @@ use crate::server::{AttachServer, ToolOutcome};
 /// does not know how many rows fit.
 const UNDRAWN_ROWS: u32 = 50;
 
-fn json_answer(output: &impl Serialize) -> ToolOutcome {
+pub(crate) fn json_answer(output: &impl Serialize) -> ToolOutcome {
     serde_json::to_string(output)
         .map(|text| vec![text_content(&text)])
         .map_err(|error| format!("cannot encode the answer: {error}"))
