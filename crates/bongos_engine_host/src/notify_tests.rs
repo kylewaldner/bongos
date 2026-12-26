@@ -376,10 +376,18 @@ async fn a_subscriber_of_every_topic_does_not_hear_a_notify(cx: &mut TestAppCont
     let host = start_writer(&fixture, true, cx);
     let client = fixture.connect(ClientKind::Window, cx);
     let mut every_event = client.subscribe(None).unwrap();
+    // Makes the wire subscription carry Notifications, so the server does send the notify.
+    let mut notifications = client
+        .subscribe(Some(vec![HostTopic::Notifications]))
+        .unwrap();
     synced(&client).await;
 
     let server = host.server().unwrap();
     server.notifications().broadcast(event("first"));
+    assert!(matches!(
+        notifications.next().await,
+        Some(HostEvent::Notify { .. })
+    ));
     server.broadcast(&HostEvent::Notice {
         text: "marker".to_string(),
     });
