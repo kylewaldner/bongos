@@ -364,3 +364,9 @@ pub(crate) mod m_2026_05_04 {
 
     pub(crate) use settings::SETTINGS_PATTERNS;
 }
+
+pub(crate) mod m_2026_12_14 {
+    mod settings;
+
+    pub(crate) use settings::move_desktop_notifications_to_notifications;
+}

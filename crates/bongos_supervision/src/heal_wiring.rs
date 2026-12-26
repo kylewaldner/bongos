@@ -228,6 +228,8 @@ pub struct HealContext {
     shared: Mutex<Shared>,
     queue: MainQueue,
     hub: Arc<HealHub>,
+    /// The desktop notifications of alerts; its one task takes them to the main thread.
+    desktop: Arc<SystemDesktop>,
 }
 
 #[derive(Clone)]
@@ -253,6 +255,7 @@ impl HealContext {
             shared: Mutex::new(Shared::default()),
             queue: MainQueue::new(cx),
             hub: HealHubGlobal::get(cx),
+            desktop: Arc::new(SystemDesktop::new(cx)),
         });
         cx.set_global(HealContextGlobal(context.clone()));
         context
@@ -276,6 +279,10 @@ impl HealContext {
 
     pub(crate) fn queue(&self) -> &MainQueue {
         &self.queue
+    }
+
+    pub(crate) fn desktop(&self) -> &Arc<SystemDesktop> {
+        &self.desktop
     }
 
     pub(crate) fn hub(&self) -> &Arc<HealHub> {
@@ -486,7 +493,7 @@ impl HealContext {
             Arc::new(ProcessPresence {
                 window: self.shared().window,
             }),
-            Arc::new(SystemDesktop),
+            self.desktop().clone(),
             Some(context_inbox(self)),
         );
         let seams = CoordinatorSeams {

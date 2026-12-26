@@ -147,10 +147,13 @@ pub enum HostTopic {
     Lanes,
     Notices,
     Writer,
+    /// Notification events; only a client that names it explicitly hears them (an empty topic
+    /// list, which means every other topic, never includes it).
+    Notifications,
 }
 
 /// Something that changed in the writer; a client re-reads the store when it hears of it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum HostEvent {
     StateChanged {
@@ -173,6 +176,12 @@ pub enum HostEvent {
     WriterStopping {
         reason: String,
     },
+    /// Something that may deserve a notification, for the clients that named `Notifications`.
+    Notify {
+        /// Named `notification` on the wire: `event` is the tag of the enum itself.
+        #[serde(rename = "notification")]
+        event: bongos_notify_model::Event,
+    },
 }
 
 impl HostEvent {
@@ -183,6 +192,7 @@ impl HostEvent {
             HostEvent::LanesChanged => HostTopic::Lanes,
             HostEvent::Notice { .. } => HostTopic::Notices,
             HostEvent::WriterMoving { .. } | HostEvent::WriterStopping { .. } => HostTopic::Writer,
+            HostEvent::Notify { .. } => HostTopic::Notifications,
         }
     }
 }
