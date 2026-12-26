@@ -40,7 +40,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bongos_checks_model::decl::{self, CheckDecl};
 use bongos_checks_model::evidence::{
@@ -153,6 +153,10 @@ pub struct PreparedRun {
     /// tree's (a lane's, else bongos's own): a branch job's, which holds none of the job's
     /// withheld secrets. `None` keeps the tree's.
     pub env: Option<Vec<(String, String)>>,
+    /// When the run must have ended, on the engine's clock: a slice's tests not in the registry
+    /// are rerun only when their reruns fit before it ([`crate::flaky_run`]). `None` sets no
+    /// limit.
+    pub rerun_by: Option<Instant>,
 }
 
 impl Refusal {
@@ -285,6 +289,8 @@ struct Plan {
     file_flaky: bool,
     /// [`PreparedRun::env`].
     env: Option<Vec<(String, String)>>,
+    /// [`PreparedRun::rerun_by`].
+    rerun_by: Option<Instant>,
 }
 
 impl Plan {
@@ -318,6 +324,7 @@ impl Plan {
             recorded: self.recorded.clone(),
             file_flaky: self.file_flaky,
             env: self.env.clone(),
+            rerun_by: self.rerun_by,
         }
     }
 }
@@ -922,7 +929,19 @@ impl ChecksEngine {
         request: RunChecksRequest,
         cx: &mut Context<Self>,
     ) -> Result<Task<RunReport>, Refusal> {
-        let prepared = self.prepare_run(&request, cx)?;
+        self.start_by(request, None, cx)
+    }
+
+    /// [`Self::start`] with the run's slice reruns fitting before `rerun_by`
+    /// ([`PreparedRun::rerun_by`]): a local checks node's `max_minutes` from its try's start.
+    pub fn start_by(
+        &mut self,
+        request: RunChecksRequest,
+        rerun_by: Option<Instant>,
+        cx: &mut Context<Self>,
+    ) -> Result<Task<RunReport>, Refusal> {
+        let mut prepared = self.prepare_run(&request, cx)?;
+        prepared.rerun_by = rerun_by;
         let plan = self.plan(request, prepared, cx)?;
         Ok(self.launch(plan, cx))
     }
@@ -995,6 +1014,7 @@ impl ChecksEngine {
             recorded: Some(recorded),
             file_flaky: true,
             env: None,
+            rerun_by: None,
         };
         Ok(self.launch(plan, cx))
     }
@@ -1263,6 +1283,7 @@ impl ChecksEngine {
             tree,
             file_flaky: true,
             env: None,
+            rerun_by: None,
         })
     }
 
@@ -1277,6 +1298,7 @@ impl ChecksEngine {
             tree,
             file_flaky,
             env,
+            rerun_by,
         } = prepared;
         let rows = plan_rows(&task, request.checks.as_deref())?;
         let writer = writer_of(&task)?;
@@ -1302,6 +1324,7 @@ impl ChecksEngine {
             recorded: None,
             file_flaky,
             env,
+            rerun_by,
         })
     }
 
@@ -1431,6 +1454,9 @@ impl ChecksEngine {
             check: check.to_string(),
             verdict: verdict.clone(),
         });
+        // A project run's pass may count toward closing a flaky test's item.
+        let writer = self.active.get(task_id).map(|run| run.writer.clone());
+        self.flaky_count_project_run(task_id, writer, cx);
     }
 }
 
@@ -1608,6 +1634,7 @@ async fn classify_failed_row(
     let failed = FailedRow {
         enabled: plan.settings.flaky_registry,
         parameterized: plan.settings.flaky_parameterized,
+        slices: plan.settings.flaky_slices,
         decl: &row.decl,
         pin,
         writer: &plan.writer,
@@ -1616,6 +1643,7 @@ async fn classify_failed_row(
         clock: plan.clock.as_ref(),
         hosted: cx.update(|cx| HostedRunner::get(cx)),
         included,
+        rerun_by: plan.rerun_by,
     };
     let project = plan.task.project.location().id.clone();
     let rerun_cx = cx.clone();

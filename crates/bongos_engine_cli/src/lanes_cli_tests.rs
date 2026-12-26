@@ -2249,7 +2249,7 @@ fn a_start_word_for_a_checkout_starts_a_host() {
     );
 }
 
-const GITHUB_VERBS: [&str; 15] = [
+const GITHUB_VERBS: [&str; 16] = [
     "requirements",
     "status",
     "dispatch",
@@ -2263,6 +2263,7 @@ const GITHUB_VERBS: [&str; 15] = [
     "cache-budget",
     "cache-prune",
     "cache-place",
+    "cache-fit",
     "release",
     "clear-pause",
 ];
@@ -2403,6 +2404,7 @@ fn the_github_verbs_with_no_writer_read_without_starting_a_host() {
                     | "cache-budget"
                     | "cache-prune"
                     | "cache-place"
+                    | "cache-fit"
                     | "release"
                     | "clear-pause"
             )
@@ -2590,6 +2592,7 @@ fn cache_key_answer() -> Value {
             ..KeyedCacheRequest::default()
         }],
         quota_bytes: 0,
+        write_roots: None,
     };
     json!({ "request": serde_json::to_value(request).unwrap() })
 }

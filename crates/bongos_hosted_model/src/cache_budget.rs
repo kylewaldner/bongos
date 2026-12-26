@@ -62,3 +62,67 @@ pub fn decide(usage: Option<CacheUsage>, quota_bytes: u64, caches: &[BudgetCache
         })
         .collect()
 }
+
+/// One saved cache entry the evictor may judge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EvictEntry {
+    pub id: u64,
+    /// The entry's cache key.
+    pub key: String,
+    /// The provider's timestamp text, for example `2026-12-17T10:00:00Z`.
+    pub created_at: String,
+    pub bytes: u64,
+    /// Whether the entry belongs to a cache the profile declares; only those may be evicted.
+    pub declared: bool,
+}
+
+/// The most bytes one cache may take: `max_bytes` when set, held to half the quota; half the
+/// quota when absent.
+pub fn cap_bytes(max_bytes: Option<u64>, quota_gb: u32) -> u64 {
+    let half = quota_bytes(quota_gb) / 2;
+    max_bytes.map_or(half, |max| max.min(half))
+}
+
+/// Whether `text` is fixed-width UTC text such as `2026-12-17T10:00:00Z`, so that text order is
+/// time order.
+fn is_utc_text(text: &str) -> bool {
+    text.len() == 20
+        && text.bytes().enumerate().all(|(at, byte)| match at {
+            4 | 7 => byte == b'-',
+            10 => byte == b'T',
+            13 | 16 => byte == b':',
+            19 => byte == b'Z',
+            _ => byte.is_ascii_digit(),
+        })
+}
+
+/// The ids to delete so that `used + incoming` falls strictly under 90% of `quota` (all in
+/// bytes): declared entries with fixed-width UTC times, oldest first (by `created_at` text, then
+/// the smaller id), never one whose key is in `protect`. Deletes nothing when the usage already
+/// fits; may free less than needed when too few entries qualify. Whole numbers only.
+pub fn evict(
+    entries: &[EvictEntry],
+    used: u64,
+    quota: u64,
+    incoming: u64,
+    protect: &[String],
+) -> Vec<u64> {
+    let limit = u128::from(quota) * 9;
+    let mut total = u128::from(used) + u128::from(incoming);
+    let mut candidates: Vec<&EvictEntry> = entries
+        .iter()
+        .filter(|entry| {
+            entry.declared && is_utc_text(&entry.created_at) && !protect.contains(&entry.key)
+        })
+        .collect();
+    candidates.sort_by(|a, b| (&a.created_at, a.id).cmp(&(&b.created_at, b.id)));
+    let mut doomed = Vec::new();
+    for entry in candidates {
+        if total * 10 < limit {
+            break;
+        }
+        total = total.saturating_sub(u128::from(entry.bytes));
+        doomed.push(entry.id);
+    }
+    doomed
+}

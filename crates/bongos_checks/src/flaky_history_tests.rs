@@ -213,6 +213,7 @@ fn classify(
         FailedRow {
             enabled: true,
             parameterized: false,
+            slices: false,
             decl,
             pin: &fx.pin,
             writer: &fx.writer,
@@ -221,6 +222,7 @@ fn classify(
             clock: clock.as_ref(),
             hosted: false,
             included: &Included::All,
+            rerun_by: None,
         },
         |_, _, _| {
             *asked += 1;

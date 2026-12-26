@@ -214,6 +214,9 @@ pub struct ValidationContext {
     pub spread_limit: Option<SpreadLimit>,
     /// Whether a spread branch may be an agent, program or `checks` node.
     pub spread_kinds: bool,
+    /// Whether a spread fan-out may name side nodes that run beside its branches
+    /// (`workflows.fan_beside`); with it off, `fan_out.beside` is refused.
+    pub fan_beside: bool,
 }
 
 /// The limit on a spread fan-out's declared width.
@@ -242,6 +245,7 @@ impl Default for ValidationContext {
             files: BTreeSet::new(),
             spread_limit: None,
             spread_kinds: true,
+            fan_beside: true,
         }
     }
 }
@@ -1319,6 +1323,64 @@ impl<'a> Validator<'a> {
         }
     }
 
+    fn check_beside_targets(&mut self, name: &str, line: usize, fan_out: &FanOut) {
+        if fan_out.beside.is_empty() {
+            return;
+        }
+        if !self.context.fan_beside {
+            self.error(
+                Some(name),
+                line,
+                "fan_out.beside is not turned on (workflows.fan_beside)",
+            );
+            return;
+        }
+        if !fan_out.spread {
+            self.error(Some(name), line, "fan_out.beside needs a spread fan");
+        }
+        let mut seen = BTreeSet::new();
+        for side in &fan_out.beside {
+            if !seen.insert(side.as_str()) {
+                self.error(
+                    Some(name),
+                    line,
+                    format!("fan_out.beside lists '{side}' more than once"),
+                );
+                continue;
+            }
+            if *side == fan_out.to {
+                self.error(
+                    Some(name),
+                    line,
+                    format!("fan_out.beside '{side}' is the fan's own `to`"),
+                );
+                continue;
+            }
+            self.check_branch_target(name, line, "fan_out.beside", side);
+            if self
+                .definition
+                .nodes
+                .iter()
+                .any(|node| node.name == *side && node.join.is_some())
+            {
+                self.error(
+                    Some(name),
+                    line,
+                    format!("fan_out.beside '{side}' is a join, not a branch"),
+                );
+            }
+        }
+    }
+
+    /// The joins a node's routes go to straight from it.
+    fn joins_of(&self, graph: &Graph<'a>, node: usize) -> BTreeSet<usize> {
+        graph.edges[node]
+            .iter()
+            .map(|edge| edge.to)
+            .filter(|&to| self.definition.nodes[to].join.is_some())
+            .collect()
+    }
+
     fn check_branch_target(&mut self, node: &str, line: usize, what: &str, target: &str) {
         if self.is_node(target) {
             return;
@@ -1392,6 +1454,7 @@ impl<'a> Validator<'a> {
 
         if let Some(fan_out) = &route.fan_out {
             self.check_branch_target(name, line, "fan_out.to", &fan_out.to);
+            self.check_beside_targets(name, line, fan_out);
             match node.output.iter().find(|field| field.name == fan_out.over) {
                 None => self.error(
                     Some(name),
@@ -1710,6 +1773,9 @@ impl<'a> Validator<'a> {
                 }
                 if let Some(fan_out) = &route.fan_out {
                     add(&fan_out.to, EdgeKind::FanOut, bounded);
+                    for side in &fan_out.beside {
+                        add(side, EdgeKind::FanOut, bounded);
+                    }
                 }
                 if bounded
                     && let Some(on_bound) = &route.on_bound
@@ -1947,6 +2013,47 @@ impl<'a> Validator<'a> {
         }
     }
 
+    /// Each side node is a spread branch that reaches the same join as the fan's `to`.
+    fn check_beside_branches(
+        &mut self,
+        graph: &Graph<'a>,
+        source: &'a Node,
+        route: &'a Route,
+        fan_out: &'a FanOut,
+    ) {
+        let nodes = &self.definition.nodes;
+        let Some(&main) = graph.index.get(fan_out.to.as_str()) else {
+            return;
+        };
+        let main_joins = self.joins_of(graph, main);
+        let mut checked = BTreeSet::new();
+        for side in &fan_out.beside {
+            let Some(&at) = graph.index.get(side.as_str()) else {
+                continue;
+            };
+            if side == &fan_out.to || nodes[at].join.is_some() || !checked.insert(at) {
+                continue;
+            }
+            self.check_spread_branch(graph, source, route, side);
+            let side_joins = self.joins_of(graph, at);
+            if !side_joins.is_empty() && !main_joins.is_empty() && side_joins != main_joins {
+                let name = |joins: &BTreeSet<usize>| {
+                    joins
+                        .iter()
+                        .map(|&join| self.definition.nodes[join].name.as_str())
+                        .collect::<Vec<_>>()
+                        .join("', '")
+                };
+                let (side_join, main_join) = (name(&side_joins), name(&main_joins));
+                self.error(
+                    Some(&source.name),
+                    route.line,
+                    format!("side node '{side}' joins '{side_join}', the fan joins '{main_join}'"),
+                );
+            }
+        }
+    }
+
     fn check_fan_outs(&mut self, graph: &Graph<'a>) {
         let nodes = &self.definition.nodes;
         let is_join = |node: usize| nodes[node].join.is_some();
@@ -2061,6 +2168,9 @@ impl<'a> Validator<'a> {
                     && fan_out.spread
                 {
                     self.check_spread_branch(graph, source_node, route, &fan_out.to);
+                    if self.context.fan_beside {
+                        self.check_beside_branches(graph, source_node, route, fan_out);
+                    }
                 }
                 if route.spread
                     && self.context.spread_kinds

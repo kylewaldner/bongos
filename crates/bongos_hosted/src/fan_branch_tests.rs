@@ -266,6 +266,7 @@ fn request() -> FanRequest {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -1273,4 +1274,32 @@ fn a_taskless_checks_branch_gets_a_task_branchs_env_and_repository_and_no_token(
             }
         }
     }
+}
+
+#[test]
+fn a_side_index_runs_its_side_node_with_no_item() {
+    let mut request = request();
+    request.sides = vec!["perf".to_string()];
+    request.indexes.push(IndexState::Requested);
+    let fake = Fake::new();
+    let id = request.id();
+    fake.refs
+        .borrow_mut()
+        .insert(head_ref(&id), HEAD.to_string());
+    let next = mark_dispatched(&request, &[3], 1, 10).unwrap();
+    fake.put(request_record(&id), next.to_toml_string());
+    fake.kinds
+        .borrow_mut()
+        .insert("perf".to_string(), BranchKind::Program);
+
+    let end = run(&fake, &job(&id, 1, 3));
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let runs = fake.branch_runs.borrow();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].index, 3);
+    assert_eq!(runs[0].node, "perf");
+    assert_eq!(runs[0].kind, BranchKind::Program);
+    assert_eq!(runs[0].item, None);
+    let result = fake.result(&id, 3).unwrap();
+    assert_eq!(result.branch_ref, Some(branch_ref(&id, 3, 1)));
 }

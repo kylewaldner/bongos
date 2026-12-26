@@ -3,7 +3,8 @@
 //! A keyed cache's paths are as [`generate::keyed_paths`](crate::generate::keyed_paths) gives
 //! them: `{home}/...`, `~/...`, an absolute path, a relative path (under the clone) or an
 //! exclusion (`!path`). [`confine`] decides, from the text alone, whether a path stays inside the
-//! two places a runner lets a job write to, its home and `$RUNNER_WORKSPACE` (the [`Roots`]), and
+//! places a runner lets a job write to, its home and `$RUNNER_WORKSPACE`, and with the cache
+//! limits on also `$RUNNER_TEMP` and the owner's `[cache] write_roots` (the [`Roots`]), and
 //! gives the path with `{home}` and `~` expanded and `.` components dropped. It touches no file:
 //! a symlink inside a root is the business of the caller, which has the file system.
 //!
@@ -17,24 +18,45 @@ use crate::generate::{keyed_paths, warm_repository};
 use crate::plan::HostedPlan;
 
 /// The places a restored cache may be written under, both absolute and without a trailing slash.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Roots {
     /// The runner's home (`HOME`), what `{home}` and a leading `~` stand for.
     pub home: String,
     /// The runner's workspace folder (`RUNNER_WORKSPACE`), when it has one.
     pub workspace: Option<String>,
+    /// The runner's temporary folder (`RUNNER_TEMP`), read only with the cache limits on.
+    pub temp: Option<String>,
+    /// The owner's `[cache] write_roots`, given only with the cache limits on.
+    pub extra: Vec<String>,
+}
+
+/// The file inside a cache path under [`Roots::temp`] or [`Roots::extra`] that claims the folder
+/// as a cache: a folder without it that holds anything is never written into or removed.
+pub const CACHE_MARKER: &str = ".bongos-cache";
+
+/// `roots` that are absolute, without `..`, normalized and not `/`.
+fn usable<'a>(roots: impl Iterator<Item = &'a String>) -> impl Iterator<Item = String> {
+    roots
+        .filter(|root| root.starts_with('/') && !has_parent_component(root))
+        .map(|root| normalize_absolute(root))
+        .filter(|root| root != "/")
 }
 
 impl Roots {
     /// The roots, longest first, each normalized. A root of `/` (a `HOME` of `/`) is dropped: it would
     /// allow everything.
     pub fn all(&self) -> Vec<String> {
-        let mut roots: Vec<String> = std::iter::once(&self.home)
-            .chain(self.workspace.iter())
-            .filter(|root| root.starts_with('/') && !has_parent_component(root))
-            .map(|root| normalize_absolute(root))
-            .filter(|root| root != "/")
-            .collect();
+        let mut roots: Vec<String> = Vec::new();
+        for root in usable(
+            std::iter::once(&self.home)
+                .chain(self.workspace.iter())
+                .chain(self.temp.iter())
+                .chain(self.extra.iter()),
+        ) {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
         roots.sort_by_key(|root| std::cmp::Reverse(root.len()));
         roots
     }
@@ -42,6 +64,26 @@ impl Roots {
     /// The root `absolute` lies under (or is), when it lies under one.
     pub fn containing(&self, absolute: &str) -> Option<String> {
         self.all().into_iter().find(|root| is_under(absolute, root))
+    }
+
+    /// The temporary folder and the write roots, normalized, in that order: the roots outside the
+    /// home and the workspace.
+    pub fn outside_home(&self) -> Vec<String> {
+        let mut roots: Vec<String> = Vec::new();
+        for root in usable(self.temp.iter().chain(self.extra.iter())) {
+            if !roots.contains(&root) {
+                roots.push(root);
+            }
+        }
+        roots
+    }
+
+    /// Whether a path under `root` (one of [`Roots::all`]) is claimed with [`CACHE_MARKER`]: `root`
+    /// is the temporary folder or a write root, and not the home or the workspace.
+    pub fn claims(&self, root: &str) -> bool {
+        let home: Vec<String> =
+            usable(std::iter::once(&self.home).chain(self.workspace.iter())).collect();
+        !home.iter().any(|own| own == root) && self.outside_home().iter().any(|own| own == root)
     }
 }
 
@@ -52,8 +94,9 @@ pub enum Refusal {
     Empty,
     /// The path has a `..` component.
     ParentComponent,
-    /// The path is absolute and under neither the home nor the workspace.
-    OutsideRoots,
+    /// The path is absolute and under no root; `roots` are the roots outside the home and the
+    /// workspace ([`Roots::outside_home`]), empty without the cache limits.
+    OutsideRoots { roots: Vec<String> },
 }
 
 impl fmt::Display for Refusal {
@@ -63,10 +106,18 @@ impl fmt::Display for Refusal {
             Refusal::ParentComponent => {
                 write!(f, "the path has a `..` component, which may leave its root")
             }
-            Refusal::OutsideRoots => write!(
+            Refusal::OutsideRoots { roots } if roots.is_empty() => write!(
                 f,
                 "the path is absolute and under neither the runner's home nor its workspace"
             ),
+            Refusal::OutsideRoots { roots } => {
+                let named: Vec<String> = roots.iter().map(|root| format!("`{root}`")).collect();
+                write!(
+                    f,
+                    "the path is absolute and under none of the roots: the runner's home, its workspace, {}",
+                    named.join(", ")
+                )
+            }
         }
     }
 }
@@ -139,7 +190,9 @@ pub fn confine(path: &str, roots: &Roots) -> Result<String, Refusal> {
     let normal = normalize_absolute(&expanded);
     match roots.containing(&normal) {
         Some(_) => Ok(normal),
-        None => Err(Refusal::OutsideRoots),
+        None => Err(Refusal::OutsideRoots {
+            roots: roots.outside_home(),
+        }),
     }
 }
 
@@ -156,7 +209,7 @@ pub fn clone_keep_report(
     // Only relative paths reach `confine` here, which needs no root for them.
     let roots = Roots {
         home: "/".to_string(),
-        workspace: None,
+        ..Roots::default()
     };
     let mut kept: Vec<String> = Vec::new();
     let mut refused = Vec::new();
