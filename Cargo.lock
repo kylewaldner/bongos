@@ -2224,7 +2224,15 @@ name = "bongos_attach"
 version = "0.1.0"
 dependencies = [
  "bongos_attach_model",
+ "bongos_mcp",
+ "bongos_mcp_model",
  "gpui",
+ "log",
+ "parking_lot",
+ "paths",
+ "serde_json",
+ "smol",
+ "tempfile",
 ]
 
 [[package]]
