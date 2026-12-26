@@ -27,7 +27,11 @@ const KEYS: &[(&str, &str)] = &[
     ("f p", "buffer_list::FilterProject"),
     ("f s", "buffer_list::CycleShown"),
     ("F", "buffer_list::ClearFilters"),
+    ("/", "buffer_list::Narrow"),
 ];
+
+/// What the focus is in while the narrowing prompt is open: the minibuffer's input, not the list.
+const NARROW_PROMPT: [&str; 4] = ["Workspace", "Minibuffer", "Picker", "Editor mode=full"];
 
 #[gpui::test]
 async fn every_buffer_list_key_resolves_under_every_profile(cx: &mut TestAppContext) {
@@ -49,6 +53,29 @@ async fn every_buffer_list_key_resolves_under_every_profile(cx: &mut TestAppCont
             }
             let (_, pending) = resolve(&keymap, "f", &BUFFER_LIST);
             assert!(pending, "macos={macos} {base:?} vim={vim}: f");
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_narrowing_prompt_types_the_list_keys_as_text(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        for (base, vim) in [
+            (BaseKeymap::Emacs, false),
+            (BaseKeymap::Emacs, true),
+            (BaseKeymap::VSCode, false),
+            (BaseKeymap::VSCode, true),
+        ] {
+            let keymap = Keymap::new(load_profile(base, vim, macos, cx));
+            for key in ["d", "x", "q", "s", "u", "/"] {
+                let (names, _) = resolve(&keymap, key, &NARROW_PROMPT);
+                let label = format!("macos={macos} {base:?} vim={vim}: {key}");
+                assert!(
+                    names.iter().all(|name| !name.starts_with("buffer_list::")),
+                    "{label}: {names:?}"
+                );
+            }
         }
     }
 }

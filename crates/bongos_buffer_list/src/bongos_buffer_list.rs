@@ -3,12 +3,13 @@
 //! buffer the pane showed before back.
 //!
 //! Keys in the list: RET and o visit, n and p move, TAB folds, g refreshes, `,` cycles the sort,
-//! `f m`, `f p` and `f s` filter and F clears the filters. d marks a buffer to kill, s to save, u
-//! unmarks it, and x runs the marks.
+//! `f m`, `f p` and `f s` filter, `/` narrows by name and F clears the filters. d marks a buffer
+//! to kill, s to save, u unmarks it, and x runs the marks.
 
 mod actions;
 mod kind;
 mod marks;
+mod narrow;
 mod tasks;
 mod view;
 
@@ -16,6 +17,8 @@ mod view;
 mod actions_tests;
 #[cfg(test)]
 mod marks_tests;
+#[cfg(test)]
+mod narrow_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]
@@ -30,10 +33,11 @@ use workspace::Workspace;
 
 pub use actions::{
     CHOOSE_HOST, ClearFilters, CycleShown, CycleSort, Execute, FilterMode, FilterProject, MarkKill,
-    MarkSave, Next, Previous, Refresh, ToggleFold, Unmark, Visit, VisitOtherWindow,
+    MarkSave, Narrow, Next, Previous, Refresh, ToggleFold, Unmark, Visit, VisitOtherWindow,
 };
 pub use kind::{BUFFER_LIST_KIND, BUFFER_LIST_NAME, BufferListModel, list_buffer_id};
-pub use marks::{MARKS_RUNNING, NO_MARKS};
+pub use marks::{LIST_KEPT, MARKS_RUNNING, NO_MARKS};
+pub use narrow::FILTER_HOST;
 pub use view::{BUFFER_LIST_MODE, BufferListView, buffer_list_view_of};
 
 actions!(

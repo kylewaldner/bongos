@@ -462,6 +462,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | Panel context | Key | Command |
 | --- | --- | --- |
 | `BufferList` | `,` | `buffer_list::CycleSort` |
+| `BufferList` | `/` | `buffer_list::Narrow` |
 | `BufferList` | `F` | `buffer_list::ClearFilters` |
 | `BufferList` | `d` | `buffer_list::MarkKill` |
 | `BufferList` | `down` | `buffer_list::Next` |
