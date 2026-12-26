@@ -72,6 +72,14 @@
       "alt-o": "minibuffer::Actions",
     },
   },
+  // A session that picks several candidates (`multi_pick` on its view) marks the selected row with
+  // M-m; every other minibuffer keeps M-m as back-to-indentation.
+  {
+    "context": "multi_pick > Editor",
+    "bindings": {
+      "alt-m": "minibuffer::ToggleMark",
+    },
+  },
   // The find in files picker (the `FindInFiles` context of its session).
   {
     "context": "FindInFiles > Editor",
