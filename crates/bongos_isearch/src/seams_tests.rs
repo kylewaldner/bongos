@@ -182,7 +182,7 @@ async fn an_unknown_style_falls_back_to_the_default(cx: &mut TestAppContext) {
     assert_eq!(style(cx), SearchStyle::Interactive);
     set_user_text(r#"{"search": {"style": "sparkly", "button": false}}"#, cx);
     assert_eq!(style(cx), SearchStyle::Interactive);
-    assert!(!cx.update(|_, cx| EditorSettings::get_global(cx).search.button));
+    assert!(!cx.update(|_, cx| workspace::StatusBarSettings::get_global(cx).project_search_button));
 }
 
 #[gpui::test]
