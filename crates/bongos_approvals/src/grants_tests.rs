@@ -304,3 +304,41 @@ fn a_grant_is_refused_while_approvals_are_deferred() {
     assert!(host.sent.lock().unwrap().is_empty());
     assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
 }
+
+#[test]
+fn a_refused_marker_grants_nothing() {
+    let dir = TempDir::new().unwrap();
+    let clock = FakeClock::new();
+    let (store, _) = store_with_key();
+    let host = RecordingHost::default();
+    let shared: SharedKeyStore = store.clone();
+
+    let refused = block_on(grant_approval(
+        PersonAtKeyboard::for_test_refused(),
+        ProcessKind::Window,
+        shared.clone(),
+        dir.path(),
+        &host,
+        &clock,
+        request(class()),
+    ))
+    .unwrap_err();
+
+    assert_eq!(refused, GrantError::NotAPerson);
+    assert!(host.sent.lock().unwrap().is_empty(), "nothing is sent");
+    assert_eq!(store.created(), 1, "only the test's own key exists");
+    assert!(std::fs::read_dir(dir.path()).unwrap().next().is_none());
+
+    // A marker that is not refused signs and sends as before.
+    block_on(grant_approval(
+        person(),
+        ProcessKind::Window,
+        shared,
+        dir.path(),
+        &host,
+        &clock,
+        request(class()),
+    ))
+    .unwrap();
+    assert_eq!(host.sent.lock().unwrap().len(), 1);
+}

@@ -103,6 +103,7 @@ pub enum McpLogViewEvent {
 }
 
 pub struct McpLogView {
+    title: SharedString,
     log: McpLog,
     entries: Vec<LogEntry>,
     append_error: Option<String>,
@@ -115,6 +116,16 @@ pub struct McpLogView {
 
 impl McpLogView {
     pub fn new(log: McpLog, events: Receiver<McpLogEvent>, cx: &mut Context<Self>) -> Self {
+        Self::with_title(MCP_LOG_TITLE, log, events, cx)
+    }
+
+    /// A view over `log` whose tab reads `title`, for a log other than the MCP server's.
+    pub fn with_title(
+        title: impl Into<SharedString>,
+        log: McpLog,
+        events: Receiver<McpLogEvent>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let task = cx.spawn(async move |this, cx| {
             while let Ok(event) = events.recv().await {
                 let alive = this
@@ -129,6 +140,7 @@ impl McpLogView {
             }
         });
         Self {
+            title: title.into(),
             entries: log.entries(),
             append_error: log.append_error(),
             memory_only: log.is_memory_only(),
@@ -355,7 +367,7 @@ impl Item for McpLogView {
     fn to_item_events(_: &Self::Event, _: &mut dyn FnMut(ItemEvent)) {}
 
     fn tab_content_text(&self, _detail: usize, _cx: &App) -> SharedString {
-        "MCP Log".into()
+        self.title.clone()
     }
 
     fn telemetry_event_text(&self) -> Option<&'static str> {
@@ -363,23 +375,64 @@ impl Item for McpLogView {
     }
 }
 
+/// The title of the MCP log's view.
+pub const MCP_LOG_TITLE: &str = "MCP Log";
+
+/// The title of the attach log's view.
+pub const ATTACH_LOG_TITLE: &str = "Attach log";
+
+/// The action of the attach log; the status item runs it when it shows the attach text alone.
+pub mod attach {
+    use gpui::actions;
+
+    actions!(
+        attach,
+        [
+            /// Opens the attach log.
+            ShowLog
+        ]
+    );
+}
+
+impl McpLogView {
+    /// The title of the view's tab, which tells the log views apart.
+    pub fn title(&self) -> &SharedString {
+        &self.title
+    }
+}
+
+/// Opens the log view titled `title` over `log` on `workspace`, or activates the one already open
+/// with that title. `events` is the receiver of the log; each opened view consumes a clone of it.
+pub fn open_log_view(
+    workspace: &mut Workspace,
+    title: &'static str,
+    log: &McpLog,
+    events: &Receiver<McpLogEvent>,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let existing = workspace
+        .items_of_type::<McpLogView>(cx)
+        .find(|view| view.read(cx).title().as_ref() == title);
+    if let Some(existing) = existing {
+        workspace.activate_item(&existing, true, true, window, cx);
+        return;
+    }
+    let view = cx.new(|cx| McpLogView::with_title(title, log.clone(), events.clone(), cx));
+    cx.subscribe_in(&view, window, |workspace, _, event, window, cx| {
+        let McpLogViewEvent::FocusTask(id) = event;
+        bongos_work::focus_task(id, workspace, window, cx);
+    })
+    .detach();
+    workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+}
+
 /// Registers `mcp: show log` on `workspace`: it opens the log view, or activates it when open.
 /// `events` is the receiver `McpLog::open` returned; each opened view consumes a clone of it.
 /// The caller registers this only when `mcp.enabled` is on.
 pub fn register_show_log(workspace: &mut Workspace, log: McpLog, events: Receiver<McpLogEvent>) {
     workspace.register_action(move |workspace, _: &ShowLog, window, cx| {
-        let existing = workspace.items_of_type::<McpLogView>(cx).next();
-        if let Some(existing) = existing {
-            workspace.activate_item(&existing, true, true, window, cx);
-            return;
-        }
-        let view = cx.new(|cx| McpLogView::new(log.clone(), events.clone(), cx));
-        cx.subscribe_in(&view, window, |workspace, _, event, window, cx| {
-            let McpLogViewEvent::FocusTask(id) = event;
-            bongos_work::focus_task(id, workspace, window, cx);
-        })
-        .detach();
-        workspace.add_item_to_active_pane(Box::new(view), None, true, window, cx);
+        open_log_view(workspace, MCP_LOG_TITLE, &log, &events, window, cx);
     });
 }
 
@@ -442,6 +495,19 @@ mod tests {
                 .map(|e| e.tool.clone().unwrap())
                 .collect();
             assert_eq!(tools, ["c", "b", "a"]);
+        });
+    }
+
+    #[gpui::test]
+    fn a_titled_log_view_names_its_tab(cx: &mut TestAppContext) {
+        let (log, events) = McpLog::memory_only(Arc::new(FakeClock(AtomicI64::new(1000))));
+        log.record(entry("read", "s1", None, json!({})));
+        let titled = cx.new(|cx| McpLogView::with_title("Attach log", log, events, cx));
+        let plain = filter_view(cx);
+        cx.read(|cx| {
+            assert_eq!(titled.read(cx).tab_content_text(0, cx), "Attach log");
+            assert_eq!(titled.read(cx).visible().len(), 1);
+            assert_eq!(plain.read(cx).tab_content_text(0, cx), "MCP Log");
         });
     }
 

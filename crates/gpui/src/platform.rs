@@ -46,7 +46,6 @@ use anyhow::Result;
 use anyhow::bail;
 use async_task::Runnable;
 use futures::channel::oneshot;
-#[cfg(any(test, feature = "test-support"))]
 use image::RgbaImage;
 use image::codecs::gif::GifDecoder;
 use image::{AnimationDecoder as _, Frame};
@@ -748,6 +747,12 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     #[cfg(any(test, feature = "test-support"))]
     fn render_to_image(&self, _scene: &Scene) -> Result<RgbaImage> {
         anyhow::bail!("render_to_image not implemented for this platform")
+    }
+
+    /// Renders the given scene and returns the pixel data as an RGBA image,
+    /// without presenting it. Platforms without capture support return an error.
+    fn capture_scene(&self, _scene: &Scene) -> Result<RgbaImage> {
+        anyhow::bail!("capture is not supported on this platform")
     }
 }
 

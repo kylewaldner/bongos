@@ -103,7 +103,8 @@ impl Store {
     ///
     /// Only a person's confirmation of an install in a window calls this, under the project's
     /// install lock: it takes the [`PersonAtKeyboard`] the window action made, by value, so no
-    /// background path can write a confirmation. Files of an earlier copy that `files` lacks are
+    /// background path can write a confirmation; a marker built while agent input ran is refused
+    /// before anything is written. Files of an earlier copy that `files` lacks are
     /// removed first; every file is written with `write_atomic`, the record last.
     pub fn write_confirmation(
         &self,
@@ -113,8 +114,11 @@ impl Store {
         at: DateTime<Utc>,
         by: &str,
         files: &Files,
-        _person: PersonAtKeyboard,
+        person: PersonAtKeyboard,
     ) -> Result<Record> {
+        if person.is_refused() {
+            bail!("{}", crate::install_review::NOT_A_PERSON);
+        }
         for path in files.keys() {
             if normalize(path).as_deref() != Some(path.as_str()) {
                 bail!("`{path}` is not a path inside the profile folder");

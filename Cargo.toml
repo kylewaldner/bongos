@@ -206,6 +206,8 @@ members = [
     "crates/bongos_mcp",
     "crates/bongos_mcp_ui",
     "crates/bongos_mcp_model",
+    "crates/bongos_attach",
+    "crates/bongos_attach_model",
     "crates/bongos_checks",
     "crates/bongos_checks_ui",
     "crates/bongos_checks_model",
@@ -554,6 +556,8 @@ bongos_chat_model = { path = "crates/bongos_chat_model" }
 bongos_mcp = { path = "crates/bongos_mcp" }
 bongos_mcp_ui = { path = "crates/bongos_mcp_ui" }
 bongos_mcp_model = { path = "crates/bongos_mcp_model" }
+bongos_attach = { path = "crates/bongos_attach" }
+bongos_attach_model = { path = "crates/bongos_attach_model" }
 bongos_checks = { path = "crates/bongos_checks" }
 bongos_checks_ui = { path = "crates/bongos_checks_ui" }
 bongos_checks_model = { path = "crates/bongos_checks_model" }

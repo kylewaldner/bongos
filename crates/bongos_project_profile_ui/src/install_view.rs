@@ -355,7 +355,16 @@ impl ProfileInstallView {
 
     /// `y` (`anyway` false) and `A` (`anyway` true): confirms what is shown and installs it.
     /// Only a window action makes the [`PersonAtKeyboard`] this takes.
+    /// A marker built while agent input ran is refused before anything is installed or removed.
     fn confirm(&mut self, anyway: bool, person: PersonAtKeyboard, cx: &mut Context<Self>) {
+        if person.is_refused() {
+            let done = match &self.kind {
+                Kind::Uninstall(_) => "Not removed",
+                Kind::Install(_) => "Not installed",
+            };
+            self.show_status(vec![format!("{done}: {NOT_A_PERSON}.")], cx);
+            return;
+        }
         if let Kind::Uninstall(_) = &self.kind {
             if anyway {
                 self.show_status(vec![format!("Not removed: {ANYWAY_NOT_OFFERED}.")], cx);
