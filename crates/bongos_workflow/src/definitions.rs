@@ -675,10 +675,39 @@ impl DefinitionSource for SubSource<'_> {
 /// definitions, so nothing beside it exists for them (no `lanes/`, no `policy/`, no
 /// `project.toml`). Only hooks that read workflow files run fully here (the rebalancer and
 /// projects checks). The lane, policy and pools hooks find nothing to check and report nothing,
-/// silently. For those, give the hooks a definitions-rooted view (a [`HookView`] with a project
-/// root, as [`run_hooks_on_disk`] and [`validate_definitions_in`] do from a directory).
+/// silently. For those, use [`validate_project_definitions_from`], whose source is rooted at the
+/// project's definitions.
 pub fn validate_definitions_from(
     source: &dyn DefinitionSource,
+    name: Option<&str>,
+    context: &ValidationContext,
+    rules: &DefinitionRuleSet,
+) -> Result<Report, DefinitionError> {
+    validate_from(source, None, name, context, rules)
+}
+
+/// [`validate_definitions_from`] over the workflows of a project's definitions: `definitions` is
+/// rooted at `definitions/`, the workflows are its `workflows` folder, and the hooks of `rules`
+/// read the whole definitions (`lanes/`, `policy/`, `project.toml`) through a [`HookView`], as
+/// [`run_hooks_on_disk`] does from a directory.
+pub fn validate_project_definitions_from(
+    definitions: &dyn DefinitionSource,
+    name: Option<&str>,
+    context: &ValidationContext,
+    rules: &DefinitionRuleSet,
+) -> Result<Report, DefinitionError> {
+    let workflows = SubSource {
+        inner: definitions,
+        prefix: WORKFLOWS_FOLDER,
+    };
+    validate_from(&workflows, Some(definitions), name, context, rules)
+}
+
+/// Checks the definitions of `source` (rooted at a workflows folder); the hooks read `project`
+/// when it is given, else `source` as the `workflows` folder alone.
+fn validate_from(
+    source: &dyn DefinitionSource,
+    project: Option<&dyn DefinitionSource>,
     name: Option<&str>,
     context: &ValidationContext,
     rules: &DefinitionRuleSet,
@@ -718,8 +747,8 @@ pub fn validate_definitions_from(
             let hook_view = HookView {
                 own: &view,
                 folder: hook_folder(&definition),
-                project: None,
-                workflows: Some(source),
+                project,
+                workflows: project.is_none().then_some(source),
             };
             found
                 .diagnostics

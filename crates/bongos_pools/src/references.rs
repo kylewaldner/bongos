@@ -81,6 +81,19 @@ pub struct HealingReference {
     pub queue_line: usize,
 }
 
+/// How a reference problem's message ends when the workflow it names does not resolve.
+pub const UNRESOLVED_WORKFLOW: &str = "does not resolve in the project, user or shipped workflows";
+
+/// The workflow name of a problem "... workflow `<name>` does not resolve in ...", or of a line
+/// that ends with one.
+pub fn unresolved_workflow(message: &str) -> Option<&str> {
+    let rest = message
+        .strip_suffix(UNRESOLVED_WORKFLOW)?
+        .strip_suffix("` ")?;
+    let (_, name) = rest.rsplit_once("workflow `")?;
+    Some(name)
+}
+
 fn problem(file: &str, line: usize, message: impl Into<String>) -> Problem {
     Problem {
         file: file.to_string(),
@@ -503,9 +516,7 @@ fn check_pulls_entry(
         out.push(problem(
             LANE_TABLE,
             line,
-            format!(
-                "workflow `{workflow}` does not resolve in the project, user or shipped workflows"
-            ),
+            format!("workflow `{workflow}` {UNRESOLVED_WORKFLOW}"),
         ));
     }
     let Some(queue) = queue else {
@@ -687,9 +698,7 @@ fn check_trigger(
                 out.push(problem(
                     TRIGGERS_FILE,
                     action_line,
-                    format!(
-                        "trigger `{name}`: workflow `{workflow}` does not resolve in the project, user or shipped workflows"
-                    ),
+                    format!("trigger `{name}`: workflow `{workflow}` {UNRESOLVED_WORKFLOW}"),
                 ));
             }
             // A consuming trigger on a queue whose items always have a task runs on that task.

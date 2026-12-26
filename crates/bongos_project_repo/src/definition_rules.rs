@@ -161,6 +161,14 @@ impl DefinitionRuleSet {
         }
     }
 
+    /// Removes the workflow validation `hook`; whether it was in the set.
+    pub fn remove_hook(&mut self, hook: ValidationHook) -> bool {
+        let before = self.hooks.len();
+        self.hooks
+            .retain(|known| !std::ptr::fn_addr_eq(*known, hook));
+        self.hooks.len() != before
+    }
+
     /// The workflow validation hooks, in the order they were added.
     pub fn hooks(&self) -> &[ValidationHook] {
         &self.hooks

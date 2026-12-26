@@ -189,6 +189,23 @@ fn split_line_lifts_the_line_prefix() {
 }
 
 #[test]
+fn the_not_checked_list_names_every_item_in_order() {
+    assert_eq!(
+        DEFAULT_NOT_CHECKED,
+        [
+            "token reach",
+            "secrets",
+            "repository settings",
+            "workflow files on the host",
+            "project repository remote",
+            "change-relative landing checks",
+            "usage-dependent start rules",
+            "files outside definitions/",
+        ]
+    );
+}
+
+#[test]
 fn two_renders_are_equal() {
     let report = mixed();
     assert_eq!(render_text(&report), render_text(&report));

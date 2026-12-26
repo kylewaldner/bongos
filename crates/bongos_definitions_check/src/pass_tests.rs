@@ -1,0 +1,513 @@
+//! The check pass over in-memory definitions: every kind of problem in one run, each in its group,
+//! and nothing executed.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use bongos_definitions_check_model::{
+    CheckProblem, DEFAULT_MACHINE_NOT_RUN, DEFAULT_NOT_CHECKED, DefinitionFiles, Group, Report,
+};
+use bongos_project_repo::CheckSettings;
+use bongos_workflow_model::definition::AgentKind;
+
+use crate::{MachineFacts, check};
+
+const PROJECT: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n";
+
+fn task(id: &str, extra: &str) -> String {
+    format!(
+        "schema = 1\nid = \"{id}\"\ngoal = \"{id}\"\nkind = \"other\"\n\
+         created = 2026-01-01T10:00:00Z\n{extra}"
+    )
+}
+
+const LANE_TABLE: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 2\n\
+                          rules = [\"implement\"]\n\n[rules.implement]\nworkflow = \"implement\"\n";
+
+const IMPLEMENT: &str = "schema = 1\nname = \"implement\"\nstart = \"work\"\n\n[nodes.work]\n\
+                         kind = \"agent\"\nprompt = \"work.md\"\nroutes = [{ to = \"done\" }]\n\n\
+                         [ends.done]\nkind = \"success\"\n";
+
+/// A project with a lane table and one workflow, which every rule accepts.
+fn clean() -> Vec<(String, String)> {
+    [
+        ("project.toml", PROJECT.to_string()),
+        ("task.toml", task("g1", "")),
+        ("tasks/build/task.toml", task("l1", "")),
+        ("lanes/lanes.toml", LANE_TABLE.to_string()),
+        ("workflows/implement/workflow.toml", IMPLEMENT.to_string()),
+        (
+            "workflows/implement/work.md",
+            "Read the plan.\n".to_string(),
+        ),
+    ]
+    .into_iter()
+    .map(|(path, text)| (path.to_string(), text))
+    .collect()
+}
+
+/// `base` with `changes` laid over it (a path given twice takes the later text).
+fn with(base: Vec<(String, String)>, changes: &[(&str, &str)]) -> Vec<(String, String)> {
+    let mut files: BTreeMap<String, String> = base.into_iter().collect();
+    for (path, text) in changes {
+        files.insert(path.to_string(), text.to_string());
+    }
+    files.into_iter().collect()
+}
+
+fn files(texts: &[(String, String)]) -> DefinitionFiles {
+    let mut files = DefinitionFiles::new();
+    for (path, text) in texts {
+        files.insert(format!("definitions/{path}"), text.as_bytes());
+    }
+    files
+}
+
+fn run(texts: &[(String, String)], facts: &MachineFacts) -> Report {
+    check(&files(texts), facts, &CheckSettings::shipped())
+}
+
+fn shown(report: &Report) -> String {
+    report
+        .problems
+        .iter()
+        .map(|problem| format!("{problem:?}\n"))
+        .collect()
+}
+
+fn find<'a>(report: &'a Report, rule: &str, text: &str) -> Vec<&'a CheckProblem> {
+    report
+        .problems
+        .iter()
+        .filter(|problem| problem.rule == rule && problem.message.contains(text))
+        .collect()
+}
+
+/// The one problem of `rule` whose message holds `text`.
+fn one<'a>(report: &'a Report, rule: &str, text: &str) -> &'a CheckProblem {
+    let found = find(report, rule, text);
+    assert_eq!(found.len(), 1, "{rule} {text:?} in:\n{}", shown(report));
+    found[0]
+}
+
+const MCP_WORKFLOW: &str = "schema = 1\nname = \"tools\"\nstart = \"work\"\n\n[nodes.work]\n\
+                            kind = \"agent\"\nagent = \"claude\"\nprompt = \"work.md\"\n\
+                            allowed_tools = [\"Read\", \"mcp__github__get_issue\"]\n\
+                            routes = [{ to = \"done\" }]\n\n[ends.done]\nkind = \"success\"\n";
+
+#[test]
+fn one_problem_of_each_kind_is_reported_in_one_run() {
+    let texts = with(
+        clean(),
+        &[
+            ("notes.txt", "stray\n"),
+            (
+                "tasks/build/task.toml",
+                &task(
+                    "l1",
+                    "after = [{ task = \"ghost\", unblock = \"merged\" }]\n",
+                ),
+            ),
+            (
+                "workflows/implement/work.md",
+                "Read the plan.\nAsk build-2 for help.\n",
+            ),
+            (
+                "workflows/loose/workflow.toml",
+                "schema = 1\nname = \"loose\"\nstart = \"work\"\n\n[nodes.work]\nkind = \"agent\"\n\
+                 prompt = \"work.md\"\nroutes = [{ to = \"nowhere\" }]\n",
+            ),
+            ("workflows/loose/work.md", "Do it.\n"),
+            (
+                "lanes/lanes.toml",
+                &format!("{LANE_TABLE}\n[[pin]]\nkind = \"ghost\"\n"),
+            ),
+            ("pools/pools.toml", "schema = 1\nbogus = true\n"),
+        ],
+    );
+    let report = run(&texts, &MachineFacts::none());
+    let unknown = one(&report, "schema", "not a known file or folder");
+    assert_eq!(unknown.file, "definitions/notes.txt");
+    one(&report, "references", "ghost");
+    // The lane hook reads the lane table beside the workflows: a task's workflow naming a lane
+    // instance where it must name the kind.
+    let lane = one(&report, "workflow", "names lane build-2");
+    assert_eq!(lane.file, "definitions/workflows/implement/workflow.toml");
+    assert_eq!(lane.line, Some(7));
+    let route = one(&report, "workflow", "nowhere");
+    assert_eq!(route.file, "definitions/workflows/loose/workflow.toml");
+    let lanes = find(&report, "lanes", "");
+    assert!(!lanes.is_empty(), "{}", shown(&report));
+    assert!(
+        lanes
+            .iter()
+            .all(|problem| problem.file == "definitions/lanes/lanes.toml")
+    );
+    assert!(lanes.iter().all(|problem| problem.line.is_some()));
+    let pools = find(&report, "pools", "");
+    assert!(!pools.is_empty(), "{}", shown(&report));
+    assert_eq!(report.count(Group::Machine), 0, "{}", shown(&report));
+    assert_eq!(report.count(Group::HostedOffline), 0, "{}", shown(&report));
+}
+
+#[test]
+fn an_unknown_file_under_definitions_is_a_schema_problem() {
+    let report = run(
+        &with(clean(), &[("stray/file.md", "x\n")]),
+        &MachineFacts::none(),
+    );
+    let problem = one(&report, "schema", "");
+    assert_eq!(problem.file, "definitions/stray/file.md");
+    assert_eq!(problem.group, Group::Definitions);
+    assert_eq!(
+        problem.message,
+        "not a known file or folder of definitions/"
+    );
+    assert_eq!(report.problems.len(), 1, "{}", shown(&report));
+}
+
+#[test]
+fn an_mcp_problem_is_only_a_machine_problem() {
+    let texts = with(
+        clean(),
+        &[
+            ("workflows/tools/workflow.toml", MCP_WORKFLOW),
+            ("workflows/tools/work.md", "Look it up.\n"),
+        ],
+    );
+    let without = run(&texts, &MachineFacts::none());
+    assert!(without.is_clean(), "{}", shown(&without));
+    assert!(without.machine_checks_ran.is_empty());
+    assert!(
+        without
+            .machine_checks_not_run
+            .contains(&"mcp-servers".to_string())
+    );
+
+    let facts = MachineFacts {
+        mcp_servers: Some(BTreeMap::from([(
+            AgentKind::Claude,
+            BTreeSet::from(["linear".to_string()]),
+        )])),
+        ..MachineFacts::none()
+    };
+    let with_facts = run(&texts, &facts);
+    let problem = one(&with_facts, "mcp-servers", "MCP server 'github'");
+    assert_eq!(problem.group, Group::Machine);
+    assert_eq!(problem.file, "definitions/workflows/tools/workflow.toml");
+    assert_eq!(with_facts.problems.len(), 1, "{}", shown(&with_facts));
+    assert_eq!(with_facts.machine_checks_ran, ["mcp-servers"]);
+    assert!(
+        !with_facts
+            .machine_checks_not_run
+            .contains(&"mcp-servers".to_string())
+    );
+    assert!(
+        with_facts
+            .machine_checks_not_run
+            .contains(&"repositories-valid".to_string())
+    );
+
+    let installed = MachineFacts {
+        mcp_servers: Some(BTreeMap::from([(
+            AgentKind::Claude,
+            BTreeSet::from(["github".to_string()]),
+        )])),
+        ..MachineFacts::none()
+    };
+    assert!(run(&texts, &installed).is_clean());
+}
+
+const HOSTED_PROJECT: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Solo\"\n\
+                              repositories = [\"app\"]\n[release]\nversion = \"0.4.7\"\n\
+                              [code_repository.app]\nurl = \"https://example.com/owner/app.git\"\n\
+                              token = \"APP_TOKEN\"\n";
+
+const HOSTED_SETTINGS: &str = "schema = 1\ntrigger_kind = \"implement\"\n[caps]\n\
+                               kind = { implement = 4 }\n[tokens]\nproject = \"PROJECT_TOKEN\"\n\
+                               project_repository = \"PROJECT_REPOSITORY\"\nactions = \"job\"\n\
+                               agent = \"AGENT_TOKEN\"\n";
+
+const HOSTED_LANES: &str =
+    "schema = 1\n[[kind]]\nname = \"implement\"\nrunner = \"ubuntu-24.04\"\n";
+
+#[test]
+fn hosted_problems_are_hosted_offline_problems() {
+    let texts = with(
+        clean(),
+        &[
+            ("project.toml", HOSTED_PROJECT),
+            ("github/github.toml", HOSTED_SETTINGS),
+            ("lanes/lanes.toml", HOSTED_LANES),
+        ],
+    );
+    let report = run(&texts, &MachineFacts::none());
+    let problem = one(
+        &report,
+        "hosted-release-source",
+        "release_source is not set",
+    );
+    assert_eq!(problem.group, Group::HostedOffline);
+    assert_eq!(problem.file, "definitions/github/github.toml");
+    assert!(
+        report
+            .problems
+            .iter()
+            .filter(|problem| problem.rule.starts_with("hosted-"))
+            .all(|problem| problem.group == Group::HostedOffline),
+        "{}",
+        shown(&report)
+    );
+    // With the release source set the hosted rules have nothing to say.
+    let fixed =
+        format!("release_source = \"https://example.com/owner/repo/releases\"\n{HOSTED_SETTINGS}");
+    let texts = with(texts, &[("github/github.toml", &fixed)]);
+    let report = run(&texts, &MachineFacts::none());
+    assert_eq!(report.count(Group::HostedOffline), 0, "{}", shown(&report));
+}
+
+#[test]
+fn a_parse_error_in_one_file_leaves_the_others_checked() {
+    let texts = with(
+        clean(),
+        &[
+            ("tasks/build/task.toml", "schema = 1\nid = \n"),
+            ("notes.txt", "stray\n"),
+            (
+                "workflows/implement/work.md",
+                "Read the plan.\nAsk build-2 for help.\n",
+            ),
+            ("pools/pools.toml", "schema = 1\nbogus = true\n"),
+        ],
+    );
+    let report = run(&texts, &MachineFacts::none());
+    let parse = find(&report, "schema", "");
+    assert!(
+        parse
+            .iter()
+            .any(|problem| problem.file == "definitions/tasks/build/task.toml"),
+        "{}",
+        shown(&report)
+    );
+    one(&report, "schema", "not a known file or folder");
+    one(&report, "workflow", "names lane build-2");
+    assert!(!find(&report, "pools", "").is_empty(), "{}", shown(&report));
+}
+
+#[test]
+fn a_program_node_that_would_write_a_marker_leaves_none() {
+    let scratch = tempfile::tempdir().unwrap();
+    let marker = scratch.path().join("marker");
+    let marker = marker.to_string_lossy();
+    let script = format!("open({marker:?}, \"w\").write(\"ran\")\n");
+    let shell = format!("#!/bin/sh\ntouch '{marker}'\n");
+    let workflow = "schema = 1\nname = \"mark\"\nstart = \"mark\"\n\n[nodes.mark]\n\
+                    kind = \"program\"\nscript = \"mark.py\"\nroutes = [{ to = \"done\" }]\n\n\
+                    [ends.done]\nkind = \"success\"\n";
+    let project = format!(
+        "{PROJECT}\n[[landing.checks]]\nname = \"mark\"\nrun = {{ script = \"checks/mark.sh\" }}\n"
+    );
+    let texts = with(
+        clean(),
+        &[
+            ("project.toml", &project),
+            ("checks/mark.sh", &shell),
+            ("workflows/mark/workflow.toml", workflow),
+            ("workflows/mark/mark.py", &script),
+        ],
+    );
+    let report = run(&texts, &MachineFacts::none());
+    assert!(
+        find(&report, "workflow", "").is_empty(),
+        "the program node is valid: {}",
+        shown(&report)
+    );
+    assert!(!scratch.path().join("marker").exists());
+    assert_eq!(std::fs::read_dir(scratch.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn a_clean_fixture_is_clean() {
+    let report = run(&clean(), &MachineFacts::none());
+    assert!(report.is_clean(), "{}", shown(&report));
+    assert!(report.machine_checks_ran.is_empty());
+    assert_eq!(report.machine_checks_not_run, DEFAULT_MACHINE_NOT_RUN);
+    assert_eq!(report.not_checked, DEFAULT_NOT_CHECKED);
+    assert!(
+        report
+            .not_checked
+            .contains(&"usage-dependent start rules".to_string())
+    );
+}
+
+#[test]
+fn two_runs_give_equal_reports() {
+    let texts = with(
+        clean(),
+        &[
+            ("notes.txt", "stray\n"),
+            (
+                "workflows/implement/work.md",
+                "Read the plan.\nAsk build-2 for help.\n",
+            ),
+            ("workflows/tools/workflow.toml", MCP_WORKFLOW),
+            ("workflows/tools/work.md", "Look it up.\n"),
+            ("github/github.toml", HOSTED_SETTINGS),
+        ],
+    );
+    let facts = MachineFacts {
+        mcp_servers: Some(BTreeMap::new()),
+        workflow_layers: Some(BTreeSet::new()),
+        ..MachineFacts::none()
+    };
+    let first = run(&texts, &facts);
+    let second = run(&texts, &facts);
+    assert!(!first.is_clean());
+    assert_eq!(first, second);
+    let one_file_set = files(&texts);
+    let settings = CheckSettings::shipped();
+    assert_eq!(
+        check(&one_file_set, &facts, &settings),
+        check(&one_file_set, &facts, &settings)
+    );
+}
+
+const TASKED_QUEUE: &str = "schema = 1\n[[queue]]\nname = \"tasked\"\n\
+                            item = { test = { type = \"text\" }, task = { type = \"task\" } }\n\
+                            task_field = \"task\"\n";
+
+/// The clean project with a lane rule that pulls from a queue into `workflow`, which no shipped
+/// or project workflow holds.
+fn pulling(workflow: &str) -> Vec<(String, String)> {
+    let lanes = format!(
+        "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 2\nrules = [\"implement\"]\n\
+         pulls = [{{ queue = \"tasked\", workflow = \"{workflow}\" }}]\n\n\
+         [rules.implement]\nworkflow = \"implement\"\n"
+    );
+    with(
+        clean(),
+        &[
+            ("lanes/lanes.toml", &lanes),
+            ("queues/queues.toml", TASKED_QUEUE),
+        ],
+    )
+}
+
+#[test]
+fn a_profile_workflow_named_by_a_lane_rule_is_only_a_machine_problem() {
+    let texts = pulling("my-flow");
+    let report = run(&texts, &MachineFacts::none());
+    let named: Vec<&CheckProblem> = report
+        .problems
+        .iter()
+        .filter(|problem| problem.message.contains("my-flow"))
+        .collect();
+    assert_eq!(named.len(), 1, "{}", shown(&report));
+    let problem = named[0];
+    assert_eq!(problem.group, Group::Machine);
+    assert_eq!(problem.rule, "pool-references");
+    assert_eq!(problem.file, "definitions/lanes/lanes.toml");
+    assert_eq!(problem.line, Some(7));
+    assert!(
+        problem
+            .message
+            .contains("the profile and user workflow layers were not read"),
+        "{}",
+        problem.message
+    );
+    assert_eq!(report.count(Group::Machine), 1, "{}", shown(&report));
+    // The lane table's own complaint about pulls is the definitions' only problem.
+    let definitions: Vec<CheckProblem> = report
+        .problems
+        .iter()
+        .filter(|problem| problem.group == Group::Definitions)
+        .cloned()
+        .collect();
+    assert!(
+        definitions.iter().all(|problem| problem.rule == "lanes"),
+        "{}",
+        shown(&report)
+    );
+
+    let layers = MachineFacts {
+        workflow_layers: Some(BTreeSet::from(["my-flow".to_string()])),
+        ..MachineFacts::none()
+    };
+    let cleared = run(&texts, &layers);
+    assert_eq!(cleared.problems, definitions, "{}", shown(&cleared));
+    assert_eq!(cleared.machine_checks_ran, ["profile-layer"]);
+
+    let other = MachineFacts {
+        workflow_layers: Some(BTreeSet::from(["other".to_string()])),
+        ..MachineFacts::none()
+    };
+    let missing = run(&texts, &other);
+    let problem = one(&missing, "pool-references", "my-flow");
+    assert_eq!(problem.group, Group::Machine);
+    assert_eq!(missing.count(Group::Machine), 1, "{}", shown(&missing));
+}
+
+#[test]
+fn open_projects_is_listed_as_run_only_when_it_ran() {
+    let facts = MachineFacts {
+        open_projects: Some(vec![("project-1".to_string(), "Invoicing".to_string())]),
+        ..MachineFacts::none()
+    };
+    let with_settings = |enabled: bool| {
+        let settings = CheckSettings::shipped().with("graph_edits.enabled", enabled.into());
+        check(&files(&clean()), &facts, &settings)
+    };
+    let off = with_settings(false);
+    assert!(
+        off.machine_checks_ran.is_empty(),
+        "{:?}",
+        off.machine_checks_ran
+    );
+    assert!(
+        off.machine_checks_not_run
+            .contains(&"open-projects".to_string())
+    );
+    let on = with_settings(true);
+    assert_eq!(on.machine_checks_ran, ["open-projects"]);
+    assert!(
+        !on.machine_checks_not_run
+            .contains(&"open-projects".to_string())
+    );
+    // The exclusions are judged only with the installed servers.
+    let exclude_only = MachineFacts {
+        mcp_exclude: Some(vec!["github".to_string()]),
+        ..MachineFacts::none()
+    };
+    assert!(run(&clean(), &exclude_only).machine_checks_ran.is_empty());
+}
+
+#[test]
+fn the_engines_workflow_folders_do_not_change_the_pass() {
+    let texts = with(
+        pulling("my-flow"),
+        &[
+            ("workflows/tools/workflow.toml", MCP_WORKFLOW),
+            ("workflows/tools/work.md", "Look it up.\n"),
+        ],
+    );
+    let before = run(&texts, &MachineFacts::none());
+    let scratch = tempfile::tempdir().unwrap();
+    let profile = scratch.path().join("profile");
+    std::fs::create_dir_all(profile.join("my-flow")).unwrap();
+    std::fs::write(
+        profile.join("my-flow/workflow.toml"),
+        IMPLEMENT.replace("\"implement\"", "\"my-flow\""),
+    )
+    .unwrap();
+    // Only a profile folder: the rule set's shipped resolver, which other tests of this binary
+    // build, reads the shipped folder alone and stays as it was.
+    let previous = bongos_workflow::landing::resolver_dirs();
+    bongos_workflow::landing::set_resolver_dirs(Some(bongos_workflow_model::LayerDirs {
+        shipped: None,
+        profile: Some(profile),
+        project: None,
+    }));
+    let during = run(&texts, &MachineFacts::none());
+    bongos_workflow::landing::set_resolver_dirs(previous);
+    assert_eq!(before, during);
+    one(&during, "pool-references", "my-flow");
+}
