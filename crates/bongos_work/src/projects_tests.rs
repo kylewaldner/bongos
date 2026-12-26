@@ -4,14 +4,19 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use bongos_work_model::Status;
 use bongos_work_model::commands::{self as model, NewProject};
+use bongos_work_model::fixtures::{self, file_mut, leaf};
 use bongos_work_model::layout;
+use bongos_work_model::store::Task;
 use gpui::{UpdateGlobal as _, VisualTestContext};
 use settings::SettingsStore;
 
 use crate::command_tests::{Harness, Input, dispatch, harness};
 use crate::commands::{LastWorkToast, queue};
-use crate::projects::{ProjectRef, create_quick, wait_for_project};
+use crate::projects::{
+    ProjectRef, create_quick, detach_confirm_text, repository_task_counts, wait_for_project,
+};
 
 fn quick(
     harness: &Harness,
@@ -283,4 +288,58 @@ async fn set_up_with_one_project_and_no_focus_offers_it_and_writes_nothing(
     cx.run_until_parked();
     assert_eq!(harness.writes(cx), writes);
     assert_eq!(harness.tree(cx).projects.len(), 1);
+}
+
+fn naming(repository: Option<&str>, repositories: &[&str], worktree: Option<&str>) -> Task {
+    let mut task = leaf("t", Status::Open);
+    let file = file_mut(&mut task);
+    file.repository = repository.map(str::to_string);
+    file.repositories = repositories.iter().map(|name| name.to_string()).collect();
+    file.worktree = worktree.map(str::to_string);
+    task
+}
+
+#[test]
+fn repository_task_counts_split_worktrees_from_inheriting_tasks() {
+    let mut project = fixtures::project(
+        "p",
+        vec![
+            naming(Some("app"), &[], Some("w1")),
+            naming(None, &["lib", "app"], Some("w2")),
+            naming(Some("app"), &[], None),
+            naming(Some("lib"), &[], Some("w3")),
+            naming(None, &[], None),
+            naming(None, &[], Some("w4")),
+        ],
+    );
+    project.file.as_mut().unwrap().repositories = vec!["app".to_string(), "lib".to_string()];
+    // The top group names nothing, so it inherits too.
+    assert_eq!(repository_task_counts(&project, "app"), (2, 3));
+    assert_eq!(repository_task_counts(&project, "lib"), (2, 3));
+    // A repository the project does not list is inherited by nobody.
+    assert_eq!(repository_task_counts(&project, "docs"), (0, 0));
+}
+
+#[test]
+fn detach_confirm_text_counts_tasks() {
+    assert_eq!(
+        detach_confirm_text("invoicing", "app", 3, 0),
+        "Remove app from invoicing? 3 tasks have worktrees there; they keep them. Files are not deleted."
+    );
+    assert_eq!(
+        detach_confirm_text("invoicing", "app", 1, 0),
+        "Remove app from invoicing? 1 task has a worktree there; it keeps it. Files are not deleted."
+    );
+    assert_eq!(
+        detach_confirm_text("invoicing", "app", 0, 0),
+        "Remove app from invoicing? Files are not deleted."
+    );
+    assert_eq!(
+        detach_confirm_text("invoicing", "app", 0, 2),
+        "Remove app from invoicing? 2 tasks inherit it from the project. Files are not deleted."
+    );
+    assert_eq!(
+        detach_confirm_text("invoicing", "app", 2, 1),
+        "Remove app from invoicing? 2 tasks have worktrees there; they keep them. 1 task inherits it from the project. Files are not deleted."
+    );
 }
