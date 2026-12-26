@@ -1113,6 +1113,7 @@ async fn restored_terminal_row_with_no_restorer_is_kept_for_the_next_start(
 #[gpui::test]
 async fn an_updated_row_fact_schedules_no_restore_write(cx: &mut TestAppContext) {
     let mut world = world(cx, Vec::new()).await;
+    world.restore().await;
     let id = world.add_note(1, "text");
     world.flush().await;
     let pending = |world: &mut World| {
