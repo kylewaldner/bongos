@@ -668,9 +668,15 @@ impl DefinitionSource for SubSource<'_> {
 /// Checks the definitions held by `source`, under `context`: each immediate directory of the
 /// source's root that holds a `workflow.toml` is one definition, named by its directory (its layer
 /// is [`Layer::Project`]). With `name`, only that directory is checked and a missing one is
-/// [`DefinitionError::NotFound`]. Layers are not resolved. The hooks of `rules` read the source as
-/// the `workflows` folder of the project's definitions, so what lies beside it (the lane table,
-/// the policy files) is not there to read. Every file the definition itself reads is read once.
+/// [`DefinitionError::NotFound`]. Layers are not resolved. Every file the definition itself reads is
+/// read once.
+///
+/// Limitation: the hooks of `rules` read the source as the `workflows` folder of the project's
+/// definitions, so nothing beside it exists for them (no `lanes/`, no `policy/`, no
+/// `project.toml`). Only hooks that read workflow files run fully here (the rebalancer and
+/// projects checks). The lane, policy and pools hooks find nothing to check and report nothing,
+/// silently. For those, give the hooks a definitions-rooted view (a [`HookView`] with a project
+/// root, as [`run_hooks_on_disk`] and [`validate_definitions_in`] do from a directory).
 pub fn validate_definitions_from(
     source: &dyn DefinitionSource,
     name: Option<&str>,

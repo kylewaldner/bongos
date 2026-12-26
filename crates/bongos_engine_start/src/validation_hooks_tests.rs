@@ -233,7 +233,9 @@ fn a_rule_set_without_a_crates_hook_omits_its_diagnostics() {
 
 #[test]
 fn the_pools_hook_runs_with_the_enabled_flag_off_when_the_settings_turn_pools_on() {
-    // Nothing in this process turns pools on in the app, so its own flag is off.
+    // What this test asserts: the rule set holds the pools hook only when the `CheckSettings` turn
+    // pools on, and the hook runs with the `ENABLED` atomic still off. It touches no shared global:
+    // nothing in this process turns pools on in the app, so that flag stays off.
     let on = CheckSettings::empty().with("pools.enabled", true.into());
     let mut set = DefinitionRuleSet::new();
     bongos_pools::contribute(&mut set, &on);

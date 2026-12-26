@@ -664,6 +664,78 @@ fn no_file_is_read_twice_in_one_validation() {
     );
 }
 
+/// A hook that reads through the `workflows` branch of the hook view: it lists the root and reads
+/// a sibling definition's file.
+fn reads_the_workflows_folder(
+    _definition: &bongos_workflow_model::Definition,
+    source: &dyn DefinitionSource,
+) -> Vec<bongos_workflow_model::Diagnostic> {
+    let listed = source.list("").unwrap_or_default();
+    let sibling = source
+        .read("workflows/sibling/notes.md")
+        .unwrap_or_default();
+    vec![bongos_workflow_model::Diagnostic {
+        node: None,
+        line: 1,
+        severity: Severity::Error,
+        message: format!(
+            "listed {}; sibling {}",
+            listed.join(","),
+            String::from_utf8_lossy(&sibling).trim()
+        ),
+    }]
+}
+
+/// A hook that needs the project's `lanes/` folder, as the lane hook does.
+fn needs_the_lane_table(
+    _definition: &bongos_workflow_model::Definition,
+    source: &dyn DefinitionSource,
+) -> Vec<bongos_workflow_model::Diagnostic> {
+    match source.read("lanes/lanes.toml") {
+        Ok(_) => vec![bongos_workflow_model::Diagnostic {
+            node: None,
+            line: 1,
+            severity: Severity::Error,
+            message: "lane table read".to_string(),
+        }],
+        Err(_) => Vec::new(),
+    }
+}
+
+#[test]
+fn source_hooks_see_the_workflows_folder_but_not_the_lane_table() {
+    let mut files = memory_fixture("work.md");
+    files.insert("sibling/notes.md".to_string(), "beside\n".to_string());
+    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
+    rules.add_hook(reads_the_workflows_folder);
+    rules.add_hook(needs_the_lane_table);
+    let report = validate_definitions_from(
+        &crate::memory_source::MemorySource::new(&files),
+        Some("triage"),
+        &ValidationContext::default().with_machine(github_installed()),
+        &rules,
+    )
+    .unwrap();
+    let messages: Vec<&str> = report.definitions[0]
+        .diagnostics
+        .iter()
+        .map(|diagnostic| diagnostic.message.as_str())
+        .collect();
+    assert_eq!(messages.len(), 1, "{messages:?}");
+    // The listing is the source's own files under `workflows/`, sorted; the hook that needs the
+    // lane table, a policy file or `project.toml` reports nothing from a workflows-rooted source.
+    assert!(
+        messages[0].starts_with("listed workflows/sibling/notes.md,"),
+        "{messages:?}"
+    );
+    assert!(messages[0].ends_with("; sibling beside"), "{messages:?}");
+    assert!(
+        !messages
+            .iter()
+            .any(|message| message.contains("lane table"))
+    );
+}
+
 #[test]
 fn a_refusal_text_is_the_same_through_the_source_path() {
     let temp = TempDir::new().unwrap();
