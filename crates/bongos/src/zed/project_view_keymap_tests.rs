@@ -5,7 +5,7 @@
 use gpui::{KeyContext, Keymap, Keystroke, TestAppContext};
 use settings::BaseKeymap;
 
-use super::keybinding_profile_tests::{VIM_NORMAL, load_profile};
+use super::keybinding_profile_tests::{VIM_NORMAL, load_profile, resolve};
 use super::tests::init_keymap_test;
 
 const GLOBAL_KEYS: &[(&str, &str)] = &[
@@ -47,25 +47,6 @@ const PROJECTS_LIST_ROWS: &[(&str, &str)] = &[
 
 const WORKSPACE: [&str; 2] = ["Workspace", "Pane"];
 
-fn resolve(keymap: &Keymap, input: &str, contexts: &[&str]) -> (Vec<&'static str>, bool) {
-    let keys: Vec<Keystroke> = input
-        .split(' ')
-        .map(|key| Keystroke::parse(key).unwrap())
-        .collect();
-    let stack: Vec<KeyContext> = contexts
-        .iter()
-        .map(|context| KeyContext::parse(context).unwrap())
-        .collect();
-    let (bindings, pending) = keymap.bindings_for_input(&keys, &stack);
-    (
-        bindings
-            .iter()
-            .map(|binding| binding.action().name())
-            .collect(),
-        pending,
-    )
-}
-
 /// Every profile with the key sequence that reaches the Work tree and the context it runs in.
 fn profiles(macos: bool) -> Vec<(BaseKeymap, bool, &'static str, &'static [&'static str])> {
     let vscode = if macos { "cmd-k b w p" } else { "ctrl-k b w p" };
@@ -97,7 +78,7 @@ async fn the_global_project_keys_resolve_in_every_profile(cx: &mut TestAppContex
 }
 
 #[gpui::test]
-async fn project_code_binding_works_and_takes_the_prefix_argument_form(cx: &mut TestAppContext) {
+async fn project_code_binding_is_bound_with_the_worktree_flag_off(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for macos in [false, true] {
         for (base, vim, prefix, contexts) in profiles(macos) {
@@ -114,10 +95,12 @@ async fn project_code_binding_works_and_takes_the_prefix_argument_form(cx: &mut 
             let (bindings, _) = keymap.bindings_for_input(&keys, &stack);
             let binding = bindings.first().expect("project: code is bound");
             // The bare key is the action with the worktree flag off.
-            assert_eq!(
-                binding.action().name(),
-                "project::Code",
-                "{base:?} macos={macos}"
+            assert!(
+                binding
+                    .action()
+                    .partial_eq(&bongos_work::project::Code { worktree: false }),
+                "{base:?} macos={macos}: {:?}",
+                binding.action().name()
             );
         }
     }
@@ -164,13 +147,20 @@ async fn the_in_buffer_rows_resolve_in_every_profile(cx: &mut TestAppContext) {
                 assert!(!pending, "{base:?} macos={macos}: projects list {input}");
             }
             // Outside the two buffers the letters bind nothing of theirs.
-            for input in ["n", "a", "d", "1"] {
-                let (names, _) = resolve(&keymap, input, &WORKSPACE);
-                assert!(
-                    names.iter().all(|name| !name.starts_with("project_view::")
-                        && !name.starts_with("projects_list::")),
-                    "{base:?} macos={macos}: {input}"
-                );
+            let stacks: [&[&str]; 3] = [
+                &WORKSPACE,
+                &["Workspace", "Pane", "Editor major_mode=text-mode"],
+                &["Workspace", "Pane", "Terminal"],
+            ];
+            for contexts in stacks {
+                for input in ["n", "a", "d", "1"] {
+                    let (names, _) = resolve(&keymap, input, contexts);
+                    assert!(
+                        names.iter().all(|name| !name.starts_with("project_view::")
+                            && !name.starts_with("projects_list::")),
+                        "{base:?} macos={macos}: {input} in {contexts:?}"
+                    );
+                }
             }
         }
     }

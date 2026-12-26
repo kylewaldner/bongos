@@ -443,7 +443,7 @@ impl Render for ProjectsList {
                 context.add("ProjectsList");
                 bongos_buffers_core::modes::apply(
                     &mut context,
-                    &bongos_buffers_model::ModeName::new(PROJECTS_LIST_MODE),
+                    &ModeName::new(PROJECTS_LIST_MODE),
                     &[],
                 );
                 context

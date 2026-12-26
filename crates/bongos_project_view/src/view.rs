@@ -900,7 +900,7 @@ impl Render for ProjectView {
                 context.add("ProjectView");
                 bongos_buffers_core::modes::apply(
                     &mut context,
-                    &bongos_buffers_model::ModeName::new(PROJECT_VIEW_MODE),
+                    &ModeName::new(PROJECT_VIEW_MODE),
                     &[],
                 );
                 context

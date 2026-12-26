@@ -11,7 +11,7 @@
 #   1. `C-c w p a` lists the three projects with a rollup each; `/` filters; `RET` opens Alpha, whose
 #      graph lists its tasks. A new project shows its name and "has no tasks yet", never an id.
 #   2. In Alpha: `3` shows the repositories view (`a` adds the three repositories, one problem state
-#      each); Gamma's shows the no-repository line; `2` shows the notes groups.
+#      each), after Alpha's own view showed the no-repository line; `2` shows the notes groups.
 #   3. `project: code` on the row of the missing repository only says why (no new workspace).
 #   4. A change to a task of Alpha is held by the landing check: `2` shows the refused group.
 # Deviations: the echo area has no text surface, so what `project: code` says is read from the log.
@@ -188,9 +188,6 @@ choose beta
 choose "Beta only task"
 wait_for_settled
 wkeys p n
-choose Gamma
-wait_for_settled
-wkeys p h
 choose Gamma
 wait_for_settled
 
