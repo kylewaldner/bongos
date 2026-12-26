@@ -1273,6 +1273,10 @@ impl BufferSearchBar {
         cx: &mut Context<Self>,
     ) {
         self.search_options.toggle(search_option);
+        if search_option.contains(SearchOptions::CASE_SENSITIVE) {
+            // The button is the bar's own: off is smart case, not a caller's insensitive request.
+            self.search_options.remove(SearchOptions::CASE_INSENSITIVE);
+        }
         self.default_options = self.search_options;
         drop(self.update_matches(false, false, window, cx));
         self.adjust_query_regex_language(cx);
@@ -1906,12 +1910,18 @@ impl BufferSearchBar {
     }
 
     /// The query for `text` under the bar's buttons. The case button off is smart case, on is
-    /// case sensitive; the regex and whole word buttons set the other two.
+    /// case sensitive; the regex and whole word buttons set the other two. A caller that asked
+    /// for `CASE_INSENSITIVE` (vim's paths) gets a case insensitive search.
     fn build_query(&self, text: String, cx: &mut App) -> Result<SearchQuery, InvalidPattern> {
         let mut spec = SearchSpec::new(self.search_options.contains(SearchOptions::REGEX));
         spec.string = text;
         spec.case = if self.search_options.contains(SearchOptions::CASE_SENSITIVE) {
             CaseMode::Sensitive
+        } else if self
+            .search_options
+            .contains(SearchOptions::CASE_INSENSITIVE)
+        {
+            CaseMode::Insensitive
         } else {
             CaseMode::Smart
         };
@@ -1971,7 +1981,7 @@ impl BufferSearchBar {
 
 /// Frees a list of matches. A list of millions is freed on a background thread.
 fn drop_matches(matches: AnyVec<dyn Send>, cx: &App) {
-    if matches.len() > 10_000 {
+    if matches.len() > editor::items::MAX_FULLY_HIGHLIGHTED_MATCHES {
         cx.background_spawn(async move { drop(matches) }).detach();
     }
 }
@@ -3822,6 +3832,7 @@ mod tests {
                 include_ignored: false,
                 regex: false,
                 center_on_match: false,
+                style: Default::default(),
             },
             cx,
         );
@@ -3885,6 +3896,7 @@ mod tests {
                 include_ignored: false,
                 regex: false,
                 center_on_match: false,
+                style: Default::default(),
             },
             cx,
         );
@@ -3923,6 +3935,7 @@ mod tests {
                 include_ignored: false,
                 regex: false,
                 center_on_match: false,
+                style: Default::default(),
             },
             cx,
         );
@@ -4107,6 +4120,7 @@ mod tests {
                         include_ignored: Some(search_settings.include_ignored),
                         regex: Some(search_settings.regex),
                         center_on_match: Some(search_settings.center_on_match),
+                        style: None,
                     });
                 });
             });

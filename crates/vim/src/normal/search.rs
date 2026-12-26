@@ -251,9 +251,7 @@ impl Vim {
             if action.backwards {
                 options |= SearchOptions::BACKWARDS;
             }
-            if EditorSettings::get_global(cx).search.case_sensitive {
-                options |= SearchOptions::CASE_SENSITIVE;
-            }
+            options.set_case_sensitive(EditorSettings::get_global(cx).search.case_sensitive);
             search_bar.set_search_options(options, cx);
             true
         });
@@ -461,9 +459,7 @@ impl Vim {
             };
             let search = search_bar.update(cx, |search_bar, cx| {
                 let mut options = SearchOptions::NONE;
-                if case_sensitive {
-                    options |= SearchOptions::CASE_SENSITIVE;
-                }
+                options.set_case_sensitive(case_sensitive);
                 if regex {
                     options |= SearchOptions::REGEX;
                 }
@@ -537,12 +533,11 @@ impl Vim {
                         query = search_bar.query(cx);
                     };
 
-                    let mut options = SearchOptions::REGEX | SearchOptions::CASE_SENSITIVE;
+                    let mut options = SearchOptions::REGEX;
                     if search_bar.should_use_smartcase_search(cx) {
-                        options.set(
-                            SearchOptions::CASE_SENSITIVE,
-                            search_bar.is_contains_uppercase(&query),
-                        );
+                        options.set_case_sensitive(search_bar.is_contains_uppercase(&query));
+                    } else {
+                        options.set_case_sensitive(true);
                     }
 
                     Some(search_bar.search(&query, Some(options), true, window, cx))
@@ -612,19 +607,13 @@ impl Vim {
             };
 
             if let Some(case) = replacement.case_sensitive {
-                options.set(SearchOptions::CASE_SENSITIVE, case)
+                options.set_case_sensitive(case)
             } else if search_bar.should_use_smartcase_search(cx) {
-                options.set(
-                    SearchOptions::CASE_SENSITIVE,
-                    search_bar.is_contains_uppercase(&search),
-                );
+                options.set_case_sensitive(search_bar.is_contains_uppercase(&search));
             } else {
                 // Fallback: no explicit i/I flags and smartcase disabled;
                 // use global editor.search.case_sensitive.
-                options.set(
-                    SearchOptions::CASE_SENSITIVE,
-                    EditorSettings::get_global(cx).search.case_sensitive,
-                )
+                options.set_case_sensitive(EditorSettings::get_global(cx).search.case_sensitive)
             }
 
             // gdefault inverts the behavior of the 'g' flag.
@@ -1605,5 +1594,35 @@ mod test {
                 "Vim search opens with regex mode"
             );
         });
+    }
+
+    #[gpui::test]
+    async fn test_replace_ignore_case_flag(cx: &mut gpui::TestAppContext) {
+        let mut cx = VimTestContext::new(cx, true).await;
+        cx.set_state("ˇfoo Foo FOO", Mode::Normal);
+
+        cx.simulate_keystrokes(": s / F o o / b a r / i");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.assert_state("ˇbar Foo FOO", Mode::Normal);
+
+        cx.set_state("ˇfoo Foo FOO", Mode::Normal);
+        cx.simulate_keystrokes(": s / F o o / b a r / g i");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.assert_state("ˇbar bar bar", Mode::Normal);
+    }
+
+    #[gpui::test]
+    async fn test_search_with_uppercase_is_case_insensitive_by_default(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mut cx = VimTestContext::new(cx, true).await;
+        cx.set_state("ˇone foo two", Mode::Normal);
+
+        cx.simulate_keystrokes("/ F o o");
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.assert_state("one ˇfoo two", Mode::Normal);
     }
 }

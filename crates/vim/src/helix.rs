@@ -688,9 +688,8 @@ impl Vim {
                     search_bar.set_replacement(None, cx);
                     let mut options = SearchOptions::NONE;
                     options |= SearchOptions::REGEX;
-                    if EditorSettings::get_global(cx).search.case_sensitive {
-                        options |= SearchOptions::CASE_SENSITIVE;
-                    }
+                    options
+                        .set_case_sensitive(EditorSettings::get_global(cx).search.case_sensitive);
                     search_bar.set_search_options(options, cx);
                     if let Some(search) = search_bar.set_search_within_selection(
                         Some(FilteredSearchRange::Selection),

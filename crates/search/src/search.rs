@@ -77,6 +77,19 @@ bitflags! {
         const ONE_MATCH_PER_LINE = 1 << SearchOption::OneMatchPerLine as u8;
         /// If set, reverse direction when finding the active match
         const BACKWARDS = 1 << SearchOption::Backwards as u8;
+        /// Asks the buffer search for a case insensitive search even when the query has an
+        /// uppercase letter. Without this and without `CASE_SENSITIVE` the search is smart case.
+        /// Callers that never show the case button (vim's `/`, `*` and `:s`) set it.
+        const CASE_INSENSITIVE = 1 << SearchOption::CaseInsensitive as u8;
+    }
+}
+
+impl SearchOptions {
+    /// Sets the case of the search: `CASE_SENSITIVE` when `case_sensitive`, else
+    /// `CASE_INSENSITIVE`, so the search is never smart case.
+    pub fn set_case_sensitive(&mut self, case_sensitive: bool) {
+        self.set(SearchOptions::CASE_SENSITIVE, case_sensitive);
+        self.set(SearchOptions::CASE_INSENSITIVE, !case_sensitive);
     }
 }
 
@@ -89,6 +102,7 @@ pub enum SearchOption {
     Regex,
     OneMatchPerLine,
     Backwards,
+    CaseInsensitive,
 }
 
 const REPLACE_PLACEHOLDER: &str = "Replace in project…";
@@ -113,6 +127,7 @@ impl SearchOption {
             SearchOption::Regex => "Use Regular Expressions",
             SearchOption::OneMatchPerLine => "One Match Per Line",
             SearchOption::Backwards => "Search Backwards",
+            SearchOption::CaseInsensitive => "Match Case Insensitively",
         }
     }
 
