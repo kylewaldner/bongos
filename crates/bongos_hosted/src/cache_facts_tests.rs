@@ -4,7 +4,7 @@ use bongos_forge::{CacheEntry, FakeForge, ForgeError, RepoInfo, RepoRef, TreeBlo
 use bongos_hosted_model::cache_key;
 use bongos_project_profile_model::format::Cache;
 
-use crate::cache_facts::{FactResult, cache_facts};
+use crate::cache_facts::{FactResult, cache_facts, cache_facts_with};
 use crate::cache_words::{KeyRequest, KeyedCacheRequest, WarmRepository};
 
 const TOKEN: &str = "s3cr3t-repository-token-value";
@@ -26,6 +26,7 @@ fn request() -> KeyRequest {
             ..KeyedCacheRequest::default()
         }],
         quota_bytes: 0,
+        write_roots: None,
     }
 }
 
@@ -148,4 +149,23 @@ fn cache_facts_never_carry_a_token_value() {
         !text.contains(TOKEN) && !text.contains(ACTIONS_TOKEN),
         "{text}"
     );
+}
+
+#[test]
+fn cache_facts_do_not_run_toolchain_commands_and_say_the_key_is_not_known() {
+    let forge = forge(&[("crates/a.rs", "sha-a")]);
+    let mut request = request();
+    request.caches[0].key_toolchain = vec!["rustc --version".into()];
+    let rows = cache_facts(forge.as_ref(), &request, Some(&workflow()), &env());
+    let FactResult::Unavailable(text) = &rows[0].result else {
+        panic!("{rows:?}");
+    };
+    assert!(
+        text.contains("`cargo`") && text.contains("toolchain not run here"),
+        "{text}"
+    );
+    assert!(!text.contains(TOKEN), "{text}");
+    // `cache_facts_with` with no tools is the same.
+    let again = cache_facts_with(forge.as_ref(), &request, Some(&workflow()), &env(), None);
+    assert_eq!(again, rows);
 }

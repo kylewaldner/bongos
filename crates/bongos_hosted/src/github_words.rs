@@ -58,7 +58,7 @@ pub const ENVIRONMENT_NOTE: &str =
     "not checked: bongos does not read the protection rules of an environment";
 
 /// The verbs of the word.
-pub const VERBS: [&str; 15] = [
+pub const VERBS: [&str; 16] = [
     "requirements",
     "status",
     "dispatch",
@@ -72,6 +72,7 @@ pub const VERBS: [&str; 15] = [
     "cache-budget",
     "cache-prune",
     "cache-place",
+    "cache-fit",
     "release",
     "clear-pause",
 ];
@@ -197,6 +198,51 @@ pub struct BudgetStatus {
     pub released: Vec<ReleasedRecord>,
     /// The fan file on disk is not the generated one (see [`fan_file_pending`]).
     pub fan_file_pending: bool,
+    /// The side indexes of the fan requests read that wait for a hosted job.
+    pub sides: Vec<WaitingSide>,
+}
+
+/// A side index of a fan request that waits for a hosted job: `requested` or `retry`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WaitingSide {
+    pub request: String,
+    pub index: u32,
+    /// The side node it runs.
+    pub node: String,
+    /// `requested` or `retry`.
+    pub state: String,
+}
+
+/// The waiting side indexes of the fan requests among `records`, oldest request first.
+pub fn waiting_sides(records: &Records) -> Vec<WaitingSide> {
+    listed_fans(records)
+        .0
+        .iter()
+        .flat_map(|fan| {
+            let request = &fan.request;
+            let items = request.items.len();
+            request
+                .indexes
+                .iter()
+                .enumerate()
+                .skip(items)
+                .filter(|(_, state)| {
+                    matches!(
+                        state,
+                        bongos_hosted_model::fan::IndexState::Requested
+                            | bongos_hosted_model::fan::IndexState::Retry
+                    )
+                })
+                .filter_map(move |(index, state)| {
+                    Some(WaitingSide {
+                        request: fan.id.clone(),
+                        index: u32::try_from(index).ok()?,
+                        node: request.sides.get(index - items)?.clone(),
+                        state: state.to_string(),
+                    })
+                })
+        })
+        .collect()
 }
 
 impl BudgetStatus {
@@ -210,6 +256,7 @@ impl BudgetStatus {
                 .and_then(|stored| PassRecord::parse(&stored.body)),
             released: released_records(records),
             fan_file_pending,
+            sides: waiting_sides(records),
         }
     }
 }
@@ -412,6 +459,10 @@ pub fn answer(
             "github cache-place {}",
             crate::cache_words::CACHE_PLACE_PROCESS
         ))),
+        "cache-fit" => Err(Refusal::refused(format!(
+            "github cache-fit {}",
+            crate::cache_words::CACHE_FIT_PROCESS
+        ))),
         other => Err(Refusal::usage(format!(
             "github {other} is not a verb; try {}",
             VERBS.join(", ")
@@ -562,6 +613,22 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         if !waits.is_empty() {
             doc["fix_waits"] = serde_json::json!(waits);
         }
+        if !loaded.budget.sides.is_empty() {
+            doc["side_waits"] = loaded
+                .budget
+                .sides
+                .iter()
+                .map(|side| {
+                    serde_json::json!({
+                        "request": side.request,
+                        "index": side.index,
+                        "node": side.node,
+                        "state": side.state,
+                    })
+                })
+                .collect::<Vec<_>>()
+                .into();
+        }
         doc["alerts"] = alerts_json(loaded);
         return serde_json::to_string_pretty(&doc).unwrap_or_default();
     }
@@ -628,6 +695,12 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 out.push_str(&format!("ending: {task}: {ending}\n"));
             }
         }
+    }
+    for side in &loaded.budget.sides {
+        out.push_str(&format!(
+            "waits: fan {} side {} (index {}): {}\n",
+            side.request, side.node, side.index, side.state
+        ));
     }
     out.push_str(&format!(
         "limits: provider job {} min, job {} min, no new work after {} min\n",

@@ -183,3 +183,22 @@ fn unreached_nodes_are_pending_while_the_run_is_live() {
     assert!(!Status::Succeeded.dimmed());
     assert_eq!(graph.columns, 3);
 }
+
+#[test]
+fn a_fan_with_side_targets_draws_a_beside_lane() {
+    let text = FAN
+        .replace(
+            "to = \"work\"",
+            "to = \"work\", spread = true, beside = [\"perf\"]",
+        )
+        .replace(
+            "[nodes.gather]",
+            "[nodes.perf]\nkind = \"agent\"\noutput = { summary = { type = \"text\" } }\nroutes = [{ to = \"gather\" }]\n\n[nodes.gather]",
+        );
+    let definition = parse(&text).unwrap();
+    let graph = layout(&definition, &RunState::default());
+    let text = graph.text();
+    assert!(text.contains("plan -> work (each items)"), "{text}");
+    assert!(text.contains("plan -> perf (beside)"), "{text}");
+    assert!(text.contains("perf -> gather"), "{text}");
+}

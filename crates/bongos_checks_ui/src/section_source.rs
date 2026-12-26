@@ -6,10 +6,11 @@ use std::rc::Rc;
 
 use bongos_checks_model::{Tone, source_rows};
 use bongos_work::{SectionRow, SectionTone, TaskSection, TaskSectionSource, TaskSectionsRegistry};
-use gpui::{App, Window};
+use gpui::{App, Subscription, Window};
 use settings::{Settings as _, SettingsStore};
 
 use crate::actions::open_output_of;
+use crate::tree_watch::{TreeWatches, watch_tree};
 use bongos_checks::TaskChecksSettings;
 use bongos_checks::engine::{ChecksEngine, ChecksEvent};
 
@@ -56,7 +57,10 @@ pub(crate) fn summary_line(header: &str) -> String {
     format!("Checks: {header}")
 }
 
-struct ChecksSectionSource;
+#[derive(Default)]
+struct ChecksSectionSource {
+    watches: TreeWatches,
+}
 
 impl TaskSectionSource for ChecksSectionSource {
     fn section(&self, task_id: &str, show_sources: bool, cx: &App) -> Option<TaskSection> {
@@ -81,6 +85,37 @@ impl TaskSectionSource for ChecksSectionSource {
         Some(summary_line(&status.section.header))
     }
 
+    /// Computes the task's keys again now, and again after each edit of its tree while a tab
+    /// shows it.
+    fn shown(&self, task_id: &str, cx: &mut App) -> Option<Subscription> {
+        if !TaskChecksSettings::get_global(cx).enabled {
+            return None;
+        }
+        let engine = ChecksEngine::global(cx)?;
+        engine.update(cx, |engine, cx| {
+            engine.refresh_current(task_id, cx).detach()
+        });
+        let fs = <dyn fs::Fs>::try_global(cx)?;
+        let tree = {
+            let engine = engine.read(cx);
+            let task = engine.task(task_id, cx)?;
+            engine.task_tree(&task, cx)?.path
+        };
+        let debounce = std::time::Duration::from_millis(u64::from(
+            TaskChecksSettings::get_global(cx).tree_key_debounce_ms,
+        ));
+        let id = task_id.to_string();
+        Some(self.watches.hold(task_id, || {
+            let engine = engine.downgrade();
+            let refresh = move |cx: &mut gpui::AsyncApp| {
+                engine
+                    .update(cx, |engine, cx| engine.refresh_current(&id, cx).detach())
+                    .ok();
+            };
+            watch_tree(fs, tree, debounce, refresh, cx)
+        }))
+    }
+
     fn activate(&self, task_id: &str, row_id: &str, window: &mut Window, cx: &mut App) {
         // The rows of the sources view and of dropped checks name no check to open.
         if row_id.starts_with("source/") || row_id.starts_with("dropped/") {
@@ -102,7 +137,12 @@ impl TaskSectionSource for ChecksSectionSource {
 /// Registers the source, tells the details tabs when the checks change, and again when the
 /// setting does. The source answers nothing while `task_checks.enabled` is false.
 pub(crate) fn init(engine: &gpui::Entity<ChecksEngine>, cx: &mut App) {
-    TaskSectionsRegistry::add_source(SOURCE_NAME, ORDER, Rc::new(ChecksSectionSource), cx);
+    TaskSectionsRegistry::add_source(
+        SOURCE_NAME,
+        ORDER,
+        Rc::new(ChecksSectionSource::default()),
+        cx,
+    );
     // An event can come from inside an update of the Work store, which the notification
     // touches too, so it goes out after the current update.
     cx.subscribe(engine, |_, _: &ChecksEvent, cx| {

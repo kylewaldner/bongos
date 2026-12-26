@@ -63,6 +63,11 @@ pub trait TaskSectionSource: 'static {
     fn summary(&self, task_id: &str, cx: &App) -> Option<String>;
     /// RET on the row `row_id` of this source's section.
     fn activate(&self, task_id: &str, row_id: &str, window: &mut Window, cx: &mut App);
+    /// A details tab started showing `task_id`. What the source keeps up to date for it lasts
+    /// until the tab drops the returned subscription, when it closes.
+    fn shown(&self, _task_id: &str, _cx: &mut App) -> Option<Subscription> {
+        None
+    }
 }
 
 #[derive(Default)]
@@ -342,12 +347,14 @@ pub struct TaskDetailView {
     focus_handle: FocusHandle,
     scroll_handle: UniformListScrollHandle,
     _subscriptions: Vec<Subscription>,
+    /// What each source returned when told the view shows the task, by source name.
+    shown: Vec<(String, Option<Subscription>)>,
 }
 
 impl EventEmitter<()> for TaskDetailView {}
 
 impl TaskDetailView {
-    fn new(task_id: String, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(task_id: String, cx: &mut Context<Self>) -> Self {
         let mut subscriptions = Vec::new();
         if let Some(store) = WorkStore::global(cx) {
             subscriptions
@@ -362,6 +369,7 @@ impl TaskDetailView {
             focus_handle: cx.focus_handle(),
             scroll_handle: UniformListScrollHandle::new(),
             _subscriptions: subscriptions,
+            shown: Vec::new(),
         };
         this.rebuild(cx);
         this
@@ -385,6 +393,7 @@ impl TaskDetailView {
 
     /// Reads the store and the sources again, keeping the selection when its line is still there.
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
+        self.tell_shown(cx);
         let kept = self.selected_line().map(|line| line.kind.clone());
         let app: &App = cx;
         let built = WorkStore::global(app)
@@ -413,6 +422,20 @@ impl TaskDetailView {
             .or_else(|| self.lines.iter().position(DetailLine::selectable));
         self.scroll_to_selected();
         cx.notify();
+    }
+
+    /// Tells each source added since the last rebuild that the view shows the task, and drops
+    /// what a removed source returned.
+    fn tell_shown(&mut self, cx: &mut App) {
+        let sources = TaskSectionsRegistry::sources(cx);
+        self.shown
+            .retain(|(name, _)| sources.iter().any(|(source, _)| source == name));
+        for (name, source) in sources {
+            if !self.shown.iter().any(|(shown, _)| *shown == name) {
+                let held = source.shown(&self.task_id, cx);
+                self.shown.push((name, held));
+            }
+        }
     }
 
     fn focus_section(&mut self, focus: &SectionFocus) {

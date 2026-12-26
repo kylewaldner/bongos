@@ -313,6 +313,17 @@ impl FlakyOutcome {
     /// The short note for a passing run, such as `pass, 3 flaky (2 rerun and passed, 1 first
     /// time)`. Empty when no test was flaky.
     pub fn note(&self) -> String {
+        self.note_worded("first time")
+    }
+
+    /// [`Self::note`] for a cleared slice of a parameterized run, whose first-time flakes are
+    /// filed as a whole run's are: such as `pass, 1 flaky (first-time flake, filed)`.
+    pub fn slice_note(&self) -> String {
+        self.note_worded("first-time flake, filed")
+    }
+
+    /// The note, with `first_time` naming the first-time flakes.
+    fn note_worded(&self, first_time: &str) -> String {
         let count = |wanted: fn(&TestVerdict) -> bool| {
             self.tests
                 .iter()
@@ -328,7 +339,7 @@ impl FlakyOutcome {
         }
         let kinds: Vec<(usize, &str)> = [
             (rerun, "rerun and passed"),
-            (first, "first time"),
+            (first, first_time),
             (not_rerun, "not rerun"),
         ]
         .into_iter()
@@ -654,4 +665,93 @@ pub fn classify(input: ClassifyInput) -> FlakyOutcome {
         tests,
         skipped: None,
     }
+}
+
+/// The slice of a project run a sighting was seen in: the fan a re-cut slice belongs to and the
+/// test key the slice held.
+///
+/// `fan` is the sighting's `StartedBy::Run.node_key` (`node#pass`, with one `[fan=index]` per fan
+/// level before the `#`, as in `review[plan=0][items=2]#1`) with its branch part dropped, so
+/// `review#1`: the bare node key every slice of one fan shares.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SliceOf {
+    pub fan: String,
+    pub key: String,
+}
+
+/// The node key `node_key` (as [`SliceOf`] describes) without its branch part, and whether it had
+/// one.
+pub fn bare_node_key(node_key: &str) -> (String, bool) {
+    match (node_key.find('['), node_key.rfind('#')) {
+        (Some(open), Some(pass)) if open < pass => {
+            (format!("{}{}", &node_key[..open], &node_key[pass..]), true)
+        }
+        _ => (node_key.to_string(), false),
+    }
+}
+
+/// The project runs a fix item's test is watched through: the runs after `since` that pass the
+/// test again, counted toward closing the item.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WatchRow {
+    /// The fix queue item the watch closes.
+    pub item: String,
+    /// The attempts of the item when the watch started.
+    pub attempts: u32,
+    pub check: String,
+    /// `Some` for a watch of slices of a fan, `None` for one of whole runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<SliceOf>,
+    /// The id of the newest record when the watch started; only later records count.
+    pub since: String,
+    /// The ids of the records that counted.
+    #[serde(default)]
+    pub passes: Vec<String>,
+}
+
+/// Whether `record` counts as one pass of `key` toward `watch`: a finished-for-this-test pass of a
+/// record [`watch_result`] matches.
+pub fn watch_pass(watch: &WatchRow, record: &EvidenceRecord, key: &str) -> bool {
+    watch_result(watch, record, key) == Some(RerunResult::Pass)
+}
+
+/// What `record` showed for `key` when `watch` watches it, `None` when it does not: a project run
+/// after `since`, of the same check on the tip tree, not a flaky rerun; for a slice watch a slice
+/// of the same fan that holds `key` (its other items are free), for a whole-run watch a whole run.
+pub fn watch_result(watch: &WatchRow, record: &EvidenceRecord, key: &str) -> Option<RerunResult> {
+    if record.project_run.is_none()
+        || record.id.as_str() <= watch.since.as_str()
+        || record.check != watch.check
+        || record.tree != crate::evidence::TreeKind::Tip
+    {
+        return None;
+    }
+    if record
+        .variant
+        .params
+        .as_ref()
+        .is_some_and(|params| params.flaky_rerun)
+    {
+        return None;
+    }
+    let slice = match &record.started_by {
+        crate::evidence::StartedBy::Run { node_key, .. } => {
+            let (fan, sliced) = bare_node_key(node_key);
+            sliced.then_some(fan)
+        }
+        _ => None,
+    };
+    let fits = match (&watch.slice, slice) {
+        (Some(want), Some(fan)) => {
+            want.fan == fan
+                && record
+                    .variant
+                    .params
+                    .as_ref()
+                    .is_some_and(|params| params.items.iter().any(|item| item == key))
+        }
+        (None, None) => true,
+        _ => false,
+    };
+    fits.then(|| RerunResult::of(record, key))
 }

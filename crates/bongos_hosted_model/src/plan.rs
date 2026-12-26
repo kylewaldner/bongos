@@ -184,6 +184,12 @@ pub struct KeyedCache {
     pub keep: Option<u32>,
     /// Which of the run's cache budget the cache takes.
     pub budget: CacheBudget,
+    /// The commands whose output enters the key (`key_toolchain`); read only under the cache
+    /// limits setting ([`HostedPlan::cache_limits`]).
+    pub key_toolchain: Vec<String>,
+    /// The most bytes the cache may take (`max_bytes`), when declared; read only under the cache
+    /// limits setting.
+    pub max_bytes: Option<u64>,
 }
 
 /// A profile's `[warm]` run: a scheduled job that keeps its keyed caches warm.
@@ -246,6 +252,9 @@ pub struct HostedPlan {
     /// Whether the hosted setup is kept warm (`github_lanes.warm_setup`); [`HostedPlan::build`]
     /// leaves it off, since the setting is read by the caller.
     pub warm_setup: bool,
+    /// Whether the cache limits apply (`github_lanes.cache_limits`); [`HostedPlan::build`] leaves
+    /// it off, since the setting is read by the caller.
+    pub cache_limits: bool,
 }
 
 /// A reason a plan cannot be built.
@@ -644,7 +653,14 @@ impl HostedPlan {
                 .collect(),
             push_branches: Vec::new(),
             warm_setup: false,
+            cache_limits: false,
         })
+    }
+
+    /// This plan with the cache limits switch set (`github_lanes.cache_limits`).
+    pub fn with_cache_limits(mut self, cache_limits: bool) -> Self {
+        self.cache_limits = cache_limits;
+        self
     }
 
     /// This plan with the warm setup switch set (`github_lanes.warm_setup`).
@@ -992,6 +1008,8 @@ fn plan_caches(profiles: &[Profile], kinds: &[PlanKind]) -> Vec<PlanCache> {
                     writer: cache.writer.clone(),
                     keep: cache.keep,
                     budget: cache.effective_budget(),
+                    key_toolchain: cache.key_toolchain.clone(),
+                    max_bytes: cache.max_bytes,
                 }),
             });
         }
@@ -1650,6 +1668,8 @@ FLAVOR = "fast"
                 writer: Some("implement".into()),
                 keep: Some(3),
                 budget: CacheBudget::Last,
+                key_toolchain: Vec::new(),
+                max_bytes: None,
             })
         );
         assert_eq!(plan.caches[1].keyed, None);
