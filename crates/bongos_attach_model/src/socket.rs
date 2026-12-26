@@ -2,7 +2,7 @@ use std::os::unix::fs::FileTypeExt;
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 
-use bongos_mcp_model::SocketDirInputs;
+pub use bongos_mcp_model::SocketDirInputs;
 use bongos_mcp_model::bridge::{Discovery, TokenSource};
 
 /// How the attach bridge finds the app: the single live `attach-<pid>.sock` and the
@@ -46,4 +46,24 @@ pub fn live_attach_socket(inputs: &SocketDirInputs, pid: i32) -> Option<PathBuf>
             std::fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_socket())
                 && UnixStream::connect(path).is_ok()
         })
+}
+
+/// What a launch made with attach on does when another process is already the instance.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunningInstance {
+    /// The instance listens on its own attach socket: hand this launch to it.
+    HandOff,
+    /// The instance is not attachable: refuse with [`crate::NOT_ATTACHABLE_RUNNING`] and send it
+    /// nothing.
+    Refuse,
+}
+
+/// Decides [`RunningInstance`] from the pid the instance wrote into its lock file (`None` when
+/// there is none) and the socket directories of `inputs`. Only that pid's own live attach socket
+/// counts; another process's attach socket, or a stale one, does not.
+pub fn running_instance(holder_pid: Option<i32>, inputs: &SocketDirInputs) -> RunningInstance {
+    match holder_pid {
+        Some(pid) if live_attach_socket(inputs, pid).is_some() => RunningInstance::HandOff,
+        _ => RunningInstance::Refuse,
+    }
 }
