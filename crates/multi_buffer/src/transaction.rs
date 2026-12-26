@@ -432,6 +432,42 @@ impl MultiBuffer {
         }
     }
 
+    /// The transactions of `ids` still applied, in their order: those on the undo view. An id
+    /// undone (on the redo view or an undone branch) or no longer in the history is left out.
+    pub fn applied_transactions(&self, ids: &[TransactionId], cx: &App) -> Vec<TransactionId> {
+        if let Some(buffer) = self.as_singleton() {
+            let tree = buffer.read(cx).undo_tree();
+            let mut wanted = ids.iter().copied().collect::<collections::HashSet<_>>();
+            let mut applied = collections::HashSet::default();
+            let mut node = tree.current();
+            while !wanted.is_empty()
+                && let Some(id) = node.transaction_id()
+            {
+                if wanted.remove(&id) {
+                    applied.insert(id);
+                }
+                let Some(parent) = tree.parent(node) else {
+                    break;
+                };
+                node = parent;
+            }
+            ids.iter()
+                .copied()
+                .filter(|id| applied.contains(id))
+                .collect()
+        } else {
+            ids.iter()
+                .copied()
+                .filter(|&id| {
+                    self.history
+                        .undo_stack
+                        .iter()
+                        .any(|transaction| transaction.id == id)
+                })
+                .collect()
+        }
+    }
+
     pub fn finalize_last_transaction(&mut self, cx: &mut Context<Self>) {
         self.history.finalize_last_transaction();
         for BufferState { buffer, .. } in self.buffers.values() {

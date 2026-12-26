@@ -1101,6 +1101,7 @@ fn main() {
         bongos_undo_tree::init(cx);
         bongos_isearch::init(cx);
         bongos_query_replace::init(cx);
+        bongos_search_face::init(cx);
         bongos_server::init(cx);
         // Before any window opens, so no buffer of this run can overwrite one of the files.
         let recovery_leftovers = bongos_server::set_aside_leftovers(took_instance_lock, cx);

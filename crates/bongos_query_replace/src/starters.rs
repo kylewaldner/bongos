@@ -9,12 +9,13 @@ use std::ops::Range;
 
 use bongos_emacs::mark::push_mark;
 use bongos_emacs::region;
-use bongos_isearch::engine::{Cancel, build_query};
-use bongos_isearch_model::{CaseMode, SearchSpec, compile};
+use bongos_isearch::seams::{Face, ReplaceRequest, SearchRequest, face, hand_over};
+use bongos_isearch_model::{CaseMode, Direction, SearchSpec, compile};
 use bongos_query_replace_model::case::preserves_case;
 use bongos_query_replace_model::session::{Effect, Session};
 use bongos_query_replace_model::template;
 use bongos_query_replace_model::text::end_message;
+use bongos_search_backend::{Cancel, build_query};
 use editor::{Editor, SelectionEffects};
 use gpui::{Action, App, Entity, WeakEntity, Window};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
@@ -22,7 +23,7 @@ use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
 use crate::actions::{QueryReplace, QueryReplaceRegexp, ReplaceRegexp, ReplaceString};
 use crate::edits::READ_ONLY;
 use crate::engine;
-use crate::prompts::{self, Answer, Mode};
+use crate::prompts::{self, Answer, Mode, seed};
 use crate::session::{BatchRequest, InteractiveRequest, batch_running, open, run_batch};
 
 /// Registers the starters on every editor.
@@ -88,6 +89,19 @@ pub fn start(editor: &Entity<Editor>, mode: Mode, window: &mut Window, cx: &mut 
         return;
     };
     if !can_start(editor, window, cx) {
+        return;
+    }
+    if mode.interactive && face(cx) == Face::Interactive {
+        let (from, scope) = editor.update(cx, |editor, cx| {
+            (seed(editor, cx), lines_region(editor, cx))
+        });
+        let request = SearchRequest {
+            direction: Direction::Forward,
+            regexp: mode.regexp,
+            case: CaseMode::Smart,
+            replace: Some(ReplaceRequest { from, scope }),
+        };
+        hand_over(editor, request, window, cx);
         return;
     }
     let origin = editor.update(cx, |editor, cx| collapse(editor, window, cx));
@@ -181,6 +195,20 @@ pub(crate) fn can_start(editor: &Entity<Editor>, window: &mut Window, cx: &mut A
         return false;
     }
     !batch_running(editor.read(cx))
+}
+
+/// The primary region when it spans lines, which bounds a replace, without touching the selection.
+fn lines_region(editor: &mut Editor, cx: &mut gpui::Context<Editor>) -> Option<Range<Anchor>> {
+    let display = editor.display_snapshot(cx);
+    let newest = editor.selections.newest::<MultiBufferOffset>(&display);
+    let active = region::is_active(editor, &newest, cx) && newest.start != newest.end;
+    let snapshot = editor.buffer().read(cx).snapshot(cx);
+    let spans_lines = active
+        && snapshot
+            .text_for_range(newest.start..newest.end)
+            .any(|chunk| chunk.contains('\n'));
+    let primary = editor.selections.newest_anchor().clone();
+    spans_lines.then(|| primary.start..primary.end)
 }
 
 /// Keeps only the primary cursor, with its region, and turns mark mode off (the mark push needs

@@ -6,9 +6,9 @@
 //! line context, and never in deleted diff hunks. Offsets in a [`Found`] are multibuffer offsets
 //! on the snapshot searched.
 
-use bongos_isearch::engine::{Cancel, FindOutcome, find_outcome, forward_candidates, is_multiline};
 use bongos_isearch_model::{Direction, window};
 use bongos_query_replace_model::session::{Found, Resume, Session, continuation};
+use bongos_search_backend::{Cancel, FindOutcome, find, forward_candidates, is_multiline};
 use fancy_regex::Captures;
 use language::{BufferSnapshot, Point};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
@@ -196,7 +196,7 @@ fn first_match(
 ) -> FindOutcome {
     let len = snapshot.len();
     if from < len {
-        return find_outcome(snapshot, query, from, Direction::Forward, false, cancel);
+        return find(snapshot, query, from, Direction::Forward, false, cancel);
     }
     if cancel.is_canceled() {
         return FindOutcome::Canceled;
