@@ -60,6 +60,7 @@ pub struct CaptureStore {
     retained_bytes: usize,
     next_id: u64,
     prompt_seen: bool,
+    streams_separable: bool,
 }
 
 impl CaptureStore {
@@ -77,6 +78,7 @@ impl CaptureStore {
             retained_bytes: 0,
             next_id: 1,
             prompt_seen: false,
+            streams_separable: true,
         }
     }
 
@@ -135,6 +137,13 @@ impl CaptureStore {
             }
             None => false,
         }
+    }
+
+    /// Sets whether records opened from now on can have their streams told
+    /// apart (true for a new store). A terminal without a separate standard
+    /// error stream sets false, so every record it opens is not separable.
+    pub fn set_streams_separable(&mut self, separable: bool) {
+        self.streams_separable = separable;
     }
 
     /// The records, oldest first.
@@ -197,12 +206,11 @@ impl CaptureStore {
     fn open_record(&mut self, command: String, directory: std::path::PathBuf) {
         let id = self.next_id;
         self.next_id += 1;
-        self.records.push_back(CommandRecord::open(
-            id,
-            command,
-            directory,
-            self.clock.now(),
-        ));
+        let mut record = CommandRecord::open(id, command, directory, self.clock.now());
+        if !self.streams_separable {
+            record.set_separable(false);
+        }
+        self.records.push_back(record);
         while self.records.len() > self.limits.max_records {
             self.drop_oldest();
         }
