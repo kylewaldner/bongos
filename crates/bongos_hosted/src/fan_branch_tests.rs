@@ -1475,6 +1475,7 @@ fn with_no_scrub_a_branch_with_files_is_unavailable() {
     assert_eq!(result.unavailable.as_deref(), Some(UNSCRUBBED));
     assert!(result.files.is_empty());
     assert!(!names(&fake).iter().any(|name| name.contains("-file-")));
+    assert!(fake.branch_runs.borrow().is_empty(), "the agent ran");
 }
 
 #[test]

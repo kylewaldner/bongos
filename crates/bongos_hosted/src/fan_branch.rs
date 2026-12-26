@@ -47,6 +47,7 @@ use serde_json::Value;
 use crate::dispatch::{PassWrite, Records};
 use crate::fan::FanStore;
 use crate::scrub::Scrub;
+use bongos_workflow_model::branch_files::size_text;
 
 /// The answer of a program or checks branch when the job has no scrub for what it would report.
 pub const UNSCRUBBED: &str = "evidence cannot be scrubbed";
@@ -390,6 +391,15 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
             return finish(host, job, result);
         }
     };
+    // An agent node with declared files and no scrub could not bring them back: refuse before
+    // the agent runs and is paid for.
+    if kind == BranchKind::Agent && context.scrub.is_none() && !host.file_decls(&node).is_empty() {
+        let result = FanResult {
+            unavailable: Some(UNSCRUBBED.to_string()),
+            ..empty_result(id, index, round)
+        };
+        return finish(host, job, result);
+    }
     let (env, _) = branch_env(
         context.settings,
         context.repositories,
@@ -496,12 +506,11 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
                             failure = Some(Failure {
                                 reason: FailureReason::OutputFileInvalid.label().to_string(),
                                 detail: format!(
-                                    "{}: {}: {} is {} bytes after the scrub, above max_bytes \
-                                     {limit}",
+                                    "{}: {}: {} is {} after the scrub, above max_bytes {limit}",
                                     run.node,
                                     file.name,
                                     file.path,
-                                    scrubbed.len()
+                                    size_text(scrubbed.len() as u64)
                                 ),
                             });
                             break;
