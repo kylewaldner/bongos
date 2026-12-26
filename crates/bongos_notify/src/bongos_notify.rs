@@ -3,7 +3,7 @@
 //! executor. A process with windows attached (an engine host) forwards instead, and each window
 //! applies its own focus rule to what it receives.
 
-mod settings;
+mod notification_settings;
 mod sinks;
 
 use std::collections::HashMap;
@@ -16,10 +16,10 @@ use bongos_notify_model::{BURST_WINDOW, Burst, Decision, Dedupe, Policy, decide}
 pub use bongos_notify_model::{
     Clock, Event, Notification, NotificationSink, Presence, Source, Target, Undelivered,
 };
-use gpui::{App, Global, Task, actions};
+use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task, actions};
 use settings::Settings as _;
 
-pub use crate::settings::NotificationSettings;
+pub use crate::notification_settings::NotificationSettings;
 
 actions!(
     notifications,
