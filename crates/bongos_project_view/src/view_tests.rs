@@ -972,3 +972,232 @@ async fn open_from_picker_carries_the_pickers_text_into_the_list_filter(cx: &mut
     );
     assert_eq!(list_text(&list, cx), "Beta  0/0");
 }
+
+/// A store that is on, once its own first load (of an empty root) is done, so the trees tests
+/// publish are not replaced by it.
+fn init_loaded(cx: &mut TestAppContext) -> Entity<WorkStore> {
+    let store = init_with(cx, true);
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| store.read(cx).snapshot().is_some()),
+        "the first load is done"
+    );
+    store
+}
+
+/// A project whose top task has the id `top-<slug>`.
+fn top_project(slug: &str, title: &str) -> Project {
+    let mut project = named_project(slug, title, &["one"]);
+    fixtures::file_mut(&mut project.task).id = format!("top-{slug}");
+    project
+}
+
+/// A window as the app opens one: a multi-workspace holding one workspace with no folder.
+async fn open_multi(
+    cx: &mut TestAppContext,
+) -> (
+    gpui::WindowHandle<workspace::MultiWorkspace>,
+    AnyWindowHandle,
+    Entity<Workspace>,
+) {
+    let project = WorkspaceProject::test(FakeFs::new(cx.executor()), None, cx).await;
+    let multi =
+        cx.add_window(|window, cx| workspace::MultiWorkspace::test_new(project, window, cx));
+    let workspace = multi
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .expect("the window holds a workspace");
+    (multi, multi.into(), workspace)
+}
+
+fn workspace_count(
+    multi: gpui::WindowHandle<workspace::MultiWorkspace>,
+    cx: &TestAppContext,
+) -> usize {
+    multi
+        .read_with(cx, |multi, _| multi.workspaces().count())
+        .expect("the window is open")
+}
+
+fn root_count(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> usize {
+    cx.update(|cx| workspace.read(cx).root_paths(cx).len())
+}
+
+/// Dispatches `action` from the active pane of `workspace`.
+fn dispatch_from_pane(
+    action: Box<dyn gpui::Action>,
+    workspace: &Entity<Workspace>,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) {
+    cx.update_window(window, |_, window, cx| {
+        let focus = workspace.read(cx).active_pane().read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.dispatch_action(action, cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+}
+
+fn focus_task_in(
+    id: &str,
+    workspace: &Entity<Workspace>,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) {
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            bongos_work::focus_task(id, workspace, window, cx)
+        })
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+}
+
+fn has_work_toast(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| {
+        workspace.read(cx).notification_ids().contains(
+            &workspace::notifications::NotificationId::unique::<bongos_work::WorkToast>(),
+        )
+    })
+}
+
+#[gpui::test]
+async fn project_focus_is_the_open_picker_and_lands_on_the_view(cx: &mut TestAppContext) {
+    let store = init_loaded(cx);
+    cx.update(bongos_minibuffer::init);
+    publish(
+        &store,
+        vec![top_project("alpha", "Alpha"), top_project("beta", "Beta")],
+        cx,
+    );
+    let (multi, window, workspace) = open_multi(cx).await;
+    dispatch_from_pane(
+        Box::new(bongos_work::project::Focus),
+        &workspace,
+        window,
+        cx,
+    );
+    let handle = cx
+        .update(|cx| crate::list::open_picker_handle(cx))
+        .expect("project: focus opens the project: open picker");
+    assert!(handle.is_open());
+    cx.update_window(window, |_, window, cx| handle.set_input("beta", window, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        let confirm = cx
+            .build_action("minibuffer::Confirm", None)
+            .expect("the confirm action exists");
+        window.dispatch_action(confirm, cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(active_project_slug(&workspace, cx).as_deref(), Some("beta"));
+    assert_eq!(workspace_count(multi, cx), 1, "no workspace opened");
+    assert_eq!(root_count(&workspace, cx), 0, "no folder opened");
+}
+
+#[gpui::test]
+async fn focusing_a_project_top_shows_its_view_and_opens_no_workspace(cx: &mut TestAppContext) {
+    let store = init_loaded(cx);
+    publish(&store, vec![top_project("alpha", "Alpha")], cx);
+    let (multi, window, workspace) = open_multi(cx).await;
+    focus_task_in("top-alpha", &workspace, window, cx);
+    assert_eq!(
+        active_project_slug(&workspace, cx).as_deref(),
+        Some("alpha")
+    );
+    assert_eq!(rows("Alpha", cx), 1);
+    assert_eq!(workspace_count(multi, cx), 1, "no workspace opened");
+    assert_eq!(
+        root_count(&workspace, cx),
+        0,
+        "the bare project directory never opens"
+    );
+    assert!(!has_work_toast(&workspace, cx), "nothing went wrong");
+}
+
+#[gpui::test]
+async fn focusing_a_project_top_from_two_windows_shows_the_one_buffer_in_each(
+    cx: &mut TestAppContext,
+) {
+    let store = init_loaded(cx);
+    publish(&store, vec![top_project("alpha", "Alpha")], cx);
+    let (one, one_window, one_workspace) = open_multi(cx).await;
+    let (two, two_window, two_workspace) = open_multi(cx).await;
+    focus_task_in("top-alpha", &one_workspace, one_window, cx);
+    focus_task_in("top-alpha", &two_workspace, two_window, cx);
+    let view_of = |workspace: &Entity<Workspace>, cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let item = workspace.read(cx).active_item(cx).expect("an active item");
+            project_view_of(&*item, cx).expect("the project view is active")
+        })
+    };
+    let first = view_of(&one_workspace, cx);
+    let second = view_of(&two_workspace, cx);
+    assert_ne!(
+        first.entity_id(),
+        second.entity_id(),
+        "a view in each window"
+    );
+    let (first_model, second_model) = cx.update(|cx| {
+        (
+            first.read(cx).model().entity_id(),
+            second.read(cx).model().entity_id(),
+        )
+    });
+    assert_eq!(first_model, second_model, "one buffer behind both");
+    assert_eq!(rows("Alpha", cx), 1);
+    assert_eq!(workspace_count(one, cx), 1);
+    assert_eq!(workspace_count(two, cx), 1);
+}
+
+#[gpui::test]
+async fn project_focus_with_no_projects_says_so_and_opens_nothing(cx: &mut TestAppContext) {
+    let store = init_loaded(cx);
+    cx.update(bongos_minibuffer::init);
+    let messages = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let messages = messages.clone();
+        cx.default_global::<MinibufferRouting>()
+            .set_message_hook(Some(Rc::new(move |_, _, text, _| {
+                messages.borrow_mut().push(text.to_string());
+                true
+            })));
+    });
+    publish(&store, Vec::new(), cx);
+    let (multi, window, workspace) = open_multi(cx).await;
+    dispatch_from_pane(
+        Box::new(bongos_work::project::Focus),
+        &workspace,
+        window,
+        cx,
+    );
+    assert!(
+        cx.update(|cx| crate::list::open_picker_handle(cx))
+            .is_none()
+    );
+    assert_eq!(*messages.borrow(), [crate::list::NO_OPEN_PROJECTS]);
+    assert_eq!(workspace_count(multi, cx), 1);
+    assert!(cx.update(|cx| workspace.read(cx).active_item(cx)).is_none());
+}
+
+#[gpui::test]
+async fn project_focus_without_a_loaded_tree_says_why(cx: &mut TestAppContext) {
+    // The store is off and has no snapshot: the toast every work command shows.
+    init_test(cx);
+    cx.update(bongos_minibuffer::init);
+    let (multi, window, workspace) = open_multi(cx).await;
+    dispatch_from_pane(
+        Box::new(bongos_work::project::Focus),
+        &workspace,
+        window,
+        cx,
+    );
+    assert!(
+        cx.update(|cx| crate::list::open_picker_handle(cx))
+            .is_none()
+    );
+    assert!(has_work_toast(&workspace, cx));
+    assert_eq!(workspace_count(multi, cx), 1);
+}
