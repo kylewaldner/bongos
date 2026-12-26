@@ -79,7 +79,10 @@ fn the_default_routes_include_the_quick_project_search_names() {
         "project_search_directory",
     ] {
         assert!(DEFAULT_ROUTES.contains(&name), "{name}");
-        assert!(settings::ui_meta::MINIBUFFER_ROUTES.contains(&name), "{name}");
+        assert!(
+            settings::ui_meta::MINIBUFFER_ROUTES.contains(&name),
+            "{name}"
+        );
     }
 }
 
