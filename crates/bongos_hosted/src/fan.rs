@@ -522,6 +522,7 @@ impl<'a> Driver<'a> {
             run_branch: spec.run_branch,
             base_branch: spec.base_branch,
             frozen: spec.frozen,
+            files: Default::default(),
         };
         let id = new.id();
         if let Err(error) = self.git.push_create(&head_ref(&id), &new.head) {
