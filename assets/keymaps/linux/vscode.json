@@ -13,4 +13,11 @@
       "ctrl-k ctrl-h": "help::DescribeMode",
     },
   },
+  {
+    // list-buffers, next to the Emacs `C-x C-b`. The Editor row outranks the default blame hover.
+    "context": "Workspace || Editor",
+    "bindings": {
+      "ctrl-k ctrl-b": "buffer_list::Open",
+    },
+  },
 ]

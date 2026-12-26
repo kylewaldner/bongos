@@ -851,6 +851,7 @@ fn only_vscode_base_bindings(keymap: &[KeyBinding]) -> bool {
                         | "recent_projects::ToggleActionsMenu"
                         | "keymap_editor::OpenCreateKeybindingModal"
                         | "help::DescribeMode"
+                        | "buffer_list::Open"
                 )
         })
 }

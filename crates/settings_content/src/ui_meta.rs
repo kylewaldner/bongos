@@ -102,7 +102,6 @@ impl ChoicesFrom {
 pub const MINIBUFFER_ROUTES: &[&str] = &[
     "command_palette",
     "file_finder",
-    "tab_switcher",
     "work",
     "messages",
     "key_hint",
@@ -149,4 +148,6 @@ pub const MINIBUFFER_ROUTES: &[&str] = &[
     "setup_repository_path",
     "project_open",
     "projects_list_filter",
+    "buffer_list_filter",
+    "buffer_list_choose",
 ];

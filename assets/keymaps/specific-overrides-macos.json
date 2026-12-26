@@ -187,6 +187,7 @@
     "context": "NavSwitcher > Editor",
     "bindings": {
       "ctrl-k": "navigation::KillBuffer",
+      "ctrl-c ctrl-b": "buffer_list::OpenFromSwitcher",
     },
   },
   // The `project: open` picker (the `ProjectOpen` context of its session): closes it and shows the
@@ -240,6 +241,30 @@
       "shift-u": "projects_list::Unarchive",
       "a": "projects_list::ToggleArchived",
       "/": "projects_list::Filter",
+    },
+  },
+  {
+    "context": "BufferList",
+    "bindings": {
+      "enter": "buffer_list::Visit",
+      "o": "buffer_list::VisitOtherWindow",
+      "d": "buffer_list::MarkKill",
+      "s": "buffer_list::MarkSave",
+      "u": "buffer_list::Unmark",
+      "x": "buffer_list::Execute",
+      "n": "buffer_list::Next",
+      "down": "buffer_list::Next",
+      "p": "buffer_list::Previous",
+      "up": "buffer_list::Previous",
+      "tab": "buffer_list::ToggleFold",
+      "g": "buffer_list::Refresh",
+      ",": "buffer_list::CycleSort",
+      "f m": "buffer_list::FilterMode",
+      "f p": "buffer_list::FilterProject",
+      "f s": "buffer_list::CycleShown",
+      "F": "buffer_list::ClearFilters",
+      "/": "buffer_list::Narrow",
+      "q": "buffer_list::Bury",
     },
   },
   {

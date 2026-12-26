@@ -1666,9 +1666,9 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
         VimCommand::new(("bf", "irst"), workspace::ActivateItem(0)),
         VimCommand::new(("br", "ewind"), workspace::ActivateItem(0)),
         VimCommand::new(("bl", "ast"), workspace::ActivateLastItem),
-        VimCommand::str(("b", "uffer"), "tab_switcher::Toggle"),
-        VimCommand::str(("buffers", ""), "tab_switcher::ToggleAll"),
-        VimCommand::str(("ls", ""), "tab_switcher::ToggleAll"),
+        VimCommand::str(("b", "uffer"), "navigation::SwitchBuffer"),
+        VimCommand::str(("buffers", ""), "buffer_list::Open"),
+        VimCommand::str(("ls", ""), "buffer_list::Open"),
         VimCommand::new(("new", ""), workspace::NewFileSplitHorizontal),
         VimCommand::new(("vne", "w"), workspace::NewFileSplitVertical),
         VimCommand::new(("tabn", "ext"), workspace::ActivateNextItem::default()).count(),
@@ -3707,7 +3707,7 @@ mod test {
                 .find(|command| command.get_parsed_query("b".to_string()).is_some())
                 .and_then(|command| command.action_name)
         });
-        assert_eq!(name, Some("tab_switcher::Toggle"));
+        assert_eq!(name, Some("navigation::SwitchBuffer"));
     }
 
     #[gpui::test]

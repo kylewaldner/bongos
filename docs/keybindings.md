@@ -462,6 +462,15 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `workflow::ToolPolicy` (`f shift-s o`) | `ctrl-c f shift-s o` / `ctrl-c f shift-s o` | `ctrl-k b f shift-s o`, `space f shift-s o` / `cmd-k b f shift-s o`, `space f shift-s o` | `ctrl-k b f shift-s o` / `cmd-k b f shift-s o` |
 | `workflow::Validate` (`f shift-v`) | `ctrl-c f shift-v` / `ctrl-c f shift-v` | `ctrl-k b f shift-v`, `space f shift-v` / `cmd-k b f shift-v`, `space f shift-v` | `ctrl-k b f shift-v` / `cmd-k b f shift-v` |
 
+## Keys outside the `ctrl-c` rows
+
+These commands have their own keys in each profile's keymap, not derived from the Emacs rows.
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `buffer_list::Open` (in `Workspace`) | `ctrl-x ctrl-b` / `ctrl-x ctrl-b` | `space b l` / `space b l` | `ctrl-k ctrl-b` / `cmd-k cmd-b` |
+| `buffer_list::OpenFromSwitcher` (in `NavSwitcher > Editor`) | `ctrl-c ctrl-b` / `ctrl-c ctrl-b` | `ctrl-c ctrl-b` / `ctrl-c ctrl-b` | `ctrl-c ctrl-b` / `ctrl-c ctrl-b` |
+
 ## Profile rules
 
 - **The leaders.** Emacs binds the commands under `C-c`. VS Code binds them under `ctrl-k b` (`cmd-k b` on macOS), in the same contexts. Vim binds both of those and also `space` in normal and visual mode (and in the prompt editor's normal mode for the prompts commands).
@@ -473,6 +482,22 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 
 | Panel context | Key | Command |
 | --- | --- | --- |
+| `BufferList` | `,` | `buffer_list::CycleSort` |
+| `BufferList` | `/` | `buffer_list::Narrow` |
+| `BufferList` | `F` | `buffer_list::ClearFilters` |
+| `BufferList` | `d` | `buffer_list::MarkKill` |
+| `BufferList` | `down` | `buffer_list::Next` |
+| `BufferList` | `enter` | `buffer_list::Visit` |
+| `BufferList` | `g` | `buffer_list::Refresh` |
+| `BufferList` | `n` | `buffer_list::Next` |
+| `BufferList` | `o` | `buffer_list::VisitOtherWindow` |
+| `BufferList` | `p` | `buffer_list::Previous` |
+| `BufferList` | `q` | `buffer_list::Bury` |
+| `BufferList` | `s` | `buffer_list::MarkSave` |
+| `BufferList` | `tab` | `buffer_list::ToggleFold` |
+| `BufferList` | `u` | `buffer_list::Unmark` |
+| `BufferList` | `up` | `buffer_list::Previous` |
+| `BufferList` | `x` | `buffer_list::Execute` |
 | `ChatList` | `/` | `chat::Filter` |
 | `ChatList` | `a` | `chat::Archive` |
 | `ChatList` | `f` | `chat::ForkToTask` |

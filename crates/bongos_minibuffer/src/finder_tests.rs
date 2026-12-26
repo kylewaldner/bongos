@@ -1,18 +1,15 @@
-//! Tests of the file finder (C-x C-f) and the tab switcher (C-x b) in the strip: each is hosted
-//! there only while its name is in `minibuffer.enabled_for`, narrows by what is typed, and keeps
-//! the centered modal with a preview (the file finder) when nothing is routed.
+//! Tests of the file finder (C-x C-f) in the strip: it is hosted there only while its name is in
+//! `minibuffer.enabled_for`, narrows by what is typed, and keeps the centered modal with a
+//! preview when nothing is routed.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use file_finder::{FileFinder, FileFinderDelegate};
-use gpui::{
-    BorrowAppContext as _, Entity, Modifiers, TestAppContext, VisualTestContext, WindowHandle,
-};
+use gpui::{BorrowAppContext as _, Entity, TestAppContext, VisualTestContext, WindowHandle};
 use picker::{Picker, PickerDelegate as _};
 use project::{Project, ProjectPath};
 use settings::SettingsStore;
-use tab_switcher::{TabSwitcher, TabSwitcherDelegate};
 use util::{path, rel_path::rel_path};
 use workspace::{AppState, MultiWorkspace, ToggleFileFinder, Workspace};
 use zed_actions::minibuffer;
@@ -24,7 +21,6 @@ fn init(cx: &mut TestAppContext, enabled_for: &[&str]) -> Arc<AppState> {
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
         file_finder::init(cx);
-        tab_switcher::init(cx);
         editor::init(cx);
         crate::init(cx);
         app_state
@@ -114,30 +110,6 @@ fn open_file_finder(
     finder.read_with(cx, |finder, _| finder.picker().clone())
 }
 
-fn open_tab_switcher(
-    workspace: &Entity<Workspace>,
-    cx: &mut VisualTestContext,
-) -> Entity<Picker<TabSwitcherDelegate>> {
-    cx.dispatch_action(tab_switcher::Toggle::default());
-    cx.run_until_parked();
-    let switcher = workspace
-        .read_with(cx, |workspace, cx| {
-            workspace.active_modal::<TabSwitcher>(cx)
-        })
-        .expect("the tab switcher is open");
-    switcher.read_with(cx, |switcher, _| switcher.picker().clone())
-}
-
-fn open_chord_tab_switcher(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) {
-    // What `ctrl-x ctrl-b` is bound to.
-    cx.dispatch_action(tab_switcher::Toggle {
-        select_last: false,
-        confirm_on_release: false,
-    });
-    cx.run_until_parked();
-    assert!(tab_switcher_open(workspace, cx));
-}
-
 fn type_in_file_finder(cx: &mut VisualTestContext, input: &str) {
     cx.simulate_input(input);
     cx.executor().advance_clock(SEARCH_DEBOUNCE);
@@ -147,12 +119,6 @@ fn type_in_file_finder(cx: &mut VisualTestContext, input: &str) {
 fn file_finder_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
     workspace.read_with(cx, |workspace, cx| {
         workspace.active_modal::<FileFinder>(cx).is_some()
-    })
-}
-
-fn tab_switcher_open(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> bool {
-    workspace.read_with(cx, |workspace, cx| {
-        workspace.active_modal::<TabSwitcher>(cx).is_some()
     })
 }
 
@@ -268,100 +234,6 @@ async fn file_finder_actions_split_runs_from_the_menu_key(cx: &mut TestAppContex
     assert_eq!(active_title(&workspace, cx), "gamma.md");
 }
 
-#[gpui::test]
-async fn tab_switcher_routed_opens_in_the_strip(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = window(cx, &["tab_switcher"]).await;
-    let cx = &mut cx;
-    open_buffer("src/alpha.rs", &workspace, cx).await;
-    open_buffer("src/beta.rs", &workspace, cx).await;
-
-    let picker = open_tab_switcher(&workspace, cx);
-    assert!(in_strip(&workspace, cx), "the tab switcher is in the strip");
-    assert!(!centered_modal(&workspace, cx), "no centered modal");
-    assert!(cx.debug_bounds("minibuffer-input").is_some());
-    picker.read_with(cx, |picker, cx| {
-        assert_eq!(
-            picker.delegate.prompt_label(cx).as_deref(),
-            Some("Switch to buffer: ")
-        );
-        assert_eq!(picker.delegate.match_count(), 2);
-    });
-}
-
-#[gpui::test]
-async fn tab_switcher_routed_partial_name_narrows(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = window(cx, &["tab_switcher"]).await;
-    let cx = &mut cx;
-    open_buffer("src/alpha.rs", &workspace, cx).await;
-    open_buffer("src/beta.rs", &workspace, cx).await;
-    open_buffer("docs/gamma.md", &workspace, cx).await;
-
-    let picker = open_tab_switcher(&workspace, cx);
-    picker.read_with(cx, |picker, _| assert_eq!(picker.delegate.match_count(), 3));
-
-    cx.simulate_input("alp");
-    cx.run_until_parked();
-    picker.read_with(cx, |picker, _| {
-        assert_eq!(picker.delegate.match_count(), 1);
-        assert_eq!(picker.delegate.match_text(0).as_deref(), Some("alpha.rs"));
-    });
-
-    cx.dispatch_action(minibuffer::Confirm);
-    cx.run_until_parked();
-    assert!(!tab_switcher_open(&workspace, cx));
-    assert_eq!(active_title(&workspace, cx), "alpha.rs");
-}
-
-#[gpui::test]
-async fn tab_switcher_opened_by_a_chord_does_not_confirm_on_modifier_release(
-    cx: &mut TestAppContext,
-) {
-    let (workspace, mut cx) = window(cx, &["tab_switcher"]).await;
-    let cx = &mut cx;
-    open_buffer("src/alpha.rs", &workspace, cx).await;
-    open_buffer("src/beta.rs", &workspace, cx).await;
-
-    // C-x b: nothing is held when the switcher opens, so letting go of control later is not an
-    // answer.
-    open_tab_switcher(&workspace, cx);
-    cx.simulate_modifiers_change(Modifiers::control());
-    cx.simulate_modifiers_change(Modifiers::none());
-    cx.run_until_parked();
-    assert!(tab_switcher_open(&workspace, cx), "still waiting for input");
-    assert!(in_strip(&workspace, cx));
-}
-
-#[gpui::test]
-async fn tab_switcher_chord_opened_with_control_held_waits_for_input(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = window(cx, &["tab_switcher"]).await;
-    let cx = &mut cx;
-    open_buffer("src/alpha.rs", &workspace, cx).await;
-    open_buffer("src/beta.rs", &workspace, cx).await;
-
-    // C-x C-b: control is still held when the switcher opens, and `confirm_on_release` is false.
-    cx.simulate_modifiers_change(Modifiers::control());
-    open_chord_tab_switcher(&workspace, cx);
-    cx.simulate_modifiers_change(Modifiers::none());
-    cx.run_until_parked();
-    assert!(tab_switcher_open(&workspace, cx), "still waiting for input");
-    assert!(in_strip(&workspace, cx));
-}
-
-#[gpui::test]
-async fn tab_switcher_opened_with_a_held_modifier_confirms_on_release(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = window(cx, &["tab_switcher"]).await;
-    let cx = &mut cx;
-    open_buffer("src/alpha.rs", &workspace, cx).await;
-    open_buffer("src/beta.rs", &workspace, cx).await;
-
-    cx.simulate_modifiers_change(Modifiers::control());
-    open_tab_switcher(&workspace, cx);
-    cx.simulate_modifiers_change(Modifiers::none());
-    cx.run_until_parked();
-    assert!(!tab_switcher_open(&workspace, cx));
-    assert_eq!(active_title(&workspace, cx), "alpha.rs");
-}
-
 async fn file_finder_unrouted(cx: &mut TestAppContext, enabled_for: &[&str]) {
     let (workspace, mut cx) = window(cx, enabled_for).await;
     let cx = &mut cx;
@@ -380,23 +252,6 @@ async fn file_finder_unrouted_is_centered_with_a_preview(cx: &mut TestAppContext
 #[gpui::test]
 async fn file_finder_not_in_enabled_for_stays_centered(cx: &mut TestAppContext) {
     file_finder_unrouted(cx, &["something_else"]).await;
-}
-
-#[gpui::test]
-async fn tab_switcher_unrouted_is_centered_and_has_no_input(cx: &mut TestAppContext) {
-    let (workspace, mut cx) = window(cx, &[]).await;
-    let cx = &mut cx;
-    open_buffer("src/alpha.rs", &workspace, cx).await;
-    open_buffer("src/beta.rs", &workspace, cx).await;
-
-    let picker = open_tab_switcher(&workspace, cx);
-    assert!(centered_modal(&workspace, cx), "a centered modal");
-    assert!(!in_strip(&workspace, cx));
-    assert!(cx.debug_bounds("minibuffer-input").is_none());
-    picker.read_with(cx, |picker, _| {
-        assert_eq!(picker.delegate.match_count(), 2);
-        assert!(!picker.has_input(), "still the nonsearchable list");
-    });
 }
 
 #[gpui::test]

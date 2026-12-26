@@ -3325,14 +3325,14 @@ Emacs, and a goto stack lets you go back to where you were after a jump. Under t
 ## Minibuffer
 
 As in Emacs, prompts open in a one-line strip at the bottom of the window, below the status bar,
-instead of a centered modal: M-x (the command palette), the file finder, the tab switcher, the
+instead of a centered modal: M-x (the command palette), the file finder,
 Work prompts and questions, messages (the echo area) and the hint that lists what keys can follow a
 prefix. It is on by default. The matches show in a list above the strip and focus returns where
 it was when the prompt ends. The list rises above the status bar, and the strip line shows the
 match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path"]`. Remove a name
+`["command_palette", "file_finder", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path", "project_open", "projects_list_filter", "buffer_list_filter", "buffer_list_choose"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -4016,6 +4016,30 @@ the buffer list whether or not a window shows it, and none of them is a panel in
 
   Both are on the Editor page of the settings window.
 
+## Buffer list
+
+`C-x C-b` opens `*Buffer List*`, a buffer that lists every live buffer: files, terminals, scratch
+buffers, chats, Work, Runs and the rest, whether or not a window shows one. It opens in the active
+pane and is itself a buffer, so `q` (`buffer list: bury`) puts back the buffer the pane showed before.
+
+- Rows are grouped by project, then by task, and each group folds with TAB. A row shows the name, the
+  mode, the project and task, the file column (the path of a file, the working directory of a terminal
+  or a scratch buffer), the state (`shown`, `hidden`, `running`) and how long ago it was visited. A
+  row with a running process or a chat that waits for you has a dot.
+- Move with `n` and `p` (or the arrow keys), `RET` visits the buffer on the line and `o` visits it in
+  another window. `g` rebuilds the list, `,` cycles the sort, `f m` filters by mode, `f p` by project,
+  `f s` cycles what is shown, and `F` clears the filters.
+- Marks work as in Emacs: `d` marks a buffer to kill, `s` to save and `u` removes the mark. `x` runs the
+  marks, saving first and then killing, and asks before killing a buffer with a running
+  process or unsaved changes.
+- `/` narrows the list by name as you type; `RET` keeps the narrowing and `C-g` puts back the old one.
+  In that prompt the list's single-letter keys are text.
+- From the `C-x b` switcher, `C-c C-b` opens the list narrowed to what you typed there
+  (`buffer list: open from switcher`).
+- The same list opens with `space b l` in the vim profile and `ctrl-k ctrl-b` (`cmd-k cmd-b` on macOS)
+  in the vscode profile, and from the palette as `buffer list: open`. The keys are in
+  `docs/keybindings.md`.
+
 ## Languages
 
 Each language below gets highlighting, a language server and formatting with no setup. A server
@@ -4340,6 +4364,8 @@ JetBrains and stay under JetBrains' terms.
   that names another theme (such as "One Dark") still loads; bongos falls back to the default.
 - **Icon theme.** There is one icon theme, named bongos, and no `icon_theme` setting. An old
   `icon_theme` key is ignored.
+- **Tab switcher.** The Zed tab switcher is replaced by the buffer list (`C-x C-b`) and the `C-x b`
+  switcher, which list every buffer, not only the tabs of one pane.
 - **Zed import.** The Import Zed Settings command and menu entry are gone.
 - **SSH remoting.** The remote connection and remote server crates are deleted, along with WSL and dev
   container connections and the `ssh_connections`, `wsl_connections`, `dev_container_connections` and

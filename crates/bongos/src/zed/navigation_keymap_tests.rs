@@ -54,7 +54,7 @@ const CENTERED_FIND: [&str; 4] = ["Workspace", "FindInFiles", "Picker", "Editor 
 /// The keys that start a navigation picker, with the context they are pressed in.
 const STARTERS: &[(&str, &[&str], &str)] = &[
     ("ctrl-x b", &WORKSPACE, "navigation::SwitchBuffer"),
-    ("ctrl-x ctrl-b", &WORKSPACE, "tab_switcher::Toggle"),
+    ("ctrl-x ctrl-b", &WORKSPACE, "buffer_list::Open"),
     ("ctrl-x ctrl-f", &WORKSPACE, "navigation::GoToFile"),
     (
         "ctrl-x 4 ctrl-f",
