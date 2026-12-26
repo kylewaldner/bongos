@@ -840,6 +840,11 @@ pub(crate) mod work {
                 .review_refs()
                 .contains(&review_ref(PR, ReviewRef::Head))
         );
+        // The first refresh's background snapshot write emits an event; consume it so it cannot race `TaskEnded`.
+        assert!(matches!(
+            ended.next().await,
+            Some(ReviewStoreEvent::SnapshotsWritten { error: None, .. })
+        ));
 
         write(&leaf, &task_toml("done"));
         wait_for_status(&work, bongos_work_model::Status::Done, cx).await;
