@@ -2316,6 +2316,7 @@ dependencies = [
  "settings",
  "theme",
  "theme_settings",
+ "ui",
  "workspace",
 ]
 
