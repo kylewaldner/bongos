@@ -1,14 +1,16 @@
 //! The interactive face of the Emacs search commands: with `search.style` set to `interactive`,
 //! `C-s`, `C-r`, `C-M-s` and `C-M-r` open the buffer search bar instead of the bare search.
 
+use std::collections::HashMap;
 use std::rc::Rc;
 
 use bongos_isearch::actions::{Backward, BackwardRegexp, Forward, ForwardRegexp};
 use bongos_isearch::seams::{Face, SearchRequest, face, set_interactive_face};
 use bongos_isearch_model::{CaseMode, Direction as RequestDirection};
 use bongos_query_replace::actions::{QueryReplace, QueryReplaceRegexp};
+use bongos_query_replace::edits::merge_group;
 use editor::{Editor, SelectionEffects};
-use gpui::{Action, App, Entity, Window};
+use gpui::{Action, App, Entity, EntityId, Global, Subscription, WeakEntity, Window};
 use multi_buffer::ToOffset as _;
 use search::SearchOptions;
 use search::buffer_search::{BarState, BufferSearchBar};
@@ -49,6 +51,90 @@ fn bar_of(editor: &Entity<Editor>, cx: &App) -> Option<Entity<BufferSearchBar>> 
         .toolbar()
         .read(cx)
         .item_of_type::<BufferSearchBar>()
+}
+
+/// An open group of replacements, one per editor: every replacement made from the replace row
+/// while it is open becomes one undo step when the group closes.
+struct Group {
+    editor: WeakEntity<Editor>,
+    /// The bar whose replace row the group belongs to.
+    bar: WeakEntity<BufferSearchBar>,
+    /// The query the group replaces; another query closes the group.
+    query: String,
+    _subscriptions: [Subscription; 3],
+}
+
+#[derive(Default)]
+struct Groups(HashMap<EntityId, Group>);
+
+impl Global for Groups {}
+
+/// Opens a group on `editor` for the replace row of `bar` (keeping one already open for the same
+/// bar; one left by another bar is closed first), closed when the bar is dismissed or released,
+/// the replace row closes, the query changes or the editor is released.
+///
+/// Dropping a group's subscriptions from inside one of its own callbacks is fine: gpui takes the
+/// callbacks being run out of its subscriber set first, so the drop only marks them as gone.
+fn open_group(editor: &Entity<Editor>, bar: &Entity<BufferSearchBar>, cx: &mut App) {
+    let editor_id = editor.entity_id();
+    let same_bar = cx
+        .try_global::<Groups>()
+        .and_then(|groups| groups.0.get(&editor_id))
+        .map(|group| group.bar.upgrade().as_ref() == Some(bar));
+    match same_bar {
+        Some(true) => return,
+        Some(false) => close_group(editor_id, cx),
+        None => {}
+    }
+    if !bar.read(cx).replacement_enabled() {
+        return;
+    }
+    editor.update(cx, |editor, _| editor.open_search_replace_group());
+    let query = bar.read(cx).query(cx);
+    let on_bar = cx.observe(bar, move |bar, cx| {
+        let Some(group) = cx
+            .try_global::<Groups>()
+            .and_then(|groups| groups.0.get(&editor_id))
+        else {
+            return;
+        };
+        let bar = bar.read(cx);
+        if bar.is_dismissed() || !bar.replacement_enabled() || bar.query(cx) != group.query {
+            close_group(editor_id, cx);
+        }
+    });
+    let on_bar_release = cx.observe_release(bar, move |_, cx| close_group(editor_id, cx));
+    let on_release = cx.observe_release(editor, move |editor, cx| {
+        cx.default_global::<Groups>().0.remove(&editor_id);
+        let ids = editor.take_search_replace_group();
+        merge_group(editor.buffer(), &ids, cx);
+    });
+    cx.default_global::<Groups>().0.insert(
+        editor_id,
+        Group {
+            editor: editor.downgrade(),
+            bar: bar.downgrade(),
+            query,
+            _subscriptions: [on_bar, on_bar_release, on_release],
+        },
+    );
+}
+
+/// Closes the group of the editor `editor_id`: its replacements become one undo step. A group
+/// whose editor is being released is left for the editor's release callback, which merges it.
+fn close_group(editor_id: EntityId, cx: &mut App) {
+    let Some(editor) = cx
+        .try_global::<Groups>()
+        .and_then(|groups| groups.0.get(&editor_id))
+        .and_then(|group| group.editor.upgrade())
+    else {
+        return;
+    };
+    cx.default_global::<Groups>().0.remove(&editor_id);
+    let (buffer, ids) = editor.update(cx, |editor, _| {
+        (editor.buffer().clone(), editor.take_search_replace_group())
+    });
+    merge_group(&buffer, &ids, cx);
 }
 
 /// Opens the bar for `request`: one cursor, the query seeded from a one-line selection (kept
@@ -97,6 +183,9 @@ fn open(editor: &Entity<Editor>, request: SearchRequest, window: &mut Window, cx
         };
         bar.apply(state, window, cx);
     });
+    if replace.is_some() {
+        open_group(editor, &bar, cx);
+    }
 }
 
 fn register<A: Action>(
@@ -192,4 +281,10 @@ fn replace_in_bar(
         };
         bar.apply(state, window, cx);
     });
+    let editor = workspace
+        .active_item(cx)
+        .and_then(|item| item.act_as::<Editor>(cx));
+    if let Some(editor) = editor {
+        open_group(&editor, &bar, cx);
+    }
 }

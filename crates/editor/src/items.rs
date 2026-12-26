@@ -1978,7 +1978,7 @@ impl SearchableItem for Editor {
         };
 
         if let Some(replacement) = query.replacement_for(&text) {
-            self.transact(window, cx, |this, _, cx| {
+            self.transact_search_replace(window, cx, |this, _, cx| {
                 this.edit([(identifier.clone(), Arc::from(&*replacement))], cx);
             });
         }
@@ -2019,7 +2019,7 @@ impl SearchableItem for Editor {
         }
 
         if !edits.is_empty() {
-            self.transact(window, cx, |this, _, cx| {
+            self.transact_search_replace(window, cx, |this, _, cx| {
                 this.edit(edits, cx);
             });
         }
