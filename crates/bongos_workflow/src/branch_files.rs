@@ -1,16 +1,17 @@
 //! Reading the files a node declares from a branch's worktree, and landing them in the run's
 //! folder, outside every worktree.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 
 use bongos_hosted::fan::FinishedFile;
 use bongos_workflow_model::branch_files::{
-    BranchRole, CollectedFile, FileDecl, FileEntry, roles, size_text,
+    BranchRole, CollectedFile, FileDecl, FileEntry, landed_path, latest, roles, size_text,
 };
-use bongos_workflow_model::{Definition, Event, NodeKey, RunState};
+use bongos_workflow_model::definition::NodeKind;
+use bongos_workflow_model::{Definition, Event, NodeKey, RunState, template};
 use sha2::{Digest, Sha256};
 
 use crate::runtime::RunBinding;
@@ -20,6 +21,8 @@ use crate::worktrees::branch_worktree_path;
 const ROUND_MARKER: &str = ".round";
 const STAGING_PREFIX: &str = ".staging-";
 const OLD_PREFIX: &str = ".old-";
+/// The folder of an attempt's directory that holds its landed files.
+const FILES_DIR: &str = "files";
 
 /// The files the finished try `try_number` of `key` declares, collected from its branch's
 /// worktree and landed in the current attempt's folder (a restarted run's fresh log starts its
@@ -108,6 +111,110 @@ fn land_with(
         round,
         files,
     }))
+}
+
+/// The attempt's files folder, `<attempt_dir>/files`: where every landed file is.
+pub fn files_dir(attempt_dir: &Path) -> PathBuf {
+    attempt_dir.join(FILES_DIR)
+}
+
+/// Checks, before a node that reads landed files starts, that every present file of the latest
+/// round of `nodes` (as [`latest`] gives them from the log, never from listing a folder) is in
+/// `files_dir` with its recorded size and SHA-256. The detail its try fails `OutputFileInvalid`
+/// with names each node's files that are gone or changed; a file that cannot be read fails it
+/// too.
+pub fn check_landed(
+    state: &RunState,
+    files_dir: &Path,
+    nodes: &BTreeSet<String>,
+) -> Result<(), String> {
+    let mut problems = Vec::new();
+    for (node, landed) in latest(state) {
+        if !nodes.contains(&node) {
+            continue;
+        }
+        let mut gone = Vec::new();
+        for file in landed.files.iter().filter(|file| !file.missing) {
+            let path = landed_path(files_dir, &node, file);
+            let label = match file.branch {
+                Some(branch) => format!("{branch}/{}", file.name),
+                None => file.name.clone(),
+            };
+            match fs::read(&path) {
+                Ok(content) => {
+                    if content.len() as u64 != file.bytes || sha256_text(&content) != file.sha256 {
+                        gone.push(label);
+                    }
+                }
+                Err(error) if is_missing(&error) => gone.push(label),
+                Err(error) => {
+                    return Err(format!(
+                        "files of '{node}' (round {}): could not read {}: {error}",
+                        landed.round,
+                        path.display()
+                    ));
+                }
+            }
+        }
+        if !gone.is_empty() {
+            problems.push(format!(
+                "files of '{node}' (round {}) are not in this run's directory: {}",
+                landed.round,
+                gone.join(", ")
+            ));
+        }
+    }
+    if problems.is_empty() {
+        Ok(())
+    } else {
+        Err(problems.join("; "))
+    }
+}
+
+/// The nodes whose landed files the node `reader` of `definition` reads, or `None` when it reads
+/// none: a program node given `BONGOS_FILES` reads them all; a
+/// node whose prompt (`prompt`, its text) or `with` names `files.<node>.<name>` reads those
+/// nodes'.
+pub fn readers_nodes(
+    definition: &Definition,
+    reader: &str,
+    prompt: Option<&str>,
+    given_folder: bool,
+) -> Option<BTreeSet<String>> {
+    let node = definition.node(reader)?;
+    if given_folder && node.kind.value == NodeKind::Program {
+        return Some(
+            definition
+                .nodes
+                .iter()
+                .filter(|node| !node.files.is_empty())
+                .map(|node| node.name.clone())
+                .collect(),
+        );
+    }
+    let mut texts: Vec<&str> = prompt.into_iter().collect();
+    for value in node.with.values() {
+        strings_of(value, &mut texts);
+    }
+    let named: BTreeSet<String> = texts
+        .into_iter()
+        .filter_map(|text| template::references(text).ok())
+        .flatten()
+        .filter_map(|reference| {
+            let rest = reference.name.strip_prefix("files.")?;
+            Some(rest.split('.').next()?.to_string())
+        })
+        .collect();
+    (!named.is_empty()).then_some(named)
+}
+
+fn strings_of<'a>(value: &'a toml::Value, texts: &mut Vec<&'a str>) {
+    match value {
+        toml::Value::String(text) => texts.push(text),
+        toml::Value::Array(items) => items.iter().for_each(|item| strings_of(item, texts)),
+        toml::Value::Table(table) => table.values().for_each(|item| strings_of(item, texts)),
+        _ => {}
+    }
 }
 
 /// The files a hosted branch reported for the declarations `decls`, checked again here as the
@@ -211,7 +318,7 @@ pub fn land(
             return Err(format!("{}: not a name a file can land under", file.name));
         }
     }
-    let files = attempt_dir.join("files");
+    let files = files_dir(attempt_dir);
     let failed = |what: &str, path: &Path, error: std::io::Error| {
         format!("could not {what} {}: {error}", path.display())
     };

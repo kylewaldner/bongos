@@ -2,10 +2,12 @@
 //! records, and which nodes of a definition run inside a fan's branch.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
 use crate::definition::{Definition, Target};
+use crate::record::{NodeKey, RunState};
 
 /// The most `files` entries one node declares.
 pub const FILES_PER_NODE_MAX: usize = 8;
@@ -74,6 +76,102 @@ pub struct DocFile {
     pub bytes: u64,
     #[serde(default)]
     pub missing: bool,
+}
+
+/// The files a node landed that the run reads now: the round and the entries.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LatestFiles {
+    pub round: u32,
+    /// In branch order (none first), each branch's in declared order.
+    pub files: Vec<FileEntry>,
+}
+
+/// The landed files of each node, by node, built from the `FilesLanded` of `state`: only those of
+/// each key's last successful finish count (a later try that landed none leaves the key none),
+/// and of a node only its highest round. A file landed twice for one branch is listed once, as
+/// it landed last.
+pub fn latest(state: &RunState) -> BTreeMap<String, LatestFiles> {
+    let mut succeeded: BTreeMap<&NodeKey, u32> = BTreeMap::new();
+    for finished in &state.finished {
+        if finished.succeeded() {
+            succeeded.insert(&finished.key, finished.try_number);
+        }
+    }
+    let mut by_node: BTreeMap<String, LatestFiles> = BTreeMap::new();
+    for landed in &state.files_landed {
+        if succeeded.get(&landed.key) != Some(&landed.try_number) {
+            continue;
+        }
+        let entry = by_node
+            .entry(landed.key.node.clone())
+            .or_insert_with(|| LatestFiles {
+                round: landed.round,
+                files: Vec::new(),
+            });
+        if landed.round < entry.round {
+            continue;
+        }
+        if landed.round > entry.round {
+            *entry = LatestFiles {
+                round: landed.round,
+                files: Vec::new(),
+            };
+        }
+        for file in &landed.files {
+            match entry
+                .files
+                .iter_mut()
+                .find(|held| held.branch == file.branch && held.name == file.name)
+            {
+                Some(held) => *held = file.clone(),
+                None => entry.files.push(file.clone()),
+            }
+        }
+    }
+    for entry in by_node.values_mut() {
+        entry.files.sort_by_key(|file| file.branch);
+    }
+    by_node
+}
+
+/// Whether any node of `definition` declares `files`: only then does a run land any, which
+/// checking allows only with `workflows.branch_files` on.
+pub fn declares_files(definition: &Definition) -> bool {
+    definition.nodes.iter().any(|node| !node.files.is_empty())
+}
+
+/// Where `file` of `node` landed under the attempt's files folder `files_dir`:
+/// `<node>/<name>`, or `<node>/<branch>/<name>` for a file of a branch.
+pub fn landed_path(files_dir: &Path, node: &str, file: &FileEntry) -> PathBuf {
+    let folder = files_dir.join(node);
+    match file.branch {
+        Some(branch) => folder.join(branch.to_string()).join(&file.name),
+        None => folder.join(&file.name),
+    }
+}
+
+/// The document's `files`: [`latest`] with each entry's absolute path under `files_dir`.
+pub fn doc_files(state: &RunState, files_dir: &Path) -> BTreeMap<String, Vec<DocFile>> {
+    latest(state)
+        .into_iter()
+        .map(|(node, latest)| {
+            let files = latest
+                .files
+                .iter()
+                .map(|file| DocFile {
+                    branch: file.branch,
+                    round: latest.round,
+                    name: file.name.clone(),
+                    path: landed_path(files_dir, &node, file)
+                        .to_string_lossy()
+                        .into_owned(),
+                    bytes: file.bytes,
+                    missing: file.missing,
+                })
+                .collect();
+            (node, files)
+        })
+        .collect()
 }
 
 /// How a node relates to the fan it runs under.

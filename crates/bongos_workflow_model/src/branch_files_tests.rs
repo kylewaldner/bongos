@@ -211,7 +211,7 @@ fn landed() -> Event {
 }
 
 #[test]
-fn files_landed_round_trips_and_leaves_the_state_unchanged() {
+fn files_landed_round_trips_and_only_adds_its_record_to_the_state() {
     let event = landed();
     let line = serde_json::to_string(&event).unwrap();
     assert_eq!(serde_json::from_str::<Event>(&line).unwrap(), event);
@@ -219,9 +219,14 @@ fn files_landed_round_trips_and_leaves_the_state_unchanged() {
     let base = [Event::Created, Event::Queued];
     let mut with = base.to_vec();
     with.push(event.clone());
-    assert_eq!(replay(&base), replay(&with));
+    let mut replayed = replay(&with);
+    assert_eq!(replayed.files_landed.len(), 1);
+    assert_eq!(replayed.files_landed[0].files[0].branch, Some(2));
+    replayed.files_landed.clear();
+    assert_eq!(replay(&base), replayed);
     with.push(Event::Cancelled);
     with.push(event);
     let ended = replay(&with);
     assert_eq!(ended.ignored_after_end, 0);
+    assert_eq!(ended.files_landed.len(), 2);
 }

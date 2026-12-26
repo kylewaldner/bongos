@@ -463,6 +463,7 @@ pub fn run_detached(runner: &mut AppRunner, request: DetachedNode) -> DetachedOu
                 file: bongos_work_model::TaskFile::new("", bongos_work_model::Kind::Other),
                 parent_goal: None,
             }),
+            detached: true,
             ..RunSetup::default()
         },
     };
