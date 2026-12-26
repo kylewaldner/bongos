@@ -13,7 +13,7 @@ use gpui::{
 use picker::{Direction, MinibufferHint, Picker, PickerAction, PickerDelegate};
 use theme::ActiveTheme as _;
 use ui::{HighlightedLabel, ListItem, ListItemSpacing, prelude::*};
-use workspace::{DismissDecision, MinibufferHost, ModalView, PromptPlacement};
+use workspace::{DismissDecision, MinibufferHost, MinibufferStyle, ModalView, PromptPlacement};
 
 use crate::session::{Candidate, Core, DynamicSource, Finish, Outcome, Preview, Source, Value};
 
@@ -78,11 +78,11 @@ impl SessionView {
         let host_name = core.host;
         let placement = core.placement;
         // Fixed for the session's whole life, as the modal layer fixes it when it opens.
-        let host = workspace::minibuffer_host(host_name, placement, cx);
+        let host = workspace::minibuffer_host_styled(host_name, placement, core.style, cx);
         let picker = cx.new(|cx| {
             Picker::uniform_list(delegate, window, cx)
                 .initial_width(rems(34.))
-                .minibuffer_hosted(host_name, placement, cx)
+                .minibuffer_hosted_styled(host_name, placement, core.style, cx)
         });
         if !initial_input.is_empty() {
             picker.update(cx, |picker, cx| {
@@ -199,6 +199,10 @@ impl ModalView for SessionView {
 
     fn prompt_placement(&self) -> PromptPlacement {
         self.core.placement
+    }
+
+    fn minibuffer_style(&self) -> Option<MinibufferStyle> {
+        self.core.style
     }
 
     fn dialog_has_preview(&self) -> bool {
@@ -537,6 +541,11 @@ impl PickerDelegate for SessionDelegate {
         self.core.dialog_note.clone()
     }
 
+    fn minibuffer_dialog_controls(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
+        let controls = self.core.dialog_controls.as_ref()?;
+        Some(controls(window, cx))
+    }
+
     fn minibuffer_status(&self, _: &App) -> Option<SharedString> {
         let status = self.core.status.borrow();
         (!status.is_empty()).then(|| status.clone())
@@ -774,7 +783,12 @@ impl PickerDelegate for SessionDelegate {
     ) -> Option<Self::ListItem> {
         let candidate = self.candidate(ix)?;
         let (highlights, color) = primary_style(candidate);
-        let host = workspace::minibuffer_host(self.core.host, self.core.placement, cx);
+        let host = workspace::minibuffer_host_styled(
+            self.core.host,
+            self.core.placement,
+            self.core.style,
+            cx,
+        );
         let in_dialog = host == Some(MinibufferHost::Dialog);
         let icon = candidate.leading_icon.filter(|_| in_dialog).map(|name| {
             Icon::new(name)
