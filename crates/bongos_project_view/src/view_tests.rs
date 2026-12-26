@@ -21,7 +21,10 @@ use tempfile::TempDir;
 use theme::LoadThemes;
 use workspace::{AppState, Workspace};
 
-use crate::{AddRepository, ProjectView, RemoveRepository, open_project_view, project_view_of};
+use crate::{
+    AddRepository, ProjectView, ProjectsList, RemoveRepository, open_project_view, open_projects_list,
+    project_view_of, projects_list, projects_list_of,
+};
 
 const UUID: &str = "0193e5a0-7b1c-7cc2-9d4e-5f6a7b8c9d0e";
 
@@ -579,4 +582,209 @@ async fn remove_asks_with_the_counts_and_cancel_changes_nothing(cx: &mut TestApp
     assert!(Arc::ptr_eq(&before, &after));
     assert_eq!(cx.update(|cx| store.read(cx).stats().writes), writes);
     assert!(text(&view, cx).contains("app"));
+}
+
+fn open_list(
+    filter: Option<&str>,
+    workspace: &Entity<Workspace>,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) -> Entity<ProjectsList> {
+    let filter = filter.map(str::to_string);
+    cx.update_window(window, |_, window, cx| {
+        open_projects_list(filter, workspace, window, cx)
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let item = workspace.read(cx).active_item(cx).expect("the list is active");
+        projects_list_of(&*item, cx).expect("the active item is the projects list")
+    })
+}
+
+fn list_text(list: &Entity<ProjectsList>, cx: &mut TestAppContext) -> String {
+    cx.update(|cx| list.read(cx).visible_text(cx))
+}
+
+fn dispatch_list(
+    list: &Entity<ProjectsList>,
+    action: &dyn gpui::Action,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) {
+    let action = action.boxed_clone();
+    cx.update_window(window, |_, window, cx| {
+        let focus = list.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.dispatch_action(action, cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+}
+
+fn active_project_slug(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> Option<String> {
+    cx.update(|cx| {
+        let item = workspace.read(cx).active_item(cx)?;
+        let view = project_view_of(&*item, cx)?;
+        Some(view.read(cx).model().read(cx).slug().to_string())
+    })
+}
+
+fn archived(mut project: Project) -> Project {
+    project.file.as_mut().expect("a project file").archived = true;
+    project
+}
+
+#[gpui::test]
+async fn projects_list_activate_opens_the_selected_projects_view(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(
+        &store,
+        vec![
+            named_project("alpha", "Alpha", &[]),
+            named_project("beta", "Beta", &[]),
+        ],
+        cx,
+    );
+    let (window, workspace) = open_window(cx).await;
+    let list = open_list(None, &workspace, window, cx);
+    assert!(list_text(&list, cx).starts_with("Alpha"));
+    dispatch_list(&list, &projects_list::Next, window, cx);
+    dispatch_list(&list, &projects_list::Activate, window, cx);
+    assert_eq!(
+        active_project_slug(&workspace, cx).as_deref(),
+        Some("beta")
+    );
+    assert_eq!(rows("Beta", cx), 1);
+}
+
+#[gpui::test]
+async fn projects_list_is_one_buffer_however_often_it_is_opened(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let first = open_list(None, &workspace, window, cx);
+    let second = open_list(None, &workspace, window, cx);
+    assert_eq!(first.entity_id(), second.entity_id());
+    let count = cx.update(|cx| {
+        live::list(cx)
+            .into_iter()
+            .filter(|row| row.name == "*Projects*")
+            .count()
+    });
+    assert_eq!(count, 1);
+}
+
+#[gpui::test]
+async fn the_project_made_by_new_lands_on_its_view(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    open_list(None, &workspace, window, cx);
+    publish(
+        &store,
+        vec![
+            named_project("alpha", "Alpha", &[]),
+            named_project("gamma", "Gamma", &[]),
+        ],
+        cx,
+    );
+    let created = bongos_work::ProjectRef {
+        slug: "gamma".into(),
+        title: "Gamma".into(),
+        notes_dir: "/w/projects/gamma/notes".into(),
+    };
+    cx.update_window(window, |_, window, cx| {
+        workspace.update(cx, |workspace, cx| {
+            crate::list::open_created(created, workspace, window, cx)
+        })
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(
+        active_project_slug(&workspace, cx).as_deref(),
+        Some("gamma")
+    );
+}
+
+#[gpui::test]
+async fn archiving_a_project_hides_its_row_until_archived_rows_are_shown(
+    cx: &mut TestAppContext,
+) {
+    let store = init_test(cx);
+    let alpha = named_project("alpha", "Alpha", &[]);
+    publish(
+        &store,
+        vec![alpha.clone(), named_project("beta", "Beta", &[])],
+        cx,
+    );
+    let tree = cx
+        .update(|cx| store.read(cx).snapshot())
+        .expect("a snapshot");
+    // The command the key runs changes the project's file to archived.
+    let change = crate::list::archive_command("alpha".into(), true)(
+        &tree,
+        &bongos_work_model::commands::Context::new("test", bongos_work_model::now()),
+    )
+    .expect("the project can be archived");
+    assert!(!change.writes.is_empty());
+
+    let (window, workspace) = open_window(cx).await;
+    let list = open_list(None, &workspace, window, cx);
+    // The store is off in tests: the key reports it, and the tree stays as it is.
+    dispatch_list(&list, &projects_list::Archive, window, cx);
+    assert!(list_text(&list, cx).contains("Alpha"));
+
+    publish(&store, vec![archived(alpha), named_project("beta", "Beta", &[])], cx);
+    assert_eq!(list_text(&list, cx), "Beta  0/0");
+    dispatch_list(&list, &projects_list::ToggleArchived, window, cx);
+    let shown = list_text(&list, cx);
+    assert!(shown.contains("Alpha  archived"), "{shown}");
+    dispatch_list(&list, &projects_list::ToggleArchived, window, cx);
+    assert_eq!(list_text(&list, cx), "Beta  0/0");
+}
+
+#[gpui::test]
+async fn open_from_picker_carries_the_pickers_text_into_the_list_filter(
+    cx: &mut TestAppContext,
+) {
+    let store = init_test(cx);
+    cx.update(bongos_minibuffer::init);
+    publish(
+        &store,
+        vec![
+            named_project("alpha", "Alpha", &[]),
+            named_project("beta", "Beta", &[]),
+        ],
+        cx,
+    );
+    let (window, workspace) = open_window(cx).await;
+    cx.update_window(window, |_, window, cx| {
+        let focus = workspace.read(cx).active_pane().read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.dispatch_action(Box::new(bongos_work::project::Open), cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    let handle = cx
+        .update(|cx| crate::list::open_picker_handle(cx))
+        .expect("the picker is open");
+    cx.update_window(window, |_, window, cx| handle.set_input("bet", window, cx))
+        .expect("the window is open");
+    cx.run_until_parked();
+    cx.update_window(window, |_, window, cx| {
+        window.dispatch_action(Box::new(projects_list::OpenFromPicker), cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    assert!(!cx.update(|cx| handle.is_open()));
+    let list = cx.update(|cx| {
+        let item = workspace.read(cx).active_item(cx).expect("an active item");
+        projects_list_of(&*item, cx).expect("the list is active")
+    });
+    assert_eq!(
+        cx.update(|cx| list.read(cx).model().read(cx).filter().to_string()),
+        "bet"
+    );
+    assert_eq!(list_text(&list, cx), "Beta  0/0");
 }

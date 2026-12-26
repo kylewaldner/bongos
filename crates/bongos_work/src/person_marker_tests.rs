@@ -12,6 +12,8 @@ const ALLOWED: &[&str] = &[
     // `project: authority` confirms a stopped handoff as the person who pressed the button.
     "bongos_work/src/authority_commands.rs",
     "bongos_work/src/structure.rs",
+    // `A` and `U` of the Projects list archive the project as the person who pressed the key.
+    "bongos_project_view/src/list.rs",
     "bongos_builder/src/apply.rs",
     "bongos_builder/src/plan.rs",
     "bongos_builder/src/auto_apply.rs",

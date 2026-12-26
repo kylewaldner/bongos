@@ -2,12 +2,17 @@
 //! views (graph, notes, repositories) above the content. The graph view draws the project's task
 //! graph. Every view of one project shares one model, so two windows show the same active view.
 
+mod list;
 mod model;
 mod view;
 
 #[cfg(test)]
 mod view_tests;
 
+pub use list::{
+    PROJECTS_LIST_MODE, PROJECTS_LIST_NAME, ProjectsList, ProjectsListModel, open_projects_list,
+    projects_list_of,
+};
 pub use model::ProjectViewModel;
 pub use view::{PROJECT_VIEW_MODE, ProjectView, open_project_view, project_view_of};
 
@@ -65,6 +70,18 @@ pub mod projects_list {
             Next,
             /// Selects the previous project.
             Previous,
+            /// Asks for a name and makes a project, then opens its view.
+            New,
+            /// Archives the project under the cursor.
+            Archive,
+            /// Unarchives the project under the cursor.
+            Unarchive,
+            /// Shows or hides the archived projects.
+            ToggleArchived,
+            /// Asks for a name filter that narrows the rows.
+            Filter,
+            /// In the `project: open` picker: closes it and shows the list, filtered by the text.
+            OpenFromPicker,
         ]
     );
 }
@@ -72,6 +89,9 @@ pub mod projects_list {
 /// Registers the project view's commands in every workspace.
 pub fn init(cx: &mut App) {
     view::register_task_at_point(cx);
-    cx.observe_new(|workspace: &mut Workspace, _, _| view::register(workspace))
+    cx.observe_new(|workspace: &mut Workspace, _, _| {
+        view::register(workspace);
+        list::register(workspace);
+    })
         .detach();
 }
