@@ -21,9 +21,9 @@ pub use bongos_notify_model::{
 use fs::Fs;
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task, actions};
-use settings::{Settings as _, update_settings_file};
+use settings::{Settings as _, update_settings_file_with_completion};
 
-pub use crate::click::{click_commands, host_click, system_opener};
+pub use crate::click::{click_commands, gui_binary, host_click, system_opener};
 pub use crate::notification_settings::NotificationSettings;
 
 actions!(
@@ -167,6 +167,7 @@ fn click_channel(
     cx.spawn(async move |cx| {
         while let Some(target) = receiver.next().await {
             let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from("bongos"));
+            let exe = click::gui_binary(&exe, system_opener(), |path| path.is_file());
             let runner = runner.clone();
             cx.update(|cx| handle_click(target, runner, exe, cx));
         }
@@ -213,20 +214,23 @@ fn register_actions(cx: &mut App) {
     cx.on_action(|_: &Toggle, cx| toggle(cx));
 }
 
-/// Flips `notifications.enabled` in the user's settings file and says which way it went.
+/// Flips `notifications.enabled` in the user's settings file and, once the file is written, says
+/// which way it went; a failed write says so instead.
 fn toggle(cx: &mut App) {
     let now_on = !policy(cx).enabled;
-    update_settings_file(<dyn Fs>::global(cx), cx, move |content, _| {
+    let written = update_settings_file_with_completion(<dyn Fs>::global(cx), cx, move |content, _| {
         content.notifications.get_or_insert_default().enabled = Some(now_on);
     });
-    echo(
-        if now_on {
-            "Notifications on"
-        } else {
-            "Notifications off"
-        },
-        cx,
-    );
+    cx.spawn(async move |cx| {
+        let line = match written.await {
+            Ok(Ok(())) if now_on => "Notifications on".to_string(),
+            Ok(Ok(())) => "Notifications off".to_string(),
+            Ok(Err(error)) => format!("Could not save notification settings: {error}"),
+            Err(_) => "Could not save notification settings".to_string(),
+        };
+        cx.update(|cx| echo(&line, cx));
+    })
+    .detach();
 }
 
 /// Sets up the notifier with the given clock and sink.
