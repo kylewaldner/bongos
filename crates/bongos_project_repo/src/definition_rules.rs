@@ -64,6 +64,16 @@ impl DefinitionRuleSet {
         })
     }
 
+    /// The names of the added check kinds (not the built-in `script` kind), in name order.
+    pub fn kind_names(&self) -> impl Iterator<Item = &str> {
+        self.kinds.keys().map(String::as_str)
+    }
+
+    /// The names of the registered landing checks, in the order they were added.
+    pub fn check_names(&self) -> impl Iterator<Item = &str> {
+        self.check_names.iter().map(String::as_str)
+    }
+
     /// Adds the name of a registered landing check.
     pub fn add_check_name(&mut self, name: &str) {
         self.check_names.push(name.to_string());
@@ -100,6 +110,11 @@ impl DefinitionRuleSet {
     /// project's own folder.
     pub fn set_workflow_resolver(&mut self, resolver: WorkflowResolver) {
         self.workflows = Some(resolver);
+    }
+
+    /// Whether a workflow resolver is installed.
+    pub fn has_workflow_resolver(&self) -> bool {
+        self.workflows.is_some()
     }
 
     /// Whether the workflow `name` resolves outside the project; true while no resolver is set,

@@ -3,8 +3,10 @@
 //! `bongos_definitions_check_model`. It executes nothing and uses no network.
 
 mod load;
+mod rules;
 
 pub use load::{LOAD_RULE, LoadError, load_checkout};
+pub use rules::rule_set;
 
 #[cfg(test)]
 mod tests;
