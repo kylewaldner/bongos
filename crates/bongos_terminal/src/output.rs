@@ -305,7 +305,8 @@ fn append_to_scratch(name: String, plan: Plan, window: &mut Window, cx: &mut Con
 }
 
 /// The capture handle of the focused terminal: the active item of the active pane when it is a
-/// terminal, else the first terminal of the active pane, else the first of any pane. The error is
+/// terminal, else the terminal focused most recently (when it is still alive, even without a
+/// pane), else the first terminal of the active pane, else the first of any pane. The error is
 /// the message to show: [`NO_TERMINAL`] when there is no terminal, [`NO_BOUNDARIES`] when the
 /// terminal has no capture store.
 pub(crate) fn focused_capture(
@@ -324,6 +325,9 @@ pub(crate) fn focused_capture(
         .active_item()
         .and_then(|item| item.downcast::<TerminalView>())
     {
+        return from_view(view);
+    }
+    if let Some(view) = terminal_view::terminals::last_focused_terminal_view(workspace, cx) {
         return from_view(view);
     }
     let in_pane = |pane: &gpui::Entity<workspace::Pane>| {

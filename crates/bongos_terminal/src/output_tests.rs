@@ -440,6 +440,92 @@ async fn the_clear_action_empties_the_focused_terminals_store(cx: &mut TestAppCo
     assert_eq!(store.lock().output_bytes(), 0);
 }
 
+/// Adds a display-only terminal with one captured command named `command` to the active pane of
+/// the workspace and returns its view.
+fn add_terminal(window: &mut Window, command: &str) -> Entity<TerminalView> {
+    let terminal = window.cx.update(|_, cx| {
+        cx.new(|cx| {
+            terminal::TerminalBuilder::new_display_only(
+                Default::default(),
+                terminal::terminal_settings::AlternateScroll::On,
+                None,
+                0,
+                cx.background_executor(),
+                util::paths::PathStyle::local(),
+            )
+            .with_capture("nonce", Arc::new(FakeClock::new(time())))
+            .subscribe(cx)
+        })
+    });
+    let store = terminal.read_with(&window.cx, |terminal, _| terminal.capture().unwrap());
+    run(&store, command, b"a\n", b"");
+    let project = window
+        .workspace
+        .read_with(&window.cx, |workspace, _| workspace.project().clone());
+    let view = window
+        .workspace
+        .update_in(&mut window.cx, |workspace, window, cx| {
+            let view = cx.new(|cx| {
+                TerminalView::new(
+                    terminal.clone(),
+                    workspace.weak_handle(),
+                    None,
+                    project.downgrade(),
+                    window,
+                    cx,
+                )
+            });
+            workspace.add_item_to_active_pane(Box::new(view.clone()), None, true, window, cx);
+            view
+        });
+    window.cx.run_until_parked();
+    view
+}
+
+fn captured_command(window: &mut Window) -> String {
+    let handle = window
+        .workspace
+        .read_with(&window.cx, |workspace, cx| focused_capture(workspace, cx))
+        .expect("a terminal is found");
+    let store = handle.lock();
+    store.last().expect("a record").command().to_string()
+}
+
+fn focus(window: &mut Window, view: &Entity<TerminalView>) {
+    window
+        .cx
+        .update(|window, cx| window.focus(&view.focus_handle(cx), cx));
+    window.cx.run_until_parked();
+}
+
+/// Makes a new editor the active item of the active pane.
+fn activate_editor(window: &mut Window) {
+    window
+        .workspace
+        .update_in(&mut window.cx, |workspace, window, cx| {
+            let editor = cx.new(|cx| editor::Editor::single_line(window, cx));
+            workspace.add_item_to_active_pane(Box::new(editor), None, true, window, cx);
+        });
+    window.cx.run_until_parked();
+}
+
+#[gpui::test]
+async fn with_an_editor_active_the_most_recently_focused_terminal_is_chosen(
+    cx: &mut TestAppContext,
+) {
+    let mut window = open_window(cx).await;
+    let first = add_terminal(&mut window, "first");
+    let second = add_terminal(&mut window, "second");
+    focus(&mut window, &first);
+    focus(&mut window, &second);
+    focus(&mut window, &first);
+    activate_editor(&mut window);
+    assert_eq!(captured_command(&mut window), "first");
+    focus(&mut window, &second);
+    activate_editor(&mut window);
+    assert_eq!(captured_command(&mut window), "second");
+}
+
 #[test]
 fn clear_empties_the_store() {
     let handle = handle();

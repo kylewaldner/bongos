@@ -243,8 +243,8 @@ choose the folder:
 | `terminal: open at home` | `C-c t ~` | the home directory (the buffer belongs to no project) |
 
 With shell integration on, bongos keeps the commands a terminal ran and their output in memory, and
-three sets of commands read them. Each works on the focused terminal, else the first terminal of the
-active pane:
+three sets of commands read them. Each works on the focused terminal, else the terminal focused most
+recently (even if its pane is closed), else the first terminal of the active pane:
 
 - `terminal: output to kill ring stdout`, `... stderr`, `... both` (`C-c t o`, `C-c t e`, `C-c t b`)
   push the last command's output onto the kill ring; yank it with `C-y`.
@@ -265,7 +265,7 @@ Settings (`terminal` in `settings.json`):
 | --- | --- | --- |
 | `shell_integration` | `true` | Start bash, zsh and fish with a script that marks each prompt, command and result. Off starts shells untouched, and the output commands then find nothing. A change applies to terminals opened afterwards. |
 | `default_position` | `"right_side_column"` | Where a new terminal opens: `bottom`, `right_side_column`, `left_side_column`, `right_side_full`, `left_side_full` or `full_screen`. |
-| `home_directory` | `null` | The folder `terminal: open at home` starts in; unset uses the platform's home. It is only the start folder: the shell's own `$HOME` is not set. |
+| `home_directory` | `null` | The folder `terminal: open at home` starts in; unset uses the main shell's `HOME`, then the process `HOME`. It is only the start folder: the shell's own `$HOME` is not set. |
 
 Supported shells are bash, zsh and fish. The stream commands differ by shell:
 

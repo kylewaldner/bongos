@@ -52,6 +52,32 @@ pub fn active_terminal_view(workspace: &Workspace, cx: &App) -> Option<Entity<Te
         .and_then(|item| item.downcast::<TerminalView>())
 }
 
+/// The terminal view each workspace last focused, by workspace id.
+#[derive(Default)]
+struct LastFocused(std::collections::HashMap<gpui::EntityId, gpui::WeakEntity<TerminalView>>);
+
+impl gpui::Global for LastFocused {}
+
+/// Records `view` as the most recently focused terminal of `workspace`.
+pub(crate) fn record_focus(
+    workspace: &gpui::WeakEntity<Workspace>,
+    view: gpui::WeakEntity<TerminalView>,
+    cx: &mut App,
+) {
+    cx.default_global::<LastFocused>()
+        .0
+        .insert(workspace.entity_id(), view);
+}
+
+/// The terminal view `workspace` focused most recently, when it is still alive, even if its pane
+/// is gone.
+pub fn last_focused_terminal_view(workspace: &Workspace, cx: &App) -> Option<Entity<TerminalView>> {
+    cx.try_global::<LastFocused>()?
+        .0
+        .get(&workspace.weak_handle().entity_id())?
+        .upgrade()
+}
+
 /// Every terminal view of `workspace`: the views of the terminal buffers this workspace holds.
 pub fn terminal_views(workspace: &Workspace, cx: &App) -> Vec<Entity<TerminalView>> {
     let workspace_id = workspace.weak_handle().entity_id();
