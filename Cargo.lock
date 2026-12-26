@@ -2006,6 +2006,7 @@ dependencies = [
  "bongos_review",
  "bongos_save_flow",
  "bongos_scratch",
+ "bongos_search_face",
  "bongos_server",
  "bongos_server_model",
  "bongos_settings_editor",
@@ -4179,6 +4180,25 @@ dependencies = [
  "project",
  "settings",
  "util",
+]
+
+[[package]]
+name = "bongos_search_face"
+version = "0.1.0"
+dependencies = [
+ "bongos_emacs",
+ "bongos_isearch",
+ "bongos_isearch_model",
+ "bongos_minibuffer",
+ "command_palette_hooks",
+ "editor",
+ "gpui",
+ "language",
+ "multi_buffer",
+ "project",
+ "search",
+ "settings",
+ "workspace",
 ]
 
 [[package]]

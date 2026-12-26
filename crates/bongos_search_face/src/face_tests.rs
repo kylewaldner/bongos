@@ -1,0 +1,366 @@
+//! Tests of the interactive face: the four starters open the search bar with the request's
+//! options, seed it from a one-line selection, keep it over an open bar, and step it from its
+//! query editor. With the default style nothing opens a bar.
+
+use std::ops::Range;
+
+use bongos_isearch::actions::{Backward, BackwardRegexp, Forward, ForwardRegexp};
+use editor::Editor;
+use gpui::{
+    Action, AppContext as _, BorrowAppContext as _, Entity, Focusable as _, TestAppContext,
+    VisualTestContext, WindowHandle,
+};
+use language::{Buffer, Capability, Point};
+use multi_buffer::{MultiBuffer, MultiBufferOffset, MultiBufferRow, PathKey};
+use project::Project;
+use search::{BufferSearchBar, SearchOptions};
+use settings::{SearchStyle, SettingsStore};
+use workspace::{AppState, MultiWorkspace, Workspace};
+
+const TEXT: &str = "foo bar foo bar foo";
+
+struct Harness {
+    workspace: Entity<Workspace>,
+    editor: Entity<Editor>,
+    bar: Entity<BufferSearchBar>,
+    cx: VisualTestContext,
+}
+
+async fn harness(
+    style: Option<SearchStyle>,
+    cx: &mut TestAppContext,
+    make: impl FnOnce(&Entity<Project>, &mut gpui::Window, &mut gpui::App) -> Entity<Editor>,
+) -> Harness {
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        command_palette_hooks::init(cx);
+        editor::init(cx);
+        bongos_minibuffer::init(cx);
+        bongos_emacs::init(cx);
+        bongos_isearch::init(cx);
+        crate::init(cx);
+        app_state
+    });
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window: WindowHandle<MultiWorkspace> = {
+        let project = project.clone();
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx))
+    };
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    if let Some(style) = style {
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.editor.search.get_or_insert_default().style = Some(style);
+                });
+            });
+        });
+    }
+    let (editor, bar) = workspace.update_in(&mut cx, |workspace, window, cx| {
+        let bar = cx.new(|cx| BufferSearchBar::new(None, window, cx));
+        workspace.active_pane().update(cx, |pane, cx| {
+            pane.toolbar()
+                .update(cx, |toolbar, cx| toolbar.add_item(bar.clone(), window, cx));
+        });
+        let editor = make(&project, window, cx);
+        workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+        window.focus(&editor.focus_handle(cx), cx);
+        (editor, bar)
+    });
+    cx.run_until_parked();
+    Harness {
+        workspace,
+        editor,
+        bar,
+        cx,
+    }
+}
+
+async fn text_harness(text: &'static str, cx: &mut TestAppContext) -> Harness {
+    harness(
+        Some(SearchStyle::Interactive),
+        cx,
+        move |project, window, cx| {
+            let buffer = project.update(cx, |project, cx| {
+                project.create_local_buffer(text, None, false, cx)
+            });
+            cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx))
+        },
+    )
+    .await
+}
+
+impl Harness {
+    fn press(&mut self, action: impl Action) {
+        self.cx.dispatch_action(action);
+        self.cx.run_until_parked();
+    }
+
+    fn select(&mut self, ranges: Vec<Range<usize>>) {
+        self.editor.update_in(&mut self.cx, |editor, window, cx| {
+            editor.change_selections(Default::default(), window, cx, |s| {
+                s.select_ranges(
+                    ranges
+                        .into_iter()
+                        .map(|range| MultiBufferOffset(range.start)..MultiBufferOffset(range.end)),
+                )
+            });
+            window.focus(&editor.focus_handle(cx), cx);
+        });
+        self.cx.run_until_parked();
+    }
+
+    /// Puts the cursor at `offset` and focus back in the editor.
+    fn cursor_to(&mut self, offset: usize) {
+        self.select(vec![offset..offset]);
+    }
+
+    fn dismiss(&mut self) {
+        self.bar.update_in(&mut self.cx, |bar, window, cx| {
+            bar.dismiss(&search::buffer_search::Dismiss, window, cx)
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn selections(&mut self) -> Vec<Range<usize>> {
+        self.editor.update(&mut self.cx, |editor, cx| {
+            let display = editor.display_snapshot(cx);
+            editor
+                .selections
+                .all::<MultiBufferOffset>(&display)
+                .iter()
+                .map(|selection| selection.start.0..selection.end.0)
+                .collect()
+        })
+    }
+
+    fn open(&mut self) -> bool {
+        self.bar.read_with(&self.cx, |bar, _| !bar.is_dismissed())
+    }
+
+    fn query(&mut self) -> String {
+        self.bar.read_with(&self.cx, |bar, cx| bar.query(cx))
+    }
+
+    fn has(&mut self, option: SearchOptions) -> bool {
+        self.bar
+            .update(&mut self.cx, |bar, _| bar.has_search_option(option))
+    }
+
+    fn bar_count(&mut self) -> usize {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            let toolbar = workspace.active_pane().read(cx).toolbar().clone();
+            toolbar
+                .read(cx)
+                .item_of_type::<BufferSearchBar>()
+                .into_iter()
+                .count()
+        })
+    }
+}
+
+#[gpui::test]
+async fn forward_and_backward_open_the_bar_with_plain_options(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.press(Forward);
+    assert!(h.open());
+    assert!(!h.has(SearchOptions::REGEX));
+    assert!(!h.has(SearchOptions::CASE_SENSITIVE));
+    assert!(!h.has(SearchOptions::CASE_INSENSITIVE));
+    assert_eq!(h.query(), "");
+
+    // Over the open bar the cursor decides which match comes first.
+    h.dismiss();
+    h.select(vec![8..11]);
+    h.press(Forward);
+    assert_eq!(h.query(), "foo");
+    h.cursor_to(12);
+    h.press(Forward);
+    assert_eq!(h.selections(), vec![16..19]);
+    h.cursor_to(12);
+    h.press(Backward);
+    assert_eq!(h.selections(), vec![8..11]);
+    assert!(!h.has(SearchOptions::REGEX));
+}
+
+#[gpui::test]
+async fn regexp_commands_open_the_bar_with_regex_on(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.select(vec![8..11]);
+    h.press(ForwardRegexp);
+    assert!(h.open());
+    assert!(h.has(SearchOptions::REGEX));
+    assert!(!h.has(SearchOptions::CASE_SENSITIVE));
+    assert_eq!(h.query(), "foo");
+    h.cursor_to(12);
+    h.press(ForwardRegexp);
+    assert_eq!(h.selections(), vec![16..19]);
+    h.cursor_to(12);
+    h.press(BackwardRegexp);
+    assert_eq!(h.selections(), vec![8..11]);
+    assert!(h.has(SearchOptions::REGEX));
+}
+
+#[gpui::test]
+async fn a_one_line_selection_seeds_the_query(cx: &mut TestAppContext) {
+    let mut h = text_harness("alpha beta\ngamma\n", cx).await;
+    h.press(Forward);
+    assert!(h.open());
+    assert_eq!(h.query(), "");
+
+    // A selection spanning lines seeds nothing.
+    h.dismiss();
+    h.select(vec![6..16]);
+    h.press(Forward);
+    assert_eq!(h.query(), "");
+
+    h.dismiss();
+    h.select(vec![6..10]);
+    h.press(Forward);
+    assert_eq!(h.query(), "beta");
+    assert_eq!(h.selections(), vec![6..10]);
+}
+
+#[gpui::test]
+async fn several_cursors_collapse_to_one(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.select(vec![0..0, 4..4, 8..8]);
+    assert_eq!(h.selections().len(), 3);
+    h.press(Forward);
+    assert!(h.open());
+    assert_eq!(h.selections().len(), 1);
+}
+
+#[gpui::test]
+async fn a_multibuffer_search_lands_in_the_second_excerpt(cx: &mut TestAppContext) {
+    let mut h = harness(Some(SearchStyle::Interactive), cx, |project, window, cx| {
+        let first = cx.new(|cx| Buffer::local("one\ntwo\n", cx));
+        let second = cx.new(|cx| Buffer::local("find beta\n", cx));
+        let multibuffer = cx.new(|cx| {
+            let mut multibuffer = MultiBuffer::new(Capability::ReadWrite);
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(0),
+                first,
+                [Point::new(0, 0)..Point::new(1, 3)],
+                0,
+                cx,
+            );
+            multibuffer.set_excerpts_for_path(
+                PathKey::sorted(1),
+                second,
+                [Point::new(0, 0)..Point::new(0, 9)],
+                0,
+                cx,
+            );
+            multibuffer
+        });
+        cx.new(|cx| Editor::for_multibuffer(multibuffer, Some(project.clone()), window, cx))
+    })
+    .await;
+    let content = h.editor.update(&mut h.cx, |editor, cx| editor.text(cx));
+    let first_e = content.find('e').unwrap();
+    let beta_e = content.find("beta").unwrap() + 1;
+    h.select(vec![first_e..first_e + 1]);
+    h.press(Forward);
+    assert_eq!(h.query(), "e");
+    h.cursor_to(first_e + 1);
+    h.press(Forward);
+    assert_eq!(h.selections(), vec![beta_e..beta_e + 1]);
+}
+
+#[gpui::test]
+async fn a_regexp_command_over_an_open_bar_keeps_the_query(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.select(vec![8..11]);
+    h.press(Forward);
+    assert!(!h.has(SearchOptions::REGEX));
+    assert_eq!(h.query(), "foo");
+
+    // Another selection must not re-seed the open bar.
+    h.cursor_to(4);
+    h.select(vec![4..7]);
+    h.press(ForwardRegexp);
+    assert!(h.open());
+    assert!(h.has(SearchOptions::REGEX));
+    assert_eq!(h.query(), "foo");
+    assert_eq!(h.bar_count(), 1);
+
+    h.cursor_to(4);
+    h.press(Forward);
+    assert!(!h.has(SearchOptions::REGEX));
+    assert_eq!(h.query(), "foo");
+    assert_eq!(h.bar_count(), 1);
+}
+
+#[gpui::test]
+async fn a_search_key_in_the_query_editor_steps_the_bar(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.select(vec![0..3]);
+    h.press(Forward);
+    assert_eq!(h.selections(), vec![0..3]);
+    let focused = h
+        .bar
+        .update_in(&mut h.cx, |bar, _, _| bar.query_editor_focused());
+    assert!(focused, "the bar's query editor has focus");
+
+    h.press(Forward);
+    assert_eq!(h.selections(), vec![8..11]);
+    h.press(Forward);
+    assert_eq!(h.selections(), vec![16..19]);
+    h.press(Backward);
+    assert_eq!(h.selections(), vec![8..11]);
+    assert_eq!(h.query(), "foo");
+
+    h.press(ForwardRegexp);
+    assert!(h.has(SearchOptions::REGEX));
+    assert_eq!(h.selections(), vec![16..19]);
+    assert_eq!(h.bar_count(), 1);
+}
+
+#[gpui::test]
+async fn a_match_inside_a_fold_opens_the_fold(cx: &mut TestAppContext) {
+    let mut h = text_harness("foo\nfn a() {\n    foo\n}\nfoo\n", cx).await;
+    h.select(vec![0..3]);
+    h.press(Forward);
+    assert_eq!(h.query(), "foo");
+    h.editor.update_in(&mut h.cx, |editor, window, cx| {
+        editor.fold_ranges(
+            vec![MultiBufferOffset(12)..MultiBufferOffset(22)],
+            false,
+            window,
+            cx,
+        );
+    });
+    let folded = |h: &mut Harness| {
+        h.editor.update(&mut h.cx, |editor, cx| {
+            editor
+                .display_snapshot(cx)
+                .is_line_folded(MultiBufferRow(2))
+        })
+    };
+    assert!(folded(&mut h), "the fold is in place");
+    h.cursor_to(4);
+    h.press(Forward);
+    assert_eq!(h.selections(), vec![17..20]);
+    assert!(!folded(&mut h), "the match opened the fold");
+}
+
+#[gpui::test]
+async fn the_default_style_opens_no_bar(cx: &mut TestAppContext) {
+    let mut h = harness(None, cx, |project, window, cx| {
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer(TEXT, None, false, cx)
+        });
+        cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx))
+    })
+    .await;
+    h.select(vec![8..11]);
+    h.press(Forward);
+    assert!(!h.open());
+    h.press(ForwardRegexp);
+    assert!(!h.open());
+    assert_eq!(h.query(), "");
+}
