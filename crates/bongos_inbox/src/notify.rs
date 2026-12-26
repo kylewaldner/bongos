@@ -4,10 +4,12 @@
 //!
 //! The window process subscribes to the global [`Inbox`] and compares the names in `new/` of each
 //! snapshot with those of the snapshot before. The first snapshot, and the first after the inbox
-//! or its notifications were turned off, is a baseline and notifies nothing, so starting the app
-//! or turning the setting on never announces what is already there. An item that only moves from
-//! `new/` to `cur/` is not new. A failed scan emits no event, so the baseline is kept. Nothing is
-//! read or written here: the entity already holds the scanned items.
+//! was turned off, is a baseline and notifies nothing, so starting the app never announces what
+//! is already there. While notifications are off the baseline still advances, so turning them on
+//! never announces what arrived meanwhile. An item that only moves from `new/` to `cur/` is not
+//! new. A failed first scan stores an empty placeholder snapshot, which is not a baseline (see
+//! `InboxState::showing_failed_scan`); a later failed scan emits no event, so the baseline is
+//! kept. Nothing is read or written here: the entity already holds the scanned items.
 
 use std::collections::HashSet;
 
@@ -36,16 +38,17 @@ pub(crate) fn init(cx: &mut App) {
 pub(crate) fn watch(inbox: &Entity<InboxState>, cx: &mut App) -> Subscription {
     let mut baseline: Option<HashSet<String>> = None;
     cx.subscribe(inbox, move |inbox, _: &InboxEvent, cx| {
-        let snapshot = inbox.read(cx).snapshot();
-        // Turned off (no snapshot) or notifications off for the inbox: forget the baseline, so the
-        // next snapshot while on is a baseline again and what arrived meanwhile stays quiet.
-        let snapshot = match snapshot {
-            Some(snapshot) if bongos_notify::enabled(Source::Inbox, cx) => snapshot,
+        let state = inbox.read(cx);
+        // Turned off (no snapshot) or the empty placeholder of a failed first scan: forget the
+        // baseline, so the next real snapshot is a baseline again.
+        let snapshot = match state.snapshot() {
+            Some(snapshot) if !state.showing_failed_scan() => snapshot,
             _ => {
                 baseline = None;
                 return;
             }
         };
+        let notifying = bongos_notify::enabled(Source::Inbox, cx);
         let current: Vec<Arrival> = (0..snapshot.len())
             .filter_map(|index| {
                 let entry = &snapshot.items()[index].0;
@@ -56,7 +59,13 @@ pub(crate) fn watch(inbox: &Entity<InboxState>, cx: &mut App) -> Subscription {
             })
             .collect();
         let names: HashSet<String> = current.iter().map(|(name, _)| name.clone()).collect();
-        if let Some(before) = baseline.replace(names) {
+        // While notifications are off the baseline still advances, so turning them on (which
+        // emits no event) does not announce what arrived meanwhile.
+        let before = baseline.replace(names);
+        if !notifying {
+            return;
+        }
+        if let Some(before) = before {
             for (name, item) in diff(&before, current) {
                 // An unreadable file has no summary to show.
                 if let Some(item) = item {

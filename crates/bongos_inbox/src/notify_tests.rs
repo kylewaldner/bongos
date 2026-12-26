@@ -186,7 +186,82 @@ async fn a_finished_run_item_is_the_notification_of_the_run(cx: &mut TestAppCont
     h.deliver(&done);
     h.wait_items(1, cx).await;
     h.advance(BURST_WINDOW * 2, cx);
-    assert_eq!(h.delivered().len(), 1);
+    assert_eq!(
+        h.delivered(),
+        [("Run".to_string(), "r1 finished".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn notifications_switched_off_and_on_again_keep_older_items_quiet(cx: &mut TestAppContext) {
+    let h = harness(&[], cx).await;
+    set_policy(Policy::default(), cx);
+    h.deliver(&item("while off"));
+    h.wait_items(1, cx).await;
+    // A settings change emits no inbox event.
+    set_policy(on(), cx);
+    h.advance(BURST_WINDOW * 2, cx);
+    assert!(h.delivered().is_empty());
+    h.deliver(&item("after on"));
+    h.wait_items(2, cx).await;
+    h.advance(BURST_WINDOW * 2, cx);
+    assert_eq!(
+        h.delivered(),
+        [("Inbox".to_string(), "after on".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn a_kind_switched_back_on_keeps_older_items_quiet(cx: &mut TestAppContext) {
+    let h = harness(&[], cx).await;
+    set_policy(
+        Policy {
+            inbox_kinds: InboxKinds {
+                other: false,
+                ..InboxKinds::default()
+            },
+            ..on()
+        },
+        cx,
+    );
+    h.deliver(&item("while off"));
+    h.wait_items(1, cx).await;
+    set_policy(on(), cx);
+    h.advance(BURST_WINDOW * 2, cx);
+    assert!(h.delivered().is_empty());
+    h.deliver(&item("after on"));
+    h.wait_items(2, cx).await;
+    h.advance(BURST_WINDOW * 2, cx);
+    assert_eq!(
+        h.delivered(),
+        [("Inbox".to_string(), "after on".to_string())]
+    );
+}
+
+#[gpui::test]
+async fn a_failed_first_scan_is_not_a_baseline(cx: &mut TestAppContext) {
+    let clock = FakeClock::new();
+    let sink = FakeSink::new();
+    cx.update(|cx| {
+        workspace::AppState::test(cx);
+        InboxSettings::register(cx);
+        bongos_notify::init_with(Arc::new(clock.clone()), Arc::new(sink.clone()), cx);
+    });
+    set_enabled(cx, true);
+    set_policy(on(), cx);
+    let temp = TempDir::new().unwrap();
+    // A file where the maildir should be: the first scan fails.
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("inbox");
+    std::fs::write(&root, "not a directory").unwrap();
+    let inbox = super::tests::real_inbox(cx, &root);
+    cx.update(|cx| watch(&inbox, cx).detach());
+    wait_for(cx, &inbox, "the failed first scan", |inbox| {
+        inbox.snapshot().is_some()
+    })
+    .await;
+    assert!(inbox.read_with(cx, |inbox, _| inbox.showing_failed_scan()));
+    cx.run_until_parked();
+    assert!(sink.delivered().is_empty());
 }
 
 #[gpui::test]
@@ -238,7 +313,7 @@ fn the_diff_lists_names_missing_from_the_baseline_in_order() {
         diff(&baseline, current),
         [("c".to_string(), 3), ("d".to_string(), 4)]
     );
-    // A failed scan emits no event, so the baseline is untouched and a later snapshot still
+    // A later failed scan emits no event, so the baseline is untouched and a later snapshot still
     // compares against it: what was there before is not new.
     assert!(diff(&baseline, vec![("b".to_string(), 2)]).is_empty());
 }
