@@ -26,8 +26,31 @@ if [[ -n $__bongos_nonce ]] && (( ! ${+__bongos_running} )); then
         builtin printf '%s' "$1" | command base64 | command tr -d '\n'
     }
 
+    # With a standard error terminal from bongos, each command line runs with
+    # fd 2 there; the old fd 2 waits in a descriptor zsh picks. Nothing changes
+    # without a path or when the terminal cannot be opened.
+    __bongos_err_start() {
+        [[ -n $__bongos_err_tty && -z ${__bongos_err-} && -w $__bongos_err_tty ]] || return 0
+        exec {__bongos_err}>&2 || { unset __bongos_err; return 0; }
+        if ! exec 2>"$__bongos_err_tty"; then
+            exec {__bongos_err}>&-
+            unset __bongos_err
+        fi
+        return 0
+    }
+
+    # Gives fd 2 back before the command end mark.
+    __bongos_err_end() {
+        if [[ -n ${__bongos_err-} ]]; then
+            exec 2>&$__bongos_err {__bongos_err}>&-
+            unset __bongos_err
+        fi
+        return 0
+    }
+
     __bongos_precmd() {
         local exit_status=$?
+        __bongos_err_end
         if (( __bongos_running )); then
             __bongos_running=0
             __bongos_mark "D;$exit_status"
@@ -40,6 +63,7 @@ if [[ -n $__bongos_nonce ]] && (( ! ${+__bongos_running} )); then
         __bongos_running=1
         __bongos_mark "B;$(__bongos_base64 "$PWD");$(__bongos_base64 "${1:-$3}")"
         __bongos_mark C
+        __bongos_err_start
     }
 
     autoload -Uz add-zsh-hook

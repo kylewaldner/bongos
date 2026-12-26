@@ -121,6 +121,248 @@ impl StderrPty {
     }
 }
 
+/// What a [`StderrStream`] does with each chunk it reads, in order: hands it to the terminal's
+/// capture (as standard error output).
+pub(crate) type StderrSink = Box<dyn FnMut(&[u8]) + Send>;
+
+/// The standard error side of a capturing shell terminal, shared by the terminal's two readers.
+///
+/// Every read of the master happens in [`StderrStream::pump`], under one lock that also covers
+/// handing the bytes to the capture sink, so the stream's bytes reach the capture store in the
+/// order the master gave them, whichever reader took them. The main PTY's reader pumps before it
+/// scans each mark: the command end mark is only ever scanned after everything the command wrote
+/// to standard error before it exited has been read (the command's write to the slave happens
+/// before its exit, which happens before the shell prints the mark). The [`StderrReader`] thread
+/// pumps whenever the master is readable, so a command that writes more than the kernel buffers
+/// never blocks, and it alone shows the bytes on the display. It can read a command's first bytes
+/// before the main reader has scanned the command's start; the sink holds those until the record
+/// is open, and the main reader pumps again right after each mark.
+///
+/// The master is non-blocking for its whole life, so a pump never waits.
+pub(crate) struct StderrStream {
+    pty: StderrPty,
+    state: parking_lot::Mutex<StreamState>,
+    /// Wakes the reader thread: to show bytes the main reader pumped, or to stop.
+    wake_read: OwnedFd,
+    wake_write: OwnedFd,
+    shutdown: std::sync::atomic::AtomicBool,
+}
+
+struct StreamState {
+    sink: StderrSink,
+    /// Pumped bytes the reader thread has not shown yet, oldest first.
+    unshown: Vec<u8>,
+}
+
+impl StderrStream {
+    /// Opens the PTY pair (see [`StderrPty::open`]) and the reader's wake pipe.
+    pub(crate) fn open(size: WindowSize, sink: StderrSink) -> io::Result<std::sync::Arc<Self>> {
+        let pty = StderrPty::open(size)?;
+        set_nonblocking(pty.master.as_raw_fd())?;
+        let (wake_read, wake_write) = open_wake_pipe()?;
+        Ok(std::sync::Arc::new(Self {
+            pty,
+            state: parking_lot::Mutex::new(StreamState {
+                sink,
+                unshown: Vec::new(),
+            }),
+            wake_read,
+            wake_write,
+            shutdown: std::sync::atomic::AtomicBool::new(false),
+        }))
+    }
+
+    pub(crate) fn pty(&self) -> &StderrPty {
+        &self.pty
+    }
+
+    /// Reads everything the master holds now and hands it to the sink, keeping it for the
+    /// display too. True when there were bytes. The sink is called even with nothing new, so it
+    /// can pass on bytes it held back.
+    pub(crate) fn pump(&self) -> io::Result<bool> {
+        let mut state = self.state.lock();
+        let bytes = self.pty.drain_nonblocking()?;
+        (state.sink)(&bytes);
+        if bytes.is_empty() {
+            return Ok(false);
+        }
+        state.unshown.extend_from_slice(&bytes);
+        Ok(true)
+    }
+
+    /// Pumps, and wakes the reader thread to show what was read. For the main PTY's reader,
+    /// before it scans a chunk of standard output.
+    pub(crate) fn pump_for_main_reader(&self) {
+        match self.pump() {
+            Ok(true) => self.wake(),
+            Ok(false) => {}
+            Err(error) => log::debug!("failed to read the standard error pty: {error}"),
+        }
+    }
+
+    fn take_unshown(&self) -> Vec<u8> {
+        std::mem::take(&mut self.state.lock().unshown)
+    }
+
+    fn wake(&self) {
+        let byte = 1u8;
+        // A full pipe already wakes the reader, so a failed write loses nothing.
+        unsafe { libc::write(self.wake_write.as_raw_fd(), (&raw const byte).cast(), 1) };
+    }
+
+    fn clear_wakes(&self) {
+        let mut buf = [0u8; 64];
+        while unsafe {
+            libc::read(
+                self.wake_read.as_raw_fd(),
+                buf.as_mut_ptr().cast(),
+                buf.len(),
+            )
+        } > 0
+        {}
+    }
+}
+
+/// The thread that reads a terminal's [`StderrStream`] for the terminal's whole life and shows
+/// what it reads. Dropping this ends the thread: it sets the stop flag and wakes the thread
+/// through the wake pipe, so stopping does not depend on the shell or on any output.
+pub(crate) struct StderrReader {
+    stream: std::sync::Arc<StderrStream>,
+    thread: Option<std::thread::JoinHandle<()>>,
+    /// What the thread shows on. Only this holds it strongly (the thread has a weak handle), so
+    /// it is dropped with the terminal, on the terminal's thread, never last on the reader's.
+    _display: std::sync::Arc<dyn std::any::Any + Send + Sync>,
+}
+
+impl StderrReader {
+    /// Starts the reader thread. `show` gets `display` and every byte of the stream once, in
+    /// order; it is called without the stream's lock held (it may take the display's lock).
+    pub(crate) fn spawn<D: Send + Sync + 'static>(
+        stream: std::sync::Arc<StderrStream>,
+        display: std::sync::Arc<D>,
+        mut show: impl FnMut(&D, &[u8]) + Send + 'static,
+    ) -> io::Result<Self> {
+        let weak_display = std::sync::Arc::downgrade(&display);
+        let thread = std::thread::Builder::new()
+            .name("terminal stderr reader".to_string())
+            .spawn({
+                let stream = stream.clone();
+                move || {
+                    read_loop(&stream, |bytes| {
+                        if let Some(display) = weak_display.upgrade() {
+                            show(&display, bytes);
+                        }
+                    })
+                }
+            })?;
+        Ok(Self {
+            stream,
+            thread: Some(thread),
+            _display: display,
+        })
+    }
+
+    pub(crate) fn stream(&self) -> &std::sync::Arc<StderrStream> {
+        &self.stream
+    }
+
+    /// Resizes the standard error PTY with the main one (no `SIGWINCH`: no process has it as its
+    /// controlling terminal).
+    pub(crate) fn resize(&self, size: WindowSize) {
+        if let Err(error) = self.stream.pty.resize(size) {
+            log::warn!("failed to resize the standard error pty: {error}");
+        }
+    }
+
+    /// The reader thread, for a test that waits for it to end.
+    #[cfg(test)]
+    pub(crate) fn take_thread(&mut self) -> Option<std::thread::JoinHandle<()>> {
+        self.thread.take()
+    }
+}
+
+impl Drop for StderrReader {
+    fn drop(&mut self) {
+        self.stream
+            .shutdown
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.stream.wake();
+        // Not joined: the thread may be waiting for the display's lock, and it ends by itself.
+        drop(self.thread.take());
+    }
+}
+
+fn read_loop(stream: &StderrStream, mut show: impl FnMut(&[u8])) {
+    use std::sync::atomic::Ordering;
+    loop {
+        let mut fds = [
+            libc::pollfd {
+                fd: stream.pty.master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stream.wake_read.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as _, -1) };
+        if ready < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            log::warn!("standard error reader stopped: {error}");
+            return;
+        }
+        if fds[1].revents != 0 {
+            stream.clear_wakes();
+        }
+        if stream.shutdown.load(Ordering::SeqCst) {
+            return;
+        }
+        let master = fds[0].revents;
+        if master & libc::POLLNVAL != 0 {
+            return;
+        }
+        if master != 0 {
+            match stream.pump() {
+                // Readable with nothing to read and a hang-up or error: the stream is gone.
+                Ok(false) if master & (libc::POLLHUP | libc::POLLERR) != 0 => return,
+                Ok(_) => {}
+                Err(error) => {
+                    log::warn!("standard error reader stopped: {error}");
+                    return;
+                }
+            }
+        }
+        let unshown = stream.take_unshown();
+        if !unshown.is_empty() {
+            show(&unshown);
+        }
+    }
+}
+
+fn set_nonblocking(fd: libc::c_int) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    check(flags)?;
+    check(unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) })
+}
+
+/// A pipe with both ends non-blocking and close-on-exec.
+fn open_wake_pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [-1 as libc::c_int; 2];
+    check(unsafe { libc::pipe(fds.as_mut_ptr()) })?;
+    // SAFETY: pipe succeeded, so both descriptors are open and owned by nobody else.
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    for fd in [&read, &write] {
+        check(unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) })?;
+        set_nonblocking(fd.as_raw_fd())?;
+    }
+    Ok((read, write))
+}
+
 fn read_until_would_block(fd: libc::c_int) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut buf = [0u8; 8192];

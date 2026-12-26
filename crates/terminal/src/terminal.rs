@@ -80,6 +80,8 @@ use gpui::{
 
 #[cfg(not(windows))]
 use crate::alacritty::current_child_signal_mask;
+#[cfg(unix)]
+use crate::alacritty::window_size_from_terminal_bounds;
 use crate::alacritty::{
     AlacrittyCell, AlacrittyGridIterator, AlacrittyHyperlink, AlacrittySearch, AlacrittyTerm,
     AlacrittyTermConfig, AlacrittyTermLock, CaptureTap, HyperlinkMatch, PtySender, RegexSearches,
@@ -93,6 +95,8 @@ use crate::alacritty::{
 };
 use crate::mappings::colors::to_vte_rgb;
 use crate::mappings::keys::to_esc_str;
+#[cfg(unix)]
+use crate::stderr_pty::{StderrReader, StderrStream};
 
 #[derive(Clone, Copy, Debug)]
 enum Scroll {
@@ -934,6 +938,49 @@ fn capture_parts(
     Some((store, tap))
 }
 
+/// Opens a capturing terminal's standard error PTY and starts its reader, which feeds the stream
+/// to `store` as standard error and shows it on `term` through a parser of its own. None, with a
+/// warning that holds no captured content, when either fails: the terminal then falls back to
+/// one PTY.
+#[cfg(unix)]
+fn open_stderr_reader(
+    nonce: &str,
+    store: &CaptureHandle,
+    disabled: &Arc<AtomicBool>,
+    size: alacritty_terminal::event::WindowSize,
+    term: Arc<AlacrittyTermLock>,
+    events_tx: futures::channel::mpsc::UnboundedSender<PtyEvent>,
+) -> Option<StderrReader> {
+    let mut tap = CaptureTap::for_stderr(nonce.to_string(), store.clone(), disabled.clone());
+    let opened =
+        StderrStream::open(size, Box::new(move |bytes| tap.feed(bytes))).and_then(|stream| {
+            let mut processor = Processor::<StdSyncHandler>::new();
+            let display = Arc::new((term, events_tx));
+            StderrReader::spawn(stream, display, move |(term, events_tx), bytes| {
+                processor.advance(&mut *term.lock(), bytes);
+                events_tx
+                    .unbounded_send(PtyEvent::Event(TerminalBackendEvent::Wakeup))
+                    .ok();
+            })
+        });
+    stderr_or_fallback(opened)
+}
+
+/// The reader, or None after a warning: the terminal then has one PTY and its records are not
+/// separable. The warning names the error only, never captured content.
+#[cfg(unix)]
+fn stderr_or_fallback(opened: std::io::Result<StderrReader>) -> Option<StderrReader> {
+    match opened {
+        Ok(reader) => Some(reader),
+        Err(error) => {
+            log::warn!(
+                "standard error is not kept apart in this terminal: could not open its pty: {error}"
+            );
+            None
+        }
+    }
+}
+
 pub struct TerminalBuilder {
     terminal: Terminal,
     events_rx: UnboundedReceiver<PtyEvent>,
@@ -1029,6 +1076,8 @@ impl TerminalBuilder {
             capture: None,
             capture_disabled: Arc::default(),
             display_capture: None,
+            #[cfg(unix)]
+            stderr_reader: None,
             event_loop_task: Task::ready(Ok(())),
             background_executor: background_executor.clone(),
             path_style,
@@ -1062,10 +1111,42 @@ impl TerminalBuilder {
             clock,
             &terminal.capture_disabled,
         ) {
+            // One stream only, as with a shell that has no standard error PTY.
+            store.lock().set_streams_separable(false);
             terminal.shell_integration_nonce = Some(nonce);
             terminal.capture = Some(store);
             terminal.display_capture = Some(tap);
         }
+        self
+    }
+
+    /// Gives a display-only capturing terminal (see [`TerminalBuilder::with_capture`]) a real
+    /// standard error PTY and its reader, as an integrated shell terminal whose shell moves fd 2
+    /// gets: bytes written to its slave reach the store as standard error and the display, and
+    /// each [`Terminal::write_output`] pumps it before scanning.
+    #[cfg(all(test, unix))]
+    pub(crate) fn with_stderr_pty(mut self) -> Self {
+        let terminal = &mut self.terminal;
+        let (Some(store), Some(nonce), Some(tap)) = (
+            terminal.capture.clone(),
+            terminal.shell_integration_nonce.clone(),
+            terminal.display_capture.take(),
+        ) else {
+            return self;
+        };
+        let reader = open_stderr_reader(
+            &nonce,
+            &store,
+            &terminal.capture_disabled,
+            window_size_from_terminal_bounds(terminal.last_content.terminal_bounds),
+            terminal.term.clone(),
+            // A display-only terminal is read directly; nothing waits for its wakeups.
+            unbounded().0,
+        )
+        .expect("open the standard error pty");
+        store.lock().set_streams_separable(true);
+        terminal.display_capture = Some(tap.with_stderr(reader.stream().clone()));
+        terminal.stderr_reader = Some(reader);
         self
     }
 
@@ -1199,9 +1280,87 @@ impl TerminalBuilder {
                     user_zdotdir,
                 )
             });
-            let (alacritty_shell, spawn_env) =
+            #[cfg_attr(not(unix), allow(unused_mut))]
+            let (alacritty_shell, mut spawn_env) =
                 shell_integration::apply(injection.as_ref(), alacritty_shell, &env);
+            #[cfg(unix)]
+            let separate_stderr = match &injection {
+                Some(injection) => {
+                    let bash_version = match injection.shell {
+                        shell_integration::IntegratedShell::Bash => {
+                            shell_integration::bash_version(&injection.program).await
+                        }
+                        _ => None,
+                    };
+                    shell_integration::separate_stderr(injection.shell, bash_version)
+                }
+                None => false,
+            };
             let shell_integration_nonce = injection.map(|injection| injection.nonce);
+
+            let scrolling_history = if task.is_some() {
+                // Tasks like `cargo build --all` may produce a lot of output, ergo allow maximum scrolling.
+                // After the task finishes, we do not allow appending to that terminal, so small tasks output should not
+                // cause excessive memory usage over time.
+                MAX_SCROLL_HISTORY_LINES
+            } else {
+                max_scroll_history_lines
+                    .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
+                    .min(MAX_SCROLL_HISTORY_LINES)
+            };
+            let config = pty_term_config(scrolling_history, cursor_shape);
+
+            //Spawn a task so the Alacritty EventLoop can communicate with us
+            //TODO: Remove with a bounded sender which can be dispatched on &self
+            let (events_tx, events_rx) = unbounded();
+            //Set up the terminal...
+            let term = new_term(
+                &config,
+                TerminalBounds::default(),
+                events_tx.clone(),
+                alternate_scroll,
+            );
+
+            // Only a capturing terminal has a store and a tap, and only one whose shell can move
+            // fd 2 gets a standard error PTY; it must be open before the shell starts, which gets
+            // its slave path in the environment.
+            let capture_disabled = Arc::<AtomicBool>::default();
+            let capture = capture_parts(
+                task.is_some(),
+                shell_integration_nonce.as_deref(),
+                Arc::new(SystemClock),
+                &capture_disabled,
+            );
+            #[cfg(unix)]
+            let stderr_reader = match (&capture, &shell_integration_nonce) {
+                (Some((store, _)), Some(nonce)) if separate_stderr => open_stderr_reader(
+                    nonce,
+                    store,
+                    &capture_disabled,
+                    window_size_from_terminal_bounds(TerminalBounds::default()),
+                    term.clone(),
+                    events_tx.clone(),
+                ),
+                _ => None,
+            };
+            #[cfg(not(unix))]
+            let stderr_reader: Option<()> = None;
+            if let Some((store, _)) = &capture {
+                store.lock().set_streams_separable(stderr_reader.is_some());
+            }
+            #[cfg(unix)]
+            if let Some(reader) = &stderr_reader {
+                spawn_env.insert(
+                    shell_integration::ERR_TTY_ENV.to_string(),
+                    reader
+                        .stream()
+                        .pty()
+                        .slave_path()
+                        .to_string_lossy()
+                        .into_owned(),
+                );
+            }
+
             let pty_options = pty_options(
                 alacritty_shell,
                 working_directory.clone(),
@@ -1215,18 +1374,6 @@ impl TerminalBuilder {
                 #[cfg(windows)]
                 shell_kind.tty_escape_args(),
             );
-
-            let scrolling_history = if task.is_some() {
-                // Tasks like `cargo build --all` may produce a lot of output, ergo allow maximum scrolling.
-                // After the task finishes, we do not allow appending to that terminal, so small tasks output should not
-                // cause excessive memory usage over time.
-                MAX_SCROLL_HISTORY_LINES
-            } else {
-                max_scroll_history_lines
-                    .unwrap_or(DEFAULT_SCROLL_HISTORY_LINES)
-                    .min(MAX_SCROLL_HISTORY_LINES)
-            };
-            let config = pty_term_config(scrolling_history, cursor_shape);
 
             //Setup the pty...
             let pty = match open_pty(&pty_options, TerminalBounds::default(), window_id) {
@@ -1242,39 +1389,28 @@ impl TerminalBuilder {
                 }
             };
 
-            //Spawn a task so the Alacritty EventLoop can communicate with us
-            //TODO: Remove with a bounded sender which can be dispatched on &self
-            let (events_tx, events_rx) = unbounded();
-            //Set up the terminal...
-            let term = new_term(
-                &config,
-                TerminalBounds::default(),
-                events_tx.clone(),
-                alternate_scroll,
-            );
-
             let pty_info = PtyProcessInfo::new(ProcessIdGetter::from(&pty));
 
             //And connect them together. Only a capturing terminal wraps its PTY; every other
             //terminal reads it exactly as before.
-            let capture_disabled = Arc::<AtomicBool>::default();
-            let capture = capture_parts(
-                task.is_some(),
-                shell_integration_nonce.as_deref(),
-                Arc::new(SystemClock),
-                &capture_disabled,
-            );
             let drain_on_exit = pty_options.drain_on_exit;
             let (pty_tx, capture) = match capture {
-                Some((store, tap)) => (
-                    spawn_event_loop(
-                        term.clone(),
-                        events_tx,
-                        TeePty::new(pty, tap),
-                        drain_on_exit,
-                    )?,
-                    Some(store),
-                ),
+                Some((store, tap)) => {
+                    #[cfg(unix)]
+                    let tap = match &stderr_reader {
+                        Some(reader) => tap.with_stderr(reader.stream().clone()),
+                        None => tap,
+                    };
+                    (
+                        spawn_event_loop(
+                            term.clone(),
+                            events_tx,
+                            TeePty::new(pty, tap),
+                            drain_on_exit,
+                        )?,
+                        Some(store),
+                    )
+                }
                 None => (
                     spawn_event_loop(term.clone(), events_tx, pty, drain_on_exit)?,
                     None,
@@ -1336,6 +1472,8 @@ impl TerminalBuilder {
                 capture,
                 capture_disabled,
                 display_capture: None,
+                #[cfg(unix)]
+                stderr_reader,
                 event_loop_task: Task::ready(Ok(())),
                 background_executor,
                 path_style,
@@ -1520,6 +1658,10 @@ pub struct Terminal {
     /// The scanner [`Terminal::write_output`] feeds, on a display-only terminal made with
     /// [`TerminalBuilder::with_capture`].
     display_capture: Option<CaptureTap>,
+    /// The reader of this terminal's standard error PTY, for a capturing shell terminal whose
+    /// shell moves each command's fd 2 there. Dropping it ends the reader thread.
+    #[cfg(unix)]
+    stderr_reader: Option<StderrReader>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
     background_executor: BackgroundExecutor,
     path_style: PathStyle,
@@ -1686,6 +1828,10 @@ impl Terminal {
 
                 if let TerminalType::Pty { pty_tx, .. } = &self.terminal_type {
                     pty_tx.resize(new_bounds);
+                }
+                #[cfg(unix)]
+                if let Some(reader) = &self.stderr_reader {
+                    reader.resize(window_size_from_terminal_bounds(new_bounds));
                 }
 
                 resize(term, new_bounds);

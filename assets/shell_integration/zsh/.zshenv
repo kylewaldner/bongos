@@ -13,6 +13,9 @@
 # own initial environment (/proc/<pid>/environ), which still holds it.
 typeset -g __bongos_nonce=${BONGOS_TERM_NONCE-}
 unset BONGOS_TERM_NONCE
+# The standard error terminal's path, when bongos gives one (see .zshrc).
+typeset -g __bongos_err_tty=${BONGOS_TERM_ERR_TTY-}
+unset BONGOS_TERM_ERR_TTY
 typeset -g __bongos_zdotdir=$ZDOTDIR
 if (( ${+BONGOS_USER_ZDOTDIR} )); then
     typeset -g __bongos_user_zdotdir=$BONGOS_USER_ZDOTDIR

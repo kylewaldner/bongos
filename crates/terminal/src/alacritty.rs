@@ -55,6 +55,8 @@ use crate::{
     terminal_settings::{AlternateScroll, CursorShape as SettingsCursorShape},
 };
 
+#[cfg(unix)]
+use crate::stderr_pty::StderrStream;
 pub(super) use hyperlinks::{HyperlinkMatch, RegexSearches};
 
 pub(super) type AlacrittyPty = tty::Pty;
@@ -119,7 +121,7 @@ impl PtySender {
     }
 }
 
-fn window_size_from_terminal_bounds(bounds: TerminalBounds) -> WindowSize {
+pub(super) fn window_size_from_terminal_bounds(bounds: TerminalBounds) -> WindowSize {
     WindowSize {
         num_lines: bounds.num_lines() as u16,
         num_cols: bounds.num_columns() as u16,
@@ -217,28 +219,87 @@ pub(super) struct CaptureTap {
     scanner: Scanner,
     store: CaptureHandle,
     disabled: Arc<AtomicBool>,
+    stream: Stream,
+    /// Standard error read while no record was open (see [`CaptureTap::feed`]).
+    held: Vec<u8>,
+    /// The terminal's standard error stream, pumped around the pieces of each chunk of standard
+    /// output (see [`CaptureTap::feed`] and [`StderrStream`]).
+    #[cfg(unix)]
+    stderr: Option<Arc<StderrStream>>,
     /// Makes the next [`CaptureTap::feed`] panic inside the scanner's guard.
     #[cfg(test)]
     pub(super) panic_on_feed: bool,
 }
 
 impl CaptureTap {
+    /// A tap for the main PTY: its bytes are standard output, and the only ones scanned for marks.
     pub(super) fn new(nonce: String, store: CaptureHandle, disabled: Arc<AtomicBool>) -> Self {
         Self {
             scanner: Scanner::new(nonce),
             store,
             disabled,
+            stream: Stream::Stdout,
+            held: Vec::new(),
+            #[cfg(unix)]
+            stderr: None,
             #[cfg(test)]
             panic_on_feed: false,
         }
     }
 
+    /// A tap for the standard error PTY, into the same store. Marks are never read from it.
+    #[cfg(unix)]
+    pub(super) fn for_stderr(
+        nonce: String,
+        store: CaptureHandle,
+        disabled: Arc<AtomicBool>,
+    ) -> Self {
+        Self {
+            stream: Stream::Stderr,
+            ..Self::new(nonce, store, disabled)
+        }
+    }
+
+    /// Makes this (standard output) tap pump `stderr` before it scans each chunk.
+    #[cfg(unix)]
+    pub(super) fn with_stderr(mut self, stderr: Arc<StderrStream>) -> Self {
+        self.stderr = Some(stderr);
+        self
+    }
+
+    /// Feeds one chunk. A standard output tap with a standard error stream scans the chunk in
+    /// pieces that end at a possible mark terminator (BEL, or the `\` of ST) and pumps the stream
+    /// before each piece and after the last: standard error read before an end mark is scanned
+    /// joins that command's record, and standard error held while its record's start was not
+    /// scanned yet joins it as soon as it is.
     pub(super) fn feed(&mut self, bytes: &[u8]) {
-        if bytes.is_empty() || self.disabled.load(Ordering::Acquire) {
+        #[cfg(unix)]
+        if let Some(stderr) = self.stderr.clone() {
+            let mut rest = bytes;
+            while !rest.is_empty() {
+                let end = rest
+                    .iter()
+                    .position(|&byte| byte == 0x07 || byte == b'\\')
+                    .map_or(rest.len(), |at| at + 1);
+                let (piece, tail) = rest.split_at(end);
+                stderr.pump_for_main_reader();
+                self.scan(piece);
+                rest = tail;
+            }
+            stderr.pump_for_main_reader();
             return;
         }
+        self.scan(bytes);
+    }
+
+    fn scan(&mut self, bytes: &[u8]) {
+        if (bytes.is_empty() && self.held.is_empty()) || self.disabled.load(Ordering::Acquire) {
+            return;
+        }
+        let stream = self.stream;
         let scanner = &mut self.scanner;
         let store = &self.store;
+        let held = &mut self.held;
         #[cfg(test)]
         let panic_on_feed = self.panic_on_feed;
         let fed = panic::catch_unwind(AssertUnwindSafe(|| {
@@ -247,13 +308,34 @@ impl CaptureTap {
             if panic_on_feed {
                 panic!("capture scanner test panic");
             }
-            scanner.feed(Stream::Stdout, bytes, &mut store);
+            if stream == Stream::Stderr {
+                // The reader thread can read a command's standard error before the main reader
+                // has scanned the command's start; it waits here for the record.
+                if store.running().is_none() {
+                    let room = MAX_HELD_STDERR_BYTES.saturating_sub(held.len());
+                    held.extend_from_slice(&bytes[..bytes.len().min(room)]);
+                    return;
+                }
+                if !held.is_empty() {
+                    scanner.feed(stream, held, &mut store);
+                    held.clear();
+                }
+                if bytes.is_empty() {
+                    return;
+                }
+            }
+            scanner.feed(stream, bytes, &mut store);
         }));
         if fed.is_err() {
             self.disabled.store(true, Ordering::Release);
         }
     }
 }
+
+/// The most standard error a tap holds while no record is open. Only a command's first bytes,
+/// read before its start mark was scanned, are meant to wait; output of a background job between
+/// commands is cut off here.
+const MAX_HELD_STDERR_BYTES: usize = 1024 * 1024;
 
 /// A PTY whose reads also go to a [`CaptureTap`]. Every read returns the inner PTY's bytes
 /// unchanged; the tap sees the same bytes, in order, before alacritty parses them. Everything
