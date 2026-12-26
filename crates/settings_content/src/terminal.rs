@@ -13,18 +13,13 @@ pub struct ProjectTerminalSettingsContent {
     ///
     /// Default: system
     pub shell: Option<Shell>,
-    /// What working directory to use when launching the terminal
-    ///
-    /// Default: current_project_directory
-    pub working_directory: Option<WorkingDirectory>,
     /// Any key-value pairs added to this list will be added to the terminal's
     /// environment. Use `:` to separate multiple values.
     ///
     /// Default: {}
     pub env: Option<HashMap<String, String>>,
     /// Activates the python virtual environment, if one is found, in the
-    /// terminal's working directory (as resolved by the working_directory
-    /// setting). Set this to "off" to disable this behavior.
+    /// terminal's working directory. Set this to "off" to disable this behavior.
     ///
     /// Default: {
     ///   "on": {
@@ -228,37 +223,6 @@ pub enum Shell {
         /// An optional string to override the title of the terminal tab
         title_override: Option<String>,
     },
-}
-
-#[derive(
-    Clone,
-    Debug,
-    Serialize,
-    Deserialize,
-    PartialEq,
-    Eq,
-    JsonSchema,
-    MergeFrom,
-    strum::EnumDiscriminants,
-)]
-#[strum_discriminants(derive(strum::VariantArray, strum::VariantNames, strum::FromRepr))]
-#[serde(rename_all = "snake_case")]
-pub enum WorkingDirectory {
-    /// Use the current file's directory, falling back to the project directory,
-    /// then the first project in the workspace.
-    CurrentFileDirectory,
-    /// Use the current file's project directory. Fallback to the
-    /// first project directory strategy if unsuccessful.
-    CurrentProjectDirectory,
-    /// Use the first project in this workspace's directory. Fallback to using
-    /// this platform's home directory.
-    FirstProjectDirectory,
-    /// Always use this platform's home directory (if it can be found).
-    AlwaysHome,
-    /// Always use a specific directory. This value will be shell expanded.
-    /// If this path is not a valid directory the terminal will default to
-    /// this platform's home directory  (if it can be found).
-    Always { directory: String },
 }
 
 #[with_fallible_options]
