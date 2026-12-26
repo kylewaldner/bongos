@@ -11,7 +11,8 @@
 #      written outside the inbox and renamed into new/ together: with the master switch off the sink
 #      file gets no line, though the five items arrive.
 #   2. The master switch is turned on in settings.json while the app runs. Five more items arrive
-#      together: the sink file gets exactly one line, "5 new inbox items".
+#      together. Once a send test has reached the sink (the proof the reload landed), the sink file
+#      gets exactly one more line, "5 new inbox items".
 #   3. The app is quit and settings.json holds only the old `lanes.desktop_notifications: true`. The app
 #      is started again: the setting migrates in memory to `notifications.enabled: true`, so
 #      `notifications: send test` puts a second line in the sink file.
@@ -151,16 +152,25 @@ sleep 6
 [ "$(sink_lines)" = 0 ] || fail "the master switch is off but the sink file has lines: $(cat "$SINK")"
 
 # ---------------------------------------------------------------------------------------------
-step "notifications 2: master switch on, five more items arrive together: one line"
+step "notifications 2: master switch on, five more items arrive together: one more line"
 write_settings true
-sleep 2
+reload_deadline=$((SECONDS + 60))
+# The reload is seen through its effect: send test reaches the sink only once the switch is on.
+switch_is_on() {
+  palette "notifications: send test"
+  poll 5 "a line in the sink file" has_line
+}
+until switch_is_on; do
+  [ "$SECONDS" -lt "$((reload_deadline))" ] || fail "the master switch never took effect"
+done
+[ "$(sink_lines)" = 1 ] || fail "expected the one test line in the sink file, got $(sink_lines): $(cat "$SINK")"
 deliver_batch 2
 dump_until 10
-poll 30 "a line in the sink file" has_line
+poll 30 "the batch line in the sink file" has_two_lines
 sleep 6
-[ "$(sink_lines)" = 1 ] || fail "expected exactly one line in the sink file, got $(sink_lines): $(cat "$SINK")"
-grep -qF '"body":"5 new inbox items"' "$SINK" || fail "the line is not '5 new inbox items': $(cat "$SINK")"
-say "smoke: notification line: $(cat "$SINK")"
+[ "$(sink_lines)" = 2 ] || fail "expected exactly two lines in the sink file, got $(sink_lines): $(cat "$SINK")"
+tail -n1 "$SINK" | grep -qF '"body":"5 new inbox items"' || fail "the last line is not '5 new inbox items': $(cat "$SINK")"
+say "smoke: notification lines: $(cat "$SINK")"
 quit_app
 
 # ---------------------------------------------------------------------------------------------
