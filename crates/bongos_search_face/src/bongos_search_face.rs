@@ -57,9 +57,11 @@ fn bar_of(editor: &Entity<Editor>, cx: &App) -> Option<Entity<BufferSearchBar>> 
 /// while it is open becomes one undo step when the group closes.
 struct Group {
     editor: WeakEntity<Editor>,
+    /// The bar whose replace row the group belongs to.
+    bar: WeakEntity<BufferSearchBar>,
     /// The query the group replaces; another query closes the group.
     query: String,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 #[derive(Default)]
@@ -67,15 +69,22 @@ struct Groups(HashMap<EntityId, Group>);
 
 impl Global for Groups {}
 
-/// Opens a group on `editor` for the replace row of `bar` (keeping one already open), closed when
-/// the bar is dismissed, the replace row closes, the query changes or the editor is released.
+/// Opens a group on `editor` for the replace row of `bar` (keeping one already open for the same
+/// bar; one left by another bar is closed first), closed when the bar is dismissed or released,
+/// the replace row closes, the query changes or the editor is released.
+///
+/// Dropping a group's subscriptions from inside one of its own callbacks is fine: gpui takes the
+/// callbacks being run out of its subscriber set first, so the drop only marks them as gone.
 fn open_group(editor: &Entity<Editor>, bar: &Entity<BufferSearchBar>, cx: &mut App) {
     let editor_id = editor.entity_id();
-    if cx
+    let same_bar = cx
         .try_global::<Groups>()
-        .is_some_and(|groups| groups.0.contains_key(&editor_id))
-    {
-        return;
+        .and_then(|groups| groups.0.get(&editor_id))
+        .map(|group| group.bar.upgrade().as_ref() == Some(bar));
+    match same_bar {
+        Some(true) => return,
+        Some(false) => close_group(editor_id, cx),
+        None => {}
     }
     if !bar.read(cx).replacement_enabled() {
         return;
@@ -94,6 +103,7 @@ fn open_group(editor: &Entity<Editor>, bar: &Entity<BufferSearchBar>, cx: &mut A
             close_group(editor_id, cx);
         }
     });
+    let on_bar_release = cx.observe_release(bar, move |_, cx| close_group(editor_id, cx));
     let on_release = cx.observe_release(editor, move |editor, cx| {
         cx.default_global::<Groups>().0.remove(&editor_id);
         let ids = editor.take_search_replace_group();
@@ -103,20 +113,24 @@ fn open_group(editor: &Entity<Editor>, bar: &Entity<BufferSearchBar>, cx: &mut A
         editor_id,
         Group {
             editor: editor.downgrade(),
+            bar: bar.downgrade(),
             query,
-            _subscriptions: [on_bar, on_release],
+            _subscriptions: [on_bar, on_bar_release, on_release],
         },
     );
 }
 
-/// Closes the group of the editor `editor_id`: its replacements become one undo step.
+/// Closes the group of the editor `editor_id`: its replacements become one undo step. A group
+/// whose editor is being released is left for the editor's release callback, which merges it.
 fn close_group(editor_id: EntityId, cx: &mut App) {
-    let Some(group) = cx.default_global::<Groups>().0.remove(&editor_id) else {
+    let Some(editor) = cx
+        .try_global::<Groups>()
+        .and_then(|groups| groups.0.get(&editor_id))
+        .and_then(|group| group.editor.upgrade())
+    else {
         return;
     };
-    let Some(editor) = group.editor.upgrade() else {
-        return;
-    };
+    cx.default_global::<Groups>().0.remove(&editor_id);
     let (buffer, ids) = editor.update(cx, |editor, _| {
         (editor.buffer().clone(), editor.take_search_replace_group())
     });

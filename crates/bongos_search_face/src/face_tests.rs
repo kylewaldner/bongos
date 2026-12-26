@@ -544,6 +544,124 @@ async fn the_group_closes_on_dismiss_row_close_and_query_change(cx: &mut TestApp
 }
 
 #[gpui::test]
+async fn a_replacement_undone_inside_the_group_stays_undone(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.replace_foo_with_x();
+    h.replace_next();
+    h.replace_next();
+    assert_eq!(h.text(), "x bar x bar foo");
+    h.undo();
+    assert_eq!(h.text(), "x bar foo bar foo", "the undo reverts the second");
+    h.dismiss();
+    assert!(!h.group_open());
+    h.undo();
+    assert_eq!(h.text(), TEXT, "the next undo reverts the first only");
+}
+
+#[gpui::test]
+async fn a_read_only_buffer_records_no_replacement(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.outside_edit();
+    // The row does not open over a read-only editor, so it turns read-only with the row open.
+    h.replace_foo_with_x();
+    h.editor
+        .update(&mut h.cx, |editor, _| editor.set_read_only(true));
+    h.replace_next();
+    assert_eq!(h.text(), "foo bar foo bar foo!");
+    h.dismiss();
+    assert!(!h.group_open());
+    h.editor
+        .update(&mut h.cx, |editor, _| editor.set_read_only(false));
+    h.undo();
+    assert_eq!(h.text(), TEXT, "the undo history is the outside edit alone");
+}
+
+#[gpui::test]
+async fn another_bar_or_a_released_bar_closes_the_group(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.replace_foo_with_x();
+    h.replace_next();
+    h.replace_next();
+    let stray = h.cx.update(|window, cx| {
+        let stray = cx.new(|cx| BufferSearchBar::new(None, window, cx));
+        stray.update(cx, |bar, cx| bar.set_replacement(Some("y"), cx));
+        crate::open_group(&h.editor, &stray, cx);
+        stray
+    });
+    h.cx.run_until_parked();
+    assert!(h.group_open(), "a group is open for the other bar");
+    h.undo();
+    assert_eq!(h.text(), TEXT, "the first bar's group closed as one step");
+
+    let weak = stray.downgrade();
+    drop(stray);
+    // Released entities are dropped when the next update flushes its effects.
+    h.cx.update(|_, _| {});
+    h.cx.run_until_parked();
+    assert!(weak.upgrade().is_none(), "the stray bar was released");
+    assert!(!h.group_open(), "releasing the bar closed its group");
+
+    // The first bar opens a fresh group of its own.
+    h.replace_foo_with_x();
+    h.replace_next();
+    h.replace_next();
+    h.dismiss();
+    h.undo();
+    assert_eq!(h.text(), TEXT);
+}
+
+#[gpui::test]
+async fn two_editors_in_two_panes_keep_their_own_groups(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.replace_foo_with_x();
+    h.replace_next();
+    assert_eq!(h.text(), "x bar foo bar foo");
+
+    let (editor, bar) = h.workspace.update_in(&mut h.cx, |workspace, window, cx| {
+        let project = workspace.project().clone();
+        let pane = workspace.split_pane(
+            workspace.active_pane().clone(),
+            workspace::SplitDirection::Right,
+            window,
+            cx,
+        );
+        let bar = cx.new(|cx| BufferSearchBar::new(None, window, cx));
+        pane.update(cx, |pane, cx| {
+            pane.toolbar()
+                .update(cx, |toolbar, cx| toolbar.add_item(bar.clone(), window, cx));
+        });
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer(TEXT, None, false, cx)
+        });
+        let editor = cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
+        workspace.add_item(pane, Box::new(editor.clone()), None, true, true, window, cx);
+        window.focus(&editor.focus_handle(cx), cx);
+        (editor, bar)
+    });
+    h.cx.run_until_parked();
+    let first = std::mem::replace(&mut h.editor, editor);
+    let first_bar = std::mem::replace(&mut h.bar, bar);
+    h.replace_foo_with_x();
+    h.replace_next();
+    h.replace_next();
+    assert_eq!(h.text(), "x bar x bar foo");
+    h.dismiss();
+    assert!(!h.group_open());
+    let first_open = first.read_with(&h.cx, |editor, _| editor.search_replace_group_open());
+    assert!(first_open, "the first editor's group is still open");
+    h.undo();
+    assert_eq!(h.text(), TEXT);
+
+    h.editor = first;
+    h.bar = first_bar;
+    assert_eq!(h.text(), "x bar foo bar foo");
+    h.dismiss();
+    assert!(!h.group_open());
+    h.undo();
+    assert_eq!(h.text(), TEXT);
+}
+
+#[gpui::test]
 async fn an_outside_edit_between_replacements_stays_its_own_undo_step(cx: &mut TestAppContext) {
     let mut h = text_harness(TEXT, cx).await;
     h.replace_foo_with_x();

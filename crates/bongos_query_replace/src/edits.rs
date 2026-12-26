@@ -324,20 +324,17 @@ impl Edits {
     }
 }
 
-/// Makes the transactions `ids` (oldest first) of `buffer` one undo step: those still in its
-/// history are merged, newest first, into the oldest of them, which is returned. Ids no longer in
-/// the history (undone and gone, or forgotten) are skipped, so a forgotten oldest id never takes
-/// the others with it. A group of none or one surviving transaction is left unchanged.
+/// Makes the transactions `ids` (oldest first) of `buffer` one undo step: those still applied (on
+/// the undo view) are merged, newest first, into the oldest of them, which is returned. Ids not
+/// applied are skipped: one undone by the user stays undone (merging it would apply it again on
+/// the next undo), and a forgotten oldest id never takes the others with it. A group of none or
+/// one applied transaction is left unchanged.
 pub fn merge_group(
     buffer: &Entity<MultiBuffer>,
     ids: &[TransactionId],
     cx: &mut App,
 ) -> Option<TransactionId> {
-    let surviving = ids
-        .iter()
-        .copied()
-        .filter(|&id| buffer.read(cx).has_transaction(id, cx))
-        .collect::<Vec<_>>();
+    let surviving = buffer.read(cx).applied_transactions(ids, cx);
     let (&destination, newer) = surviving.split_first()?;
     if !newer.is_empty() {
         buffer.update(cx, |buffer, cx| {
