@@ -3,6 +3,7 @@
 //! executor. A process with windows attached (an engine host) forwards instead, and each window
 //! applies its own focus rule to what it receives.
 
+mod click;
 mod notification_settings;
 mod sinks;
 
@@ -19,6 +20,7 @@ pub use bongos_notify_model::{
 use gpui::{App, AppContext as _, BorrowAppContext as _, Global, Task, actions};
 use settings::Settings as _;
 
+pub use crate::click::{click_commands, host_click, system_opener};
 pub use crate::notification_settings::NotificationSettings;
 
 actions!(
@@ -93,13 +95,51 @@ impl TargetOpeners {
     }
 }
 
-/// Opens `target` with the first opener that takes it; false when none did.
+struct Echo(Rc<dyn Fn(&str, &mut App)>);
+
+impl Global for Echo {}
+
+/// Says how a line reaches the user's echo area.
+pub fn set_echo(cx: &mut App, echo: Box<dyn Fn(&str, &mut App)>) {
+    cx.set_global(Echo(Rc::from(echo)));
+}
+
+/// Writes `line` to the echo area, or the log when none is set.
+fn echo(line: &str, cx: &mut App) {
+    match cx.try_global::<Echo>().map(|echo| echo.0.clone()) {
+        Some(echo) => echo(line, cx),
+        None => log::info!("{line}"),
+    }
+}
+
+/// Brings the app and its front window forward.
+fn activate_front_window(cx: &mut App) {
+    cx.activate(true);
+    let front = cx
+        .window_stack()
+        .and_then(|stack| stack.first().copied())
+        .or_else(|| cx.active_window())
+        .or_else(|| cx.windows().last().copied());
+    if let Some(window) = front {
+        window
+            .update(cx, |_, window, _| window.activate_window())
+            .ok();
+    }
+}
+
+/// Activates the app and its front window, then opens `target` with the first opener that takes
+/// it. When none does, an echo line says so and this returns false.
 pub fn open_target(target: &Target, cx: &mut App) -> bool {
+    activate_front_window(cx);
     let openers = cx
         .try_global::<TargetOpeners>()
         .map(|openers| openers.0.clone())
         .unwrap_or_default();
-    openers.iter().any(|opener| opener(target, cx))
+    if openers.iter().any(|opener| opener(target, cx)) {
+        return true;
+    }
+    echo(&format!("Nothing opens {}", target.url()), cx);
+    false
 }
 
 /// Sets up the notifier with the system's clock and the command chain.
