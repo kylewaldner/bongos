@@ -179,11 +179,21 @@ async fn the_commands_have_names_and_no_default_keys(cx: &mut TestAppContext) {
     assert_eq!(DetachAgents.name(), "attach::DetachAgents");
     assert_eq!(ShowSetup.name(), "attach::ShowSetup");
     assert_eq!(ShowLog.name(), "attach::ShowLog");
-    let keymap = std::fs::read_to_string(
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../assets/keymaps/default-linux.json"),
-    )
-    .unwrap_or_default();
-    assert!(!keymap.contains("attach::"));
+    for file in [
+        "default-linux.json",
+        "default-macos.json",
+        "linux/emacs.json",
+    ] {
+        let keymap = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../assets/keymaps")
+                .join(file),
+        )
+        .unwrap_or_else(|error| panic!("{file}: {error}"));
+        assert!(
+            !keymap.contains("attach::"),
+            "{file} binds an attach action"
+        );
+    }
     let _ = cx;
 }

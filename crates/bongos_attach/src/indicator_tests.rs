@@ -58,6 +58,8 @@ async fn the_indicator_follows_connects_disconnects_and_detach(cx: &mut TestAppC
     assert_eq!(shown(cx).as_deref(), Some("attach ready"));
 
     env.server.update(cx, |server, cx| server.detach(cx));
+    // The detach emits its events through the effect queue; run them before reading the text.
+    cx.run_until_parked();
     assert_eq!(shown(cx), None);
 }
 
@@ -117,6 +119,7 @@ async fn detach_with_the_socket_already_gone_is_not_an_error(cx: &mut TestAppCon
 async fn a_connect_racing_detach_is_never_left_counted(cx: &mut TestAppContext) {
     let (_temp, base) = short_temp();
     let env = Env::start(cx, test_options(&base, OWN));
+    cx.update(|cx| install(&env.server, cx));
     let (socket, token) = (env.socket(cx), env.token(cx));
     let (sender, outcome) = smol::channel::bounded(1);
     std::thread::spawn(move || {
@@ -131,6 +134,9 @@ async fn a_connect_racing_detach_is_never_left_counted(cx: &mut TestAppContext) 
             assert!(closed.is_none(), "{closed:?}");
         }
     }
+    // Let the connection task's late events (a count change after the detach) reach the indicator.
     cx.run_until_parked();
     assert_eq!(env.connections(cx), 0);
+    // A late connect event must not bring the indicator back after the detach.
+    assert_eq!(shown(cx), None);
 }

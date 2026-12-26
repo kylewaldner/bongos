@@ -29,8 +29,8 @@ pub fn install(server: &Entity<AttachServer>, cx: &mut App) {
         )
     });
     McpSlotCompanion::set(indicator_text(listening, connections), cx);
-    // The handler cannot read the server (it may still be updating), so it tracks the numbers the
-    // events carry.
+    // The handler tracks the values the events carry instead of reading the server, so each
+    // update uses the event's own value and not whatever the server holds when the handler runs.
     let listening = Rc::new(Cell::new(listening));
     let connections = Rc::new(Cell::new(connections));
     cx.subscribe(server, move |_, event: &AttachEvent, cx| {
