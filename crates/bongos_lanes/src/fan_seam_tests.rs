@@ -1260,40 +1260,78 @@ fn under_wait_a_failed_placement_is_tried_again_once_per_poll_interval() {
 }
 
 #[test]
-fn under_wait_a_placement_failing_for_wait_minutes_gives_the_run_back_uncounted() {
-    let root = TempDir::new().unwrap();
+fn under_wait_a_placement_failing_past_wait_minutes_keeps_waiting_and_tells_once() {
     let world = budget_world(true, WaitPolicy::Wait);
-    let (mut runtime, slot) = failing_push(&root, &world);
-    settle(&mut runtime);
-    let wait = u64::from(budget_settings(WaitPolicy::Wait).fan.wait_minutes) * 60;
+    world.push_fails.store(true, Ordering::SeqCst);
+    let mut seam = world.seam();
+    let wait_minutes = u64::from(budget_settings(WaitPolicy::Wait).fan.wait_minutes);
+    let wait = wait_minutes * 60;
+    let long_count = |told: &[FanNews]| {
+        told.iter()
+            .filter(|news| matches!(news, FanNews::WaitedLong { .. }))
+            .count()
+    };
+    let mut told: Vec<FanNews> = Vec::new();
 
-    // Tried once per interval, still waiting just before `fan.wait_minutes`.
+    assert!(matches!(
+        seam.place(spread_spec(vec![json!("a")])),
+        Placed::Wait(_)
+    ));
+    told.extend(seam.news());
+
+    // Tried once per interval, still waiting and nothing told just before `fan.wait_minutes`.
     let mut waited = 0;
     while waited + poll_seconds() < wait {
         world.advance(poll_seconds());
         waited += poll_seconds();
-        runtime.tick();
-        assert_eq!(runtime.given_back(RUN), None, "after {waited} s");
+        let answer = seam.place(spread_spec(vec![json!("a")]));
+        assert!(
+            matches!(answer, Placed::Wait(_)),
+            "{answer:?} after {waited} s"
+        );
+        told.extend(seam.news());
+        assert_eq!(long_count(&told), 0, "told too early, after {waited} s");
     }
     world.advance(wait - waited);
-    runtime.tick();
+    let answer = seam.place(spread_spec(vec![json!("a")]));
+    assert!(
+        matches!(answer, Placed::Wait(_)),
+        "{answer:?} at wait_minutes"
+    );
+    told.extend(seam.news());
+    assert_eq!(long_count(&told), 1, "{told:?}");
 
-    let given = runtime.given_back(RUN).cloned().unwrap();
-    assert_eq!(given.class, "fan-waited");
-    assert!(
-        given.reason.contains("was not placed within"),
-        "{}",
-        given.reason
-    );
-    assert!(
-        given.reason.contains("the head was not pushed"),
-        "{}",
-        given.reason
-    );
-    assert!(kept_reasons(&events(&runtime)).is_empty());
-    assert!(started_each(&runtime).is_empty(), "no branch runs here");
-    runtime.cancel(RUN).unwrap();
-    assert!(slot.seam().unwrap().wait_stopped(RUN, HANG_GUARD));
+    // Past the limit the seam keeps waiting, trying every interval, and never tells again.
+    for _ in 0..5 {
+        world.advance(poll_seconds());
+        let answer = seam.place(spread_spec(vec![json!("a")]));
+        assert!(
+            matches!(answer, Placed::Wait(_)),
+            "{answer:?} past wait_minutes"
+        );
+        told.extend(seam.news());
+    }
+
+    let long: Vec<&FanNews> = told
+        .iter()
+        .filter(|news| matches!(news, FanNews::WaitedLong { .. }))
+        .collect();
+    assert_eq!(long.len(), 1, "{told:?}");
+    match long[0] {
+        FanNews::WaitedLong {
+            run,
+            minutes,
+            policy,
+            ..
+        } => {
+            assert_eq!(run, RUN);
+            assert_eq!(*minutes, wait_minutes);
+            assert_eq!(policy, "wait");
+        }
+        other => panic!("{other:?}"),
+    }
+    seam.cancel(RUN);
+    assert!(seam.wait_stopped(RUN, HANG_GUARD));
 }
 
 #[test]
