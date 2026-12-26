@@ -1,0 +1,22 @@
+[
+  {
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-alt-shift-a": "agent::ToggleFocus",
+      "ctrl-alt-shift-c": "editor::Copy"
+    }
+  },
+  {
+    "context": "Editor",
+    "bindings": {
+      "ctrl-alt-shift-i": "assistant::InlineAssist"
+    }
+  },
+  {
+    "context": "Workspace",
+    "bindings": {
+      "ctrl-alt-shift-f": "agents_sidebar::FocusSidebarFilter",
+      "ctrl-alt-shift-n": "multi_workspace::NextThread"
+    }
+  }
+]
