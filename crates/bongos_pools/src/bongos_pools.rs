@@ -75,7 +75,7 @@ pub mod triggers;
 mod triggers_exporter;
 pub mod wait_graph_source;
 
-use std::path::{Component, Path};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -90,12 +90,10 @@ use bongos_project_repo::{
     LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, TreeFiles, outcome_problems,
 };
 use bongos_project_repo_model::Problem as FolderProblem;
-use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, WORKFLOWS_DIR};
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::project_repos::OpenProjectRepos;
-use bongos_workflow::{
-    NodeNeeds, NodeStatusSources, RunStatus, ValidationHooks, WorkflowEngine, WorkflowEvent,
-};
-use bongos_workflow_model::{Definition, Diagnostic, Severity};
+use bongos_workflow::{NodeNeeds, NodeStatusSources, RunStatus, WorkflowEngine, WorkflowEvent};
+use bongos_workflow_model::{Definition, DefinitionSource, Diagnostic, Severity, hook_folder};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::{App, Global};
@@ -252,6 +250,12 @@ pub fn is_registered(cx: &App) -> bool {
 fn sync_registration(cx: &mut App) {
     let enabled = PoolsSettings::get_global(cx).enabled;
     ENABLED.store(enabled, Ordering::SeqCst);
+    // The reference check of `workflow: validate` follows the setting through the registry.
+    if enabled {
+        DefinitionFolders::register_hook(workflow_reference_diagnostics, cx);
+    } else {
+        DefinitionFolders::unregister_hook(workflow_reference_diagnostics, cx);
+    }
     lanes::sync_keys(enabled);
     if enabled {
         step_push::follow_project_writes(cx);
@@ -269,7 +273,6 @@ fn sync_registration(cx: &mut App) {
     );
     DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(Arc::new(PoolReferences), cx);
-    ValidationHooks::register(workflow_reference_diagnostics);
     let goals = TaskGoals::default();
     let checks = PoolsForChecks::new();
     let check_goals = goals.clone();
@@ -602,6 +605,7 @@ pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
         return;
     }
     set.add_check_name(POOL_REFERENCES);
+    set.add_hook(workflow_reference_diagnostics);
     set.add_tree_check(POOL_REFERENCES, |files, rules| {
         let rules = rules.clone();
         let other =
@@ -664,38 +668,21 @@ pub fn reference_outcome(files: &TreeFiles, other: OtherWorkflows) -> CheckOutco
     )
 }
 
-/// The `definitions/` folder a project workflow folder `dir` (`<definitions>/workflows/<name>`)
-/// sits in, with the workflow's label (`workflows/<name>`). `None` for a user's or shipped
-/// workflow, whose folder is not in a project's definitions.
-fn project_definitions(dir: &Path) -> Option<(&Path, String)> {
-    let Some(Component::Normal(folder)) = dir.components().next_back() else {
-        return None;
-    };
-    let workflows = dir.parent()?;
-    if workflows.file_name()? != WORKFLOWS_DIR {
-        return None;
-    }
-    let definitions = workflows.parent()?;
-    if !definitions.join(PROJECT_FILE).is_file() {
-        return None;
-    }
-    Some((
-        definitions,
-        format!("{WORKFLOWS_DIR}/{}", folder.to_string_lossy()),
-    ))
-}
-
 /// The validation hook of `workflow: validate`: the reference problems found in this workflow's
 /// own file (an undeclared pool in a node's `needs`, a task input or a merge node of a workflow
-/// that a `pulls` entry or a trigger runs with no task), as errors on their lines.
-pub fn workflow_reference_diagnostics(_definition: &Definition, dir: &Path) -> Vec<Diagnostic> {
-    if !enabled() {
+/// that a `pulls` entry or a trigger runs with no task), as errors on their lines. It is added to
+/// a rule set only while `pools.enabled` is on ([`contribute`]), and reads the project's
+/// definitions through `source`; a source with no `project.toml` is not a project's, so a user's
+/// or shipped workflow reports nothing.
+pub fn workflow_reference_diagnostics(
+    definition: &Definition,
+    source: &dyn DefinitionSource,
+) -> Vec<Diagnostic> {
+    if source.read(PROJECT_FILE).is_err() {
         return Vec::new();
     }
-    let Some((definitions, label)) = project_definitions(dir) else {
-        return Vec::new();
-    };
-    let files = OwnedTreeFiles::read(definitions);
+    let label = hook_folder(definition);
+    let files = OwnedTreeFiles::from_source(source);
     let other = bongos_workflow::landing::resolver_dirs()
         .map_or(OtherWorkflows::Unknown, OtherWorkflows::Layers);
     let inputs = read_inputs(&files.view(), other);

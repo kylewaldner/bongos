@@ -21,7 +21,7 @@ use futures::FutureExt as _;
 use futures::future::BoxFuture;
 use gpui::App;
 
-use crate::definitions::{ValidationHooks, check_parsed_in};
+use crate::definitions::{check_parsed_in, run_hooks_on_disk};
 
 /// The name of check 5.
 pub const WORKFLOW_VALID_CHECK: &str = "workflow-valid";
@@ -118,13 +118,19 @@ impl LandingCheck for WorkflowValid {
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let workflows = input.root.join(DEFINITIONS_DIR).join(WORKFLOWS_DIR);
         let touched = input.summary.workflows_touched.clone();
-        async move { CheckOutcome::from_refusals(problems(&workflows, &touched)) }.boxed()
+        let hooks = input.hooks.to_vec();
+        async move { CheckOutcome::from_refusals(problems(&workflows, &touched, &hooks)) }.boxed()
     }
 }
 
 /// The errors of the workflows in `touched` (folder names under `workflows`), one line each.
-/// A folder with no `workflow.toml` (a workflow the change removed) has nothing to validate.
-pub fn problems(workflows: &Path, touched: &[String]) -> Vec<String> {
+/// A folder with no `workflow.toml` (a workflow the change removed) has nothing to validate. The
+/// `hooks` (other crates' checks of `workflow: validate`) judge a landing too.
+pub fn problems(
+    workflows: &Path,
+    touched: &[String],
+    hooks: &[bongos_workflow_model::ValidationHook],
+) -> Vec<String> {
     let mut folders: Vec<&str> = touched.iter().map(String::as_str).collect();
     folders.sort_unstable();
     folders.dedup();
@@ -161,7 +167,7 @@ pub fn problems(workflows: &Path, touched: &[String]) -> Vec<String> {
         if let Some(definition) = definition {
             report
                 .diagnostics
-                .extend(ValidationHooks::run(&definition, &resolved.dir));
+                .extend(run_hooks_on_disk(hooks, &definition, &resolved.dir));
             report.diagnostics.sort_by_key(|diagnostic| diagnostic.line);
         }
         if let Some(error) = &report.load_error {

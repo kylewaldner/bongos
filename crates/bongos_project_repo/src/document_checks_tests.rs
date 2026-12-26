@@ -165,6 +165,7 @@ fn plain_input<'a>(
         master_root: root,
         summary,
         meta,
+        hooks: &[],
         live,
         timer: Arc::new(|_| async {}.boxed()),
         changed: &[],

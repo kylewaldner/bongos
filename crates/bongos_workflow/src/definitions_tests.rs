@@ -345,7 +345,13 @@ fn a_lowered_ceiling_setting_changes_the_verdict() {
     let dirs = profile_only(temp.path());
 
     let default = ValidationContext::default();
-    let report = validate_definitions_in(&dirs, None, &default).unwrap();
+    let report = validate_definitions_in(
+        &dirs,
+        None,
+        &default,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
 
     let lowered = ValidationContext {
@@ -355,7 +361,13 @@ fn a_lowered_ceiling_setting_changes_the_verdict() {
         },
         ..ValidationContext::default()
     };
-    let report = validate_definitions_in(&dirs, None, &lowered).unwrap();
+    let report = validate_definitions_in(
+        &dirs,
+        None,
+        &lowered,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
     assert_eq!(report.error_count(), 1, "{}", report.render());
     assert!(report.render().contains("max_turns"), "{}", report.render());
 }
@@ -387,11 +399,10 @@ fn the_definitions_dir_setting_replaces_the_default_profile_layer() {
     );
 }
 
-/// A hook that reports a problem on a definition named `hooked`, and nothing on any other, so
-/// registering it process-wide leaves every other test alone.
+/// A hook that reports a problem on a definition named `hooked`, and nothing on any other.
 fn hooked_names_are_refused(
     definition: &bongos_workflow_model::Definition,
-    dir: &Path,
+    source: &dyn DefinitionSource,
 ) -> Vec<bongos_workflow_model::Diagnostic> {
     if definition.name != "hooked" {
         return Vec::new();
@@ -402,8 +413,12 @@ fn hooked_names_are_refused(
         severity: Severity::Error,
         message: format!(
             "hooked in {}",
-            dir.file_name().unwrap_or_default().to_string_lossy()
-        ),
+            bongos_workflow_model::hook_folder(definition)
+        ) + if source.read("workflows/hooked/workflow.toml").is_ok() {
+            " (own file read)"
+        } else {
+            ""
+        },
     }]
 }
 
@@ -413,9 +428,16 @@ fn validation_hooks_add_their_diagnostics_to_workflow_validate() {
     let text = BROKEN.replace("\"broken\"", "\"hooked\"");
     write_definition(temp.path(), "hooked", &text);
     write_definition(temp.path(), "broken", BROKEN);
-    crate::ValidationHooks::register(hooked_names_are_refused);
-    crate::ValidationHooks::register(hooked_names_are_refused);
-    let report = validate_definitions(&profile_only(temp.path()), None).unwrap();
+    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
+    rules.add_hook(hooked_names_are_refused);
+    rules.add_hook(hooked_names_are_refused);
+    let report = validate_definitions_in(
+        &profile_only(temp.path()),
+        None,
+        &ValidationContext::default(),
+        &rules,
+    )
+    .unwrap();
     let hooked = report
         .definitions
         .iter()
@@ -427,7 +449,11 @@ fn validation_hooks_add_their_diagnostics_to_workflow_validate() {
         .filter(|diagnostic| diagnostic.message.starts_with("hooked"))
         .map(|diagnostic| diagnostic.message.as_str())
         .collect();
-    assert_eq!(messages, ["hooked in hooked"], "registered twice, run once");
+    assert_eq!(
+        messages,
+        ["hooked in workflows/hooked (own file read)"],
+        "added twice, run once"
+    );
     assert_eq!(hooked.diagnostics[0].line, 2, "in line order");
     let broken = report
         .definitions
@@ -536,11 +562,18 @@ fn a_filesystem_source_and_a_memory_source_give_equal_reports() {
     }
     let files = memory_fixture("missing.md");
     let context = ValidationContext::default();
-    let from_disk = validate_definitions_from(&FsSource::new(temp.path()), None, &context).unwrap();
+    let from_disk = validate_definitions_from(
+        &FsSource::new(temp.path()),
+        None,
+        &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
+    )
+    .unwrap();
     let from_memory = validate_definitions_from(
         &crate::memory_source::MemorySource::new(&files),
         None,
         &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
     )
     .unwrap();
     assert_eq!(from_disk, from_memory);
@@ -556,6 +589,7 @@ fn an_output_schema_document_that_exists_only_in_memory_validates() {
         &crate::memory_source::MemorySource::new(&files),
         Some("triage"),
         &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
     )
     .unwrap();
     assert_eq!(report.error_count(), 0, "{}", report.render());
@@ -570,6 +604,7 @@ fn a_missing_prompt_file_is_reported_with_its_line() {
         &crate::memory_source::MemorySource::new(&files),
         None,
         &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
     )
     .unwrap();
     let diagnostics = &report.definitions[0].diagnostics;
@@ -585,10 +620,15 @@ fn an_mcp_server_problem_follows_the_machine_part() {
     let files = memory_fixture("work.md");
     let source = crate::memory_source::MemorySource::new(&files);
     let mentions_server = |context: &ValidationContext| {
-        validate_definitions_from(&source, None, context)
-            .unwrap()
-            .render()
-            .contains("MCP server 'github'")
+        validate_definitions_from(
+            &source,
+            None,
+            context,
+            &bongos_project_repo::DefinitionRuleSet::new(),
+        )
+        .unwrap()
+        .render()
+        .contains("MCP server 'github'")
     };
     let bare = ValidationContext::default();
     assert!(mentions_server(&bare));
@@ -610,6 +650,7 @@ fn no_file_is_read_twice_in_one_validation() {
         &crate::memory_source::MemorySource::new(&files),
         None,
         &context,
+        &bongos_project_repo::DefinitionRuleSet::new(),
     )
     .unwrap();
     assert!(files.reads() > 0);
@@ -631,12 +672,14 @@ fn a_refusal_text_is_the_same_through_the_source_path() {
         &profile_only(temp.path()),
         Some("broken"),
         &ValidationContext::default(),
+        &bongos_project_repo::DefinitionRuleSet::new(),
     )
     .unwrap();
     let from_source = validate_definitions_from(
         &FsSource::new(temp.path()),
         Some("broken"),
         &ValidationContext::default(),
+        &bongos_project_repo::DefinitionRuleSet::new(),
     )
     .unwrap();
     assert_eq!(
@@ -648,6 +691,7 @@ fn a_refusal_text_is_the_same_through_the_source_path() {
         &FsSource::new(temp.path()),
         Some("nope"),
         &ValidationContext::default(),
+        &bongos_project_repo::DefinitionRuleSet::new(),
     );
     assert!(matches!(missing, Err(DefinitionError::NotFound(_))));
 }

@@ -276,8 +276,10 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
     std::fs::write(dir.join("workflow.toml"), text).unwrap();
     let definition = bongos_workflow_model::parse(text).unwrap();
 
-    crate::ENABLED.store(true, std::sync::atomic::Ordering::SeqCst);
-    let diagnostics = workflow_reference_diagnostics(&definition, &dir);
+    let hook = |definition: &bongos_workflow_model::Definition| {
+        bongos_workflow::run_hooks_on_disk(&[workflow_reference_diagnostics], definition, &dir)
+    };
+    let diagnostics = hook(&definition);
     let messages: Vec<(usize, &str)> = diagnostics
         .iter()
         .map(|diagnostic| (diagnostic.line, diagnostic.message.as_str()))
@@ -293,11 +295,12 @@ fn the_validation_hook_reports_problems_in_the_workflows_own_file() {
         "schema = 1\n[[pool]]\nname = \"jobs\"\nkind = \"rw\"\n",
     )
     .unwrap();
-    assert!(workflow_reference_diagnostics(&definition, &dir).is_empty());
+    assert!(hook(&definition).is_empty());
 
-    crate::ENABLED.store(false, std::sync::atomic::Ordering::SeqCst);
+    // A workflow outside a project's definitions reports nothing.
+    std::fs::remove_file(definitions.join("project.toml")).unwrap();
     std::fs::remove_file(definitions.join("pools/pools.toml")).unwrap();
-    assert!(workflow_reference_diagnostics(&definition, &dir).is_empty());
+    assert!(hook(&definition).is_empty());
 }
 
 /// With no views installed, a trigger's lanes start goes to the engine's own starter, which

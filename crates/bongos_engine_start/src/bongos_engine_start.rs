@@ -54,6 +54,9 @@ pub fn init_paths() -> HashMap<io::ErrorKind, Vec<&'static Path>> {
 }
 
 #[cfg(test)]
+mod validation_hooks_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
