@@ -147,4 +147,6 @@ pub const MINIBUFFER_ROUTES: &[&str] = &[
     "notion_confirm",
     "notion_new_page",
     "setup_repository_path",
+    "buffer_list_filter",
+    "buffer_list_choose",
 ];

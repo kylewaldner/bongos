@@ -52,12 +52,15 @@ actions!(
         /// Clears the mark of the buffer on the cursor's line, or of every buffer of a group line,
         /// and moves to the next line.
         Unmark,
+        /// Narrows the list by name as you type: RET keeps the filter and C-g puts back the one
+        /// the prompt opened with.
+        Narrow,
         /// Runs the marks: saves first, then kills, asking as each buffer needs.
         Execute,
     ]
 );
 
-fn active_view(workspace: &Workspace, cx: &gpui::App) -> Option<Entity<BufferListView>> {
+pub(crate) fn active_view(workspace: &Workspace, cx: &gpui::App) -> Option<Entity<BufferListView>> {
     let item = workspace.active_pane().read(cx).active_item()?;
     buffer_list_view_of(item.as_ref(), cx)
 }
@@ -133,6 +136,9 @@ pub(crate) fn register(workspace: &mut Workspace) {
                 run.detach();
             }
         });
+    });
+    workspace.register_action(|workspace, _: &Narrow, window, cx| {
+        crate::narrow::narrow(workspace, window, cx)
     });
     workspace.register_action(|workspace, _: &FilterMode, window, cx| {
         filter_mode(workspace, window, cx)
