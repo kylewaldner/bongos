@@ -356,10 +356,6 @@ fn update_command_palette_filter(cx: &mut App) {
         ];
 
         let manage_skills_action = [TypeId::of::<zed_actions::assistant::ManageSkills>()];
-        let skill_creator_actions = [
-            TypeId::of::<zed_actions::assistant::OpenSkillCreator>(),
-            TypeId::of::<zed_actions::assistant::CreateSkillFromUrl>(),
-        ];
 
         if disable_ai {
             filter.hide_namespace("agent");
@@ -410,10 +406,8 @@ fn update_command_palette_filter(cx: &mut App) {
         // above without affecting the rest of that namespace's actions.
         if !disable_ai {
             filter.hide_action_types(&manage_skills_action);
-            filter.show_action_types(skill_creator_actions.iter());
         } else {
             filter.show_action_types(manage_skills_action.iter());
-            filter.hide_action_types(&skill_creator_actions);
         }
     });
 }
@@ -550,14 +544,6 @@ mod tests {
             assert!(
                 !filter.is_hidden(&AddContextServer::local()),
                 "agent actions should be visible by default"
-            );
-            assert!(
-                !filter.is_hidden(&zed_actions::assistant::OpenSkillCreator),
-                "OpenSkillCreator should be visible by default"
-            );
-            assert!(
-                !filter.is_hidden(&zed_actions::assistant::CreateSkillFromUrl),
-                "CreateSkillFromUrl should be visible by default"
             );
             assert!(
                 !filter.is_hidden(&zed_actions::assistant::OpenGlobalAgentsMdRules),

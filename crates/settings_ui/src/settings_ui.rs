@@ -760,6 +760,14 @@ fn open_settings_editor_at_target(
 
         if is_removed_agent_settings_path(path) {
             log::info!("settings path {path} belongs to a removed page; opening the AI page");
+            // An active search can hide the AI page, so clear it first.
+            if settings_window.has_query || !settings_window.search_bar.read(cx).text(cx).is_empty()
+            {
+                settings_window.search_bar.update(cx, |editor, cx| {
+                    editor.set_text("", window, cx);
+                });
+                settings_window.update_matches(cx);
+            }
             settings_window.open_page_titled(AI_PAGE_TITLE, window, cx);
             return;
         }
@@ -6213,7 +6221,12 @@ pub mod test {
                 _ => None,
             })
             .collect();
-        assert_eq!(headers[..2], ["General", "Language Models"]);
+        if flag_enabled {
+            assert_eq!(headers[..2], ["General", "Language Models"]);
+        } else {
+            assert_eq!(headers[..2], ["General", "Edit Predictions"]);
+            assert!(!headers.contains(&"Language Models"), "no empty header");
+        }
 
         let llm_providers = ai_page.items.iter().any(|item| {
             matches!(
@@ -6401,6 +6414,42 @@ pub mod test {
                 })
                 .unwrap();
         }
+
+        // An open window with an active search that hides the AI page still lands on the AI page.
+        let settings_window = cx
+            .update(|_, cx| {
+                cx.windows()
+                    .into_iter()
+                    .find_map(|window| window.downcast::<SettingsWindow>())
+            })
+            .expect("the settings window is open");
+        settings_window
+            .update(cx, |window, window_handle, cx| {
+                window.search_bar.update(cx, |editor, cx| {
+                    editor.set_text("#buffer_font_size", window_handle, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+        settings_window
+            .read_with(cx, |window, cx| {
+                assert!(window.has_query, "the search is active");
+                assert_ne!(window.current_page().title, AI_PAGE_TITLE);
+                assert!(!window.search_bar.read(cx).text(cx).is_empty());
+            })
+            .unwrap();
+
+        cx.update(|_, cx| {
+            open_settings_editor(Some("agent.skills"), None, Some(workspace_handle), cx)
+        });
+        cx.run_until_parked();
+        settings_window
+            .read_with(cx, |window, cx| {
+                assert_eq!(window.current_page().title, AI_PAGE_TITLE);
+                assert!(!window.has_query, "the search was cleared");
+                assert!(window.search_bar.read(cx).text(cx).is_empty());
+            })
+            .unwrap();
     }
 
     #[gpui::test]

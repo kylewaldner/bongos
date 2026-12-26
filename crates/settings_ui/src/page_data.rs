@@ -10642,9 +10642,10 @@ fn ai_page(cx: &App) -> SettingsPage {
         // configuration is being moved out of the old agent panel.
         let agent_settings_ui_enabled = cx.has_flag::<feature_flags::AgentSettingsUiFeatureFlag>();
 
-        let mut items = vec![SettingsPageItem::SectionHeader("Language Models")];
+        let mut items = Vec::new();
 
         if agent_settings_ui_enabled {
+            items.push(SettingsPageItem::SectionHeader("Language Models"));
             items.push(SettingsPageItem::SubPageLink(SubPageLink {
                 title: "LLM Providers".into(),
                 r#type: Default::default(),

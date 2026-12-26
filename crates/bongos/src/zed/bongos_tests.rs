@@ -172,7 +172,11 @@ const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
     &[],
     // Step 4: the agent settings and profiles.
     // Add names this step removes (actions).
-    &["skill_creator::"],
+    &[
+        "skill_creator::",
+        "agent::OpenSkillCreator",
+        "agent::CreateSkillFromUrl",
+    ],
     // Step 5: the agent servers and context servers.
     // Add names this step removes (actions).
     &[],
