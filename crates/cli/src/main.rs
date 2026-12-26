@@ -276,10 +276,8 @@ struct Args {
     #[arg(long, hide = true)]
     askpass: Option<String>,
 
-    /// Start an app an agent can attach to. Everything on screen, including secrets, reaches the
-    /// agent and through it the model provider.
     #[cfg(unix)]
-    #[arg(long, hide = true)]
+    #[arg(long, help = bongos_attach_model::HELP)]
     agent_attach: bool,
 
     /// Relays an agent's attach stdio to the IDE; an app that is not attachable says so and exits.
@@ -912,18 +910,18 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn attach_flags_parse_and_the_variable_alone_does_not_attach_while_gated() {
-        use bongos_attach_model::{ATTACH_ENV_ON, attach_requested};
+    fn attach_flags_parse_and_the_variable_alone_attaches() {
+        use bongos_attach_model::attach_requested;
         let none = parse(&[]);
         assert!(!none.agent_attach && !none.attach_bridge);
         let flags = parse(&["--agent-attach", "--attach-bridge"]);
         assert!(flags.agent_attach && flags.attach_bridge);
         assert!(attach_requested(flags.agent_attach, None));
-        assert_eq!(
-            attach_requested(none.agent_attach, Some(OsStr::new("1"))),
-            ATTACH_ENV_ON
-        );
-        assert!(!ATTACH_ENV_ON || attach_requested(false, Some(OsStr::new("1"))));
+        assert!(attach_requested(none.agent_attach, Some(OsStr::new("1"))));
+        assert!(!attach_requested(
+            none.agent_attach,
+            Some(OsStr::new("true"))
+        ));
     }
 
     #[cfg(unix)]

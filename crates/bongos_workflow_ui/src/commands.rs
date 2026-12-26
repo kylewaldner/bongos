@@ -27,14 +27,38 @@ use bongos_workflow::definitions::DefinitionError;
 use bongos_workflow::engine::{EditTarget, WorkflowEngine};
 use bongos_workflow::lifecycle::{ClearedRun, GateField, Refusal, RunId, RunStatus};
 use bongos_workflow::remote::{
-    InstalledJudgePass, InstalledWorkflowRemote, JudgePass, WorkflowPayload, WorkflowRemote,
-    WorkflowVerb,
+    ALLOW_NEEDS_PERSON, InstalledJudgePass, InstalledWorkflowRemote, JudgePass, WorkflowPayload,
+    WorkflowRemote, WorkflowVerb,
 };
 use bongos_workflow::shipped::TEMPLATES;
 use bongos_workflow::worktrees::{
     ClearPlan, ClearReport, FinishedRun, Git, GitError, apply_clear, plan_clear,
 };
 use settings::Settings as _;
+
+/// The refusal of a gate's approval from a window an attached agent drives: an agent's keys,
+/// commands and clicks never approve.
+pub const APPROVE_NEEDS_A_PERSON: &str = "approving needs a person at a bongos window";
+
+/// Whether a person's approval from `window` is refused: agent input runs, or an attached agent
+/// drives the window (see [`PersonAtKeyboard::from_action`]).
+pub(crate) fn agent_drives(window: &Window, cx: &App) -> bool {
+    PersonAtKeyboard::from_action(window, cx).is_refused()
+}
+
+/// The refusal of `A` from `window` when it is a person-only command (approving a gate,
+/// allowing a run without a sandbox) and an agent drives the window; `None` otherwise.
+fn refused_for_agent<A: Action>(window: &Window, cx: &App) -> Option<&'static str> {
+    let action = std::any::TypeId::of::<A>();
+    let refusal = if action == std::any::TypeId::of::<workflow::Approve>() {
+        APPROVE_NEEDS_A_PERSON
+    } else if action == std::any::TypeId::of::<workflow::AllowUnsandboxedOnce>() {
+        ALLOW_NEEDS_PERSON
+    } else {
+        return None;
+    };
+    agent_drives(window, cx).then_some(refusal)
+}
 
 /// The first choice of `workflow: new`: the minimal template.
 pub const MINIMAL_CHOICE: &str = "Minimal";
@@ -265,6 +289,11 @@ fn register_run_commands(workspace: &mut Workspace) {
             approve_choices(&fields),
             0,
             Box::new(move |index, workspace, window, cx| {
+                // The choice is confirmed later, perhaps by an attached agent's keys.
+                if agent_drives(window, cx) {
+                    show_toast(workspace, APPROVE_NEEDS_A_PERSON.to_string(), cx);
+                    return;
+                }
                 let Some(field) = index.checked_sub(1).and_then(|index| fields.get(index)) else {
                     let approved = engine.approve(&run, &key, None, cx);
                     report(workspace, approved.map(|()| "Approved"), cx);
@@ -277,7 +306,11 @@ fn register_run_commands(workspace: &mut Workspace) {
                     format!("New value of {}", field.name),
                     &initial,
                     false,
-                    Box::new(move |text, workspace, _, cx| {
+                    Box::new(move |text, workspace, window, cx| {
+                        if agent_drives(window, cx) {
+                            show_toast(workspace, APPROVE_NEEDS_A_PERSON.to_string(), cx);
+                            return;
+                        }
                         match parse_field(&field.field_type, &text) {
                             Ok(value) => {
                                 let edit = Some((field.name.clone(), value));
@@ -364,6 +397,10 @@ pub(crate) fn on<A: Action>(
     workspace.register_action(move |workspace, _: &A, window, cx| {
         if !WorkflowsSettings::get_global(cx).enabled {
             show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+            return;
+        }
+        if let Some(refusal) = refused_for_agent::<A>(window, cx) {
+            show_toast(workspace, refusal.to_string(), cx);
             return;
         }
         if route_remote::<A>(workspace, window, cx) {
@@ -557,6 +594,11 @@ pub(crate) fn answer_consent(
 ) {
     if !WorkflowsSettings::get_global(cx).enabled {
         show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+        return;
+    }
+    // Only a person allows; anyone may stop (a press of the run view's button lands here too).
+    if allowed && agent_drives(window, cx) {
+        show_toast(workspace, ALLOW_NEEDS_PERSON.to_string(), cx);
         return;
     }
     if let Some(remote) = InstalledWorkflowRemote::get(cx) {

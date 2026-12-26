@@ -6,6 +6,7 @@
 //! view only through [`bongos_workflow::ViewHooks`].
 
 use bongos_work::Focus;
+use bongos_work_model::PersonAtKeyboard;
 use bongos_workflow_model::layout::{GraphLayout, LayoutNode, Status};
 use bongos_workflow_model::record::{NodeKey, branch_label};
 use gpui::{
@@ -22,7 +23,7 @@ use workspace::item::{Item, ItemEvent};
 use workspace::{MultiWorkspace, OpenOptions, OpenVisible, Workspace};
 
 use crate::actions::{show_toast, workflow};
-use crate::commands::{on, on_run, open_report, open_worktree};
+use crate::commands::{APPROVE_NEEDS_A_PERSON, on, on_run, open_report, open_worktree};
 use bongos_workflow::WorkflowsSettings;
 use bongos_workflow::actions::OFF_MESSAGE;
 use bongos_workflow::engine::WorkflowEngine;
@@ -140,8 +141,18 @@ impl RunView {
         self.refresh(cx);
     }
 
-    /// Approves the gate of a card: the same call `workflow: approve` makes.
-    pub fn approve_gate(&mut self, key: &NodeKey, cx: &mut Context<Self>) -> Result<(), String> {
+    /// Approves the gate of a card: the same call `workflow: approve` makes. `person` is the
+    /// marker of the click; a refused one (agent input, or a window an attached agent drives) is
+    /// refused with [`APPROVE_NEEDS_A_PERSON`] and the gate stays open.
+    pub fn approve_gate(
+        &mut self,
+        key: &NodeKey,
+        person: PersonAtKeyboard,
+        cx: &mut Context<Self>,
+    ) -> Result<(), String> {
+        if person.is_refused() {
+            return Err(APPROVE_NEEDS_A_PERSON.to_string());
+        }
         let approved = self.engine.approve(&self.run, key, None, cx);
         self.refresh(cx);
         approved.map_err(|refusal| refusal.to_string())
@@ -189,6 +200,13 @@ impl RunView {
         workspace.update(cx, |workspace, cx| {
             crate::commands::answer_consent(workspace, run, allowed, window, cx)
         });
+    }
+
+    /// Shows `message` as a toast in the workspace the view was added to.
+    fn toast(&self, message: String, cx: &mut Context<Self>) {
+        if let Some(workspace) = self.workspace.as_ref().and_then(WeakEntity::upgrade) {
+            workspace.update(cx, |workspace, cx| show_toast(workspace, message, cx));
+        }
     }
 
     fn render_consent(&self, snapshot: &Snapshot, cx: &mut Context<Self>) -> impl IntoElement {
@@ -497,15 +515,18 @@ impl RunView {
                                     .style(ButtonStyle::Filled)
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         // Halted for an approval given in a verified window:
-                                        // `workflow: approve` releases it.
+                                        // `workflow: approve` releases it (and refuses an
+                                        // agent-driven window itself).
                                         if this.engine.refuse_deferred(&this.run, cx).is_err() {
                                             window.dispatch_action(Box::new(workflow::Approve), cx);
                                             return;
                                         }
-                                        if let Err(message) = this.approve_gate(&key, cx) {
+                                        let person = PersonAtKeyboard::from_action(window, cx);
+                                        if let Err(message) = this.approve_gate(&key, person, cx) {
                                             log::warn!(
                                                 "workflows: approve from the run view: {message}"
                                             );
+                                            this.toast(message, cx);
                                         }
                                     })),
                             )

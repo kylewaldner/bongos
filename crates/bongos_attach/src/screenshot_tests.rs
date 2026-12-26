@@ -128,6 +128,19 @@ fn region_is_clamped_to_the_window_before_cropping() {
 }
 
 #[test]
+fn a_fractional_region_reports_the_scale_of_the_pixels_it_cropped() {
+    let (cropped, scale) = crop_and_scale(
+        gradient(100, 50),
+        (100.0, 50.0),
+        Some(&region(0.3, 0.0, 10.0, 10.0)),
+        None,
+    )
+    .unwrap();
+    assert_eq!(cropped.width(), 11);
+    assert_eq!(scale, 1.0);
+}
+
+#[test]
 fn a_region_is_in_logical_pixels_of_a_scaled_capture() {
     let (cropped, scale) = crop_and_scale(
         gradient(200, 100),

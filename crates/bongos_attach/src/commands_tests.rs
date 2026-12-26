@@ -174,26 +174,37 @@ async fn show_log_lists_typed_text_in_full_and_a_screenshot_as_window_and_size(
 }
 
 #[gpui::test]
-async fn the_commands_have_names_and_no_default_keys(cx: &mut TestAppContext) {
+async fn the_commands_have_names_and_emacs_keys_but_no_default_keys(cx: &mut TestAppContext) {
     use gpui::Action as _;
     assert_eq!(DetachAgents.name(), "attach::DetachAgents");
     assert_eq!(ShowSetup.name(), "attach::ShowSetup");
     assert_eq!(ShowLog.name(), "attach::ShowLog");
-    for file in [
-        "default-linux.json",
-        "default-macos.json",
-        "linux/emacs.json",
-    ] {
-        let keymap = std::fs::read_to_string(
+    let read = |file: &str| {
+        std::fs::read_to_string(
             std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
                 .join("../../assets/keymaps")
                 .join(file),
         )
-        .unwrap_or_else(|error| panic!("{file}: {error}"));
+        .unwrap_or_else(|error| panic!("{file}: {error}"))
+    };
+    for file in ["default-linux.json", "default-macos.json"] {
         assert!(
-            !keymap.contains("attach::"),
+            !read(file).contains("attach::"),
             "{file} binds an attach action"
         );
+    }
+    for file in ["linux/emacs.json", "macos/emacs.json"] {
+        let keymap = read(file);
+        for (key, action) in [
+            ("ctrl-c m a d", "attach::DetachAgents"),
+            ("ctrl-c m a l", "attach::ShowLog"),
+            ("ctrl-c m a s", "attach::ShowSetup"),
+        ] {
+            assert!(
+                keymap.contains(&format!("\"{key}\": \"{action}\"")),
+                "{file} does not bind {key} to {action}"
+            );
+        }
     }
     let _ = cx;
 }

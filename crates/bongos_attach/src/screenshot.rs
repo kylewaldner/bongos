@@ -117,7 +117,8 @@ pub fn crop_and_scale(
     } else {
         imageops::resize(&cropped, width, height, FilterType::Triangle)
     };
-    let scale = scaled.width() as f32 / (right - left);
+    // The crop is snapped to whole pixels, so its logical span can differ from the region asked for.
+    let scale = scaled.width() as f32 / (crop_width as f32 / per_x);
     Ok((scaled, scale))
 }
 
