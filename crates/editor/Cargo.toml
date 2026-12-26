@@ -38,6 +38,7 @@ base64.workspace = true
 bongos_buffers_core.workspace = true
 bongos_buffers_model.workspace = true
 bongos_emacs_model.workspace = true
+bongos_search_backend.workspace = true
 breadcrumbs.workspace = true
 client.workspace = true
 clock.workspace = true

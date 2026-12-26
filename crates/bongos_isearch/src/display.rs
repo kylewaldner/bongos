@@ -15,7 +15,7 @@ use language::{BufferId, Point};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferRow, MultiBufferSnapshot, ToOffset as _};
 use project::search::SearchQuery;
 
-use crate::engine::in_range;
+use bongos_search_backend::{Cancel, Matches, scan};
 
 /// The most matches highlighted at once, so a pattern that matches everywhere stays cheap.
 pub(crate) const MAX_HIGHLIGHTS: usize = 1000;
@@ -166,7 +166,8 @@ pub(crate) fn highlight(
         snapshot.line_len(MultiBufferRow(end_row)),
     ));
 
-    let mut ranges = in_range(&snapshot, query, start..end);
+    let matches = scan(&snapshot, query, start..end, None, &Cancel::new()).unwrap_or_default();
+    let mut ranges = anchors(&snapshot, &matches);
     let is_current = |range: &Range<Anchor>| {
         current.is_some_and(|current| {
             range.start.to_offset(&snapshot).0 == current.start
@@ -202,4 +203,13 @@ pub(crate) fn highlight(
 /// Removes the highlights.
 pub(crate) fn clear(editor: &mut Editor, cx: &mut Context<Editor>) {
     editor.clear_background_highlights(HighlightKey::Isearch, cx);
+}
+
+/// The anchors of the ranges of `matches` in `snapshot`.
+pub(crate) fn anchors(snapshot: &MultiBufferSnapshot, matches: &Matches) -> Vec<Range<Anchor>> {
+    matches
+        .ranges
+        .iter()
+        .map(|range| snapshot.anchor_after(range.start)..snapshot.anchor_before(range.end))
+        .collect()
 }

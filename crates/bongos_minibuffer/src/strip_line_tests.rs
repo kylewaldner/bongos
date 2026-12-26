@@ -327,3 +327,28 @@ async fn the_line_background_is_the_editor_background_in_two_themes(cx: &mut Tes
     }
     assert_ne!(seen[0], seen[1], "the themes differ");
 }
+
+#[gpui::test]
+async fn a_string_prompt_shows_no_count_and_a_candidate_prompt_does(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx).await;
+    let cx = &mut cx;
+    open_session(&workspace, cx, Session::string(HOST, "Goto line: "));
+    assert!(cx.debug_bounds("minibuffer-count").is_none(), "no count");
+    let view = workspace
+        .read_with(cx, |workspace, cx| {
+            workspace.active_modal::<SessionView>(cx)
+        })
+        .expect("a session is open");
+    let count = view.update_in(cx, |view, window, cx| {
+        view.picker
+            .read(cx)
+            .minibuffer_count_and_hints(window, cx)
+            .0
+    });
+    assert_eq!(count, None);
+
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    open_session(&workspace, cx, session());
+    assert!(cx.debug_bounds("minibuffer-count").is_some(), "a count");
+}

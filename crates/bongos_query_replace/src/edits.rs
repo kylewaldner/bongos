@@ -10,8 +10,8 @@
 //! the merged one, so the first undo after the session undoes that edit, not the session.
 
 use crate::engine::{self, Hit};
-use bongos_isearch::engine::Cancel;
 use bongos_query_replace_model::session::Found;
+use bongos_search_backend::Cancel;
 use editor::Editor;
 use gpui::{App, Context, Entity, Window};
 use language::{Selection, TransactionId};
@@ -280,12 +280,8 @@ impl Edits {
     /// The merge cost grows with the number of interactive (non-batch) replacements still on the
     /// undo stack, which is fine at human scale; batches use at most one entry per 2,000.
     pub fn finish(self, editor: &mut Editor, cx: &mut Context<Editor>) -> Option<TransactionId> {
-        let (&destination, newer) = self.transactions.split_first()?;
-        editor.buffer().update(cx, |buffer, cx| {
-            for &transaction in newer.iter().rev() {
-                buffer.merge_transactions(transaction, destination, cx);
-            }
-        });
+        let buffer = editor.buffer().clone();
+        let destination = merge_group(&buffer, &self.transactions, cx)?;
         let end_selections = editor.selections.disjoint_anchors_arc();
         let start_selections = self.start_selections;
         editor.modify_transaction_selection_history(destination, |(start, end)| {
@@ -299,13 +295,7 @@ impl Edits {
     /// oldest of them in the buffer, so the session is still one undo step there. The selections
     /// went with the editor.
     pub fn finish_detached(self, cx: &mut App) -> Option<TransactionId> {
-        let (&destination, newer) = self.transactions.split_first()?;
-        self.buffer.update(cx, |buffer, cx| {
-            for &transaction in newer.iter().rev() {
-                buffer.merge_transactions(transaction, destination, cx);
-            }
-        });
-        Some(destination)
+        merge_group(&self.buffer, &self.transactions, cx)
     }
 
     /// `edit` as one transaction stamped with the session clock, closed on both sides so it is
@@ -332,4 +322,26 @@ impl Edits {
         }
         id
     }
+}
+
+/// Makes the transactions `ids` (oldest first) of `buffer` one undo step: those still applied (on
+/// the undo view) are merged, newest first, into the oldest of them, which is returned. Ids not
+/// applied are skipped: one undone by the user stays undone (merging it would apply it again on
+/// the next undo), and a forgotten oldest id never takes the others with it. A group of none or
+/// one applied transaction is left unchanged.
+pub fn merge_group(
+    buffer: &Entity<MultiBuffer>,
+    ids: &[TransactionId],
+    cx: &mut App,
+) -> Option<TransactionId> {
+    let surviving = buffer.read(cx).applied_transactions(ids, cx);
+    let (&destination, newer) = surviving.split_first()?;
+    if !newer.is_empty() {
+        buffer.update(cx, |buffer, cx| {
+            for &transaction in newer.iter().rev() {
+                buffer.merge_transactions(transaction, destination, cx);
+            }
+        });
+    }
+    Some(destination)
 }
