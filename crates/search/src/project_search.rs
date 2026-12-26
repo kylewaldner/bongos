@@ -641,7 +641,9 @@ pub(crate) async fn populate_results(
     // can check if that happened.
     let Ok((excerpts, search_id)) = project_search_view.update(cx, |view, cx| {
         view.entity.update(cx, |search, cx| {
-            search.excerpts.update(cx, |excerpts, cx| excerpts.clear(cx));
+            search
+                .excerpts
+                .update(cx, |excerpts, cx| excerpts.clear(cx));
             search.match_ranges.clear();
             (search.excerpts.clone(), search.search_id)
         })
@@ -1362,7 +1364,10 @@ impl ProjectSearchView {
         handed_over: HandedOver,
         window: &mut Window,
         cx: &mut Context<Workspace>,
-    ) -> (Entity<ProjectSearchView>, Task<Option<Entity<ProjectSearch>>>) {
+    ) -> (
+        Entity<ProjectSearchView>,
+        Task<Option<Entity<ProjectSearch>>>,
+    ) {
         let HandedOver {
             query,
             matches,
@@ -4545,19 +4550,13 @@ pub mod tests {
         })
     }
 
-    fn close_item(
-        workspace: &Entity<Workspace>,
-        view_id: EntityId,
-        window: AnyWindowHandle,
-        cx: &mut App,
-    ) {
+    /// Drops the item by closing its window. A test window never draws a frame, and the
+    /// next-frame callback that focusing the item queued holds the item until one, so closing
+    /// just the item's tab would not drop it here; the window must be deactivated first so that
+    /// the test platform lets go of it.
+    fn close_window(window: AnyWindowHandle, cx: &mut App) {
         window
-            .update(cx, |_, window, cx| {
-                let pane = workspace.read(cx).pane_for_item_id(view_id).unwrap();
-                pane.update(cx, |pane, cx| {
-                    pane.remove_item(view_id, false, false, window, cx)
-                });
-            })
+            .update(cx, |_, window, _| window.remove_window())
             .unwrap();
     }
 
@@ -4596,7 +4595,10 @@ pub mod tests {
             );
             assert!(!view.read(cx).opened_only());
             assert_eq!(
-                workspace.read(cx).active_item(cx).map(|item| item.item_id()),
+                workspace
+                    .read(cx)
+                    .active_item(cx)
+                    .map(|item| item.item_id()),
                 Some(view.entity_id())
             );
         });
@@ -4680,7 +4682,12 @@ pub mod tests {
                 .len()
         });
         assert_eq!(distinct, 30, "no match is shown twice");
-        cx.read(|cx| assert_eq!(search.read(cx).excerpts.read(cx).all_buffers_iter().count(), 6));
+        cx.read(|cx| {
+            assert_eq!(
+                search.read(cx).excerpts.read(cx).all_buffers_iter().count(),
+                6
+            )
+        });
         assert_eq!(
             state(&view, cx),
             SearchState::Completed(SearchCompletion::Results {
@@ -4851,7 +4858,10 @@ pub mod tests {
         cx.run_until_parked();
 
         assert!(fired.get());
-        assert!(outcome.take().unwrap().is_none(), "the hand-off was superseded");
+        assert!(
+            outcome.take().unwrap().is_none(),
+            "the hand-off was superseded"
+        );
         assert!(tx.is_closed(), "the handed search was cancelled");
         assert_eq!(shown_matches(&view, cx), vec!["other"; 40]);
         assert_eq!(
@@ -4883,57 +4893,66 @@ pub mod tests {
             view.search(cx);
         });
         cx.run_until_parked();
-        assert!(outcome.take().unwrap().is_none(), "the hand-off was superseded");
+        assert!(
+            outcome.take().unwrap().is_none(),
+            "the hand-off was superseded"
+        );
         assert!(tx.is_closed(), "the handed search was cancelled");
         assert_eq!(shown_matches(&view, cx), vec!["other"; 40]);
     }
 
     #[gpui::test]
-    async fn test_adopt_results_item_dropped(cx: &mut TestAppContext) {
+    async fn test_adopt_results_item_dropped_while_populating(cx: &mut TestAppContext) {
         let (_fs, workspace, window) = adopt_fixture(needle_files(40), cx).await;
         let cx = &mut VisualTestContext::from_window(window, cx);
         let query = handed_query("needle");
         let mut matches = find_matches(&workspace, query.clone(), cx).await;
         let streamed = matches.split_off(30);
         let (tx, rest) = gated_stream(streamed);
+        // See `close_window`.
+        cx.deactivate_window();
 
-        // Dropped while the handed matches are filling in.
         let (view, outcome) = adopt(
             &workspace,
             HandedOver {
-                query: query.clone(),
+                query,
                 matches,
                 rest: Some(rest),
                 limit_reached: false,
             },
             cx,
         );
-        let view_id = view.entity_id();
         let weak_view = view.downgrade();
-        drop(view);
+        let entity = cx.read(|cx| view.read(cx).entity.clone());
+        drop((view, workspace));
         let fired = Rc::new(Cell::new(false));
         let _subscription = cx.update(|_, cx| {
-            let entity = weak_view.upgrade().unwrap().read(cx).entity.clone();
-            let workspace = workspace.clone();
             let fired = fired.clone();
             cx.observe(&entity, move |entity, cx| {
                 if !fired.get() && entity.read(cx).match_ranges.len() >= 50 {
                     fired.set(true);
-                    close_item(&workspace, view_id, window, cx);
+                    close_window(window, cx);
                 }
             })
         });
+        drop(entity);
         cx.run_until_parked();
+
         assert!(fired.get());
         assert!(weak_view.upgrade().is_none(), "the item is gone");
         assert!(outcome.take().unwrap().is_none());
         assert!(tx.is_closed(), "the handed search was cancelled");
+    }
 
-        // Dropped after the streaming hand-off is hooked up, before its end.
-        let mut matches = find_matches(&workspace, query, cx).await;
-        let streamed = matches.split_off(30);
-        let (tx, rest) = gated_stream(streamed);
+    #[gpui::test]
+    async fn test_adopt_results_item_dropped_before_stream_end(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(4), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
         let query = handed_query("needle");
+        let mut matches = find_matches(&workspace, query.clone(), cx).await;
+        let streamed = matches.split_off(2);
+        let (tx, rest) = gated_stream(streamed);
+
         let (view, outcome) = adopt(
             &workspace,
             HandedOver {
@@ -4945,11 +4964,13 @@ pub mod tests {
             cx,
         );
         cx.run_until_parked();
-        assert!(outcome.borrow().is_none());
-        let view_id = view.entity_id();
+        assert!(outcome.borrow().is_none(), "the stream has not ended");
+        assert_eq!(shown_matches(&view, cx).len(), 20);
+
         let weak_view = view.downgrade();
-        drop(view);
-        cx.update(|_, cx| close_item(&workspace, view_id, window, cx));
+        drop((view, workspace));
+        cx.deactivate_window();
+        cx.update(|window, _| window.remove_window());
         cx.run_until_parked();
         assert!(weak_view.upgrade().is_none(), "the item is gone");
         assert!(outcome.take().unwrap().is_none());

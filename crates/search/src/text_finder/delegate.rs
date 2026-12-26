@@ -440,7 +440,9 @@ impl Delegate {
 /// Group the picker's list of matches by buffer, in result order, for
 /// [`crate::project_search::populate_results`] to put into the project
 /// search's multibuffer. Inverse of [`plunder_multibuffer`].
-pub(crate) fn matches_by_buffer(matches: &[SearchMatch]) -> Vec<(Entity<Buffer>, Vec<Range<Anchor>>)> {
+pub(crate) fn matches_by_buffer(
+    matches: &[SearchMatch],
+) -> Vec<(Entity<Buffer>, Vec<Range<Anchor>>)> {
     let mut buffer_order_in_text_finder: Vec<EntityId> = Vec::new();
     let mut by_buffer: HashMap<_, (_, Vec<_>)> = HashMap::default();
 
