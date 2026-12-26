@@ -284,16 +284,16 @@ mod tests {
         let dir = TempDir::new().unwrap();
         write(&dir.path().join(".git/HEAD"), "ref: refs/heads/main\n");
         let declared = [
-            declare("zed", dir.path()),
+            declare("zeta", dir.path()),
             declare("app", dir.path()),
             DeclaredRepo {
                 name: "extra".to_string(),
                 path: None,
             },
         ];
-        let rows = rows_for(&["app", "zed"], &declared);
+        let rows = rows_for(&["app", "zeta"], &declared);
         let names: Vec<_> = rows.iter().map(|row| row.name.as_deref()).collect();
-        assert_eq!(names, [Some("app"), Some("zed"), Some("extra")]);
+        assert_eq!(names, [Some("app"), Some("zeta"), Some("extra")]);
         assert_eq!(rows[2].problem, Problem::NoPath);
     }
 }
