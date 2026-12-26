@@ -71,7 +71,8 @@ pub fn desktop(title: &str, body: &str) {
 /// returns the event to hand to [`bongos_notify::notify`] once the transaction has committed, or
 /// `None` when the gate was recorded before. The record (the time `now`) commits with the
 /// transaction; nothing is sent from inside it, so a rolled-back record never leaves a
-/// notification behind, and a crash after the commit loses one notification but never repeats it.
+/// notification behind. A crash after the commit and before the send loses the notifications
+/// still waiting in the burst window, and never repeats one.
 pub fn record_gate(
     tx: &mut StateTx,
     run_id: &str,

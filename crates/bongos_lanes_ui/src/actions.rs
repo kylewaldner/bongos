@@ -1244,6 +1244,39 @@ fn show_run(
     }
 }
 
+/// The window a notification opens its target in: the active one, else the first.
+pub(crate) fn notification_window(
+    cx: &App,
+) -> Option<gpui::WindowHandle<workspace::MultiWorkspace>> {
+    cx.active_window()
+        .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
+        .or_else(|| {
+            cx.windows()
+                .into_iter()
+                .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
+        })
+}
+
+/// Opens the Lanes view for a notification that stands for several lane events, as `lanes: show`
+/// does, in the active window (else the first one). False for any other target, or when no window
+/// is open.
+pub fn open_lanes_notification(target: &bongos_notify::Target, cx: &mut App) -> bool {
+    let bongos_notify::Target::Lanes = target else {
+        return false;
+    };
+    let Some(window) = notification_window(cx) else {
+        return false;
+    };
+    window
+        .update(cx, |multi, window, cx| {
+            window.activate_window();
+            multi.workspace().update(cx, |workspace, cx| {
+                crate::surfaces::show_action(workspace, &lanes::Show, window, cx);
+            });
+        })
+        .is_ok()
+}
+
 /// Opens the gate a lane gate notification names, as `enter` on a lane's run in the lanes view
 /// does, in the active window (else the first one): the run is shown and, when its view opened,
 /// the gate's box is selected. False for any other target, or when no window is open.
@@ -1251,15 +1284,7 @@ pub fn open_gate_notification(target: &bongos_notify::Target, cx: &mut App) -> b
     let bongos_notify::Target::Gate { run, node } = target else {
         return false;
     };
-    let window = cx
-        .active_window()
-        .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
-        .or_else(|| {
-            cx.windows()
-                .into_iter()
-                .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
-        });
-    let Some(window) = window else {
+    let Some(window) = notification_window(cx) else {
         return false;
     };
     let key = node.parse::<bongos_workflow_model::record::NodeKey>().ok();

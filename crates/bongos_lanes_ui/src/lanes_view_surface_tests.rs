@@ -502,12 +502,17 @@ async fn the_gate_opener_takes_only_gate_targets_and_needs_a_window(cx: &mut Tes
     };
     cx.update(|cx| {
         bongos_notify::TargetOpeners::register(crate::open_gate_notification, cx);
+        bongos_notify::TargetOpeners::register(crate::open_lanes_notification, cx);
         assert!(!bongos_notify::open_target(&gate, cx), "no window is open");
+        assert!(
+            !bongos_notify::open_target(&Target::Lanes, cx),
+            "no window is open"
+        );
     });
     let (_workspace, cx) = workspace_window(cx).await;
     // Outside any window update, as a click on the notification arrives.
     cx.cx.update(|cx| {
-        assert!(!bongos_notify::open_target(&Target::Lanes, cx));
+        assert!(bongos_notify::open_target(&Target::Lanes, cx));
         assert!(bongos_notify::open_target(&gate, cx));
     });
     cx.run_until_parked();
