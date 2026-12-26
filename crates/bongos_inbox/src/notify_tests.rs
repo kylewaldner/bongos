@@ -262,6 +262,25 @@ async fn a_failed_first_scan_is_not_a_baseline(cx: &mut TestAppContext) {
     assert!(inbox.read_with(cx, |inbox, _| inbox.showing_failed_scan()));
     cx.run_until_parked();
     assert!(sink.delivered().is_empty());
+
+    // The maildir recovers empty: that is the baseline. One delivery after it is announced.
+    std::fs::remove_file(&root).unwrap();
+    std::fs::create_dir_all(root.join("tmp")).unwrap();
+    std::fs::create_dir_all(root.join(NEW)).unwrap();
+    inbox.update(cx, |inbox, _| inbox.refresh());
+    wait_for(cx, &inbox, "the recovered scan", |inbox| {
+        !inbox.showing_failed_scan()
+    })
+    .await;
+    maildir::deliver(&root, &item("after recovery")).unwrap();
+    wait_for(cx, &inbox, "the delivered item", |inbox| {
+        inbox.snapshot().is_some_and(|snapshot| snapshot.len() == 1)
+    })
+    .await;
+    clock.advance(BURST_WINDOW * 2);
+    cx.executor().advance_clock(BURST_WINDOW * 2);
+    cx.run_until_parked();
+    assert_eq!(sink.delivered().len(), 1);
 }
 
 #[gpui::test]

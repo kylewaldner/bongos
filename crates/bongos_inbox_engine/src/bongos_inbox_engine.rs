@@ -473,6 +473,9 @@ impl InboxState {
         // The stats changed even when the snapshot did not.
         cx.notify();
         let (snapshot, failed) = match scan.scanned {
+            // The maildir recovered empty, equal to the placeholder: that is the first real
+            // snapshot, so announce it and drop the failed flag.
+            Scanned::Unchanged if self.failed_scan => (Snapshot::default(), false),
             Scanned::Unchanged => return,
             Scanned::Changed(snapshot) => (snapshot, false),
             // A failed first scan still says the inbox is on: it shows empty.
