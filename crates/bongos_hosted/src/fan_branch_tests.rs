@@ -1408,7 +1408,10 @@ fn file_records_are_written_after_the_ref_and_before_the_result_that_names_them(
         result.files[0].record,
         Some(bongos_hosted_model::fan::file_key(&id, 1, 1, 0))
     );
-    assert_eq!(result.files[0].sha256, "sha-timings");
+    assert_eq!(
+        result.files[0].sha256,
+        bongos_workflow_model::branch_files::sha256_text(b"{\"a\":1}")
+    );
     // A missing optional file is reported with no record.
     assert!(result.files[1].missing);
     assert_eq!(result.files[1].record, None);
@@ -1448,11 +1451,47 @@ fn a_file_the_scrub_lengthens_past_its_limit_fails_the_branch_naming_both_sizes(
     assert_eq!(
         failure.detail,
         "run-suite: timings: target/perf/timings.json is 26 bytes after the scrub, above \
-         max_bytes 10"
+         max_bytes 10 bytes"
     );
     assert!(result.files.is_empty());
     assert_eq!(result.branch_ref, None);
     assert!(!names(&fake).iter().any(|name| name.contains("-file-")));
+}
+
+#[test]
+fn a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body() {
+    let (fake, id) = Fake::dispatched();
+    with_files(
+        &fake,
+        vec![decl("timings", "target/perf/timings.json", None)],
+        vec![collected(
+            "timings",
+            "target/perf/timings.json",
+            Some("k9 k9 k9"),
+        )],
+    );
+    let scrub = Scrub::new(["k9"], Vec::<String>::new(), None);
+    let fixture = host_is_project();
+    let end = run_branch(
+        &fake,
+        &job(&id, 1, 0),
+        &BranchContext {
+            settings: &fixture.hosted,
+            repositories: &[],
+            scrub: Some(&scrub),
+        },
+    );
+    assert_eq!(end.code(), EXIT_DONE, "{end:?}");
+    let body = fake.records.borrow()[&bongos_hosted_model::fan::file_record(&id, 1, 0, 0)]
+        .body
+        .clone();
+    assert_ne!(body, "k9 k9 k9");
+    let file = &fake.result(&id, 0).unwrap().files[0];
+    assert_eq!(file.bytes, body.len() as u64);
+    assert_eq!(
+        file.sha256,
+        bongos_workflow_model::branch_files::sha256_text(body.as_bytes())
+    );
 }
 
 #[test]

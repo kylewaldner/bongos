@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
+use sha2::Digest;
 
 use crate::definition::{Definition, Target};
 use crate::record::{NodeKey, RunState};
@@ -272,6 +273,19 @@ pub fn roles(definition: &Definition) -> BTreeMap<String, BranchRole> {
             };
             Some((nodes[at].name.clone(), role))
         })
+        .collect()
+}
+
+/// A file failure's text for a node: the node's name, then what went wrong.
+pub fn failure_text(node: &str, detail: &str) -> String {
+    format!("{node}: {detail}")
+}
+
+/// The lowercase hex SHA-256 of `content`.
+pub fn sha256_text(content: &[u8]) -> String {
+    sha2::Sha256::digest(content)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
         .collect()
 }
 

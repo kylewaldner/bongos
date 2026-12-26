@@ -47,7 +47,7 @@ use serde_json::Value;
 use crate::dispatch::{PassWrite, Records};
 use crate::fan::FanStore;
 use crate::scrub::Scrub;
-use bongos_workflow_model::branch_files::size_text;
+use bongos_workflow_model::branch_files::{sha256_text, size_text};
 
 /// The answer of a program or checks branch when the job has no scrub for what it would report.
 pub const UNSCRUBBED: &str = "evidence cannot be scrubbed";
@@ -506,15 +506,19 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
                             failure = Some(Failure {
                                 reason: FailureReason::OutputFileInvalid.label().to_string(),
                                 detail: format!(
-                                    "{}: {}: {} is {} after the scrub, above max_bytes {limit}",
+                                    "{}: {}: {} is {} after the scrub, above max_bytes {}",
                                     run.node,
                                     file.name,
                                     file.path,
-                                    size_text(scrubbed.len() as u64)
+                                    size_text(scrubbed.len() as u64),
+                                    size_text(limit)
                                 ),
                             });
                             break;
                         }
+                        // The report describes the scrubbed body, never the unscrubbed text.
+                        report.bytes = scrubbed.len() as u64;
+                        report.sha256 = sha256_text(scrubbed.as_bytes());
                         report.record = Some(file_key(id, index, round, slot));
                         file_bodies.push((slot, scrubbed));
                     }

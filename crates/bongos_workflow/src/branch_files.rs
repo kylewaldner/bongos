@@ -8,11 +8,11 @@ use std::path::{Component, Path, PathBuf};
 
 use bongos_hosted::fan::FinishedFile;
 use bongos_workflow_model::branch_files::{
-    BranchRole, CollectedFile, FileDecl, FileEntry, landed_path, latest, roles, size_text,
+    BranchRole, CollectedFile, FileDecl, FileEntry, failure_text, landed_path, latest, roles,
+    sha256_text, size_text,
 };
 use bongos_workflow_model::definition::NodeKind;
 use bongos_workflow_model::{Definition, Event, NodeKey, RunState, template};
-use sha2::{Digest, Sha256};
 
 use crate::runtime::RunBinding;
 use crate::worktrees::branch_worktree_path;
@@ -105,12 +105,16 @@ fn land_with(
         }
         land(&binding.attempt_dir, key, round, branch, &collected)
     });
-    Some(landed.map(|files| Event::FilesLanded {
-        key: key.clone(),
-        try_number,
-        round,
-        files,
-    }))
+    Some(
+        landed
+            .map(|files| Event::FilesLanded {
+                key: key.clone(),
+                try_number,
+                round,
+                files,
+            })
+            .map_err(|detail| failure_text(&key.node, &detail)),
+    )
 }
 
 /// The attempt's files folder, `<attempt_dir>/files`: where every landed file is.
@@ -274,13 +278,6 @@ pub fn hosted_collected(
                 text: Some(text.clone()),
             })
         })
-        .collect()
-}
-
-fn sha256_text(content: &[u8]) -> String {
-    Sha256::digest(content)
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
         .collect()
 }
 
