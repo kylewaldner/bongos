@@ -544,6 +544,7 @@ fn empty_result(id: &str, index: u32, round: u32) -> FanResult {
         elapsed_ms: 0,
         failure: None,
         evidence: None,
+        files: Default::default(),
     }
 }
 
