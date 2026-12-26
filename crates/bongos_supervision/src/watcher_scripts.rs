@@ -214,8 +214,10 @@ pub fn script_node(job: &ScriptJob) -> Result<ProgramNode, String> {
                 worktree: tree.clone(),
                 scratch: scratch.clone(),
                 trees: BTreeMap::new(),
+                files_dir: None,
             },
             graph_edits: BTreeMap::new(),
+            files: BTreeMap::new(),
         },
         worktree: tree,
         needs_sandbox: false,
@@ -234,6 +236,7 @@ pub fn script_node(job: &ScriptJob) -> Result<ProgramNode, String> {
         trees: Vec::new(),
         git_credential: None,
         branch_label: None,
+        files_dir: None,
     })
 }
 

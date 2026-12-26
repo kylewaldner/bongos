@@ -138,88 +138,7 @@ impl Fixture {
 
     /// The `check` node running `script`.
     pub(crate) fn node(&self, script: &str) -> ProgramNode {
-        let definition = definition();
-        let declared = definition.node("check").unwrap();
-        let worktree = self.path("run-worktree");
-        let scratch = self.path("scratch/check");
-        std::fs::create_dir_all(&worktree).unwrap();
-        let script_path = self.path("definitions/check.py");
-        std::fs::create_dir_all(script_path.parent().unwrap()).unwrap();
-        std::fs::write(&script_path, script).unwrap();
-        let triage = NodeKey::new("triage", 1);
-        let state = replay(&[
-            Event::Created,
-            Event::NodeFinished {
-                key: triage,
-                try_number: 1,
-                result: Some(json!({ "mode": "planned" })),
-                failure: None,
-                cost_usd: 0.5,
-                turns: None,
-                elapsed_ms: 0,
-                session_id: None,
-                confinement_refusals: Vec::new(),
-                tokens: None,
-                stop: Default::default(),
-            },
-        ]);
-        let state = state_doc::build(
-            &[],
-            &state,
-            RunIdentity {
-                id: "run-1".to_string(),
-                workflow: "check".to_string(),
-                todo: Some(TodoRef {
-                    index: 0,
-                    name: "check".to_string(),
-                }),
-                task_id: "task-1".to_string(),
-                task_dir: self.path("task"),
-                branch: "feature/check".to_string(),
-                run_branch: "run/feature/check/1".to_string(),
-            },
-            &declared.with,
-            Paths {
-                worktree: worktree.clone(),
-                scratch: scratch.clone(),
-                trees: Default::default(),
-            },
-        );
-        let settings = ProgramSettings::default();
-        let try_dir = self.path("record/nodes/check/1-1");
-        ProgramNode {
-            script: script_path,
-            output: declared.output.clone(),
-            schema: declared.schema.clone(),
-            failure_reasons: Vec::new(),
-            permissions: declared.permissions.clone().unwrap_or_default(),
-            caps: ProgramCaps::resolve(declared, &settings),
-            polls: declared
-                .polls
-                .as_ref()
-                .map(|polls| PollPlan::resolve(polls, &settings)),
-            state,
-            worktree,
-            needs_sandbox: false,
-            env: Vec::new(),
-            scratch,
-            declared_dirs: Vec::new(),
-            read_roots: Vec::new(),
-            tree_access: TreeAccess::Writable,
-            tree_git: TreeGit::None,
-            host_git: HostGit::default(),
-            try_dir: try_dir.clone(),
-            task_id: "task-1".to_string(),
-            task_dir: self.path("task"),
-            node_result: try_dir.join("node-result.json"),
-            // These tests run the script, with the sandbox probe saying there is none: the
-            // setting allows that. The decision itself is tested apart, from `start_with` on.
-            permit: Permit::Allowed(AllowedBy::Setting),
-            mode: Mode::Allow,
-            trees: Vec::new(),
-            git_credential: None,
-            branch_label: None,
-        }
+        node_in(self.root.path(), script)
     }
 
     fn start(&mut self, node: ProgramNode) {
@@ -251,6 +170,94 @@ impl Fixture {
     fn summary(&self, dir: &str) -> Value {
         let text = std::fs::read_to_string(self.path(dir).join(SUMMARY_FILE)).unwrap();
         serde_json::from_str(&text).unwrap()
+    }
+}
+
+/// The `check` node running `script`, with its folders under `root`; no Python needed.
+fn node_in(root: &Path, script: &str) -> ProgramNode {
+    let definition = definition();
+    let declared = definition.node("check").unwrap();
+    let worktree = root.join("run-worktree");
+    let scratch = root.join("scratch/check");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let script_path = root.join("definitions/check.py");
+    std::fs::create_dir_all(script_path.parent().unwrap()).unwrap();
+    std::fs::write(&script_path, script).unwrap();
+    let triage = NodeKey::new("triage", 1);
+    let state = replay(&[
+        Event::Created,
+        Event::NodeFinished {
+            key: triage,
+            try_number: 1,
+            result: Some(json!({ "mode": "planned" })),
+            failure: None,
+            cost_usd: 0.5,
+            turns: None,
+            elapsed_ms: 0,
+            session_id: None,
+            confinement_refusals: Vec::new(),
+            tokens: None,
+            stop: Default::default(),
+        },
+    ]);
+    let state = state_doc::build(
+        &[],
+        &state,
+        RunIdentity {
+            id: "run-1".to_string(),
+            workflow: "check".to_string(),
+            todo: Some(TodoRef {
+                index: 0,
+                name: "check".to_string(),
+            }),
+            task_id: "task-1".to_string(),
+            task_dir: root.join("task"),
+            branch: "feature/check".to_string(),
+            run_branch: "run/feature/check/1".to_string(),
+        },
+        &declared.with,
+        Paths {
+            worktree: worktree.clone(),
+            scratch: scratch.clone(),
+            trees: Default::default(),
+            files_dir: None,
+        },
+    );
+    let settings = ProgramSettings::default();
+    let try_dir = root.join("record/nodes/check/1-1");
+    ProgramNode {
+        script: script_path,
+        output: declared.output.clone(),
+        schema: declared.schema.clone(),
+        failure_reasons: Vec::new(),
+        permissions: declared.permissions.clone().unwrap_or_default(),
+        caps: ProgramCaps::resolve(declared, &settings),
+        polls: declared
+            .polls
+            .as_ref()
+            .map(|polls| PollPlan::resolve(polls, &settings)),
+        state,
+        worktree,
+        needs_sandbox: false,
+        env: Vec::new(),
+        scratch,
+        declared_dirs: Vec::new(),
+        read_roots: Vec::new(),
+        tree_access: TreeAccess::Writable,
+        tree_git: TreeGit::None,
+        host_git: HostGit::default(),
+        try_dir: try_dir.clone(),
+        task_id: "task-1".to_string(),
+        task_dir: root.join("task"),
+        node_result: try_dir.join("node-result.json"),
+        // These tests run the script, with the sandbox probe saying there is none: the
+        // setting allows that. The decision itself is tested apart, from `start_with` on.
+        permit: Permit::Allowed(AllowedBy::Setting),
+        mode: Mode::Allow,
+        trees: Vec::new(),
+        git_credential: None,
+        branch_label: None,
+        files_dir: None,
     }
 }
 
@@ -2749,4 +2756,31 @@ fn a_writable_directory_that_cannot_be_resolved_refuses_the_start_and_is_named()
         "{}",
         failure.detail
     );
+}
+
+#[test]
+fn files_folder_is_in_the_environment_only_when_the_node_has_one() {
+    let root = TempDir::new().unwrap();
+    let mut base = base_env(root.path());
+    // A variable of that name in the app's environment never reaches a node without a folder.
+    base.insert("BONGOS_FILES".into(), "/elsewhere".into());
+    let state_file = root.path().join("state.json");
+    let node = node_in(root.path(), "");
+    let plain = crate::runner_program::launch_env(&base, "run-1", &key(), &node, &state_file);
+    assert!(!plain.contains_key("BONGOS_FILES"));
+
+    let folder = root.path().join("attempts/1/files");
+    let with_files = ProgramNode {
+        files_dir: Some(folder.clone()),
+        ..node
+    };
+    let mut env =
+        crate::runner_program::launch_env(&base, "run-1", &key(), &with_files, &state_file);
+    assert_eq!(
+        env.remove("BONGOS_FILES"),
+        Some(folder.to_string_lossy().into_owned())
+    );
+    // Everything else is the same, byte for byte.
+    assert_eq!(env, plain);
+    assert!(crate::runner_program::PROGRAM_ENV_NAMES.contains(&"BONGOS_FILES"));
 }

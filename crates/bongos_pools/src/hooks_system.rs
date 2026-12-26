@@ -331,7 +331,9 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
             worktree: launch.cwd.clone(),
             scratch: launch.scratch.clone(),
             trees: BTreeMap::new(),
+            files_dir: None,
         },
+        files: BTreeMap::new(),
     };
     let git = if launch.cwd.join(".git").exists() {
         TreeGit::ReadOnly
@@ -376,6 +378,7 @@ fn program_node(launch: &HookLaunch, mode: &Mode) -> Result<ProgramNode, String>
         trees: Vec::new(),
         git_credential: None,
         branch_label: None,
+        files_dir: None,
     })
 }
 
