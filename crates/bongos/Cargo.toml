@@ -203,6 +203,7 @@ bongos_project_profile.workspace = true
 bongos_project_profile_ui.workspace = true
 bongos_prompts.workspace = true
 bongos_query_replace.workspace = true
+bongos_search_face.workspace = true
 bongos_server.workspace = true
 bongos_slack.workspace = true
 bongos_terraform.workspace = true

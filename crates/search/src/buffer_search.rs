@@ -62,6 +62,22 @@ pub use zed_actions::buffer_search::{
     Deploy, DeployReplace, Dismiss, FocusEditor, UseSelectionForFind,
 };
 
+/// What [`BufferSearchBar::apply`] sets the bar to.
+#[derive(Clone, Debug)]
+pub struct BarState {
+    /// The query to set, or `None` to keep the one the bar has.
+    pub query: Option<String>,
+    /// Whether the query is a regular expression.
+    pub regex: bool,
+    /// The case mode: `Sensitive` turns the case button on, `Insensitive` forces an insensitive
+    /// search, `Smart` leaves the button off.
+    pub case: CaseMode,
+    /// Whether the replace row opens too.
+    pub replace: bool,
+    /// Which match to select first: `Next` at or after the cursor, `Prev` before it.
+    pub direction: Direction,
+}
+
 pub enum Event {
     UpdateLocation,
     Dismissed,
@@ -1016,6 +1032,77 @@ impl BufferSearchBar {
 
         cx.propagate();
         false
+    }
+
+    /// Opens the bar with focus in its query editor as `state` asks, and selects the first
+    /// match in its direction. Returns whether the bar opened (it needs an active item that can
+    /// be searched). Unlike [`Self::deploy`] it never seeds the query from the editor.
+    pub fn apply(&mut self, state: BarState, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.show(window, cx) {
+            return false;
+        }
+        let mut options = self.search_options;
+        options.set(SearchOptions::REGEX, state.regex);
+        options.remove(SearchOptions::CASE_SENSITIVE | SearchOptions::CASE_INSENSITIVE);
+        match state.case {
+            CaseMode::Sensitive => options.insert(SearchOptions::CASE_SENSITIVE),
+            CaseMode::Insensitive => options.insert(SearchOptions::CASE_INSENSITIVE),
+            CaseMode::Smart => {}
+        }
+        if state.replace {
+            self.replace_enabled = true;
+        }
+        let search = if let Some(query) = state.query {
+            self.search(&query, Some(options), true, window, cx)
+        } else {
+            self.set_search_options(options, cx);
+            self.update_matches(false, false, window, cx)
+        };
+        window.focus(&self.query_editor.focus_handle(cx), cx);
+        let direction = state.direction;
+        cx.spawn_in(window, async move |this, cx| {
+            if search.await.is_ok() {
+                this.update_in(cx, |this, window, cx| {
+                    if !this.dismissed {
+                        this.activate_first_match_toward(direction, window, cx);
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+        true
+    }
+
+    /// Selects the match at or after the cursor for `Next`, or at or before it for `Prev`.
+    fn activate_first_match_toward(
+        &mut self,
+        direction: Direction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(searchable_item) = self
+            .active_searchable_item
+            .as_ref()
+            .map(|item| SearchableItemHandle::boxed_clone(item.as_ref()))
+        else {
+            return;
+        };
+        let Some((matches, token)) = self
+            .searchable_items_with_matches
+            .get(&searchable_item.downgrade())
+        else {
+            return;
+        };
+        let Some(index) =
+            searchable_item.active_match_index(direction, matches, *token, window, cx)
+        else {
+            return;
+        };
+        self.active_match_index = Some(index);
+        searchable_item.update_matches(matches, Some(index), *token, window, cx);
+        searchable_item.activate_match(index, matches, *token, window, cx);
+        cx.notify();
     }
 
     pub fn toggle(&mut self, action: &Deploy, window: &mut Window, cx: &mut Context<Self>) {
