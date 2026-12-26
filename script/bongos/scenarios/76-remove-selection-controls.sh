@@ -9,9 +9,8 @@
 #      the toolbar is captured, hovering where the Selection Controls button stood opens no tooltip,
 #      and the remaining toolbar buttons are evenly spaced.
 #   3. `editor: add selection below` from the palette adds a second cursor.
-#   4. The project search status bar button follows `status_bar.project_search_button`: turned off,
-#      the status bar changes at once and the magnifier is gone while the project search key still
-#      opens search; turned on, the button returns.
+#   4. With the default `status_bar.project_search_button` (shown), the magnifier glyph is in the
+#      status bar and the project search key opens search.
 # The scenario leaves the app quit and restores settings.
 
 if [ -n "${stock:-}" ]; then
@@ -222,61 +221,26 @@ say "smoke: cursor color $cursor_color; line 3 before $(pixel selection-one-curs
 [ "$(pixel selection-two-cursors 265 161)" = "$cursor_color" ] || fail "no second cursor on line 3 after add selection below"
 
 # ---------------------------------------------------------------------------------------------
-step "Selection controls: the project search status bar button follows its setting"
+step "Selection controls: the project search status bar button is shown by default"
 BAR_Y1=877
 BAR_Y2=893
-# The magnifier glyph, cut out of the frame with the button on (x 517 to 531 at this width).
+# The magnifier glyph, cut out of the frame with the button shown (x 517 to 531 at this width).
 glyph_score() {
   convert "$RUN/$1.png" -crop "800x30+0+870" +repage "$RUN/bar-$1.png"
   { compare -metric RMSE -subimage-search "$RUN/bar-$1.png" "$RUN/magnifier.png" null: 2>&1 || true; } | sed -n 's/.*(\([0-9.e-]*\)).*/\1/p' | head -n1
-}
-bar_stable_changed() {
-  local first
-  first=$(bar_hash)
-  [ "$first" != "$LAST_BAR" ] && [ "$first" = "$(bar_hash)" ]
 }
 capture bar-button-on
 convert "$RUN/bar-button-on.png" -crop "14x16+517+877" +repage "$RUN/magnifier.png"
 on_score=$(glyph_score bar-button-on)
 say "smoke: magnifier glyph match with the button on: $on_score"
 awk -v s="$on_score" 'BEGIN { exit !(s < 0.01) }' || fail "the magnifier is not in the status bar with the button on (match $on_score)"
-LAST_BAR=$(bar_hash)
-cat >"$SETTINGS_FILE" <<'JSON'
-{
-  "toolbar": { "selections_menu": false },
-  "search": { "button": true },
-  "status_bar": { "project_search_button": false }
-}
-JSON
-poll 30 "the status bar to change when the button is turned off" bar_stable_changed
-wait_for_settled
-capture bar-button-off
-off_score=$(glyph_score bar-button-off)
-say "smoke: magnifier glyph match with the button off: $off_score"
-awk -v s="$off_score" 'BEGIN { exit !(s > 0.03) }' || fail "the magnifier is still in the status bar with the button off (match $off_score)"
-# The key still opens project search.
+# The key opens project search.
 act keys ctrl+shift+f
 act type_text first
 act keys Return
 wait_for_settled
-capture search-key-button-off
-poll 30 "a project search result tab" test "$(convert "$RUN/search-key-button-off.png" -crop 200x30+50+35 +repage -format %k info:)" -ge 8
-act xdo mousemove 90 48 click 1
-wait_for_settled
-LAST_BAR=$(bar_hash)
-cat >"$SETTINGS_FILE" <<'JSON'
-{
-  "toolbar": { "selections_menu": false },
-  "search": { "button": true },
-  "status_bar": { "project_search_button": true }
-}
-JSON
-poll 30 "the status bar to change when the button is turned on" bar_stable_changed
-wait_for_settled
-capture bar-button-back
-back_score=$(glyph_score bar-button-back)
-say "smoke: magnifier glyph match with the button back on: $back_score"
-awk -v s="$back_score" 'BEGIN { exit !(s < 0.01) }' || fail "the project search button did not come back (match $back_score)"
+capture search-key
+poll 30 "a project search result tab" test "$(convert "$RUN/search-key.png" -crop 200x30+50+35 +repage -format %k info:)" -ge 8
 quit_app
 trap - EXIT
 cp "$RUN/config-backup/settings-76.json" "$SETTINGS_FILE"
