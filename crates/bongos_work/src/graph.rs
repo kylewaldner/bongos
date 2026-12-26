@@ -6,8 +6,8 @@ use gpui::{
     ParentElement as _, StatefulInteractiveElement as _, Styled as _, Window, div,
 };
 use ui::{
-    Clickable as _, Color, Label, LabelCommon as _, LabelSize, ListItem, ListItemSpacing, Tooltip,
-    h_flex, prelude::*,
+    Color, Label, LabelCommon as _, LabelSize, ListItem, ListItemSpacing, Tooltip, h_flex,
+    prelude::*,
 };
 use workspace::Workspace;
 

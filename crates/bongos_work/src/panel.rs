@@ -13,16 +13,14 @@ use std::rc::Rc;
 
 use chrono::TimeDelta;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, div, uniform_list,
+    AnyElement, App, ClickEvent, Context, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollStrategy, Styled as _, Subscription,
+    UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
 };
 use settings::{Settings as _, SettingsStore};
 use ui::{
     Button, Clickable as _, Color, DotState, IconName, Label, LabelCommon as _, LabelSize,
-    ListItem, ListItemSpacing, ProgressBar, StatusDot, StatusRow, Tooltip, h_flex, prelude::*,
-    v_flex,
+    ProgressBar, StatusDot, StatusRow, h_flex, prelude::*, v_flex,
 };
 use workspace::Workspace;
 
@@ -30,7 +28,6 @@ use crate::actions::work;
 use crate::commands::{ready, show_toast};
 use crate::detail::TaskSectionsRegistry;
 use crate::filters::{Filters, Saved, ViewMode};
-use crate::focus::focus_task;
 use crate::registry::{GroupRecordCache, LiveModesRegistry, RowChipsRegistry};
 use crate::view::{self, Inputs, Key, Level, Line, LineKind, RollupMarks};
 use crate::{WorkSettings, WorkStore, WriteError};
