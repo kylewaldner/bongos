@@ -16,6 +16,7 @@ mod check_settings;
 mod convert;
 mod create;
 mod declared_checks;
+mod definition_files;
 mod definition_rules;
 mod diffs;
 mod document_checks;
@@ -115,6 +116,7 @@ pub use convert::{
 pub use create::MAIN_BRANCH;
 pub use create::{CreateError, CreateRequest, LayoutTemplates, ProjectRepo};
 pub use declared_checks::{DeclaredCheck, entry_problems_in_files, entry_problems_in_tree};
+pub use definition_files::definition_files_at;
 pub use definition_rules::{DefinitionRuleSet, run_hooks};
 pub use diffs::{TaskAwareDiff, TaskMove};
 pub use document_checks::{
