@@ -345,11 +345,21 @@ pub(crate) async fn new_untitled(fs: &dyn Fs, dir: &Path) -> Result<PathBuf> {
 #[cfg(debug_assertions)]
 pub(crate) const DUMP_FILE: &str = "work-session-context.json";
 
-/// Writes the session context of the task in `task_dir` as JSON to [`DUMP_FILE`] in `logs_dir`,
-/// and returns its path.
+/// Writes the session context of the task `task_id` in `task_dir` as JSON to [`DUMP_FILE`] in
+/// `logs_dir`, and returns its path. The context of a task of a new-format project comes from
+/// `tree`, as such a task has no `task.toml` in its files folder; any other is read from disk.
 #[cfg(debug_assertions)]
-pub(crate) fn write_session_context(task_dir: &Path, logs_dir: &Path) -> Result<PathBuf> {
-    let context = bongos_work_model::session_context(task_dir)?;
+pub(crate) fn write_session_context(
+    tree: Option<&WorkTree>,
+    task_id: &str,
+    task_dir: &Path,
+    logs_dir: &Path,
+) -> Result<PathBuf> {
+    let context =
+        match tree.and_then(|tree| bongos_work_model::session_context_in_tree(tree, task_id)) {
+            Some(context) => context,
+            None => bongos_work_model::session_context(task_dir)?,
+        };
     let json = serde_json::to_string_pretty(&context)?;
     std::fs::create_dir_all(logs_dir)?;
     let path = logs_dir.join(DUMP_FILE);
@@ -362,12 +372,13 @@ fn dump_session_context(workspace: &mut Workspace, cx: &mut Context<Workspace>) 
     let Some(tree) = ready(workspace, cx) else {
         return;
     };
-    let Some(dir) = focused(&tree, cx).and_then(|id| Some(tree.task_by_id(&id)?.dir.clone()))
+    let Some((id, dir)) =
+        focused(&tree, cx).and_then(|id| Some((id.clone(), tree.task_by_id(&id)?.dir.clone())))
     else {
         show_toast(workspace, "No task is focused".to_string(), cx);
         return;
     };
-    let message = match write_session_context(&dir, paths::logs_dir()) {
+    let message = match write_session_context(Some(&*tree), &id, &dir, paths::logs_dir()) {
         Ok(path) => format!("Wrote {}", path.display()),
         Err(error) => format!("Could not write the session context: {error}"),
     };

@@ -53,6 +53,17 @@ async fn source(
     cx: &mut TestAppContext,
     change: impl FnOnce(&mut ChatRecord),
 ) -> ChatRecord {
+    source_in(h, &h.scope, agent, cx, change).await
+}
+
+/// [`source`], in the task directory `scope`.
+async fn source_in(
+    h: &Harness,
+    scope: &Path,
+    agent: Agent,
+    cx: &mut TestAppContext,
+    change: impl FnOnce(&mut ChatRecord),
+) -> ChatRecord {
     let mut record = ChatRecord::new(agent, "plan", h.cwd.clone());
     record.name = "Usage audit".to_string();
     record.prompted = true;
@@ -64,9 +75,11 @@ async fn source(
         .to_string(),
     );
     change(&mut record);
-    let path = record_path(&h.scope, &record.id);
+    let path = record_path(scope, &record.id);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     write_record(&path, &record).unwrap();
+    // The Work store does not watch a new-format task's files folder on its own.
+    cx.update(|cx| h.work.update(cx, |work, cx| work.refresh_sources(cx)));
     wait_for(cx, "the source in the index", STARTUP, |cx| {
         h.store
             .read_with(cx, |store, _| store.find(&record.id).is_some())
@@ -354,6 +367,126 @@ async fn test_a_fork_into_a_task_is_given_the_tasks_list_not_the_sources(cx: &mu
         .await
         .unwrap();
     assert!(runtime_file(&h, &same.chat_id, "context.md").contains("docs/design.md"));
+}
+
+/// A project source for a new-format project: the top `n1` and the leaf `n2`, whose files folders
+/// are `<files>/n1` and `<files>/n2` with no `task.toml`. Every `projects()` call rescans them.
+struct NewFormatSource {
+    files: PathBuf,
+    worktree: PathBuf,
+}
+
+impl NewFormatSource {
+    fn task(
+        &self,
+        slug: &str,
+        id: &str,
+        definition: &str,
+        children: Vec<bongos_work_model::store::Task>,
+    ) -> bongos_work_model::store::Task {
+        let mut file = bongos_work_model::TaskFile::new(slug, bongos_work_model::Kind::Other);
+        file.id = id.to_string();
+        if children.is_empty() {
+            file.worktree = Some(self.worktree.to_string_lossy().into_owned());
+        }
+        let dir = self.files.join(id);
+        let mut files = std::collections::BTreeMap::new();
+        bongos_work_model::store::collect_files(&dir, Path::new(""), &mut files, &mut Vec::new());
+        bongos_work_model::store::Task {
+            slug: slug.to_string(),
+            dir,
+            definition: Some(PathBuf::from(definition)),
+            pending: None,
+            needs_conversion: false,
+            done_hold: None,
+            file: Some(file),
+            artifacts: None,
+            errors: Vec::new(),
+            broken_edges: Vec::new(),
+            files,
+            hashes: Default::default(),
+            children,
+        }
+    }
+}
+
+impl bongos_work::ProjectSource for NewFormatSource {
+    fn name(&self) -> &str {
+        "fork-tests"
+    }
+
+    fn projects(&self) -> Vec<bongos_work_model::store::Project> {
+        let leaf = self.task("remembered", "n2", "tasks/remembered", Vec::new());
+        let top = self.task("memory", "n1", "", vec![leaf]);
+        vec![bongos_work_model::store::Project {
+            slug: "memory".to_string(),
+            file: None,
+            task: top,
+        }]
+    }
+}
+
+/// Registers a new-format project whose leaf `n2` has one shared document and no `task.toml`;
+/// returns the leaf's files folder.
+async fn add_new_format_task(h: &Harness, cx: &mut TestAppContext) -> PathBuf {
+    let files = h.base.join("files");
+    let leaf = files.join("n2");
+    write(&leaf.join("docs/remembered.md"), "# remembered\n");
+    write(
+        &leaf.join("artifacts.toml"),
+        "schema = 1\n\n[[artifact]]\npath = \"docs/remembered.md\"\n\
+         description = \"The remembered notes\"\nvisibility = \"shared\"\n",
+    );
+    std::fs::create_dir_all(files.join("n1")).unwrap();
+    assert!(!leaf.join("task.toml").exists());
+    let source = NewFormatSource {
+        files,
+        worktree: h.cwd.clone(),
+    };
+    cx.update(|cx| bongos_work::ProjectSources::register(std::sync::Arc::new(source), cx));
+    wait_for(cx, "the new-format task in the tree", STARTUP, |cx| {
+        h.work.read_with(cx, |work, _| {
+            work.snapshot()
+                .is_some_and(|tree| tree.task_by_id("n2").is_some())
+        })
+    })
+    .await;
+    leaf
+}
+
+#[gpui::test]
+async fn test_a_fork_into_a_new_format_task_is_given_that_tasks_list(cx: &mut TestAppContext) {
+    let h = ready(cx).await;
+    let leaf = add_new_format_task(&h, cx).await;
+    let source = source(&h, Agent::Claude, cx, |_| {}).await;
+    let target = ForkTarget::Task {
+        task_id: "n2".to_string(),
+        chat_type: None,
+    };
+    let forked = fork(&h, request(&source, target), cx).await.unwrap();
+
+    let context = runtime_file(&h, &forked.chat_id, "context.md");
+    assert!(context.contains("docs/remembered.md"), "{context}");
+    assert!(context.contains("The remembered notes"), "{context}");
+    assert!(!context.contains("design.md"), "{context}");
+    assert_eq!(records_in(&leaf).len(), 1);
+}
+
+#[gpui::test]
+async fn test_a_same_scope_fork_on_a_new_format_task_is_given_its_own_list(
+    cx: &mut TestAppContext,
+) {
+    let h = ready(cx).await;
+    let leaf = add_new_format_task(&h, cx).await;
+    let source = source_in(&h, &leaf, Agent::Claude, cx, |_| {}).await;
+    let forked = fork(&h, request(&source, ForkTarget::SameScope), cx)
+        .await
+        .unwrap();
+
+    let context = runtime_file(&h, &forked.chat_id, "context.md");
+    assert!(context.contains("docs/remembered.md"), "{context}");
+    assert!(!context.contains("design.md"), "{context}");
+    assert_eq!(records_in(&leaf).len(), 2);
 }
 
 #[gpui::test]

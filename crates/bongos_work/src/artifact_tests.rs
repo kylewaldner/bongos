@@ -181,7 +181,7 @@ async fn the_session_context_dump_leaves_hidden_artifacts_out(cx: &mut TestAppCo
         .await;
 
     let logs = TempDir::new().unwrap();
-    let path = write_session_context(&backfill, logs.path()).unwrap();
+    let path = write_session_context(None, "l1", &backfill, logs.path()).unwrap();
     assert_eq!(path, logs.path().join(DUMP_FILE));
     let json = std::fs::read_to_string(&path).unwrap();
     assert!(json.contains("design.md"), "{json}");
@@ -193,4 +193,31 @@ async fn the_session_context_dump_leaves_hidden_artifacts_out(cx: &mut TestAppCo
     harness.clear_toasts(cx);
     dispatch(cx, "work::DumpSessionContext");
     assert!(harness.has_toast(cx));
+}
+
+/// A task of a new-format project has no `task.toml` in its files folder, so its dump is read from
+/// the tree.
+#[cfg(debug_assertions)]
+#[gpui::test]
+async fn the_session_context_dump_of_a_new_format_task_comes_from_the_tree(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let backfill = with_artifacts(&harness, cx).await;
+    let mut tree = (*harness.tree(cx)).clone();
+    let leaf = tree.projects[0]
+        .task
+        .children
+        .iter_mut()
+        .find(|task| task.dir == backfill)
+        .unwrap();
+    leaf.definition = Some(PathBuf::from("backfill"));
+    std::fs::remove_file(layout::task_file(&backfill)).unwrap();
+
+    let logs = TempDir::new().unwrap();
+    let path = write_session_context(Some(&tree), "l1", &backfill, logs.path()).unwrap();
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(value["goal"], "Backfill");
+    assert!(value.to_string().contains("design.md"));
 }
