@@ -102,6 +102,95 @@ pub fn project_unarchive(tree: &WorkTree, ctx: &Context, slug: &str) -> Outcome 
     set_archived(tree, ctx, slug, false)
 }
 
+/// Key of the `[code_repository.<name>]` tables in `project.toml`'s extra keys.
+const CODE_REPOSITORY_KEY: &str = "code_repository";
+
+/// Edits `project.toml` of the project `slug` with `edit` (which returns the history event and its
+/// detail, or a refusal) and writes it with the top group's `task.toml` carrying the history entry.
+fn edit_project(
+    tree: &WorkTree,
+    ctx: &Context,
+    slug: &str,
+    edit: impl FnOnce(&mut ProjectFile) -> Result<(&'static str, String), String>,
+) -> Outcome {
+    let project: &Project = tree
+        .projects
+        .iter()
+        .find(|project| project.slug == slug)
+        .ok_or_else(|| format!("no project is named {slug}"))?;
+    project
+        .task
+        .check_writable()
+        .map_err(|refused| refused.to_string())?;
+    let (Some(file), Some(task)) = (&project.file, &project.task.file) else {
+        return Err(format!("{slug} has no project.toml or task.toml"));
+    };
+    let mut file = file.clone();
+    let (event, detail) = edit(&mut file)?;
+    let mut task = task.clone();
+    let entry = ctx.entry(event, Some(detail));
+    task.history.push(entry.clone());
+    let dir = project.task.dir.clone();
+    Ok(Change {
+        dir: dir.clone(),
+        writes: vec![
+            Write::Task {
+                dir: dir.clone(),
+                file: task,
+            },
+            Write::Project { dir, file },
+        ],
+        entry,
+        moves: Vec::new(),
+    })
+}
+
+/// `project: attach repository`: appends `name` to the project's `repositories`. A name the
+/// project already lists is refused.
+pub fn project_attach_repository(
+    tree: &WorkTree,
+    ctx: &Context,
+    slug: &str,
+    name: &str,
+) -> Outcome {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("a repository needs a name".to_string());
+    }
+    edit_project(tree, ctx, slug, |file| {
+        if file.repositories.iter().any(|existing| existing == name) {
+            return Err(format!("{slug} already has the repository {name}"));
+        }
+        file.repositories.push(name.to_string());
+        Ok(("repository attached", name.to_string()))
+    })
+}
+
+/// `project: detach repository`: removes `name` from the project's `repositories` and its
+/// `[code_repository.<name>]` table. Other extra keys stay, and so do the tasks' files and
+/// worktrees. Detaching the last repository leaves a project with none.
+pub fn project_detach_repository(
+    tree: &WorkTree,
+    ctx: &Context,
+    slug: &str,
+    name: &str,
+) -> Outcome {
+    let name = name.trim();
+    edit_project(tree, ctx, slug, |file| {
+        let Some(at) = file.repositories.iter().position(|existing| existing == name) else {
+            return Err(format!("{name} is already removed from {slug}"));
+        };
+        file.repositories.remove(at);
+        if let Some(toml::Value::Table(tables)) = file.extra.get_mut(CODE_REPOSITORY_KEY) {
+            tables.remove(name);
+            if tables.is_empty() {
+                file.extra.remove(CODE_REPOSITORY_KEY);
+            }
+        }
+        Ok(("repository detached", name.to_string()))
+    })
+}
+
 fn docs_home_extra(home: &DocsHome) -> &Extra {
     match home {
         DocsHome::Git { extra, .. } | DocsHome::Notion { extra, .. } => extra,
