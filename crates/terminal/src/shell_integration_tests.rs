@@ -346,6 +346,36 @@ fn bash_keeps_bashrc_alias_and_debug_trap() {
     );
 }
 
+#[test]
+fn bash_extdebug_runs_commands_after_a_failure() {
+    let Some(mut session) = Session::start("bash", None, |home| {
+        fs::write(home.join(".bashrc"), "shopt -s extdebug\n").expect("write .bashrc");
+        Vec::new()
+    }) else {
+        return;
+    };
+    session.wait_for_prompt();
+    session.run("false");
+    session.run("false; echo AFTER_FALSE");
+    assert!(
+        session.last_output().contains("AFTER_FALSE"),
+        "{:?}",
+        session.last_output()
+    );
+    session.run("false || echo OR_RAN");
+    assert!(
+        session.last_output().contains("OR_RAN"),
+        "{:?}",
+        session.last_output()
+    );
+    assert_eq!(
+        kinds(&session.marks()),
+        ["A", "B", "C", "D;1", "A", "B", "C", "D;0", "A", "B", "C", "D;0", "A"],
+        "{:?}",
+        String::from_utf8_lossy(&session.output)
+    );
+}
+
 const ZDOTDIR_REPORT: &str = "print -r -- \"zdotdir=[${ZDOTDIR-unset}] env=$BONGOS_TEST_ENV rc=$BONGOS_TEST_RC\"; \
      zsh -fc 'print -r -- \"child=[${ZDOTDIR-unset}]\"'";
 

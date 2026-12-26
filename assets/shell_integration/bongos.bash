@@ -12,13 +12,21 @@
 # hooks chain any PROMPT_COMMAND and DEBUG trap the user already has. Nothing
 # else changes: no prompt, option or history setting.
 
-# The nonce moves into an unexported variable, so no child process sees it.
+# The nonce moves into an unexported variable and the environment variable is
+# unset, so children, nested shells, tmux and ssh sessions do not inherit it.
+# This is no defense against a process of the same user reading this shell's
+# own initial environment (/proc/<pid>/environ), which still holds it.
 __bongos_nonce=${BONGOS_TERM_NONCE-}
 unset BONGOS_TERM_NONCE
 export -n __bongos_nonce
 
 if [ -n "${BONGOS_SHELL_LOGIN-}" ]; then
     # The configured shell asked for a login shell: read the profile files.
+    # Bash itself still runs as a non-login shell (--rcfile needs one), so
+    # `logout` does not work, ~/.bash_logout is not read on exit and
+    # `shopt login_shell` is off. A profile with `set -T` makes functions
+    # inherit the DEBUG trap, so it may fire inside these hooks and print a
+    # spurious B mark.
     unset BONGOS_SHELL_LOGIN
     if [ -r /etc/profile ]; then
         . /etc/profile
@@ -78,10 +86,10 @@ if [ -n "$__bongos_nonce" ] && [ -z "${__bongos_installed-}" ]; then
         __bongos_restore "$exit_status" "$__bongos_last_arg"
     }
 
-    # Runs from the DEBUG trap before each simple command; $1 is the $_ the
-    # command would see.
+    # Runs from the DEBUG trap before each simple command. $1 is set when the
+    # user's DEBUG trap runs after this one; $2 is the $_ the command would see.
     __bongos_debug() {
-        local exit_status=$? last_arg=$1
+        local exit_status=$? last_arg=$2
         if [ "$BASH_COMMAND" = __bongos_precmd ]; then
             __bongos_last_arg=$last_arg
             __bongos_ready=
@@ -89,7 +97,15 @@ if [ -n "$__bongos_nonce" ] && [ -z "${__bongos_installed-}" ]; then
             __bongos_ready=
             __bongos_preexec
         fi
-        __bongos_restore "$exit_status" "$last_arg"
+        if [ -n "$1" ]; then
+            # The user's trap sees the command's $? and $_, and its own status
+            # is the trap's.
+            __bongos_restore "$exit_status" "$last_arg"
+        else
+            # Bash restores $? after the trap itself. Under `shopt -s extdebug`
+            # a nonzero trap status skips the command, so the trap ends with 0.
+            __bongos_restore 0 "$last_arg"
+        fi
     }
 
     __bongos_preexec() {
@@ -116,8 +132,12 @@ if [ -n "$__bongos_nonce" ] && [ -z "${__bongos_installed-}" ]; then
     }
     __bongos_user_trap=
     eval "__bongos_trap_command $(builtin trap -p DEBUG)"
-    builtin trap "__bongos_debug \"\$_\"${__bongos_user_trap:+
-$__bongos_user_trap}" DEBUG
+    if [ -n "$__bongos_user_trap" ]; then
+        builtin trap "__bongos_debug 1 \"\$_\"
+$__bongos_user_trap" DEBUG
+    else
+        builtin trap '__bongos_debug "" "$_"' DEBUG
+    fi
     unset -f __bongos_trap_command
     unset __bongos_user_trap
 
