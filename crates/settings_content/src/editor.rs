@@ -375,9 +375,8 @@ pub struct ToolbarContent {
     ///
     /// Default: true
     pub quick_actions: Option<bool>,
-    /// Whether to show the selections menu in the editor toolbar.
-    ///
-    /// Default: true
+    /// Removed: bongos has no selection controls button. A value here is ignored.
+    #[schemars(extend("x-hidden" = "The selection controls button was removed, so this key is ignored."))]
     pub selections_menu: Option<bool>,
     /// Whether to display Agent review buttons in the editor toolbar.
     /// Only applicable while reviewing a file edited by the Agent.
@@ -1074,7 +1073,8 @@ pub enum DiffViewStyle {
 #[with_fallible_options]
 #[derive(Clone, Default, Debug, Serialize, Deserialize, JsonSchema, MergeFrom, PartialEq, Eq)]
 pub struct SearchSettingsContent {
-    /// Whether to show the project search button in the status bar.
+    /// Replaced by `status_bar.project_search_button`.
+    #[schemars(extend("x-hidden" = "Replaced by status_bar.project_search_button; a value here still applies when that key is not set in the same file."))]
     pub button: Option<bool>,
     /// Whether to only match on whole words.
     pub whole_word: Option<bool>,
