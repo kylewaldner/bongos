@@ -11,6 +11,7 @@ use std::rc::Rc;
 use bongos_minibuffer::Candidate;
 use bongos_minibuffer_model::Cancel;
 use bongos_navigation_model::flags::Flags;
+use bongos_navigation_model::quick;
 use bongos_navigation_model::rows;
 use bongos_navigation_model::scope::{self, ScopeToken};
 use futures::channel::mpsc;
@@ -71,28 +72,14 @@ impl FindRequest {
     /// The include globs. Directory tokens and globs narrow together (`src/main *.kt` is the
     /// Kotlin files under `src/main`), and the base directory narrows every one of them.
     fn include_globs(&self) -> Vec<String> {
-        let base = self
-            .base_dir
-            .as_deref()
-            .map(|dir| dir.trim_end_matches('/'))
-            .filter(|dir| !dir.is_empty());
-        let join = |dir: &str| match base {
-            Some(base) => format!("{base}/{}", dir.trim_end_matches('/')),
-            None => dir.trim_end_matches('/').to_string(),
-        };
-        let mut dirs: Vec<String> = self
+        let dirs: Vec<&str> = self
             .scope
             .iter()
             .filter_map(|token| match token {
-                ScopeToken::Directory(dir) => Some(join(dir)),
+                ScopeToken::Directory(dir) => Some(dir.as_str()),
                 _ => None,
             })
             .collect();
-        if dirs.is_empty()
-            && let Some(base) = base
-        {
-            dirs.push(base.to_string());
-        }
         let globs: Vec<&str> = self
             .scope
             .iter()
@@ -101,26 +88,7 @@ impl FindRequest {
                 _ => None,
             })
             .collect();
-        // A glob with a `/` is already a path pattern: it is not joined under a directory token
-        // (only under the base directory, which narrows everything).
-        let (paths, names): (Vec<&str>, Vec<&str>) =
-            globs.into_iter().partition(|glob| glob.contains('/'));
-        let mut include: Vec<String> = paths
-            .into_iter()
-            .map(|glob| join_base(base, glob))
-            .collect();
-        match (dirs.is_empty(), names.is_empty()) {
-            (true, _) => include.extend(names.into_iter().map(str::to_string)),
-            (false, true) if include.is_empty() => {
-                include.extend(dirs.into_iter().map(|dir| format!("{dir}/**")))
-            }
-            (false, true) => {}
-            (false, false) => include.extend(
-                dirs.iter()
-                    .flat_map(|dir| names.iter().map(move |glob| format!("{dir}/{glob}"))),
-            ),
-        }
-        include
+        quick::dir_globs(self.base_dir.as_deref(), &dirs, &globs)
     }
 
     fn exclude_globs(&self) -> Vec<String> {
@@ -184,13 +152,6 @@ pub enum FindRow {
     /// The matches past [`MAX_ROWS`], which are not shown. `at_least` is set when Zed's search
     /// hit its own cap, so `count` is a floor.
     More { count: usize, at_least: bool },
-}
-
-fn join_base(base: Option<&str>, glob: &str) -> String {
-    match base {
-        Some(base) => format!("{base}/{glob}"),
-        None => glob.to_string(),
-    }
 }
 
 /// The text of the [`FindRow::More`] row.
