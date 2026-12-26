@@ -692,3 +692,40 @@ fn concurrent_script_writes_end_valid() {
     assert_eq!(write_scripts(&base).expect("rewrite"), target);
     assert_eq!(tree(&target), expected);
 }
+
+#[test]
+fn symlinked_or_open_hash_dir_is_replaced() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let temp = tempfile::tempdir().expect("temp dir");
+    let elsewhere = temp.path().join("elsewhere");
+    let real = write_scripts(&elsewhere).expect("write elsewhere");
+    let base = temp.path().join("data");
+    fs::create_dir(&base).expect("create base");
+    let target = base.join(content_hash());
+    std::os::unix::fs::symlink(&real, &target).expect("symlink hash dir");
+
+    assert_eq!(write_scripts(&base).expect("write"), target);
+    let metadata = fs::symlink_metadata(&target).expect("target metadata");
+    assert!(metadata.is_dir(), "the symlink is replaced by a real directory");
+    assert_eq!(tree(&target), tree(&real));
+    assert!(real.join("bongos.bash").is_file(), "the link's target is left alone");
+
+    // A script others can change is not used either.
+    let script = target.join("bongos.bash");
+    fs::set_permissions(&script, fs::Permissions::from_mode(0o622)).expect("chmod");
+    assert_eq!(write_scripts(&base).expect("rewrite"), target);
+    let mode = fs::metadata(&script).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600);
+
+    let entries: Vec<_> = fs::read_dir(&base)
+        .expect("read base")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(entries, [content_hash()], "the damaged entries are cleaned up");
+}

@@ -12,8 +12,12 @@
 //! ```
 //!
 //! each ended by BEL. The nonce is 16 random bytes in hex, new for every terminal. The shell gets it
-//! in [`NONCE_ENV`]; the script moves it into an unexported shell variable and removes the
-//! environment variable, so the programs the user runs never see it.
+//! in [`NONCE_ENV`]; the script moves it into an unexported shell variable and unsets the
+//! environment variable, so children, nested shells, tmux and ssh sessions do not inherit it. This
+//! is not a defense against a process of the same user reading the shell's own initial environment
+//! (`/proc/<shell pid>/environ`), which still holds it. Fish runs its script after `conf.d` and
+//! `config.fish`, so the nonce is still exported while those run, and a program they start (an
+//! `exec tmux` autostart, say) inherits it.
 //!
 //! The scripts are embedded in the binary and written on first use to
 //! `<base>/<content hash>/` (by default `<data dir>/shell_integration/<content hash>/`):
@@ -380,22 +384,83 @@ fn install(temp: &Path, target: &Path) -> io::Result<()> {
     if holds_scripts(target) {
         return Ok(());
     }
-    // A damaged directory (edited, or cut short by a power loss) is replaced.
-    if target.is_dir() {
-        fs::remove_dir_all(target)?;
-        return fs::rename(temp, target).or_else(|error| {
-            if holds_scripts(target) {
-                Ok(())
-            } else {
-                Err(error)
-            }
-        });
+    // A damaged entry (edited, cut short by a power loss, a symlink, or open to other users) is
+    // moved aside, not removed in place: a concurrent writer may rename a valid directory in at
+    // any moment, and removing in place could delete its files.
+    if fs::symlink_metadata(target).is_err() {
+        return Err(error);
     }
-    Err(error)
+    let base_dir = target.parent().unwrap_or(Path::new("."));
+    let aside = base_dir.join(format!(
+        "{TEMP_PREFIX}{}-damaged-{}",
+        std::process::id(),
+        to_hex(&rand::random::<[u8; 8]>())
+    ));
+    match fs::rename(target, &aside) {
+        Ok(()) => {
+            remove_entry(&aside).log_err();
+        }
+        // Another writer moved it aside first.
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    fs::rename(temp, target).or_else(|error| {
+        // Lost the race to a concurrent writer whose directory is valid.
+        if holds_scripts(target) {
+            Ok(())
+        } else {
+            Err(error)
+        }
+    })
 }
 
+fn remove_entry(path: &Path) -> io::Result<()> {
+    if fs::symlink_metadata(path)?.is_dir() {
+        fs::remove_dir_all(path)
+    } else {
+        fs::remove_file(path)
+    }
+}
+
+/// Whether `directory` holds exactly the embedded scripts, in real directories and files (no
+/// symlink anywhere) that, on unix, belong to this user and that no one else can change.
 fn holds_scripts(directory: &Path) -> bool {
+    if !is_private(directory, true) {
+        return false;
+    }
     SCRIPTS.iter().all(|(path, content)| {
-        fs::read(directory.join(path)).is_ok_and(|bytes| bytes == content.as_bytes())
+        let file = directory.join(path);
+        let parents_private = Path::new(path)
+            .ancestors()
+            .skip(1)
+            .filter(|parent| !parent.as_os_str().is_empty())
+            .all(|parent| is_private(&directory.join(parent), true));
+        parents_private
+            && is_private(&file, false)
+            && fs::read(&file).is_ok_and(|bytes| bytes == content.as_bytes())
     })
+}
+
+fn is_private(path: &Path, is_dir: bool) -> bool {
+    let Ok(metadata) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let kind_ok = if is_dir {
+        metadata.is_dir()
+    } else {
+        metadata.is_file()
+    };
+    if !kind_ok {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt as _;
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        if metadata.uid() != uid || metadata.mode() & 0o022 != 0 {
+            return false;
+        }
+    }
+    true
 }
