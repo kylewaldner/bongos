@@ -12,10 +12,9 @@ use crate::{MachineFacts, check, load_checkout};
 const BUDGET: Duration = Duration::from_secs(5);
 
 /// Loads and checks the 5,000-task tree within `BUDGET`. The budget is for the unoptimized test
-/// profile on a quiet machine, where the run measured about 4 s. Run it with the `perf` nextest
-/// profile: `BONGOS_NEXTEST_PROFILE=perf` and `--run-ignored only`.
+/// profile on a quiet machine, where the run measured about 4 s. The gate profile excludes it; the
+/// default and `perf` nextest profiles run it (`BONGOS_NEXTEST_PROFILE=perf`).
 #[test]
-#[ignore = "wall-clock budget; run with --ignored or the perf profile"]
 fn loading_and_checking_5000_tasks_stays_within_the_budget() {
     let (_dir, root) = large_checkout(FULL);
     let limits = SizeLimits {

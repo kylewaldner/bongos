@@ -47,6 +47,7 @@ perf-timing = { max-threads = 1 }
 #   bongos perf_tests: an open from the command line answers within 300 ms with one window open and
 #     with none.
 #   bongos_server perf_tests: window::New shows its first frame within 200 ms, best of 3 runs.
+#   bongos_definitions_check perf_tests: load and check a 5,000-task tree under 5 s.
 #   bongos_workflow: stopping a process group that ignores SIGTERM must take at least the 2 s grace
 #     and less than 5 s; the gate test asserts a 1 s budget.
 # Wall-clock budgets flake on a loaded machine; the retry waits 1 s first (an immediate retry would

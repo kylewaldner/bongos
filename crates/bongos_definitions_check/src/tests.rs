@@ -282,14 +282,22 @@ fn empty_definitions_is_empty() {
     assert!(reader.all_reads().is_empty());
 }
 
-/// The sources of this crate and of the model crate name no way to start a process. The needles
-/// are built with `concat!` so this file does not match itself.
+/// The sources of this crate and of the model crate name no way to start a process or reach the
+/// network, and the command's own source (which exits with `ExitCode`, so only the network needles
+/// apply to it) names no way to reach the network. The needles are built with `concat!` so this file
+/// does not match itself.
 #[test]
 fn guard_finds_no_process_use() {
     let needles = [
         concat!("std::", "process"),
         concat!("Command", "::new"),
         concat!("smol::", "process"),
+    ];
+    let network_needles = [
+        concat!("Tcp", "Stream"),
+        concat!("Udp", "Socket"),
+        concat!("req", "west"),
+        concat!("http_", "client"),
     ];
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     let roots = [
@@ -310,16 +318,24 @@ fn guard_finds_no_process_use() {
         }
     }
     assert!(sources.len() >= 4, "found too few sources: {sources:?}");
+    let command = manifest.join("../bongos_headless/src/project_check.rs");
+    assert!(command.is_file(), "missing {}", command.display());
     let mut found = Vec::new();
     for source in &sources {
         let text = fs::read_to_string(source).expect("read source");
-        for needle in needles {
+        for needle in needles.iter().chain(&network_needles) {
             if text.contains(needle) {
                 found.push(format!("{}: {needle}", source.display()));
             }
         }
     }
-    assert!(found.is_empty(), "process use found: {found:?}");
+    let text = fs::read_to_string(&command).expect("read command source");
+    for needle in network_needles {
+        if text.contains(needle) {
+            found.push(format!("{}: {needle}", command.display()));
+        }
+    }
+    assert!(found.is_empty(), "process or network use found: {found:?}");
 }
 
 #[cfg(unix)]

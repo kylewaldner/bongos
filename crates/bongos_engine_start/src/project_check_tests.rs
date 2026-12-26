@@ -283,22 +283,20 @@ fn machine_and_hosted_problems_never_refuse() {
         .iter()
         .find(|problem| problem.group == Group::Machine)
         .expect("a machine problem");
-    match refusal(&pulling) {
-        Ok(()) => assert_eq!(report.count(Group::Definitions), 0),
-        Err(refused) => {
-            assert!(
-                !refused.contains(&machine.message),
-                "{refused} lists a machine problem"
-            );
-            assert!(
-                refused.starts_with(&format!(
-                    "the project's definitions have {} problem",
-                    report.count(Group::Definitions)
-                )),
-                "{refused}"
-            );
-        }
-    }
+    // The fixture also has definitions problems, so it is refused, and only for those.
+    assert!(report.count(Group::Definitions) > 0, "{:?}", report.problems);
+    let refused = refusal(&pulling).expect_err("definitions problems refuse");
+    assert!(
+        !refused.contains(&machine.message),
+        "{refused} lists a machine problem"
+    );
+    assert!(
+        refused.starts_with(&format!(
+            "the project's definitions have {} problem",
+            report.count(Group::Definitions)
+        )),
+        "{refused}"
+    );
 }
 
 #[test]

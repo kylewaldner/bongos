@@ -17,9 +17,9 @@
 #      machine checks that read this machine and none of the four that need settings.
 #   4. the engine: with `project_check.refuse_at_start` at its shipped default (on), the fixed fixture is
 #      added as a project in a window, listed in the Work view, and listed again after a restart.
-# Not shown here, because the sandbox has no cargo: the budget of the 5,000-task tree. Run the ignored
-# test `loading_and_checking_5000_tasks_stays_within_the_budget` of `bongos_definitions_check` with
-# `BONGOS_NEXTEST_PROFILE=perf script/bongos/test` (the `perf` profile runs the timing tests only).
+# Not shown here, because the sandbox has no cargo: the budget of the 5,000-task tree. The test
+# `loading_and_checking_5000_tasks_stays_within_the_budget` of `bongos_definitions_check` is in the
+# perf set: run it with `BONGOS_NEXTEST_PROFILE=perf script/bongos/test` (the gate profile skips it).
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -325,6 +325,7 @@ done
 for name in mcp-exclude spread-limit open-projects active-profile; do
   case "$RAN" in *"'$name'"*) fail "--machine ran $name, which needs settings: $RAN" ;; esac
 done
+[ ! -e "$MARKER_PROGRAM" ] && [ ! -e "$MARKER_CHECK" ] || fail "a marker was written by the --machine run"
 tmp_is_empty || fail "the command left something in its TMPDIR: $(ls -A "$CHECK_TMP")"
 say "smoke: the fixed fixture is clean, prints the same twice, and --machine ran: $RAN"
 
