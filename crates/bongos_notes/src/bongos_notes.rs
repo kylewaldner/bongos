@@ -10,6 +10,7 @@ pub mod edit_commands;
 pub mod list;
 pub mod move_commands;
 pub mod notion;
+pub mod open;
 pub mod references;
 pub mod rewriters;
 pub mod scope;

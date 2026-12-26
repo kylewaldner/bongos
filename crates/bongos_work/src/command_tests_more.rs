@@ -684,3 +684,24 @@ async fn edit_still_asks_for_the_goal_of_a_hand_set_link(cx: &mut TestAppContext
         .await;
     assert!(harness.prompt(cx).is_some());
 }
+
+#[gpui::test]
+async fn project_new_lands_on_the_new_project_when_a_landing_is_installed(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let landed = Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+    let seen = landed.clone();
+    cx.update(|_, cx| {
+        crate::focus::set_project_landing(
+            cx,
+            Rc::new(move |slug, _, _, _| seen.borrow_mut().push(slug.to_string())),
+        )
+    });
+
+    harness
+        .run_and_wait(cx, "project::New", &[Input::Text("Billing")])
+        .await;
+    wait_until(cx, "the landing", |_| !landed.borrow().is_empty()).await;
+
+    assert_eq!(*landed.borrow(), ["billing"]);
+    assert!(!harness.has_toast(cx));
+}

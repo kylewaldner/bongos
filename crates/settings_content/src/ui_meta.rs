@@ -147,4 +147,6 @@ pub const MINIBUFFER_ROUTES: &[&str] = &[
     "notion_confirm",
     "notion_new_page",
     "setup_repository_path",
+    "project_open",
+    "projects_list_filter",
 ];

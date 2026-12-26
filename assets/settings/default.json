@@ -2660,7 +2660,8 @@
     // "scratch_save_project", "scratch_overwrite", "notes_list",
     // "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete",
     // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
-    // "notion_confirm", "notion_new_page", "setup_repository_path".
+    // "notion_confirm", "notion_new_page", "setup_repository_path", "project_open",
+    // "projects_list_filter".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
@@ -2710,7 +2711,9 @@
       "notion_push",
       "notion_confirm",
       "notion_new_page",
-      "setup_repository_path"
+      "setup_repository_path",
+      "project_open",
+      "projects_list_filter"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,

@@ -2004,6 +2004,7 @@ dependencies = [
  "bongos_pools_ui",
  "bongos_project_profile",
  "bongos_project_profile_ui",
+ "bongos_project_view",
  "bongos_prompts",
  "bongos_query_replace",
  "bongos_review",
@@ -4038,6 +4039,50 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml 0.8.23",
+]
+
+[[package]]
+name = "bongos_project_view"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_notes",
+ "bongos_project_repo",
+ "bongos_project_view_model",
+ "bongos_work",
+ "bongos_work_engine",
+ "bongos_work_model",
+ "db",
+ "editor",
+ "fs",
+ "gpui",
+ "log",
+ "paths",
+ "project",
+ "settings",
+ "tempfile",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_project_view_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_minibuffer_model",
+ "bongos_notes_model",
+ "bongos_project_repo_model",
+ "bongos_setup_model",
+ "bongos_work_model",
+ "gpui",
+ "tempfile",
 ]
 
 [[package]]
@@ -18035,6 +18080,8 @@ dependencies = [
  "settings",
  "smallvec",
  "telemetry",
+ "theme",
+ "theme_settings",
  "ui",
  "util",
  "windows 0.61.3",

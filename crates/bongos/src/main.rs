@@ -1095,6 +1095,7 @@ fn main() {
         bongos_buffers_core::init(cx);
         bongos_buffers::init(cx);
         bongos_modes::init(cx);
+        bongos_project_view::init(cx);
         bongos_save_flow::init(cx);
         bongos_avy::init(cx);
         bongos_undo_tree::init(cx);
