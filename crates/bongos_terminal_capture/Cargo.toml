@@ -16,3 +16,4 @@ doctest = false
 chrono.workspace = true
 parking_lot.workspace = true
 base64.workspace = true
+vte.workspace = true
