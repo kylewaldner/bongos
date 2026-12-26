@@ -22,6 +22,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::Rc;
 
+use bongos_buffers_core::activity::dot;
 use bongos_buffers_core::modes::{Mode, ModeKind, ModeRegistry};
 use bongos_buffers_core::surface::{self, Side, SurfaceSize, SurfaceSpec, SurfaceView};
 use bongos_buffers_model::ModeName;
@@ -37,13 +38,14 @@ use gpui::{
 use settings::{Settings as _, SettingsStore};
 use ui::{
     Button, Clickable as _, Color, Icon, IconName, IconSize, Label, LabelCommon as _, LabelSize,
-    ListItem, ListItemSpacing, StatefulInteractiveElement as _, Toggleable as _, Tooltip, h_flex,
+    DotState, ListItem, ListItemSpacing, StatefulInteractiveElement as _, StatusDot, Toggleable as _, Tooltip, h_flex,
     v_flex,
 };
 use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::actions::chat;
+use crate::buffer::activity_of;
 use crate::artifacts_view::{ROW_NOTE, stale_chat};
 use crate::commands::{archive_and_say, ask_rename, open_chat, restore_and_say, toast_on_error};
 use crate::fork::{fork_label, pick_task_and_fork};
@@ -53,7 +55,7 @@ use crate::view_state::{
     ALL_TASKS_KEY, ARCHIVED_EXPANDED_KEY, FILTER_KEY, read, read_flag, write, write_flag,
 };
 use crate::{
-    ChatHealth, ChatHealthEvent, ChatRuntime, ChatRuntimeEvent, ChatStoreEvent, ChatsSettings,
+    ChatHealth, ChatHealthEvent, ChatRuntime, ChatRuntimeEvent, ChatState, ChatStoreEvent, ChatsSettings,
     Health, HealthState,
 };
 
@@ -74,6 +76,9 @@ pub(crate) struct Row {
     pub lines: Vec<String>,
     /// Why the state is estimated, when it is: the first line then ends with [`ESTIMATED_SUFFIX`].
     pub estimated: Option<String>,
+    /// The dot before the title: the chat's state in the tone map the buffer list uses. None for
+    /// an archived chat and a record that could not be read.
+    pub dot: Option<DotState>,
 }
 
 /// The small tag after an estimated state, in the text of the views.
@@ -432,6 +437,7 @@ impl ChatListView {
                             .unwrap_or_default(),
                         stale: self.stale.contains(id) && live.is_some(),
                         estimated: live.and_then(|live| live.estimate_reason()),
+                        dot: state_dot(runtime.state(id)).filter(|_| !archived),
                     };
                     record_row(record, facts)
                 }
@@ -627,7 +633,13 @@ impl ChatListView {
             .child(
                 v_flex()
                     .w_full()
-                    .child(Label::new(row.title.clone()))
+                    .child(
+                        h_flex()
+                            .gap_1p5()
+                            .items_center()
+                            .children(row.dot.map(StatusDot::new))
+                            .child(Label::new(row.title.clone())),
+                    )
                     .children(row.lines.iter().enumerate().map(|(line_index, line)| {
                         let tag =
                             row.estimated
@@ -679,6 +691,11 @@ fn is_archived(chat_id: &str, cx: &App) -> bool {
     })
 }
 
+/// The dot before a chat's title: the buffer list's dot of the chat's activity.
+pub(crate) fn state_dot(state: ChatState) -> Option<DotState> {
+    dot(activity_of(state))
+}
+
 /// What a row says beyond the record.
 struct RowFacts<'a> {
     state: String,
@@ -693,6 +710,7 @@ struct RowFacts<'a> {
     stale: bool,
     /// Why the state is estimated, when it is.
     estimated: Option<String>,
+    dot: Option<DotState>,
 }
 
 fn record_row(record: &ChatRecord, facts: RowFacts<'_>) -> Row {
@@ -765,6 +783,7 @@ fn record_row(record: &ChatRecord, facts: RowFacts<'_>) -> Row {
         title: record.name.clone(),
         lines,
         estimated: facts.estimated,
+        dot: facts.dot,
     }
 }
 
@@ -788,6 +807,7 @@ fn error_row(entry: &ChatEntry, task_goal: Option<String>) -> Row {
         title: entry.file_name(),
         lines,
         estimated: None,
+        dot: None,
     }
 }
 
