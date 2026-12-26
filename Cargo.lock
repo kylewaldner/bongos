@@ -3069,6 +3069,8 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_notify",
+ "bongos_notify_model",
  "bongos_project_repo_model",
  "bongos_window",
  "bongos_work_model",
