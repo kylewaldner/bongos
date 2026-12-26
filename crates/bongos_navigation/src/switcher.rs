@@ -47,6 +47,19 @@ pub fn open(_: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>)
     });
 }
 
+/// Closes the workspace's open buffer switcher and returns the text typed into it, or `None` when
+/// no switcher is open. The session is cancelled, so the preview restores what the pane showed.
+pub fn close_taking_input(
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<String> {
+    let active = switcher_kill::current(cx, workspace.entity_id())?;
+    let input = active.handle.input(cx);
+    active.handle.close(window, cx);
+    input
+}
+
 pub(crate) fn start(
     workspace: &Entity<Workspace>,
     window: &mut Window,
