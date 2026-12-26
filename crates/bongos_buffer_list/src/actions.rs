@@ -137,8 +137,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
         let workspace = cx.entity();
         // The run echoes and asks in this window, so it waits for this update to end.
         window.defer(cx, move |window, cx| {
-            if let Some(run) =
-                crate::marks::execute(&model, &workspace, current, focus, window, cx)
+            if let Some(run) = crate::marks::execute(&model, &workspace, current, focus, window, cx)
             {
                 run.detach();
             }
