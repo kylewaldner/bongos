@@ -382,6 +382,15 @@ pub enum Event {
         repo: String,
         head: String,
     },
+    /// The files the try of `key` collected from its branch, in declared order. Informational:
+    /// replay keeps no state for it. `round` is the pass of the fan the branch ran in.
+    FilesLanded {
+        key: NodeKey,
+        #[serde(rename = "try")]
+        try_number: u32,
+        round: u32,
+        files: Vec<crate::branch_files::FileEntry>,
+    },
     /// The run waits on the environment at `key` (`None` for a wait of the whole run): the key's
     /// try failed with an environment failure, a start gate made it wait, or a check had no
     /// verdict. Nothing of the run starts while a wait is open; it holds no session and no slot.
@@ -2037,7 +2046,9 @@ pub fn replay(events: &[Event]) -> RunState {
             // A finish touches only the running, finished and cost fields, never the lifecycle.
             // A repository merged by a try stopped by the cancel is merged all the same.
             match event {
-                Event::NodeFinished { .. } | Event::RepoMerged { .. } => apply(&mut state, event),
+                Event::NodeFinished { .. }
+                | Event::RepoMerged { .. }
+                | Event::FilesLanded { .. } => apply(&mut state, event),
                 _ => state.ignored_after_end += 1,
             }
             continue;
@@ -2514,6 +2525,8 @@ fn apply(state: &mut RunState, event: &Event) {
         // Informational: a run handed over while it waits at its end (`Ending`) keeps `ending`, so
         // the process that loads it parks it and lands its graph edits from where they were.
         Event::HandedOver { .. } => {}
+        // Informational: the landed files are read from the log, not from the state.
+        Event::FilesLanded { .. } => {}
         Event::RepoMerged { key, repo, head } => {
             let merged = state.repos_merged.entry(key.clone()).or_default();
             match merged.iter_mut().find(|merge| &merge.repo == repo) {
