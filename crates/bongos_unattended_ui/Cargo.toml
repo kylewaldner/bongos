@@ -41,6 +41,8 @@ ui.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+bongos_notify.workspace = true
+bongos_notify_model = { workspace = true, features = ["test-support"] }
 bongos_project_repo = { workspace = true, features = ["test-support"] }
 bongos_project_repo_model.workspace = true
 bongos_unattended = { workspace = true, features = ["test-support"] }
