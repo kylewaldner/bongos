@@ -26,6 +26,9 @@ pub const NO_MARKS: &str = "No marks";
 /// Echoed by `x` while an earlier `x` still runs.
 pub const MARKS_RUNNING: &str = "Marks are running";
 
+/// Echoed by `x` when it keeps the list open because other marks remain.
+pub const LIST_KEPT: &str = "Buffer list kept: other marks remain";
+
 /// Clears the running flag when the run ends, however it ends.
 struct Running(Rc<Cell<bool>>);
 
@@ -161,6 +164,9 @@ async fn run(
         let marks = &model.read(cx).state().marks;
         // Killing the list would drop the marks still kept.
         if marks.len() != 1 || marks.get(&list) != Some(&Mark::Kill) {
+            window.update(cx, |_, window, cx| {
+                bongos_minibuffer::message(window, cx, LIST_KEPT)
+            })?;
             return Ok(None);
         }
         let workspace = workspace.upgrade().context("the workspace is closed")?;
