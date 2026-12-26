@@ -22,6 +22,8 @@ mod narrow_tests;
 #[cfg(test)]
 mod open_tests;
 #[cfg(test)]
+mod quick_to_full_tests;
+#[cfg(test)]
 mod view_tests;
 
 use bongos_buffers_core::live;
@@ -33,7 +35,8 @@ use workspace::Workspace;
 
 pub use actions::{
     CHOOSE_HOST, ClearFilters, CycleShown, CycleSort, Execute, FilterMode, FilterProject, MarkKill,
-    MarkSave, Narrow, Next, Previous, Refresh, ToggleFold, Unmark, Visit, VisitOtherWindow,
+    MarkSave, Narrow, Next, OpenFromSwitcher, Previous, Refresh, ToggleFold, Unmark, Visit,
+    VisitOtherWindow,
 };
 pub use kind::{BUFFER_LIST_KIND, BUFFER_LIST_NAME, BufferListModel, list_buffer_id};
 pub use marks::{LIST_KEPT, MARKS_RUNNING, NO_MARKS};
