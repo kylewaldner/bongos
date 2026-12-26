@@ -2,10 +2,10 @@
 //! buffer of random 80-column lines, and the large-file typing gate, on a 100 MB buffer.
 
 use crate::actions::Forward;
-use crate::engine::{Cancel, Engine, count, find};
 use crate::session::test_session;
 use crate::session_tests::{input, selections, start, status, workspace_with};
 use bongos_isearch_model::{Direction, SearchSpec};
+use bongos_search_backend::{Cancel, QueryCache as Engine, find, scan};
 use editor::Editor;
 use gpui::{AppContext as _, TestAppContext};
 use language::Buffer;
@@ -68,7 +68,8 @@ fn test_perf_find_and_count_cancel(cx: &mut TestAppContext) {
             Direction::Forward,
             false,
             &Cancel::new(),
-        );
+        )
+        .found();
         best = best.min(started.elapsed());
         let expected = SIZE / 2 + needle_distance;
         assert_eq!(
@@ -87,7 +88,13 @@ fn test_perf_find_and_count_cancel(cx: &mut TestAppContext) {
         let cancel = Cancel::new();
         let (counted, latency) = thread::scope(|scope| {
             let worker = scope.spawn(|| {
-                let counted = count(&snapshot, &common, usize::MAX, &cancel);
+                let counted = scan(
+                    &snapshot,
+                    &common,
+                    MultiBufferOffset(0)..snapshot.len(),
+                    None,
+                    &cancel,
+                );
                 (counted, Instant::now())
             });
             thread::sleep(Duration::from_millis(2));
