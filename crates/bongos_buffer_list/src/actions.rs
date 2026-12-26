@@ -1,9 +1,11 @@
-//! The keys of the buffer list: visit a buffer, move the cursor, fold a group, sort and filter.
+//! The keys of the buffer list: visit a buffer, move the cursor, fold a group, sort and filter,
+//! mark buffers and run the marks.
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use bongos_buffer_list_model::Mark;
 use bongos_buffers_core::live;
 use bongos_buffers_model::ModeName;
 use bongos_minibuffer::{Candidate, Outcome, Session, Source};
@@ -41,6 +43,17 @@ actions!(
         CycleShown,
         /// Clears the mode, project, name and shown filters.
         ClearFilters,
+        /// Marks the buffer on the cursor's line to kill, or every buffer of a group line, and
+        /// moves to the next line.
+        MarkKill,
+        /// Marks the buffer on the cursor's line to save, or every buffer of a group line, and
+        /// moves to the next line.
+        MarkSave,
+        /// Clears the mark of the buffer on the cursor's line, or of every buffer of a group line,
+        /// and moves to the next line.
+        Unmark,
+        /// Runs the marks: saves first, then kills, asking as each buffer needs.
+        Execute,
     ]
 );
 
@@ -103,12 +116,36 @@ pub(crate) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &ClearFilters, _, cx| {
         update_model(workspace, cx, |model, cx| model.clear_filters(cx));
     });
+    workspace
+        .register_action(|workspace, _: &MarkKill, _, cx| mark(workspace, Some(Mark::Kill), cx));
+    workspace
+        .register_action(|workspace, _: &MarkSave, _, cx| mark(workspace, Some(Mark::Save), cx));
+    workspace.register_action(|workspace, _: &Unmark, _, cx| mark(workspace, None, cx));
+    workspace.register_action(|workspace, _: &Execute, window, cx| {
+        let Some(view) = active_view(workspace, cx) else {
+            return;
+        };
+        let model = view.read(cx).model().clone();
+        let workspace = cx.entity();
+        // The run echoes and asks in this window, so it waits for this update to end.
+        window.defer(cx, move |window, cx| {
+            if let Some(run) = crate::marks::execute(&model, &workspace, window, cx) {
+                run.detach();
+            }
+        });
+    });
     workspace.register_action(|workspace, _: &FilterMode, window, cx| {
         filter_mode(workspace, window, cx)
     });
     workspace.register_action(|workspace, _: &FilterProject, window, cx| {
         filter_project(workspace, window, cx)
     });
+}
+
+fn mark(workspace: &Workspace, mark: Option<Mark>, cx: &mut Context<Workspace>) {
+    if let Some(view) = active_view(workspace, cx) {
+        view.update(cx, |view, cx| view.mark_cursor(mark, cx));
+    }
 }
 
 fn update_model(

@@ -12,6 +12,10 @@ const BUFFER_LIST: [&str; 3] = ["Workspace", "Pane", "BufferList"];
 const KEYS: &[(&str, &str)] = &[
     ("enter", "buffer_list::Visit"),
     ("o", "buffer_list::VisitOtherWindow"),
+    ("d", "buffer_list::MarkKill"),
+    ("s", "buffer_list::MarkSave"),
+    ("u", "buffer_list::Unmark"),
+    ("x", "buffer_list::Execute"),
     ("n", "buffer_list::Next"),
     ("down", "buffer_list::Next"),
     ("p", "buffer_list::Previous"),

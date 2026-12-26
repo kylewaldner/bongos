@@ -5,8 +5,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_buffer_list_model::{
-    GroupKey, Line, ListState, Listing, RowInput, TaskWorktree, Windows, build, columns, row_path,
-    task_for,
+    GroupKey, Line, ListState, Listing, Mark, RowInput, TaskWorktree, Windows, build, columns,
+    row_path, task_for,
 };
 use bongos_buffers_core::{
     activity,
@@ -274,6 +274,37 @@ impl BufferListView {
         self.rebuild(cx);
     }
 
+    /// The buffers the cursor's line stands for: its buffer, or on a group line every buffer of
+    /// the group, folded rows too.
+    pub(crate) fn cursor_buffers(&self, cx: &App) -> Vec<BufferId> {
+        match self.listing.lines.get(self.listing.cursor) {
+            Some(Line::Row { row, .. }) => vec![row.id],
+            Some(Line::Group { key, .. }) => {
+                let mut state = self.model.read(cx).state().clone();
+                state.folds.clear();
+                let (unfolded, _) = build_listing(&state, cx);
+                group_rows(&unfolded, key)
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// Sets (or with `None` clears) the mark of the cursor's line, every row of it on a group
+    /// line, then moves the cursor to the next line.
+    pub(crate) fn mark_cursor(&mut self, mark: Option<Mark>, cx: &mut Context<Self>) {
+        let ids = self.cursor_buffers(cx);
+        if !ids.is_empty() {
+            self.model
+                .update(cx, |model, cx| model.set_marks(&ids, mark, cx));
+        }
+        self.move_by(1, cx);
+    }
+
+    /// The model of the list this view shows.
+    pub(crate) fn model(&self) -> &Entity<BufferListModel> {
+        &self.model
+    }
+
     /// Rebuilds the lines from the registry.
     pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
         self.rebuild(cx);
@@ -432,6 +463,47 @@ fn build_listing(state: &ListState, cx: &App) -> (Listing, Vec<WindowId>) {
         .map(|row| row_input(row, &windows, &worktrees))
         .collect();
     (build(&rows, state, None), windows)
+}
+
+/// The buffers of the group `key` in `listing`, in list order: the rows after its line, up to the
+/// next group line of the same or a lower depth.
+fn group_rows(listing: &Listing, key: &GroupKey) -> Vec<BufferId> {
+    let Some((start, depth)) = listing
+        .lines
+        .iter()
+        .enumerate()
+        .find_map(|(ix, line)| match line {
+            Line::Group { key: k, depth, .. } if k == key => Some((ix, *depth)),
+            _ => None,
+        })
+    else {
+        return Vec::new();
+    };
+    listing.lines[start + 1..]
+        .iter()
+        .take_while(|line| !matches!(line, Line::Group { depth: d, .. } if *d <= depth))
+        .filter_map(|line| match line {
+            Line::Row { row, .. } => Some(row.id),
+            Line::Group { .. } => None,
+        })
+        .collect()
+}
+
+/// Every live buffer in the order the list shows them with no folds and no filters.
+pub(crate) fn rows_in_list_order(state: &ListState, cx: &App) -> Vec<BufferId> {
+    let state = ListState {
+        sort: state.sort,
+        ..ListState::default()
+    };
+    build_listing(&state, cx)
+        .0
+        .lines
+        .iter()
+        .filter_map(|line| match line {
+            Line::Row { row, .. } => Some(row.id),
+            Line::Group { .. } => None,
+        })
+        .collect()
 }
 
 /// The buffer list view `item` is, if it is one.
