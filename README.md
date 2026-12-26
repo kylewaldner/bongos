@@ -339,7 +339,7 @@ state, and removes the folder when it ends. The settings values are the shipped 
   always.
 - **Settings drift.** The command and the open check use the shipped settings, so they agree with
   each other. Running a workflow for the first time and the landing checks use the person's
-  settings, so someone who has turned `workflows.fan_out_checks` off may see a problem here that
+  settings, so someone who has turned `github_lanes.fan_out_checks` off may see a problem here that
   first use accepts. The check is the stricter side.
 
 ## Chat sessions

@@ -1,6 +1,6 @@
 # Scenario for feature 113-definitions-check-command. Sourced by script/bongos/smoke after the base flow
 # (the app is quit, final.png exists), inside the bwrap sandbox, with set -euo pipefail, RUN, HOME,
-# DISPLAY, the proxy and the helpers of lib.sh. Debug builds only. Modelled on scenario 111, whose
+# DISPLAY, the proxy and the helpers of lib.sh. Debug builds only. Modeled on scenario 111, whose
 # project setup and window steps it reuses.
 #
 # Setup: a fixture checkout, a git repository in a folder of its own under $RUN, holding a project's
