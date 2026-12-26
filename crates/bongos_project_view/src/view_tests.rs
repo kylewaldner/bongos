@@ -1,3 +1,4 @@
+use std::path::Path;
 use std::sync::Arc;
 
 use bongos_buffers_core::live::{self, LiveBuffers};
@@ -10,19 +11,25 @@ use bongos_work_model::store::{Project, WorkTree};
 use bongos_work_model::{ProjectFile, Status, fixtures};
 use fs::FakeFs;
 use gpui::{
-    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, TestAppContext,
-    VisualTestContext,
+    AnyWindowHandle, AppContext as _, BorrowAppContext as _, Entity, Focusable as _,
+    TestAppContext, VisualTestContext,
 };
 use project::Project as WorkspaceProject;
+use settings::WorkRepositoryContent;
 use settings::{Settings as _, SettingsStore};
+use tempfile::TempDir;
 use theme::LoadThemes;
 use workspace::{AppState, Workspace};
 
-use crate::{ProjectView, open_project_view, project_view_of};
+use crate::{AddRepository, ProjectView, RemoveRepository, open_project_view, project_view_of};
 
 const UUID: &str = "0193e5a0-7b1c-7cc2-9d4e-5f6a7b8c9d0e";
 
 fn init_test(cx: &mut TestAppContext) -> Entity<WorkStore> {
+    init_with(cx, false)
+}
+
+fn init_with(cx: &mut TestAppContext, enabled: bool) -> Entity<WorkStore> {
     cx.executor().allow_parking();
     cx.update(|cx| {
         AppState::test(cx);
@@ -36,7 +43,7 @@ fn init_test(cx: &mut TestAppContext) -> Entity<WorkStore> {
         // The store never reads files: tests publish trees to it.
         cx.update_global::<SettingsStore, _>(|store, cx| {
             store.update_user_settings(cx, |content| {
-                content.work.get_or_insert_default().enabled = Some(false);
+                content.work.get_or_insert_default().enabled = Some(enabled);
             });
         });
     });
@@ -327,4 +334,249 @@ async fn a_removed_project_says_it_no_longer_exists(cx: &mut TestAppContext) {
     let view = open("alpha", &workspace, window, cx);
     publish(&store, Vec::new(), cx);
     assert!(text(&view, cx).contains("This project no longer exists"));
+}
+
+fn set_repositories(entries: &[(&str, &Path)], cx: &mut TestAppContext) {
+    let entries: Vec<(String, String)> = entries
+        .iter()
+        .map(|(name, path)| (name.to_string(), path.to_string_lossy().into_owned()))
+        .collect();
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.work.get_or_insert_default().repositories = Some(
+                    entries
+                        .into_iter()
+                        .map(|(name, path)| WorkRepositoryContent {
+                            name,
+                            path,
+                            setup_command: None,
+                            merge_is_ship: None,
+                            deployments: None,
+                            branch_template: None,
+                            worktree_root: None,
+                        })
+                        .collect(),
+                );
+            });
+        });
+    });
+    cx.run_until_parked();
+}
+
+fn with_repositories(mut project: Project, names: &[&str]) -> Project {
+    let file = project.file.as_mut().expect("the project has a file");
+    file.repositories = names.iter().map(|name| name.to_string()).collect();
+    project
+}
+
+fn checkout(head: &str) -> TempDir {
+    let dir = TempDir::new().unwrap();
+    std::fs::create_dir_all(dir.path().join(".git")).unwrap();
+    std::fs::write(dir.path().join(".git/HEAD"), head).unwrap();
+    dir
+}
+
+#[gpui::test]
+async fn the_repositories_view_shows_each_state_and_a_good_row_has_no_problem(
+    cx: &mut TestAppContext,
+) {
+    let store = init_test(cx);
+    let good = checkout("ref: refs/heads/main\n");
+    let detached = checkout("0123456789abcdef0123456789abcdef01234567\n");
+    let plain = TempDir::new().unwrap();
+    let gone = plain.path().join("gone");
+    set_repositories(
+        &[
+            ("good", good.path()),
+            ("loose", detached.path()),
+            ("plain", plain.path()),
+            ("gone", &gone),
+        ],
+        cx,
+    );
+    publish(
+        &store,
+        vec![with_repositories(
+            named_project("alpha", "Alpha", &["write-docs"]),
+            &["good", "loose", "plain", "gone", "nopath"],
+        )],
+        cx,
+    );
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    // Before the first probe result nothing is claimed about the repositories.
+    cx.update(|cx| view.update(cx, |view, cx| view.show(ViewKind::Repositories, cx)));
+    cx.run_until_parked();
+    let shown = text(&view, cx);
+    let line = |name: &str| {
+        shown
+            .lines()
+            .find(|line| line.starts_with(name))
+            .unwrap_or_else(|| panic!("no row {name} in {shown}"))
+            .to_string()
+    };
+    let good_line = line("good");
+    assert!(good_line.contains("main"), "{good_line}");
+    assert!(
+        good_line.contains(&good.path().display().to_string()),
+        "{good_line}"
+    );
+    assert!(good_line.contains("0 worktrees"), "{good_line}");
+    assert!(!good_line.contains("missing"), "{good_line}");
+    assert!(!good_line.contains("not a git"), "{good_line}");
+    assert!(!good_line.contains("Settings"), "{good_line}");
+    assert!(line("loose").contains("detached 0123456"), "{shown}");
+    assert!(
+        line("plain").contains(&format!(
+            "{} is not a git repository",
+            plain.path().display()
+        )),
+        "{shown}"
+    );
+    assert!(
+        line("gone").contains(&format!(
+            "path {} is missing; fix it in Settings > Work > Repositories",
+            gone.display()
+        )),
+        "{shown}"
+    );
+    assert!(line("nopath").contains("no path is known"), "{shown}");
+    assert!(!shown.contains(UUID), "{shown}");
+}
+
+#[gpui::test]
+async fn a_project_without_repositories_says_how_to_add_one(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    cx.update(|cx| view.update(cx, |view, cx| view.show(ViewKind::Repositories, cx)));
+    cx.run_until_parked();
+    assert!(
+        text(&view, cx).contains("no repository: press `a` to add one"),
+        "{}",
+        text(&view, cx)
+    );
+}
+
+#[gpui::test]
+async fn the_probe_runs_again_when_the_project_changes(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    let good = checkout("ref: refs/heads/main\n");
+    set_repositories(&[("app", good.path())], cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    cx.update(|cx| view.update(cx, |view, cx| view.show(ViewKind::Repositories, cx)));
+    cx.run_until_parked();
+    assert!(text(&view, cx).contains("no repository"));
+    publish(
+        &store,
+        vec![with_repositories(
+            named_project("alpha", "Alpha", &[]),
+            &["app"],
+        )],
+        cx,
+    );
+    cx.run_until_parked();
+    assert!(text(&view, cx).contains("app  "), "{}", text(&view, cx));
+}
+
+fn dispatch_in(
+    view: &Entity<ProjectView>,
+    action: &dyn gpui::Action,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) {
+    let action = action.boxed_clone();
+    cx.update_window(window, |_, window, cx| {
+        let focus = view.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+        window.dispatch_action(action, cx);
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+}
+
+fn open_pick(
+    workspace: &Entity<Workspace>,
+    cx: &mut TestAppContext,
+) -> Option<(String, Vec<String>)> {
+    cx.update(|cx| bongos_work::open_pick(workspace.read(cx), cx))
+}
+
+#[gpui::test]
+async fn add_offers_only_the_repositories_not_attached(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    let (app, lib, docs) = (
+        checkout("ref: refs/heads/a\n"),
+        checkout("ref: refs/heads/b\n"),
+        checkout("ref: refs/heads/c\n"),
+    );
+    set_repositories(
+        &[
+            ("app", app.path()),
+            ("lib", lib.path()),
+            ("docs", docs.path()),
+        ],
+        cx,
+    );
+    publish(
+        &store,
+        vec![with_repositories(
+            named_project("alpha", "Alpha", &[]),
+            &["app"],
+        )],
+        cx,
+    );
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    cx.update(|cx| view.update(cx, |view, cx| view.show(ViewKind::Repositories, cx)));
+    cx.run_until_parked();
+    dispatch_in(&view, &AddRepository, window, cx);
+    let (_, choices) = open_pick(&workspace, cx).expect("a picker is open");
+    assert_eq!(choices, ["lib", "docs", "Add a new repository..."]);
+}
+
+#[gpui::test]
+async fn remove_asks_with_the_counts_and_cancel_changes_nothing(cx: &mut TestAppContext) {
+    let store = init_with(cx, true);
+    let app = checkout("ref: refs/heads/main\n");
+    set_repositories(&[("app", app.path())], cx);
+    cx.run_until_parked();
+    let project = with_repositories(named_project("alpha", "Alpha", &["one", "two"]), &["app"]);
+    let (worktrees, inherited) = bongos_work::repository_task_counts(&project, "app");
+    assert!(inherited > 0, "the tasks inherit the repository");
+    publish(&store, vec![project.clone()], cx);
+    let before = cx
+        .update(|cx| store.read(cx).snapshot())
+        .expect("a snapshot");
+    let writes = cx.update(|cx| store.read(cx).stats().writes);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    cx.update(|cx| view.update(cx, |view, cx| view.show(ViewKind::Repositories, cx)));
+    cx.run_until_parked();
+    dispatch_in(&view, &RemoveRepository, window, cx);
+    let (question, choices) = open_pick(&workspace, cx).expect("a question is asked");
+    assert_eq!(
+        question,
+        bongos_work::detach_confirm_text("Alpha", "app", worktrees, inherited)
+    );
+    assert!(question.starts_with("Remove app from Alpha?"), "{question}");
+    assert_eq!(choices, ["Remove", "Cancel"]);
+
+    // Cancel is the second choice.
+    cx.update_window(window, |_, window, cx| {
+        assert!(bongos_work::answer_pick(&workspace, 1, window, cx));
+    })
+    .expect("the window is open");
+    cx.run_until_parked();
+    assert!(open_pick(&workspace, cx).is_none());
+    let after = cx
+        .update(|cx| store.read(cx).snapshot())
+        .expect("a snapshot");
+    assert!(Arc::ptr_eq(&before, &after));
+    assert_eq!(cx.update(|cx| store.read(cx).stats().writes), writes);
+    assert!(text(&view, cx).contains("app"));
 }

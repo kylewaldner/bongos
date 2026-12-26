@@ -23,9 +23,11 @@ gpui.workspace = true
 log.workspace = true
 paths.workspace = true
 ui.workspace = true
+util.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
+tempfile.workspace = true
 bongos_work = { workspace = true, features = ["test-support"] }
 bongos_project_repo.workspace = true
 bongos_work_engine = { workspace = true, features = ["test-support"] }
