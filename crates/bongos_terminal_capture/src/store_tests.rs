@@ -368,3 +368,92 @@ fn a_new_command_closes_the_one_still_open_without_a_status() {
     assert_eq!(first.ended(), Some(time(9, 0, 5)));
     assert_eq!(store.running().unwrap().id(), 2);
 }
+
+fn stderr_text(record: &CommandRecord) -> Vec<u8> {
+    record
+        .chunks()
+        .filter(|chunk| chunk.stream() == Stream::Stderr)
+        .flat_map(|chunk| chunk.bytes().iter().copied())
+        .collect()
+}
+
+/// The shell ran two commands before the marks of the first one were applied:
+/// each window still lands in its own record.
+#[test]
+fn stderr_windows_read_ahead_of_the_marks_join_their_records() {
+    let clock = fake();
+    let mut store = store_with(&clock, small_limits());
+    store.set_streams_separable(false);
+    start(&mut store, "one");
+    store.push_mark(Mark::StderrApart);
+    for text in [&b"err1"[..], b"err2"] {
+        store.stderr_window_start();
+        store.push_output(Stream::Stderr, text);
+        store.stderr_window_end();
+    }
+    // A background job between commands: shown, not recorded.
+    store.push_output(Stream::Stderr, b"stray");
+    end(&mut store, 1);
+    start(&mut store, "two");
+    store.push_mark(Mark::StderrApart);
+    end(&mut store, 2);
+
+    let records: Vec<_> = store.records().collect();
+    assert_eq!(records.len(), 2);
+    assert_eq!(stderr_text(records[0]), b"err1");
+    assert_eq!(stderr_text(records[1]), b"err2");
+    assert_eq!(records[1].exit(), Some(2));
+    assert!(records.iter().all(|record| record.separable()));
+}
+
+/// The end mark comes before the window's end marker: the record waits, with
+/// the end mark's time and status, and takes the rest of its window.
+#[test]
+fn an_end_mark_before_the_window_ends_waits_for_it() {
+    let clock = fake();
+    let mut store = store_with(&clock, small_limits());
+    store.set_streams_separable(false);
+    start(&mut store, "one");
+    store.push_mark(Mark::StderrApart);
+    clock.set(time(9, 2, 0));
+    end(&mut store, 3);
+    assert!(store.stderr_end_pending());
+    store.push_output(Stream::Stdout, b"prompt");
+    clock.set(time(9, 3, 0));
+    store.stderr_window_start();
+    store.push_output(Stream::Stderr, b"late");
+    assert!(store.running().is_some());
+    store.stderr_window_end();
+    assert!(!store.stderr_end_pending());
+    let record = store.last().unwrap();
+    assert!(!record.is_running());
+    assert_eq!(record.ended(), Some(time(9, 2, 0)));
+    assert_eq!(record.exit(), Some(3));
+    assert_eq!(text(record), b"late");
+}
+
+/// A record that never announces a window (a shell that left fd 2 alone) is
+/// not separable and closes at its end mark; a window that never ends is
+/// closed by force.
+#[test]
+fn records_without_a_window_or_its_end() {
+    let clock = fake();
+    let mut store = store_with(&clock, small_limits());
+    store.set_streams_separable(false);
+    start(&mut store, "plain");
+    end(&mut store, 0);
+    assert!(!store.last().unwrap().separable());
+    assert!(!store.stderr_end_pending());
+
+    start(&mut store, "hangs");
+    store.push_mark(Mark::StderrApart);
+    store.stderr_window_start();
+    end(&mut store, 0);
+    assert!(store.stderr_end_pending());
+    store.finish_stderr_end();
+    assert!(!store.stderr_end_pending());
+    assert!(store.running().is_none());
+    // The rest of that window is not recorded anywhere.
+    store.push_output(Stream::Stderr, b"after");
+    assert_eq!(stderr_text(store.last().unwrap()), b"");
+}
