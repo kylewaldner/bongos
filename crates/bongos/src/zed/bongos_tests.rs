@@ -2965,3 +2965,62 @@ fn only_the_emacs_keymaps_bind_a_diagram_action() {
     visit(&keymaps, &mut found);
     assert!(found >= 5, "the keymaps were read");
 }
+
+/// With no `search.style` in the user's settings, C-s (`isearch::Forward`) opens the search bar
+/// of the pane and no strip.
+#[gpui::test]
+async fn isearch_with_default_settings_opens_the_search_bar(cx: &mut TestAppContext) {
+    use gpui::{AppContext as _, Focusable as _, VisualTestContext, WindowHandle};
+    use search::BufferSearchBar;
+    use workspace::{MultiWorkspace, Workspace};
+
+    let app_state = init_keymap_test(cx);
+    cx.update(|cx| {
+        editor::init(cx);
+        bongos_minibuffer::init(cx);
+        bongos_emacs::init(cx);
+        bongos_isearch::init(cx);
+        bongos_query_replace::init(cx);
+        bongos_search_face::init(cx);
+    });
+    let project = project::Project::test(app_state.fs.clone(), [], cx).await;
+    let window: WindowHandle<MultiWorkspace> = {
+        let project = project.clone();
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx))
+    };
+    let workspace: gpui::Entity<Workspace> = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    let (editor, bar) = workspace.update_in(&mut cx, |workspace, window, cx| {
+        let bar = cx.new(|cx| BufferSearchBar::new(None, window, cx));
+        workspace.active_pane().update(cx, |pane, cx| {
+            pane.toolbar()
+                .update(cx, |toolbar, cx| toolbar.add_item(bar.clone(), window, cx));
+        });
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer("fun main() {}", None, false, cx)
+        });
+        let editor =
+            cx.new(|cx| editor::Editor::for_buffer(buffer, Some(project.clone()), window, cx));
+        workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
+        window.focus(&editor.focus_handle(cx), cx);
+        (editor, bar)
+    });
+    cx.run_until_parked();
+    assert!(bar.read_with(&cx, |bar, _| bar.is_dismissed()));
+
+    cx.dispatch_action(bongos_isearch::actions::Forward);
+    cx.run_until_parked();
+    assert!(
+        bar.read_with(&cx, |bar, _| !bar.is_dismissed()),
+        "C-s did not open the search bar"
+    );
+    assert!(
+        workspace.read_with(&cx, |workspace, cx| workspace
+            .active_modal::<bongos_minibuffer::SessionView>(cx)
+            .is_none()),
+        "C-s opened the strip as well"
+    );
+    let _ = editor;
+}

@@ -153,10 +153,10 @@ fn style(cx: &mut VisualTestContext) -> SearchStyle {
 }
 
 #[gpui::test]
-async fn the_style_setting_defaults_to_emacs_and_parses_both_values(cx: &mut TestAppContext) {
+async fn the_style_setting_defaults_to_interactive_and_parses_both_values(cx: &mut TestAppContext) {
     let (_workspace, _editor, mut cx) = workspace_text(TEXT, true, cx).await;
     let cx = &mut cx;
-    assert_eq!(style(cx), SearchStyle::Emacs);
+    assert_eq!(style(cx), SearchStyle::Interactive);
     set_style(Some(SearchStyle::Interactive), cx);
     assert_eq!(style(cx), SearchStyle::Interactive);
     set_style(Some(SearchStyle::Emacs), cx);
@@ -167,7 +167,7 @@ async fn the_style_setting_defaults_to_emacs_and_parses_both_values(cx: &mut Tes
             SearchStyle::Interactive,
         ),
         (r#"{"search": {"style": "emacs"}}"#, SearchStyle::Emacs),
-        (r#"{"search": {"button": false}}"#, SearchStyle::Emacs),
+        (r#"{"search": {"button": false}}"#, SearchStyle::Interactive),
     ] {
         set_user_text(text, cx);
         assert_eq!(style(cx), expected, "{text}");
@@ -181,7 +181,7 @@ async fn an_unknown_style_falls_back_to_the_default(cx: &mut TestAppContext) {
     set_user_text(r#"{"search": {"style": "interactive"}}"#, cx);
     assert_eq!(style(cx), SearchStyle::Interactive);
     set_user_text(r#"{"search": {"style": "sparkly", "button": false}}"#, cx);
-    assert_eq!(style(cx), SearchStyle::Emacs);
+    assert_eq!(style(cx), SearchStyle::Interactive);
     assert!(!cx.update(|_, cx| EditorSettings::get_global(cx).search.button));
 }
 

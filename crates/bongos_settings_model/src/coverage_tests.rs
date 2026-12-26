@@ -34,7 +34,6 @@ const HIDDEN: &[(&str, &str)] = &[
         "context_servers.*.settings",
         "The value is arbitrary JSON that differs for every context server; edit it in the settings file.",
     ),
-    ("search.style", "being built"),
     (
         "journal",
         "Nothing in bongos reads the journal settings, so changing them has no effect.",
@@ -505,4 +504,37 @@ fn the_served_schema_reads_the_same_as_the_rows(cx: &mut App) {
             assert!(!choices.is_empty(), "{path} has no choices");
         }
     }
+}
+
+#[gpui::test]
+fn the_search_style_is_interactive_by_default_and_shows_in_the_editor(cx: &mut App) {
+    let schema = real_schema(cx);
+    assert!(
+        !hidden_settings(&schema).contains_key("search.style"),
+        "search.style is hidden"
+    );
+    let row = all_rows(&schema)
+        .into_iter()
+        .find(|row| row.path.to_string() == "search.style")
+        .expect("search.style has a row in the settings editor");
+    assert_eq!(row.label, "Search style");
+    assert!(
+        matches!(row.control, Control::Dropdown(_)),
+        "{:?}",
+        row.control
+    );
+    assert_eq!(
+        row.default,
+        DefaultShown::Value(Value::String("interactive".into()))
+    );
+    assert!(
+        row.description.contains("clickable search bar"),
+        "{}",
+        row.description
+    );
+    assert!(
+        row.description.contains("Default: interactive"),
+        "{}",
+        row.description
+    );
 }

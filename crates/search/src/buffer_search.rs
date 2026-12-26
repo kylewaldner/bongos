@@ -749,6 +749,10 @@ impl BufferSearchBar {
         self.query_editor_focused
     }
 
+    pub fn replacement_editor_focused(&self) -> bool {
+        self.replacement_editor_focused
+    }
+
     pub fn register(registrar: &mut impl SearchActionsRegistrar) {
         registrar.register_handler(ForDeployed(|this, _: &FocusSearch, window, cx| {
             this.query_editor.focus_handle(cx).focus(window, cx);
@@ -1058,7 +1062,12 @@ impl BufferSearchBar {
             self.set_search_options(options, cx);
             self.update_matches(false, false, window, cx)
         };
-        window.focus(&self.query_editor.focus_handle(cx), cx);
+        // A replace with a query to start from asks for the replacement next.
+        if state.replace && !self.query(cx).is_empty() {
+            window.focus(&self.replacement_editor.focus_handle(cx), cx);
+        } else {
+            window.focus(&self.query_editor.focus_handle(cx), cx);
+        }
         let direction = state.direction;
         cx.spawn_in(window, async move |this, cx| {
             if search.await.is_ok() {

@@ -1089,14 +1089,14 @@ pub struct SearchSettingsContent {
     /// How buffer search looks: `interactive`, the clickable search bar with buttons, or `emacs`,
     /// the bare search in the minibuffer strip. Takes effect for the next search.
     ///
-    /// Default: emacs
-    #[schemars(extend("x-label" = "Search style", "x-hidden" = "being built"))]
+    /// Default: interactive
+    #[schemars(extend("x-label" = "Search style"))]
     pub style: Option<SearchStyle>,
 }
 
 /// How buffer search looks.
 ///
-/// Default: emacs
+/// Default: interactive
 #[derive(
     Copy,
     Clone,
@@ -1114,9 +1114,9 @@ pub struct SearchSettingsContent {
 #[serde(rename_all = "snake_case")]
 pub enum SearchStyle {
     /// The clickable search bar with buttons.
+    #[default]
     Interactive,
     /// The bare search in the minibuffer strip.
-    #[default]
     Emacs,
 }
 

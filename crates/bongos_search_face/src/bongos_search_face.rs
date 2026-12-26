@@ -287,8 +287,8 @@ fn register_replace<A: Action>(workspace: &mut Workspace, regexp: bool) {
     });
 }
 
-/// Opens the replace row of the open bar when focus is in its query editor, keeping the query;
-/// otherwise lets the key go on.
+/// Opens the replace row of the open bar when focus is in its query or replacement editor,
+/// keeping the query; otherwise lets the key go on.
 fn replace_in_bar(
     workspace: &mut Workspace,
     regexp: bool,
@@ -307,7 +307,7 @@ fn replace_in_bar(
         .flatten()
         .filter(|bar| {
             let bar = bar.read(cx);
-            !bar.is_dismissed() && bar.query_editor_focused()
+            !bar.is_dismissed() && (bar.query_editor_focused() || bar.replacement_editor_focused())
         });
     let Some(bar) = bar else {
         cx.propagate();
