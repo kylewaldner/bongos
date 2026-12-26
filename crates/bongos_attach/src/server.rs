@@ -434,13 +434,23 @@ impl AttachServer {
 
     /// Makes `handler` answer the calls of `tool`, one of the attach tools, replacing any earlier
     /// handler. Calls already queued use whichever handler is registered when they are taken.
+    /// The task of every tool but `attach_wait_settled` counts as running attach work (see
+    /// [`crate::settle::track`]) until it ends.
     pub fn register_handler(
         &mut self,
         tool: &'static str,
         handler: impl Fn(Value, &mut App) -> Task<ToolOutcome> + 'static,
     ) {
         debug_assert!(ATTACH_TOOLS.contains(&tool), "{tool} is not an attach tool");
-        self.handlers.insert(tool, Rc::new(handler));
+        let handler: ToolHandler = if tool == "attach_wait_settled" {
+            Rc::new(handler)
+        } else {
+            Rc::new(move |input, cx| {
+                let task = handler(input, cx);
+                crate::settle::track(task, cx)
+            })
+        };
+        self.handlers.insert(tool, handler);
     }
 
     /// Starts listening, unless already listening or detached. A failure leaves the state
