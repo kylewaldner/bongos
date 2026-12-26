@@ -133,7 +133,12 @@ async fn the_in_buffer_rows_resolve_in_every_profile(cx: &mut TestAppContext) {
             (BaseKeymap::Vim, true),
         ] {
             let keymap = Keymap::new(load_profile(base, vim, macos, cx));
-            let view = ["Workspace", "Pane", "ProjectView", "major_mode=project-view-mode"];
+            let view = [
+                "Workspace",
+                "Pane",
+                "ProjectView",
+                "major_mode=project-view-mode",
+            ];
             for (input, action) in PROJECT_VIEW_ROWS {
                 let (names, pending) = resolve(&keymap, input, &view);
                 assert_eq!(
@@ -162,10 +167,8 @@ async fn the_in_buffer_rows_resolve_in_every_profile(cx: &mut TestAppContext) {
             for input in ["n", "a", "d", "1"] {
                 let (names, _) = resolve(&keymap, input, &WORKSPACE);
                 assert!(
-                    names
-                        .iter()
-                        .all(|name| !name.starts_with("project_view::")
-                            && !name.starts_with("projects_list::")),
+                    names.iter().all(|name| !name.starts_with("project_view::")
+                        && !name.starts_with("projects_list::")),
                     "{base:?} macos={macos}: {input}"
                 );
             }
