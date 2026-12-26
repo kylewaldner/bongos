@@ -70,6 +70,9 @@ pub struct Entry {
     pub text: String,
     pub pieces: Vec<Piece>,
     pub secret: bool,
+    /// Whether the entry may be saved or yanked into a persisting consumer.
+    /// Never serialized; `false` for captured terminal output.
+    pub persist: bool,
     pub kind: EntryKind,
 }
 
@@ -99,6 +102,7 @@ impl Entry {
             text,
             pieces: vec![Piece::plain(len)],
             secret: false,
+            persist: true,
             kind: EntryKind::Text,
         }
     }
@@ -139,6 +143,7 @@ impl Entry {
             text,
             pieces: out,
             secret: false,
+            persist: true,
             kind: EntryKind::Text,
         }
     }
@@ -195,6 +200,7 @@ fn piece_ranges(text: &str, pieces: &[Piece]) -> Option<Vec<std::ops::Range<usiz
 /// The join of two entries, always a text entry.
 fn joined(first: &Entry, second: &Entry) -> Entry {
     let secret = first.secret || second.secret;
+    let persist = first.persist && second.persist;
     let mut entry = if first.pieces.len() == second.pieces.len() && first.pieces.len() >= 2 {
         let texts: Vec<String> = first
             .piece_texts()
@@ -224,10 +230,12 @@ fn joined(first: &Entry, second: &Entry) -> Entry {
                 origin: None,
             }],
             secret: false,
+            persist: true,
             kind: EntryKind::Text,
         }
     };
     entry.secret = secret;
+    entry.persist = persist;
     entry
 }
 
@@ -327,7 +335,7 @@ impl Ring {
         rows
     }
 
-    /// The saved form: secret and oversized entries are left out, and so is
+    /// The saved form: secret, non-persisted and oversized entries are left out, and so is
     /// every piece origin.
     pub fn to_json(&self) -> String {
         let file = FileRef {
@@ -335,7 +343,9 @@ impl Ring {
             entries: self
                 .entries
                 .iter()
-                .filter(|entry| !entry.secret && entry.text.len() <= PERSIST_ENTRY_MAX_BYTES)
+                .filter(|entry| {
+                    entry.persist && !entry.secret && entry.text.len() <= PERSIST_ENTRY_MAX_BYTES
+                })
                 .map(|entry| EntryRef {
                     text: &entry.text,
                     pieces: entry
@@ -381,6 +391,7 @@ impl Ring {
                         .collect(),
                     text: entry.text,
                     secret: false,
+                    persist: true,
                     kind: entry.kind,
                 }
                 .repaired()

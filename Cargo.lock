@@ -4543,14 +4543,19 @@ dependencies = [
 name = "bongos_terminal"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "bongos_buffers",
  "bongos_buffers_core",
  "bongos_buffers_model",
  "bongos_chat",
  "bongos_emacs",
+ "bongos_emacs_model",
  "bongos_minibuffer",
  "bongos_shell_env",
+ "bongos_terminal_capture",
  "bongos_work",
  "bongos_work_model",
+ "chrono",
  "command_palette_hooks",
  "editor",
  "gpui",
