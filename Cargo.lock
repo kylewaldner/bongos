@@ -16361,6 +16361,7 @@ dependencies = [
  "bongos_approvals_model",
  "bongos_confine",
  "bongos_linear",
+ "bongos_notify",
  "bongos_notion",
  "bongos_pools",
  "bongos_supervision",
