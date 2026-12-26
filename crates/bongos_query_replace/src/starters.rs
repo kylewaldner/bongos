@@ -9,13 +9,13 @@ use std::ops::Range;
 
 use bongos_emacs::mark::push_mark;
 use bongos_emacs::region;
-use bongos_isearch::engine::{Cancel, build_query};
 use bongos_isearch::seams::{Face, ReplaceRequest, SearchRequest, face, hand_over};
 use bongos_isearch_model::{CaseMode, Direction, SearchSpec, compile};
 use bongos_query_replace_model::case::preserves_case;
 use bongos_query_replace_model::session::{Effect, Session};
 use bongos_query_replace_model::template;
 use bongos_query_replace_model::text::end_message;
+use bongos_search_backend::{Cancel, build_query};
 use editor::{Editor, SelectionEffects};
 use gpui::{Action, App, Entity, WeakEntity, Window};
 use multi_buffer::{Anchor, MultiBufferOffset, ToOffset as _};
