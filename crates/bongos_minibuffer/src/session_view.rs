@@ -42,6 +42,15 @@ impl SessionView {
         self.core.status.borrow().clone()
     }
 
+    /// The count the strip draws before the prompt (`3/417`), or `None` when it draws none.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn strip_count(&self, window: &Window, cx: &App) -> Option<SharedString> {
+        self.picker
+            .read(cx)
+            .minibuffer_count_and_hints(window, cx)
+            .0
+    }
+
     /// The prompt in front of the input, as the host last set it.
     pub fn prompt_text(&self) -> SharedString {
         self.core.prompt.borrow().clone()
@@ -513,6 +522,10 @@ impl PickerDelegate for SessionDelegate {
                 label: hint.label.clone(),
             })
             .collect()
+    }
+
+    fn minibuffer_shows_count(&self) -> bool {
+        !self.core.no_candidates
     }
 
     fn minibuffer_dialog_note(&self, _: &App) -> Option<SharedString> {
