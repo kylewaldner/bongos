@@ -36,11 +36,15 @@ fn run(args: &[&str], home: &Path) -> Ran {
 }
 
 /// [`run`] with the extra environment variables `env`, set after the home's.
+fn run_with(args: &[&str], home: &Path, env: &[(&str, &Path)]) -> Ran {
+    run_in(args, home, env, None)
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a plain test thread runs the executable; there is no async executor to block"
 )]
-fn run_with(args: &[&str], home: &Path, env: &[(&str, &Path)]) -> Ran {
+fn run_in(args: &[&str], home: &Path, env: &[(&str, &Path)], cwd: Option<&Path>) -> Ran {
     let mut command = Command::new(env!("CARGO_BIN_EXE_bongos-headless"));
     command
         .args(args)
@@ -50,6 +54,9 @@ fn run_with(args: &[&str], home: &Path, env: &[(&str, &Path)]) -> Ran {
         .env("XDG_STATE_HOME", home.join(".local/state"))
         .env("XDG_CACHE_HOME", home.join(".cache"))
         .env_remove("BONGOS_DATA_DIR");
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
     for (name, value) in env {
         command.env(name, value);
     }
@@ -520,4 +527,33 @@ fn project_check_runs_each_get_a_fresh_home_and_equal_reports() {
     for name in ["mcp-servers", "profile-layer", "protected-locations"] {
         assert!(ran.iter().any(|ran| ran == name), "{name}: {ran:?}");
     }
+}
+
+#[test]
+fn project_check_machine_reads_project_mcp_servers_for_a_relative_checkout() {
+    let dirs = CheckDirs::new(false);
+    let workflow = dirs
+        .checkout
+        .path()
+        .join("definitions/workflows/implement/workflow.toml");
+    let text = std::fs::read_to_string(&workflow).expect("the workflow");
+    let text = text.replace(
+        "kind = \"agent\"\n",
+        "kind = \"agent\"\nagent = \"claude\"\nallowed_tools = [\"mcp__projdocs__lookup\"]\n",
+    );
+    assert!(text.contains("projdocs"), "{text}");
+    std::fs::write(&workflow, text).expect("the workflow");
+    let canonical = std::fs::canonicalize(dirs.checkout.path()).expect("the checkout");
+    let key = canonical.to_str().expect("a UTF-8 path");
+    let config = serde_json::json!({ "projects": { key: { "mcpServers": { "projdocs": {} } } } });
+    std::fs::write(dirs.home.path().join(".claude.json"), config.to_string())
+        .expect("the agent configuration");
+    let ran = run_in(
+        &["project", "check", ".", "--machine"],
+        dirs.home.path(),
+        &[("TMPDIR", dirs.tmp.path())],
+        Some(dirs.checkout.path()),
+    );
+    assert_eq!(ran.status.code(), Some(0), "{}{}", ran.stdout, ran.stderr);
+    assert!(!ran.stdout.contains("projdocs"), "{}", ran.stdout);
 }
