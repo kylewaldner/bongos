@@ -326,7 +326,7 @@ impl ProjectsList {
             return;
         };
         window.defer(cx, move |window, cx| {
-            workspace.update(cx, |workspace, cx| {
+            workspace.update(cx, |_, cx| {
                 let Some(store) = WorkStore::global(cx) else {
                     return;
                 };
@@ -489,7 +489,7 @@ fn open_picker(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<
         let model = ProjectsListModel::default();
         current_rows(&model, cx)
             .into_iter()
-            .map(|row| Candidate::new(row.name.clone(), row.slug.clone()))
+            .map(|row| Candidate::new(row.name, row.slug))
             .collect()
     };
     let target = cx.entity();
