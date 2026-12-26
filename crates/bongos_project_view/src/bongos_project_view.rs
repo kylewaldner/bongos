@@ -52,17 +52,22 @@ actions!(
     ]
 );
 
-actions!(
-    projects_list,
-    [
-        /// Opens the project under the cursor.
-        Activate,
-        /// Selects the next project.
-        Next,
-        /// Selects the previous project.
-        Previous,
-    ]
-);
+/// Actions in the `projects_list` namespace.
+pub mod projects_list {
+    use gpui::actions;
+
+    actions!(
+        projects_list,
+        [
+            /// Opens the project under the cursor.
+            Activate,
+            /// Selects the next project.
+            Next,
+            /// Selects the previous project.
+            Previous,
+        ]
+    );
+}
 
 /// Registers the project view's commands in every workspace.
 pub fn init(cx: &mut App) {

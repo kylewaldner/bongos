@@ -14,8 +14,7 @@ use bongos_work::{project, set_task_at_point_provider, task_at_point};
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Task, UniformListScrollHandle,
-    WeakEntity, Window, uniform_list,
+    SharedString, Styled as _, Task, UniformListScrollHandle, WeakEntity, Window, uniform_list,
 };
 use ui::{
     Button, ButtonCommon as _, ButtonStyle, Clickable as _, Label, LabelCommon as _, LabelSize,

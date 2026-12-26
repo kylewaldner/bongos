@@ -13,6 +13,7 @@ path = "src/bongos_project_view.rs"
 doctest = false
 
 [dependencies]
+anyhow.workspace = true
 bongos_buffers_core.workspace = true
 bongos_buffers_model.workspace = true
 bongos_project_view_model.workspace = true
@@ -20,6 +21,7 @@ bongos_work.workspace = true
 bongos_work_model.workspace = true
 chrono.workspace = true
 gpui.workspace = true
+log.workspace = true
 paths.workspace = true
 ui.workspace = true
 workspace.workspace = true
@@ -29,6 +31,7 @@ bongos_work = { workspace = true, features = ["test-support"] }
 bongos_project_repo.workspace = true
 bongos_work_engine = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
 fs = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }

@@ -3944,6 +3944,7 @@ dependencies = [
 name = "bongos_project_view"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "bongos_buffers_core",
  "bongos_buffers_model",
  "bongos_project_repo",
@@ -3952,8 +3953,10 @@ dependencies = [
  "bongos_work_engine",
  "bongos_work_model",
  "chrono",
+ "editor",
  "fs",
  "gpui",
+ "log",
  "paths",
  "project",
  "settings",

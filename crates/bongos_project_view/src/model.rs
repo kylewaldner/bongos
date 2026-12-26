@@ -108,10 +108,14 @@ impl ProjectViewModel {
             return;
         }
         self.stale = true;
-        cx.defer(|this, cx| {
-            if this.stale {
-                this.rebuild(cx);
-            }
+        let this = cx.weak_entity();
+        cx.defer(move |cx| {
+            this.update(cx, |this, cx| {
+                if this.stale {
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
         });
     }
 

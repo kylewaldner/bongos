@@ -9,9 +9,9 @@ use bongos_work_engine::group_settings::TaskGroupsSettings;
 use bongos_work_model::store::{Project, WorkTree};
 use bongos_work_model::{ProjectFile, Status, fixtures};
 use fs::FakeFs;
-use gpui::{AnyWindowHandle, Entity, TestAppContext, VisualTestContext};
+use gpui::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, VisualTestContext};
 use project::Project as WorkspaceProject;
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use theme::LoadThemes;
 use workspace::{AppState, Workspace};
 
