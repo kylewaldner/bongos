@@ -12,6 +12,7 @@ use gpui::{
 use project::Project;
 use workspace::{AppState, MultiWorkspace};
 
+use crate::check_report::{check_report, report_view};
 use crate::problems_view::ProblemsView;
 use bongos_project_profile::authoring::{
     Checked, Folders, checked_folder, make_profile_folder, master_profile_text, problems_text,
@@ -396,4 +397,178 @@ fn the_installed_view_reports_profile_installed_mode(cx: &mut TestAppContext) {
         workspace::item::Item::major_mode(view, cx).map(|mode| mode.as_str().to_string())
     });
     assert_eq!(mode.as_deref(), Some("profile-installed-mode"));
+}
+
+/// A window with a workspace over a fake file system, which also holds `files` (absolute paths).
+async fn workspace_with_files(
+    files: &[(PathBuf, String)],
+    cx: &mut TestAppContext,
+) -> (
+    gpui::Entity<workspace::Workspace>,
+    &'static mut VisualTestContext,
+) {
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        editor::init(cx);
+        app_state
+    });
+    let fake = app_state.fs.as_fake();
+    for (path, text) in files {
+        project::Fs::create_dir(fake.as_ref(), path.parent().unwrap())
+            .await
+            .unwrap();
+        fake.insert_file(path, text.clone().into_bytes()).await;
+    }
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi, _| multi.workspace().clone())
+        .unwrap();
+    let cx = VisualTestContext::from_window(window.into(), cx).into_mut();
+    (workspace, cx)
+}
+
+/// Opens the check report of `checkout` the way both actions do, and returns the view.
+fn open_report(
+    workspace: &gpui::Entity<workspace::Workspace>,
+    title: &str,
+    checkout: &Path,
+    cx: &mut VisualTestContext,
+) -> gpui::Entity<ProblemsView> {
+    let title = title.to_string();
+    let checkout = checkout.to_path_buf();
+    workspace.update_in(cx, |workspace, window, cx| {
+        crate::actions::open_check_report(
+            workspace,
+            title,
+            checkout,
+            bongos_definitions_check::MachineFacts::none(),
+            window,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+    workspace.update(cx, |workspace, cx| {
+        workspace
+            .active_item_as::<ProblemsView>(cx)
+            .expect("the problems view is open")
+    })
+}
+
+#[gpui::test]
+async fn the_check_view_lists_the_problems_of_the_command_with_their_rows(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    broken_definitions(dir.path());
+    let report = check_report(dir.path(), &bongos_definitions_check::MachineFacts::none())
+        .expect("the checkout loads");
+    assert!(!report.problems.is_empty());
+    let (text, rows) = report_view(&report, dir.path());
+    assert_eq!(text, bongos_definitions_check_model::render_text(&report));
+    assert_eq!(rows.len(), report.problems.len());
+    let lines: Vec<&str> = text.lines().collect();
+    for ((row, file, line), problem) in rows.iter().zip(&report.problems) {
+        assert_eq!(file, &dir.path().join(&problem.file));
+        assert_eq!(*line, problem.line.map_or(1, |line| line as usize));
+        let shown = lines[*row as usize];
+        assert!(shown.starts_with(&problem.file), "{shown}");
+        assert!(shown.ends_with(&problem.message), "{shown}");
+    }
+
+    let (workspace, cx) = workspace_with_files(&[], cx).await;
+    let view = open_report(&workspace, "Definitions check", dir.path(), cx);
+    assert_eq!(view.read_with(cx, |view, cx| view.text(cx)), text);
+    for (row, file, line) in rows {
+        assert_eq!(
+            view.read_with(cx, |view, _| view.target_on_row(row)),
+            Some((file, line))
+        );
+    }
+}
+
+#[gpui::test]
+async fn enter_on_a_check_problem_opens_its_file_at_its_line(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    broken_definitions(dir.path());
+    let report = check_report(dir.path(), &bongos_definitions_check::MachineFacts::none())
+        .expect("the checkout loads");
+    let (_, rows) = report_view(&report, dir.path());
+    let (row, file, line) = rows
+        .iter()
+        .find(|(_, file, line)| *line > 1 && file.ends_with("profile.toml"))
+        .cloned()
+        .expect("a problem with a line");
+    let (workspace, cx) = workspace_with_files(&[(file.clone(), BROKEN.to_string())], cx).await;
+    let view = open_report(&workspace, "Definitions check", dir.path(), cx);
+    view.update_in(cx, |view, window, cx| {
+        view.put_cursor_on_row(row, window, cx);
+        view.jump(window, cx);
+    });
+    cx.run_until_parked();
+    let (opened, cursor_row) = workspace.update(cx, |workspace, cx| {
+        let editor = workspace
+            .active_item_as::<Editor>(cx)
+            .expect("the file is open");
+        editor.update(cx, |editor, cx| {
+            let snapshot = editor.display_snapshot(cx);
+            let head = editor
+                .selections
+                .newest::<language::Point>(&snapshot)
+                .head()
+                .row;
+            (editor.text(cx), head)
+        })
+    });
+    assert_eq!(opened, BROKEN);
+    assert_eq!(cursor_row as usize, line - 1);
+}
+
+#[gpui::test]
+async fn validate_and_check_definitions_show_the_same_report(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let master = dir.path().join("repository");
+    broken_definitions(&master);
+    let folders = Folders {
+        repository: master.clone(),
+        working_copies: Vec::new(),
+    };
+    // What `validate` checks: the parent of the checked `definitions/` folder.
+    let (_, definitions) = checked_folder(None, &folders, "definitions");
+    let validated = definitions.parent().unwrap().to_path_buf();
+    assert_eq!(validated, master);
+
+    let (workspace, cx) = workspace_with_files(&[], cx).await;
+    let validate = open_report(
+        &workspace,
+        "Project profile problems of master",
+        &validated,
+        cx,
+    );
+    let validate_text = validate.read_with(cx, |view, cx| view.text(cx));
+    let check = open_report(&workspace, "Definitions check", &master, cx);
+    let check_text = check.read_with(cx, |view, cx| view.text(cx));
+    assert!(
+        validate_text.contains("profiles/desk/profile.toml:"),
+        "{validate_text}"
+    );
+    assert_eq!(validate_text, check_text);
+}
+
+#[gpui::test]
+async fn a_clean_project_shows_the_clean_line(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let definitions = dir.path().join("definitions");
+    write(&definitions.join("lanes/lanes.toml"), LANES);
+    write(&definitions.join("profiles/desk/profile.toml"), ACTIVE);
+    write(
+        &definitions.join("project.toml"),
+        "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n",
+    );
+    write(
+        &definitions.join("task.toml"),
+        "schema = 1\nid = \"g1\"\ngoal = \"g1\"\nkind = \"other\"\ncreated = 2026-01-01T10:00:00Z\n",
+    );
+    let (workspace, cx) = workspace_with_files(&[], cx).await;
+    let view = open_report(&workspace, "Definitions check", dir.path(), cx);
+    let text = view.read_with(cx, |view, cx| view.text(cx));
+    assert!(text.ends_with("definitions are clean\n"), "{text}");
 }
