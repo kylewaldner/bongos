@@ -37,6 +37,11 @@ use gpui::BackgroundExecutor;
 use crate::connection::{ConnectionControl, forged_flip_reason};
 use crate::store::{RecordFile, RemoteStore, write_record_commit};
 
+/// The refusal of a flip's confirmation from a window an attached agent drives (or while agent
+/// input runs): only a person at a bongos window confirms a handoff.
+pub const CONFIRM_NEEDS_A_PERSON: &str =
+    "confirming a handoff needs a person at a bongos window; nothing was recorded";
+
 /// The "needs you" item of a forged flip: what the caller posts where a person sees it. This
 /// crate reaches no attention list of its own, so the item is offered as data.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -158,7 +163,11 @@ impl FlipDetector {
     /// since the adoption holds at the first unconfirmed change, so the handoff number is
     /// compared with the parent's. The ref is written outside the connection's
     /// write budget, since a forged flip stops the connection.
-    pub async fn confirm_flip(&self, _person: PersonAtKeyboard, commit: &str) -> Result<Adoption> {
+    pub async fn confirm_flip(&self, person: PersonAtKeyboard, commit: &str) -> Result<Adoption> {
+        // An attached agent's keys or clicks never confirm a handoff.
+        if person.is_refused() {
+            bail!(CONFIRM_NEEDS_A_PERSON);
+        }
         if self.forged().as_deref() != Some(commit) {
             bail!("main commit {commit} is not the forged flip that stops writes now");
         }

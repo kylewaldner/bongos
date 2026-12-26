@@ -4613,6 +4613,7 @@ name = "bongos_unattended"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "bongos_approvals",
  "bongos_checks",
  "bongos_checks_model",
  "bongos_engine_host",

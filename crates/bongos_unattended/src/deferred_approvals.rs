@@ -30,6 +30,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
+use bongos_approvals::window::ProcessKind;
 use bongos_project_repo::{
     AuthoritySystem, PeerIdentity, ProjectRepo, RecordWrite, SharedState, SharedWrites, StateError,
 };
@@ -544,20 +545,31 @@ fn engine_refusal(run: &str, run_dir: &Path, cx: &App) -> Option<String> {
 /// engine that holds the run releases it: this process's when it writes the run's project
 /// ([`Releaser::Window`]), else the peer engine host of the project, sent the person's name as
 /// `wait` `ReleaseDeferred` and believed there only from a verified window ([`Releaser::Peer`]).
+///
+/// An attachable app (one an agent may drive) and a refused marker release nothing, here or at a
+/// peer: the refusal ([`window_release_refusal`]) comes before anything is sent.
 fn release_from_window(
     run: &RunId,
     person: PersonAtKeyboard,
     cx: &mut App,
 ) -> Option<Task<Result<()>>> {
+    let attached = bongos_approvals::window::process_kind(cx) == ProcessKind::Attached;
+    let refused = window_release_refusal(attached, &person);
     let mut context = WorkContext::at_keyboard(person);
     let name = context.by.clone();
     if let Some(access) = peer_access_of(run, cx) {
+        if let Some(refused) = refused {
+            return Some(Task::ready(Err(anyhow!(refused))));
+        }
         return Some(release_at_peer(&access, run, &name, cx));
     }
     let prepared = match PreparedRelease::here(run, cx)? {
         Ok(prepared) => prepared,
         Err(refused) => return Some(Task::ready(Err(refused))),
     };
+    if let Some(refused) = refused {
+        return Some(Task::ready(Err(anyhow!(refused))));
+    }
     let person = context.take_attestation()?;
     let releaser = Releaser::Window {
         person,
@@ -565,6 +577,27 @@ fn release_from_window(
     };
     Some(prepared.release(releaser, name, cx))
 }
+
+/// What a window's release of a deferred approval is told when it may not release one: always
+/// in an attachable app (`attached`), whoever is at its keyboard, and for a refused marker (agent
+/// input, or a window an attached agent drives). `None` when the release may go on.
+pub fn window_release_refusal(attached: bool, person: &PersonAtKeyboard) -> Option<&'static str> {
+    if attached {
+        Some(RELEASE_NOT_IN_ATTACHABLE_APP)
+    } else if person.is_refused() {
+        Some(RELEASE_NEEDS_A_PERSON)
+    } else {
+        None
+    }
+}
+
+/// The refusal of a deferred approval's release in an app started attachable.
+pub const RELEASE_NOT_IN_ATTACHABLE_APP: &str = "an app started attachable never releases a \
+     deferred approval; release it from a bongos window started normally";
+
+/// The refusal of a deferred approval's release by an agent's input.
+pub const RELEASE_NEEDS_A_PERSON: &str = "releasing a deferred approval needs a person at a \
+     bongos window";
 
 /// The access of the engine host that holds `run`'s project when it is another process's (this
 /// window does not write the project), so a release made here would never reach the run.
