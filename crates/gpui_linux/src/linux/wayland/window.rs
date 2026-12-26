@@ -1435,6 +1435,10 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn capture_scene(&self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
+        self.borrow_mut().renderer.render_scene_to_image(scene)
+    }
+
     fn completed_frame(&self) {
         let mut state = self.borrow_mut();
 

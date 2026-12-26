@@ -541,7 +541,9 @@ impl Router {
     fn deliver_person(&self, line: &AlertLine, now: Timestamp) {
         let project = &self.config.project;
         if !self.seams.presence.client_attached(project) {
-            self.seams.desktop.notify("bongos", &line.text);
+            self.seams
+                .desktop
+                .notify(INBOX_KIND, &line.key, "bongos", &line.text);
         }
         let target = match &line.target {
             Target::Run(id) => format!("run:{id}"),

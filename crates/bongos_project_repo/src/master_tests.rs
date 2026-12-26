@@ -100,6 +100,65 @@ fn an_outside_commit_is_checked_kept_out_until_approved_and_its_adoption_runs_th
     );
 }
 
+/// A marker built while agent input ran approves no outside change: nothing is adopted, signed
+/// or run, and a marker that is not refused then approves it.
+#[test]
+fn a_refused_marker_approves_no_outside_change() {
+    let root = TempDir::new().unwrap();
+    let hook = CountingHook::new("counting-hook", false);
+    let (repo, _) = landed_project(&root, &CountingHook::registry(&hook));
+    let before = verified(&repo).unwrap();
+    let calls = hook.call_count();
+    let outside = outside_document(&repo, "note.md", "an edit made with git");
+    assert!(matches!(
+        block_on(repo.check_master()).unwrap(),
+        MasterStatus::Outside(_)
+    ));
+
+    let error =
+        block_on(repo.approve_outside(PersonAtKeyboard::for_test_refused(), start())).unwrap_err();
+    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert_eq!(verified(&repo).as_deref(), Some(before.as_str()));
+    assert_eq!(hook.call_count(), calls);
+    assert_eq!(repo.outside_change().unwrap().unwrap().commit, outside);
+    assert!(repo.landing_holder().is_none());
+
+    let adopted = block_on(repo.approve_outside(PersonAtKeyboard::for_test(), start())).unwrap();
+    assert_eq!(adopted, outside);
+}
+
+/// A marker built while agent input ran resolves no split: master stays split and nothing is
+/// merged; a marker that is not refused then resolves it.
+#[test]
+fn a_refused_marker_resolves_no_split() {
+    let root = TempDir::new().unwrap();
+    let (repo, remote) = landed_project(&root, &StateApplyHooks::new());
+    let (_old, new, outside) = split_by_outside_commit(&repo, &remote);
+    let split = repo.split_master().unwrap().unwrap();
+
+    let error = block_on(repo.resolve_split(
+        SplitResolution::KeepBongos,
+        PersonAtKeyboard::for_test_refused(),
+        start(),
+    ))
+    .unwrap_err();
+    assert_eq!(error.to_string(), crate::approval::NEEDS_A_WINDOW);
+    assert_eq!(
+        repo.split_master().unwrap().unwrap().change_id,
+        split.change_id
+    );
+    assert_eq!(main_commit(&repo), outside);
+    assert_eq!(verified(&repo).as_deref(), Some(new.as_str()));
+
+    let resolved = block_on(repo.resolve_split(
+        SplitResolution::KeepBongos,
+        PersonAtKeyboard::for_test(),
+        start(),
+    ))
+    .unwrap();
+    assert_eq!(resolved.outside, outside);
+}
+
 #[test]
 fn an_outside_commit_that_fails_the_checks_cannot_be_approved() {
     let root = TempDir::new().unwrap();
