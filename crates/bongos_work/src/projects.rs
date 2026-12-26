@@ -89,8 +89,12 @@ fn ask_rest(
 
 fn new_project(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     new_project_then(
-        Box::new(|project, workspace, _, cx| {
-            if ProjectRepositorySettings::get_global(cx).enabled {
+        Box::new(|project, _, window, cx| {
+            // The project view, when installed, shows the project that was made.
+            if let Some(land) = crate::focus::project_landing(cx) {
+                let workspace = cx.entity();
+                window.defer(cx, move |window, cx| land(&project.slug, &workspace, window, cx));
+            } else if ProjectRepositorySettings::get_global(cx).enabled {
                 show_toast(workspace, format!("Created project {}", project.title), cx);
             }
         }),
