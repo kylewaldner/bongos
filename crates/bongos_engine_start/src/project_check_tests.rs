@@ -18,11 +18,11 @@ use bongos_work::oneoffs_engine::load_location;
 use bongos_work::{OpenCheck, ProjectOpenCheck};
 use futures::executor::block_on;
 use gpui::{App, TestAppContext};
-use settings::SettingsStore;
+use settings::{Settings as _, SettingsStore};
 use tempfile::TempDir;
 
 use crate::engine_host::apply_user_settings;
-use crate::project_check::{COMMAND, init, open_check, refusal};
+use crate::project_check::{COMMAND, ProjectCheckSettings, init, open_check, refusal};
 
 const TASK: &str = "schema = 1\nid = \"g1\"\ngoal = \"g1\"\nkind = \"other\"\n\
                     created = 2026-01-01T10:00:00Z\n";
@@ -161,8 +161,8 @@ fn check_of(cx: &mut TestAppContext) -> Option<OpenCheck> {
 fn with_the_setting_off_a_project_opens_as_it_always_did(cx: &mut TestAppContext) {
     let root = TempDir::new().expect("a temporary directory");
     let location = flawed(root.path());
-    cx.update(|cx| started("{}", cx));
-    // Off is the default: no check is installed, so an open reads nothing for it.
+    cx.update(|cx| started(OFF, cx));
+    // Off installs no check, so an open reads nothing for it.
     assert!(check_of(cx).is_none());
     assert_eq!(opened(&location, check_of(cx)), Ok(()));
 
@@ -177,6 +177,13 @@ fn with_the_setting_off_a_project_opens_as_it_always_did(cx: &mut TestAppContext
     let flag = Arc::new(AtomicBool::new(false));
     let files = files_of(&[("lanes/lanes.toml", lanes_with_a_problem())]);
     assert_eq!(open_check(flag)(&files), Ok(()));
+}
+
+#[gpui::test]
+fn refuse_at_start_is_true_by_default(cx: &mut TestAppContext) {
+    cx.update(|cx| started("{}", cx));
+    assert!(cx.update(|cx| ProjectCheckSettings::get_global(cx).refuse_at_start));
+    assert!(check_of(cx).is_some());
 }
 
 #[test]
