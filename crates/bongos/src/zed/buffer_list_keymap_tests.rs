@@ -28,6 +28,7 @@ const KEYS: &[(&str, &str)] = &[
     ("f s", "buffer_list::CycleShown"),
     ("F", "buffer_list::ClearFilters"),
     ("/", "buffer_list::Narrow"),
+    ("q", "buffer_list::Bury"),
 ];
 
 /// What the focus is in while the narrowing prompt is open: the minibuffer's input, not the list.

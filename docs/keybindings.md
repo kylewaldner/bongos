@@ -471,6 +471,7 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `BufferList` | `n` | `buffer_list::Next` |
 | `BufferList` | `o` | `buffer_list::VisitOtherWindow` |
 | `BufferList` | `p` | `buffer_list::Previous` |
+| `BufferList` | `q` | `buffer_list::Bury` |
 | `BufferList` | `s` | `buffer_list::MarkSave` |
 | `BufferList` | `tab` | `buffer_list::ToggleFold` |
 | `BufferList` | `u` | `buffer_list::Unmark` |

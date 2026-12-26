@@ -222,6 +222,7 @@
       "f s": "buffer_list::CycleShown",
       "F": "buffer_list::ClearFilters",
       "/": "buffer_list::Narrow",
+      "q": "buffer_list::Bury",
     },
   },
   {
