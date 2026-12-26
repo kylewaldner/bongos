@@ -85,6 +85,8 @@ pub use group_branch_commands::{
 pub use links::blockers_message;
 pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
+#[cfg(feature = "test-support")]
+pub use modals::{answer_pick, open_pick};
 pub use oneoffs::{ensure_oneoffs_project_headless, oneoffs_project_top};
 pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
 pub use overview::{
@@ -103,6 +105,9 @@ pub use projects::{
     named_repositories, open_created_project,
 };
 pub use projects::{ProjectRef, create_quick, new_project_then};
+pub use projects::{
+    attach_repository, detach_confirm_text, detach_repository, repository_task_counts,
+};
 pub use rebase::RebaseState;
 pub use ref_watch::{REF_WATCH_LATENCY, SLOW_POLL_INTERVAL};
 pub use registry::{
@@ -111,7 +116,9 @@ pub use registry::{
     NeedsYouRegistry, NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart,
     observe_view_opened, register_project_repo, register_project_repo_following,
 };
-pub use repositories::{default_kind, find_repository, merge_is_ship, resolve_repository};
+pub use repositories::{
+    add_repository_then, default_kind, find_repository, merge_is_ship, resolve_repository,
+};
 #[cfg(test)]
 pub(crate) use root_engine::GlobalWorkStore;
 pub use root_engine::{WorkDirs, central_worktrees_dir};

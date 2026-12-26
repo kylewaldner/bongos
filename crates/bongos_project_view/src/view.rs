@@ -3,14 +3,20 @@
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use anyhow::Result;
 use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
-use bongos_project_view_model::{ViewKind, no_repositories_text, no_tasks_lines};
+use bongos_project_view_model::{
+    Head, Problem, RepositoryRow, RowKind, ViewKind, no_tasks_lines, repository_rows,
+};
 use bongos_work::graph::{Key, activate_task, render_line};
-use bongos_work::{project, set_task_at_point_provider, task_at_point};
+use bongos_work::{
+    RepositorySource, WorkStore, add_repository_then, attach_repository, detach_repository, pick,
+    project, set_task_at_point_provider, task_at_point,
+};
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     Global, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
@@ -152,6 +158,15 @@ pub struct ProjectView {
     selected: Option<String>,
     /// How many rows the last draw laid out.
     rendered_rows: Rc<Cell<usize>>,
+    /// The rows of the last completed probe of the repositories; `None` before the first.
+    repo_rows: Option<Vec<RepositoryRow>>,
+    repo_selected: usize,
+    /// The probe in flight; replacing it drops a stale one.
+    repo_probe: Task<()>,
+    /// The model's rebuild count when the last probe started.
+    probed: Option<usize>,
+    /// Whether the repositories view was the active one when the model last changed.
+    was_repositories: bool,
 }
 
 impl ProjectView {
@@ -161,15 +176,145 @@ impl ProjectView {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        Self {
+        cx.observe(&model, |this, _, cx| {
+            this.model_changed(cx);
+            cx.notify();
+        })
+        .detach();
+        let mut this = Self {
             model,
             workspace,
             focus_handle: cx.focus_handle(),
             scroll: UniformListScrollHandle::new(),
             selected: None,
             rendered_rows: Rc::new(Cell::new(0)),
+            repo_rows: None,
+            repo_selected: 0,
+            repo_probe: Task::ready(()),
+            probed: None,
+            was_repositories: false,
+        };
+        this.model_changed(cx);
+        this
+    }
+
+    /// Probes the repositories once per snapshot change of the project and when the view is
+    /// shown.
+    fn model_changed(&mut self, cx: &mut Context<Self>) {
+        let (active, rebuilds) = {
+            let model = self.model.read(cx);
+            (
+                model.active() == ViewKind::Repositories,
+                model.rebuild_count(),
+            )
+        };
+        if active && (!self.was_repositories || self.probed != Some(rebuilds)) {
+            self.probe(rebuilds, cx);
         }
+        self.was_repositories = active;
+    }
+
+    /// Reads the paths and heads of the project's repositories on the background executor.
+    fn probe(&mut self, rebuilds: usize, cx: &mut Context<Self>) {
+        self.probed = Some(rebuilds);
+        let slug = self.model.read(cx).slug().to_string();
+        let tree = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot());
+        let project = tree
+            .as_ref()
+            .and_then(|tree| tree.projects.iter().find(|project| project.slug == slug))
+            .cloned();
+        let (Some(tree), Some(project)) = (tree, project) else {
+            self.repo_rows = Some(Vec::new());
+            self.repo_probe = Task::ready(());
+            return;
+        };
+        let known: Vec<(String, PathBuf)> = RepositorySource::all(cx)
+            .iter()
+            .filter(|repository| repository.has_path())
+            .map(|repository| (repository.name.clone(), expand_home(&repository.path)))
+            .collect();
+        self.repo_probe = cx.spawn(async move |this, cx| {
+            let rows = cx
+                .background_spawn(async move {
+                    repository_rows(&project, &tree, &[], &|name| {
+                        known
+                            .iter()
+                            .find(|(known, _)| known == name)
+                            .map(|(_, path)| path.clone())
+                    })
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                this.repo_rows = Some(rows);
+                cx.notify();
+            })
+            .ok();
+        });
+    }
+
+    /// The name of the repository row at point.
+    fn selected_repository(&self) -> Option<String> {
+        let rows = self.repo_rows.as_ref()?;
+        let row = rows.get(self.repo_selected.min(rows.len().saturating_sub(1)))?;
+        row.name.clone()
+    }
+
+    pub(crate) fn add_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let slug = self.model.read(cx).slug().to_string();
+        let attached = self.model.read(cx).repositories().to_vec();
+        let mut names: Vec<String> = RepositorySource::all(cx)
+            .iter()
+            .map(|repository| repository.name.clone())
+            .filter(|name| !attached.contains(name))
+            .collect();
+        let count = names.len();
+        names.push(ADD_NEW.to_string());
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                let choices = names.clone();
+                pick(
+                    workspace,
+                    "Add which repository?",
+                    choices,
+                    0,
+                    Box::new(move |index, workspace, window, cx| {
+                        if index < count {
+                            attach_repository(workspace, slug, names[index].clone(), window, cx);
+                        } else {
+                            add_repository_then(
+                                workspace,
+                                Some(Box::new(move |name, workspace, window, cx| {
+                                    attach_repository(workspace, slug, name, window, cx)
+                                })),
+                                window,
+                                cx,
+                            );
+                        }
+                    }),
+                    window,
+                    cx,
+                )
+            });
+        });
+    }
+
+    pub(crate) fn remove_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).active() != ViewKind::Repositories {
+            return;
+        }
+        let (Some(name), Some(workspace)) = (self.selected_repository(), self.workspace.upgrade())
+        else {
+            return;
+        };
+        let slug = self.model.read(cx).slug().to_string();
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                detach_repository(workspace, slug, name, window, cx)
+            });
+        });
     }
 
     /// The model every view of this project shares.
@@ -208,7 +353,7 @@ impl ProjectView {
                 .collect::<Vec<_>>()
                 .join(" "),
         );
-        lines.extend(content_text(model));
+        lines.extend(content_text(model, self.repo_rows.as_deref()));
         lines.join("\n")
     }
 
@@ -230,6 +375,19 @@ impl ProjectView {
     }
 
     fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+        if self.model.read(cx).active() == ViewKind::Repositories {
+            let last = self
+                .repo_rows
+                .as_ref()
+                .map_or(0, |rows| rows.len().saturating_sub(1));
+            self.repo_selected = if forward {
+                (self.repo_selected + 1).min(last)
+            } else {
+                self.repo_selected.saturating_sub(1)
+            };
+            cx.notify();
+            return;
+        }
         let Some(current) = self.selected_task(cx) else {
             return;
         };
@@ -257,6 +415,10 @@ impl ProjectView {
     }
 
     fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // On a repository row RET does nothing yet.
+        if self.model.read(cx).active() == ViewKind::Repositories {
+            return;
+        }
         let Some(id) = self.selected_task(cx) else {
             return;
         };
@@ -351,7 +513,7 @@ fn empty_lines(name: &str) -> gpui::AnyElement {
         .into_any_element()
 }
 
-fn content_text(model: &ProjectViewModel) -> Vec<String> {
+fn content_text(model: &ProjectViewModel, repo_rows: Option<&[RepositoryRow]>) -> Vec<String> {
     if !model.exists() {
         return vec![NO_PROJECT.to_string()];
     }
@@ -369,11 +531,115 @@ fn content_text(model: &ProjectViewModel) -> Vec<String> {
             .map(|line| line.text.clone())
             .collect(),
         ViewKind::Notes => vec![NO_NOTES.to_string()],
-        ViewKind::Repositories if model.repositories().is_empty() => {
-            vec![no_repositories_text().to_string()]
-        }
-        ViewKind::Repositories => model.repositories().to_vec(),
+        ViewKind::Repositories => match repo_rows {
+            None => vec![CHECKING.to_string()],
+            Some(rows) => rows.iter().map(row_text).collect(),
+        },
     }
+}
+
+const CHECKING: &str = "checking...";
+const ADD_NEW: &str = "Add a new repository...";
+const FIX_IN_SETTINGS: &str = "fix it in Settings > Work > Repositories";
+
+/// `path` with a leading `~` taken as the home directory.
+fn expand_home(path: &str) -> PathBuf {
+    let path = path.trim();
+    match path.strip_prefix('~') {
+        Some("") => util::paths::home_dir().clone(),
+        Some(rest) if rest.starts_with('/') => {
+            util::paths::home_dir().join(rest.trim_start_matches('/'))
+        }
+        _ => PathBuf::from(path),
+    }
+}
+
+/// The text of a problem row, `None` for a good one.
+fn problem_text(name: &str, path: Option<&Path>, problem: Problem) -> Option<String> {
+    let shown = path
+        .map(|path| path.display().to_string())
+        .unwrap_or_default();
+    match problem {
+        Problem::Ok => None,
+        Problem::NoPath => Some(format!("no path is known for {name}; {FIX_IN_SETTINGS}")),
+        Problem::Missing => Some(format!("path {shown} is missing; {FIX_IN_SETTINGS}")),
+        Problem::NotGit => Some(format!("{shown} is not a git repository")),
+    }
+}
+
+/// The columns of a row: name, path, branch, worktree count, then the problem when there is one.
+fn row_columns(row: &RepositoryRow) -> Vec<String> {
+    if let Some(text) = row.no_repository_text() {
+        return vec![text.to_string()];
+    }
+    let name = row.name.clone().unwrap_or_default();
+    let mut columns = vec![name.clone()];
+    if let Some(path) = &row.path {
+        columns.push(path.display().to_string());
+    }
+    match &row.head {
+        Head::Branch(branch) => columns.push(branch.clone()),
+        Head::Detached(sha) => columns.push(format!("detached {sha}")),
+        Head::Unknown => {}
+    }
+    columns.push(match row.worktrees {
+        1 => "1 worktree".to_string(),
+        count => format!("{count} worktrees"),
+    });
+    columns.extend(problem_text(&name, row.path.as_deref(), row.problem));
+    columns
+}
+
+fn row_text(row: &RepositoryRow) -> String {
+    row_columns(row).join("  ")
+}
+
+/// The repositories view: one row each, the one at point highlighted.
+fn repositories_content(
+    rows: Option<&[RepositoryRow]>,
+    selected: usize,
+    cx: &App,
+) -> gpui::AnyElement {
+    let Some(rows) = rows else {
+        return Label::new(CHECKING).color(Color::Muted).into_any_element();
+    };
+    let selected = selected.min(rows.len().saturating_sub(1));
+    v_flex()
+        .children(rows.iter().enumerate().map(|(index, row)| {
+            if row.kind == RowKind::NoRepository {
+                return h_flex()
+                    .px_2()
+                    .child(Label::new(row_text(row)).color(Color::Muted))
+                    .into_any_element();
+            }
+            let columns = row_columns(row);
+            let problem = problem_text(
+                row.name.as_deref().unwrap_or_default(),
+                row.path.as_deref(),
+                row.problem,
+            );
+            let (shown, problem) = match problem {
+                Some(_) => (&columns[..columns.len() - 1], columns.last()),
+                None => (&columns[..], None),
+            };
+            h_flex()
+                .px_2()
+                .gap_3()
+                .when(index == selected, |this| {
+                    this.bg(cx.theme().colors().element_selected)
+                })
+                .children(shown.iter().enumerate().map(|(column, text)| {
+                    let label = Label::new(text.clone());
+                    if column == 0 {
+                        label
+                    } else {
+                        label.color(Color::Muted)
+                    }
+                }))
+                .children(problem.map(|text| Label::new(text.clone()).color(Color::Warning)))
+                .into_any_element()
+        }))
+        .into_any_element()
 }
 
 const NO_PROJECT: &str = "This project no longer exists";
@@ -400,21 +666,7 @@ impl Render for ProjectView {
                 ViewKind::Graph => self.graph(cx),
                 ViewKind::Notes => Label::new(NO_NOTES).color(Color::Muted).into_any_element(),
                 ViewKind::Repositories => {
-                    let model = self.model.read(cx);
-                    if model.repositories().is_empty() {
-                        Label::new(no_repositories_text())
-                            .color(Color::Muted)
-                            .into_any_element()
-                    } else {
-                        v_flex()
-                            .children(
-                                model
-                                    .repositories()
-                                    .iter()
-                                    .map(|name| Label::new(name.clone())),
-                            )
-                            .into_any_element()
-                    }
+                    repositories_content(self.repo_rows.as_deref(), self.repo_selected, cx)
                 }
             }
         };
@@ -432,10 +684,14 @@ impl Render for ProjectView {
             .on_action(cx.listener(|this, _: &Activate, window, cx| this.activate(window, cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(false, cx)))
-            // These do nothing yet: handlers arrive with the notes and repositories views.
+            // Does nothing yet: its handler arrives with the notes view.
             .on_action(cx.listener(|_, _: &NewNote, _, _| {}))
-            .on_action(cx.listener(|_, _: &AddRepository, _, _| {}))
-            .on_action(cx.listener(|_, _: &RemoveRepository, _, _| {}))
+            .on_action(
+                cx.listener(|this, _: &AddRepository, window, cx| this.add_repository(window, cx)),
+            )
+            .on_action(cx.listener(|this, _: &RemoveRepository, window, cx| {
+                this.remove_repository(window, cx)
+            }))
             .child(self.heading(cx))
             .child(gpui::div().flex_1().min_h_0().child(content));
         #[cfg(debug_assertions)]
