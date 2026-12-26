@@ -498,6 +498,40 @@ async fn isearch_repeats_move_to_the_next_and_previous_match(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn isearch_counts_seventeen_matches_through_the_backend_scan(cx: &mut TestAppContext) {
+    let text = "x\n".repeat(17);
+    let (workspace, editor, mut cx) = workspace_text(&text, false, cx).await;
+    let cx = &mut cx;
+    set_selections(&editor, vec![0..0], cx);
+
+    start(Forward, &workspace, cx);
+    type_slowly("x", cx);
+    keys("ctrl-s", cx);
+    keys("ctrl-s", cx);
+    assert_eq!(cursor(&editor, cx), 5, "the end of the third match");
+    assert_eq!(status(&workspace, cx), "3/17");
+
+    // The count is the backend's scan of the whole text.
+    let snapshot = editor.read_with(cx, |editor, cx| editor.buffer().read(cx).snapshot(cx));
+    let mut spec = bongos_isearch_model::SearchSpec::new(false);
+    spec.string = "x".to_string();
+    let query = bongos_search_backend::QueryCache::new()
+        .query(&spec)
+        .expect("valid pattern");
+    let matches = bongos_search_backend::scan(
+        &snapshot,
+        &query,
+        MultiBufferOffset(0)..snapshot.len(),
+        Some(bongos_isearch_model::COUNT_CAP),
+        &bongos_search_backend::Cancel::new(),
+    )
+    .expect("not canceled");
+    assert_eq!(matches.ranges.len(), 17);
+    assert_eq!(matches.index_of(MultiBufferOffset(4)), Some(2));
+    keys("ctrl-g", cx);
+}
+
+#[gpui::test]
 async fn isearch_fails_wraps_and_overwraps(cx: &mut TestAppContext) {
     let (workspace, editor, mut cx) = workspace_text(XS, false, cx).await;
     let cx = &mut cx;

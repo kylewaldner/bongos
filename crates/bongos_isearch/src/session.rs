@@ -48,11 +48,13 @@ use crate::actions::{
 };
 use crate::commands;
 use crate::display::{self, Display};
-use crate::engine::{Cancel, Count, Engine, FindOutcome, InvalidPattern, count, find_outcome};
 use crate::intercept;
 use crate::occur;
 use crate::seams::{
     QueryReplaceSeed, SearchRequest, hand_over, push_origin, query_replace_starter,
+};
+use bongos_search_backend::{
+    Cancel, FindOutcome, InvalidPattern, Matches, QueryCache as Engine, find, scan,
 };
 
 /// The name the session is routed by (`minibuffer.enabled_for`).
@@ -112,7 +114,7 @@ struct Find {
 /// The count of the matches of one compiled pattern, running or done.
 struct Counting {
     key: Compiled,
-    result: Option<Count>,
+    result: Option<Matches>,
     cancel: Cancel,
     _task: Task<()>,
 }
@@ -614,7 +616,7 @@ pub(crate) fn run(
     let search = cx.background_spawn({
         let cancel = cancel.clone();
         async move {
-            find_outcome(
+            find(
                 &snapshot,
                 &query,
                 MultiBufferOffset(from),
@@ -698,7 +700,15 @@ fn start_count(
     let cancel = Cancel::new();
     let counted = cx.background_spawn({
         let cancel = cancel.clone();
-        async move { count(&snapshot, &query, COUNT_CAP, &cancel) }
+        async move {
+            scan(
+                &snapshot,
+                &query,
+                MultiBufferOffset(0)..snapshot.len(),
+                Some(COUNT_CAP),
+                &cancel,
+            )
+        }
     });
     let weak = Rc::downgrade(state);
     let handle = handle.clone();
@@ -964,7 +974,7 @@ fn status_text(state: &SessionState) -> String {
     let index = count
         .index_of(MultiBufferOffset(found.start))
         .map(|index| index + 1);
-    counter(index, count.starts.len(), count.capped)
+    counter(index, count.ranges.len(), count.capped)
 }
 
 /// The find has run for about a frame: the status says it is still running.

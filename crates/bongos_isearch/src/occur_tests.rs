@@ -124,6 +124,42 @@ async fn occur_lists_non_adjacent_lines_one_excerpt_each(cx: &mut TestAppContext
 }
 
 #[gpui::test]
+async fn occur_lists_every_matching_line_through_scan(cx: &mut TestAppContext) {
+    let source = lines(200, &[3, 10, 11, 50, 120, 199]);
+    let (_workspace, editor, mut cx) = occur_for(&source, cx).await;
+    let cx = &mut cx;
+    let snapshot = editor.read_with(cx, |editor, cx| editor.buffer().read(cx).snapshot(cx));
+    let mut spec = bongos_isearch_model::SearchSpec::new(false);
+    spec.string = "needle".to_string();
+    let query = build_query(&bongos_isearch_model::compile(&spec)).unwrap();
+
+    let matches = bongos_search_backend::scan(
+        &snapshot,
+        &query,
+        multi_buffer::MultiBufferOffset(0)..snapshot.len(),
+        None,
+        &bongos_search_backend::Cancel::new(),
+    )
+    .expect("not canceled");
+    let expected: Vec<u32> = matches
+        .ranges
+        .iter()
+        .map(|range| snapshot.offset_to_point(range.start).row)
+        .collect();
+    assert_eq!(expected, [2, 9, 10, 49, 119, 198]);
+
+    let found = group(&snapshot, &query);
+    assert!(!found.capped);
+    assert_eq!(found.len(), expected.len());
+    let listed: Vec<u32> = found
+        .buffers
+        .iter()
+        .flat_map(|(_, rows)| rows.iter().copied())
+        .collect();
+    assert_eq!(listed, expected);
+}
+
+#[gpui::test]
 async fn occur_merges_adjacent_lines_into_one_excerpt(cx: &mut TestAppContext) {
     let source = lines(200, &[30, 31, 90]);
     let (workspace, editor, mut cx) = occur_for(&source, cx).await;
