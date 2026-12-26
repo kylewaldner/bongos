@@ -215,6 +215,9 @@ impl<D: PickerDelegate> Picker<D> {
     /// (`3/417`), or `None` when `minibuffer.show_count` is off.
     pub(crate) fn minibuffer_count(&self, cx: &App) -> Option<String> {
         let (_, show_count) = Self::minibuffer_display(cx);
+        if !self.delegate.minibuffer_shows_count() {
+            return None;
+        }
         let matches = self.delegate.match_count();
         let position = if matches == 0 {
             0
