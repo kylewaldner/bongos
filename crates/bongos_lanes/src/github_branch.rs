@@ -48,8 +48,10 @@ use bongos_workflow::detached::{
     DetachedClock, DetachedHost, DetachedNode, DetachedOutcome, SystemClock, deadline_for,
     poll_until, read_definition_dir,
 };
+use bongos_workflow::branch_files::collect;
 use bongos_workflow::worktrees::Git;
 use bongos_workflow::{RunFacts, WorkflowEngine, WorkflowsSettings};
+use bongos_workflow_model::branch_files::FileDecl;
 use bongos_workflow_model::definition::{CHECKS_PROGRAM, NodeKind};
 use bongos_workflow_model::inputs::{Input, InputValue};
 use bongos_workflow_model::state_doc::FrozenBranch;
@@ -496,6 +498,13 @@ fn kind_of(definition: &Definition, node: &str) -> Option<BranchKind> {
     })
 }
 
+/// The files the node `node` of `definition` declares; none when it has no such node.
+fn declared_files<'a>(definition: &'a Definition, node: &str) -> &'a [FileDecl] {
+    definition
+        .node(node)
+        .map_or(&[][..], |node| node.files.as_slice())
+}
+
 /// Whether index `index` of `request` may run an agent node, so the job waits for the agent's
 /// health: yes unless its node is known to be a program or checks node.
 fn runs_agent(request: &FanRequest, index: u32, definition: &Definition) -> bool {
@@ -731,6 +740,7 @@ impl BranchHost for HostBranch {
         if let Err(reason) = fresh_work_dir(&git, &repository, &work_dir, &run.branch) {
             return NodeOutcome::Unavailable(reason);
         }
+        let tree = work_dir.join("tree");
         let node = detached_node(
             definition,
             run,
@@ -742,17 +752,43 @@ impl BranchHost for HostBranch {
         );
         match self.engine.run_detached_node(node) {
             DetachedOutcome::Unavailable { reason } => NodeOutcome::Unavailable(reason),
-            DetachedOutcome::Finished(done) => NodeOutcome::Finished {
-                result: done.result,
-                failure: done.failure.map(|failure| Failure {
+            DetachedOutcome::Finished(done) => {
+                let mut failure = done.failure.map(|failure| Failure {
                     reason: failure.reason.label().to_string(),
                     detail: failure.detail,
-                }),
-                cost_usd: done.cost_usd,
-                elapsed_ms: done.elapsed_ms,
-                branch_tip: done.branch_tip.map(|tip| tip.trim().to_string()),
-                bundle: done.bundle,
-            },
+                });
+                let mut files = Vec::new();
+                if failure.is_none() {
+                    let decls = declared_files(&definition.definition, &run.node);
+                    if !decls.is_empty() {
+                        match collect(&tree, decls) {
+                            Ok(collected) => files = collected,
+                            Err(detail) => {
+                                failure = Some(Failure {
+                                    reason: FailureReason::OutputFileInvalid.label().to_string(),
+                                    detail: format!("{}: {detail}", run.node),
+                                });
+                            }
+                        }
+                    }
+                }
+                NodeOutcome::Finished {
+                    result: done.result,
+                    failure,
+                    cost_usd: done.cost_usd,
+                    elapsed_ms: done.elapsed_ms,
+                    branch_tip: done.branch_tip.map(|tip| tip.trim().to_string()),
+                    bundle: done.bundle,
+                    files,
+                }
+            }
+        }
+    }
+
+    fn file_decls(&self, node: &str) -> Vec<FileDecl> {
+        match &self.definition {
+            Ok(definition) => declared_files(&definition.definition, node).to_vec(),
+            Err(_) => Vec::new(),
         }
     }
 
