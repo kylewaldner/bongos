@@ -1776,8 +1776,8 @@ fn generate_commands(_: &App) -> Vec<VimCommand> {
         VimCommand::str(("L", "explore"), "project_tree::Show"),
         VimCommand::str(("S", "explore"), "project_tree::Show"),
         VimCommand::str(("Ve", "xplore"), "project_tree::Show"),
-        VimCommand::str(("te", "rm"), "workspace::NewTerminal"),
-        VimCommand::str(("T", "erm"), "workspace::NewTerminal"),
+        VimCommand::str(("te", "rm"), "terminal::Open"),
+        VimCommand::str(("T", "erm"), "terminal::Open"),
         VimCommand::str(("G", "it"), "git::ShowPanel"),
         VimCommand::str(("D", "ebug"), "debugger::Show"),
         VimCommand::new(("noh", "lsearch"), search::buffer_search::Dismiss),
@@ -2644,7 +2644,11 @@ impl ShellExec {
 
 #[cfg(test)]
 mod test {
-    use std::path::{Path, PathBuf};
+    use std::{
+        cell::Cell,
+        path::{Path, PathBuf},
+        rc::Rc,
+    };
 
     use crate::{
         VimAddon,
@@ -3710,29 +3714,31 @@ mod test {
         assert_eq!(name, Some("tab_switcher::Toggle"));
     }
 
+    // `bongos_terminal` sits above this crate, so the test names the action the way the command
+    // does and counts what it dispatches.
+    mod terminal_actions {
+        gpui::actions!(terminal, [Open]);
+    }
+
     #[gpui::test]
-    async fn test_colon_term_opens_a_terminal_buffer(cx: &mut TestAppContext) {
-        VimTestContext::init(cx);
-        cx.update(|cx| {
-            bongos_buffers_core::init(cx);
-            terminal_view::init(cx);
-            terminal_view::terminals::use_display_only_terminals(cx);
-        });
+    async fn test_colon_term_dispatches_terminal_open(cx: &mut TestAppContext) {
         let mut cx = VimTestContext::new(cx, true).await;
+        let opened = Rc::new(Cell::new(0));
+        cx.workspace(|workspace, _, cx| {
+            let opened = opened.clone();
+            workspace.register_action(move |_, _: &terminal_actions::Open, _, _| {
+                opened.set(opened.get() + 1);
+            });
+            cx.notify();
+        });
 
         cx.simulate_keystrokes(": t e r m enter");
         cx.run_until_parked();
+        assert_eq!(opened.get(), 1, "`:term` opens one terminal");
 
-        let rows = cx.update(|_, cx| bongos_buffers_core::live::list(cx));
-        let terminals: Vec<_> = rows.iter().filter(|row| row.kind == "terminal").collect();
-        assert_eq!(terminals.len(), 1, "`:term` opens one terminal buffer");
-        let shown = cx.workspace(|workspace, _, cx| {
-            workspace
-                .active_item(cx)
-                .and_then(|item| item.downcast::<terminal_view::TerminalView>())
-                .is_some()
-        });
-        assert!(shown, "the terminal buffer is shown in the active pane");
+        cx.simulate_keystrokes(": T e r m enter");
+        cx.run_until_parked();
+        assert_eq!(opened.get(), 2, "`:Term` opens one terminal");
     }
 
     #[gpui::test]

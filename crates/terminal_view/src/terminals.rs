@@ -1,4 +1,4 @@
-//! The terminals of a workspace: the active terminal view, task spawning and the terminal toggle.
+//! The terminals of a workspace: the active terminal view and task spawning.
 //! Terminal buffers serve them all; a workspace has no terminal panel.
 
 use std::{path::PathBuf, process::ExitStatus, rc::Rc};
@@ -19,7 +19,7 @@ use crate::{
     buffer::{self, TerminalBuffer},
 };
 
-/// Sets the task spawner of every workspace, registers the terminal commands, and makes any
+/// Sets the task spawner of every workspace, and makes any
 /// terminal view a center pane gets a terminal buffer.
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(
@@ -28,21 +28,6 @@ pub(crate) fn init(cx: &mut App) {
                 return;
             };
             set_task_spawner(workspace);
-            workspace.register_action(|workspace, action: &workspace::NewTerminal, window, cx| {
-                buffer::open_terminal_buffer(workspace, action.local, window, cx);
-            });
-            workspace.register_action(|workspace, action: &workspace::OpenTerminal, window, cx| {
-                buffer::open_terminal_buffer_in(
-                    workspace,
-                    action.local,
-                    Some(action.working_directory.clone()),
-                    window,
-                    cx,
-                );
-            });
-            workspace.register_action(|workspace, _: &crate::Toggle, window, cx| {
-                show_or_open(workspace, window, cx);
-            });
             let entity = cx.entity();
             cx.subscribe_in(&entity, window, |workspace, entity, event, window, cx| {
                 if let workspace::Event::ItemAdded { item } = event {
@@ -81,31 +66,6 @@ pub fn terminal_views(workspace: &Workspace, cx: &App) -> Vec<Entity<TerminalVie
 /// Whether `workspace`'s project can run terminals.
 pub fn is_enabled_in_workspace(workspace: &Workspace, cx: &App) -> bool {
     workspace.project().read(cx).supports_terminal(cx)
-}
-
-/// Shows the most recent terminal buffer of the project, opening a new one when there is none.
-fn show_or_open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let project = workspace.project().entity_id();
-    let registry = LiveBuffers::global(cx);
-    let recent = live::list(cx)
-        .into_iter()
-        .filter(|row| row.kind == "terminal")
-        .find(|row| {
-            registry
-                .as_ref()
-                .and_then(|registry| registry.read(cx).project(row.id))
-                .is_some_and(|buffer_project| buffer_project.entity_id() == project)
-        });
-    match recent {
-        Some(row) => {
-            let workspace_entity = cx.entity();
-            let pane = workspace.active_pane().clone();
-            window.defer(cx, move |window, cx| {
-                live::show(row.id, &workspace_entity, &pane, window, cx)
-            });
-        }
-        None => buffer::open_terminal_buffer(workspace, false, window, cx),
-    }
 }
 
 /// The terminal buffer holding `terminal`, when one does.
