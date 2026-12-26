@@ -72,6 +72,8 @@ pub struct WorkflowsSettings {
     /// `workflows.fan_beside`: whether a spread fan-out may name side nodes that run beside its
     /// branches (default true).
     pub fan_beside: bool,
+    /// `workflows.branch_files`: whether a node may declare `files` (default true).
+    pub branch_files: bool,
 }
 
 /// The default of `workflows.record_limit_bytes`.
@@ -125,6 +127,7 @@ impl WorkflowsSettings {
             spread_limit: limit,
             spread_kinds: self.fan_out_checks,
             fan_beside: self.fan_beside,
+            branch_files: self.branch_files,
             ceilings: self.ceilings.clone(),
             fan_out_width: self.limits.fan_out_width,
             loop_bound: Some(self.limits.loop_bound),
@@ -158,6 +161,7 @@ impl Default for WorkflowsSettings {
             records: true,
             record_limit_bytes: RECORD_LIMIT_BYTES_DEFAULT,
             fan_beside: true,
+            branch_files: true,
             usage_limit_patterns: ["usage limit", "rate limit", "limit reached", "resets at"]
                 .iter()
                 .map(|pattern| pattern.to_string())
@@ -211,6 +215,7 @@ impl Settings for WorkflowsSettings {
             project_writes: workflows.project_writes.unwrap_or(true),
             records: workflows.records.unwrap_or(true),
             fan_beside: workflows.fan_beside.unwrap_or(true),
+            branch_files: workflows.branch_files.unwrap_or(true),
             record_limit_bytes: record_limit_bytes_from(workflows.record_limit_bytes),
             policy_secret_patterns: vec![
                 PatternList::new(secrets::PROJECT_LIST, &project_patterns),

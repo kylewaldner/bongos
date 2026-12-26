@@ -2937,6 +2937,10 @@ pub struct WorkflowsSettingsContent {
     ///
     /// Default: true
     pub fan_beside: Option<bool>,
+    /// Whether a node may declare `files`, the files it collects from a fan-out's branches.
+    ///
+    /// Default: true
+    pub branch_files: Option<bool>,
     /// The most a single run may cost, in US dollars. Null means no cap; a value at or below 0
     /// also means no cap.
     ///

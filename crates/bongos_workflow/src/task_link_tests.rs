@@ -432,6 +432,7 @@ fn task_link_a_human_only_artifact_never_reaches_a_node() {
             worktree: root.join("wt"),
             scratch: root.join("scratch"),
             trees: Default::default(),
+            files_dir: None,
         },
     )
     .to_json();

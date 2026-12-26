@@ -53,6 +53,16 @@ fn project_writes_is_on_unless_the_user_turns_it_off(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn branch_files_is_on_unless_the_user_turns_it_off(cx: &mut TestAppContext) {
+    let default = cx.update(|cx| read("{}", cx));
+    assert!(default.branch_files);
+    assert!(default.validation_context_with(None).branch_files);
+    let off = cx.update(|cx| read(&workflows(r#""branch_files": false"#), cx));
+    assert!(!off.branch_files);
+    assert!(!off.validation_context_with(None).branch_files);
+}
+
+#[gpui::test]
 fn records_is_on_unless_the_user_turns_it_off(cx: &mut TestAppContext) {
     let default = cx.update(|cx| read("{}", cx));
     assert!(default.records);

@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
+use crate::branch_files::{self, DocFile};
 use crate::inputs::Input;
 use crate::record::{LandedGraphEdits, NodeKey, RunState, TodoRef, branch_label};
 
@@ -28,6 +29,10 @@ pub struct StateDoc {
     /// The graph edits that landed, by node: `{ project, commit, created }`, where `created` maps
     /// each ref of a create to the id it got.
     pub graph_edits: BTreeMap<String, LandedGraphEdits>,
+    /// The files the nodes of fan branches landed, by node ([`branch_files::doc_files`]); absent
+    /// when none landed.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, Vec<DocFile>>,
 }
 
 /// The results of one node: the result itself when the node ran once, else one entry per branch
@@ -71,6 +76,9 @@ pub struct Paths {
     /// than one repository; empty for a run in one, and always for a run on a snapshot, which has
     /// no repository tree.
     pub trees: BTreeMap<String, PathBuf>,
+    /// The attempt's files folder, set only when the log holds a `FilesLanded`; absent otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files_dir: Option<PathBuf>,
 }
 
 /// What [`build`] needs about the run besides its state.
@@ -120,7 +128,8 @@ pub fn input_values(inputs: &[Input]) -> BTreeMap<String, serde_json::Value> {
 }
 
 /// Builds the state document of one program node try. Results are the last successful try of each
-/// node instance in `state`; `passes` and `cost_usd` come from `state` too.
+/// node instance in `state`; `passes` and `cost_usd` come from `state` too. With
+/// `paths.files_dir`, `files` lists what the same finishes landed, each node's highest round only.
 pub fn build(
     inputs: &[Input],
     state: &RunState,
@@ -128,7 +137,13 @@ pub fn build(
     settings: &toml::Table,
     paths: Paths,
 ) -> StateDoc {
+    let files = paths
+        .files_dir
+        .as_deref()
+        .map(|files_dir| branch_files::doc_files(state, files_dir))
+        .unwrap_or_default();
     StateDoc {
+        files,
         inputs: input_values(inputs),
         results: results_of(state, |_| true),
         run: RunInfo {
@@ -180,6 +195,7 @@ pub fn build_branch(
         settings: serde_json::to_value(settings).expect("toml tables always serialize"),
         paths,
         graph_edits: BTreeMap::new(),
+        files: BTreeMap::new(),
     }
 }
 

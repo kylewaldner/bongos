@@ -61,6 +61,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bongos_hosted::fan::FinishedFile;
 use bongos_unattended_model::enforcement::{PolicyStart, Proof};
 use bongos_unattended_model::policy::Mode as PolicyMode;
 use bongos_work_model::store::Project;
@@ -261,6 +262,9 @@ pub struct RunSetup {
     /// What the run's gates are matched on against the project's `[[gates]]` rules; `None` when
     /// the run's record was not read, and then every gate asks.
     pub gate: Option<GateFacts>,
+    /// A detached branch job ([`crate::detached`]): it runs one node away from its run's attempt,
+    /// so it has no files folder.
+    pub detached: bool,
 }
 
 /// What `run.toml` says about who is there to answer for a run: whether it runs unattended and
@@ -1025,6 +1029,9 @@ pub struct Runtime<R: Runner> {
     adopted: Vec<(String, NodeKey, u64, Result<Value, String>)>,
     /// The id the next pending adoption gets.
     next_adoption: u64,
+    /// The files the hosted branch of a placed key reported, by run and key, from its finish's
+    /// news until that finish is appended (a finish held for its graph edits keeps them).
+    placed_files: BTreeMap<(String, NodeKey), Vec<FinishedFile>>,
 }
 
 /// A run's give-back its placement asked for ([`FanNews::GiveBack`], [`Placed::GiveBack`]).
@@ -1053,6 +1060,8 @@ struct PendingAdoption {
     bundle: String,
     cost_usd: f64,
     elapsed_ms: u64,
+    /// The files the branch reported, landed once the adoption ends.
+    files: Vec<FinishedFile>,
     /// Whether the engine has taken it ([`Runtime::take_adoptions`]).
     handed: bool,
 }
@@ -1117,6 +1126,7 @@ impl<R: Runner> Runtime<R> {
             adopting: BTreeMap::new(),
             adopted: Vec::new(),
             next_adoption: 0,
+            placed_files: BTreeMap::new(),
         }
     }
 
@@ -1201,8 +1211,8 @@ impl<R: Runner> Runtime<R> {
                 run,
                 key,
                 outcome,
-                pending.cost_usd,
-                pending.elapsed_ms,
+                (pending.cost_usd, pending.elapsed_ms),
+                pending.files,
             );
             changed = true;
         }
@@ -3417,6 +3427,7 @@ impl<R: Runner> Runtime<R> {
                 cost_usd,
                 elapsed_ms,
                 bundle: Some(bundle),
+                files,
             } => {
                 // Its finish waits for the adoption; news told again meanwhile adopts nothing more.
                 let slot = (run, key);
@@ -3438,6 +3449,7 @@ impl<R: Runner> Runtime<R> {
                         bundle,
                         cost_usd,
                         elapsed_ms,
+                        files,
                         handed: false,
                     },
                 );
@@ -3449,8 +3461,9 @@ impl<R: Runner> Runtime<R> {
                 outcome,
                 cost_usd,
                 elapsed_ms,
-                ..
-            } => self.finish_placed(index, run, key, outcome, cost_usd, elapsed_ms),
+                bundle: _,
+                files,
+            } => self.finish_placed(index, run, key, outcome, (cost_usd, elapsed_ms), files),
             FanNews::Returned {
                 run,
                 key,
@@ -3475,21 +3488,24 @@ impl<R: Runner> Runtime<R> {
         true
     }
 
-    /// Appends the finish of the placed `key` of run `index`, as a local try's would be.
+    /// Appends the finish of the placed `key` of run `index`, as a local try's would be, with
+    /// its `cost_usd` and `elapsed_ms`. The `files` its branch reported land just before it
+    /// ([`Self::append_finish_with`]); no worktree of it is read here.
     fn finish_placed(
         &mut self,
         index: usize,
         run: String,
         key: NodeKey,
         outcome: Result<Value, Failure>,
-        cost_usd: f64,
-        elapsed_ms: u64,
+        (cost_usd, elapsed_ms): (f64, u64),
+        files: Vec<FinishedFile>,
     ) {
         let try_number = self.runs[index]
             .state()
             .running
             .get(&key)
             .map_or(1, |running| running.try_number);
+        self.placed_files.insert((run.clone(), key.clone()), files);
         let finish = Finish {
             run,
             key,
@@ -3610,15 +3626,18 @@ impl<R: Runner> Runtime<R> {
             }
         }
         let grant = self.sandbox_grant(&self.runs[index].id);
+        let builtin = self.builtins.for_key(&self.runs[index].definition, &key);
+        // A node that reads landed files never runs with one of them gone or changed.
+        let files_gap = self.files_gap(index, &key, builtin.is_some());
         let run = &mut self.runs[index];
         let try_number = run.next_try(&key);
-        let builtin = self.builtins.for_key(&run.definition, &key);
         // A key whose usage wait cleared resumes the session it stopped in, when its runner can;
         // else it reruns from its start in a new one.
         let mut resumed: Option<(String, ResumeWhy, u32)> = None;
         let mut routed: Option<RoutedTry> = None;
-        let started = match &builtin {
-            Some(builtin) => {
+        let started = match (&builtin, files_gap) {
+            (_, Some(failure)) => Err(failure),
+            (Some(builtin), None) => {
                 let state = run.state();
                 // The runner knows the setting and the run's project, which can only tighten it.
                 let mode = self.runner.unsandboxed_mode(&run.id);
@@ -3679,7 +3698,7 @@ impl<R: Runner> Runtime<R> {
                         start_time: 0,
                     })
             }
-            None => {
+            (None, None) => {
                 let state = run.state();
                 let budget_left_usd = self
                     .limits
@@ -4189,6 +4208,41 @@ impl<R: Runner> Runtime<R> {
             Ok(value) => (Some(value), None),
             Err(failure) => (None, Some(failure)),
         };
+        // The files a try that ran here declares land before its finish; a placed key's come
+        // from where it ran, as its branch reported them, and its worktree is never read.
+        let mut landed = None;
+        let hosted = if placed {
+            self.placed_files.remove(&(id.clone(), finish.key.clone()))
+        } else {
+            None
+        };
+        let landing = if failure.is_some() {
+            None
+        } else if placed {
+            self.land_placed_files(
+                index,
+                &finish.key,
+                finish.try_number,
+                &hosted.unwrap_or_default(),
+            )
+        } else {
+            self.land_files(index, &finish.key, finish.try_number)
+        };
+        let (result, failure) = match landing {
+            Some(Ok(event)) => {
+                landed = Some(event);
+                (result, failure)
+            }
+            Some(Err(detail)) => (
+                None,
+                Some(Failure::new(
+                    FailureReason::OutputFileInvalid,
+                    Some(finish.key.clone()),
+                    detail,
+                )),
+            ),
+            None => (result, failure),
+        };
         let limited = failure
             .as_ref()
             .is_some_and(|failure| failure.reason == FailureReason::UsageLimit);
@@ -4206,7 +4260,7 @@ impl<R: Runner> Runtime<R> {
             policy: _,
         } = finish.agent;
         let run = &mut self.runs[index];
-        run.append(Event::NodeFinished {
+        let finished = Event::NodeFinished {
             key: key.clone(),
             try_number: finish.try_number,
             result,
@@ -4218,7 +4272,12 @@ impl<R: Runner> Runtime<R> {
             confinement_refusals: finish.confinement_refusals,
             tokens,
             stop,
-        });
+        };
+        // A landing and its finish are written together, so no log holds one without the other.
+        match landed {
+            Some(event) => run.append_all(vec![event, finished]),
+            None => run.append(finished),
+        }
         if limited {
             let limit = limit.unwrap_or_default();
             run.append(Event::UsageLimited {
@@ -4260,6 +4319,97 @@ impl<R: Runner> Runtime<R> {
         if self.env_waits {
             self.append_reports(index, &key);
         }
+    }
+
+    /// Lands the files try `try_number` of `key` of run `index` declares
+    /// ([`crate::branch_files::land_key`]); `None` for a run with no binding or a key with nothing
+    /// to land.
+    fn land_files(
+        &self,
+        index: usize,
+        key: &NodeKey,
+        try_number: u32,
+    ) -> Option<Result<Event, String>> {
+        let run = &self.runs[index];
+        let binding = run.binding.as_ref()?;
+        // Checked here too so a finish of a node with no files does not replay the log.
+        if run
+            .definition
+            .node(&key.node)
+            .is_none_or(|node| node.files.is_empty())
+        {
+            return None;
+        }
+        crate::branch_files::land_key(&run.definition, &run.state(), binding, key, try_number)
+    }
+
+    /// Why `key` of run `index` cannot start: it reads landed files (a program node given
+    /// `BONGOS_FILES`, or a node whose prompt or `with` names `files.*`) and a present file of
+    /// the latest round is gone or changed in the attempt's files folder. Built from the log at
+    /// each start; `None` when the node reads none or every file is in place.
+    fn files_gap(&self, index: usize, key: &NodeKey, builtin: bool) -> Option<Failure> {
+        let run = &self.runs[index];
+        let binding = run.binding.as_ref()?;
+        if !bongos_workflow_model::branch_files::declares_files(&run.definition) {
+            return None;
+        }
+        let state = run.state();
+        if state.files_landed.is_empty() {
+            return None;
+        }
+        let node = run.definition.node(&key.node)?;
+        let given_folder = !builtin
+            && crate::dispatch_program::program_files_dir(&run.definition, binding).is_some();
+        // A prompt that cannot be read names nothing here; its start fails on it anyway.
+        let prompt = node
+            .prompt
+            .as_ref()
+            .filter(|_| node.kind.value == bongos_workflow_model::definition::NodeKind::Agent)
+            .and_then(|file| {
+                let dir = crate::lifecycle::definition_copy_dir(
+                    &binding.attempt_dir,
+                    state.definition_rev.unwrap_or(0),
+                );
+                std::fs::read_to_string(dir.join(&file.value)).ok()
+            });
+        let nodes = crate::branch_files::readers_nodes(
+            &run.definition,
+            &key.node,
+            prompt.as_deref(),
+            given_folder,
+        )?;
+        let files_dir = crate::branch_files::files_dir(&binding.attempt_dir);
+        crate::branch_files::check_landed(&state, &files_dir, &nodes)
+            .err()
+            .map(|detail| Failure::new(FailureReason::OutputFileInvalid, Some(key.clone()), detail))
+    }
+
+    /// [`Self::land_files`] for the placed `key`: the `files` its hosted branch reported land
+    /// ([`crate::branch_files::land_hosted`]), checked again as the local collection would.
+    fn land_placed_files(
+        &self,
+        index: usize,
+        key: &NodeKey,
+        try_number: u32,
+        files: &[FinishedFile],
+    ) -> Option<Result<Event, String>> {
+        let run = &self.runs[index];
+        let binding = run.binding.as_ref()?;
+        if run
+            .definition
+            .node(&key.node)
+            .is_none_or(|node| node.files.is_empty())
+        {
+            return None;
+        }
+        crate::branch_files::land_hosted(
+            &run.definition,
+            &run.state(),
+            binding,
+            key,
+            try_number,
+            files,
+        )
     }
 
     /// Appends what the engine-owned fields of `key`'s last finish and the stop list call for

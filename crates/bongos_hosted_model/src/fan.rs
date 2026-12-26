@@ -177,6 +177,21 @@ pub fn evidence_record(id: &str, index: u32, round: u32) -> RecordKey {
     RecordKey::Hosted(evidence_name(id, index, round))
 }
 
+/// The key of the record holding file `slot` (the entry's declared position, 0 to 7) the branch
+/// job of `index` wrote in `round`: `hosted/fan-<id>-<index>-r<round>-file-<slot>`.
+pub fn file_key(id: &str, index: u32, round: u32, slot: u8) -> String {
+    format!("hosted/{}", file_name(id, index, round, slot))
+}
+
+fn file_name(id: &str, index: u32, round: u32, slot: u8) -> String {
+    format!("{FAN_RECORD_PREFIX}{id}-{index}-r{round}-file-{slot}")
+}
+
+/// The record [`file_key`] names.
+pub fn file_record(id: &str, index: u32, round: u32, slot: u8) -> RecordKey {
+    RecordKey::Hosted(file_name(id, index, round, slot))
+}
+
 /// What a fan record's name under `hosted/` stands for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum FanRecordName {
@@ -373,6 +388,9 @@ pub struct FanRequest {
     /// The frozen text of each builtin node, by node.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub frozen: BTreeMap<String, String>,
+    /// The file names each node declares, by node. Not part of [`FanRequest::id`].
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub files: BTreeMap<String, Vec<String>>,
 }
 
 impl FanRequest {
@@ -423,6 +441,25 @@ pub struct Failure {
     pub detail: String,
 }
 
+/// One declared file of a branch, as its result reports it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileReport {
+    /// The entry's declared position.
+    pub slot: u8,
+    pub name: String,
+    pub path: String,
+    #[serde(default)]
+    pub bytes: u64,
+    /// Whether the file was absent when the branch finished.
+    #[serde(default)]
+    pub missing: bool,
+    #[serde(default)]
+    pub sha256: String,
+    /// The key of the record holding the file ([`file_key`]), when the branch wrote one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub record: Option<String>,
+}
+
 /// The body of `hosted/fan-<id>-<i>`, written once by the branch job of index `i`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FanResult {
@@ -455,6 +492,9 @@ pub struct FanResult {
     /// The key of the evidence record ([`evidence_key`]), when the branch wrote one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub evidence: Option<String>,
+    /// The declared files the branch reports, in slot order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<FileReport>,
 }
 
 mod json_text_option {
@@ -521,6 +561,7 @@ fn differing_field(existing: &FanRequest, new: &FanRequest) -> Option<&'static s
         ("head", existing.head == new.head),
         ("nodes", existing.nodes == new.nodes),
         ("sides", existing.sides == new.sides),
+        ("files", existing.files == new.files),
         ("task", existing.task == new.task),
         ("branch_list", existing.branch_list == new.branch_list),
         (
