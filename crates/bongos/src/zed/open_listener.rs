@@ -66,6 +66,10 @@ pub enum OpenRequestKind {
     GitCommit {
         sha: String,
     },
+    /// A click on a desktop notification.
+    Notification {
+        target: bongos_notify::Target,
+    },
 }
 
 impl std::fmt::Debug for OpenRequestKind {
@@ -98,6 +102,10 @@ impl std::fmt::Debug for OpenRequestKind {
                 .field("repo_url", repo_url)
                 .finish(),
             Self::GitCommit { sha } => f.debug_struct("GitCommit").field("sha", sha).finish(),
+            Self::Notification { target } => f
+                .debug_struct("Notification")
+                .field("target", target)
+                .finish(),
         }
     }
 }
@@ -149,6 +157,10 @@ impl OpenRequest {
                 this.parse_git_clone_url(clone_path)?
             } else if let Some(commit_path) = url.strip_prefix("bongos://git/commit/") {
                 this.parse_git_commit_url(commit_path)?
+            } else if url.starts_with("bongos://notification/") {
+                let target = bongos_notify::Target::from_url(&url)
+                    .with_context(|| format!("invalid notification url: {url}"))?;
+                this.kind = Some(OpenRequestKind::Notification { target });
             } else {
                 log::error!("unhandled url: {}", url);
             }
@@ -1492,6 +1504,58 @@ mod tests {
         });
 
         assert!(result.is_err());
+    }
+
+    fn parse_notification(url: &str, cx: &mut TestAppContext) -> Result<OpenRequest> {
+        cx.update(|cx| {
+            OpenRequest::parse(
+                RawOpenRequest {
+                    urls: vec![url.into()],
+                    ..Default::default()
+                },
+                cx,
+            )
+        })
+    }
+
+    #[gpui::test]
+    fn test_parse_notification_urls(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+
+        for target in [
+            bongos_notify::Target::Inbox,
+            bongos_notify::Target::InboxItem("a b/c".into()),
+            bongos_notify::Target::Gate {
+                run: "run 1".into(),
+                node: "node/2".into(),
+            },
+            bongos_notify::Target::Run("r-1".into()),
+            bongos_notify::Target::Lanes,
+        ] {
+            let request = parse_notification(&target.url(), cx).unwrap();
+            match request.kind {
+                Some(OpenRequestKind::Notification { target: parsed }) => {
+                    assert_eq!(parsed, target)
+                }
+                other => panic!("expected a notification request, got {other:?}"),
+            }
+        }
+    }
+
+    #[gpui::test]
+    fn test_parse_notification_unknown_kind_is_rejected(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+
+        assert!(parse_notification("bongos://notification/teapot", cx).is_err());
+        assert!(parse_notification("bongos://notification/run", cx).is_err());
+    }
+
+    #[gpui::test]
+    fn test_parse_notification_bad_percent_encoding_is_rejected(cx: &mut TestAppContext) {
+        let _app_state = init_test(cx);
+
+        assert!(parse_notification("bongos://notification/run/%zz", cx).is_err());
+        assert!(parse_notification("bongos://notification/inbox-item/abc%2", cx).is_err());
     }
 
     #[gpui::test]
