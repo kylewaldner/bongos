@@ -1,6 +1,8 @@
 //! The in-app side of agent attach: the attach server, started only in an app started with attach.
 
 #[cfg(unix)]
+pub mod describe;
+#[cfg(unix)]
 pub mod input;
 #[cfg(unix)]
 pub mod screenshot;
@@ -28,6 +30,7 @@ fn init_with(cx: &mut gpui::App, mode: AttachMode, options: impl FnOnce() -> Att
         let server = AttachServer::install(options(), cx);
         server.update(cx, |server, _| {
             input::register(server);
+            describe::register(server);
             screenshot::register(server);
         });
     }
