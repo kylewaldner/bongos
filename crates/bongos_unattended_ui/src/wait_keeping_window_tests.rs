@@ -52,10 +52,10 @@ fn setup(cx: &mut TestAppContext) -> (Notifications, Arc<AppState>) {
     (Notifications { clock, sink }, app_state)
 }
 
-async fn open_window(
+async fn open_window<'a>(
     app_state: &Arc<AppState>,
-    cx: &mut TestAppContext,
-) -> (Entity<Workspace>, &mut VisualTestContext) {
+    cx: &'a mut TestAppContext,
+) -> (Entity<Workspace>, &'a mut VisualTestContext) {
     let project = Project::test(app_state.fs.clone(), [], cx).await;
     let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
     let workspace = window
@@ -83,7 +83,9 @@ fn with_no_window_a_wait_notice_goes_to_the_notifier(cx: &mut TestAppContext) {
 async fn in_a_window_a_wait_notice_is_a_toast_and_not_a_notification(cx: &mut TestAppContext) {
     let (notifications, app_state) = setup(cx);
     let (workspace, cx) = open_window(&app_state, cx).await;
-    cx.update(|_, cx| notify("Run waits", "the environment is down", cx));
+    // Outside any window update, as the wait keeper calls it.
+    cx.cx
+        .update(|cx| notify("Run waits", "the environment is down", cx));
     cx.run_until_parked();
     let toasts = workspace.read_with(cx, |workspace, _| workspace.notification_ids().len());
     assert_eq!(toasts, 1);

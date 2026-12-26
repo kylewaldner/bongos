@@ -30,6 +30,8 @@ fn setup(policy: Policy, cx: &mut TestAppContext) -> (Notifications, SystemDeskt
 }
 
 fn settle(notifications: &Notifications, cx: &mut TestAppContext) {
+    // What was handed over is taken in before the burst window starts.
+    cx.run_until_parked();
     notifications.clock.advance(BURST_WINDOW);
     cx.executor().advance_clock(BURST_WINDOW);
     cx.run_until_parked();
