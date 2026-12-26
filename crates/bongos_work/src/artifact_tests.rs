@@ -181,7 +181,7 @@ async fn the_session_context_dump_leaves_hidden_artifacts_out(cx: &mut TestAppCo
         .await;
 
     let logs = TempDir::new().unwrap();
-    let path = write_session_context(&backfill, logs.path()).unwrap();
+    let path = write_session_context(None, &backfill, logs.path()).unwrap();
     assert_eq!(path, logs.path().join(DUMP_FILE));
     let json = std::fs::read_to_string(&path).unwrap();
     assert!(json.contains("design.md"), "{json}");
@@ -193,4 +193,48 @@ async fn the_session_context_dump_leaves_hidden_artifacts_out(cx: &mut TestAppCo
     harness.clear_toasts(cx);
     dispatch(cx, "work::DumpSessionContext");
     assert!(harness.has_toast(cx));
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn the_session_context_dump_of_a_new_format_task_reads_the_tree() {
+    use bongos_work_model::store::{Project, Task, WorkTree};
+    use bongos_work_model::{Kind, TaskFile};
+
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path().join("files/n1");
+    write(&dir.join("docs/design.md"), "design\n");
+    assert!(!dir.join("task.toml").exists());
+    let mut file = TaskFile::new("New format goal", Kind::Other);
+    file.id = "n1".to_string();
+    let task = Task {
+        slug: "n1".to_string(),
+        dir: dir.clone(),
+        definition: Some(PathBuf::from("n1")),
+        pending: None,
+        needs_conversion: false,
+        done_hold: None,
+        file: Some(file),
+        artifacts: None,
+        errors: Vec::new(),
+        broken_edges: Vec::new(),
+        files: Default::default(),
+        hashes: Default::default(),
+        children: Vec::new(),
+    };
+    let tree = WorkTree {
+        projects: vec![Project {
+            slug: "n1".to_string(),
+            file: None,
+            task,
+        }],
+        ..WorkTree::default()
+    };
+
+    let logs = TempDir::new().unwrap();
+    assert!(write_session_context(None, &dir, logs.path()).is_err());
+    let path = write_session_context(Some(&tree), &dir, logs.path()).unwrap();
+    let value: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(value["goal"], "New format goal");
 }
