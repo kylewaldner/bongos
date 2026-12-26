@@ -1,0 +1,188 @@
+{
+ "attempt": 1,
+ "classify": {
+  "drafts": [
+   {
+    "base": "4c2bf8580e3e98d776fa18c0c085cb2c96f69692",
+    "binary": "bongos_graph",
+    "cause": "",
+    "head": "cd784303cd9fe8209257c8437d3420ea0a8af094",
+    "job": "75-interactive-search-finish",
+    "test": "records_tests::five_concurrent_30_kib_appends_land_in_seq_order"
+   }
+  ],
+  "lines": [
+   "flaky-cleared: records_tests::five_concurrent_30_kib_appends_land_in_seq_order (passes alone 2/2 at tip cd784303cd and 2/2 at base 4c2bf8580e, first-time flake: add its FLAKY-TESTS entry)",
+   "flaky-draft: /mnt/bongos-workspace/scratch/logs/flaky-draft-records_tests_five_concurrent_30_kib_appends_land_in_seq_order-cd784303cd.md"
+  ],
+  "ok": true,
+  "rows": [
+   {
+    "at": 1798272197,
+    "base": "4c2bf8580e3e98d776fa18c0c085cb2c96f69692",
+    "base_runs": [
+     "pass",
+     "pass"
+    ],
+    "binary": "bongos_graph",
+    "failure_excerpt": "FAIL [  15.447s] ( 576/2268) bongos_graph records_tests::five_concurrent_30_kib_appends_land_in_seq_order\nFAIL [  15.447s] ( 576/2268) bongos_graph records_tests::five_concurrent_30_kib_appends_land_in_seq_order",
+    "fb": "topic/75-interactive-search",
+    "gate": "test-all",
+    "head": "cd784303cd9fe8209257c8437d3420ea0a8af094",
+    "key": "cd784303cd9fe8209257c8437d3420ea0a8af094+d1b524792a76b3db",
+    "lane": "shard7",
+    "load_at_failure": {
+     "cpu_psi_some_avg10": 4.18,
+     "load1": 3.12,
+     "load15": 2.54,
+     "load5": 4.01,
+     "mem_psi_some_avg10": 0.0,
+     "nproc": 4,
+     "run_start": 1798271590.648,
+     "t": 1798271844.904
+    },
+    "load_at_reruns": [
+     {
+      "cpu_psi_some_avg10": 3.87,
+      "load1": 2.95,
+      "load15": 2.54,
+      "load5": 3.96,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798271851.773
+     },
+     {
+      "cpu_psi_some_avg10": 4.04,
+      "load1": 2.8,
+      "load15": 2.53,
+      "load5": 3.91,
+      "mem_psi_some_avg10": 0.0,
+      "nproc": 4,
+      "t": 1798271856.304
+     }
+    ],
+    "t": 1798272197.4392254,
+    "test": "records_tests::five_concurrent_30_kib_appends_land_in_seq_order",
+    "tip": [
+     "pass",
+     "pass"
+    ],
+    "v": 1,
+    "verdict": "flaky-first-time"
+   }
+  ]
+ },
+ "cleared_flaky": [],
+ "code": 1,
+ "crates": [
+  "agent_skills",
+  "agent_ui",
+  "bongos_approvals",
+  "bongos_builder_model",
+  "bongos_graph",
+  "bongos_inbox",
+  "bongos_inbox_engine",
+  "bongos_isearch",
+  "bongos_isearch_model",
+  "bongos_java",
+  "bongos_markdown_model",
+  "bongos_mcp_ui",
+  "bongos_net",
+  "bongos_pools_ui",
+  "bongos_project_repo",
+  "bongos_search_backend",
+  "bongos_setup",
+  "bongos_setup_model",
+  "bongos_wait_graph",
+  "bongos_wait_graph_model",
+  "bongos_work",
+  "bongos_workflow_ui",
+  "codestral",
+  "csv_preview",
+  "debugger_ui",
+  "deepseek",
+  "feature_flags",
+  "file_icons",
+  "gpui_wgpu",
+  "html_to_markdown",
+  "input_latency_ui",
+  "language_model",
+  "language_model_core",
+  "markdown",
+  "miniprofiler_ui",
+  "outline_panel",
+  "picker",
+  "platform_title_bar",
+  "settings_json",
+  "system_specs",
+  "theme",
+  "ui_prompt",
+  "zed_extension_api"
+ ],
+ "excerpts": {
+  "records_tests::five_concurrent_30_kib_appends_land_in_seq_order": "        FAIL [  15.447s] ( 576/2268) bongos_graph records_tests::five_concurrent_30_kib_appends_land_in_seq_order\n  stdout \u2500\u2500\u2500\n\n    running 1 test\n    test records_tests::five_concurrent_30_kib_appends_land_in_seq_order ... FAILED\n\n    failures:\n\n    failures:\n        records_tests::five_concurrent_30_kib_appends_land_in_seq_order\n\n    test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 161 filtered out; finished in 15.44s\n\n  stderr \u2500\u2500\u2500\n\n    thread 'records_tests::five_concurrent_30_kib_appends_land_in_seq_order' (23527) panicked at crates/scheduler/src/test_scheduler.rs:433:25:\n    Test timed out after 15 seconds while parking. This may indicate a deadlock or missing waker.\n    note: run with `RUST_BACKTRACE=<redacted> environment variable to display a backtrace\n\n\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\n     Summary [ 248.161s] 2268 tests run: 2267 passed, 1 failed, 6 skipped\n        FAIL [  15.447s] ( 576/2268) bongos_graph records_tests::five_concurrent_30_kib_appends_land_in_seq_order\nerror: test run failed\ntest-all: FAIL 254s exit=100 passed=2267 failed=1 skipped=6 timed_out=0 flaky=0 log: /mnt/bongos-workspace/scratch/logs/test-all-20261226-075310.log"
+ },
+ "failed": 1,
+ "failed_tests": [
+  [
+   "bongos_graph",
+   "records_tests::five_concurrent_30_kib_appends_land_in_seq_order"
+  ]
+ ],
+ "flaky_blob": "4e89d9c62a380dca0f09ea848dbeac5d45368974",
+ "flaky_tests": [],
+ "head": "cd784303cd9fe8209257c8437d3420ea0a8af094",
+ "line": "test-all: FAIL failed=1 passed=2267 563s",
+ "passed": 2267,
+ "per_crate_secs": {
+  "agent_skills": 0.724,
+  "agent_ui": 1.89,
+  "bongos_approvals": 6.773,
+  "bongos_builder_model": 5.874,
+  "bongos_graph": 100.934,
+  "bongos_inbox": 22.85,
+  "bongos_inbox_engine": 3.388,
+  "bongos_isearch": 104.94,
+  "bongos_isearch_model": 0.472,
+  "bongos_java": 1.088,
+  "bongos_markdown_model": 0.703,
+  "bongos_mcp_ui": 1.183,
+  "bongos_net": 0.02,
+  "bongos_pools_ui": 3.317,
+  "bongos_project_repo": 172.467,
+  "bongos_search_backend": 0.328,
+  "bongos_setup": 12.097,
+  "bongos_setup_model": 0.161,
+  "bongos_wait_graph": 0.462,
+  "bongos_wait_graph_model": 0.311,
+  "bongos_work": 328.404,
+  "bongos_workflow_ui": 9.623,
+  "csv_preview": 0.054,
+  "debugger_ui": 48.581,
+  "feature_flags": 0.268,
+  "gpui_wgpu": 1.266,
+  "html_to_markdown": 0.014,
+  "language_model": 41.278,
+  "language_model_core": 0.125,
+  "markdown": 2.202,
+  "outline_panel": 61.551,
+  "picker": 5.498,
+  "settings_json": 0.044,
+  "theme": 0.037
+ },
+ "plan": "110e72a5a00f",
+ "result": "FAIL",
+ "run": "51917173039",
+ "secs": {
+  "classify": 352,
+  "compile": 309,
+  "setup": 0,
+  "test": 254
+ },
+ "shard": "7/8",
+ "stage": "",
+ "timed_out": false,
+ "tree": "d1b524792a76b3dba68609183339edaddf31255c",
+ "v": 1,
+ "whole_run": false
+}
