@@ -63,19 +63,31 @@ impl RunNotifier {
         self.baselined = true;
     }
 
-    /// Handles one engine event. The first one baselines every run in `held` (the load batch,
-    /// this event's run included), so it sends nothing for a run already over; later events go
-    /// straight to [`Self::changed`].
+    /// Handles one engine event. The first one baselines every run `held` returns (the load
+    /// batch) except this event's own run; `held` is not called afterwards. The own run is
+    /// recorded at the status the event carries, and sends nothing when that status is over and
+    /// the run was in the batch. A run whose first event is still running therefore notifies when
+    /// it fails later, even if the engine already holds it as failed.
     pub(crate) fn observe(
         &mut self,
-        held: Vec<(RunId, RunStatus)>,
+        held: impl FnOnce() -> Vec<(RunId, RunStatus)>,
         run: &str,
         status: RunStatus,
         title: impl FnOnce() -> String,
     ) -> Option<Event> {
         if !self.baselined {
-            self.baseline(held);
-            if self.last_seen.contains_key(run) {
+            let mut in_batch = false;
+            let others: Vec<_> = held()
+                .into_iter()
+                .filter(|(id, _)| {
+                    let own = id == run;
+                    in_batch |= own;
+                    !own
+                })
+                .collect();
+            self.baseline(others);
+            if in_batch && is_over(status) && !self.last_seen.contains_key(run) {
+                self.record(run, status);
                 return None;
             }
         }
@@ -166,13 +178,13 @@ pub(crate) fn init(cx: &mut App) {
             state,
         } = event;
         let mut notifier = notifier.borrow_mut();
-        let held = cx
-            .try_global::<WorkflowEngine>()
-            .map(held_runs)
-            .unwrap_or_default();
+        let held = || {
+            cx.try_global::<WorkflowEngine>()
+                .map(held_runs)
+                .unwrap_or_default()
+        };
         let holds_writer = sole_writer(cx).is_some();
-        let title = || task_title(task_id, cx);
-        let event = notifier.observe(held, run, *state, title);
+        let event = notifier.observe(held, run, *state, || task_title(task_id, cx));
         deliver(event, holds_writer, cx);
     });
 }
@@ -282,41 +294,56 @@ mod tests {
             ("b".to_string(), RunStatus::Failed),
         ];
         assert!(
-            n.observe(batch.clone(), "a", RunStatus::Succeeded, t)
+            n.observe(|| batch.clone(), "a", RunStatus::Succeeded, t)
                 .is_none()
         );
-        assert!(n.observe(batch, "b", RunStatus::Failed, t).is_none());
+        assert!(n.observe(|| batch, "b", RunStatus::Failed, t).is_none());
     }
 
     #[test]
     fn a_new_run_failing_first_sends_even_after_another_runs_event() {
         let mut n = RunNotifier::default();
         let load = vec![("a".to_string(), RunStatus::Succeeded)];
-        assert!(n.observe(load, "a", RunStatus::Succeeded, t).is_none());
+        assert!(n.observe(|| load, "a", RunStatus::Succeeded, t).is_none());
         let held = vec![
             ("a".to_string(), RunStatus::Succeeded),
             ("b".to_string(), RunStatus::Failed),
         ];
         assert!(
-            n.observe(held.clone(), "a", RunStatus::Succeeded, t)
+            n.observe(|| held.clone(), "a", RunStatus::Succeeded, t)
                 .is_none()
         );
-        let sent = n.observe(held, "b", RunStatus::Failed, t);
+        let sent = n.observe(|| held, "b", RunStatus::Failed, t);
         assert_eq!(sent.map(|e| e.title), Some("Run failed".to_string()));
     }
 
-    #[gpui::test]
-    fn a_reload_announcing_finished_runs_sends_nothing(cx: &mut TestAppContext) {
-        let mut h = Harness::new(cx);
-        h.notifier.baseline([("a".to_string(), RunStatus::Running)]);
-        h.notifier.baseline([
-            ("a".to_string(), RunStatus::Running),
-            ("c".to_string(), RunStatus::Failed),
-            ("d".to_string(), RunStatus::Succeeded),
-        ]);
-        h.event("c", RunStatus::Failed, true, cx);
-        h.event("d", RunStatus::Succeeded, true, cx);
-        assert!(h.delivered(cx).is_empty());
+    #[test]
+    fn a_reload_announcing_seen_runs_sends_nothing() {
+        let mut n = RunNotifier::default();
+        let load = vec![("a".to_string(), RunStatus::Failed)];
+        assert!(n.observe(|| load, "a", RunStatus::Failed, t).is_none());
+        assert!(
+            n.observe(|| panic!("read once"), "a", RunStatus::Failed, t)
+                .is_none()
+        );
+        assert!(
+            n.observe(|| panic!("read once"), "a", RunStatus::Failed, t)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn a_run_seen_running_first_notifies_when_it_fails_though_held_as_failed() {
+        let mut n = RunNotifier::default();
+        let held = || {
+            vec![
+                ("old".to_string(), RunStatus::Succeeded),
+                ("x".to_string(), RunStatus::Failed),
+            ]
+        };
+        assert!(n.observe(held, "x", RunStatus::Running, t).is_none());
+        let sent = n.observe(|| panic!("read once"), "x", RunStatus::Failed, t);
+        assert_eq!(sent.map(|e| e.title), Some("Run failed".to_string()));
     }
 
     #[gpui::test]
