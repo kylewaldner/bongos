@@ -489,7 +489,7 @@ fn main() {
 
     // Held for the life of the process: while it lives this process is the channel's one instance.
     #[cfg(unix)]
-    let instance_guard = match claim_single_instance(&args) {
+    let instance_guard = match claim_single_instance(&args, attach_mode) {
         SingleInstance::Skipped => None,
         SingleInstance::Primary(guard) => Some(guard),
         // The running instance has this launch; it says nothing more on success, and a failed
@@ -2006,9 +2006,15 @@ enum SingleInstance {
 
 /// Takes the channel's instance lock before the app starts, or hands the paths and URLs of this
 /// launch to the process holding it. An instance that holds the lock but never answers on its
-/// socket is an error: this process exits rather than run as a second instance.
+/// socket is an error: this process exits rather than run as a second instance. With attach on,
+/// the launch is handed over only to an instance listening on its own attach socket; any other
+/// running instance is refused and sent nothing.
 #[cfg(unix)]
-fn claim_single_instance(args: &Args) -> SingleInstance {
+fn claim_single_instance(
+    args: &Args,
+    attach_mode: bongos_attach_model::AttachMode,
+) -> SingleInstance {
+    use bongos_attach_model::{AttachMode, RunningInstance, SocketDirInputs, running_instance};
     use bongos_server_model::{Claim, InstanceLocation, LocationInputs, RealClock};
 
     let inputs = LocationInputs::from_env(args.user_data_dir.as_ref().map(PathBuf::from));
@@ -2020,10 +2026,26 @@ fn claim_single_instance(args: &Args) -> SingleInstance {
     }
     let claimed = InstanceLocation::resolve(&inputs)
         .map_err(|error| anyhow::anyhow!(error))
-        .and_then(|location| Ok(bongos_server_model::claim(&location, &RealClock::new())?));
+        .and_then(|location| {
+            let claim = bongos_server_model::claim(&location, &RealClock::new())?;
+            Ok((location, claim))
+        });
     match claimed {
-        Ok(Claim::Primary(guard)) => SingleInstance::Primary(guard),
-        Ok(Claim::Secondary(socket)) => SingleInstance::AlreadyRunning {
+        Ok((_, Claim::Primary(guard))) => SingleInstance::Primary(guard),
+        Ok((location, Claim::Secondary(_)))
+            if attach_mode == AttachMode::On
+                && running_instance(
+                    bongos_server_model::holder_pid(&location),
+                    &SocketDirInputs::from_env(
+                        paths::data_dir().clone(),
+                        paths::has_custom_data_dir(),
+                    ),
+                ) == RunningInstance::Refuse =>
+        {
+            eprintln!("{}", bongos_attach_model::NOT_ATTACHABLE_RUNNING);
+            process::exit(1);
+        }
+        Ok((_, Claim::Secondary(socket))) => SingleInstance::AlreadyRunning {
             handed_over: hand_launch_to_instance(&socket, args),
         },
         Err(error) => {
