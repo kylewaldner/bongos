@@ -39,6 +39,7 @@ pub enum FailureReason {
     NodeOutputInvalid,
     AgentExitedNonzero,
     ProgramExitedNonzero,
+    OutputFileInvalid,
     ProgramResultInvalid,
     TurnCapHit,
     CostCapHit,
@@ -164,10 +165,11 @@ pub enum FailureReason {
 }
 
 impl FailureReason {
-    pub const ALL: [FailureReason; 61] = [
+    pub const ALL: [FailureReason; 62] = [
         Self::NodeOutputInvalid,
         Self::AgentExitedNonzero,
         Self::ProgramExitedNonzero,
+        Self::OutputFileInvalid,
         Self::ProgramResultInvalid,
         Self::TurnCapHit,
         Self::CostCapHit,
@@ -234,6 +236,7 @@ impl FailureReason {
             Self::NodeOutputInvalid => "node output invalid",
             Self::AgentExitedNonzero => "agent exited nonzero",
             Self::ProgramExitedNonzero => "program exited nonzero",
+            Self::OutputFileInvalid => "output file invalid",
             Self::ProgramResultInvalid => "program result invalid",
             Self::TurnCapHit => "turn cap hit",
             Self::CostCapHit => "cost cap hit",
@@ -317,6 +320,7 @@ impl FailureReason {
             | Self::PoolRefused => FailureClass::Definition,
             Self::AgentExitedNonzero
             | Self::ProgramExitedNonzero
+            | Self::OutputFileInvalid
             | Self::TurnCapHit
             | Self::CostCapHit
             | Self::TimeCapHit

@@ -293,6 +293,67 @@ fn wait_reports_waiting_then_satisfied_when_the_clock_advances() {
     assert!(clock.now() >= Duration::from_secs(60));
 }
 
+#[test]
+fn a_wait_with_names_a_landed_file_by_its_absolute_path() {
+    let repo = repo();
+    let binding = binding(&repo.dir);
+    let landed = repo.dir.join("files/perf/timings");
+    fs::create_dir_all(landed.parent().unwrap()).unwrap();
+    fs::write(&landed, "12ms").unwrap();
+    let key = NodeKey::new("perf", 1);
+    let mut state = RunState::default();
+    state
+        .finished
+        .push(bongos_workflow_model::record::FinishedNode {
+            key: key.clone(),
+            try_number: 1,
+            result: None,
+            failure: None,
+            cost_usd: 0.0,
+            turns: None,
+            elapsed_ms: 0,
+            session_id: None,
+            tokens: None,
+            stop: Default::default(),
+            had_start: true,
+        });
+    state
+        .files_landed
+        .push(bongos_workflow_model::record::LandedFiles {
+            key,
+            try_number: 1,
+            round: 1,
+            files: vec![bongos_workflow_model::branch_files::FileEntry {
+                name: "timings".to_string(),
+                path: "perf/timings.txt".to_string(),
+                bytes: 4,
+                missing: false,
+                sha256: String::new(),
+                branch: None,
+            }],
+        });
+    // `test -f` is satisfied only when the name was filled with the file's absolute path.
+    let with = r#"{ condition = "command", command = ["test", "-f", "{{files.perf.timings}}"], give_up_minutes = 5 }"#;
+    let definition = definition("wait", with);
+    let key = NodeKey::new("wait", 1);
+    let node = WaitNode::new(FakeClock::new(|_| {}), "gh");
+    node.start(BuiltinStart {
+        run: RUN,
+        definition: &definition,
+        state: &state,
+        key: &key,
+        try_number: 1,
+        binding: Some(&binding),
+        facts: crate::runtime::RunFacts::default(),
+        permit: Default::default(),
+        mode: Default::default(),
+        unattended_approvals: false,
+    })
+    .unwrap();
+    let finished = node.wait_finished(1);
+    assert_eq!(finished[0].outcome.as_ref().unwrap()["result"], "satisfied");
+}
+
 /// Starts a wait passing `name` in `with.env`: its result and the names it looked up.
 fn start_wait_with_env(
     name: &str,

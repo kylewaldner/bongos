@@ -8,8 +8,11 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
+use crate::branch_files::{
+    BranchRole, FILE_BYTES_MAX, FILES_PER_NODE_MAX, FileDecl, roles as branch_roles,
+};
 use crate::definition::{
     AgentKind, CHECKS_PROGRAM, Definition, EndKind, FanOut, FieldType, NO_VERDICT, Node, NodeKind,
     Outcome, OutputField, OverLimit, Route, SLACK_POST_PROGRAM, SLACK_READ_PROGRAM, Scope, Target,
@@ -217,6 +220,13 @@ pub struct ValidationContext {
     /// Whether a spread fan-out may name side nodes that run beside its branches
     /// (`workflows.fan_beside`); with it off, `fan_out.beside` is refused.
     pub fan_beside: bool,
+    /// Whether a node may declare `files` (`workflows.branch_files`); with it off, `files`
+    /// is refused.
+    pub branch_files: bool,
+    /// The directory the prompt files are read from, so `files.<node>.<name>` references inside a
+    /// prompt's text are checked; with `None`, or a prompt that cannot be read, only the
+    /// definition's own text is checked.
+    pub prompt_dir: Option<PathBuf>,
 }
 
 /// The limit on a spread fan-out's declared width.
@@ -246,6 +256,8 @@ impl Default for ValidationContext {
             spread_limit: None,
             spread_kinds: true,
             fan_beside: true,
+            branch_files: true,
+            prompt_dir: None,
         }
     }
 }
@@ -260,6 +272,11 @@ pub fn validate(definition: &Definition, context: &ValidationContext) -> Vec<Dia
             .iter()
             .filter_map(|file| normalize(file))
             .collect(),
+        roles: if context.branch_files {
+            branch_roles(definition)
+        } else {
+            BTreeMap::new()
+        },
         out: Vec::new(),
     };
     validator.run();
@@ -363,6 +380,8 @@ struct Validator<'a> {
     definition: &'a Definition,
     context: &'a ValidationContext,
     files: BTreeSet<String>,
+    /// The role of every node that runs inside a fan's branch; empty with `files` off.
+    roles: BTreeMap<String, BranchRole>,
     out: Vec<Diagnostic>,
 }
 
@@ -528,6 +547,9 @@ impl<'a> Validator<'a> {
                 self.check_items_from(node, &graph);
             }
         }
+        if self.context.branch_files {
+            self.check_file_references(&graph);
+        }
     }
 
     /// A dispatcher is not driven by the scheduler: it declares no nodes and no ends.
@@ -567,6 +589,18 @@ impl<'a> Validator<'a> {
         match node.kind.value {
             NodeKind::Agent => self.check_agent(node),
             NodeKind::Program => self.check_program(node),
+        }
+
+        if let Some(line) = node.files_line
+            && !self.context.branch_files
+        {
+            self.error(
+                Some(name),
+                line,
+                "files is not turned on (workflows.branch_files)",
+            );
+        } else {
+            self.check_files(node);
         }
 
         if let Some(file) = &node.output_schema
@@ -2054,6 +2088,255 @@ impl<'a> Validator<'a> {
         }
     }
 
+    /// The declarations of a node's `files`: where it may declare them and the shape of each.
+    fn check_files(&mut self, node: &Node) {
+        let (name, Some(line)) = (node.name.as_str(), node.files_line) else {
+            return;
+        };
+        if node.kind.value == NodeKind::Agent {
+            self.error(
+                Some(name),
+                line,
+                "files: an agent node cannot declare files; an agent returns its work by committing",
+            );
+            return;
+        }
+        if !self.roles.contains_key(name) {
+            self.error(
+                Some(name),
+                line,
+                format!("files: node '{name}' is not in a fan branch"),
+            );
+            return;
+        }
+        if node.files.len() > FILES_PER_NODE_MAX {
+            self.error(
+                Some(name),
+                line,
+                format!(
+                    "files: {} entries; a node declares at most {FILES_PER_NODE_MAX}",
+                    node.files.len()
+                ),
+            );
+        }
+        let mut seen = BTreeSet::new();
+        for file in &node.files {
+            self.check_file_decl(name, file, &mut seen);
+        }
+    }
+
+    fn check_file_decl<'f>(
+        &mut self,
+        node: &str,
+        file: &'f FileDecl,
+        seen: &mut BTreeSet<&'f str>,
+    ) {
+        let line = file.line;
+        if file.name.is_empty() {
+            self.error(Some(node), line, "files: an entry needs a `name` (text)");
+        } else if !file
+            .name
+            .bytes()
+            .all(|byte| matches!(byte, b'a'..=b'z' | b'0'..=b'9' | b'_' | b'-'))
+        {
+            self.error(
+                Some(node),
+                line,
+                format!(
+                    "files: name '{}' may use only lowercase letters, digits, '-' and '_'",
+                    file.name
+                ),
+            );
+        } else if !seen.insert(file.name.as_str()) {
+            self.error(
+                Some(node),
+                line,
+                format!("files: name '{}' is declared more than once", file.name),
+            );
+        }
+        if file.path.is_empty() {
+            self.error(Some(node), line, "files: an entry needs a `path` (text)");
+        } else if file.path.starts_with(['/', '\\']) || Path::new(&file.path).is_absolute() {
+            self.error(
+                Some(node),
+                line,
+                format!("files: path '{}' must be relative", file.path),
+            );
+        } else if file.path.split(['/', '\\']).any(|part| part == "..") {
+            self.error(
+                Some(node),
+                line,
+                format!("files: path '{}' must not contain `..`", file.path),
+            );
+        }
+        if let Some(max) = file.max_bytes
+            && !(1..=FILE_BYTES_MAX).contains(&max)
+        {
+            self.error(
+                Some(node),
+                line,
+                format!("files: max_bytes {max} must be from 1 to {FILE_BYTES_MAX}"),
+            );
+        }
+        for key in &file.unknown {
+            self.error(
+                Some(node),
+                line,
+                format!("files: unknown key '{key}' in an entry"),
+            );
+        }
+    }
+
+    /// The joins a fan's branches lead to, following the edges `check_fan_outs` follows.
+    fn fan_joins(&self, graph: &Graph<'a>, fan: usize) -> BTreeSet<usize> {
+        let nodes = &self.definition.nodes;
+        let mut joins = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut stack = Vec::new();
+        for edge in graph.edges[fan]
+            .iter()
+            .filter(|edge| edge.kind == EdgeKind::FanOut)
+        {
+            stack.push(edge.to);
+        }
+        while let Some(node) = stack.pop() {
+            if nodes[node].join.is_some() {
+                joins.insert(node);
+            } else if seen.insert(node) {
+                stack.extend(
+                    graph.edges[node]
+                        .iter()
+                        .filter(|edge| edge.kind != EdgeKind::FanOut && !edge.bounded)
+                        .map(|edge| edge.to),
+                );
+            }
+        }
+        joins
+    }
+
+    /// Every node reachable from `from` by any edge, `from` included.
+    fn reachable_from(graph: &Graph<'a>, from: &BTreeSet<usize>) -> BTreeSet<usize> {
+        let mut seen = from.clone();
+        let mut stack: Vec<usize> = from.iter().copied().collect();
+        while let Some(node) = stack.pop() {
+            for edge in &graph.edges[node] {
+                if seen.insert(edge.to) {
+                    stack.push(edge.to);
+                }
+            }
+        }
+        seen
+    }
+
+    /// The `files.<node>.<name>` references in agent prompts and `with` strings.
+    fn check_file_references(&mut self, graph: &Graph<'a>) {
+        let definition = self.definition;
+        for reader in &definition.nodes {
+            let mut texts: Vec<(&str, usize)> = Vec::new();
+            // The prompt file's text, read the way a run renders it; the path itself when there
+            // is no reader or the file cannot be read.
+            let prompt_text = reader
+                .prompt
+                .as_ref()
+                .filter(|_| reader.kind.value == NodeKind::Agent)
+                .and_then(|prompt| {
+                    let dir = self.context.prompt_dir.as_ref()?;
+                    normalize(&prompt.value)?;
+                    std::fs::read_to_string(dir.join(&prompt.value)).ok()
+                });
+            if reader.kind.value == NodeKind::Agent
+                && let Some(prompt) = &reader.prompt
+            {
+                texts.push((
+                    prompt_text.as_deref().unwrap_or(prompt.value.as_str()),
+                    prompt.line,
+                ));
+            }
+            for value in reader.with.values() {
+                collect_strings(value, reader.line, &mut texts);
+            }
+            for (text, line) in texts {
+                let Ok(found) = template::references(text) else {
+                    continue;
+                };
+                for reference in found {
+                    if let Some(rest) = reference.name.strip_prefix("files.") {
+                        self.check_file_reference(graph, reader, line, rest);
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_file_reference(&mut self, graph: &Graph<'a>, reader: &Node, line: usize, rest: &str) {
+        let definition = self.definition;
+        let reference = format!("files.{rest}");
+        let reader_name = Some(reader.name.as_str());
+        let Some((node_name, file_name)) = rest.split_once('.') else {
+            self.error(
+                reader_name,
+                line,
+                format!("'{{{{{reference}}}}}' must be files.<node>.<name>"),
+            );
+            return;
+        };
+        let Some(target) = definition.node(node_name) else {
+            self.error(
+                reader_name,
+                line,
+                format!("'{{{{{reference}}}}}' names undeclared node '{node_name}'"),
+            );
+            return;
+        };
+        let Some(file) = target.files.iter().find(|file| file.name == file_name) else {
+            self.error(
+                reader_name,
+                line,
+                format!("'{{{{{reference}}}}}': node '{node_name}' declares no file '{file_name}'"),
+            );
+            return;
+        };
+        let Some(role) = self.roles.get(node_name) else {
+            return;
+        };
+        let BranchRole::Once { fan } = role else {
+            self.error(
+                reader_name,
+                line,
+                format!(
+                    "'{{{{{reference}}}}}': node '{node_name}' runs once per item; read the \
+                     state document instead"
+                ),
+            );
+            return;
+        };
+        if file.optional {
+            self.error(
+                reader_name,
+                line,
+                format!("'{{{{{reference}}}}}': file '{file_name}' is optional and may be missing"),
+            );
+            return;
+        }
+        let (Some(&fan), Some(&at)) = (
+            graph.index.get(fan.as_str()),
+            graph.index.get(reader.name.as_str()),
+        ) else {
+            return;
+        };
+        let after = Self::reachable_from(graph, &self.fan_joins(graph, fan));
+        if !after.contains(&at) {
+            self.error(
+                reader_name,
+                line,
+                format!(
+                    "'{{{{{reference}}}}}': node '{}' does not run after the join of fan '{}'",
+                    reader.name, definition.nodes[fan].name
+                ),
+            );
+        }
+    }
+
     fn check_fan_outs(&mut self, graph: &Graph<'a>) {
         let nodes = &self.definition.nodes;
         let is_join = |node: usize| nodes[node].join.is_some();
@@ -2209,6 +2492,20 @@ impl<'a> Validator<'a> {
                 );
             }
         }
+    }
+}
+
+/// Every string of a `with` value, nested ones too, with the line to report it on.
+fn collect_strings<'v>(value: &'v toml::Value, line: usize, out: &mut Vec<(&'v str, usize)>) {
+    match value {
+        toml::Value::String(text) => out.push((text, line)),
+        toml::Value::Array(items) => items
+            .iter()
+            .for_each(|item| collect_strings(item, line, out)),
+        toml::Value::Table(table) => table
+            .values()
+            .for_each(|item| collect_strings(item, line, out)),
+        _ => {}
     }
 }
 
