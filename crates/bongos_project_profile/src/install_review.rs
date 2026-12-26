@@ -101,6 +101,10 @@ pub const NO_CHOICES: &str = "nothing can be chosen in this view now";
 /// Why `A` is refused when the machine check passed.
 pub const ANYWAY_NOT_OFFERED: &str = "install anyway is offered only when the machine check failed";
 
+/// Why `y` (and the confirmation it writes) is refused for a marker built while agent input ran.
+pub const NOT_A_PERSON: &str =
+    "agent input is not a person at the keyboard, so it cannot confirm (nothing was changed)";
+
 /// What the install reads of the settings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
@@ -1290,6 +1294,12 @@ impl Job {
 /// each replaced profile and the plan, all under the one lock. Nothing is written before every
 /// check passes.
 pub async fn install(job: Job, confirming: Confirming) -> Result<InstallRun, String> {
+    // A marker built while agent input ran is refused before the lock is taken.
+    if let Confirming::Person { person, .. } = &confirming
+        && person.is_refused()
+    {
+        return Err(NOT_A_PERSON.to_string());
+    }
     let lock = job
         .store
         .lock_install(&job.project)
