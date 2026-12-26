@@ -1,0 +1,664 @@
+//! Shell integration against real shells. Each shell test starts the injected shell the way
+//! `TerminalBuilder` would (the produced program, arguments and environment) on a real PTY, with a
+//! temp HOME of its own and the scripts written under a temp base directory, types command lines,
+//! and reads the marks back. A shell that is not installed is skipped with a visible line. Every
+//! wait is on a mark, with a 60 second deadline that only fails (with the output so far).
+
+use std::fs::{self, File};
+use std::io::{self, Read as _, Write as _};
+use std::os::unix::process::CommandExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Barrier, mpsc};
+use std::time::{Duration, Instant};
+
+use alacritty_terminal::event::WindowSize;
+use bongos_terminal_capture::{CaptureStore, CommandRecord, Scanner, Stream, SystemClock};
+use collections::HashMap;
+use task::Shell;
+
+use crate::shell_integration::{
+    BASH_LOGIN_ENV, Injection, IntegratedShell, NONCE_ENV, SCRIPTS, ShellPlan, TEMP_PREFIX,
+    USER_ZDOTDIR_ENV, apply, content_hash, injection, plan, prepare, write_scripts,
+};
+use crate::stderr_pty::open_pty_pair;
+
+const DEADLINE: Duration = Duration::from_secs(60);
+
+/// Debian's global zshrc runs compinit, which stops at a question when the completion
+/// directories are writable by others, as they are on some CI images.
+const SKIP_GLOBAL_COMPINIT: &str = "skip_global_compinit=1\n";
+
+fn find_program(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The payloads (after the nonce) of the marks with `nonce` in `output`.
+fn marks(output: &[u8], nonce: &str) -> Vec<String> {
+    let prefix = format!("\x1b]7417;bongos;{nonce};");
+    let prefix = prefix.as_bytes();
+    let mut found = Vec::new();
+    let mut rest = output;
+    while let Some(at) = rest
+        .windows(prefix.len())
+        .position(|window| window == prefix)
+    {
+        let after = &rest[at + prefix.len()..];
+        let Some(end) = after.iter().position(|&byte| byte == 0x07) else {
+            break;
+        };
+        found.push(String::from_utf8_lossy(&after[..end]).into_owned());
+        rest = &after[end + 1..];
+    }
+    found
+}
+
+/// The marks' kinds, B without its fields and repeated prompt starts (a redraw) folded.
+fn kinds(marks: &[String]) -> Vec<String> {
+    let mut kinds: Vec<String> = Vec::new();
+    for mark in marks {
+        let kind = if mark.starts_with("B;") {
+            "B".to_string()
+        } else {
+            mark.clone()
+        };
+        if kind == "A" && kinds.last().is_some_and(|last| last == "A") {
+            continue;
+        }
+        kinds.push(kind);
+    }
+    kinds
+}
+
+fn output_text(record: &CommandRecord) -> String {
+    let bytes: Vec<u8> = record
+        .chunks()
+        .flat_map(|chunk| chunk.bytes().iter().copied())
+        .collect();
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+/// An injected shell running on a PTY.
+struct Session {
+    shell: String,
+    child: Child,
+    writer: File,
+    output_rx: mpsc::Receiver<Vec<u8>>,
+    output: Vec<u8>,
+    nonce: String,
+    home: PathBuf,
+    _temp: tempfile::TempDir,
+}
+
+impl Session {
+    /// Starts `shell` injected. `setup` prepares the temp HOME and returns environment variables
+    /// to add; `user_zdotdir` is passed to the injection. None after a skip line when the shell is
+    /// not installed.
+    #[allow(clippy::disallowed_methods)] // A blocking spawn is what a test of real shells needs.
+    fn start(
+        shell: &str,
+        user_zdotdir: Option<&dyn Fn(&Path) -> PathBuf>,
+        setup: impl FnOnce(&Path) -> Vec<(String, String)>,
+    ) -> Option<Self> {
+        let Some(program) = find_program(shell) else {
+            eprintln!("skipped: {shell} not installed");
+            return None;
+        };
+        let temp = tempfile::tempdir().expect("temp dir");
+        let home = temp.path().join("home");
+        fs::create_dir(&home).expect("create home");
+        let home = home.canonicalize().expect("canonical home");
+        let extra_env = setup(&home);
+        if shell == "zsh" && !home.join(".zshenv").exists() {
+            fs::write(home.join(".zshenv"), SKIP_GLOBAL_COMPINIT).expect("write .zshenv");
+        }
+        let user_zdotdir =
+            user_zdotdir.map(|zdotdir| zdotdir(&home).to_string_lossy().into_owned());
+
+        let program = program.to_string_lossy().into_owned();
+        let shell_plan = plan(&Shell::Program(program), false, false, true).expect("plan");
+        let injection =
+            prepare(&shell_plan, &temp.path().join("data"), user_zdotdir).expect("injection");
+
+        let size = WindowSize {
+            num_lines: 24,
+            num_cols: 80,
+            cell_width: 9,
+            cell_height: 18,
+        };
+        let (master, slave) = open_pty_pair(size).expect("open pty");
+        let stdio = || Stdio::from(File::from(slave.try_clone().expect("dup slave")));
+        let mut command = Command::new(&injection.program);
+        command
+            .args(&injection.args)
+            .current_dir(&home)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("HOME", &home)
+            .env("TERM", "xterm-256color")
+            .env("LC_ALL", "C")
+            .envs(extra_env)
+            .envs(injection.env.iter().cloned())
+            .stdin(stdio())
+            .stdout(stdio())
+            .stderr(stdio());
+        // SAFETY: only async-signal-safe calls between fork and exec.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                if libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        let child = command.spawn().expect("spawn shell");
+        drop(command);
+        drop(slave);
+
+        let writer = File::from(master.try_clone().expect("dup master"));
+        let mut reader = File::from(master);
+        let (output_tx, output_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let mut buffer = [0u8; 8192];
+            // Ends with EIO once the shell has closed the slave.
+            while let Ok(count @ 1..) = reader.read(&mut buffer) {
+                if output_tx.send(buffer[..count].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        Some(Self {
+            shell: shell.to_string(),
+            child,
+            writer,
+            output_rx,
+            output: Vec::new(),
+            nonce: injection.nonce,
+            home,
+            _temp: temp,
+        })
+    }
+
+    fn marks(&self) -> Vec<String> {
+        marks(&self.output, &self.nonce)
+    }
+
+    /// Reads output until `done` holds for the marks so far.
+    fn wait_until(&mut self, what: &str, done: impl Fn(&[String]) -> bool) {
+        let start = Instant::now();
+        while !done(&self.marks()) {
+            let remaining = DEADLINE.checked_sub(start.elapsed()).unwrap_or_default();
+            match self.output_rx.recv_timeout(remaining) {
+                Ok(chunk) => self.output.extend(chunk),
+                Err(_) => panic!(
+                    "{}: no {what} within {DEADLINE:?}\noutput so far: {:?}",
+                    self.shell,
+                    String::from_utf8_lossy(&self.output)
+                ),
+            }
+        }
+    }
+
+    fn wait_for_prompt(&mut self) {
+        self.wait_until("prompt start mark after the last mark", |marks| {
+            marks.last().is_some_and(|mark| mark == "A")
+        });
+    }
+
+    /// Types `line`, then waits for its command end mark and the next prompt.
+    fn run(&mut self, line: &str) {
+        let ends = |marks: &[String]| marks.iter().filter(|mark| mark.starts_with('D')).count();
+        let before = ends(&self.marks());
+        self.writer
+            .write_all(format!("{line}\r").as_bytes())
+            .expect("type line");
+        self.wait_until(&format!("command end mark for {line:?}"), |marks| {
+            ends(marks) > before
+        });
+        self.wait_for_prompt();
+    }
+
+    /// Every record the real mark scanner makes of the output so far.
+    fn store(&self) -> CaptureStore {
+        let mut store = CaptureStore::new(Arc::new(SystemClock));
+        Scanner::new(self.nonce.clone()).feed(Stream::Stdout, &self.output, &mut store);
+        store
+    }
+
+    fn last_output(&self) -> String {
+        let store = self.store();
+        let record = store.last().expect("a command record");
+        output_text(record)
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.child.kill().ok();
+        self.child.wait().ok();
+    }
+}
+
+macro_rules! per_shell {
+    ($case:ident) => {
+        mod $case {
+            #[test]
+            fn bash() {
+                super::$case("bash");
+            }
+
+            #[test]
+            fn zsh() {
+                super::$case("zsh");
+            }
+
+            #[test]
+            fn fish() {
+                super::$case("fish");
+            }
+        }
+    };
+}
+
+per_shell!(marks_wrap_each_command);
+per_shell!(child_env_lacks_the_nonce);
+
+fn marks_wrap_each_command(shell: &str) {
+    let Some(mut session) = Session::start(shell, None, |_| Vec::new()) else {
+        return;
+    };
+    session.wait_for_prompt();
+    session.run("true");
+    session.run("false");
+    assert_eq!(
+        kinds(&session.marks()),
+        ["A", "B", "C", "D;0", "A", "B", "C", "D;1", "A"],
+        "{shell}: {:?}",
+        String::from_utf8_lossy(&session.output)
+    );
+    let store = session.store();
+    let records: Vec<_> = store.records().collect();
+    assert_eq!(records.len(), 2, "{shell}");
+    for (record, (command, exit)) in records.iter().zip([("true", 0), ("false", 1)]) {
+        assert_eq!(record.command(), command, "{shell}");
+        assert_eq!(record.exit(), Some(exit), "{shell}");
+        assert_eq!(record.directory(), session.home, "{shell}");
+    }
+}
+
+fn child_env_lacks_the_nonce(shell: &str) {
+    let Some(mut session) = Session::start(shell, None, |_| Vec::new()) else {
+        return;
+    };
+    session.wait_for_prompt();
+    session.run("env");
+    let output = session.last_output();
+    assert!(output.contains("HOME="), "{shell}: env printed {output:?}");
+    assert!(
+        !output.contains(NONCE_ENV),
+        "{shell}: env printed {output:?}"
+    );
+    assert!(
+        !output.contains(&session.nonce),
+        "{shell}: the nonce leaked"
+    );
+    assert!(
+        !output.contains("__bongos"),
+        "{shell}: env printed {output:?}"
+    );
+    assert!(!output.contains(USER_ZDOTDIR_ENV), "{shell}: {output:?}");
+}
+
+#[test]
+fn bash_keeps_bashrc_alias_and_debug_trap() {
+    let Some(mut session) = Session::start("bash", None, |home| {
+        fs::write(
+            home.join(".bashrc"),
+            "alias bongos_hello='echo ALIAS_WORKS'\n\
+             trap 'printf \"%s\\n\" \"$BASH_COMMAND\" >> \"$HOME/trap.log\"' DEBUG\n",
+        )
+        .expect("write .bashrc");
+        Vec::new()
+    }) else {
+        return;
+    };
+    session.wait_for_prompt();
+    session.run("bongos_hello");
+    let store = session.store();
+    let record = store.last().expect("a command record");
+    assert_eq!(record.command(), "bongos_hello");
+    assert_eq!(record.exit(), Some(0));
+    assert!(
+        output_text(record).contains("ALIAS_WORKS"),
+        "{:?}",
+        output_text(record)
+    );
+    let trap_log = fs::read_to_string(session.home.join("trap.log")).expect("the user's trap ran");
+    assert!(
+        trap_log.lines().any(|line| line == "echo ALIAS_WORKS"),
+        "trap log: {trap_log:?}"
+    );
+}
+
+const ZDOTDIR_REPORT: &str = "print -r -- \"zdotdir=[${ZDOTDIR-unset}] env=$BONGOS_TEST_ENV rc=$BONGOS_TEST_RC\"; \
+     zsh -fc 'print -r -- \"child=[${ZDOTDIR-unset}]\"'";
+
+fn write_zsh_files(directory: &Path) {
+    fs::create_dir_all(directory).expect("create zsh dir");
+    fs::write(
+        directory.join(".zshenv"),
+        format!("{SKIP_GLOBAL_COMPINIT}typeset -g BONGOS_TEST_ENV=ran\n"),
+    )
+    .expect(".zshenv");
+    fs::write(directory.join(".zshrc"), "typeset -g BONGOS_TEST_RC=ran\n").expect(".zshrc");
+}
+
+#[test]
+fn zsh_runs_zshrc_and_restores_unset_zdotdir() {
+    let Some(mut session) = Session::start("zsh", None, |home| {
+        write_zsh_files(home);
+        Vec::new()
+    }) else {
+        return;
+    };
+    session.wait_for_prompt();
+    session.run(ZDOTDIR_REPORT);
+    let output = session.last_output();
+    assert!(
+        output.contains("zdotdir=[unset] env=ran rc=ran"),
+        "{output:?}"
+    );
+    assert!(output.contains("child=[unset]"), "{output:?}");
+}
+
+#[test]
+fn zsh_runs_zshrc_and_restores_user_zdotdir() {
+    let user_zdotdir = |home: &Path| home.join("zdot");
+    let Some(mut session) = Session::start("zsh", Some(&user_zdotdir), |home| {
+        write_zsh_files(&user_zdotdir(home));
+        vec![(
+            "ZDOTDIR".to_string(),
+            user_zdotdir(home).to_string_lossy().into_owned(),
+        )]
+    }) else {
+        return;
+    };
+    session.wait_for_prompt();
+    session.run(ZDOTDIR_REPORT);
+    let output = session.last_output();
+    let expected = user_zdotdir(&session.home);
+    let expected = expected.display();
+    assert!(
+        output.contains(&format!("zdotdir=[{expected}] env=ran rc=ran")),
+        "{output:?}"
+    );
+    assert!(
+        output.contains(&format!("child=[{expected}]")),
+        "{output:?}"
+    );
+}
+
+fn program(shell: &Shell) -> Option<(String, Vec<String>)> {
+    let (program, args) = shell.program_and_args();
+    Some((program, args.to_vec()))
+}
+
+#[test]
+fn not_injected_terminals_keep_their_args_and_env() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let base = temp.path().join("data");
+    let with_arguments = |program: &str, args: &[&str]| Shell::WithArguments {
+        program: program.to_string(),
+        args: args.iter().map(|arg| arg.to_string()).collect(),
+        title_override: None,
+    };
+    let bash = Shell::Program("/bin/bash".to_string());
+    let cases = [
+        ("task", bash.clone(), true, false, true),
+        ("setting off", bash.clone(), false, false, false),
+        ("remote", bash, false, true, true),
+        (
+            "sh",
+            Shell::Program("/bin/sh".to_string()),
+            false,
+            false,
+            true,
+        ),
+        ("nu", Shell::Program("nu".to_string()), false, false, true),
+        (
+            "extra args",
+            with_arguments("bash", &["--norc"]),
+            false,
+            false,
+            true,
+        ),
+        (
+            "login and extra args",
+            with_arguments("zsh", &["-l", "-f"]),
+            false,
+            false,
+            true,
+        ),
+    ];
+    let mut env = HashMap::default();
+    env.insert("BONGOS_TERM".to_string(), "true".to_string());
+    env.insert("ZDOTDIR".to_string(), "/home/user/zsh".to_string());
+    for (name, shell, is_task, is_remote, enabled) in cases {
+        let decided = plan(&shell, is_task, is_remote, enabled);
+        assert_eq!(decided, None, "{name}");
+        let injected = decided.and_then(|decided| prepare(&decided, &base, None));
+        let (spawned, spawn_env) = apply(injected.as_ref(), program(&shell), &env);
+        assert_eq!(spawned, program(&shell), "{name}");
+        assert_eq!(spawn_env, env, "{name}");
+    }
+    assert!(
+        !base.exists(),
+        "nothing is written when nothing is injected"
+    );
+}
+
+#[test]
+fn injected_shells_get_their_args_and_env() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let base = temp.path().join("data");
+    let login = Shell::WithArguments {
+        program: "/usr/bin/bash".to_string(),
+        args: vec!["--login".to_string()],
+        title_override: None,
+    };
+    let bash = plan(&login, false, false, true).expect("bash plan");
+    assert_eq!(
+        bash,
+        ShellPlan {
+            shell: IntegratedShell::Bash,
+            program: "/usr/bin/bash".to_string(),
+            login: true,
+        }
+    );
+    // First use: the base directory does not exist yet and is written before the shell starts.
+    let first = prepare(&bash, &base, None).expect("bash injection");
+    let dir = base.join(content_hash());
+    for (path, content) in SCRIPTS {
+        assert_eq!(fs::read_to_string(dir.join(path)).expect(path), *content);
+    }
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+        assert_eq!(mode(&dir), 0o700, "only the user may change the scripts");
+        assert_eq!(mode(&dir.join("zsh")), 0o700);
+        assert_eq!(mode(&dir.join("bongos.bash")), 0o600);
+    }
+    let rcfile = dir.join("bongos.bash").to_string_lossy().into_owned();
+    assert_eq!(first.args, ["--rcfile", rcfile.as_str(), "-i"]);
+    assert_eq!(first.nonce.len(), 32);
+    assert!(first.nonce.chars().all(|c| c.is_ascii_hexdigit()));
+    assert!(
+        first
+            .env
+            .contains(&(NONCE_ENV.to_string(), first.nonce.clone()))
+    );
+    assert!(
+        first
+            .env
+            .contains(&(BASH_LOGIN_ENV.to_string(), "1".to_string()))
+    );
+    let second = prepare(&bash, &base, None).expect("second bash injection");
+    assert_ne!(
+        first.nonce, second.nonce,
+        "each terminal gets its own nonce"
+    );
+
+    let zsh = plan(&Shell::Program("zsh".to_string()), false, false, true).expect("zsh");
+    let zsh_dir = dir.join("zsh").to_string_lossy().into_owned();
+    let with_user =
+        injection(&zsh, &dir, "n".to_string(), Some("/u/z".to_string())).expect("zsh injection");
+    assert!(with_user.args.is_empty());
+    assert!(
+        with_user
+            .env
+            .contains(&("ZDOTDIR".to_string(), zsh_dir.clone()))
+    );
+    assert!(
+        with_user
+            .env
+            .contains(&(USER_ZDOTDIR_ENV.to_string(), "/u/z".to_string()))
+    );
+    let without_user = injection(&zsh, &dir, "n".to_string(), None).expect("zsh injection");
+    assert!(
+        !without_user
+            .env
+            .iter()
+            .any(|(key, _)| key == USER_ZDOTDIR_ENV)
+    );
+
+    let fish = plan(
+        &Shell::Program("/opt/it's/fish".to_string()),
+        false,
+        false,
+        true,
+    )
+    .expect("fish");
+    let fish_injection =
+        injection(&fish, Path::new("/d/it's"), "n".to_string(), None).expect("fish injection");
+    assert_eq!(
+        fish_injection.args,
+        ["--init-command", "source '/d/it\\'s/bongos.fish'"]
+    );
+
+    let mut env = HashMap::default();
+    env.insert("ZDOTDIR".to_string(), "/u/z".to_string());
+    let (spawned, spawn_env) = apply(
+        Some(&with_user),
+        Some(("zsh".to_string(), Vec::new())),
+        &env,
+    );
+    assert_eq!(spawned, Some(("zsh".to_string(), Vec::new())));
+    assert_eq!(spawn_env.get("ZDOTDIR"), Some(&zsh_dir));
+    assert_eq!(spawn_env.get(NONCE_ENV).map(String::as_str), Some("n"));
+}
+
+#[test]
+fn unwritable_base_means_no_injection() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let file = temp.path().join("not a directory");
+    fs::write(&file, "x").expect("write file");
+    let bash = plan(&Shell::Program("bash".to_string()), false, false, true).expect("plan");
+    for base in [file.clone(), file.join("below")] {
+        assert!(write_scripts(&base).is_err(), "{}", base.display());
+        let injected: Option<Injection> = prepare(&bash, &base, None);
+        assert_eq!(injected, None, "{}", base.display());
+    }
+}
+
+fn tree(directory: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    let mut pending = vec![directory.to_path_buf()];
+    while let Some(next) = pending.pop() {
+        for entry in fs::read_dir(&next).expect("read dir") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let relative = path
+                    .strip_prefix(directory)
+                    .expect("inside")
+                    .to_string_lossy()
+                    .into_owned();
+                files.push((relative, fs::read(&path).expect("read file")));
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
+#[test]
+fn concurrent_script_writes_end_valid() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let base = temp.path().join("data");
+    // What a writer that crashed would leave behind.
+    let stray_dir = base.join(format!("{TEMP_PREFIX}1-stray"));
+    fs::create_dir_all(&stray_dir).expect("stray dir");
+    fs::write(stray_dir.join("bongos.bash"), "half a scr").expect("stray script");
+    fs::write(base.join(format!("{TEMP_PREFIX}2-file")), "x").expect("stray file");
+
+    let writers = 8;
+    let barrier = Arc::new(Barrier::new(writers));
+    let threads: Vec<_> = (0..writers)
+        .map(|_| {
+            let barrier = barrier.clone();
+            let base = base.clone();
+            std::thread::spawn(move || {
+                barrier.wait();
+                write_scripts(&base)
+            })
+        })
+        .collect();
+    let target = base.join(content_hash());
+    for thread in threads {
+        let written = thread
+            .join()
+            .expect("writer thread")
+            .expect("write scripts");
+        assert_eq!(written, target);
+    }
+
+    let mut expected: Vec<(String, Vec<u8>)> = SCRIPTS
+        .iter()
+        .map(|(path, content)| (path.to_string(), content.as_bytes().to_vec()))
+        .collect();
+    expected.sort();
+    assert_eq!(tree(&target), expected);
+    let mut entries: Vec<String> = fs::read_dir(&base)
+        .expect("read base")
+        .map(|entry| {
+            entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    entries.sort();
+    let mut expected_entries = vec![
+        content_hash(),
+        format!("{TEMP_PREFIX}1-stray"),
+        format!("{TEMP_PREFIX}2-file"),
+    ];
+    expected_entries.sort();
+    assert_eq!(
+        entries, expected_entries,
+        "no temp directory is left behind"
+    );
+
+    // A damaged hash directory is replaced on the next write.
+    fs::write(target.join("zsh/.zshrc"), "cut sh").expect("damage");
+    assert_eq!(write_scripts(&base).expect("rewrite"), target);
+    assert_eq!(tree(&target), expected);
+}

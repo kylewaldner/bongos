@@ -2,6 +2,9 @@ mod mappings;
 
 mod alacritty;
 mod pty_info;
+pub mod shell_integration;
+#[cfg(all(test, unix))]
+mod shell_integration_tests;
 #[cfg(unix)]
 pub mod stderr_pty;
 pub mod terminal_settings;
@@ -988,6 +991,7 @@ impl TerminalBuilder {
             has_bell: false,
             init_command_startup_marker: None,
             init_command_startup_tx: None,
+            shell_integration_nonce: None,
             event_loop_task: Task::ready(Ok(())),
             background_executor: background_executor.clone(),
             path_style,
@@ -1024,6 +1028,8 @@ impl TerminalBuilder {
     ) -> Task<Result<TerminalBuilder>> {
         let version = release_channel::AppVersion::global(cx);
         let background_executor = cx.background_executor().clone();
+        let shell_integration_enabled =
+            TerminalSettings::try_get(cx).is_some_and(|settings| settings.shell_integration);
         #[cfg(not(windows))]
         let child_signal_mask = match current_child_signal_mask()
             .context("failed to capture terminal child signal mask")
@@ -1113,10 +1119,33 @@ impl TerminalBuilder {
                     params.args.clone().unwrap_or_default(),
                 )
             });
+            // A shell terminal with the setting on starts its shell with the bongos scripts. The
+            // nonce goes only into the spawned environment, never into the copy template, so a
+            // cloned terminal gets a nonce of its own.
+            let injection = shell_integration::plan(
+                &shell,
+                task.is_some(),
+                is_remote_terminal,
+                shell_integration_enabled,
+            )
+            .and_then(|plan| {
+                let user_zdotdir = env
+                    .get("ZDOTDIR")
+                    .cloned()
+                    .or_else(|| std::env::var("ZDOTDIR").ok());
+                shell_integration::prepare(
+                    &plan,
+                    &shell_integration::default_base_dir(),
+                    user_zdotdir,
+                )
+            });
+            let (alacritty_shell, spawn_env) =
+                shell_integration::apply(injection.as_ref(), alacritty_shell, &env);
+            let shell_integration_nonce = injection.map(|injection| injection.nonce);
             let pty_options = pty_options(
                 alacritty_shell,
                 working_directory.clone(),
-                env.clone(),
+                spawn_env,
                 // We pass in the foreground thread's signal mask to the child process via pty_options,
                 // so terminal construction can run on a background thread without breaking Ctrl-C and other signals
                 // otherwise the terminal would inherit the background executor's signal mask which blocks
@@ -1220,6 +1249,7 @@ impl TerminalBuilder {
                 has_bell: false,
                 init_command_startup_marker: None,
                 init_command_startup_tx: None,
+                shell_integration_nonce,
                 event_loop_task: Task::ready(Ok(())),
                 background_executor,
                 path_style,
@@ -1393,6 +1423,9 @@ pub struct Terminal {
     has_bell: bool,
     init_command_startup_marker: Option<String>,
     init_command_startup_tx: Option<Sender<()>>,
+    /// The nonce of the bongos marks this terminal's shell prints; None when its shell was not
+    /// started with the shell integration scripts.
+    shell_integration_nonce: Option<String>,
     event_loop_task: Task<Result<(), anyhow::Error>>,
     background_executor: BackgroundExecutor,
     path_style: PathStyle,
@@ -2812,6 +2845,12 @@ impl Terminal {
             TerminalType::Pty { info, .. } => Some(info.pid_getter()),
             TerminalType::DisplayOnly => None,
         }
+    }
+
+    /// The nonce of the bongos marks this terminal's shell prints (see [`shell_integration`]);
+    /// None when its shell was not started with the shell integration scripts.
+    pub fn shell_integration_nonce(&self) -> Option<&str> {
+        self.shell_integration_nonce.as_deref()
     }
 
     pub fn task(&self) -> Option<&TaskState> {
