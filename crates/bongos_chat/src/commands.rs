@@ -669,7 +669,7 @@ fn start_new(
 
 /// What the task `task_id` shares with chats: from the tree for a task of a new-format project,
 /// which has no `task.toml` in its files folder, else read from `scope_dir`.
-fn context_of(
+pub(crate) fn context_of(
     tree: Option<&WorkTree>,
     task_id: &str,
     scope_dir: &Path,

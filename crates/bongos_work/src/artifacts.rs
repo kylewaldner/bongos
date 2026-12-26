@@ -346,10 +346,22 @@ pub(crate) async fn new_untitled(fs: &dyn Fs, dir: &Path) -> Result<PathBuf> {
 pub(crate) const DUMP_FILE: &str = "work-session-context.json";
 
 /// Writes the session context of the task in `task_dir` as JSON to [`DUMP_FILE`] in `logs_dir`,
-/// and returns its path.
+/// and returns its path. A task of a new-format project in `tree` has no `task.toml` to read, so
+/// its context is built from the tree; any other is read from `task_dir`.
 #[cfg(debug_assertions)]
-pub(crate) fn write_session_context(task_dir: &Path, logs_dir: &Path) -> Result<PathBuf> {
-    let context = bongos_work_model::session_context(task_dir)?;
+pub(crate) fn write_session_context(
+    tree: Option<&WorkTree>,
+    task_dir: &Path,
+    logs_dir: &Path,
+) -> Result<PathBuf> {
+    let from_tree = tree.and_then(|tree| {
+        let id = tree.task_by_dir(task_dir)?.id()?;
+        bongos_work_model::session_context_in_tree(tree, id)
+    });
+    let context = match from_tree {
+        Some(context) => context,
+        None => bongos_work_model::session_context(task_dir)?,
+    };
     let json = serde_json::to_string_pretty(&context)?;
     std::fs::create_dir_all(logs_dir)?;
     let path = logs_dir.join(DUMP_FILE);
@@ -367,7 +379,7 @@ fn dump_session_context(workspace: &mut Workspace, cx: &mut Context<Workspace>) 
         show_toast(workspace, "No task is focused".to_string(), cx);
         return;
     };
-    let message = match write_session_context(&dir, paths::logs_dir()) {
+    let message = match write_session_context(Some(&tree), &dir, paths::logs_dir()) {
         Ok(path) => format!("Wrote {}", path.display()),
         Err(error) => format!("Could not write the session context: {error}"),
     };
