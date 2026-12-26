@@ -482,6 +482,9 @@ pub struct ChecksEngine {
     active: BTreeMap<String, ActiveRun>,
     /// What each task's checks are now, from the last run's keys.
     current: BTreeMap<String, Current>,
+    /// Counts the writes and refreshes of each task's `current`, so a refresh that a newer
+    /// write or refresh overtook leaves it alone.
+    current_generation: BTreeMap<String, u64>,
     /// The live rows in the state store, throttled.
     pub(crate) live_rows: LiveRows,
     /// Counts drains, so a write scheduled before one is dropped.
@@ -537,6 +540,7 @@ impl ChecksEngine {
             now,
             active: BTreeMap::new(),
             current: BTreeMap::new(),
+            current_generation: BTreeMap::new(),
             live_rows: LiveRows::default(),
             live_epoch: 0,
             drained: false,
@@ -676,6 +680,90 @@ impl ChecksEngine {
     /// [`bongos_checks_model::evidence::satisfied`] reads. Empty before any run.
     pub fn current(&self, task_id: &str) -> Current {
         self.current.get(task_id).cloned().unwrap_or_default()
+    }
+
+    /// Recomputes the tree key of each of the task's check rows from its tree as it is now, and
+    /// updates the task's current keys, so a row whose result was for an earlier tree reads as
+    /// stale. A row whose state cannot be computed keeps the one it has, and nothing changes when
+    /// a newer write or refresh of the task's current keys came first. Nothing is run.
+    pub fn refresh_current(&mut self, task_id: &str, cx: &mut Context<Self>) -> Task<()> {
+        let generation = self.bump_generation(task_id);
+        let Some(task) = self.task(task_id, cx) else {
+            return Task::ready(());
+        };
+        let rows = task.set.judged().to_vec();
+        if rows.is_empty() {
+            return Task::ready(());
+        }
+        let Some(tree) = self.task_tree(&task, cx) else {
+            return Task::ready(());
+        };
+        let trees = TaskTreesRegistry::get(cx);
+        // A row whose state cannot be computed now keeps the one it has.
+        let keep = self.current(task_id);
+        let task_id = task_id.to_string();
+        cx.spawn(async move |this, cx| {
+            // The definitions a run reads, so a digest agrees with the records' digests.
+            let pin = match Pin::materialize(&task.project, MAIN_BRANCH).await {
+                Ok(pin) => pin,
+                Err(error) => {
+                    log::debug!("refreshing the checks of {task_id}: {error:#}");
+                    return;
+                }
+            };
+            let mut keys = crate::decider::TreeKeys::default();
+            let Ok(current) = crate::decider::current_of(
+                &task,
+                &tree.path,
+                trees.as_ref(),
+                &rows,
+                &pin,
+                &mut keys,
+                Some(&keep),
+            )
+            .await
+            else {
+                return;
+            };
+            this.update(cx, |engine, cx| {
+                if engine.current_generation.get(&task_id) == Some(&generation) {
+                    engine.replace_current(&task_id, current, cx);
+                }
+            })
+            .ok();
+        })
+    }
+
+    /// Stores `current` as what the task's checks are now, as a done decision computed it.
+    pub(crate) fn store_current(
+        &mut self,
+        task_id: &str,
+        current: Current,
+        cx: &mut Context<Self>,
+    ) {
+        self.bump_generation(task_id);
+        self.replace_current(task_id, current, cx);
+    }
+
+    /// Sets the task's current keys, telling the views only when they changed.
+    fn replace_current(&mut self, task_id: &str, current: Current, cx: &mut Context<Self>) {
+        if self.current.get(task_id) == Some(&current) {
+            return;
+        }
+        self.current.insert(task_id.to_string(), current);
+        cx.emit(ChecksEvent::Changed {
+            task_id: task_id.to_string(),
+        });
+    }
+
+    /// The next generation of the task's current keys.
+    fn bump_generation(&mut self, task_id: &str) -> u64 {
+        let generation = self
+            .current_generation
+            .entry(task_id.to_string())
+            .or_default();
+        *generation += 1;
+        *generation
     }
 
     /// Every record of the task, oldest first; none when the task is unknown.
@@ -949,10 +1037,16 @@ impl ChecksEngine {
         });
         let (reply, report) = oneshot::channel();
         let id = task_id.clone();
+        // A run on recorded trees keys other trees than the task's own.
+        let refresh = plan.recorded.is_none();
         cx.spawn(async move |this, cx| {
             let outcome = execute(plan, &this, cx).await;
             this.update(cx, |engine, cx| {
                 engine.active.remove(&id);
+                if refresh {
+                    // The tree may have changed while the run ran.
+                    engine.refresh_current(&id, cx).detach();
+                }
                 engine.live_rows.release(&id);
                 engine.tell_idle();
                 // A closing the task's run kept waiting is tried again now that it ended.
@@ -1348,6 +1442,7 @@ impl ChecksEngine {
         };
         self.write_live(task_id, check, row, cx);
         if let Some(state) = state {
+            self.bump_generation(task_id);
             self.current
                 .entry(task_id.to_string())
                 .or_default()
