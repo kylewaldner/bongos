@@ -301,7 +301,7 @@
       "ctrl-h m": "help::DescribeMode", // describe-mode
       "ctrl-x b": "navigation::SwitchBuffer", // switch-to-buffer
       "alt-?": "navigation::FindInFiles", // project-find-regexp (references stay on alt-shift-f12)
-      "ctrl-x ctrl-b": ["tab_switcher::Toggle", { "confirm_on_release": false }], // list-buffers
+      "ctrl-x ctrl-b": "buffer_list::Open", // list-buffers
       "ctrl-x ctrl-c": "bongos::Quit", // save-buffers-kill-terminal
       "ctrl-x 5 2": "window::New", // make-frame-command
       "ctrl-x 5 0": "window::Close", // delete-frame

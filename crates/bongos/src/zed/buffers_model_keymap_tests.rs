@@ -59,7 +59,7 @@ async fn the_ctrl_x_buffer_rows_resolve_in_every_context_they_are_bound_in(
         ),
         (
             "ctrl-x ctrl-b",
-            "tab_switcher::Toggle",
+            "buffer_list::Open",
             &[&WORKSPACE, &EDITOR, &TERMINAL, &CHAT_TERMINAL, &WORK_PANEL],
         ),
         ("ctrl-x k", KILL_BUFFER, &[&WORKSPACE, &EDITOR, &WORK_PANEL]),
