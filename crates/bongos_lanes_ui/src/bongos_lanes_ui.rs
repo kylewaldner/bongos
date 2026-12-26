@@ -5,6 +5,7 @@
 pub mod actions;
 pub mod lanes_view;
 pub mod last_window;
+mod notification_window;
 pub mod surfaces;
 
 pub use actions::{

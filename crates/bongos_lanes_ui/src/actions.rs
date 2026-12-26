@@ -10,6 +10,7 @@
 //! ([`adopt_prompt`]) and the reason, then runs [`adopt_as_person`] on the lanes this window
 //! reaches ([`WindowLanes`]).
 
+use crate::notification_window::notification_window;
 use std::any::TypeId;
 use std::rc::Rc;
 use std::sync::Arc;
@@ -1242,19 +1243,6 @@ fn show_run(
         }
         None => open_run_record(workspace, run, window, cx),
     }
-}
-
-/// The window a notification opens its target in: the active one, else the first.
-pub(crate) fn notification_window(
-    cx: &App,
-) -> Option<gpui::WindowHandle<workspace::MultiWorkspace>> {
-    cx.active_window()
-        .and_then(|window| window.downcast::<workspace::MultiWorkspace>())
-        .or_else(|| {
-            cx.windows()
-                .into_iter()
-                .find_map(|window| window.downcast::<workspace::MultiWorkspace>())
-        })
 }
 
 /// Opens the Lanes view for a notification that stands for several lane events, as `lanes: show`
