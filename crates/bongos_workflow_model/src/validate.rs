@@ -252,7 +252,7 @@ impl Default for ValidationContext {
             spread_limit: None,
             spread_kinds: true,
             fan_beside: true,
-            branch_files: false,
+            branch_files: true,
         }
     }
 }

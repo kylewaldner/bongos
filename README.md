@@ -2237,6 +2237,58 @@ routes = [{ to = "done" }]
   (your own machine, `caps.fan_out` 0, or a fan wider than the limit), the sides run inside the run
   beside the items.
 
+#### Files from fan branches
+
+A program node inside a fan's branch (an item branch, a side node or a target of a list fan
+(`to = [..]`)) can hand files to the nodes
+after the join. `workflows.branch_files` is on by default; with it off a node that writes `files` is
+refused ("files is not turned on (workflows.branch_files)").
+
+```toml
+[nodes.perf]
+kind = "program"
+script = "perf.py"
+language = "python"
+files = [{ name = "timings", path = "target/perf/timings.json" }]
+routes = [{ to = "gather" }]
+```
+
+- **Declaration.** `files` is a list of at most 8 entries. `name` (lowercase letters, digits, `-`
+  and `_`, unique in the node) and `path` (relative, no `..`) are required; `optional = true` lets
+  the file be absent; `max_bytes` (1 to 1048576, default 262144) is its limit. Only a program node
+  that runs inside a fan's branch may declare files; an agent node may not (it returns its work by
+  committing).
+- **When it is read.** After the node finishes, bongos reads each declared file from the branch's
+  worktree and lands it in the run's attempt folder before the node's finish counts. bongos does not
+  commit it; leave it uncommitted (or gitignored) and it never joins the run branch.
+- **Where it lands.** `<attempt folder>/files/<node>/<name>` for a node that runs once for its fan
+  (a side node or a target of a list fan), and `files/<node>/<branch>/<name>` for a node that runs per item, `<branch>` being
+  the item's index. A program node of a local run that declares files gets the folder as
+  `$BONGOS_FILES`. The state document's `files` lists each node's files as `{ branch, round, name,
+  path, bytes, missing }` with the absolute path. An agent prompt or a `with` value can also use
+  `{{files.<node>.<name>}}` (the absolute path) for a side node's file; `workflow: validate` checks
+  that the file is declared, not `optional` and read only after the fan's join. For a per-item
+  node read the state document or `$BONGOS_FILES`.
+- **Limits.** A file is UTF-8 text no larger than its limit and a regular file whose real path
+  stays inside the branch's worktree (a link or a `..` that leaves it is refused). A missing file
+  is `missing = true` when `optional`, and a failure otherwise.
+- **Failures.** The node fails `OutputFileInvalid`, naming the file, when a file is over its limit
+  (the detail gives its real size, for example `timings: target/perf/timings.json is 1.3 MiB,
+  above max_bytes 256.0 KiB`), is not UTF-8, is not a regular file, leaves the worktree, is
+  missing and not optional, or cannot be landed. One bad file fails the node and nothing lands.
+- **Rounds.** Each pass of the fan is a round. A node's folder holds only its highest round; a file
+  of an earlier round never shows once a later round landed, and only the last successful try of a
+  key counts.
+- **Hosted branches.** A branch placed in a hosted job reads its files there, scrubs their text of
+  secrets, checks the limit again on the scrubbed text (the failure then says "after the scrub")
+  and writes each file as its own record, at most 1 MiB; the starting job reads the records back
+  and lands them as above. A program branch with no scrub answers UNSCRUBBED and runs nothing, and an agent branch with
+  declared files is refused before it starts.
+- **Resume.** Before a node that reads landed files starts (a program node given `$BONGOS_FILES`,
+  or one naming `files.*`), bongos checks from the run's log that every present file of the latest
+  round is still in the folder with its recorded size and SHA-256. A file gone or changed fails
+  that start `OutputFileInvalid` and names it. A restarted run's new attempt starts with no files.
+
 ### Hosted job budget
 
 One number says how many hosted jobs a project may run at once, and every cap, share and fan

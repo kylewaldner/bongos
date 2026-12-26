@@ -64,8 +64,11 @@ fn a_files_value_of_the_wrong_shape_still_loads() {
 fn the_gate_refuses_files_at_their_line_when_off() {
     let text = with_files(FILES_TEXT);
     let definition = parse(&text).unwrap();
-    let off = ValidationContext::default();
-    assert!(!off.branch_files);
+    assert!(ValidationContext::default().branch_files);
+    let off = ValidationContext {
+        branch_files: false,
+        ..ValidationContext::default()
+    };
     let found = validate(&definition, &off);
     let want = line_of(&text, "files = [");
     assert!(
@@ -90,11 +93,11 @@ fn the_gate_refuses_files_at_their_line_when_off() {
 fn a_definition_without_files_has_no_gate_diagnostic() {
     let definition = parse(VALID).unwrap();
     assert!(definition.nodes.iter().all(|node| node.files.is_empty()));
-    let off = ValidationContext::default();
-    let on = ValidationContext {
-        branch_files: true,
+    let off = ValidationContext {
+        branch_files: false,
         ..ValidationContext::default()
     };
+    let on = ValidationContext::default();
     assert_eq!(validate(&definition, &off), validate(&definition, &on));
 }
 
