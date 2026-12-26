@@ -138,13 +138,9 @@ impl ProjectViewModel {
                     .as_ref()
                     .map(|file| file.repositories.clone())
                     .unwrap_or_default();
-                let now = chrono::DateTime::parse_from_rfc3339(&now.to_string())
-                    .map(|now| now.to_utc())
-                    .unwrap_or_else(|_| chrono::Utc::now());
-                let level = project
-                    .task
-                    .id()
-                    .and_then(|id| project_level(id, now, cx))
+                let level = bongos_work_model::activity::to_utc(&now)
+                    .zip(project.task.id())
+                    .and_then(|(now, id)| project_level(id, now, cx))
                     .unwrap_or_default();
                 self.tasks = level
                     .lines

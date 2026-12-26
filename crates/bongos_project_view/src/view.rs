@@ -41,6 +41,7 @@ struct ProjectViews(HashMap<String, (BufferId, Entity<ProjectViewModel>)>);
 impl Global for ProjectViews {}
 
 struct ProjectViewKind {
+    slug: String,
     model: Entity<ProjectViewModel>,
 }
 
@@ -77,7 +78,16 @@ impl BufferKind for ProjectViewKind {
         KillCheck::Clean
     }
 
-    fn kill(&self, _: &mut Window, _: &mut App) -> Task<Result<()>> {
+    fn kill(&self, _: &mut Window, cx: &mut App) -> Task<Result<()>> {
+        // Drop the slug's entry, and with it the model, so a killed buffer stops rebuilding.
+        let views = cx.default_global::<ProjectViews>();
+        if views
+            .0
+            .get(&self.slug)
+            .is_some_and(|(_, model)| *model == self.model)
+        {
+            views.0.remove(&self.slug);
+        }
         Task::ready(Ok(()))
     }
 
@@ -98,13 +108,16 @@ fn buffer_name(name: &str) -> SharedString {
 /// The id and model of the buffer of `slug`, registered on first use or after a kill.
 fn project_buffer(slug: &str, cx: &mut App) -> Option<(BufferId, Entity<ProjectViewModel>)> {
     let registry = LiveBuffers::global(cx)?;
-    if let Some((id, model)) = cx.default_global::<ProjectViews>().0.get(slug).cloned()
-        && registry.read(cx).kind(id).is_some()
-    {
-        return Some((id, model));
+    if let Some((id, model)) = cx.default_global::<ProjectViews>().0.get(slug).cloned() {
+        if registry.read(cx).kind(id).is_some() {
+            return Some((id, model));
+        }
+        // The buffer went without a kill: drop the stale entry.
+        cx.global_mut::<ProjectViews>().0.remove(slug);
     }
     let model = cx.new(|cx| ProjectViewModel::new(slug, cx));
     let kind: Rc<dyn BufferKind> = Rc::new(ProjectViewKind {
+        slug: slug.to_string(),
         model: model.clone(),
     });
     let id = live::register(kind, None, cx)?;
@@ -286,7 +299,7 @@ impl ProjectView {
     fn graph(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let model = self.model.read(cx);
         if model.is_empty() {
-            return empty_lines(model.name(), cx);
+            return empty_lines(model.name());
         }
         let count = model.level().lines.len();
         uniform_list(
@@ -329,9 +342,8 @@ impl ProjectView {
     }
 }
 
-fn empty_lines(name: &str, cx: &App) -> gpui::AnyElement {
+fn empty_lines(name: &str) -> gpui::AnyElement {
     let [first, second] = no_tasks_lines(name, bongos_project_view_model::DEFAULT_ADD_TASK_KEY);
-    let _ = cx;
     v_flex()
         .px_2()
         .child(Label::new(first))
@@ -420,7 +432,7 @@ impl Render for ProjectView {
             .on_action(cx.listener(|this, _: &Activate, window, cx| this.activate(window, cx)))
             .on_action(cx.listener(|this, _: &Next, _, cx| this.step(true, cx)))
             .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(false, cx)))
-            // Later steps give these a handler; until then they do nothing.
+            // These do nothing yet: handlers arrive with the notes and repositories views.
             .on_action(cx.listener(|_, _: &NewNote, _, _| {}))
             .on_action(cx.listener(|_, _: &AddRepository, _, _| {}))
             .on_action(cx.listener(|_, _: &RemoveRepository, _, _| {}))

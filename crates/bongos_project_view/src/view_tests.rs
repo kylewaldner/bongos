@@ -147,6 +147,50 @@ async fn kill_then_open_makes_a_new_buffer(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn a_killed_buffer_stops_rebuilding(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(&store, vec![named_project("alpha", "Alpha", &[])], cx);
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    let model = cx.update(|cx| view.read(cx).model().clone());
+    let id = cx
+        .update(|cx| {
+            live::list(cx)
+                .into_iter()
+                .find(|r| r.name == "Alpha (project)")
+        })
+        .expect("the buffer is listed")
+        .id;
+    let kind = cx
+        .update(|cx| LiveBuffers::global(cx).and_then(|registry| registry.read(cx).kind(id)))
+        .expect("the buffer has a kind");
+    cx.update_window(window, |_, window, cx| {
+        kind.kill(window, cx).detach();
+    })
+    .expect("the window is open");
+    assert!(cx.update(|cx| live::remove(id, cx)));
+    // The real kill closes the views the panes still show.
+    let pane = cx.update(|cx| workspace.read(cx).active_pane().clone());
+    cx.update_window(window, |_, window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.close_all_items(&workspace::CloseAllItems::default(), window, cx)
+                .detach();
+        })
+    })
+    .expect("the window is open");
+    drop(view);
+    drop(kind);
+    cx.run_until_parked();
+    let weak = model.downgrade();
+    drop(model);
+    publish(&store, vec![named_project("alpha", "Alpha 2", &[])], cx);
+    assert!(
+        weak.upgrade().is_none(),
+        "the killed buffer's model is gone"
+    );
+}
+
+#[gpui::test]
 async fn an_empty_project_shows_its_name_and_the_empty_state_until_a_task_appears(
     cx: &mut TestAppContext,
 ) {
