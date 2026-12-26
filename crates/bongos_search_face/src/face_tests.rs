@@ -1,6 +1,6 @@
 //! Tests of the interactive face: the four starters open the search bar with the request's
 //! options, seed it from a one-line selection, keep it over an open bar, and step it from its
-//! query editor. With the default style nothing opens a bar.
+//! query editor. With the `emacs` style nothing opens a bar.
 
 use std::ops::Range;
 
@@ -392,8 +392,8 @@ async fn a_match_inside_a_fold_opens_the_fold(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-async fn the_default_style_opens_no_bar(cx: &mut TestAppContext) {
-    let mut h = harness(None, cx, |project, window, cx| {
+async fn the_emacs_style_opens_no_bar(cx: &mut TestAppContext) {
+    let mut h = harness(Some(SearchStyle::Emacs), cx, |project, window, cx| {
         let buffer = project.update(cx, |project, cx| {
             project.create_local_buffer(TEXT, None, false, cx)
         });
@@ -406,6 +406,21 @@ async fn the_default_style_opens_no_bar(cx: &mut TestAppContext) {
     h.press(ForwardRegexp);
     assert!(!h.open());
     assert_eq!(h.query(), "");
+}
+
+#[gpui::test]
+async fn query_replace_with_a_query_to_start_from_types_into_the_replacement(
+    cx: &mut TestAppContext,
+) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.select(vec![4..7]);
+    h.press(QueryReplace);
+    assert_eq!(h.query(), "bar");
+    h.cx.simulate_input("zz");
+    h.cx.run_until_parked();
+    assert_eq!(h.query(), "bar");
+    let replacement = h.bar.update(&mut h.cx, |bar, cx| bar.replacement(cx));
+    assert_eq!(replacement, "zz");
 }
 
 #[gpui::test]
@@ -735,7 +750,7 @@ async fn a_style_switch_dismisses_the_bar_and_the_next_search_starts_with_its_qu
 async fn a_style_switch_ends_an_isearch_at_the_match_and_the_bar_starts_with_its_string(
     cx: &mut TestAppContext,
 ) {
-    let mut h = harness(None, cx, |project, window, cx| {
+    let mut h = harness(Some(SearchStyle::Emacs), cx, |project, window, cx| {
         let buffer = project.update(cx, |project, cx| {
             project.create_local_buffer(TEXT, None, false, cx)
         });
