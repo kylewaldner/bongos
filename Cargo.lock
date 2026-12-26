@@ -2127,7 +2127,6 @@ dependencies = [
  "snippets_ui",
  "svg_preview",
  "system_specs",
- "tab_switcher",
  "task",
  "tasks_ui",
  "telemetry",
@@ -3556,7 +3555,6 @@ dependencies = [
  "picker",
  "project",
  "settings",
- "tab_switcher",
  "theme",
  "theme_settings",
  "ui",
@@ -17390,33 +17388,6 @@ dependencies = [
  "semver",
  "serde",
  "sysinfo 0.37.2",
-]
-
-[[package]]
-name = "tab_switcher"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bongos_buffers_core",
- "bongos_buffers_model",
- "collections",
- "ctor",
- "editor",
- "fuzzy_nucleo",
- "gpui",
- "menu",
- "picker",
- "project",
- "schemars 1.0.4",
- "serde",
- "serde_json",
- "settings",
- "theme",
- "theme_settings",
- "ui",
- "util",
- "workspace",
- "zlog",
 ]
 
 [[package]]
