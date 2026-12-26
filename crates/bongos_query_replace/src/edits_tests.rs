@@ -1,7 +1,7 @@
 use crate::edits::{Edits, READ_ONLY, Replace, Replacement, match_anchors, merge_group};
 use crate::engine::{Hit, ScanEnd, next, scan, scope};
-use bongos_isearch::engine::{Cancel, Engine};
 use bongos_isearch_model::{CaseMode, SearchSpec};
+use bongos_search_backend::{Cancel, QueryCache as Engine};
 use editor::actions::{Redo, Undo};
 use editor::{Editor, SelectionEffects};
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext};

@@ -1,11 +1,11 @@
 use crate::engine::{
     Hit, Replacer, SCAN_CHUNK, ScanEnd, found_at, next, scan, scan_in_chunks, scope, within,
 };
-use bongos_isearch::engine::{Cancel, Engine};
 use bongos_isearch_model::{CaseMode, SearchSpec};
 use bongos_query_replace_model::session::{Found, Key, Session};
 use bongos_query_replace_model::simulate::trace;
 use bongos_query_replace_model::template::parse;
+use bongos_search_backend::{Cancel, QueryCache as Engine};
 use buffer_diff::BufferDiff;
 use gpui::{AppContext as _, TestAppContext};
 use language::{Buffer, Capability, Point};

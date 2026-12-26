@@ -16,7 +16,7 @@ use std::thread;
 use util::paths::PathMatcher;
 
 /// Size of the windows `count` walks; each one is split into pieces searched in parallel.
-pub const COUNT_WINDOW: usize = 1024 * 1024;
+pub(crate) const COUNT_WINDOW: usize = 1024 * 1024;
 /// Size of the pieces of a count window. The cancel flag is checked before each piece.
 const COUNT_PIECE: usize = 64 * 1024;
 
@@ -141,8 +141,7 @@ pub fn find(
 
 /// [`find`] calling `after_window` with each window searched without a match, before the
 /// cancel flag is checked for the next one.
-#[doc(hidden)]
-pub fn find_with_hook(
+pub(crate) fn find_with_hook(
     snapshot: &MultiBufferSnapshot,
     query: &SearchQuery,
     from: MultiBufferOffset,
@@ -329,8 +328,7 @@ pub fn scan(
     scan_with_threads(snapshot, query, range, cap, cancel, available_threads())
 }
 
-#[doc(hidden)]
-pub fn scan_with_threads(
+pub(crate) fn scan_with_threads(
     snapshot: &MultiBufferSnapshot,
     query: &SearchQuery,
     range: Range<MultiBufferOffset>,
@@ -470,23 +468,6 @@ pub fn scan_deleted_hunks(
     found
 }
 
-/// Every match inside `range`, as anchors, for highlighting the visible matches.
-pub fn in_range(
-    snapshot: &MultiBufferSnapshot,
-    query: &SearchQuery,
-    range: Range<MultiBufferOffset>,
-) -> Vec<Range<Anchor>> {
-    let len = snapshot.len().0;
-    let range = range.start.0.min(len)..range.end.0.min(len);
-    search_range(snapshot, query, range)
-        .into_iter()
-        .map(|found| {
-            snapshot.anchor_after(MultiBufferOffset(found.start))
-                ..snapshot.anchor_before(MultiBufferOffset(found.end))
-        })
-        .collect()
-}
-
 /// A pattern with a newline can match across lines, so its windows are searched as one string
 /// with an overlap.
 pub fn is_multiline(query: &SearchQuery) -> bool {
@@ -522,8 +503,7 @@ fn clip_right(snapshot: &MultiBufferSnapshot, offset: usize) -> usize {
 
 /// `range` cut into pieces of about `size` bytes, each inner boundary on a line start. A line
 /// longer than `size` stays in one piece.
-#[doc(hidden)]
-pub fn split(
+pub(crate) fn split(
     range: Range<usize>,
     size: usize,
     line_start: impl Fn(usize) -> usize,

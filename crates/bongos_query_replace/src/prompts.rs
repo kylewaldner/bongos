@@ -7,10 +7,10 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 
-use bongos_isearch::engine::build_query;
 use bongos_isearch_model::{CaseMode, SearchSpec, compile, from_input, to_input};
 use bongos_minibuffer::{HistoryStore, Outcome, Session, SessionHandle};
 use bongos_query_replace_model::template;
+use bongos_search_backend::build_query;
 use editor::Editor;
 use gpui::{App, Context, Entity, EntityId, Keystroke, SharedString, Subscription, Window};
 use language::CharKind;

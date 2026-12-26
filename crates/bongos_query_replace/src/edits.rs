@@ -10,8 +10,8 @@
 //! the merged one, so the first undo after the session undoes that edit, not the session.
 
 use crate::engine::{self, Hit};
-use bongos_isearch::engine::Cancel;
 use bongos_query_replace_model::session::Found;
+use bongos_search_backend::Cancel;
 use editor::Editor;
 use gpui::{App, Context, Entity, Window};
 use language::{Selection, TransactionId};

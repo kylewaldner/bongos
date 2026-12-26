@@ -26,4 +26,5 @@ gpui = { workspace = true, features = ["test-support"] }
 language = { workspace = true, features = ["test-support"] }
 multi_buffer = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
+regex.workspace = true
 settings = { workspace = true, features = ["test-support"] }
