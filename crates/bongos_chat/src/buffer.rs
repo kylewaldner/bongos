@@ -14,6 +14,7 @@
 //! window and records the layout; hiding keeps the buffer, and showing it again reuses it. The two
 //! buffers are independent: killing one leaves the other.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -21,7 +22,9 @@ use std::rc::Rc;
 use anyhow::{Result, anyhow};
 use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_core::modes::{self, Mode, ModeKind, ModeRegistry};
-use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use bongos_buffers_model::{
+    Activity, BufferId, KillCheck, Location, ModeName, RestoreRecord, ShowRule,
+};
 use bongos_chat_model::{ChatRecord, Layout};
 use fs::CreateOptions;
 use gpui::{
@@ -41,7 +44,7 @@ use workspace::{Pane, SplitDirection, Workspace};
 use crate::layout::{self, PROMPT_PANE_OFF};
 use crate::send::prompts_file;
 use crate::session_view::prompt_pane_provider;
-use crate::{ChatRuntime, ChatRuntimeEvent, ChatStore, ChatsSettings};
+use crate::{ChatRuntime, ChatRuntimeEvent, ChatState, ChatStore, ChatStoreEvent, ChatsSettings};
 
 /// The major mode of every chat buffer.
 pub const CHAT_MODE: &str = "chat-mode";
@@ -83,6 +86,23 @@ pub(crate) fn register_mode(cx: &mut App) {
 /// the store.
 pub struct ChatBuffer {
     chat_id: String,
+}
+
+/// What the buffer list shows of a chat's state.
+pub(crate) fn activity_of(state: ChatState) -> Activity {
+    match state {
+        ChatState::Running => Activity::Running,
+        ChatState::Waiting => Activity::Waiting,
+        ChatState::Idle => Activity::Idle,
+        ChatState::Exited { .. } | ChatState::Closed => Activity::Exited,
+    }
+}
+
+/// The facts of a chat's buffer row, read from the runtime and the store.
+fn facts_of(chat_id: &str, cx: &App) -> (Activity, String) {
+    let state = ChatRuntime::global(cx)
+        .map_or(ChatState::Closed, |runtime| runtime.read(cx).state(chat_id));
+    (activity_of(state), chat_name(chat_id, cx))
 }
 
 impl ChatBuffer {
@@ -165,6 +185,46 @@ impl BufferKind for ChatBuffer {
 
     fn has_live_process(&self, cx: &App) -> bool {
         is_running(&self.chat_id, cx)
+    }
+
+    fn location(&self, cx: &App) -> Location {
+        Location::Session(chat_name(&self.chat_id, cx))
+    }
+
+    fn activity(&self, cx: &App) -> Activity {
+        facts_of(&self.chat_id, cx).0
+    }
+
+    /// Tells the registry when the chat's state or name changes: the runtime says the first, the
+    /// store the second. A change that leaves both as they were tells nothing.
+    fn watch(&self, changed: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
+        let runtime = ChatRuntime::global(cx)?;
+        let store = runtime.read(cx).store().clone();
+        let seen = Rc::new(RefCell::new(facts_of(&self.chat_id, cx)));
+        let recheck = {
+            let chat_id = self.chat_id.clone();
+            move |cx: &mut App| {
+                let facts = facts_of(&chat_id, cx);
+                if *seen.borrow() == facts {
+                    return;
+                }
+                *seen.borrow_mut() = facts;
+                changed(cx);
+            }
+        };
+        let recheck = Rc::new(recheck);
+        let chat_id = self.chat_id.clone();
+        let on_runtime = {
+            let recheck = recheck.clone();
+            cx.subscribe(&runtime, move |_, event: &ChatRuntimeEvent, cx| {
+                let ChatRuntimeEvent::Changed(id) = event;
+                if *id == chat_id {
+                    recheck(cx);
+                }
+            })
+        };
+        let on_store = cx.subscribe(&store, move |_, _: &ChatStoreEvent, cx| recheck(cx));
+        Some(Subscription::join(on_runtime, on_store))
     }
 
     fn restore_record(&self, _cx: &App) -> Option<RestoreRecord> {
