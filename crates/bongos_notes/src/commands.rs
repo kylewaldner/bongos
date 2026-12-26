@@ -20,9 +20,9 @@ use bongos_work::{WorkStore, WriteError};
 use bongos_work_model::notes::default_note;
 use bongos_work_model::store::WorkTree;
 use futures::channel::mpsc;
-use gpui::{App, Context, TaskExt as _, Window};
+use gpui::{App, Context, Entity, Window};
 use settings::Settings as _;
-use workspace::{OpenOptions, Workspace};
+use workspace::Workspace;
 
 use crate::NotesSettings;
 use crate::actions::OFF_MESSAGE;
@@ -159,11 +159,7 @@ fn open_file(path: PathBuf, window: &mut Window, cx: &mut App) {
     let Some(workspace) = Workspace::for_window(window, cx) else {
         return;
     };
-    workspace.update(cx, |workspace, cx| {
-        workspace
-            .open_abs_path(path, OpenOptions::default(), window, cx)
-            .detach_and_log_err(cx);
-    });
+    crate::open::open_note(path, &workspace, window, cx);
 }
 
 type WithScope = Box<dyn FnOnce(Scope, &mut Window, &mut App)>;
@@ -284,11 +280,49 @@ pub(crate) fn new_with_prefix(
         SCOPE_HOST,
         window,
         cx,
-        Box::new(|scope, window, cx| ask_note_title(scope, window, cx)),
+        Box::new(|scope, window, cx| {
+            let owner = current_tree(cx).and_then(|tree| {
+                tree.task_by_dir(scope_dir(&scope))
+                    .and_then(|t| t.id().map(str::to_string))
+            });
+            match (owner, Workspace::for_window(window, cx)) {
+                (Some(owner), Some(workspace)) => new_note_for(&owner, &workspace, window, cx),
+                // No task to name: let the target check say why, as it always has.
+                _ => match target_of(&scope, cx) {
+                    Err(message) => bongos_minibuffer::message(window, cx, message),
+                    Ok(_) => {}
+                },
+            }
+        }),
     );
 }
 
-fn ask_note_title(scope: Scope, window: &mut Window, cx: &mut App) {
+/// Starts a new note in the notes folder of the task `owner_task_id` (a project's top group
+/// stands for its project): asks for the note's title in the minibuffer of `workspace`, then
+/// creates the note and opens it. It is `notes: new` for a task named by id instead of the one at
+/// the cursor, and the command runs it too.
+///
+/// A task with a change waiting to land echoes `PENDING_MESSAGE` and opens no prompt; a task
+/// that is unknown, not on disk or not writable echoes why. `workspace` is updated, so call this
+/// outside an update of that workspace (defer it with `Window::defer` when in one).
+pub fn new_note_for(
+    owner_task_id: &str,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scope = current_tree(cx).and_then(|tree| {
+        tree.task_by_id(owner_task_id)
+            .map(|task| crate::scope::scope_of(task, &tree))
+    });
+    let Some(scope) = scope else {
+        bongos_minibuffer::message(window, cx, NO_SCOPE_MESSAGE);
+        return;
+    };
+    ask_note_title(scope, workspace, window, cx);
+}
+
+fn ask_note_title(scope: Scope, workspace: &Entity<Workspace>, window: &mut Window, cx: &mut App) {
     let target = match target_of(&scope, cx) {
         Ok(target) => target,
         Err(message) => {
@@ -304,7 +338,9 @@ fn ask_note_title(scope: Scope, window: &mut Window, cx: &mut App) {
                 create(target, title, window, cx);
             }
         });
-    open_session(session, window, cx);
+    workspace.update(cx, |workspace, cx| {
+        bongos_minibuffer::open(workspace, session, window, cx)
+    });
 }
 
 fn create(target: Target, title: String, window: &mut Window, cx: &mut App) {
