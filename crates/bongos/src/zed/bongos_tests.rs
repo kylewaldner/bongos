@@ -258,12 +258,20 @@ fn matching_removed_names(lists: &[&[&'static str]], name: &str) -> Vec<&'static
         .collect()
 }
 
-/// The removed names a keymap file binds: every quoted string of the text is a candidate name.
+/// The removed names a keymap file binds. The text is searched for quoted names, not split on
+/// quotes, so an escaped quote in a key (`"ctrl-\""`) cannot shift which strings are names: a
+/// namespace entry matches a quote followed by the namespace, an exact entry matches the quoted name.
 fn keymap_text_removed_names(lists: &[&[&'static str]], text: &str) -> Vec<&'static str> {
-    text.split('"')
-        .skip(1)
-        .step_by(2)
-        .flat_map(|candidate| matching_removed_names(lists, candidate))
+    lists
+        .iter()
+        .flat_map(|slice| slice.iter().copied())
+        .filter(|removed| {
+            if removed.ends_with("::") {
+                text.contains(&format!("\"{removed}"))
+            } else {
+                text.contains(&format!("\"{removed}\""))
+            }
+        })
         .collect()
 }
 
@@ -271,8 +279,12 @@ fn keymap_text_removed_names(lists: &[&[&'static str]], text: &str) -> Vec<&'sta
 /// or a workspace member path (`"crates/name"`).
 fn manifest_names_crate(text: &str, name: &str) -> bool {
     let member = format!("\"crates/{name}\"");
+    let table = format!("dependencies.{name}]");
+    let rename = format!("package = \"{name}\"");
     text.lines().map(str::trim).any(|line| {
         line.contains(&member)
+            || line.contains(&rename)
+            || (line.starts_with('[') && line.ends_with(&table))
             || line
                 .strip_prefix(name)
                 .and_then(|rest| rest.chars().next())
@@ -357,12 +369,24 @@ fn agent_ui_removal_guards_pass_with_the_current_lists() {
     );
     assert!(keymap_text_removed_names(&[&[], &[]], keymap).is_empty());
 
+    // An escaped quote in a key before a name does not hide the name (namespace and exact entries).
+    let escaped = r#"[{ "bindings": { "ctrl-\"": "x", "b": "agent::Toggle",
+        "c": ["multi_workspace::NextThread"], "\"": "editor::Copy" } }]"#;
+    assert_eq!(
+        keymap_text_removed_names(lists, escaped),
+        ["agent::", "multi_workspace::NextThread"]
+    );
+
     let manifest = "members = [\n  \"crates/agent_ui\",\n]\n[dependencies]\n\
-        agent.workspace = true\nacp_thread = { workspace = true }\nagent_ui_extra = \"1\"\n";
+        agent.workspace = true\nacp_thread = { workspace = true }\nagent_ui_extra = \"1\"\n\
+        [dependencies.agent_servers]\nworkspace = true\n\
+        [dev-dependencies]\nrenamed = { package = \"context_server\", workspace = true }\n";
+    assert!(manifest_names_crate(manifest, "agent_servers"));
+    assert!(manifest_names_crate(manifest, "context_server"));
     assert!(manifest_names_crate(manifest, "agent_ui"));
     assert!(manifest_names_crate(manifest, "agent"));
     assert!(manifest_names_crate(manifest, "acp_thread"));
-    assert!(!manifest_names_crate(manifest, "agent_servers"));
+    assert!(!manifest_names_crate(manifest, "prompt_store"));
     assert!(!manifest_names_crate(manifest, "extra"));
     assert_eq!(
         removed_crates_named_by(&[&["agent_ui"], &["nothing"]], manifest),
