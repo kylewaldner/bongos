@@ -54,6 +54,64 @@ pub const NONCE_ENV: &str = "BONGOS_TERM_NONCE";
 pub const USER_ZDOTDIR_ENV: &str = "BONGOS_USER_ZDOTDIR";
 /// Set to `1` when bash should read the login profile files instead of `.bashrc`.
 pub const BASH_LOGIN_ENV: &str = "BONGOS_SHELL_LOGIN";
+/// The environment variable that carries the slave path of the terminal's standard error PTY to
+/// the shell script; unset when the terminal has none.
+pub const ERR_TTY_ENV: &str = "BONGOS_TERM_ERR_TTY";
+
+/// The first bash that can save fd 2 in a descriptor it picks (`exec {fd}>&2`).
+pub const BASH_SEPARATE_STDERR_SINCE: (u32, u32) = (4, 1);
+/// Whether zsh gets a standard error PTY of its own. Off until a real zsh run proves it; its
+/// script already holds the hooks, so turning this on is the whole change.
+pub const ZSH_SEPARATE_STDERR: bool = false;
+
+/// Whether a shell's commands get their standard error on a PTY of its own, apart from standard
+/// output, or the fallback: one PTY, and every record not separable. This is the one place that
+/// decides it per shell. `bash_version` is the (major, minor) of the bash that will run; an
+/// unknown version falls back.
+pub fn separate_stderr(shell: IntegratedShell, bash_version: Option<(u32, u32)>) -> bool {
+    match shell {
+        IntegratedShell::Bash => {
+            bash_version.is_some_and(|version| version >= BASH_SEPARATE_STDERR_SINCE)
+        }
+        IntegratedShell::Zsh => ZSH_SEPARATE_STDERR,
+        IntegratedShell::Fish => false,
+    }
+}
+
+/// The (major, minor) version in `bash --version` output: `GNU bash, version 5.2.21(1)-release`.
+pub fn parse_bash_version(output: &str) -> Option<(u32, u32)> {
+    let rest = &output[output.find("version ")? + "version ".len()..];
+    let mut parts = rest.split(|c: char| !c.is_ascii_digit());
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    Some((major, minor))
+}
+
+/// The version of the bash at `program`, from `<program> --version` (which reads no startup
+/// file), remembered per program for the life of the process. None when it cannot be told.
+pub async fn bash_version(program: &str) -> Option<(u32, u32)> {
+    static KNOWN: std::sync::Mutex<Vec<(String, Option<(u32, u32)>)>> =
+        std::sync::Mutex::new(Vec::new());
+    if let Some((_, version)) = KNOWN
+        .lock()
+        .ok()?
+        .iter()
+        .find(|(known, _)| known == program)
+    {
+        return *version;
+    }
+    let version = util::command::new_command(program)
+        .arg("--version")
+        .stdin(util::command::Stdio::null())
+        .stderr(util::command::Stdio::null())
+        .output()
+        .await
+        .ok()
+        .filter(|output| output.status.success())
+        .and_then(|output| parse_bash_version(&String::from_utf8_lossy(&output.stdout)));
+    KNOWN.lock().ok()?.push((program.to_string(), version));
+    version
+}
 
 /// The directory, under the data directory, that holds one directory of scripts per content hash.
 pub const DIRECTORY_NAME: &str = "shell_integration";
@@ -109,6 +167,7 @@ pub struct ShellPlan {
 /// The program, arguments and extra environment of an injected shell.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Injection {
+    pub shell: IntegratedShell,
     pub program: String,
     pub args: Vec<String>,
     /// Added to (and overriding) the terminal's environment.
@@ -236,6 +295,7 @@ pub fn injection(
         }
     };
     Some(Injection {
+        shell: plan.shell,
         program: plan.program.clone(),
         args,
         env,

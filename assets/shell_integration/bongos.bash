@@ -8,7 +8,8 @@
 #   ESC ] 7417 ; bongos ; <nonce> ; <kind> BEL
 #
 # with kind A (prompt start), B;<cwd base64>;<command base64> (a command line
-# was accepted), C (its output starts) and D;<exit status> (it finished). The
+# was accepted), C (its output starts), E (its standard error is on the
+# standard error terminal) and D;<exit status> (it finished). The
 # hooks chain any PROMPT_COMMAND and DEBUG trap the user already has. Nothing
 # else changes: no prompt, option or history setting.
 
@@ -19,6 +20,17 @@
 __bongos_nonce=${BONGOS_TERM_NONCE-}
 unset BONGOS_TERM_NONCE
 export -n __bongos_nonce
+
+# When bongos gives the terminal a second terminal for standard error, its path
+# comes in BONGOS_TERM_ERR_TTY, and each command line runs with fd 2 there.
+# Saving fd 2 in a descriptor bash picks (`exec {fd}>&2`) needs bash 4.1; an
+# older bash leaves fd 2 alone.
+__bongos_err_tty=${BONGOS_TERM_ERR_TTY-}
+unset BONGOS_TERM_ERR_TTY
+export -n __bongos_err_tty
+if ! (( BASH_VERSINFO[0] > 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] >= 1) )); then
+    __bongos_err_tty=
+fi
 
 if [ -n "${BONGOS_SHELL_LOGIN-}" ]; then
     # The configured shell asked for a login shell: read the profile files.
@@ -65,9 +77,46 @@ if [ -n "$__bongos_nonce" ] && [ -z "${__bongos_installed-}" ]; then
         return "$1"
     }
 
+    # Points fd 2 at the standard error terminal, keeping the old fd 2 in a
+    # descriptor bash picks, writes the start marker there and prints the E
+    # mark. Does nothing without a path, and leaves fd 2 as it was (with no
+    # marker and no mark) when the terminal cannot be opened. Bongos gives the
+    # command the standard error between the start and end markers, so it does
+    # not depend on when it reads either terminal.
+    __bongos_err_start() {
+        if [ -z "$__bongos_err_tty" ] || [ -n "${__bongos_err-}" ]; then
+            return 0
+        fi
+        if [ ! -w "$__bongos_err_tty" ]; then
+            return 0
+        fi
+        exec {__bongos_err}>&2 || { __bongos_err=; return 0; }
+        if ! exec 2>"$__bongos_err_tty"; then
+            exec {__bongos_err}>&-
+            __bongos_err=
+            return 0
+        fi
+        builtin printf '\033]7417;bongos;%s;S\007' "$__bongos_nonce" >&2
+        __bongos_mark E
+        return 0
+    }
+
+    # Writes the end marker (to the terminal itself: the command may have
+    # moved fd 2) and gives fd 2 back before the command end mark, so the
+    # prompt and anything after the mark write to the main terminal again.
+    __bongos_err_end() {
+        if [ -n "${__bongos_err-}" ]; then
+            builtin printf '\033]7417;bongos;%s;F\007' "$__bongos_nonce" 2>/dev/null >"$__bongos_err_tty"
+            exec 2>&$__bongos_err {__bongos_err}>&-
+            __bongos_err=
+        fi
+        return 0
+    }
+
     # The first entry of PROMPT_COMMAND: ends the command line that ran.
     __bongos_precmd() {
         local exit_status=$?
+        __bongos_err_end
         if [ -n "$__bongos_running" ]; then
             __bongos_running=
             __bongos_mark "D;$exit_status"
@@ -126,6 +175,7 @@ if [ -n "$__bongos_nonce" ] && [ -z "${__bongos_installed-}" ]; then
         __bongos_running=1
         __bongos_mark "B;$(__bongos_base64 "$PWD");$(__bongos_base64 "$command")"
         __bongos_mark C
+        __bongos_err_start
     }
 
     # The user's DEBUG trap runs after ours, in the same trap. This runs at the
