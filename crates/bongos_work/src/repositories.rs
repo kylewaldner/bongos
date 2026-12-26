@@ -63,7 +63,7 @@ fn add_repository(workspace: &mut Workspace, window: &mut Window, cx: &mut Conte
 }
 
 /// [`add_repository`], then `then` gets the name of the repository once it is written to the
-/// settings. A cancelled or refused add never calls it.
+/// settings. A canceled or refused add never calls it.
 pub fn add_repository_then(
     workspace: &mut Workspace,
     then: Option<Then<String>>,
@@ -81,7 +81,7 @@ pub fn add_repository_then(
         prompt: Some("Add repository".into()),
     });
     cx.spawn_in(window, async move |workspace, cx| {
-        // A cancelled or failed prompt adds nothing; a failure is worth a toast.
+        // A canceled or failed prompt adds nothing; a failure is worth a toast.
         let folder = match picked.await {
             Ok(Ok(Some(paths))) => paths.into_iter().next(),
             Ok(Err(error)) => {

@@ -296,9 +296,9 @@ pub mod project {
             /// Breaks a lock another engine holds on the remote. Hidden and refused while
             /// `project_authority.enabled` is off. Bound to `ctrl-c w g u`.
             BreakLock,
-            /// Lists the projects. Has no handler yet.
+            /// Lists the projects in the `*Projects*` buffer.
             List,
-            /// Opens a project. Has no handler yet.
+            /// Opens a project's view, asking which when none is named.
             Open,
             /// Shows the view of the project of the active workspace, the focused task or one
             /// picked.

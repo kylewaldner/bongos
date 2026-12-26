@@ -79,6 +79,8 @@ pub use detail::{
 pub use focus::{
     FOCUS_KEY, Focus, KVP_NAMESPACE, Target, activate_paths, focus_task, is_project_top, target,
 };
+#[cfg(feature = "test-support")]
+pub use focus::init as init_focus_for_test;
 pub use focus::{ProjectLandingHook, project_landing, set_project_landing};
 pub use group_branch_commands::{
     FinishStarted, FinishStarter, GroupBranchSeams, GroupRecords, RemoteBranches,

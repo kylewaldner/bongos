@@ -20,6 +20,8 @@ pub use empty::{DEFAULT_ADD_TASK_KEY, no_repositories_text, no_tasks_lines};
 pub use git_head::Head;
 pub use names::project_name;
 pub use notes::{NoteGroup, NoteOwner, NoteRow, note_groups};
-pub use repositories::{DeclaredRepo, Problem, RepositoryRow, RowKind, repository_rows};
+pub use repositories::{
+    DeclaredRepo, Problem, RepositoryRow, RowKind, declared_of, repository_rows,
+};
 pub use rows::{ProjectRow, freshness_text, project_rows};
 pub use view_kind::ViewKind;
