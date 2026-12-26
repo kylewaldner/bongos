@@ -304,6 +304,45 @@ fn target_openers_open_the_first_that_takes_it(cx: &mut TestAppContext) {
     assert_eq!(*opened.borrow(), [Target::Lanes]);
 }
 
+#[gpui::test]
+fn open_target_activates_the_window_and_calls_the_opener(cx: &mut TestAppContext) {
+    let window = cx.add_window(|_, _| gpui::Empty);
+    let opened = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let opened = opened.clone();
+        TargetOpeners::register(
+            move |target, _| {
+                opened.borrow_mut().push(target.clone());
+                true
+            },
+            cx,
+        );
+        assert!(open_target(&Target::Inbox, cx));
+        assert_eq!(
+            cx.active_window().map(|active| active.window_id()),
+            Some(window.window_id())
+        );
+    });
+    assert_eq!(*opened.borrow(), [Target::Inbox]);
+}
+
+#[gpui::test]
+fn open_target_with_no_opener_echoes_a_line(cx: &mut TestAppContext) {
+    let lines = Rc::new(RefCell::new(Vec::new()));
+    cx.update(|cx| {
+        let sink = lines.clone();
+        set_echo(
+            cx,
+            Box::new(move |line, _| sink.borrow_mut().push(line.to_string())),
+        );
+        assert!(!open_target(&Target::Lanes, cx));
+    });
+    assert_eq!(
+        *lines.borrow(),
+        ["Nothing opens bongos://notification/lanes"]
+    );
+}
+
 #[test]
 fn the_crate_depends_on_neither_the_engine_host_nor_the_workflows() {
     let manifest = include_str!("../Cargo.toml");
