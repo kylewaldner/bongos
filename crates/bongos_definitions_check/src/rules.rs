@@ -29,8 +29,10 @@ mod tests {
     use settings::SettingsStore;
 
     /// What a rule set holds, as plain values: folder names with their validators, hooks, kind and
-    /// check names, amending checks with their stamp paths and whether an unknown workflow
-    /// resolves. Each list is sorted, since the init functions register in their own order.
+    /// check names, amending checks with their stamp paths and whether a workflow resolver is
+    /// installed. Tree checks are left out because the registry never holds them (the no-init
+    /// test asserts them directly), and `bongos_checks::landing::register(engine)` is not part
+    /// of the comparison. Each list is sorted, since the init functions register in their own order.
     #[derive(Debug, PartialEq)]
     struct Snapshot {
         folders: Vec<(String, usize)>,
@@ -39,7 +41,7 @@ mod tests {
         checks: Vec<String>,
         amending: Vec<String>,
         stamp_paths: Vec<String>,
-        resolves_unknown_workflow: bool,
+        has_workflow_resolver: bool,
     }
 
     fn sorted<T: Ord>(mut values: Vec<T>) -> Vec<T> {
@@ -60,7 +62,7 @@ mod tests {
             checks: sorted(set.check_names().map(str::to_string).collect()),
             amending: sorted(set.amending_names().map(str::to_string).collect()),
             stamp_paths: sorted(set.stamp_paths()),
-            resolves_unknown_workflow: set.workflow_resolves("no-such-workflow"),
+            has_workflow_resolver: set.has_workflow_resolver(),
         }
     }
 

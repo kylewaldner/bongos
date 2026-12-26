@@ -112,6 +112,11 @@ impl DefinitionRuleSet {
         self.workflows = Some(resolver);
     }
 
+    /// Whether a workflow resolver is installed.
+    pub fn has_workflow_resolver(&self) -> bool {
+        self.workflows.is_some()
+    }
+
     /// Whether the workflow `name` resolves outside the project; true while no resolver is set,
     /// since nothing can be said.
     pub fn workflow_resolves(&self, name: &str) -> bool {
