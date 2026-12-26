@@ -177,6 +177,13 @@ fn remove_quietly(path: &Path) {
     }
 }
 
+/// Unlinks the token, then the socket: a crash between the two leaves a socket no bridge can use,
+/// never a token for a socket that is gone. A file that is already gone is not an error.
+pub(crate) fn unlink_files(socket: &Path, token_file: &Path, remove: &mut dyn FnMut(&Path)) {
+    remove(token_file);
+    remove(socket);
+}
+
 /// Runs the listener's futures on the background executor until the server stops: dropping the
 /// sender of `stopped` ends the accept loop (closing the listener) and every connection.
 struct StoppableSpawner {
@@ -461,8 +468,7 @@ impl AttachServer {
         if let Some(running) = self.running.take() {
             let (socket, token_file) = (running.socket.clone(), running.token_file.clone());
             drop(running);
-            remove_quietly(&socket);
-            remove_quietly(&token_file);
+            unlink_files(&socket, &token_file, &mut |path| remove_quietly(path));
         }
         self.set_state(AttachState::Detached, cx);
         self.connections_changed(cx);

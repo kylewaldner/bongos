@@ -20,7 +20,12 @@ pub struct ItemText {
     pub tooltip: Option<String>,
     /// Whether the text takes the error color.
     pub is_error: bool,
+    /// Whether the text is the companion's alone, so a click opens the companion's log.
+    pub companion_only: bool,
 }
+
+/// The tooltip of the companion text when it is shown alone.
+pub const COMPANION_TOOLTIP: &str = "attach: show log";
 
 /// The item's text for a server `status`, or `None` while the server is off.
 pub fn item_text(status: &ServerStatus, writes_disabled: bool) -> Option<ItemText> {
@@ -34,11 +39,13 @@ pub fn item_text(status: &ServerStatus, writes_disabled: bool) -> Option<ItemTex
             },
             tooltip: None,
             is_error: false,
+            companion_only: false,
         }),
         ServerStatus::Down { reason } => Some(ItemText {
             text: "MCP down".to_string(),
             tooltip: Some(reason.clone()),
             is_error: true,
+            companion_only: false,
         }),
     }
 }
@@ -74,10 +81,21 @@ pub fn slot_text(own: Option<ItemText>, companion: Option<&str>) -> Option<ItemT
         (Some(own), None) => Some(own),
         (None, Some(companion)) => Some(ItemText {
             text: companion.to_string(),
-            tooltip: None,
+            tooltip: Some(COMPANION_TOOLTIP.to_string()),
             is_error: false,
+            companion_only: true,
         }),
         (None, None) => None,
+    }
+}
+
+/// The action a click on the item runs: the attach log when the companion text is shown alone,
+/// the MCP log otherwise.
+pub fn click_action(companion_only: bool) -> Box<dyn gpui::Action> {
+    if companion_only {
+        Box::new(crate::log_view::attach::ShowLog)
+    } else {
+        Box::new(ShowLog)
     }
 }
 
@@ -130,8 +148,11 @@ impl Render for McpStatus {
         let tooltip = shown
             .tooltip
             .unwrap_or_else(|| "Show the MCP call log".to_string());
+        let companion_only = shown.companion_only;
         let button = status_button("mcp-status", StatusText::new(shown.text, tone))
-            .on_click(|_, window, cx| window.dispatch_action(Box::new(ShowLog), cx))
+            .on_click(move |_, window, cx| {
+                window.dispatch_action(click_action(companion_only), cx)
+            })
             .tooltip(Tooltip::text(tooltip));
         div().child(button).into_any_element()
     }
@@ -244,11 +265,29 @@ pub(crate) mod tests {
             shown,
             ItemText {
                 text: "attach ready".to_string(),
-                tooltip: None,
+                tooltip: Some(COMPANION_TOOLTIP.to_string()),
                 is_error: false,
+                companion_only: true,
             }
         );
         assert_eq!(slot_text(off, None), None);
+    }
+
+    #[test]
+    fn companion_alone_says_attach_show_log_and_opens_the_attach_log() {
+        let alone = slot_text(None, Some("attach ready")).unwrap();
+        assert_eq!(alone.tooltip.as_deref(), Some("attach: show log"));
+        assert!(alone.companion_only);
+        assert_eq!(
+            click_action(alone.companion_only).name(),
+            "attach::ShowLog"
+        );
+        // Appended after the MCP text, the click still opens the MCP log.
+        let up = item_text(&ServerStatus::Up { clients: 1 }, false);
+        let appended = slot_text(up, Some("attach ready")).unwrap();
+        assert_eq!(appended.tooltip, None);
+        assert!(!appended.companion_only);
+        assert_eq!(click_action(false).name(), "mcp::ShowLog");
     }
 
     #[gpui::test]

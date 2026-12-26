@@ -108,7 +108,7 @@ pub(crate) struct Env {
 }
 
 impl Env {
-    fn start(cx: &mut TestAppContext, options: AttachOptions) -> Self {
+    pub(crate) fn start(cx: &mut TestAppContext, options: AttachOptions) -> Self {
         Self::start_with(cx, options, None)
     }
 
@@ -138,7 +138,7 @@ impl Env {
         }
     }
 
-    fn state(&self, cx: &mut TestAppContext) -> AttachState {
+    pub(crate) fn state(&self, cx: &mut TestAppContext) -> AttachState {
         self.server
             .read_with(cx, |server, _| server.state().clone())
     }
@@ -149,7 +149,7 @@ impl Env {
             .expect("the server listens")
     }
 
-    fn token_file(&self, cx: &mut TestAppContext) -> PathBuf {
+    pub(crate) fn token_file(&self, cx: &mut TestAppContext) -> PathBuf {
         self.server
             .read_with(cx, |server, _| server.token_path().map(Path::to_path_buf))
             .expect("the server listens")
@@ -162,13 +162,13 @@ impl Env {
             .to_string()
     }
 
-    fn connections(&self, cx: &mut TestAppContext) -> usize {
+    pub(crate) fn connections(&self, cx: &mut TestAppContext) -> usize {
         self.server
             .read_with(cx, |server, _| server.connection_count())
     }
 
     /// Waits for the number of open connections to become `wanted`.
-    async fn connections_become(&self, cx: &mut TestAppContext, wanted: usize) {
+    pub(crate) async fn connections_become(&self, cx: &mut TestAppContext, wanted: usize) {
         let executor = cx.executor();
         while self.connections(cx) != wanted {
             let event = smol::future::or(async { Some(self.events.recv().await) }, async {
@@ -207,7 +207,7 @@ pub(crate) struct Client {
 
 impl Client {
     /// Connects and sends `hello`; the refusal reason on a refusal.
-    fn hello(path: &Path, hello: &Value) -> Result<Client, String> {
+    pub(crate) fn hello(path: &Path, hello: &Value) -> Result<Client, String> {
         let stream = UnixStream::connect(path).map_err(|error| error.to_string())?;
         stream.set_read_timeout(Some(HANG_GUARD)).unwrap();
         let writer = stream.try_clone().unwrap();
@@ -250,7 +250,7 @@ impl Client {
         }
     }
 
-    fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
+    pub(crate) fn request(&mut self, id: u64, method: &str, params: Value) -> Value {
         self.send(&json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }));
         let reply = self.receive().expect("the server closed");
         assert_eq!(reply["id"], id, "{reply}");
@@ -276,7 +276,7 @@ impl Client {
     }
 
     /// The result of a tool call.
-    fn call(&mut self, id: u64, tool: &str, arguments: Value) -> Value {
+    pub(crate) fn call(&mut self, id: u64, tool: &str, arguments: Value) -> Value {
         self.request(
             id,
             "tools/call",
