@@ -314,8 +314,9 @@ fn repository_task_counts_split_worktrees_from_inheriting_tasks() {
     );
     project.file.as_mut().unwrap().repositories = vec!["app".to_string(), "lib".to_string()];
     // The top group names nothing, so it inherits too.
-    assert_eq!(repository_task_counts(&project, "app"), (2, 3));
-    assert_eq!(repository_task_counts(&project, "lib"), (2, 3));
+    // An inheriting task with a worktree counts under both.
+    assert_eq!(repository_task_counts(&project, "app"), (3, 3));
+    assert_eq!(repository_task_counts(&project, "lib"), (3, 3));
     // A repository the project does not list is inherited by nobody.
     assert_eq!(repository_task_counts(&project, "docs"), (0, 0));
 }

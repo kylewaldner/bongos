@@ -437,6 +437,8 @@ fn archive(
 }
 
 /// `project: attach repository`: adds `name` to the project `slug`.
+// Called by the project view when it lands.
+#[allow(dead_code)]
 pub fn attach_repository(
     workspace: &mut Workspace,
     slug: String,
@@ -444,6 +446,7 @@ pub fn attach_repository(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let name = name.trim().to_string();
     submit(workspace, window, cx, move |tree, ctx| {
         model::project_attach_repository(tree, ctx, &slug, &name)
     });
@@ -451,6 +454,8 @@ pub fn attach_repository(
 
 /// `project: detach repository`: asks first (the default answer cancels), then removes `name`
 /// from the project `slug`. Tasks keep their worktrees and no file is deleted.
+// Called by the project view when it lands.
+#[allow(dead_code)]
 pub fn detach_repository(
     workspace: &mut Workspace,
     slug: String,
@@ -458,6 +463,7 @@ pub fn detach_repository(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    let name = name.trim().to_string();
     let Some(tree) = ready(workspace, cx) else {
         return;
     };
@@ -491,6 +497,8 @@ pub fn detach_repository(
 /// For the tasks under `project` (its top group included): how many name the repository `name`
 /// themselves (`repository` or `repositories`) and have a worktree set, and how many have no
 /// repository of their own and so inherit it from the project, which must list it.
+// Called by the project view when it lands.
+#[allow(dead_code)]
 pub fn repository_task_counts(project: &Project, name: &str) -> (usize, usize) {
     let listed = project
         .file
@@ -503,14 +511,15 @@ pub fn repository_task_counts(project: &Project, name: &str) -> (usize, usize) {
             continue;
         };
         let own = file.repository.is_some() || !file.repositories.is_empty();
-        if !own {
+        let names = if own {
+            file.repository.as_deref() == Some(name)
+                || file.repositories.iter().any(|existing| existing == name)
+        } else {
             if listed {
                 inherited += 1;
             }
-            continue;
-        }
-        let names = file.repository.as_deref() == Some(name)
-            || file.repositories.iter().any(|existing| existing == name);
+            listed
+        };
         if names && file.worktree.is_some() {
             worktrees += 1;
         }
@@ -518,6 +527,8 @@ pub fn repository_task_counts(project: &Project, name: &str) -> (usize, usize) {
     (worktrees, inherited)
 }
 
+// Called by the project view when it lands.
+#[allow(dead_code)]
 fn count_tasks(count: usize) -> String {
     if count == 1 {
         "1 task".to_string()
@@ -528,6 +539,8 @@ fn count_tasks(count: usize) -> String {
 
 /// The question asked before a repository is detached. `worktrees` tasks keep their worktrees
 /// there; `inherited` tasks take the repository from the project.
+// Called by the project view when it lands.
+#[allow(dead_code)]
 pub fn detach_confirm_text(title: &str, name: &str, worktrees: usize, inherited: usize) -> String {
     let mut text = format!("Remove {name} from {title}?");
     match worktrees {
