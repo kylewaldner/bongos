@@ -129,8 +129,9 @@ const MARKER_CONSUMERS: &[(&str, usize)] = &[
     // One marker parameter, and an `Option` attestation that only carries a marker
     // `Context::at_keyboard` already vetted.
     ("bongos_project_repo/src/quick_edit.rs", 2),
-    // The `Releaser::Window` marker field and the `release_from_window` parameter.
-    ("bongos_unattended/src/deferred_approvals.rs", 2),
+    // The `Releaser::Window` marker field, the `release_from_window` parameter and
+    // `window_release_refusal`, which refuses a refused marker.
+    ("bongos_unattended/src/deferred_approvals.rs", 3),
     // Attestation plumbing: each carries only a marker `Context::at_keyboard` already vetted.
     ("bongos_work_engine/src/project_repos.rs", 1),
     ("bongos_work_engine/src/seams.rs", 1),
@@ -140,6 +141,9 @@ const MARKER_CONSUMERS: &[(&str, usize)] = &[
     ("bongos_work_model/src/commands.rs", 2),
     // `DeferredRelease`, a `fn` pointer type taking a marker, and one marker parameter.
     ("bongos_workflow/src/deferred_approval.rs", 2),
+    // `approve_gate`, `cancel_gate` and `allow_unsandboxed` of the run view, each refusing a
+    // refused marker.
+    ("bongos_workflow_ui/src/run_view.rs", 3),
 ];
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {

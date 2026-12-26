@@ -40,20 +40,29 @@ use settings::Settings as _;
 /// commands and clicks never approve.
 pub const APPROVE_NEEDS_A_PERSON: &str = "approving needs a person at a bongos window";
 
+/// The refusal of a gate's revision or cancellation from a window an attached agent drives: a
+/// gate's answer is a person's decision, whichever way it goes.
+pub const GATE_NEEDS_A_PERSON: &str = "answering a gate needs a person at a bongos window";
+
 /// Whether a person's approval from `window` is refused: agent input runs, or an attached agent
 /// drives the window (see [`PersonAtKeyboard::from_action`]).
 pub(crate) fn agent_drives(window: &Window, cx: &App) -> bool {
     PersonAtKeyboard::from_action(window, cx).is_refused()
 }
 
-/// The refusal of `A` from `window` when it is a person-only command (approving a gate,
-/// allowing a run without a sandbox) and an agent drives the window; `None` otherwise.
+/// The refusal of `A` from `window` when it is a person-only command (approving, revising or
+/// cancelling a gate, allowing a run without a sandbox) and an agent drives the window; `None`
+/// otherwise.
 fn refused_for_agent<A: Action>(window: &Window, cx: &App) -> Option<&'static str> {
     let action = std::any::TypeId::of::<A>();
     let refusal = if action == std::any::TypeId::of::<workflow::Approve>() {
         APPROVE_NEEDS_A_PERSON
     } else if action == std::any::TypeId::of::<workflow::AllowUnsandboxedOnce>() {
         ALLOW_NEEDS_PERSON
+    } else if action == std::any::TypeId::of::<workflow::Revise>()
+        || action == std::any::TypeId::of::<workflow::CancelGate>()
+    {
+        GATE_NEEDS_A_PERSON
     } else {
         return None;
     };
@@ -361,7 +370,12 @@ fn register_run_commands(workspace: &mut Workspace) {
             format!("What should {} change", key.node),
             "",
             false,
-            Box::new(move |comment, workspace, _, cx| {
+            Box::new(move |comment, workspace, window, cx| {
+                // The comment is confirmed later, perhaps by an attached agent's keys.
+                if agent_drives(window, cx) {
+                    show_toast(workspace, GATE_NEEDS_A_PERSON.to_string(), cx);
+                    return;
+                }
                 let revised = engine.revise(&run, &key, comment, cx);
                 report(workspace, revised.map(|()| "Sent back for revision"), cx);
             }),
@@ -566,6 +580,10 @@ fn route_remote<A: Action>(
             "",
             false,
             Box::new(move |comment, workspace, window, cx| {
+                if agent_drives(window, cx) {
+                    show_toast(workspace, GATE_NEEDS_A_PERSON.to_string(), cx);
+                    return;
+                }
                 let payload = WorkflowPayload {
                     comment: Some(comment),
                     ..payload.clone()

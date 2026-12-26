@@ -632,16 +632,7 @@ poll 30 "the third editor ($THIRD_PID) to quit" pid_gone "$THIRD_PID"
 say "smoke: the agent's terminal env ($(wc -l <"$ENV_FILE") variables) has no BONGOS_AGENT_ATTACH; editor $THIRD_PID from it bound mcp-$THIRD_PID.sock and no attach-* socket in 20 s"
 
 # ---------------------------------------------------------------------------------------------
-step "Agent attach 7: quitting the attachable instance leaves no attach file"
-focus_attach
-shot attach-final
-quit_app
-APP_PID=
-no_attach_files "$ATT_DATA/run" || fail "the quit left $(attach_files "$ATT_DATA/run")"
-say "smoke: after the quit $ATT_DATA/run has no attach-* file: $(ls "$ATT_DATA/run" | xargs)"
-
-# ---------------------------------------------------------------------------------------------
-step "Agent attach 8: a normal start is not attachable"
+step "Agent attach 7: a normal start is not attachable while the attachable instance runs"
 seed_instance "$NORMAL_DATA"
 cp -r "$BONGOS_ROOT/script/bongos/fixtures/hello" "$NORMAL_HOME/project"
 git -C "$NORMAL_HOME/project" init -q
@@ -650,6 +641,9 @@ APP_PID=$!
 poll 120 "a window of instance $APP_PID" window_of_pid "$APP_PID"
 xdo windowfocus --sync "$WIN"
 poll 60 "the normal instance's MCP socket" has_mcp_socket "$NORMAL_DATA/run"
+# The attachable instance still runs on its own data directory, its attach socket bound.
+kill -0 "$ATT_PID" 2>/dev/null || fail "the attachable instance $ATT_PID is gone before the normal start's check"
+[ -S "$ATT_DATA/run/attach-$ATT_PID.sock" ] || fail "the attachable instance lost its attach socket: $(ls -la "$ATT_DATA/run")"
 no_attach_files "$NORMAL_DATA/run" || fail "the normal start bound $(attach_files "$NORMAL_DATA/run")"
 set +e
 timeout 60 "$BONGOS_BIN" --attach-bridge --user-data-dir "$NORMAL_DATA" </dev/null >"$ATT_OUT/normal-bridge.out" 2>"$ATT_OUT/normal-bridge.err"
@@ -658,6 +652,15 @@ set -e
 [ "$NORMAL_EXIT" = 1 ] || fail "the bridge of a normal start exited $NORMAL_EXIT: $(cat "$ATT_OUT/normal-bridge.err")"
 grep -qF -- "$NOT_ATTACHABLE" "$ATT_OUT/normal-bridge.err" || fail "the bridge did not say it: $(cat "$ATT_OUT/normal-bridge.err")"
 [ ! -s "$ATT_OUT/normal-bridge.out" ] || fail "the bridge wrote to stdout: $(cat "$ATT_OUT/normal-bridge.out")"
-say "smoke: the normal start's bridge exits 1: $(cat "$ATT_OUT/normal-bridge.err")"
+say "smoke: with attachable instance $ATT_PID running, the normal start's bridge exits 1: $(cat "$ATT_OUT/normal-bridge.err")"
 quit_app
 APP_PID=
+
+# ---------------------------------------------------------------------------------------------
+step "Agent attach 8: quitting the attachable instance leaves no attach file"
+focus_attach
+shot attach-final
+quit_app
+APP_PID=
+no_attach_files "$ATT_DATA/run" || fail "the quit left $(attach_files "$ATT_DATA/run")"
+say "smoke: after the quit $ATT_DATA/run has no attach-* file: $(ls "$ATT_DATA/run" | xargs)"

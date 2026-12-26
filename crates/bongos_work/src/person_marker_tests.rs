@@ -37,6 +37,8 @@ const ALLOWED: &[&str] = &[
     "bongos_unattended_ui/src/decision_command.rs",
     // `workflow: resume` of a judge-halted run passes the judge as the person who pressed the key.
     "bongos_workflow_ui/src/commands.rs",
+    // The gate card's Approve and Cancel step buttons answer as the person who pressed them.
+    "bongos_workflow_ui/src/run_view.rs",
     // `notes: new` and `notes: add link` write the note as the person who answered the prompt.
     "bongos_notes/src/commands.rs",
     // `notes: move to project` and `notes: move to task` move the note as the person who chose it.

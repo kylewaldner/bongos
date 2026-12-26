@@ -1,10 +1,11 @@
 use bongos_project_repo::{Adoption, StateError};
 use bongos_project_repo_model::PersonAtKeyboard;
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_work_model::AgentInput;
 use gpui::TestAppContext;
 
 use crate::connection::{Connection, forged_flip_reason};
-use crate::flip::FlipNeedsYou;
+use crate::flip::{CONFIRM_NEEDS_A_PERSON, FlipNeedsYou};
 use crate::landing_tests::{Engine, Remote, TestTimer, landed, new_task};
 
 /// The project's definitions as the fixture has them: no `[authority]` table (handoff 0).
@@ -252,6 +253,71 @@ async fn a_commit_that_does_not_raise_the_handoff_cannot_be_confirmed(cx: &mut T
     assert!(refused.is_err());
     assert_eq!(remote.value(&RecordKey::Handoff(0).ref_name()), None);
     assert_stopped_at(&engine, &flip);
+}
+
+struct Blank;
+
+impl gpui::Render for Blank {
+    fn render(
+        &mut self,
+        _: &mut gpui::Window,
+        _: &mut gpui::Context<Self>,
+    ) -> impl gpui::IntoElement {
+        gpui::Empty
+    }
+}
+
+/// The marker a confirm press in `window` builds.
+fn press_in(cx: &mut TestAppContext, window: gpui::AnyWindowHandle) -> PersonAtKeyboard {
+    cx.update_window(window, |_, window, cx| {
+        PersonAtKeyboard::from_action(window, cx)
+    })
+    .unwrap()
+}
+
+#[gpui::test]
+async fn a_confirm_from_an_agent_driven_window_is_refused_and_records_nothing(
+    cx: &mut TestAppContext,
+) {
+    cx.executor().allow_parking();
+    let remote = Remote::new();
+    let engine = open(&remote, "engine-a", cx).await;
+    let (_, flip, after) = push_forged_flip(&remote);
+    engine.refresh().await.unwrap();
+    assert_stopped_at(&engine, &flip);
+
+    let window: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+    cx.update_window(window, |_, window, cx| AgentInput::mark(window, cx))
+        .unwrap();
+    let agent = press_in(cx, window);
+    let refused = engine.system.flips().confirm_flip(agent, &flip).await;
+    let error = format!(
+        "{:#}",
+        refused.expect_err("an agent's press confirms nothing")
+    );
+    assert!(error.contains(CONFIRM_NEEDS_A_PERSON), "{error}");
+    assert_eq!(remote.value(&RecordKey::Handoff(1).ref_name()), None);
+    assert_stopped_at(&engine, &flip);
+
+    // The person's own key press ends the mark; their confirm goes through.
+    cx.simulate_platform_input(
+        window,
+        gpui::PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("a").unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        }),
+    );
+    let person = press_in(cx, window);
+    engine
+        .system
+        .flips()
+        .confirm_flip(person, &flip)
+        .await
+        .unwrap();
+    assert!(remote.value(&RecordKey::Handoff(1).ref_name()).is_some());
+    assert_eq!(stopped_by(&engine), None);
+    assert_eq!(engine.main().await, after);
 }
 
 #[gpui::test]
