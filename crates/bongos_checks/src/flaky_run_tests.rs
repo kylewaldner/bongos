@@ -1857,6 +1857,41 @@ fn with_slices_on_the_rerun_estimate_uses_the_failed_records_duration() {
 }
 
 #[test]
+fn with_slices_on_a_long_slice_charges_each_rerun_of_one_test_a_capped_allowance() {
+    let fx = fixture(Some(REGISTRY));
+    let clock = FakeClock::manual();
+    // Six reruns of one test, two minutes each, and the two minute grace: fourteen minutes,
+    // within twenty, though the slice lasted fifteen minutes.
+    let failed = failed_lasting(&fx, &[INVOICE, LEDGER], &[INVOICE], 15 * MINUTE);
+    let rerun_by = Some(clock.now() + 20 * MINUTE);
+    let (classified, asked) = classify_limited(&fx, &clock, rerun_by, &failed);
+    let outcome = written(classified);
+    assert_eq!(asked.len(), 6, "{asked:?}");
+    assert!(matches!(
+        verdict_of(&outcome, INVOICE),
+        TestVerdict::FirstTime { .. }
+    ));
+}
+
+#[test]
+fn with_slices_on_a_long_slice_whose_capped_reruns_do_not_fit_is_still_skipped() {
+    let fx = fixture(Some(REGISTRY));
+    let clock = FakeClock::manual();
+    // Fourteen minutes needed, thirteen left.
+    let failed = failed_lasting(&fx, &[INVOICE, LEDGER], &[INVOICE], 15 * MINUTE);
+    let rerun_by = Some(clock.now() + 13 * MINUTE);
+    let (classified, asked) = classify_limited(&fx, &clock, rerun_by, &failed);
+    let outcome = written(classified);
+    assert!(asked.is_empty(), "{asked:?}");
+    assert_eq!(
+        *verdict_of(&outcome, INVOICE),
+        TestVerdict::NotAccepted {
+            why: NEAR_LIMIT.to_string()
+        }
+    );
+}
+
+#[test]
 fn with_slices_on_a_clock_passing_the_limit_mid_phase_still_stops_at_the_budget() {
     // The estimate (eight minutes) fits the twenty left, but the reruns take longer than the
     // record did: the tip reruns end at 15 minutes, the first base rerun at 21, past the limit,

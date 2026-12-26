@@ -32,7 +32,7 @@
 //! inconclusive, the test unclassified and the record keeps failing. The first-time cap counts
 //! per record, so per slice. With a time limit on the run ([`FailedRow::rerun_by`], a branch
 //! job's cut), such tests are rerun only when their reruns, each taken to last as long as the
-//! failed record, fit before it with [`DEADLINE_GRACE`] to spare; otherwise none is rerun and
+//! failed record but at most [`RERUN_ALONE_ALLOWANCE`], fit before it with [`DEADLINE_GRACE`] to spare; otherwise none is rerun and
 //! each is not accepted, [`NEAR_LIMIT`] ([`near_limit`]).
 //! A rerun on another tree than the failed record's makes the test unclassified, "the tree
 //! changed while rerunning", and no further rerun runs.
@@ -278,11 +278,16 @@ pub const NOT_REGISTERED: &str =
 /// the run's limit ([`near_limit`]): none was rerun, so the slice keeps failing.
 pub const NEAR_LIMIT: &str = "the slice's time limit is near; the rerun was skipped";
 
+/// What one rerun of a single test is charged at most: its startup plus the test. The records
+/// carry no per-test durations, so the slice's own duration is only used when it is shorter.
+const RERUN_ALONE_ALLOWANCE: Duration = Duration::from_secs(120);
+
 /// The keys of `failed`'s record that reruns alone in its slice ([`reruns_alone_in_slice`]) when
 /// their reruns would not fit before [`FailedRow::rerun_by`]; none of them is rerun. Each rerun
-/// is taken to last as long as the failed record did (an upper bound: a rerun runs one test of
-/// the slice), every key gets the policy's tip reruns and, within the first-time cap, its base
-/// reruns, and [`DEADLINE_GRACE`] is kept free. Empty with no limit, or when they fit.
+/// runs one test, so it is charged the failed record's duration capped at
+/// [`RERUN_ALONE_ALLOWANCE`] (the whole slice's duration is no bound on one test), every key gets
+/// the policy's tip reruns and, within the first-time cap, its base reruns, and
+/// [`DEADLINE_GRACE`] is kept free. Empty with no limit, or when they fit.
 fn near_limit(
     failed: &FailedRow<'_>,
     registry: &Registry,
@@ -311,7 +316,8 @@ fn near_limit(
         0
     };
     let reruns = count.saturating_mul(policy.tip_reruns.saturating_add(base));
-    let per_rerun = Duration::from_millis(record.duration_ms.unwrap_or(0));
+    let per_rerun =
+        Duration::from_millis(record.duration_ms.unwrap_or(0)).min(RERUN_ALONE_ALLOWANCE);
     let needed = per_rerun.saturating_mul(reruns) + DEADLINE_GRACE;
     if failed.clock.now() + needed > rerun_by {
         candidates
