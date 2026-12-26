@@ -436,6 +436,133 @@ fn archive(
     );
 }
 
+/// `project: attach repository`: adds `name` to the project `slug`.
+// Called by the project view when it lands.
+#[allow(dead_code)]
+pub fn attach_repository(
+    workspace: &mut Workspace,
+    slug: String,
+    name: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let name = name.trim().to_string();
+    submit(workspace, window, cx, move |tree, ctx| {
+        model::project_attach_repository(tree, ctx, &slug, &name)
+    });
+}
+
+/// `project: detach repository`: asks first (the default answer cancels), then removes `name`
+/// from the project `slug`. Tasks keep their worktrees and no file is deleted.
+// Called by the project view when it lands.
+#[allow(dead_code)]
+pub fn detach_repository(
+    workspace: &mut Workspace,
+    slug: String,
+    name: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let name = name.trim().to_string();
+    let Some(tree) = ready(workspace, cx) else {
+        return;
+    };
+    let Some(project) = tree.projects.iter().find(|project| project.slug == slug) else {
+        show_toast(workspace, format!("No project is named {slug}"), cx);
+        return;
+    };
+    let title = project
+        .file
+        .as_ref()
+        .map_or(slug.as_str(), |file| file.title.as_str());
+    let (worktrees, inherited) = repository_task_counts(project, &name);
+    let text = detach_confirm_text(title, &name, worktrees, inherited);
+    modals::pick(
+        workspace,
+        text,
+        vec!["Remove".to_string(), "Cancel".to_string()],
+        1,
+        Box::new(move |choice, workspace, window, cx| {
+            if choice == 0 {
+                submit(workspace, window, cx, move |tree, ctx| {
+                    model::project_detach_repository(tree, ctx, &slug, &name)
+                });
+            }
+        }),
+        window,
+        cx,
+    );
+}
+
+/// For the tasks under `project` (its top group included): how many name the repository `name`
+/// themselves (`repository` or `repositories`) and have a worktree set, and how many have no
+/// repository of their own and so inherit it from the project, which must list it.
+// Called by the project view when it lands.
+#[allow(dead_code)]
+pub fn repository_task_counts(project: &Project, name: &str) -> (usize, usize) {
+    let listed = project
+        .file
+        .as_ref()
+        .is_some_and(|file| file.repositories.iter().any(|existing| existing == name));
+    let mut worktrees = 0;
+    let mut inherited = 0;
+    for task in project.task.walk() {
+        let Some(file) = &task.file else {
+            continue;
+        };
+        let own = file.repository.is_some() || !file.repositories.is_empty();
+        let names = if own {
+            file.repository.as_deref() == Some(name)
+                || file.repositories.iter().any(|existing| existing == name)
+        } else {
+            if listed {
+                inherited += 1;
+            }
+            listed
+        };
+        if names && file.worktree.is_some() {
+            worktrees += 1;
+        }
+    }
+    (worktrees, inherited)
+}
+
+// Called by the project view when it lands.
+#[allow(dead_code)]
+fn count_tasks(count: usize) -> String {
+    if count == 1 {
+        "1 task".to_string()
+    } else {
+        format!("{count} tasks")
+    }
+}
+
+/// The question asked before a repository is detached. `worktrees` tasks keep their worktrees
+/// there; `inherited` tasks take the repository from the project.
+// Called by the project view when it lands.
+#[allow(dead_code)]
+pub fn detach_confirm_text(title: &str, name: &str, worktrees: usize, inherited: usize) -> String {
+    let mut text = format!("Remove {name} from {title}?");
+    match worktrees {
+        0 => {}
+        1 => text.push_str(" 1 task has a worktree there; it keeps it."),
+        count => text.push_str(&format!(
+            " {} have worktrees there; they keep them.",
+            count_tasks(count)
+        )),
+    }
+    match inherited {
+        0 => {}
+        1 => text.push_str(" 1 task inherits it from the project."),
+        count => text.push_str(&format!(
+            " {} inherit it from the project.",
+            count_tasks(count)
+        )),
+    }
+    text.push_str(" Files are not deleted.");
+    text
+}
+
 fn open_folder(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
     with_project(
         workspace,
