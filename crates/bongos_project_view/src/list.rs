@@ -438,7 +438,16 @@ impl Render for ProjectsList {
                 .into_any_element()
         };
         let root = v_flex()
-            .key_context("ProjectsList")
+            .key_context({
+                let mut context = gpui::KeyContext::new_with_defaults();
+                context.add("ProjectsList");
+                bongos_buffers_core::modes::apply(
+                    &mut context,
+                    &bongos_buffers_model::ModeName::new(PROJECTS_LIST_MODE),
+                    &[],
+                );
+                context
+            })
             .track_focus(&self.focus_handle)
             .size_full()
             .on_action(cx.listener(|this, _: &Activate, window, cx| this.activate(window, cx)))

@@ -895,7 +895,16 @@ impl Render for ProjectView {
             }
         };
         let root = v_flex()
-            .key_context("ProjectView")
+            .key_context({
+                let mut context = gpui::KeyContext::new_with_defaults();
+                context.add("ProjectView");
+                bongos_buffers_core::modes::apply(
+                    &mut context,
+                    &bongos_buffers_model::ModeName::new(PROJECT_VIEW_MODE),
+                    &[],
+                );
+                context
+            })
             .track_focus(&self.focus_handle)
             .size_full()
             .on_action(cx.listener(|this, _: &ShowGraph, _, cx| this.show(ViewKind::Graph, cx)))
