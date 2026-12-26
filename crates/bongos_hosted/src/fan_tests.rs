@@ -288,6 +288,7 @@ fn spec(items: Vec<Value>) -> FanSpec {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: BTreeMap::new(),
     }
 }
 

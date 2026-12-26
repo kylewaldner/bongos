@@ -990,6 +990,9 @@ impl RunWorker<'_> {
             run_branch: spec.branch.clone(),
             base_branch: spec.base_branch.clone(),
             frozen: spec.frozen.clone(),
+            // Every node that writes file records names its files: while the request stands its
+            // cleanup sweeps only the slots these declare.
+            files: spec.files.clone(),
             local_branch: Box::new(move |index| fan_out_branch_name(&run_branch, &fan_node, index)),
         };
         match self.driver.place(hosted) {
@@ -1202,7 +1205,8 @@ impl RunWorker<'_> {
                 cost_usd,
                 elapsed_ms,
                 bundle,
-                ..
+                files,
+                key: _,
             } => {
                 let outcome = match failure {
                     Some(failure) => Err(failure_of(&failure, &key)),
@@ -1221,6 +1225,7 @@ impl RunWorker<'_> {
                     cost_usd,
                     elapsed_ms,
                     bundle,
+                    files,
                 }]
             }
             News::Returned { reason, lost, .. } => {
