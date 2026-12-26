@@ -9,9 +9,12 @@
 //!   shell's environment, else the process's `HOME`. Its buffer belongs to no project. The
 //!   setting is only the start directory: the shell's own `$HOME` is never set.
 //!
-//! The actions are unbound. Where the buffer is placed is not decided here.
+//! The actions are unbound. The buffer is placed by `terminal.default_position`; an open command
+//! invoked with a prefix argument asks for the position in the minibuffer instead, once, and
+//! leaves the setting alone (see [`position`]).
 
 mod open;
+pub mod position;
 mod resolve;
 #[cfg(test)]
 mod terminal_tests;
@@ -27,7 +30,8 @@ use gpui::{App, Context, Window};
 use settings::Settings as _;
 use workspace::Workspace;
 
-pub use open::open_shell_terminal;
+pub use open::{open_shell_terminal, open_shell_terminal_placed};
+pub use position::Placement;
 pub use resolve::{
     NO_WORKTREE, resolve_directory_input, resolve_home_directory, resolve_open_directory,
     resolve_worktree,
@@ -56,6 +60,16 @@ pub mod terminal {
 }
 
 pub fn init(cx: &mut App) {
+    use bongos_emacs::prefix_arg::{self, Meaning};
+    use gpui::Action as _;
+    for name in [
+        terminal::Open::name_for_type(),
+        terminal::OpenInWorktree::name_for_type(),
+        terminal::OpenInDirectory::name_for_type(),
+        terminal::OpenAtHome::name_for_type(),
+    ] {
+        prefix_arg::declare(cx, name, Meaning::Reads);
+    }
     cx.observe_new(|workspace: &mut Workspace, _, _| register(workspace))
         .detach();
 }
@@ -70,7 +84,13 @@ fn register(workspace: &mut Workspace) {
             open_in_directory(workspace, window, cx)
         })
         .register_action(|_, _: &terminal::OpenAtHome, window, cx| {
-            open_at_home(std::env::var_os("HOME").map(PathBuf::from), window, cx)
+            let placement = Placement::from_prefix(window, cx);
+            open_at_home(
+                std::env::var_os("HOME").map(PathBuf::from),
+                placement,
+                window,
+                cx,
+            )
         });
 }
 
@@ -81,6 +101,7 @@ fn work_tree(cx: &App) -> Option<std::sync::Arc<WorkTree>> {
 }
 
 fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let placement = Placement::from_prefix(window, cx);
     let tree = work_tree(cx);
     let focused = tree
         .as_deref()
@@ -95,9 +116,10 @@ fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
     // Without any directory the shell starts where the platform default puts it.
     let project = workspace.project().clone();
     window.defer(cx, move |window, cx| {
-        open_shell_terminal(
+        open_shell_terminal_placed(
             directory.unwrap_or_else(|| util::paths::home_dir().clone()),
             Some(project),
+            placement,
             window,
             cx,
         )
@@ -105,6 +127,7 @@ fn open(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspa
 }
 
 fn open_in_worktree(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let placement = Placement::from_prefix(window, cx);
     let resolved = match work_tree(cx) {
         Some(tree) => {
             let focused = bongos_work::focused(&tree, cx);
@@ -116,7 +139,7 @@ fn open_in_worktree(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
         Ok(directory) => {
             let project = workspace.project().clone();
             window.defer(cx, move |window, cx| {
-                open_shell_terminal(directory, Some(project), window, cx)
+                open_shell_terminal_placed(directory, Some(project), placement, window, cx)
             });
         }
         Err(message) => show_toast(workspace, message, cx),
@@ -124,6 +147,7 @@ fn open_in_worktree(workspace: &mut Workspace, window: &mut Window, cx: &mut Con
 }
 
 fn open_in_directory(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+    let placement = Placement::from_prefix(window, cx);
     let candidates = workspace
         .worktrees(cx)
         .map(|worktree| worktree.read(cx).abs_path().to_string_lossy().into_owned())
@@ -142,7 +166,7 @@ fn open_in_directory(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
             };
             match resolve_directory_input(&text.unwrap_or_default()) {
                 Ok(directory) => window.defer(cx, move |window, cx| {
-                    open_shell_terminal(directory, Some(project), window, cx)
+                    open_shell_terminal_placed(directory, Some(project), placement, window, cx)
                 }),
                 Err(message) => {
                     weak.update(cx, |workspace, cx| show_toast(workspace, message, cx))
@@ -155,7 +179,12 @@ fn open_in_directory(workspace: &mut Workspace, window: &mut Window, cx: &mut Co
 
 /// `terminal: open at home`, with the process's `HOME` as the caller read it. Waits for the main
 /// shell's environment only when its `HOME` is needed and the capture is still running.
-pub(crate) fn open_at_home(process_home: Option<PathBuf>, window: &mut Window, cx: &mut App) {
+pub(crate) fn open_at_home(
+    process_home: Option<PathBuf>,
+    placement: Placement,
+    window: &mut Window,
+    cx: &mut App,
+) {
     let setting = TerminalSettings::get_global(cx).home_directory.clone();
     let environment = ShellEnvironment::global(cx);
     let waiting = match (&setting, &environment) {
@@ -183,9 +212,10 @@ pub(crate) fn open_at_home(process_home: Option<PathBuf>, window: &mut Window, c
                 process_home.as_deref(),
             );
             cx.update(|window, cx| {
-                open_shell_terminal(
+                open_shell_terminal_placed(
                     directory.unwrap_or_else(|| util::paths::home_dir().clone()),
                     None,
+                    placement,
                     window,
                     cx,
                 )

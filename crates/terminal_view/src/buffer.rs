@@ -20,7 +20,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task, We
 use project::Project;
 use terminal::Terminal;
 use util::ResultExt as _;
-use workspace::{Toast, Workspace, item::ItemHandle};
+use workspace::{Pane, Toast, Workspace, item::ItemHandle};
 
 use crate::{TerminalView, default_working_directory, first_project_directory, terminals};
 
@@ -295,8 +295,20 @@ pub fn show_terminal_buffer(
     cx: &mut App,
 ) -> Option<BufferId> {
     let pane = workspace.read(cx).active_pane().clone();
+    show_terminal_buffer_in(terminal, project, workspace, &pane, window, cx)
+}
+
+/// Like [`show_terminal_buffer`], showing the buffer in `pane` instead of the active pane.
+pub fn show_terminal_buffer_in(
+    terminal: Entity<Terminal>,
+    project: Option<WeakEntity<Project>>,
+    workspace: &Entity<Workspace>,
+    pane: &Entity<Pane>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<BufferId> {
     let id = register_terminal_buffer(terminal, project, cx)?;
-    live::show(id, workspace, &pane, window, cx);
+    live::show(id, workspace, pane, window, cx);
     Some(id)
 }
 
