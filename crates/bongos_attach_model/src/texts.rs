@@ -4,6 +4,13 @@ pub const HELP: &str = "Start an app an agent can attach to. Everything on scree
 /// The command that registers the attach bridge with an agent.
 pub const SETUP_LINE: &str = "claude mcp add bongos-app -- bongos --attach-bridge";
 
+/// The setup instructions for registering the attach bridge with an agent.
+pub fn setup_text() -> String {
+    format!(
+        "Register the attach bridge with your agent:\n\n    {SETUP_LINE}\n\nbongos must be started with `bongos --agent-attach` for the agent to attach."
+    )
+}
+
 /// Shown when no bongos is running.
 pub const NOT_ATTACHABLE: &str =
     "No attachable bongos is running. Quit bongos and start it with `bongos --agent-attach`.";
