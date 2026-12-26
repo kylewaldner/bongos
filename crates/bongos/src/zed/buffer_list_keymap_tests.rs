@@ -79,3 +79,73 @@ async fn the_narrowing_prompt_types_the_list_keys_as_text(cx: &mut TestAppContex
         }
     }
 }
+
+const EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full"];
+const VIM_NORMAL: [&str; 3] = [
+    "Workspace",
+    "Pane",
+    "Editor mode=full vim_mode=normal vim_operator=none VimControl",
+];
+const SWITCHER: [&str; 5] = [
+    "Workspace",
+    "Minibuffer",
+    "NavSwitcher",
+    "Picker",
+    "Editor mode=full",
+];
+
+#[gpui::test]
+async fn the_list_opens_from_every_profile(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        let keymap = Keymap::new(load_profile(BaseKeymap::Emacs, false, macos, cx));
+        for context in [&["Workspace"][..], &EDITOR[..]] {
+            let (names, pending) = resolve(&keymap, "ctrl-x ctrl-b", context);
+            assert_eq!(names.first().copied(), Some("buffer_list::Open"));
+            assert!(!pending);
+        }
+
+        let keymap = Keymap::new(load_profile(BaseKeymap::Emacs, true, macos, cx));
+        let (names, pending) = resolve(&keymap, "space b l", &VIM_NORMAL);
+        assert_eq!(
+            names.first().copied(),
+            Some("buffer_list::Open"),
+            "macos={macos} vim"
+        );
+        assert!(!pending);
+
+        let keymap = Keymap::new(load_profile(BaseKeymap::VSCode, false, macos, cx));
+        let key = if macos { "cmd-k cmd-b" } else { "ctrl-k ctrl-b" };
+        for context in [&["Workspace"][..], &EDITOR[..]] {
+            let (names, pending) = resolve(&keymap, key, context);
+            assert_eq!(
+                names.first().copied(),
+                Some("buffer_list::Open"),
+                "macos={macos} vscode: {key}"
+            );
+            assert!(!pending);
+        }
+    }
+}
+
+#[gpui::test]
+async fn the_switcher_opens_the_list_with_ctrl_c_ctrl_b(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for macos in [false, true] {
+        for (base, vim) in [
+            (BaseKeymap::Emacs, false),
+            (BaseKeymap::Emacs, true),
+            (BaseKeymap::VSCode, false),
+        ] {
+            let keymap = Keymap::new(load_profile(base, vim, macos, cx));
+            let (names, pending) = resolve(&keymap, "ctrl-c ctrl-b", &SWITCHER);
+            let label = format!("macos={macos} {base:?} vim={vim}");
+            assert_eq!(
+                names.first().copied(),
+                Some("buffer_list::OpenFromSwitcher"),
+                "{label}"
+            );
+            assert!(!pending, "{label}");
+        }
+    }
+}

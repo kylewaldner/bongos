@@ -21,6 +21,7 @@
       "right": "vim::Right",
       "l": "vim::Right",
       "space": "vim::WrappingRight",
+      "space b l": "buffer_list::Open", // list-buffers
       "end": "vim::EndOfLine",
       "$": "vim::EndOfLine",
       "^": "vim::FirstNonWhitespace",
@@ -530,8 +531,7 @@
       "space w d": "pane::SplitDown", // not a helix default
 
       // Space mode
-      "space b b": "navigation::SwitchBuffer",
-      "space f": "file_finder::Toggle",
+      "space b b": "navigation::SwitchBuffer",      "space f": "file_finder::Toggle",
       "space k": "editor::Hover",
       "space s": "outline::Toggle",
       "space shift-s": "project_symbols::Toggle",

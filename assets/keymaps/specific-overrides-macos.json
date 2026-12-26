@@ -187,6 +187,7 @@
     "context": "NavSwitcher > Editor",
     "bindings": {
       "ctrl-k": "navigation::KillBuffer",
+      "ctrl-c ctrl-b": "buffer_list::OpenFromSwitcher",
     },
   },
   {
