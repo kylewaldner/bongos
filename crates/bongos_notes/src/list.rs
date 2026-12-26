@@ -16,9 +16,9 @@ use bongos_work_model::layout::NOTES_DIR;
 use bongos_work_model::store::WorkTree;
 use db::kvp::KeyValueStore;
 use futures::channel::mpsc;
-use gpui::{App, Entity, Global, TaskExt as _, Window};
+use gpui::{App, Entity, Global, Window};
 use settings::Settings as _;
-use workspace::{OpenOptions, Workspace};
+use workspace::Workspace;
 
 use crate::NotesSettings;
 use crate::actions::OFF_MESSAGE;
@@ -256,11 +256,7 @@ pub(crate) fn open_entry_recording(
             }
         }
     } else if let Some(workspace) = window_workspace(window, cx) {
-        workspace.update(cx, |workspace, cx| {
-            workspace
-                .open_abs_path(path, OpenOptions::default(), window, cx)
-                .detach_and_log_err(cx);
-        });
+        crate::open::open_note(path, &workspace, window, cx);
     }
     if let Some(store) = store {
         let scope = scope.clone();

@@ -294,6 +294,27 @@ every landing on `main` again. Enforcement is always on; there is no setting for
   `weaker (unconfined agents can reach the key)`. The Confinement section of the Work page in
   the settings window states which case applies on this machine.
 
+## Project view
+
+A project has a buffer of its own, in `project-view-mode`, with a heading of three views over the
+project: the graph of its tasks, its notes (one group per task, and a line saying new notes wait when
+a change to the task is still landing) and its repositories (a row for each, with its path, branch and
+worktrees, and the problem when the path is missing or is not a git repository). A project with no
+tasks says "<name> has no tasks yet"; one with no repository says so; an id is never shown. The
+projects list (`*Projects*`, in `projects-list-mode`) shows one row per project with its task rollup.
+`project: open` picks a project among the open ones and shows its view, and `project: code` opens one
+of the project's repositories in a workspace of its own (a repository with a problem only says why).
+
+- **Keys.** `C-c w p a` shows the projects list, `C-c w p o` opens a project, `C-c w p e` opens its
+  code, `C-c w p h` shows its view, `C-c w P` focuses a project and `C-c w p n` makes a new one. In
+  the project view `1`, `2` and `3` show the graph, the notes and the repositories, `TAB` and `S-TAB`
+  step through the views, `RET` switches to the task under the cursor, `n` asks for a new note, `a`
+  adds a repository and `d` removes the one under the cursor. In the list `RET` opens the project,
+  `n` makes a new one, `A` archives and `U` unarchives, `a` shows or hides the archived projects and
+  `/` filters by name.
+- **First run.** First-run setup still ends by focusing the Work panel; it does not open the projects
+  list.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
