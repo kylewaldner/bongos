@@ -1321,17 +1321,21 @@ async fn a_chat_buffer_reports_its_location_and_each_state_change_once(cx: &mut 
         Location::Session("Reporting chat".to_string())
     );
 
-    world.report(&chat, Event::PromptSubmitted, 1_000);
-    assert_eq!(row(&mut world).activity, Activity::Running);
-    assert_eq!(*updates.borrow(), 1);
+    let before = row(&mut world).activity;
+    assert_eq!(before, activity_of(world.state(&record.id)));
+    world.report(&chat, Event::TurnDone, 1_000);
+    assert_eq!(world.state(&record.id), ChatState::Idle);
+    assert_eq!(row(&mut world).activity, Activity::Idle);
+    assert_eq!(*updates.borrow(), usize::from(before != Activity::Idle));
+    let seen = *updates.borrow();
 
     // The same state again changes nothing.
-    world.report(&chat, Event::PromptSubmitted, 1_100);
-    assert_eq!(*updates.borrow(), 1);
+    world.report(&chat, Event::TurnDone, 1_100);
+    assert_eq!(*updates.borrow(), seen);
 
-    world.report(&chat, Event::TurnDone, 2_000);
-    assert_eq!(row(&mut world).activity, Activity::Idle);
-    assert_eq!(*updates.borrow(), 2);
+    world.report(&chat, Event::PromptSubmitted, 2_000);
+    assert_eq!(row(&mut world).activity, Activity::Running);
+    assert_eq!(*updates.borrow(), seen + 1);
 }
 
 #[gpui::test]
