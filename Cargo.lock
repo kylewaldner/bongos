@@ -4190,6 +4190,7 @@ dependencies = [
  "bongos_isearch",
  "bongos_isearch_model",
  "bongos_minibuffer",
+ "bongos_query_replace",
  "command_palette_hooks",
  "editor",
  "gpui",
