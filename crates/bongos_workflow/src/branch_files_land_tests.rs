@@ -330,11 +330,11 @@ fn land_removes_the_stale_file_of_a_missing_optional_file() {
     assert!(!run_dir.join("files/each/0/notes").exists());
 }
 
-fn spec(root: &Path, text: &str) -> RunSpec {
+fn spec(root: &Path, text: &str, attempt: u32) -> RunSpec {
     RunSpec {
         id: RUN.to_string(),
         definition: parse(text).unwrap(),
-        attempt_dir: root.join(format!("runs/{RUN}/attempts/1")),
+        attempt_dir: root.join(format!("runs/{RUN}/attempts/{attempt}")),
         loop_bound: 5,
     }
 }
@@ -353,7 +353,7 @@ fn runner() -> FakeRunner {
 /// A runtime running `text` as run [`RUN`], bound to worktrees and a run folder under `root`.
 fn runtime(root: &Path, text: &str, runner: FakeRunner) -> Runtime<FakeRunner> {
     let mut runtime = Runtime::new(Limits::default(), runner);
-    runtime.add(spec(root, text)).unwrap();
+    runtime.add(spec(root, text, 1)).unwrap();
     runtime.bind(RUN, crate::dispatch_tests::binding(root, "spread"));
     runtime
 }
@@ -364,9 +364,9 @@ fn settle(runtime: &mut Runtime<FakeRunner>) {
     }
 }
 
-/// The run folder of [`crate::dispatch_tests::binding`].
+/// The attempt folder of [`crate::dispatch_tests::binding`], where its files land.
 fn run_dir(root: &Path) -> std::path::PathBuf {
-    root.join("task/runs/r")
+    root.join("task/runs/r/attempts/1")
 }
 
 /// Writes `content` at `path` in the worktree of branch `index` of `split`.
@@ -636,4 +636,44 @@ fn a_definition_without_files_writes_no_event_and_no_folder() {
     );
     assert!(landed(&runtime).is_empty());
     assert!(!run_dir(root).join("files").exists());
+}
+
+#[test]
+fn a_new_attempt_lands_in_its_own_folder_and_inherits_no_branch() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path();
+    for index in 0..3 {
+        branch_file(root, index, "out/report.md", &format!("report {index}"));
+    }
+    let mut first = runtime(root, LOOPING, {
+        let mut runner = runner();
+        runner.script("check", json!({ "status": "ok" }));
+        runner
+    });
+    settle(&mut first);
+    assert!(run_dir(root).join("files/each/2/report").exists());
+
+    // The restart: a fresh log whose rounds start at 1 again, with one item.
+    let mut runner = runner();
+    runner
+        .script("split", json!({ "items": ["x"] }))
+        .script("check", json!({ "status": "ok" }));
+    let mut second = Runtime::new(Limits::default(), runner);
+    second.add(spec(root, LOOPING, 2)).unwrap();
+    let mut binding = crate::dispatch_tests::binding(root, "spread");
+    binding.attempt_dir = root.join("task/runs/r/attempts/2");
+    second.bind(RUN, binding);
+    settle(&mut second);
+
+    assert_eq!(
+        second.state(RUN).unwrap().lifecycle(),
+        Lifecycle::Ended(EndState::Succeeded)
+    );
+    let files = root.join("task/runs/r/attempts/2/files/each");
+    assert_eq!(read(&files.join("0/report")), "report 0");
+    assert!(!files.join("1").exists());
+    assert!(!files.join("2").exists());
+    assert_eq!(read(&files.join(".round")), "1");
+    // The first attempt's files stay with it.
+    assert!(run_dir(root).join("files/each/2/report").exists());
 }

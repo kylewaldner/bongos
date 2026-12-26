@@ -4229,10 +4229,7 @@ impl<R: Runner> Runtime<R> {
             policy: _,
         } = finish.agent;
         let run = &mut self.runs[index];
-        if let Some(event) = landed {
-            run.append(event);
-        }
-        run.append(Event::NodeFinished {
+        let finished = Event::NodeFinished {
             key: key.clone(),
             try_number: finish.try_number,
             result,
@@ -4244,7 +4241,12 @@ impl<R: Runner> Runtime<R> {
             confinement_refusals: finish.confinement_refusals,
             tokens,
             stop,
-        });
+        };
+        // A landing and its finish are written together, so no log holds one without the other.
+        match landed {
+            Some(event) => run.append_all(vec![event, finished]),
+            None => run.append(finished),
+        }
         if limited {
             let limit = limit.unwrap_or_default();
             run.append(Event::UsageLimited {
@@ -4299,6 +4301,7 @@ impl<R: Runner> Runtime<R> {
     ) -> Option<Result<Event, String>> {
         let run = &self.runs[index];
         let binding = run.binding.as_ref()?;
+        // Checked here too so a finish of a node with no files does not replay the log.
         if run
             .definition
             .node(&key.node)

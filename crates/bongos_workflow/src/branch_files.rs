@@ -21,7 +21,8 @@ const STAGING_PREFIX: &str = ".staging-";
 const OLD_PREFIX: &str = ".old-";
 
 /// The files the finished try `try_number` of `key` declares, collected from its branch's
-/// worktree and landed in the run's folder: `FilesLanded` to append before its finish, or the
+/// worktree and landed in the current attempt's folder (a restarted run's fresh log starts its
+/// rounds again, so it starts with no files): `FilesLanded` to append before its finish, or the
 /// detail its try fails `OutputFileInvalid` with. `None` when there is nothing to land: the node
 /// declares no files or does not run in a fan's branch.
 pub fn land_key(
@@ -56,7 +57,7 @@ pub fn land_key(
                 node.files.len()
             ));
         }
-        land(&binding.run_dir, key, round, branch, &collected)
+        land(&binding.attempt_dir, key, round, branch, &collected)
     });
     Some(landed.map(|files| Event::FilesLanded {
         key: key.clone(),
@@ -81,14 +82,14 @@ pub fn round(state: &RunState, key: &NodeKey) -> u32 {
         .unwrap_or(1)
 }
 
-/// Writes the files `key`'s try collected into `<run_dir>/files/<node>`: each file as `<name>`
+/// Writes the files `key`'s try collected into `<attempt_dir>/files/<node>`: each file as `<name>`
 /// for a node that runs once for its fan (`branch` none), or the branch's folder `<branch>` of
 /// them for a node that runs per item. A folder holding an earlier round is cleared first, and
 /// what this key landed before is replaced: a missing optional file leaves no file. Every file is
 /// written to a staging folder and renamed into place; leftovers of an interrupted landing are
 /// swept here. Any write fails the whole landing.
 pub fn land(
-    run_dir: &Path,
+    attempt_dir: &Path,
     key: &NodeKey,
     round: u32,
     branch: Option<u32>,
@@ -100,7 +101,7 @@ pub fn land(
             return Err(format!("{}: not a name a file can land under", file.name));
         }
     }
-    let files = run_dir.join("files");
+    let files = attempt_dir.join("files");
     let failed = |what: &str, path: &Path, error: std::io::Error| {
         format!("could not {what} {}: {error}", path.display())
     };
