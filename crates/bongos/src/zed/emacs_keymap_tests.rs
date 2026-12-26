@@ -906,3 +906,36 @@ async fn another_base_keymap_has_no_emacs_binding(cx: &mut gpui::TestAppContext)
         }
     }
 }
+
+/// `notifications: send test` and `notifications: toggle` are palette commands: no keymap
+/// binds them.
+#[gpui::test]
+async fn no_keymap_binds_the_notification_commands(cx: &mut gpui::TestAppContext) {
+    super::tests::init_keymap_test(cx);
+    let assets = [
+        "keymaps/default-linux.json",
+        "keymaps/default-macos.json",
+        "keymaps/default-windows.json",
+        "keymaps/initial.json",
+        "keymaps/specific-overrides.json",
+        "keymaps/specific-overrides-macos.json",
+        "keymaps/vim.json",
+        "keymaps/linux/emacs.json",
+        "keymaps/linux/vscode.json",
+        "keymaps/linux/vscode-tail.json",
+        "keymaps/macos/emacs.json",
+        "keymaps/macos/emacs-command-meta.json",
+        "keymaps/macos/vscode.json",
+        "keymaps/macos/vscode-tail.json",
+    ];
+    cx.update(|cx| {
+        for path in assets {
+            let bindings = settings::KeymapFile::load_asset(path, None, cx)
+                .unwrap_or_else(|error| panic!("{path}: {error}"));
+            for binding in bindings {
+                let name = binding.action().name();
+                assert!(!name.starts_with("notifications::"), "{path} binds {name}");
+            }
+        }
+    });
+}

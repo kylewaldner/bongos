@@ -74,6 +74,8 @@ mod declaration_edit_tests;
 #[cfg(test)]
 mod default_settings_tests;
 #[cfg(test)]
+mod desktop_notify_tests;
+#[cfg(test)]
 mod estimate_writer_tests;
 #[cfg(test)]
 mod hand_off_tests;

@@ -55,12 +55,20 @@ pub fn set_notifier(notify: fn(&str, &str, &mut App), cx: &mut App) {
 }
 
 /// Tells a person through the notifier a process with windows set, else with a desktop
-/// notification.
+/// notification through `bongos_notify` as a lane gate event (nothing while the master switch or
+/// `notifications.lane_gates` is off).
 pub fn notify(title: &str, body: &str, cx: &mut App) {
     match cx.try_global::<Notifier>().copied() {
         Some(Notifier(notify)) => notify(title, body, cx),
-        None => bongos_lanes::notify::desktop(title, body),
+        None => {
+            desktop(title, body, cx);
+        }
     }
+}
+
+/// The desktop notification of a wait notice; whether it was handed on.
+pub fn desktop(title: &str, body: &str, cx: &mut App) -> bool {
+    bongos_lanes::notify::lane_notice(&format!("wait:{title}:{body}"), title, body, cx)
 }
 
 /// The prefix of the rows of released holds (`released/<run id>/<wait key>`).

@@ -19,8 +19,6 @@ pub struct LanesSettings {
     pub on_interruption: LanesOnInterruption,
     /// What closing the last window does while lanes run in it.
     pub on_last_window_close: LanesOnLastWindowClose,
-    /// Whether a lane run waiting on a person shows a desktop notification.
-    pub desktop_notifications: bool,
     /// The most picks `lanes: dry run` lists.
     pub dry_run_limit: u32,
     /// How long a staleness script may run before it counts as failed.
@@ -56,7 +54,6 @@ impl Settings for LanesSettings {
             exit_when_idle: lanes.exit_when_idle.expect(DEFINED),
             on_interruption: lanes.on_interruption.expect(DEFINED),
             on_last_window_close: lanes.on_last_window_close.expect(DEFINED),
-            desktop_notifications: lanes.desktop_notifications.expect(DEFINED),
             dry_run_limit: lanes.dry_run_limit.expect(DEFINED),
             staleness_timeout: Duration::from_secs(lanes.staleness_timeout_seconds.expect(DEFINED)),
             save_max_file_bytes: lanes.save_max_file_bytes.expect(DEFINED),

@@ -1301,10 +1301,13 @@ you start them, and they stop at a job boundary, never in the middle of a job.
   mismatch (stop the host with `bongos host stop` when its jobs end, then run the command again).
 - **Settings.** All under `lanes`, user level: `enabled` (true), `reevaluate_interval` (60
   seconds between looks for work), `exit_when_idle` (false), `on_interruption` (`ask`),
-  `on_last_window_close` (`ask`), `desktop_notifications` (true), `dry_run_limit` (12),
+  `on_last_window_close` (`ask`), `dry_run_limit` (12),
   `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760) and `host` with
   `idle_exit_seconds` (300), `start_timeout_seconds` (15), `handover_timeout_seconds` (1800) and
-  `log_max_bytes` (1048576).
+  `log_max_bytes` (1048576). A lane run waiting on a person shows a desktop notification only
+  while `notifications.enabled` (false) and `notifications.lane_gates` (true) are both on. The
+  old `lanes.desktop_notifications` setting migrates to the notifications settings: true turns
+  `notifications.enabled` and `notifications.lane_gates` on, false turns `lane_gates` off.
 - **In the Lanes view.** On the row at point: `enter` opens the run's record (`run.toml`), `t`
   focuses the task, `p` pauses, `c` resumes, `S` stops the lane, `o` adopts, `d` shows a dry run
   and `g` refreshes. A lane job runs in the lane's own trees. `dry-run` and `pick` are served by
@@ -3912,6 +3915,30 @@ mv "$inbox/tmp/$name" "$inbox/new/$name"
 ```
 
 Bongos ships no helper program for posting: the file format above is the interface.
+
+## Desktop notifications
+
+Bongos can show a desktop notification for three things: a lane run waiting on a person
+(`notifications.lane_gates`, on by default), a new inbox item (`notifications.inbox`, off by
+default; `notifications.inbox_kinds` picks which kinds of item) and a finished, failed or waiting
+run (`notifications.runs`, off by default). Nothing shows until the master switch
+`notifications.enabled` (off by default) is on. Items that arrive close together become one
+notification, such as "5 new inbox items", and the same event never notifies twice. While a bongos
+window has focus no notification shows, unless `notifications.when_focused` is on;
+`notifications.sound` adds a sound. Items already in the inbox when the app starts, or that arrived
+while notifications were off, are never announced.
+
+- **Settings page.** The Notifications page of the settings editor holds every switch above.
+- **Commands.** `notifications: send test` sends a test notification and says in the echo area
+  whether it was delivered, or why not (the switch is off, no notification service is running, or
+  the notification command is not installed). `notifications: toggle` flips
+  `notifications.enabled` in your settings file and says which way it went.
+- **Platforms.** On Linux bongos talks to the session's notification service over D-Bus and falls
+  back to the `notify-send` command; on macOS it uses Notification Center and falls back to
+  `osascript`.
+- **Clicking a notification.** It brings the bongos window forward and opens what the
+  notification is about: the inbox for a burst of items, the item itself for a single one. When no
+  window is open, the click starts bongos with that target, or hands it to the system's opener.
 
 ## Everything is a buffer
 

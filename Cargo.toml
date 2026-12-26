@@ -256,6 +256,10 @@ members = [
     "crates/bongos_window",
     "crates/bongos_net",
     "crates/bongos_notes_model",
+    "crates/bongos_notify",
+    "crates/bongos_notify_linux",
+    "crates/bongos_notify_macos",
+    "crates/bongos_notify_model",
     "crates/bongos_notion",
     "crates/bongos_notion_model",
     "crates/bongos_engine_cli",
@@ -605,6 +609,10 @@ bongos_slack_model = { path = "crates/bongos_slack_model" }
 bongos_window = { path = "crates/bongos_window" }
 bongos_net = { path = "crates/bongos_net" }
 bongos_notes_model = { path = "crates/bongos_notes_model" }
+bongos_notify = { path = "crates/bongos_notify" }
+bongos_notify_linux = { path = "crates/bongos_notify_linux" }
+bongos_notify_macos = { path = "crates/bongos_notify_macos" }
+bongos_notify_model = { path = "crates/bongos_notify_model" }
 bongos_notion = { path = "crates/bongos_notion" }
 bongos_notion_model = { path = "crates/bongos_notion_model" }
 bongos_graph = { path = "crates/bongos_graph" }
@@ -712,6 +720,7 @@ aws-smithy-types = { version = "1.3.4", features = ["http-body-1-x"] }
 backtrace = "0.3"
 base64 = "0.22"
 bitflags = "2.6.0"
+block2 = { version = "0.6", default-features = false, features = ["std"] }
 brotli = "8.0.2"
 bytes = "1.0"
 cargo_metadata = "0.19"

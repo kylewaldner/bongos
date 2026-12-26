@@ -65,7 +65,7 @@ pub use protocol::{
     PROTOCOL_VERSION, ServerMessage, WorkflowVerb, version_refusal,
 };
 pub use read_modes::{AsyncReadHandler, ReadExit, ReadHandler, ReadModes, ReadProject};
-pub use server::EngineServer;
+pub use server::{EngineServer, HostNotifications};
 pub use socket::{
     bind_project_socket, bind_socket, default_host_log_path, default_hosts_dir, host_log_path,
     project_hex, socket_path,
@@ -92,5 +92,7 @@ mod checkout_tests;
 mod engine_host_tests;
 #[cfg(test)]
 mod handover_tests;
+#[cfg(test)]
+mod notify_tests;
 #[cfg(test)]
 mod read_modes_tests;

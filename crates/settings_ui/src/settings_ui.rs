@@ -1840,11 +1840,7 @@ impl SettingsWindow {
             if switches != confinement_switches {
                 confinement_switches = switches;
                 // Keep the scroll position and any open sub page: only a note appears or goes.
-                let scroll_top = this.list_state.logical_scroll_top();
-                let sub_pages = std::mem::take(&mut this.sub_page_stack);
-                this.rebuild_pages(window, cx);
-                this.sub_page_stack = sub_pages;
-                this.list_state.scroll_to(scroll_top);
+                this.rebuild_pages_in_place(window, cx);
             }
 
             // Whenever settings are changed, it's possible that the changed
@@ -1860,6 +1856,17 @@ impl SettingsWindow {
             }
 
             cx.notify();
+        })
+        .detach();
+
+        // The test button's description follows the outcome of the newest test notification.
+        let mut test_status = page_data::test_notification_status(cx);
+        cx.observe_global_in::<bongos_notify::LastTest>(window, move |this, window, cx| {
+            let status = page_data::test_notification_status(cx);
+            if status != test_status {
+                test_status = status;
+                this.rebuild_pages_in_place(window, cx);
+            }
         })
         .detach();
 
@@ -2566,6 +2573,15 @@ impl SettingsWindow {
         self.update_matches(cx);
 
         cx.notify();
+    }
+
+    /// Rebuilds the pages, keeping the scroll position and any open sub page.
+    fn rebuild_pages_in_place(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
+        let scroll_top = self.list_state.logical_scroll_top();
+        let sub_pages = std::mem::take(&mut self.sub_page_stack);
+        self.rebuild_pages(window, cx);
+        self.sub_page_stack = sub_pages;
+        self.list_state.scroll_to(scroll_top);
     }
 
     fn rebuild_pages(&mut self, window: &mut Window, cx: &mut Context<SettingsWindow>) {
