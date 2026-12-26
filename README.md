@@ -307,7 +307,7 @@ state, and removes the folder when it ends. The settings values are the shipped 
 - **Groups.** Problems are listed in three groups. `definitions` holds what is wrong with the
   files themselves (an unknown file or folder under `definitions/`, a task, lane table, workflow,
   document or profile that does not parse or validate). `machine` holds what depends on this
-  machine (an MCP server, an installed profile or an agent CLI that is not there).
+  machine (an MCP server that is not installed, or a workflow name that no profile layer holds).
   `hosted-offline` holds the rules of the hosted set-up that can be checked without GitHub.
 - **Output.** The text report lists each problem as `file:line: rule: message` under its group,
   then what was not checked, the machine checks that ran and did not run, and a last line:
@@ -324,7 +324,7 @@ state, and removes the folder when it ends. The settings values are the shipped 
   repository settings, workflow files on the host, the project repository remote,
   change-relative landing checks, usage-dependent start rules and files outside `definitions/`.
 - **`--machine`.** Also reads some facts of this machine, read-only, from its real folders: the
-  installed project profiles, the workflow names of the profile layer, the protected locations
+  workflow names of the profile layer, the protected locations
   and the MCP server names in the agent CLIs' configuration files (never their credentials).
   The checks that need settings (`mcp-exclude`, `spread-limit`, `open-projects` and the active
   profile) stay under "not run", because no settings are read. Without `--machine` every machine
