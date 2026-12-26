@@ -862,6 +862,10 @@
       "ctrl-s": "search::SelectNextMatch",
       "ctrl-r": "search::SelectPreviousMatch",
       "ctrl-g": "buffer_search::Dismiss",
+      "alt-c": "search::ToggleCaseSensitive",
+      "alt-r": "search::ToggleRegex",
+      "alt-p": "search::PreviousHistoryQuery",
+      "alt-n": "search::NextHistoryQuery",
     },
   },
   {
