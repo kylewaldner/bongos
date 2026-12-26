@@ -28,7 +28,8 @@ pub use declared::{
     declaration_problems, declared_repositories, gate_rules,
 };
 pub use definitions::{
-    DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, work_tree_from,
+    DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, task_parses,
+    work_tree_from,
 };
 pub use split::{
     RESERVED_STATE_KEYS, TaskDefinition, TaskStateRecord, TodoDefinition, TodoStateRecord, join,

@@ -30,6 +30,7 @@ struct Fixture {
     paths: Vec<String>,
     files: Vec<(RelPath, Vec<u8>)>,
     folder_files: Vec<(String, Vec<u8>)>,
+    parsed: std::sync::OnceLock<Result<DefinitionTree, Vec<bongos_project_repo_model::Problem>>>,
 }
 
 impl Fixture {
@@ -64,6 +65,7 @@ impl Fixture {
             paths,
             files,
             folder_files,
+            parsed: std::sync::OnceLock::new(),
         }
     }
 
@@ -72,6 +74,7 @@ impl Fixture {
             paths: &self.paths,
             files: &self.files,
             folder_files: &self.folder_files,
+            parsed: &self.parsed,
         }
     }
 }

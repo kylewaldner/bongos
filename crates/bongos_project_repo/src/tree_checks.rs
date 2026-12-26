@@ -4,7 +4,7 @@
 //! ones that compare with master, read live state or look at the author are not here.
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bongos_project_repo_model::checks::{
     CheckOutcome, DECLARATIONS_VALID_CHECK, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
@@ -29,6 +29,8 @@ pub struct TreeFiles<'a> {
     pub files: &'a [(RelPath, Vec<u8>)],
     /// The files of the registered folders, relative to `definitions/`.
     pub folder_files: &'a [(String, Vec<u8>)],
+    /// The definitions parsed once, for every check that asks.
+    pub parsed: &'a OnceLock<Result<DefinitionTree, Vec<Problem>>>,
 }
 
 impl<'a> TreeFiles<'a> {
@@ -88,7 +90,14 @@ impl<'a> TreeFiles<'a> {
 
     /// The parsed definitions; `None` when they do not parse (check 1 says why).
     pub fn definitions(&self) -> Option<DefinitionTree> {
-        DefinitionTree::parse_files(self.files.iter().cloned()).ok()
+        self.parse().ok()
+    }
+
+    /// The definitions parsed, or why they do not; parsed once however many checks ask.
+    pub fn parse(&self) -> Result<DefinitionTree, Vec<Problem>> {
+        self.parsed
+            .get_or_init(|| DefinitionTree::parse_files(self.files.iter().cloned()))
+            .clone()
     }
 }
 
@@ -100,6 +109,7 @@ pub struct OwnedTreeFiles {
     paths: Vec<String>,
     files: Vec<(RelPath, Vec<u8>)>,
     folder_files: Vec<(String, Vec<u8>)>,
+    parsed: OnceLock<Result<DefinitionTree, Vec<Problem>>>,
 }
 
 impl OwnedTreeFiles {
@@ -142,6 +152,7 @@ impl OwnedTreeFiles {
     /// Adds the file `path`, relative to `definitions/`.
     fn add(&mut self, path: String, bytes: Vec<u8>) {
         let name = path.rsplit('/').next().unwrap_or(&path);
+        self.parsed = OnceLock::new();
         self.paths.push(format!("{DEFINITIONS_DIR}/{path}"));
         match RelPath::new(path.clone()) {
             Some(rel) if name == TASK_FILE || name == PROJECT_FILE => {
@@ -183,6 +194,7 @@ impl OwnedTreeFiles {
             paths: &self.paths,
             files: &self.files,
             folder_files: &self.folder_files,
+            parsed: &self.parsed,
         }
     }
 }
