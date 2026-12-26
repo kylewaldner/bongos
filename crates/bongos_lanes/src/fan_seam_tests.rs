@@ -931,6 +931,7 @@ fn a_mixed_list_fan_is_placed_carrying_its_nodes_identity_and_frozen_history() {
         repository: "acme/app".to_string(),
         base_branch: "main".to_string(),
         frozen: BTreeMap::from([("verify".to_string(), HISTORY.to_string())]),
+        files: BTreeMap::new(),
         started_by: None,
     });
     let Placed::Request(id) = mixed else {
@@ -1114,6 +1115,7 @@ fn a_request_still_being_ended_is_not_placed_again() {
         repository: "acme/app".to_string(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: BTreeMap::new(),
         started_by: None,
     });
     match again {
@@ -1464,6 +1466,7 @@ fn spread_spec(items: Vec<serde_json::Value>) -> FanSpec {
         repository: "acme/app".to_string(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: BTreeMap::new(),
         started_by: None,
     }
 }
@@ -1705,4 +1708,171 @@ fn an_auto_fan_with_one_free_job_requests_its_minimum_and_waits() {
         started_each(&runtime).is_empty(),
         "the branches wait, placed"
     );
+}
+
+/// [`SPREAD`] with `each` declaring a report and optional notes.
+fn spread_with_files() -> String {
+    let text = SPREAD.replace(
+        "[nodes.each]\nkind = \"agent\"\n",
+        "[nodes.each]\nkind = \"agent\"\nfiles = [\n  { name = \"report\", path = \"out/report.md\" },\n  \
+         { name = \"notes\", path = \"out/notes.md\", optional = true },\n]\n",
+    );
+    assert_ne!(text, SPREAD);
+    text
+}
+
+/// The report of each branch, and the notes branch 1 alone writes.
+fn branch_files(index: u32) -> Vec<(&'static str, &'static str, Option<String>)> {
+    vec![
+        ("report", "out/report.md", Some(format!("report {index}"))),
+        (
+            "notes",
+            "out/notes.md",
+            (index == 1).then(|| "noted".to_string()),
+        ),
+    ]
+}
+
+/// The branch job of `index` wrote its file records and a result reporting them, with the
+/// result the local runner gives.
+fn finish_with_files(world: &World, id: &str, index: u32) {
+    let mut files = Vec::new();
+    for (slot, (name, path, body)) in branch_files(index).into_iter().enumerate() {
+        let slot = slot as u8;
+        if let Some(body) = &body {
+            world.put(file_record(id, index, 1, slot), body.clone());
+        }
+        files.push(FileReport {
+            slot,
+            name: name.to_string(),
+            path: path.to_string(),
+            bytes: body.as_ref().map_or(0, |body| body.len() as u64),
+            missing: body.is_none(),
+            sha256: String::new(),
+            record: body.is_some().then(|| file_key(id, index, 1, slot)),
+        });
+    }
+    world.finish(id, index);
+    let mut result =
+        FanResult::parse(&world.records.lock().unwrap()[&result_record(id, index)].body).unwrap();
+    result.result = Some(json!({ "summary": "did it" }));
+    result.files = files;
+    world.put(result_record(id, index), result.to_toml_string());
+}
+
+/// What a run leaves of its files: the landings in its log, every file of its folder by relative
+/// path, and the results of its state document.
+fn landed_files(
+    root: &TempDir,
+    runtime: &Runtime<FakeRunner>,
+) -> (
+    Vec<Event>,
+    BTreeMap<String, String>,
+    BTreeMap<String, serde_json::Value>,
+) {
+    let landings = events(runtime)
+        .into_iter()
+        .filter(|event| matches!(event, Event::FilesLanded { .. }))
+        .collect();
+    let folder = root.path().join(format!("runs/{RUN}/attempts/1/files"));
+    let mut files = BTreeMap::new();
+    let mut pending = vec![folder.clone()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let relative = path.strip_prefix(&folder).unwrap().display().to_string();
+                files.insert(relative, std::fs::read_to_string(&path).unwrap());
+            }
+        }
+    }
+    let state = runtime.state(RUN).unwrap();
+    let results = bongos_workflow_model::state_doc::results_of(&state, |_| true)
+        .into_iter()
+        .map(|(node, results)| (node, serde_json::to_value(results).unwrap()))
+        .collect();
+    (landings, files, results)
+}
+
+#[test]
+fn hosted_files_land_as_a_local_run_lands_them() {
+    let text = spread_with_files();
+
+    // The fan placed through the seam: the request names each node's files, and each branch
+    // job reports its files with their records.
+    let hosted_root = TempDir::new().unwrap();
+    let world = World::new();
+    let mut slot = SeamSlot::default();
+    let (mut hosted, installed) = runtime_of(
+        &hosted_root,
+        &mut slot,
+        &all_present(),
+        "shipped",
+        &text,
+        |_| world.seam(),
+    );
+    assert_eq!(installed, Installed::New);
+    settle(&mut hosted);
+    let requests = placed_requests(&events(&hosted));
+    assert_eq!(requests.len(), 1);
+    let id = requests[0].clone();
+    assert_eq!(
+        world.request(&id).files,
+        BTreeMap::from([(
+            "each".to_string(),
+            vec!["report".to_string(), "notes".to_string()]
+        )])
+    );
+    world.dispatch(&id, &[0, 1, 2]);
+    world.list_run(&id, "completed", Some("success"));
+    for index in 0..3 {
+        finish_with_files(&world, &id, index);
+    }
+    let seam = slot.seam().unwrap().clone();
+    seam.poll_now(RUN);
+    settle(&mut hosted);
+    assert!(succeeded(&hosted));
+    assert!(started_each(&hosted).is_empty());
+    // The run's end sweeps the request's file records with the rest.
+    assert!(seam.wait_stopped(RUN, HANG_GUARD));
+    assert!(world.records.lock().unwrap().is_empty());
+
+    // The same run inside, its branches' files in their worktrees.
+    let local_root = TempDir::new().unwrap();
+    for index in 0..3 {
+        for (_, path, body) in branch_files(index) {
+            let Some(body) = body else { continue };
+            let path = bongos_workflow::worktrees::branch_worktree_path(
+                &local_root.path().join("wt"),
+                "split",
+                index,
+            )
+            .join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, body).unwrap();
+        }
+    }
+    let mut local_slot = SeamSlot::default();
+    let inside = Conditions {
+        runner_label: None,
+        ..all_present()
+    };
+    let (mut local, _) = runtime_of(
+        &local_root,
+        &mut local_slot,
+        &inside,
+        "shipped",
+        &text,
+        |_| world.seam(),
+    );
+    settle(&mut local);
+    assert!(succeeded(&local));
+    assert_eq!(started_each(&local).len(), 3);
+
+    let hosted_files = landed_files(&hosted_root, &hosted);
+    assert_eq!(hosted_files.0.len(), 3);
+    assert_eq!(hosted_files.1["each/1/notes"], "noted");
+    assert_eq!(hosted_files, landed_files(&local_root, &local));
 }
