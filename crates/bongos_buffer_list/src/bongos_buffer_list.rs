@@ -5,15 +5,19 @@
 //! The buffer list has no key binding yet.
 
 mod kind;
+mod tasks;
 mod view;
 
 #[cfg(test)]
 mod open_tests;
+#[cfg(test)]
+mod view_tests;
 
 use bongos_buffers_core::live;
 use gpui::{Action, App, Entity, Window, actions};
 use schemars::JsonSchema;
 use serde::Deserialize;
+use util::ResultExt as _;
 use workspace::Workspace;
 
 pub use kind::{BUFFER_LIST_KIND, BUFFER_LIST_NAME, BufferListModel, list_buffer_id};
@@ -25,6 +29,15 @@ actions!(
         /// Puts the buffer the pane showed before the buffer list back in the pane and hides the
         /// buffer list.
         Bury
+    ]
+);
+
+#[cfg(debug_assertions)]
+actions!(
+    buffer_list,
+    [
+        /// Writes the lines of the buffer list to `buffer-list.txt` in the logs directory.
+        Dump
     ]
 );
 
@@ -51,6 +64,17 @@ pub fn init(cx: &mut App) {
         workspace.register_action(|_, _: &Bury, window, cx| {
             let workspace = cx.entity();
             window.defer(cx, move |window, cx| bury(&workspace, window, cx));
+        });
+        #[cfg(debug_assertions)]
+        workspace.register_action(|workspace, _: &Dump, _, cx| {
+            let view = workspace
+                .active_pane()
+                .read(cx)
+                .active_item()
+                .and_then(|item| buffer_list_view_of(item.as_ref(), cx));
+            if let Some(view) = view {
+                view.read(cx).dump(cx).log_err();
+            }
         });
     })
     .detach();
