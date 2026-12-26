@@ -155,6 +155,8 @@ pub fn fresh_grant_id() -> Result<String, SignError> {
 pub enum GrantError {
     #[error("an approval grant needs a person at a window, and this process has none")]
     NotAWindow,
+    #[error("agent input is not a person at the keyboard, so it cannot grant an approval")]
+    NotAPerson,
     #[error("an approval grant must name at least one change")]
     EmptyScope,
     #[error("the grant would expire at or before now")]
@@ -174,6 +176,7 @@ impl From<TrustError> for GrantError {
     fn from(error: TrustError) -> Self {
         match error {
             TrustError::NotAWindow => GrantError::NotAWindow,
+            TrustError::NotAPerson => GrantError::NotAPerson,
             other => GrantError::Sign(other.to_string()),
         }
     }
@@ -185,7 +188,7 @@ impl From<TrustError> for GrantError {
 /// returned and nothing is kept. While the project's authority gives approvals elsewhere it is
 /// refused ([`GrantError::Deferred`]) before anything is signed or sent.
 pub async fn grant_approval(
-    _person: PersonAtKeyboard,
+    person: PersonAtKeyboard,
     kind: ProcessKind,
     store: SharedKeyStore,
     approvals_dir: &std::path::Path,
@@ -193,6 +196,9 @@ pub async fn grant_approval(
     clock: &dyn Clock,
     request: GrantRequest,
 ) -> Result<SignedGrant, GrantError> {
+    if person.is_refused() {
+        return Err(GrantError::NotAPerson);
+    }
     if kind != ProcessKind::Window {
         return Err(GrantError::NotAWindow);
     }
@@ -358,6 +364,9 @@ pub fn grant_approval_in_window(
     request: GrantRequest,
     cx: &App,
 ) -> Task<Result<SignedGrant, GrantError>> {
+    if person.is_refused() {
+        return Task::ready(Err(GrantError::NotAPerson));
+    }
     let kind = process_kind(cx);
     let (store, dir) = match window_keys(cx) {
         Ok(keys) => keys,

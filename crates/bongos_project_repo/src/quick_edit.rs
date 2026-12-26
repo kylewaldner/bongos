@@ -270,12 +270,13 @@ fn definitions_path(path: &str) -> String {
 }
 
 impl PersonGrant {
-    /// The grant of a person at the keyboard whose marker the write carried.
+    /// The grant of a person at the keyboard whose marker the write carried; none for a marker
+    /// built while agent input ran.
     pub(crate) fn from_marker(
         author: &bongos_project_repo_model::Author,
-        _marker: PersonAtKeyboard,
+        marker: PersonAtKeyboard,
     ) -> Option<Self> {
-        (author.kind() == bongos_project_repo_model::AuthorKind::Person)
+        (!marker.is_refused() && author.kind() == bongos_project_repo_model::AuthorKind::Person)
             .then(|| Self::attested(author.name.clone()))
     }
 }
@@ -298,13 +299,20 @@ impl Drop for QuickEditToLand {
 impl ProjectRepo {
     /// Makes the branch, the row and the staged state of `edit`, and its `PersonEdit` approval
     /// when `attestation` is the marker of the person who wrote it. Does not land it; see
-    /// [`Self::land_quick_edit`].
+    /// [`Self::land_quick_edit`]. An attestation built while agent input ran is refused before
+    /// anything is made.
     pub async fn quick_edit(
         &self,
         edit: QuickEdit,
         attestation: Option<PersonAtKeyboard>,
         now: DateTime<Utc>,
     ) -> Result<QuickEditStarted> {
+        if attestation
+            .as_ref()
+            .is_some_and(PersonAtKeyboard::is_refused)
+        {
+            bail!(crate::approval::NEEDS_A_WINDOW);
+        }
         let grant =
             attestation.and_then(|marker| PersonGrant::from_marker(&edit.meta.author, marker));
         self.start_quick_edit(edit, grant, now).await

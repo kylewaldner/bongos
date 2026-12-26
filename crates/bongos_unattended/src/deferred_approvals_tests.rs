@@ -23,9 +23,10 @@ use gpui::{BackgroundExecutor, Task, TestAppContext};
 use tempfile::TempDir;
 
 use crate::deferred_approvals::{
-    APPROVALS_DEFERRED, DeferredLog, LogEntry, NOT_HALTED, RELEASED_ELSEWHERE, RELEASES_KEY,
-    Releaser, Restored, RunHalts, TASK_REF_MISSING, TaskRef, attention, defer_run, deferred,
-    halted_for_approval, on_change, peer_releaser, refusal, release, restore,
+    APPROVALS_DEFERRED, DeferredLog, LogEntry, NOT_HALTED, RELEASE_NEEDS_A_PERSON,
+    RELEASE_NOT_IN_ATTACHABLE_APP, RELEASED_ELSEWHERE, RELEASES_KEY, Releaser, Restored, RunHalts,
+    TASK_REF_MISSING, TaskRef, attention, defer_run, deferred, halted_for_approval, on_change,
+    peer_releaser, refusal, release, restore, window_release_refusal,
 };
 
 /// The local system, except for whether approvals are given here.
@@ -913,6 +914,43 @@ fn the_engine_hook_refuses_only_a_run_halted_for_a_deferred_approval(cx: &mut Te
         );
         assert!(DeferredApprovalHook::refuse("r2", Some(dir.path()), cx).is_ok());
         assert!(DeferredApprovalHook::refuse("r1", None, cx).is_ok());
+    });
+}
+
+// An app started attachable never releases a deferred approval, here or at a peer, even for the
+// person at its keyboard; an agent's marker is refused in any app; a person at a window started
+// normally may release.
+#[test]
+fn an_attachable_app_or_an_agent_never_releases_a_deferred_approval() {
+    assert_eq!(
+        window_release_refusal(true, &PersonAtKeyboard::for_test()),
+        Some(RELEASE_NOT_IN_ATTACHABLE_APP)
+    );
+    assert_eq!(
+        window_release_refusal(true, &PersonAtKeyboard::for_test_refused()),
+        Some(RELEASE_NOT_IN_ATTACHABLE_APP)
+    );
+    assert_eq!(
+        window_release_refusal(false, &PersonAtKeyboard::for_test_refused()),
+        Some(RELEASE_NEEDS_A_PERSON)
+    );
+    assert_eq!(
+        window_release_refusal(false, &PersonAtKeyboard::for_test()),
+        None
+    );
+}
+
+// The hook in an attachable app lets an approval of a run that is not halted for a deferred
+// approval go on as before: the refusal is only about releases.
+#[gpui::test]
+fn the_hook_in_an_attachable_app_leaves_other_approvals_alone(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        bongos_approvals::window::init_attached(cx);
+        crate::deferred_approvals::register(cx);
+        assert!(
+            DeferredApprovalHook::release(&"r1".to_string(), PersonAtKeyboard::for_test(), cx)
+                .is_none()
+        );
     });
 }
 

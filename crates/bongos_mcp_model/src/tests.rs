@@ -665,3 +665,88 @@ fn record_tools_are_listed_only_to_a_step_while_records_are_on() {
     let text = tool_error_text(dispatch(&line, &step(Scope::Task), &READY));
     assert!(text.contains("records are off"), "{text}");
 }
+
+#[test]
+fn tool_content_reply_carries_image_and_text_items_in_order() {
+    let line = tool_content_reply(
+        &json!(9),
+        vec![
+            image_content("QUJD", "image/png"),
+            text_content("{\"w\":1}"),
+        ],
+    );
+    let reply: Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(
+        reply,
+        json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "result": {
+                "isError": false,
+                "content": [
+                    { "type": "image", "data": "QUJD", "mimeType": "image/png" },
+                    { "type": "text", "text": "{\"w\":1}" },
+                ],
+            },
+        })
+    );
+}
+
+/// A catalog of one tool, standing for another server's.
+static OTHER_TOOLS: [ToolSpec; 1] = [crate::tool::<GetContextInput>(
+    "other_tool",
+    "Another server's tool.",
+    Callers::Any,
+    false,
+)];
+static OTHER_CATALOG: Catalog = Catalog {
+    server_name: "other",
+    tools: &OTHER_TOOLS,
+};
+
+#[test]
+fn dispatch_in_serves_only_the_given_catalog() {
+    let initialize = json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": { "protocolVersion": LATEST_PROTOCOL_VERSION },
+    })
+    .to_string();
+    let fresh = DispatchFlags::default();
+    let reply = reply_of(dispatch_in(&OTHER_CATALOG, &initialize, &chat(), &fresh));
+    assert_eq!(reply["result"]["serverInfo"]["name"], json!("other"));
+    let reply = reply_of(dispatch(&initialize, &chat(), &fresh));
+    assert_eq!(reply["result"]["serverInfo"]["name"], json!("bongos"));
+
+    let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" }).to_string();
+    let names: Vec<Value> = reply_of(dispatch_in(&OTHER_CATALOG, &list, &chat(), &READY))["result"]
+        ["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].clone())
+        .collect();
+    assert_eq!(names, vec![json!("other_tool")]);
+    let text = tool_error_text(dispatch_in(
+        &OTHER_CATALOG,
+        &call_line(3, "get_context", json!({})),
+        &chat(),
+        &READY,
+    ));
+    assert!(text.contains("unknown tool `get_context`"), "{text}");
+    match dispatch_in(
+        &OTHER_CATALOG,
+        &call_line(4, "other_tool", json!({})),
+        &chat(),
+        &READY,
+    ) {
+        Dispatch::Call { tool, .. } => assert_eq!(tool.name, "other_tool"),
+        other => panic!("expected a call, got {other:?}"),
+    }
+    let text = tool_error_text(dispatch(
+        &call_line(5, "other_tool", json!({})),
+        &chat(),
+        &READY,
+    ));
+    assert!(text.contains("unknown tool `other_tool`"), "{text}");
+    assert_eq!(MCP_CATALOG.tools.len(), TOOLS.len());
+}
