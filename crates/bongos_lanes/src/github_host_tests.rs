@@ -1640,6 +1640,7 @@ fn live_fan_jobs_count_in_the_total_and_in_a_fan_out_usage() {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -1709,6 +1710,7 @@ fn two_dispatched_fan_request() -> bongos_hosted_model::fan::FanRequest {
         rounds: Vec::new(),
         started_by: String::new(),
         nodes: Vec::new(),
+        sides: Vec::new(),
         task: None,
         results: BTreeMap::new(),
         branch: String::new(),
@@ -4306,6 +4308,8 @@ mod warm_seam {
                 writer: Some("warm".into()),
                 keep: None,
                 budget: CacheBudget::First,
+                key_toolchain: Vec::new(),
+                max_bytes: None,
             }),
         }
     }
@@ -5612,6 +5616,111 @@ mod changed_records {
         assert_eq!(remote.swaps.lock().len(), 2);
         assert_eq!(*remote.reads.lock(), 2);
         assert_eq!(record(&remote), None);
+    }
+}
+
+/// The four settings that gate later work: all off by default, read when set, and carried to the
+/// hosted plan and the validation context.
+mod gate_flag_tests {
+    use bongos_checks::TaskChecksSettings;
+    use bongos_project_repo::GithubLanesSettings;
+    use bongos_workflow::WorkflowsSettings;
+    use bongos_workflow_model::ValidationContext;
+    use futures::executor::block_on;
+    use settings::{RootUserSettings as _, Settings as _, SettingsContent};
+    use tempfile::TempDir;
+
+    use super::{GITHUB_AUTHORITY, project};
+    use crate::github_host::{PlanSettings, load_at};
+
+    fn settings_with_cache_limits(cache_limits: bool) -> PlanSettings {
+        PlanSettings {
+            budget: false,
+            warm_setup: false,
+            cache_limits,
+        }
+    }
+
+    fn shipped() -> SettingsContent {
+        SettingsContent::parse_json_with_comments(&settings::default_settings()).unwrap()
+    }
+
+    fn flags(content: &SettingsContent) -> [bool; 4] {
+        [
+            WorkflowsSettings::from_settings(content).fan_beside,
+            TaskChecksSettings::from_settings(content).flaky_slices,
+            TaskChecksSettings::from_settings(content).flaky_project_close,
+            GithubLanesSettings::from_settings(content).cache_limits,
+        ]
+    }
+
+    /// The shipped settings with the four gates turned off.
+    fn turned_off() -> SettingsContent {
+        let mut content = shipped();
+        content.workflows.as_mut().unwrap().fan_beside = Some(false);
+        content.task_checks.as_mut().unwrap().flaky_slices = Some(false);
+        content.task_checks.as_mut().unwrap().flaky_project_close = Some(false);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(false);
+        content
+    }
+
+    #[test]
+    fn the_four_gate_settings_default_on() {
+        assert_eq!(flags(&shipped()), [true; 4]);
+        assert!(WorkflowsSettings::default().fan_beside);
+        assert!(ValidationContext::default().fan_beside);
+    }
+
+    #[test]
+    fn the_four_gate_settings_overrides_are_read() {
+        let mut content = turned_off();
+        assert_eq!(flags(&content), [false; 4]);
+        content.workflows.as_mut().unwrap().fan_beside = Some(true);
+        content.task_checks.as_mut().unwrap().flaky_slices = Some(true);
+        assert_eq!(flags(&content), [true, true, false, false]);
+        content.task_checks.as_mut().unwrap().flaky_project_close = Some(true);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(true);
+        assert_eq!(flags(&content), [true; 4]);
+    }
+
+    #[test]
+    fn the_hosted_plan_cache_limits_flag_follows_the_setting() {
+        let root = TempDir::new().unwrap();
+        let repo = project(&root, &[("project.toml", GITHUB_AUTHORITY)]);
+        let mut content = turned_off();
+        let off = GithubLanesSettings::from_settings(&content).cache_limits;
+        let plan = block_on(load_at(
+            &repo,
+            true,
+            settings_with_cache_limits(off),
+            0,
+            None,
+        ))
+        .unwrap()
+        .plan;
+        assert!(!plan.cache_limits);
+        content.github_lanes.as_mut().unwrap().cache_limits = Some(true);
+        let on = GithubLanesSettings::from_settings(&content).cache_limits;
+        let plan = block_on(load_at(
+            &repo,
+            true,
+            settings_with_cache_limits(on),
+            0,
+            None,
+        ))
+        .unwrap()
+        .plan;
+        assert!(plan.cache_limits);
+    }
+
+    #[test]
+    fn the_validation_context_fan_beside_flag_follows_the_setting() {
+        let mut content = turned_off();
+        let off = WorkflowsSettings::from_settings(&content);
+        assert!(!off.validation_context_with(None).fan_beside);
+        content.workflows.as_mut().unwrap().fan_beside = Some(true);
+        let on = WorkflowsSettings::from_settings(&content);
+        assert!(on.validation_context_with(None).fan_beside);
     }
 }
 

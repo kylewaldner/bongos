@@ -193,6 +193,12 @@ pub struct Cache {
     /// Which of the run's cache budget this cache takes; absent means `first`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub budget: Option<CacheBudget>,
+    /// The most bytes this cache may take, at least 1; absent means half the quota.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_bytes: Option<u64>,
+    /// Commands whose output enters the key, such as `rustc --version`; each is non-empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_toolchain: Vec<String>,
 }
 
 impl Cache {

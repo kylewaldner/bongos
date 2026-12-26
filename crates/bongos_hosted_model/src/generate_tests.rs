@@ -2211,6 +2211,145 @@ fn generate_warm_steps_come_in_order_and_save_by_budget() {
     );
 }
 
+/// The warm file of `keyed_two` with the cache limits on.
+fn cache_limits_warm() -> String {
+    let (plan, _) = keyed_two();
+    let files = generate(&plan.with_cache_limits(true), &options());
+    get(&files, WARM_FILE).content.clone()
+}
+
+#[test]
+fn generate_cache_fit_warm_file_orders_fit_before_budget_skips_a_hit_and_gates_on_both() {
+    let warm = cache_limits_warm();
+    let order = [
+        "id: bongos-cache-restore-1\n",
+        "id: bongos-cache-restore-2\n",
+        "id: bongos-warm-build\n",
+        "id: bongos-cache-fit-1\n",
+        "id: bongos-cache-fit-2\n",
+        "id: bongos-cache-budget\n",
+        "Save cache ci/cargo",
+        "Save cache ci/npm",
+        "id: bongos-cache-prune\n",
+    ];
+    let positions: Vec<usize> = order
+        .iter()
+        .map(|needle| warm.find(needle).unwrap_or_else(|| panic!("no {needle}")))
+        .collect();
+    assert!(
+        positions.windows(2).all(|pair| pair[0] < pair[1]),
+        "{positions:?}"
+    );
+    let blocks = step_blocks(&warm);
+    let fit = blocks
+        .iter()
+        .find(|block| block.contains("id: bongos-cache-fit-2\n"))
+        .unwrap();
+    // The fit runs only on a miss of its own restore, after a good build.
+    assert!(fit.contains(
+        "        if: steps.bongos-warm-build.outcome == 'success' && steps.bongos-cache-restore-2.outputs.cache-hit != 'true'\n"
+    ), "{fit}");
+    assert!(
+        fit.contains(
+            "github cache-fit --project '/tmp/bongos-hosted/project' --profile 'ci' --index 1\n"
+        ),
+        "{fit}"
+    );
+    assert!(
+        fit.contains("GITHUB_REPOSITORY: ${{ github.repository }}"),
+        "{fit}"
+    );
+    assert!(fit.contains("GITHUB_TOKEN: ${{ github.token }}"), "{fit}");
+    assert!(fit.contains("APP_TOKEN: ${{ secrets.APP_TOKEN }}"), "{fit}");
+    // Each save needs both its budget and its fit.
+    assert!(warm.contains(
+        "if: steps.bongos-warm-build.outcome == 'success' && steps.bongos-cache-budget.outputs.save-1 == 'true' && steps.bongos-cache-fit-2.outputs.fit-1 != 'false' && steps.bongos-cache-restore-2.outputs.cache-hit != 'true'\n"
+    ), "{warm}");
+    assert!(warm.contains(
+        "if: steps.bongos-warm-build.outcome == 'success' && steps.bongos-cache-budget.outputs.save-0 == 'true' && steps.bongos-cache-fit-1.outputs.fit-0 != 'false' && steps.bongos-cache-restore-1.outputs.cache-hit != 'true'\n"
+    ), "{warm}");
+}
+
+#[test]
+fn generate_cache_fit_step_that_errors_leaves_fit_unset_and_the_save_still_runs() {
+    let warm = cache_limits_warm();
+    for block in step_blocks(&warm) {
+        if block.contains("id: bongos-cache-fit-") {
+            assert!(
+                block.contains("        continue-on-error: true\n"),
+                "{block}"
+            );
+        }
+        if block.contains(CACHE_SAVE.action) {
+            // An unset output is not 'false': an errored fit saves.
+            assert!(block.contains("outputs.fit-"), "{block}");
+            assert!(!block.contains("outputs.fit-0 == 'true'"), "{block}");
+            assert!(!block.contains("outputs.fit-1 == 'true'"), "{block}");
+            assert!(block.contains(" != 'false'"), "{block}");
+        }
+    }
+}
+
+#[test]
+fn generate_cache_fit_a_failed_fit_or_save_leaves_the_verdict_unchanged() {
+    // PRD 24: every fit, budget and save step may fail without failing the warm job.
+    let warm = cache_limits_warm();
+    let blocks = step_blocks(&warm);
+    let mut seen = 0;
+    for block in &blocks {
+        if block.contains("id: bongos-cache-fit-")
+            || block.contains("id: bongos-cache-budget\n")
+            || block.contains(CACHE_SAVE.action)
+        {
+            seen += 1;
+            assert!(
+                block.contains("        continue-on-error: true\n"),
+                "{block}"
+            );
+        }
+    }
+    assert_eq!(seen, 5, "{warm}");
+}
+
+#[test]
+fn generate_cache_fit_off_files_are_byte_identical_and_have_no_fit_step() {
+    for (plan, files) in [keyed(), keyed_two(), keyed_fan()] {
+        assert!(!plan.cache_limits);
+        for file in &files {
+            assert!(!file.content.contains("cache-fit"), "{}", file.path);
+        }
+        let again = generate(
+            &plan
+                .clone()
+                .with_cache_limits(true)
+                .with_cache_limits(false),
+            &options(),
+        );
+        for file in &files {
+            assert_eq!(
+                get(&again, &file.path).content,
+                file.content,
+                "{}",
+                file.path
+            );
+        }
+    }
+    // The flag-off warm file is still the golden one.
+    let (_, files) = keyed();
+    let golden = GOLDEN_KEYED
+        .iter()
+        .find(|(path, _)| *path == WARM_FILE)
+        .unwrap();
+    assert_eq!(get(&files, WARM_FILE).content, golden.1);
+    // The lane files never save a keyed cache, so they have no fit step with the flag on either.
+    let (plan, _) = keyed_two();
+    for file in generate(&plan.with_cache_limits(true), &options()) {
+        if file.path != WARM_FILE {
+            assert!(!file.content.contains("cache-fit"), "{}", file.path);
+        }
+    }
+}
+
 #[test]
 fn generate_warm_prune_step_carries_the_warm_repository_token() {
     let (_, files) = keyed();
@@ -2491,4 +2630,319 @@ fn clone_keep_drops_a_path_under_another_kept_path_in_either_order() {
         crate::cache_paths::clone_keep(&plan, "app"),
         ["target-x", "target"]
     );
+}
+
+#[test]
+fn generate_cache_limits_clean_script_removes_only_a_marked_path() {
+    let (plan, _) = keyed();
+    let on = plan.with_cache_limits(true);
+    let files = generate(&on, &options());
+    let marked = "if bongos_under_home '/opt/cargo-bin' || [ -e '/opt/cargo-bin'/.bongos-cache ]; then rm -rf -- '/opt/cargo-bin'; fi\n";
+    for file in lane_and_fan(&files)
+        .into_iter()
+        .chain(std::iter::once(get(&files, WARM_FILE)))
+    {
+        let blocks = step_blocks(&file.content);
+        let clean = blocks
+            .iter()
+            .find(|block| block.contains("name: 'Clean cache ci/cargo'\n"))
+            .unwrap_or_else(|| panic!("{}: {}", file.path, file.content));
+        // The absolute path is removed only with its marker; the home path as before.
+        assert!(clean.contains(marked), "{clean}");
+        assert!(
+            !clean.contains("\n          rm -rf -- '/opt/cargo-bin'\n"),
+            "{clean}"
+        );
+        assert!(
+            clean.contains("rm -rf -- \"$HOME\"'/.cargo/registry'\n"),
+            "{clean}"
+        );
+    }
+    // A lane and the warm job place the absolute path first, and restore only when it was placed.
+    for file in lane_and_fan(&files)
+        .into_iter()
+        .chain(std::iter::once(get(&files, WARM_FILE)))
+    {
+        let blocks = step_blocks(&file.content);
+        let place = blocks
+            .iter()
+            .position(|block| block.contains("name: 'Place cache ci/cargo'\n"))
+            .unwrap_or_else(|| panic!("{}: {}", file.path, file.content));
+        let restore = &blocks[place + 1];
+        assert!(
+            restore.contains("name: 'Restore cache ci/cargo'\n"),
+            "{restore}"
+        );
+        assert!(restore.contains("outputs.placed == 'true'"), "{restore}");
+        let miss = blocks
+            .iter()
+            .find(|block| block.contains("name: 'Cache ci/cargo miss'\n"))
+            .unwrap();
+        assert!(miss.contains("outputs.placed != 'true'"), "{miss}");
+        assert_env_keys_unique(file);
+    }
+    // Paths quoted with spaces and quotes stay one shell word.
+    let word = shell_path("/mnt/a b/it's").unwrap();
+    assert_eq!(word, "'/mnt/a b/it'\\''s'");
+}
+
+#[test]
+fn generate_cache_limits_off_files_are_byte_identical_to_the_golden_files() {
+    for (golden, (plan, files)) in [(GOLDEN_KEYED, keyed()), (GOLDEN_KEYED_FAN, keyed_fan())] {
+        assert!(!plan.cache_limits);
+        for (path, content) in golden {
+            assert_eq!(&get(&files, path).content, content, "{path}");
+        }
+        let again = generate(
+            &plan.with_cache_limits(true).with_cache_limits(false),
+            &options(),
+        );
+        for file in &files {
+            assert!(!file.content.contains("/.bongos-cache ]"), "{}", file.path);
+            assert!(!file.content.contains("bongos_under_home"), "{}", file.path);
+            assert_eq!(
+                get(&again, &file.path).content,
+                file.content,
+                "{}",
+                file.path
+            );
+        }
+    }
+}
+
+#[test]
+fn generate_cache_limits_warm_job_places_an_absolute_path_before_its_restore() {
+    let (plan, _) = keyed();
+    let files = generate(&plan.with_cache_limits(true), &options());
+    let warm = get(&files, WARM_FILE);
+    let blocks = step_blocks(&warm.content);
+    let at = |name: &str| {
+        blocks
+            .iter()
+            .position(|block| block.contains(&format!("name: '{name}'\n")))
+    };
+    let checkout = at("Warm checkout ci").unwrap_or_else(|| panic!("{}", warm.content));
+    let place = at("Place cache ci/cargo").unwrap_or_else(|| panic!("{}", warm.content));
+    let restore = at("Restore cache ci/cargo").unwrap();
+    // After the clone and the checkout, right before the restore it gates.
+    assert!(checkout < place && place + 1 == restore, "{}", warm.content);
+    assert!(
+        blocks[place].contains("github cache-place"),
+        "{}",
+        blocks[place]
+    );
+    assert!(
+        blocks[place].contains("continue-on-error: true"),
+        "{}",
+        blocks[place]
+    );
+    let id = blocks[place]
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("id: "))
+        .unwrap()
+        .trim_matches('\'')
+        .to_string();
+    assert!(
+        blocks[restore].contains(&format!("steps.{id}.outputs.placed == 'true'")),
+        "{}",
+        blocks[restore]
+    );
+    let miss = &blocks[at("Cache ci/cargo miss").unwrap()];
+    assert!(
+        miss.contains(&format!("steps.{id}.outputs.placed != 'true'")),
+        "{miss}"
+    );
+    // A cache with no absolute path is restored without a place step, as before.
+    assert!(at("Restore cache ci/target").is_some(), "{}", warm.content);
+    assert_eq!(at("Place cache ci/target"), None, "{}", warm.content);
+    assert_env_keys_unique(warm);
+}
+
+/// A folder of its own under the temporary folder, removed when dropped.
+struct ScratchDir(std::path::PathBuf);
+
+impl ScratchDir {
+    fn new(job: &str) -> ScratchDir {
+        let dir = std::env::temp_dir().join(format!("{job}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        ScratchDir(dir)
+    }
+
+    fn text(&self, relative: &str) -> String {
+        self.0.join(relative).display().to_string()
+    }
+
+    /// Makes the folder `relative` with a file in it, and the marker when `marked`.
+    fn filled(&self, relative: &str, marked: bool) -> String {
+        let dir = self.0.join(relative);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("partial"), "x").unwrap();
+        if marked {
+            std::fs::write(dir.join(crate::cache_paths::CACHE_MARKER), "").unwrap();
+        }
+        self.text(relative)
+    }
+}
+
+impl Drop for ScratchDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+// The clean script runs in a real `sh`, which only a spawned process gives.
+#[allow(clippy::disallowed_methods)]
+#[test]
+fn generate_cache_limits_clean_script_still_removes_an_absolute_path_under_the_home() {
+    let (plan, _) = keyed();
+    let cache = plan
+        .caches
+        .iter()
+        .find(|cache| cache.name == "cargo")
+        .unwrap();
+    let scratch = ScratchDir::new("bongos-clean-script-test");
+    // The runner's layout: the temporary folder is under the workspace's parent, in the home.
+    for folder in ["home/work/app", "home/work/_temp", "mnt"] {
+        std::fs::create_dir_all(scratch.0.join(folder)).unwrap();
+    }
+    let run = |env: &[(&str, String)], paths: &[String]| {
+        let steps = keyed_restore_steps(cache, paths, 0, 5, "keys", "restore", None, None, true);
+        let script = steps[1].run.clone().unwrap();
+        let mut command = std::process::Command::new("sh");
+        command
+            .arg("-c")
+            .arg(&script)
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default());
+        for (key, value) in env {
+            command.env(key, value);
+        }
+        let output = command.output().unwrap();
+        assert!(output.status.success(), "{script}\n{output:?}");
+    };
+    let env = [
+        ("HOME", scratch.text("home")),
+        ("RUNNER_WORKSPACE", scratch.text("home/work/app")),
+        ("RUNNER_TEMP", scratch.text("home/work/_temp")),
+    ];
+    let home = scratch.filled("home/.cargo/bin", false);
+    let work = scratch.filled("home/work/app/out", false);
+    let temp_bare = scratch.filled("home/work/_temp/bare", false);
+    let temp_marked = scratch.filled("home/work/_temp/marked", true);
+    let outside_bare = scratch.filled("mnt/bare", false);
+    let outside_marked = scratch.filled("mnt/marked", true);
+    run(
+        &env,
+        &[
+            home.clone(),
+            work.clone(),
+            temp_bare.clone(),
+            temp_marked.clone(),
+            outside_bare.clone(),
+            outside_marked.clone(),
+        ],
+    );
+    let exists = |path: &str| std::path::Path::new(path).exists();
+    // Under the home or the workspace: removed without a marker, as before the limits.
+    assert!(!exists(&home) && !exists(&work));
+    // Under the temporary folder or elsewhere: removed only with the marker.
+    assert!(exists(&temp_bare) && !exists(&temp_marked));
+    assert!(exists(&outside_bare) && !exists(&outside_marked));
+
+    // An empty, `/` or relative root matches nothing, so nothing unmarked is removed.
+    for value in ["", "/", "home"] {
+        let bare = scratch.filled("mnt/bare", false);
+        let home = scratch.filled("home/.cargo/bin", false);
+        let env = [
+            ("HOME", value.to_string()),
+            ("RUNNER_WORKSPACE", value.to_string()),
+            ("RUNNER_TEMP", value.to_string()),
+        ];
+        run(&env, &[bare.clone(), home.clone()]);
+        assert!(exists(&bare) && exists(&home), "{value:?}");
+    }
+    let bare = scratch.filled("mnt/bare", false);
+    run(&[], std::slice::from_ref(&bare));
+    assert!(exists(&bare));
+}
+
+#[test]
+fn generate_cache_limits_clean_script_normalizes_an_absolute_path_and_matches_strictly_below() {
+    let (plan, _) = keyed();
+    let cache = plan
+        .caches
+        .iter()
+        .find(|cache| cache.name == "cargo")
+        .unwrap();
+    for path in [
+        "/home/runner/",
+        "/home/runner/./",
+        "/home/runner/.",
+        "/home//runner//",
+    ] {
+        let paths = [path.to_string()];
+        let steps = keyed_restore_steps(cache, &paths, 0, 5, "keys", "restore", None, None, true);
+        let script = steps[1].run.clone().unwrap();
+        assert!(
+            script.contains("rm -rf -- '/home/runner'; fi\n"),
+            "{path}: {script}"
+        );
+        assert!(
+            script.contains("bongos_under_home '/home/runner' ||"),
+            "{path}: {script}"
+        );
+        assert!(!script.contains("runner/'"), "{path}: {script}");
+        assert!(!script.contains("runner//"), "{path}: {script}");
+    }
+    // The root itself is never removed.
+    let paths = ["/".to_string(), "/./".to_string()];
+    let steps = keyed_restore_steps(cache, &paths, 0, 5, "keys", "restore", None, None, true);
+    assert!(!steps[1].run.clone().unwrap().contains("rm -rf"));
+    assert!(UNDER_HOME_FUNCTION.contains("\"$bongos_root\"/?*"));
+    assert!(UNDER_HOME_FUNCTION.contains("${bongos_root%/}"));
+}
+
+// The clean script runs in a real `sh`, which only a spawned process gives.
+#[allow(clippy::disallowed_methods)]
+#[test]
+fn generate_cache_limits_clean_script_never_removes_the_home_through_a_trailing_slash() {
+    let (plan, _) = keyed();
+    let cache = plan
+        .caches
+        .iter()
+        .find(|cache| cache.name == "cargo")
+        .unwrap();
+    let scratch = ScratchDir::new("bongos-clean-trailing-slash-test");
+    let home = scratch.filled("home", false);
+    // A function applied to the raw words, as an older script would have, must not match either.
+    for (path, root) in [
+        (format!("{home}/"), home.clone()),
+        (format!("{home}/./"), format!("{home}/")),
+        (format!("{home}/."), home.clone()),
+    ] {
+        let paths = [path.clone()];
+        let steps = keyed_restore_steps(cache, &paths, 0, 5, "keys", "restore", None, None, true);
+        let script = steps[1].run.clone().unwrap();
+        let raw = format!(
+            "{UNDER_HOME_FUNCTION}if bongos_under_home '{path}'; then rm -rf -- '{path}'; fi\n"
+        );
+        let scripts = if path.ends_with('/') && !path.ends_with("./") {
+            vec![script, raw]
+        } else {
+            vec![script]
+        };
+        for script in scripts {
+            let output = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(&script)
+                .env_clear()
+                .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+                .env("HOME", &root)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{script}\n{output:?}");
+            assert!(std::path::Path::new(&home).exists(), "{path}: {script}");
+        }
+    }
 }
