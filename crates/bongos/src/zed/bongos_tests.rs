@@ -169,7 +169,11 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
 const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
     // Step 3: the agent panel and its actions.
     // Add names this step removes (actions).
-    &[],
+    &[
+        "agent::RerunRulesToSkillsMigration",
+        "agent::ManageProfiles",
+        "agent::AddContextServer",
+    ],
     // Step 4: the agent settings and profiles.
     // Add names this step removes (actions).
     &[
@@ -213,7 +217,7 @@ const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
 const REMOVED_AGENT_CRATES: &[&[&str]] = &[
     // Step 3: the agent panel and its actions.
     // Add names this step removes (crate names).
-    &[],
+    &["agent_ui"],
     // Step 4: the agent settings and profiles.
     // Add names this step removes (crate names).
     &[],
@@ -397,7 +401,7 @@ fn agent_ui_removal_guards_pass_with_the_current_lists() {
         ["agent_ui"]
     );
 
-    // The real lists: nothing listed is left in the keymaps or manifests.
+    // The real lists: nothing listed is still bound or named.
     assert_eq!(REMOVED_BY_AGENT_UI.len(), 10);
     assert_eq!(REMOVED_AGENT_CRATES.len(), 10);
     let offenders = removal_guard_offenders(REMOVED_BY_AGENT_UI, REMOVED_AGENT_CRATES);
@@ -417,6 +421,29 @@ fn agent_ui_removal_guards_pass_with_the_current_lists() {
             .any(|line| line.contains("names the crate gpui")),
         "{offenders:?}"
     );
+}
+
+/// The agent registry page and the profiles, context server and rules-to-skills actions are gone:
+/// no action of those names exists, so nothing can open their pages or modals.
+#[gpui::test]
+async fn removed_agent_ui_actions_are_not_available(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        for name in [
+            "agent::ManageProfiles",
+            "agent::AddContextServer",
+            "agent::RerunRulesToSkillsMigration",
+        ] {
+            assert!(
+                cx.build_action(name, None).is_err(),
+                "{name} should not be an action"
+            );
+            assert!(
+                !cx.all_action_names().contains(&name),
+                "{name} is registered"
+            );
+        }
+    });
 }
 
 #[gpui::test]
