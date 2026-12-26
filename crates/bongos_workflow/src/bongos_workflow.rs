@@ -8,6 +8,7 @@
 pub mod actions;
 pub mod admission;
 pub mod agent_confinement;
+pub mod branch_files;
 pub mod builtin_document_write;
 pub mod builtin_group_give_back;
 pub mod builtin_group_guard;
@@ -169,6 +170,8 @@ fn init_test_job_roots() {
 
 #[cfg(test)]
 mod admission_tests;
+#[cfg(test)]
+mod branch_files_tests;
 #[cfg(test)]
 mod builtin_document_write_tests;
 #[cfg(test)]
