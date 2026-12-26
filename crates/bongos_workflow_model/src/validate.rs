@@ -217,6 +217,9 @@ pub struct ValidationContext {
     /// Whether a spread fan-out may name side nodes that run beside its branches
     /// (`workflows.fan_beside`); with it off, `fan_out.beside` is refused.
     pub fan_beside: bool,
+    /// Whether a node may declare `files` (`workflows.branch_files`); with it off, `files`
+    /// is refused.
+    pub branch_files: bool,
 }
 
 /// The limit on a spread fan-out's declared width.
@@ -246,6 +249,7 @@ impl Default for ValidationContext {
             spread_limit: None,
             spread_kinds: true,
             fan_beside: true,
+            branch_files: false,
         }
     }
 }
@@ -567,6 +571,16 @@ impl<'a> Validator<'a> {
         match node.kind.value {
             NodeKind::Agent => self.check_agent(node),
             NodeKind::Program => self.check_program(node),
+        }
+
+        if let Some(line) = node.files_line
+            && !self.context.branch_files
+        {
+            self.error(
+                Some(name),
+                line,
+                "files is not turned on (workflows.branch_files)",
+            );
         }
 
         if let Some(file) = &node.output_schema
