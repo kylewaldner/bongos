@@ -9,19 +9,18 @@
 //! each row says is decided in [`crate::view`].
 
 use std::collections::{BTreeMap, HashSet};
+use std::rc::Rc;
 
 use chrono::TimeDelta;
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollStrategy,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle,
-    WeakEntity, Window, div, uniform_list,
+    AnyElement, App, ClickEvent, Context, FocusHandle, Focusable, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollStrategy, Styled as _, Subscription,
+    UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
 };
 use settings::{Settings as _, SettingsStore};
 use ui::{
     Button, Clickable as _, Color, DotState, IconName, Label, LabelCommon as _, LabelSize,
-    ListItem, ListItemSpacing, ProgressBar, StatusDot, StatusRow, Tooltip, h_flex, prelude::*,
-    v_flex,
+    ProgressBar, StatusDot, StatusRow, h_flex, prelude::*, v_flex,
 };
 use workspace::Workspace;
 
@@ -29,7 +28,6 @@ use crate::actions::work;
 use crate::commands::{ready, show_toast};
 use crate::detail::TaskSectionsRegistry;
 use crate::filters::{Filters, Saved, ViewMode};
-use crate::focus::focus_task;
 use crate::registry::{GroupRecordCache, LiveModesRegistry, RowChipsRegistry};
 use crate::view::{self, Inputs, Key, Level, Line, LineKind, RollupMarks};
 use crate::{WorkSettings, WorkStore, WriteError};
@@ -495,90 +493,23 @@ impl WorkPanel {
         };
         // Deferred, so the workspace is free to be updated whatever called this.
         cx.defer_in(window, move |_, window, cx| {
-            workspace.update(cx, |workspace, cx| focus_task(&id, workspace, window, cx));
+            crate::graph::activate_task(&id, &workspace, window, cx);
         });
     }
 
     fn render_line(&self, index: usize, line: &Line, cx: &mut Context<Self>) -> AnyElement {
         let selected = line.key.is_some() && line.key == self.selected;
-        let id = ElementId::NamedInteger("work-line".into(), index as u64);
-        let title_color = if line.faded {
-            Color::Disabled
-        } else {
-            Color::Default
-        };
-        let quiet_color = if line.faded {
-            Color::Disabled
-        } else {
-            Color::Muted
-        };
-        let content = match line.kind {
-            LineKind::Title if self.level.graph => div()
-                .w_full()
-                .child(
-                    Label::new(line.text.clone())
-                        .size(LabelSize::Small)
-                        .buffer_font(cx)
-                        .color(title_color),
-                )
-                .into_any_element(),
-            LineKind::Title => title_row(index, line, selected, quiet_color, cx),
-            LineKind::Detail => h_flex()
-                .pl_3()
-                .w_full()
-                .min_h(LIST_ROW_HEIGHT)
-                .child(detail_text(line, quiet_color))
-                .into_any_element(),
-            LineKind::Graph => div()
-                .w_full()
-                .child(
-                    Label::new(line.text.clone())
-                        .size(LabelSize::Small)
-                        .buffer_font(cx)
-                        .color(quiet_color),
-                )
-                .into_any_element(),
-            LineKind::Edge => div()
-                .pl_2()
-                .w_full()
-                .child(
-                    Label::new(line.text.clone())
-                        .size(LabelSize::XSmall)
-                        .color(Color::Muted)
-                        .italic()
-                        .truncate(),
-                )
-                .into_any_element(),
-            LineKind::Extra => {
-                let label = Label::new(line.text.clone())
-                    .size(LabelSize::Small)
-                    .truncate();
-                let element = div().pl_6().w_full().child(label);
-                match line.full.clone() {
-                    Some(full) => element
-                        .id(ElementId::NamedInteger("work-full".into(), index as u64))
-                        .tooltip(Tooltip::text(full))
-                        .into_any_element(),
-                    None => element.into_any_element(),
-                }
-            }
-        };
-        let item = ListItem::new(id)
-            .inset(true)
-            .spacing(ListItemSpacing::Dense)
-            .toggle_state(selected)
-            .child(content);
-        match line.key.clone() {
-            Some(key) => item
-                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+        let on_click = line.key.clone().map(|key| {
+            let on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+                Box::new(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     this.select(key.clone(), cx);
                     if event.click_count() >= 2 {
                         this.activate(key.clone(), window, cx);
                     }
-                }))
-                .into_any_element(),
-            None => item.into_any_element(),
-        }
+                }));
+            on_click
+        });
+        crate::graph::render_line(index, line, selected, self.level.graph, on_click, cx)
     }
 
     fn render_breadcrumb(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -700,7 +631,7 @@ fn title_end(index: usize, line: &Line, quiet_color: Color, cx: &App) -> Option<
 }
 
 /// A title row of a list: dot or disclosure, goal, badges, progress and trailing text.
-fn title_row(
+pub(crate) fn title_row(
     index: usize,
     line: &Line,
     selected: bool,
@@ -723,7 +654,7 @@ fn title_row(
 /// The text of a detail line. A roll-up line is drawn in segments: the counts muted, `N blocked`
 /// in the error color and `N needs you` in the warning color, then the rest. The segments always
 /// add up to the text of the line.
-fn detail_text(line: &Line, quiet_color: Color) -> AnyElement {
+pub(crate) fn detail_text(line: &Line, quiet_color: Color) -> AnyElement {
     let label = |text: String, color: Color| Label::new(text).size(LabelSize::Small).color(color);
     let plain = || {
         div()
@@ -850,6 +781,21 @@ impl Focusable for WorkPanel {
     }
 }
 
+/// A view's answer to "which task is at point": the task id, if the view has focus and a task
+/// selected.
+pub type TaskAtPointProvider = Rc<dyn Fn(&Workspace, &Window, &App) -> Option<String>>;
+
+#[derive(Default)]
+struct TaskAtPointProviders(Vec<TaskAtPointProvider>);
+
+impl gpui::Global for TaskAtPointProviders {}
+
+/// Registers `provider`, asked by [`task_at_point`] after the Work panel and before the focused
+/// task, in the order registered.
+pub fn set_task_at_point_provider(cx: &mut App, provider: TaskAtPointProvider) {
+    cx.default_global::<TaskAtPointProviders>().0.push(provider);
+}
+
 /// The task id a command acts on without asking: the task of the details tab while it has
 /// focus, else the selected row of the Work panel while the panel has focus and the row is a
 /// task, else the focused task when it names a task in the tree.
@@ -867,6 +813,14 @@ pub fn task_at_point(workspace: &Workspace, window: &Window, cx: &App) -> Option
         .filter(|panel| panel.focus_handle(cx).contains_focused(window, cx))
         .and_then(|panel| panel.read(cx).task_at_selection().map(str::to_string));
     selected
+        .or_else(|| {
+            let providers = cx.try_global::<TaskAtPointProviders>()?;
+            providers
+                .0
+                .iter()
+                .find_map(|provider| provider(workspace, window, cx))
+        })
+        .filter(|id| tree.task_by_id(id).is_some())
         .or_else(|| crate::focused(&tree, cx))
         .filter(|id| tree.task_by_id(id).is_some())
 }

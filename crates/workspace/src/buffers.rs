@@ -117,6 +117,35 @@ pub fn root_label(worktree: &Worktree, cx: &App) -> SharedString {
     hooked.unwrap_or_else(|| SharedString::from(worktree.root_name_str().to_string()))
 }
 
+type TitleLabelHook = Rc<dyn Fn(&Workspace, &App) -> Option<SharedString>>;
+
+struct GlobalTitleLabelHook(TitleLabelHook);
+
+impl Global for GlobalTitleLabelHook {}
+
+/// Installs the hook that names a whole workspace for the window title and the title bar, in
+/// place of its worktree root names: `None` keeps them. Replaces any hook set before.
+pub fn set_title_label_hook(
+    hook: impl Fn(&Workspace, &App) -> Option<SharedString> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(GlobalTitleLabelHook(Rc::new(hook)));
+}
+
+/// Removes the title label hook.
+pub fn clear_title_label_hook(cx: &mut App) {
+    if cx.has_global::<GlobalTitleLabelHook>() {
+        cx.remove_global::<GlobalTitleLabelHook>();
+    }
+}
+
+/// The name the title label hook gives `workspace`. `None` when no hook is set or it answers
+/// `None`.
+pub fn title_label(workspace: &Workspace, cx: &App) -> Option<SharedString> {
+    let hook = cx.try_global::<GlobalTitleLabelHook>()?.0.clone();
+    hook(workspace, cx)
+}
+
 /// What a view shown as a surface asks of whoever shows it: to be shown (revealing an entry,
 /// say) or to be closed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

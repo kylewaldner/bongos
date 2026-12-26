@@ -612,6 +612,79 @@ async fn a_task_with_a_pending_change_refuses_a_new_note(cx: &mut TestAppContext
     assert!(!scene.leaf_dir.join("notes").exists());
 }
 
+impl Scene {
+    fn new_note_for(&mut self, owner: &str) {
+        let workspace = self.workspace.clone();
+        self.cx.update(|window, cx| {
+            crate::commands::new_note_for(owner, &workspace, window, cx);
+        });
+    }
+}
+
+#[gpui::test]
+async fn a_note_for_an_explicit_task_lands_in_that_task(cx: &mut TestAppContext) {
+    let mut scene = scene(cx).await;
+    // The focus is the leaf `l1`; the note is asked for the project's top group `g1`.
+    scene.new_note_for("g1");
+    scene.wait_prompt("Note title: ").await;
+    scene.answer("Invoicing overview");
+    scene
+        .wait_message("Created project.md (default note)")
+        .await;
+    let path = scene.project_dir.join("notes/project.md");
+    scene.wait_open(&path).await;
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "# Invoicing overview\n\n"
+    );
+    assert!(!scene.leaf_dir.join("notes").exists());
+
+    scene.new_note_for("l1");
+    scene.wait_prompt("Note title: ").await;
+    scene.answer("Backfill plan");
+    scene.wait_message("Created task.md (default note)").await;
+    assert!(scene.leaf_dir.join("notes/task.md").exists());
+}
+
+#[gpui::test]
+async fn a_pending_explicit_task_echoes_the_message_and_opens_no_prompt(cx: &mut TestAppContext) {
+    let mut scene = scene(cx).await;
+    let leaf_dir = scene.leaf_dir.clone();
+    scene.store.update(&mut scene.cx, |store, cx| {
+        let mut tree = (*store.snapshot().expect("a tree")).clone();
+        let mut mark = |task: &mut bongos_work_model::store::Task| {
+            if task.dir == leaf_dir {
+                task.pending = Some(bongos_work_model::store::PendingMark {
+                    change_id: "c1".to_string(),
+                    label: "landing".to_string(),
+                    reason: None,
+                });
+            }
+        };
+        for project in &mut tree.projects {
+            project.task.walk_mut(&mut mark);
+        }
+        store.publish_for_test(Arc::new(tree), cx);
+    });
+    scene.new_note_for("l1");
+    scene.wait_message(crate::commands::PENDING_MESSAGE).await;
+    assert!(scene.view().is_none());
+    assert!(!scene.leaf_dir.join("notes").exists());
+}
+
+#[gpui::test]
+async fn open_note_opens_the_file_in_the_workspace(cx: &mut TestAppContext) {
+    let mut scene = scene(cx).await;
+    let path = scene.leaf_dir.join("notes/idea.md");
+    write(&path, "# Idea\n\n");
+    let workspace = scene.workspace.clone();
+    let opened = path.clone();
+    scene.cx.update(|window, cx| {
+        crate::open::open_note(opened, &workspace, window, cx);
+    });
+    scene.wait_open(&path).await;
+}
+
 #[test]
 fn only_http_and_https_urls_are_openable() {
     use crate::commands::is_openable_url;

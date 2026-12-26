@@ -89,6 +89,8 @@ mod open_listener;
 #[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
+mod project_view_keymap_tests;
+#[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
@@ -811,6 +813,8 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             bongos_extensions::status_item::ExtensionBuildStatus::new(workspace.weak_handle(), cx)
         });
         let work_focus = cx.new(bongos_work::FocusStatus::new);
+        let checkout_status =
+            cx.new(|cx| bongos_project_view::CheckoutStatus::new(workspace.weak_handle(), cx));
         let source_note = cx.new(bongos_work::SourceNoteStatus::refreshing);
         let needs_you_pill = cx.new(bongos_work::NeedsYouPill::new);
         let workflow_status = cx.new(bongos_workflow_ui::WorkflowStatus::new);
@@ -843,6 +847,7 @@ pub fn initialize_workspace(app_state: Arc<AppState>, cx: &mut App) {
             );
             status_bar.add_item(StatusSlot::NeedsYou, needs_you_pill, window, cx);
             status_bar.add_item(StatusSlot::Task, work_focus, window, cx);
+            status_bar.add_item(StatusSlot::Checkout, checkout_status, window, cx);
             status_bar.add_item(StatusSlot::SourceNote, source_note, window, cx);
             status_bar.add_item(StatusSlot::Workflow, workflow_status, window, cx);
             status_bar.add_item(StatusSlot::Suggest, suggest_status, window, cx);
@@ -3672,6 +3677,10 @@ pub(crate) mod tests {
                         StatusSlot::Task,
                     ),
                     (
+                        status_bar.slot_of_item::<bongos_project_view::CheckoutStatus>(),
+                        StatusSlot::Checkout,
+                    ),
+                    (
                         status_bar.slot_of_item::<bongos_workflow_ui::WorkflowStatus>(),
                         StatusSlot::Workflow,
                     ),
@@ -5909,7 +5918,9 @@ pub(crate) mod tests {
                 "project_search",
                 "project_symbols",
                 "project_tree",
+                "project_view",
                 "projects",
+                "projects_list",
                 "prompts",
                 "proposal",
                 "query_replace",
