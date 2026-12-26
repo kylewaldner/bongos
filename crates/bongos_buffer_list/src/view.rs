@@ -1,10 +1,12 @@
 //! A view of the buffer list: a header line and a `uniform_list` of group and buffer lines.
 
 use std::ops::Range;
+use std::sync::Arc;
 use std::time::Duration;
 
 use bongos_buffer_list_model::{
-    Line, ListState, Listing, RowInput, TaskWorktree, Windows, build, columns, row_path, task_for,
+    GroupKey, Line, ListState, Listing, RowInput, TaskWorktree, Windows, build, columns, row_path,
+    task_for,
 };
 use bongos_buffers_core::{
     activity,
@@ -13,7 +15,7 @@ use bongos_buffers_core::{
 };
 use bongos_buffers_model::{BufferId, ModeName};
 use gpui::{
-    AnyElement, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Render, SharedString,
     Styled as _, Subscription, Task, UniformListScrollHandle, Window, WindowId, div, px,
     uniform_list,
@@ -221,7 +223,78 @@ impl BufferListView {
         cx.notify();
     }
 
-    fn render_line(&self, ix: usize, windows: &Windows) -> Option<AnyElement> {
+    /// The buffer on the cursor's line, `None` on a group line.
+    pub fn cursor_row(&self) -> Option<BufferId> {
+        match self.listing.lines.get(self.listing.cursor)? {
+            Line::Row { row, .. } => Some(row.id),
+            Line::Group { .. } => None,
+        }
+    }
+
+    /// Moves the cursor `delta` lines, over group lines too, stopping at the first and last.
+    pub(crate) fn move_by(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let last = self.listing.lines.len().saturating_sub(1);
+        let line = self.listing.cursor.saturating_add_signed(delta).min(last);
+        self.move_to(line, cx);
+    }
+
+    fn move_to(&mut self, line: usize, cx: &mut Context<Self>) {
+        let listing = self.listing.clone();
+        self.model
+            .update(cx, |model, cx| model.move_cursor(&listing, line, cx));
+        self.scroll
+            .scroll_to_item(line, gpui::ScrollStrategy::Nearest);
+        self.rebuild(cx);
+    }
+
+    /// The group the cursor is on, or the group of the row it is on, with its line.
+    fn cursor_group(&self) -> Option<(usize, GroupKey)> {
+        let cursor = self.listing.cursor;
+        (0..=cursor.min(self.listing.lines.len().checked_sub(1)?))
+            .rev()
+            .find_map(|ix| match &self.listing.lines[ix] {
+                Line::Group { key, .. } => Some((ix, key.clone())),
+                Line::Row { .. } => None,
+            })
+    }
+
+    /// Folds or unfolds the group of the cursor's line and puts the cursor on its line.
+    pub(crate) fn toggle_fold(&mut self, cx: &mut Context<Self>) {
+        if let Some((line, key)) = self.cursor_group() {
+            self.toggle_fold_of(line, key, cx);
+        }
+    }
+
+    fn toggle_fold_of(&mut self, line: usize, key: GroupKey, cx: &mut Context<Self>) {
+        let listing = self.listing.clone();
+        self.model.update(cx, |model, cx| {
+            model.move_cursor(&listing, line, cx);
+            model.toggle_fold(key, cx);
+        });
+        self.rebuild(cx);
+    }
+
+    /// Rebuilds the lines from the registry.
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.rebuild(cx);
+    }
+
+    /// Changes what the user controls about the list, then rebuilds the lines.
+    pub(crate) fn update_model(
+        &mut self,
+        update: impl FnOnce(&mut BufferListModel, &mut Context<BufferListModel>),
+        cx: &mut Context<Self>,
+    ) {
+        self.model.update(cx, update);
+        self.rebuild(cx);
+    }
+
+    fn render_line(
+        &self,
+        ix: usize,
+        windows: &Windows,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let line = self.listing.lines.get(ix)?;
         let selected = ix == self.listing.cursor;
         let element = match line {
@@ -230,18 +303,31 @@ impl BufferListView {
                 count,
                 folded,
                 depth,
+                key,
                 ..
-            } => ListItem::new(ix)
-                .toggle_state(selected)
-                .start_slot(Disclosure::new(("group", ix), !*folded))
-                .child(
-                    h_flex()
-                        .gap(px(8.))
-                        .pl(px(16. * *depth as f32))
-                        .child(Label::new(title.clone()))
-                        .child(Label::new(format!("({count})")).color(Color::Muted)),
-                )
-                .into_any_element(),
+            } => {
+                let weak = cx.weak_entity();
+                let key = key.clone();
+                let toggle: Arc<dyn Fn(&ClickEvent, &mut Window, &mut App)> =
+                    Arc::new(move |_, _, cx| {
+                        let key = key.clone();
+                        weak.update(cx, |this, cx| this.toggle_fold_of(ix, key, cx))
+                            .ok();
+                    });
+                ListItem::new(ix)
+                    .toggle_state(selected)
+                    .start_slot(
+                        Disclosure::new(("group", ix), !*folded).on_toggle_expanded(Some(toggle)),
+                    )
+                    .child(
+                        h_flex()
+                            .gap(px(8.))
+                            .pl(px(16. * *depth as f32))
+                            .child(Label::new(title.clone()))
+                            .child(Label::new(format!("({count})")).color(Color::Muted)),
+                    )
+                    .into_any_element()
+            }
             Line::Row { row, depth } => {
                 let c = columns(row, windows);
                 let leading = h_flex()
@@ -384,12 +470,12 @@ impl Render for BufferListView {
                 uniform_list(
                     "buffer-list-lines",
                     self.listing.lines.len(),
-                    cx.processor(|this, range: Range<usize>, _, _| {
+                    cx.processor(|this, range: Range<usize>, _, cx| {
                         this.rendered_lines += range.len();
                         this.last_range = range.clone();
                         let windows = this.windows();
                         range
-                            .filter_map(|ix| this.render_line(ix, &windows))
+                            .filter_map(|ix| this.render_line(ix, &windows, cx))
                             .collect::<Vec<_>>()
                     }),
                 )

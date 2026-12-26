@@ -3,7 +3,10 @@
 use std::rc::Rc;
 
 use anyhow::Result;
-use bongos_buffer_list_model::ListState;
+use std::path::Path;
+use std::sync::Arc;
+
+use bongos_buffer_list_model::{GroupKey, ListState, Listing, Shown, Sort};
 use bongos_buffers_core::live::{self, BufferKind, LiveBuffers};
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
 use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task, Window};
@@ -33,6 +36,57 @@ impl BufferListModel {
             self.state.name_filter = filter;
             cx.notify();
         }
+    }
+
+    /// Puts the cursor on `line` of `listing` (clamped).
+    pub(crate) fn move_cursor(&mut self, listing: &Listing, line: usize, cx: &mut Context<Self>) {
+        self.state.move_cursor(listing, line);
+        cx.notify();
+    }
+
+    /// Folds the group `key` when it is open and opens it when it is folded.
+    pub(crate) fn toggle_fold(&mut self, key: GroupKey, cx: &mut Context<Self>) {
+        if !self.state.folds.remove(&key) {
+            self.state.folds.insert(key);
+        }
+        cx.notify();
+    }
+
+    /// Switches to the next sort order: recent, name, mode, then recent again.
+    pub(crate) fn cycle_sort(&mut self, cx: &mut Context<Self>) {
+        self.state.sort = match self.state.sort {
+            Sort::Recent => Sort::Name,
+            Sort::Name => Sort::Mode,
+            Sort::Mode => Sort::Recent,
+        };
+        cx.notify();
+    }
+
+    /// Switches to the next shown set: all, shown, hidden, then all again.
+    pub(crate) fn cycle_shown(&mut self, cx: &mut Context<Self>) {
+        self.state.filters.shown = match self.state.filters.shown {
+            Shown::All => Shown::Shown,
+            Shown::Shown => Shown::Hidden,
+            Shown::Hidden => Shown::All,
+        };
+        cx.notify();
+    }
+
+    pub(crate) fn set_mode_filter(&mut self, mode: Option<ModeName>, cx: &mut Context<Self>) {
+        self.state.filters.mode = mode;
+        cx.notify();
+    }
+
+    pub(crate) fn set_project_filter(&mut self, root: Option<Arc<Path>>, cx: &mut Context<Self>) {
+        self.state.filters.project = root;
+        cx.notify();
+    }
+
+    /// Clears the mode, project, name and shown filters.
+    pub(crate) fn clear_filters(&mut self, cx: &mut Context<Self>) {
+        self.state.filters = Default::default();
+        self.state.name_filter.clear();
+        cx.notify();
     }
 }
 
