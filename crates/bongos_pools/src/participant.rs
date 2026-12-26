@@ -101,8 +101,8 @@ pub type Wake = Rc<dyn Fn(&str, &mut App)>;
 pub type Notices = Rc<dyn Fn(&str, &str, &mut App)>;
 
 /// Tells the windows attached to `project`'s writer of `text` with a `HostEvent::Notice`, and,
-/// in the engine host with no window attached, sends one desktop notification (unless
-/// `notifications.enabled` or `notifications.lane_gates` is off).
+/// in the engine host with no window attached, sends one desktop notification through
+/// `bongos_notify` as a lane gate event (see [`desktop_notice`]).
 pub fn host_notice(project: &str, text: &str, cx: &mut App) {
     let event = HostEvent::Notice {
         text: text.to_string(),
@@ -119,15 +119,23 @@ pub fn host_notice(project: &str, text: &str, cx: &mut App) {
             }
         }
     }
-    let desktop = EngineHostProcess::is_running(cx)
-        && !attached
-        && LanesSettings::try_get(cx)
-            .is_some_and(|settings| settings.enabled && settings.desktop_notifications);
-    if desktop {
-        bongos_lanes::notify::desktop("bongos queues", text);
-    } else {
+    let sent = EngineHostProcess::is_running(cx) && !attached && desktop_notice(project, text, cx);
+    if !sent {
         log::info!("queues: {project}: {text}");
     }
+}
+
+/// Sends `text` as a desktop notification through `bongos_notify`, as a lane gate event: only
+/// while lanes are on and neither the master switch nor `notifications.lane_gates` is off.
+/// Returns whether it was handed on.
+pub(crate) fn desktop_notice(project: &str, text: &str, cx: &mut App) -> bool {
+    LanesSettings::try_get(cx).is_some_and(|settings| settings.enabled)
+        && bongos_lanes::notify::lane_notice(
+            &format!("queues:{project}:{text}"),
+            "bongos queues",
+            text,
+            cx,
+        )
 }
 
 impl PoolsParticipant {
