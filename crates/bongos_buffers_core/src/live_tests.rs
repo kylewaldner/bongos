@@ -74,6 +74,8 @@ struct TestKind {
     modified: Cell<bool>,
     /// Called as each view is made, before it exists.
     on_new_view: RefCell<Option<Box<dyn Fn(&App)>>>,
+    /// The callback `watch` was given.
+    watcher: RefCell<Option<Rc<dyn Fn(&mut App)>>>,
 }
 
 impl TestKind {
@@ -85,6 +87,7 @@ impl TestKind {
             views_made: Cell::new(0),
             modified: Cell::new(false),
             on_new_view: RefCell::new(None),
+            watcher: RefCell::new(None),
         })
     }
 }
@@ -141,6 +144,11 @@ impl BufferKind for TestKind {
 
     fn has_live_process(&self, _: &App) -> bool {
         false
+    }
+
+    fn watch(&self, changed: Rc<dyn Fn(&mut App)>, _: &mut App) -> Option<gpui::Subscription> {
+        *self.watcher.borrow_mut() = Some(changed);
+        Some(gpui::Subscription::new(|| {}))
     }
 
     fn restore_record(&self, _: &App) -> Option<RestoreRecord> {
@@ -1098,4 +1106,49 @@ async fn the_quit_asks_once_about_a_modified_buffer_no_window_can_show(cx: &mut 
     let again = quit(&mut cx);
     assert!(!cx.has_pending_prompt(), "the same quit asks once");
     assert!(again.await.expect("the quit runs"));
+}
+
+#[gpui::test]
+async fn a_watch_callback_emits_one_updated_and_no_changed(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (events, _subscription) = record_events(cx);
+    let kind = TestKind::new("a", ShowRule::Twice);
+    let id = register(&kind, cx);
+    events.borrow_mut().clear();
+    let changed = kind.watcher.borrow().clone().expect("register watched the kind");
+    cx.update(|cx| changed(cx));
+    cx.run_until_parked();
+    assert_eq!(*events.borrow(), vec![LiveBuffersEvent::Updated(id)]);
+}
+
+#[gpui::test]
+async fn row_equals_the_matching_list_row(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (window, workspace) = open_window(cx).await;
+    let pane = active_pane(&workspace, cx);
+    let first = register(&TestKind::new("a", ShowRule::Twice), cx);
+    let second = register(&TestKind::new("b", ShowRule::Twice), cx);
+    show(first, &workspace, &pane, window, cx);
+    cx.update(|cx| {
+        let rows = live::list(cx);
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            assert_eq!(live::row(row.id, cx), Some(row));
+        }
+        assert_eq!(live::row(first, cx).map(|row| row.name.to_string()), Some("a".into()));
+        assert_eq!(live::row(second, cx).map(|row| row.project), Some(None));
+        assert_eq!(live::row(BufferId::new(999), cx), None);
+    });
+}
+
+#[gpui::test]
+async fn showing_a_buffer_advances_its_visited_time(cx: &mut TestAppContext) {
+    init_test(cx);
+    let (window, workspace) = open_window(cx).await;
+    let pane = active_pane(&workspace, cx);
+    let id = register(&TestKind::new("a", ShowRule::Twice), cx);
+    let before = cx.update(|cx| live::row(id, cx)).expect("row").visited;
+    show(id, &workspace, &pane, window, cx);
+    let after = cx.update(|cx| live::row(id, cx)).expect("row").visited;
+    assert!(after >= before);
 }

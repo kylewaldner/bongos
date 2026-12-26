@@ -618,3 +618,27 @@ async fn the_last_of_two_released_files_shown_in_one_pane_wins(cx: &mut TestAppC
     assert_eq!(shown_text_and_cursor(&pane, cx).0, "fun b() {}\n");
     drop(a_text);
 }
+
+#[gpui::test]
+async fn an_updated_row_fact_runs_no_limit_check(cx: &mut TestAppContext) {
+    let (_window, _workspace, _pane, shown) = window_with_buffers(cx).await;
+    hidden_live(9, cx);
+    assert_eq!(asked(cx), 0);
+    cx.update(|cx| {
+        let registry = live::LiveBuffers::global(cx).expect("registry installed");
+        registry.update(cx, |_, cx| {
+            cx.emit(live::LiveBuffersEvent::Updated(shown[0]));
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(asked(cx), 0, "an update is not a switch");
+    // The same registry event as a switch does ask, so the check above could have failed.
+    cx.update(|cx| {
+        let registry = live::LiveBuffers::global(cx).expect("registry installed");
+        registry.update(cx, |_, cx| {
+            cx.emit(live::LiveBuffersEvent::Changed(shown[0]));
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(asked(cx), 1);
+}
