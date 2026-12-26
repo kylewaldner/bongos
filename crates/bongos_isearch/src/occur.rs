@@ -14,7 +14,9 @@ use language::{Buffer, BufferId, Capability, Point};
 use multi_buffer::{MultiBuffer, MultiBufferOffset, MultiBufferSnapshot, PathKey};
 use project::search::SearchQuery;
 
-use crate::engine::{Cancel, build_query, count, in_range};
+use bongos_search_backend::{Cancel, build_query, scan};
+
+use crate::display::anchors;
 
 /// The most matching lines a results tab lists.
 pub(crate) const LINE_CAP: usize = 10_000;
@@ -36,14 +38,21 @@ impl Lines {
 /// Counts every match of `query` and groups them by the buffer row they start on, up to
 /// [`LINE_CAP`] lines.
 pub(crate) fn group(snapshot: &MultiBufferSnapshot, query: &SearchQuery) -> Lines {
-    let Some(matches) = count(snapshot, query, usize::MAX, &Cancel::new()) else {
+    let Some(matches) = scan(
+        snapshot,
+        query,
+        MultiBufferOffset(0)..snapshot.len(),
+        None,
+        &Cancel::new(),
+    ) else {
         return Lines::default();
     };
     let mut order: Vec<BufferId> = Vec::new();
     let mut rows: HashMap<BufferId, BTreeSet<u32>> = HashMap::new();
     let mut total = 0;
     let mut capped = false;
-    for start in matches.starts {
+    for found in matches.ranges {
+        let start = found.start;
         let point = snapshot.offset_to_point(start);
         let Some((buffer, point)) = snapshot.point_to_buffer_point(point) else {
             continue;
@@ -181,7 +190,15 @@ fn open(
         workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
     });
     let snapshot = results.read(cx).snapshot(cx);
-    let ranges = in_range(&snapshot, query, MultiBufferOffset(0)..snapshot.len());
+    let ranges = scan(
+        &snapshot,
+        query,
+        MultiBufferOffset(0)..snapshot.len(),
+        None,
+        &Cancel::new(),
+    )
+    .map(|matches| anchors(&snapshot, &matches))
+    .unwrap_or_default();
     editor.update(cx, |editor, cx| {
         editor.highlight_background(
             HighlightKey::Editor,

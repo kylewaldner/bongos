@@ -1,6 +1,6 @@
 //! Searching the boxes of a diagram (`diagram: search boxes`). The search runs on the editor's
 //! incremental search state machine (`bongos_isearch_model`) and its compiled queries
-//! (`bongos_isearch::engine`) over one flattened text with a line for each box: its title, kind,
+//! (`bongos_search_backend`) over one flattened text with a line for each box: its title, kind,
 //! bound path and the text of its note with the newlines folded to spaces. A line-to-box map says
 //! which box a match is in, and each match selects its box. The pure part is [`SearchText`] and
 //! [`BoxSearch`]; the tab's part (the prompt, accepting and canceling) is in `impl DiagramView`.
@@ -13,9 +13,9 @@ use std::collections::HashMap;
 use std::ops::Range;
 
 use bongos_diagram_model::{Diagram, nav};
-use bongos_isearch::engine::{Engine, InvalidPattern};
 use bongos_isearch_model::{AbortOutcome, Direction, Isearch, Request, SearchSpec, prompt};
 use bongos_minibuffer::{Session, Source};
+use bongos_search_backend::{InvalidPattern, QueryCache as Engine};
 use gpui::{App, AppContext as _, Context, Task, Window};
 use project::search::SearchQuery;
 use workspace::Workspace;

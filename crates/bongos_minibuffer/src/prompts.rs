@@ -25,7 +25,9 @@ impl Session {
     /// RET answers the text typed (or the [default](Session::default) when it is empty) and
     /// M-p / M-n walk the [history](Session::history).
     pub fn string(host: &'static str, prompt: impl Into<SharedString>) -> Self {
-        Session::completing_read(host, prompt).free_input(true)
+        let mut session = Session::completing_read(host, prompt).free_input(true);
+        session.no_candidates = true;
+        session
     }
 }
 

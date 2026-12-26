@@ -22,6 +22,9 @@ pub(crate) mod search_bar;
 pub mod search_status_button;
 pub mod text_finder;
 
+#[cfg(test)]
+mod perf_tests;
+
 pub fn init(cx: &mut App) {
     menu::init();
     buffer_search::init(cx);
@@ -74,6 +77,29 @@ bitflags! {
         const ONE_MATCH_PER_LINE = 1 << SearchOption::OneMatchPerLine as u8;
         /// If set, reverse direction when finding the active match
         const BACKWARDS = 1 << SearchOption::Backwards as u8;
+        /// Asks the buffer search for a case insensitive search even when the query has an
+        /// uppercase letter. Without this and without `CASE_SENSITIVE` the search is smart case.
+        /// Callers that never show the case button (vim's `/`, `*` and `:s`) set it.
+        const CASE_INSENSITIVE = 1 << SearchOption::CaseInsensitive as u8;
+    }
+}
+
+impl SearchOptions {
+    /// Sets the case of the search: `CASE_SENSITIVE` when `case_sensitive`, else
+    /// `CASE_INSENSITIVE`, so the search is never smart case.
+    pub fn set_case_sensitive(&mut self, case_sensitive: bool) {
+        self.set(SearchOptions::CASE_SENSITIVE, case_sensitive);
+        self.set(SearchOptions::CASE_INSENSITIVE, !case_sensitive);
+    }
+
+    /// Sets the case from the settings: `case_sensitive` wins, then `smart_case` (both case
+    /// bits clear), else case insensitive.
+    pub fn set_case_from_settings(&mut self, case_sensitive: bool, smart_case: bool) {
+        if smart_case && !case_sensitive {
+            self.remove(SearchOptions::CASE_SENSITIVE | SearchOptions::CASE_INSENSITIVE);
+        } else {
+            self.set_case_sensitive(case_sensitive);
+        }
     }
 }
 
@@ -86,6 +112,7 @@ pub enum SearchOption {
     Regex,
     OneMatchPerLine,
     Backwards,
+    CaseInsensitive,
 }
 
 const REPLACE_PLACEHOLDER: &str = "Replace in project…";
@@ -110,6 +137,7 @@ impl SearchOption {
             SearchOption::Regex => "Use Regular Expressions",
             SearchOption::OneMatchPerLine => "One Match Per Line",
             SearchOption::Backwards => "Search Backwards",
+            SearchOption::CaseInsensitive => "Match Case Insensitively",
         }
     }
 

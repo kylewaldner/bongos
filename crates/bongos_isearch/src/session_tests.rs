@@ -20,10 +20,10 @@ use settings::KeymapFile;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
 
 use crate::actions::{Backward, BackwardRegexp, Forward, ForwardRegexp, IN_SESSION, RepeatForward};
-use crate::engine::FindOutcome;
 use crate::session::{
     PENDING, REGEXP_HISTORY, TEXT_HISTORY, deliver, last_generation, test_session,
 };
+use bongos_search_backend::FindOutcome;
 
 /// Four lines with an `x` each, at 2, 6, 10 and 14.
 const XS: &str = "a x\nb x\nc x\nd x\n";
@@ -495,6 +495,40 @@ async fn isearch_repeats_move_to_the_next_and_previous_match(cx: &mut TestAppCon
     keys("ctrl-g", cx);
     assert_eq!(cursor(&editor, cx), 0);
     assert_eq!(text(&editor, cx), XS);
+}
+
+#[gpui::test]
+async fn isearch_counts_seventeen_matches_through_the_backend_scan(cx: &mut TestAppContext) {
+    let text = "x\n".repeat(17);
+    let (workspace, editor, mut cx) = workspace_text(&text, false, cx).await;
+    let cx = &mut cx;
+    set_selections(&editor, vec![0..0], cx);
+
+    start(Forward, &workspace, cx);
+    type_slowly("x", cx);
+    keys("ctrl-s", cx);
+    keys("ctrl-s", cx);
+    assert_eq!(cursor(&editor, cx), 5, "the end of the third match");
+    assert_eq!(status(&workspace, cx), "3/17");
+
+    // The count is the backend's scan of the whole text.
+    let snapshot = editor.read_with(cx, |editor, cx| editor.buffer().read(cx).snapshot(cx));
+    let mut spec = bongos_isearch_model::SearchSpec::new(false);
+    spec.string = "x".to_string();
+    let query = bongos_search_backend::QueryCache::new()
+        .query(&spec)
+        .expect("valid pattern");
+    let matches = bongos_search_backend::scan(
+        &snapshot,
+        &query,
+        MultiBufferOffset(0)..snapshot.len(),
+        Some(bongos_isearch_model::COUNT_CAP),
+        &bongos_search_backend::Cancel::new(),
+    )
+    .expect("not canceled");
+    assert_eq!(matches.ranges.len(), 17);
+    assert_eq!(matches.index_of(MultiBufferOffset(4)), Some(2));
+    keys("ctrl-g", cx);
 }
 
 #[gpui::test]
