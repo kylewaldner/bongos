@@ -665,6 +665,8 @@ mod hooks_tests;
 #[cfg(test)]
 mod host_commands_tests;
 #[cfg(test)]
+mod host_notice_tests;
+#[cfg(test)]
 mod hosted_holds_tests;
 #[cfg(test)]
 mod hosted_pass_tests;

@@ -766,6 +766,30 @@ fn main() {
         bongos_diagram::init(cx);
         bongos_suggest::init(fs.clone(), cx);
         bongos_lanes::init(cx);
+        bongos_notify::init(cx);
+        bongos_notify::set_echo(
+            cx,
+            Box::new(|line, cx| {
+                let line = line.to_string();
+                if let Some(window) = cx.active_window() {
+                    window
+                        .update(cx, |_, window, cx| {
+                            bongos_minibuffer::message(window, cx, line)
+                        })
+                        .ok();
+                }
+            }),
+        );
+        bongos_notify::set_presence_provider(
+            cx,
+            Box::new(|cx| bongos_notify::Presence::Window {
+                focused: cx.active_window().is_some(),
+            }),
+        );
+        // What an engine host forwards to this window meets the window's own focus rule here.
+        bongos_engine_host::HostNotifications::observe_received(cx, |event, cx| {
+            bongos_notify::receive_forwarded(event, cx)
+        });
         bongos_lanes_ui::init(cx);
         bongos_authority::init(cx);
         bongos_scratch::init(cx);
@@ -1238,6 +1262,9 @@ fn handle_open_request(request: OpenRequest, app_state: Arc<AppState>, cx: &mut 
                     restore_or_create_workspace(app_state, cx).await
                 })
                 .detach_and_log_err(cx);
+            }
+            OpenRequestKind::Notification { target } => {
+                bongos_notify::open_target(&target, cx);
             }
             OpenRequestKind::Extension { extension_id } => {
                 cx.spawn(async move |cx| {

@@ -181,6 +181,7 @@ bongos_lanes_ui.workspace = true
 bongos_hosted_ui.workspace = true
 bongos_linear.workspace = true
 bongos_notion.workspace = true
+bongos_notify.workspace = true
 bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
 bongos_modes.workspace = true

@@ -70,6 +70,8 @@ struct Recorder {
     healer: Mutex<Vec<String>>,
     environment: Mutex<Vec<String>>,
     desktop: Mutex<Vec<String>>,
+    /// The kind and key of each desktop notification.
+    desktop_keys: Mutex<Vec<(String, String)>>,
     inbox: Mutex<Vec<InboxAlert>>,
     healing_on: Mutex<bool>,
     client: Mutex<bool>,
@@ -100,7 +102,11 @@ impl ClientPresence for Recorder {
 }
 
 impl DesktopNotifier for Recorder {
-    fn notify(&self, _title: &str, body: &str) {
+    fn notify(&self, kind: &str, key: &str, _title: &str, body: &str) {
+        self.desktop_keys
+            .lock()
+            .unwrap()
+            .push((kind.to_string(), key.to_string()));
         self.desktop.lock().unwrap().push(body.to_string());
     }
 }
@@ -601,6 +607,22 @@ fn desktop_only_when_no_client_is_attached_and_notices_are_written_whole() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(leftovers, vec!["notices.md".to_string()]);
+}
+
+#[test]
+fn a_desktop_notification_is_keyed_like_its_inbox_item() {
+    let fixture = Fixture::new();
+    fixture.append(&person_line(7));
+    let (mut router, epoch) = fixture.router(WakeMode::Alerts);
+    router.pass(epoch, T0 + MINUTE, false).unwrap();
+    assert_eq!(
+        *fixture.recorder.desktop_keys.lock().unwrap(),
+        vec![("supervision-alert".to_string(), "stall:7".to_string())]
+    );
+    let inbox = fixture.recorder.inbox.lock().unwrap();
+    assert_eq!(inbox.len(), 1);
+    assert_eq!(inbox[0].kind, "supervision-alert");
+    assert!(inbox[0].body.ends_with("(stall:7)"), "{}", inbox[0].body);
 }
 
 #[test]

@@ -158,7 +158,12 @@ impl InboxSink for NoticeFanout {
             ..RouterCommit::default()
         })?;
         if !self.presence.client_attached(project) {
-            self.desktop.notify("bongos", &item.summary);
+            self.desktop.notify(
+                item.kind,
+                &format!("{}:{n}", item.kind),
+                "bongos",
+                &item.summary,
+            );
         }
         let mut all: Vec<AlertRow> = rows.alerts.into_iter().map(|(_, row)| row).collect();
         all.push(row);
