@@ -19,6 +19,7 @@ mod convert_commands;
 mod detail;
 mod filters;
 mod focus;
+pub mod graph;
 mod group_branch_commands;
 mod landing_commands;
 mod landing_view;
@@ -76,6 +77,7 @@ pub use detail::{
     show_details_with_sources,
 };
 pub use focus::{FOCUS_KEY, Focus, KVP_NAMESPACE, Target, focus_task, is_project_top, target};
+pub use focus::{ProjectLandingHook, project_landing, set_project_landing};
 pub use group_branch_commands::{
     FinishStarted, FinishStarter, GroupBranchSeams, GroupRecords, RemoteBranches,
     install_production_seams, install_seams,
@@ -89,7 +91,9 @@ pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
     old_root_tasks,
 };
-pub use panel::{WorkPanel, init_surface, task_at_point};
+pub use panel::{
+    TaskAtPointProvider, WorkPanel, init_surface, set_task_at_point_provider, task_at_point,
+};
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, abandon_proposal, approve_and_watch,
     approve_proposal, project_repo_of, watch_landings,
