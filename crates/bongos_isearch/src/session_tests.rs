@@ -20,10 +20,10 @@ use settings::KeymapFile;
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
 
 use crate::actions::{Backward, BackwardRegexp, Forward, ForwardRegexp, IN_SESSION, RepeatForward};
-use crate::engine::FindOutcome;
 use crate::session::{
     PENDING, REGEXP_HISTORY, TEXT_HISTORY, deliver, last_generation, test_session,
 };
+use bongos_search_backend::FindOutcome;
 
 /// Four lines with an `x` each, at 2, 6, 10 and 14.
 const XS: &str = "a x\nb x\nc x\nd x\n";

@@ -2,13 +2,13 @@
 //! back to the buffer and the cap. The keys are the real rows of `specific-overrides.json`.
 
 use bongos_minibuffer::{Minibuffer, minibuffer_for_window};
+use bongos_search_backend::build_query;
 use editor::Editor;
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use language::ToPoint as _;
 use workspace::Workspace;
 
 use crate::actions::Forward;
-use crate::engine::build_query;
 use crate::occur::{LINE_CAP, group, results, title};
 use crate::session_tests::{keys, session_open, start, text, type_slowly, workspace_text};
 
