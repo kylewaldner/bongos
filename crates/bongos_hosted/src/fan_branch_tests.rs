@@ -1482,7 +1482,7 @@ fn a_reported_file_carries_the_size_and_digest_of_its_scrubbed_body() {
         },
     );
     assert_eq!(end.code(), EXIT_DONE, "{end:?}");
-    let body = fake.records.borrow()[&bongos_hosted_model::fan::file_record(&id, 1, 0, 0)]
+    let body = fake.records.borrow()[&bongos_hosted_model::fan::file_record(&id, 0, 1, 0)]
         .body
         .clone();
     assert_ne!(body, "k9 k9 k9");
