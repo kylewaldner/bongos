@@ -766,7 +766,9 @@ impl BranchHost for HostBranch {
                             Err(detail) => {
                                 failure = Some(Failure {
                                     reason: FailureReason::OutputFileInvalid.label().to_string(),
-                                    detail: bongos_workflow_model::branch_files::failure_text(&run.node, &detail),
+                                    detail: bongos_workflow_model::branch_files::failure_text(
+                                        &run.node, &detail,
+                                    ),
                                 });
                             }
                         }
