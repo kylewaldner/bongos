@@ -1,0 +1,20 @@
+[package]
+name = "bongos_project_view_model"
+version = "0.1.0"
+edition.workspace = true
+publish.workspace = true
+license = "GPL-3.0-or-later"
+
+[lints]
+workspace = true
+
+[lib]
+path = "src/bongos_project_view_model.rs"
+doctest = false
+
+[dependencies]
+bongos_work_model.workspace = true
+gpui.workspace = true
+
+[dev-dependencies]
+bongos_work_model = { workspace = true, features = ["test-support"] }
