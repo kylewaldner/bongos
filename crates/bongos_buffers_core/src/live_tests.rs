@@ -1115,7 +1115,11 @@ async fn a_watch_callback_emits_one_updated_and_no_changed(cx: &mut TestAppConte
     let kind = TestKind::new("a", ShowRule::Twice);
     let id = register(&kind, cx);
     events.borrow_mut().clear();
-    let changed = kind.watcher.borrow().clone().expect("register watched the kind");
+    let changed = kind
+        .watcher
+        .borrow()
+        .clone()
+        .expect("register watched the kind");
     cx.update(|cx| changed(cx));
     cx.run_until_parked();
     assert_eq!(*events.borrow(), vec![LiveBuffersEvent::Updated(id)]);
@@ -1135,7 +1139,10 @@ async fn row_equals_the_matching_list_row(cx: &mut TestAppContext) {
         for row in rows {
             assert_eq!(live::row(row.id, cx), Some(row));
         }
-        assert_eq!(live::row(first, cx).map(|row| row.name.to_string()), Some("a".into()));
+        assert_eq!(
+            live::row(first, cx).map(|row| row.name.to_string()),
+            Some("a".into())
+        );
         assert_eq!(live::row(second, cx).map(|row| row.project), Some(None));
         assert_eq!(live::row(BufferId::new(999), cx), None);
     });
