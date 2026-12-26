@@ -8,7 +8,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use crate::branch_files::{
     BranchRole, FILE_BYTES_MAX, FILES_PER_NODE_MAX, FileDecl, roles as branch_roles,
@@ -223,6 +223,10 @@ pub struct ValidationContext {
     /// Whether a node may declare `files` (`workflows.branch_files`); with it off, `files`
     /// is refused.
     pub branch_files: bool,
+    /// The directory the prompt files are read from, so `files.<node>.<name>` references inside a
+    /// prompt's text are checked; with `None`, or a prompt that cannot be read, only the
+    /// definition's own text is checked.
+    pub prompt_dir: Option<PathBuf>,
 }
 
 /// The limit on a spread fan-out's declared width.
@@ -253,6 +257,7 @@ impl Default for ValidationContext {
             spread_kinds: true,
             fan_beside: true,
             branch_files: true,
+            prompt_dir: None,
         }
     }
 }
@@ -2228,10 +2233,24 @@ impl<'a> Validator<'a> {
         let definition = self.definition;
         for reader in &definition.nodes {
             let mut texts: Vec<(&str, usize)> = Vec::new();
+            // The prompt file's text, read the way a run renders it; the path itself when there
+            // is no reader or the file cannot be read.
+            let prompt_text = reader
+                .prompt
+                .as_ref()
+                .filter(|_| reader.kind.value == NodeKind::Agent)
+                .and_then(|prompt| {
+                    let dir = self.context.prompt_dir.as_ref()?;
+                    normalize(&prompt.value)?;
+                    std::fs::read_to_string(dir.join(&prompt.value)).ok()
+                });
             if reader.kind.value == NodeKind::Agent
                 && let Some(prompt) = &reader.prompt
             {
-                texts.push((prompt.value.as_str(), prompt.line));
+                texts.push((
+                    prompt_text.as_deref().unwrap_or(prompt.value.as_str()),
+                    prompt.line,
+                ));
             }
             for value in reader.with.values() {
                 collect_strings(value, reader.line, &mut texts);

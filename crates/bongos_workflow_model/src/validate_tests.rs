@@ -2474,3 +2474,49 @@ fn files_reference_to_an_item_node_and_a_reader_before_the_join_are_refused() {
         render(&found)
     );
 }
+
+/// `files_context` reading prompt files from `dir`, which holds `review.md` with `body`.
+fn prompt_text_context(dir: &tempfile::TempDir, body: &str) -> ValidationContext {
+    std::fs::write(dir.path().join("review.md"), body).unwrap();
+    ValidationContext {
+        prompt_dir: Some(dir.path().to_path_buf()),
+        ..files_context()
+    }
+}
+
+#[test]
+fn a_bad_files_reference_inside_a_prompt_file_is_reported() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = prompt_text_context(&dir, "Read {{files.collect.nope}} first.\n");
+    let text = files_entries(&[TIMINGS]);
+    let found = diagnostics_with(&text, &context);
+    assert_found(
+        &found,
+        &text,
+        Severity::Error,
+        Some("review"),
+        "prompt = \"review.md\"",
+        "node 'collect' declares no file 'nope'",
+    );
+}
+
+#[test]
+fn a_good_files_reference_inside_a_prompt_file_passes() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = prompt_text_context(&dir, "Read {{files.collect.timings}} first.\n");
+    let text = files_entries(&[TIMINGS]);
+    let found = diagnostics_with(&text, &context);
+    assert!(!has_errors(&found), "{}", render(&found));
+}
+
+#[test]
+fn an_unreadable_prompt_file_adds_no_diagnostic() {
+    let dir = tempfile::tempdir().unwrap();
+    let context = ValidationContext {
+        prompt_dir: Some(dir.path().to_path_buf()),
+        ..files_context()
+    };
+    let text = files_entries(&[TIMINGS]);
+    let found = diagnostics_with(&text, &context);
+    assert!(!has_errors(&found), "{}", render(&found));
+}
