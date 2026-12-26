@@ -120,6 +120,37 @@ impl Harness {
         self.select(vec![offset..offset]);
     }
 
+    fn set_style(&mut self, style: SearchStyle) {
+        self.cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.editor.search.get_or_insert_default().style = Some(style);
+                });
+            });
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn type_query(&mut self, query: &'static str) {
+        self.bar.update_in(&mut self.cx, |bar, window, cx| {
+            drop(bar.search(query, None, true, window, cx))
+        });
+        self.cx.run_until_parked();
+    }
+
+    fn session_open(&mut self) -> bool {
+        self.workspace.read_with(&self.cx, |workspace, cx| {
+            workspace
+                .active_modal::<bongos_minibuffer::SessionView>(cx)
+                .is_some()
+        })
+    }
+
+    fn carried(&mut self) -> Option<String> {
+        self.cx
+            .update(|_, cx| bongos_isearch::seams::take_carried_query(cx))
+    }
+
     fn dismiss(&mut self) {
         self.bar.update_in(&mut self.cx, |bar, window, cx| {
             bar.dismiss(&search::buffer_search::Dismiss, window, cx)
@@ -682,4 +713,72 @@ async fn an_outside_edit_between_replacements_stays_its_own_undo_step(cx: &mut T
         "foo bar foo bar foo",
         "the second reverts both replacements"
     );
+}
+
+#[gpui::test]
+async fn a_style_switch_dismisses_the_bar_and_the_next_search_starts_with_its_query(
+    cx: &mut TestAppContext,
+) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.press(Forward);
+    h.type_query("foo");
+    assert!(h.open());
+    h.set_style(SearchStyle::Emacs);
+    assert!(!h.open());
+    h.cursor_to(5);
+    h.press(Forward);
+    assert!(h.session_open());
+    assert_eq!(h.selections(), vec![11..11]);
+}
+
+#[gpui::test]
+async fn a_style_switch_ends_an_isearch_at_the_match_and_the_bar_starts_with_its_string(
+    cx: &mut TestAppContext,
+) {
+    let mut h = harness(None, cx, |project, window, cx| {
+        let buffer = project.update(cx, |project, cx| {
+            project.create_local_buffer(TEXT, None, false, cx)
+        });
+        cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx))
+    })
+    .await;
+    h.press(Forward);
+    assert!(h.session_open());
+    for character in "bar".chars() {
+        h.cx.simulate_input(&character.to_string());
+        h.cx.run_until_parked();
+    }
+    h.set_style(SearchStyle::Interactive);
+    assert!(!h.session_open());
+    assert_eq!(h.selections(), vec![7..7]);
+    h.press(Forward);
+    assert!(h.open());
+    assert_eq!(h.query(), "bar");
+}
+
+#[gpui::test]
+async fn a_selection_seed_beats_the_carried_query(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.press(Forward);
+    h.type_query("foo");
+    h.set_style(SearchStyle::Emacs);
+    h.select(vec![4..7]);
+    h.press(Forward);
+    assert!(h.session_open());
+    // The seed "bar" searched past the selection, not the carried "foo".
+    assert_eq!(h.selections(), vec![15..15]);
+    // The carried query was spent by that start.
+    assert_eq!(h.carried(), None);
+}
+
+#[gpui::test]
+async fn the_carried_query_is_used_once(cx: &mut TestAppContext) {
+    let mut h = text_harness(TEXT, cx).await;
+    h.press(Forward);
+    h.type_query("foo");
+    h.set_style(SearchStyle::Emacs);
+    h.cursor_to(5);
+    h.press(Forward);
+    assert_eq!(h.selections(), vec![11..11]);
+    assert_eq!(h.carried(), None);
 }

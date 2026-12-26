@@ -38,6 +38,24 @@ pub fn kill_text(cx: &App) -> Option<String> {
     }
 }
 
+struct CarriedQuery(Option<String>);
+
+impl Global for CarriedQuery {}
+
+/// Keeps the query of a search the style switch just closed for the next search, whichever face
+/// opens it. An empty query is not kept.
+pub fn carry_query(query: String, cx: &mut App) {
+    cx.set_global(CarriedQuery((!query.is_empty()).then_some(query)));
+}
+
+/// Takes the carried query: the next search uses it once, and later ones find none.
+pub fn take_carried_query(cx: &mut App) -> Option<String> {
+    cx.try_global::<CarriedQuery>()
+        .is_some()
+        .then(|| cx.global_mut::<CarriedQuery>().0.take())
+        .flatten()
+}
+
 /// What a query replace starts from: the editor, where the replacement starts (the start of the
 /// match the search ended on), and the search's string and settings.
 #[derive(Clone, Debug)]

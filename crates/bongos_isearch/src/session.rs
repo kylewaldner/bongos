@@ -29,7 +29,7 @@ use bongos_isearch_model::{
 };
 use bongos_minibuffer::{HistoryStore, Session, SessionHandle};
 use editor::scroll::Autoscroll;
-use editor::{Editor, EditorEvent, SelectionEffects};
+use editor::{Editor, EditorEvent, EditorSettings, SelectionEffects};
 use futures::future::{Either, select};
 use gpui::{
     Action, App, AppContext as _, Entity, EntityId, Global, Keystroke, Subscription, Task,
@@ -38,7 +38,8 @@ use gpui::{
 use language::{Bias, Selection};
 use multi_buffer::{Anchor, MultiBufferOffset, MultiBufferSnapshot, ToOffset as _};
 use project::search::SearchQuery;
-use workspace::Workspace;
+use settings::{Settings as _, SettingsStore};
+use workspace::{MultiWorkspace, Workspace};
 
 use crate::actions::{
     Abort, Backward, BackwardRegexp, DelChar, EditString, Exit, ExitOtherEnd, FirstMatch, Forward,
@@ -51,7 +52,8 @@ use crate::display::{self, Display};
 use crate::intercept;
 use crate::occur;
 use crate::seams::{
-    QueryReplaceSeed, SearchRequest, hand_over, push_origin, query_replace_starter,
+    QueryReplaceSeed, SearchRequest, carry_query, hand_over, push_origin, query_replace_starter,
+    take_carried_query,
 };
 use bongos_search_backend::{
     Cancel, FindOutcome, InvalidPattern, Matches, QueryCache as Engine, find, scan,
@@ -223,6 +225,7 @@ pub(crate) fn init(cx: &mut App) {
         register_starter::<BackwardRegexp>(editor, &weak, Direction::Backward, true);
     })
     .detach();
+    observe_style_switch(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         // These three also act while the string is being edited: they resume or end the edit.
         register_in_session_always::<RepeatForward>(workspace, |state, window, cx| {
@@ -276,6 +279,39 @@ pub(crate) fn init(cx: &mut App) {
         register_in_session::<RingNext>(workspace, |state, window, cx| {
             walk_ring(state, false, window, cx)
         });
+    })
+    .detach();
+}
+
+/// A change of `search.style` ends every open session as an implicit exit without a key, at the
+/// match, and carries its string to the next search.
+fn observe_style_switch(cx: &mut App) {
+    let mut style = EditorSettings::get_global(cx).search.style;
+    cx.observe_global::<SettingsStore>(move |cx| {
+        let now = EditorSettings::get_global(cx).search.style;
+        if std::mem::replace(&mut style, now) == now {
+            return;
+        }
+        for window in cx.windows() {
+            let Some(handle) = window.downcast::<MultiWorkspace>() else {
+                continue;
+            };
+            handle
+                .update(cx, |multi, window, cx| {
+                    let ids: Vec<EntityId> = multi
+                        .workspaces()
+                        .map(|workspace| workspace.entity_id())
+                        .collect();
+                    for id in ids {
+                        let Some(state) = session_of(id, cx) else {
+                            continue;
+                        };
+                        carry_query(state.borrow().string.clone(), cx);
+                        exit_implicitly(&state, Vec::new(), window, cx);
+                    }
+                })
+                .ok();
+        }
     })
     .detach();
 }
@@ -370,6 +406,7 @@ pub(crate) fn start(
         return;
     }
 
+    let carried = take_carried_query(cx);
     let (saved, seed, origin, from) = editor.update(cx, |editor, cx| {
         let display = editor.display_snapshot(cx);
         let saved = Saved {
@@ -402,6 +439,8 @@ pub(crate) fn start(
         (saved, seed, head, from.0)
     });
 
+    // A selection seed wins; the carried query is used only without one, and is spent either way.
+    let seed = seed.or(carried);
     let model = Isearch::new(from, direction, SearchSpec::new(regexp));
     let first_prompt = prompt(model.current(), model.spec());
     let id = workspace.entity_id();
