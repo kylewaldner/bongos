@@ -4,7 +4,6 @@ use language::DiagnosticEntry;
 use text::{Anchor, BufferId};
 use ui::{Tooltip, prelude::*};
 use workspace::{ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, item::ItemHandle};
-use zed_actions::buffer_search;
 
 pub struct ToolbarControls {
     editor: Option<Box<dyn DiagnosticsToolbarEditor>>,
@@ -53,17 +52,6 @@ impl Render for ToolbarControls {
 
         h_flex()
             .gap_1()
-            .child({
-                IconButton::new("toggle_search", IconName::MagnifyingGlass)
-                    .icon_size(IconSize::Small)
-                    .tooltip(Tooltip::for_action_title(
-                        "Buffer Search",
-                        &buffer_search::Deploy::find(),
-                    ))
-                    .on_click(|_, window, cx| {
-                        window.dispatch_action(Box::new(buffer_search::Deploy::find()), cx);
-                    })
-            })
             .map(|div| {
                 if is_updating {
                     div.child(
@@ -172,8 +160,8 @@ mod tests {
         cx.run_until_parked();
 
         assert!(
-            cx.debug_bounds("ICON-MagnifyingGlass").is_some(),
-            "the buffer search button should still render"
+            cx.debug_bounds("ICON-MagnifyingGlass").is_none(),
+            "the toolbar must not render a buffer search button"
         );
         assert!(
             cx.debug_bounds("ICON-ZedAssistant").is_none(),

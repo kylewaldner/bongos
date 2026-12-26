@@ -6,19 +6,17 @@ use editor::actions::{
 use editor::code_context_menus::{CodeContextMenu, ContextMenuOrigin};
 use editor::{Editor, EditorSettings};
 use gpui::{
-    Action, Anchor, AnchoredPositionMode, ClickEvent, Context, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, ParentElement, Render, Styled, Subscription,
-    WeakEntity, Window, anchored, deferred, point,
+    Action, Anchor, AnchoredPositionMode, Context, Entity, EventEmitter, Focusable,
+    InteractiveElement, ParentElement, Render, Styled, Subscription, WeakEntity, Window, anchored,
+    deferred, point,
 };
 use project::project_settings::DiagnosticSeverity;
-use search::{BufferSearchBar, buffer_search};
 use settings::{Settings, SettingsStore};
 use ui::{
     ButtonStyle, ContextMenu, ContextMenuEntry, DocumentationSide, IconButton, IconName, IconSize,
     PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*,
 };
 use vim_mode_setting::VimModeSetting;
-use workspace::item::ItemBufferKind;
 use workspace::{
     ToolbarItemEvent, ToolbarItemLocation, ToolbarItemView, Workspace, item::ItemHandle,
 };
@@ -28,22 +26,16 @@ const MAX_CODE_ACTION_MENU_LINES: u32 = 16;
 pub struct QuickActionBar {
     _inlay_hints_enabled_subscription: Option<Subscription>,
     active_item: Option<Box<dyn ItemHandle>>,
-    buffer_search_bar: Entity<BufferSearchBar>,
     show: bool,
     toggle_settings_handle: PopoverMenuHandle<ContextMenu>,
     workspace: WeakEntity<Workspace>,
 }
 
 impl QuickActionBar {
-    pub fn new(
-        buffer_search_bar: Entity<BufferSearchBar>,
-        workspace: &Workspace,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(workspace: &Workspace, cx: &mut Context<Self>) -> Self {
         let mut this = Self {
             _inlay_hints_enabled_subscription: None,
             active_item: None,
-            buffer_search_bar,
             show: true,
             toggle_settings_handle: Default::default(),
             workspace: workspace.weak_handle(),
@@ -111,26 +103,6 @@ impl Render for QuickActionBar {
         let minimap_enabled = supports_minimap && editor_value.minimap().is_some();
         let has_available_code_actions = editor_value.has_available_code_actions_for_selection();
         let code_action_enabled = editor_value.code_actions_enabled_for_toolbar(cx);
-        let focus_handle = editor_value.focus_handle(cx);
-
-        let search_button = (editor.buffer_kind(cx) == ItemBufferKind::Singleton).then(|| {
-            QuickActionBarButton::new(
-                "toggle buffer search",
-                search::SEARCH_ICON,
-                !self.buffer_search_bar.read(cx).is_dismissed(),
-                Box::new(buffer_search::Deploy::find()),
-                focus_handle.clone(),
-                "Buffer Search",
-                {
-                    let buffer_search_bar = self.buffer_search_bar.clone();
-                    move |_, window, cx| {
-                        buffer_search_bar.update(cx, |search_bar, cx| {
-                            search_bar.toggle(&buffer_search::Deploy::find(), window, cx)
-                        });
-                    }
-                },
-            )
-        });
 
         let code_actions_dropdown = code_action_enabled.then(|| {
             let is_deployed = {
@@ -515,64 +487,15 @@ impl Render for QuickActionBar {
 
         h_flex()
             .id("quick action bar")
+            .debug_selector(|| "QUICK-ACTION-BAR".to_string())
             .gap(DynamicSpacing::Base01.rems(cx))
             .children(self.render_preview_button(self.workspace.clone(), cx))
-            .children(search_button)
             .children(code_actions_dropdown)
             .child(editor_settings_dropdown)
     }
 }
 
 impl EventEmitter<ToolbarItemEvent> for QuickActionBar {}
-
-#[derive(IntoElement)]
-struct QuickActionBarButton {
-    id: ElementId,
-    icon: IconName,
-    toggled: bool,
-    action: Box<dyn Action>,
-    focus_handle: FocusHandle,
-    tooltip: SharedString,
-    on_click: Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
-}
-
-impl QuickActionBarButton {
-    fn new(
-        id: impl Into<ElementId>,
-        icon: IconName,
-        toggled: bool,
-        action: Box<dyn Action>,
-        focus_handle: FocusHandle,
-        tooltip: impl Into<SharedString>,
-        on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
-        Self {
-            id: id.into(),
-            icon,
-            toggled,
-            action,
-            focus_handle,
-            tooltip: tooltip.into(),
-            on_click: Box::new(on_click),
-        }
-    }
-}
-
-impl RenderOnce for QuickActionBarButton {
-    fn render(self, _window: &mut Window, _: &mut App) -> impl IntoElement {
-        let tooltip = self.tooltip.clone();
-        let action = self.action.boxed_clone();
-
-        IconButton::new(self.id.clone(), self.icon)
-            .icon_size(IconSize::Small)
-            .style(ButtonStyle::Subtle)
-            .toggle_state(self.toggled)
-            .tooltip(move |_window, cx| {
-                Tooltip::for_action_in(tooltip.clone(), &*action, &self.focus_handle, cx)
-            })
-            .on_click(move |event, window, cx| (self.on_click)(event, window, cx))
-    }
-}
 
 impl ToolbarItemView for QuickActionBar {
     fn set_active_pane_item(

@@ -8,8 +8,8 @@ pub use settings::{
     CodeLens, CompletionDetailAlignment, CompletionMenuItemKind, CurrentLineHighlight, DelayMs,
     DiffViewStyle, DisplayIn, DocumentColorsRenderMode, DoubleClickInMultibuffer,
     GoToDefinitionFallback, GoToDefinitionScrollStrategy, MinimapThumb, MinimapThumbBorder,
-    MultiCursorModifier, ScrollBeyondLastLine, ScrollbarDiagnostics, SeedQuerySetting, ShowMinimap,
-    SnippetSortOrder,
+    MultiCursorModifier, ScrollBeyondLastLine, ScrollbarDiagnostics, SearchStyle, SeedQuerySetting,
+    ShowMinimap, SnippetSortOrder,
 };
 use std::time::Duration;
 use ui::scrollbars::ShowScrollbar;
@@ -195,6 +195,8 @@ pub struct SearchSettings {
     pub regex: bool,
     /// Whether to center the cursor on each search match when navigating.
     pub center_on_match: bool,
+    /// How buffer search looks.
+    pub style: SearchStyle,
 }
 
 /// The cursor shape the session toggle (`cursor: toggle style`) forces on every editor, or
@@ -387,6 +389,7 @@ impl Settings for EditorSettings {
                 include_ignored: search.include_ignored.unwrap(),
                 regex: search.regex.unwrap(),
                 center_on_match: search.center_on_match.unwrap(),
+                style: search.style.unwrap(),
             },
             auto_signature_help: editor.auto_signature_help.unwrap(),
             show_signature_help_after_edits: editor.show_signature_help_after_edits.unwrap(),
