@@ -3,15 +3,17 @@
 
 use std::cell::RefCell;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use bongos_work_model::{AgentDrivenWindows, AgentInput, PersonAtKeyboard};
 use editor::Editor;
 use gpui::{
-    AnyWindowHandle, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _,
-    IntoElement, KeyBinding, KeyDownEvent, Keystroke, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ParentElement as _, PlatformInput, Render, StatefulInteractiveElement as _, Styled as _,
-    TestAppContext, Window, actions, div, px,
+    AnyWindowHandle, App, AppContext as _, Context, Entity, FocusHandle, Focusable as _,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, Keystroke, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement as _, PlatformInput, Render,
+    StatefulInteractiveElement as _, Styled as _, Task, TestAppContext, Window, actions, div, px,
 };
+use picker::{Picker, PickerDelegate};
 use serde_json::json;
 
 use super::*;
@@ -30,10 +32,6 @@ pub(crate) struct Seen {
     /// Each press and release that reached the root: `down <x> <click count>` or `up <x> <click
     /// count>`.
     pub mouse: Vec<String>,
-    /// Ends the matching the confirm button starts; while it is open the confirm waits.
-    pub matching: Option<smol::channel::Receiver<()>>,
-    /// For each confirm, once its matching ended: whether its marker was refused.
-    pub confirmed: Vec<bool>,
 }
 
 pub(crate) struct ProbeView {
@@ -44,7 +42,7 @@ pub(crate) struct ProbeView {
 }
 
 /// The width of each of the root's children, laid out in a row from the top left corner: the
-/// two panes, the probe button and the confirm button.
+/// two panes and the probe button.
 pub(crate) const CELL: f32 = 100.;
 
 /// The middle of the `index`th child of the probe window's row.
@@ -63,7 +61,6 @@ impl Render for ProbeView {
         let closes = self.seen.clone();
         let downs = self.seen.clone();
         let ups = self.seen.clone();
-        let confirms = self.seen.clone();
         div()
             .size_full()
             .flex()
@@ -88,26 +85,6 @@ impl Render for ProbeView {
             .child(sized("right").track_focus(&self.panes[1]))
             .child(sized("probe").on_click(|_, window, cx| {
                 window.dispatch_action(Box::new(Probe), cx);
-            }))
-            .child(sized("confirm").on_click(move |_, window, cx| {
-                // Like a picker confirming once its matching ends: the confirm runs later, in a
-                // task, after the click's call has returned.
-                let matching = confirms.borrow().matching.clone();
-                let confirms = confirms.clone();
-                window
-                    .spawn(cx, async move |cx| {
-                        if let Some(matching) = matching {
-                            matching.recv().await.ok();
-                        }
-                        cx.update(|window, cx| {
-                            confirms
-                                .borrow_mut()
-                                .confirmed
-                                .push(PersonAtKeyboard::from_action(window, cx).is_refused());
-                        })
-                        .ok();
-                    })
-                    .detach();
             }))
             .on_key_down(move |event: &KeyDownEvent, _, _| {
                 let keystroke = &event.keystroke;
@@ -450,24 +427,112 @@ async fn a_button_s_click_handler_dispatching_an_action_gets_a_refused_marker(
     assert!(!AgentInput::active());
 }
 
+/// A picker delegate whose matching waits on a gate, and which records, for each confirm,
+/// whether its marker was refused.
+struct GatedDelegate {
+    gate: smol::channel::Receiver<()>,
+    confirms: Rc<RefCell<Vec<bool>>>,
+}
+
+impl PickerDelegate for GatedDelegate {
+    type ListItem = gpui::Div;
+
+    fn match_count(&self) -> usize {
+        1
+    }
+
+    fn selected_index(&self) -> usize {
+        0
+    }
+
+    fn set_selected_index(&mut self, _: usize, _: &mut Window, _: &mut Context<Picker<Self>>) {}
+
+    fn placeholder_text(&self, _: &mut Window, _: &mut App) -> Arc<str> {
+        "gated".into()
+    }
+
+    fn update_matches(
+        &mut self,
+        _: String,
+        _: &mut Window,
+        cx: &mut Context<Picker<Self>>,
+    ) -> Task<()> {
+        let gate = self.gate.clone();
+        cx.background_spawn(async move {
+            gate.recv().await.ok();
+        })
+    }
+
+    fn confirm(&mut self, _: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        self.confirms
+            .borrow_mut()
+            .push(PersonAtKeyboard::from_action(window, cx).is_refused());
+    }
+
+    fn dismissed(&mut self, _: &mut Window, _: &mut Context<Picker<Self>>) {}
+
+    fn render_match(
+        &self,
+        _: usize,
+        _: bool,
+        _: &mut Window,
+        _: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        Some(div().child("match"))
+    }
+}
+
+/// A focused picker beside a button that dispatches `menu::Confirm`, as a picker's footer
+/// buttons do.
+struct PickerWithButton {
+    picker: Entity<Picker<GatedDelegate>>,
+}
+
+impl Render for PickerWithButton {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .flex()
+            .flex_row()
+            .items_start()
+            .child(sized("confirm").on_click(|_, window, cx| {
+                window.dispatch_action(Box::new(menu::Confirm), cx);
+            }))
+            .child(self.picker.clone())
+    }
+}
+
 #[gpui::test]
-async fn a_click_whose_confirm_waits_for_matching_gets_a_refused_marker_when_it_ends(
+async fn a_click_that_confirms_a_picker_still_matching_gets_a_refused_marker_when_it_ends(
     cx: &mut TestAppContext,
 ) {
-    let (window, seen) = open_probe(cx);
-    let (open, matching) = smol::channel::bounded::<()>(1);
-    seen.borrow_mut().matching = Some(matching);
+    cx.update(|cx| {
+        workspace::AppState::test(cx);
+        editor::init(cx);
+    });
+    let (open, gate) = smol::channel::bounded::<()>(1);
+    let confirms = Rc::new(RefCell::new(Vec::new()));
+    let window: AnyWindowHandle = cx
+        .add_window({
+            let confirms = confirms.clone();
+            |window, cx| {
+                let delegate = GatedDelegate { gate, confirms };
+                let picker = cx.new(|cx| Picker::uniform_list(delegate, window, cx));
+                window.focus(&picker.focus_handle(cx), cx);
+                PickerWithButton { picker }
+            }
+        })
+        .into();
+    cx.run_until_parked();
 
-    click_at(cx, window, cell(3)).await.unwrap();
-    assert!(
-        seen.borrow().confirmed.is_empty(),
-        "the confirm waits for its matching"
-    );
+    // The picker's first matching is still waiting on the gate, so the click's confirm waits.
+    click_at(cx, window, cell(0)).await.unwrap();
+    assert!(confirms.borrow().is_empty(), "the confirm waits for matching");
     assert!(!AgentInput::active(), "the call and its guard are over");
 
     open.send(()).await.unwrap();
     cx.run_until_parked();
-    assert_eq!(seen.borrow().confirmed, vec![true]);
+    assert_eq!(*confirms.borrow(), vec![true]);
 }
 
 #[gpui::test]
@@ -611,6 +676,12 @@ async fn bad_points_buttons_and_counts_send_nothing_and_mark_nothing(cx: &mut Te
         let input = json!({ "x": x, "y": y, "dx": 0, "dy": 1, "window": id(window) });
         let error = cx.update(|cx| scroll(input, cx)).await.unwrap_err();
         assert!(error.contains("outside the window"), "{error}");
+    }
+    // A JSON number too large for an f32 arrives as infinity.
+    for (dx, dy) in [(0., 1e40), (-1e40, 0.)] {
+        let input = json!({ "x": x, "y": y, "dx": dx, "dy": dy, "window": id(window) });
+        let error = cx.update(|cx| scroll(input, cx)).await.unwrap_err();
+        assert_eq!(error, "dx and dy must be finite");
     }
     cx.run_until_parked();
     assert!(seen.borrow().mouse.is_empty(), "nothing was sent");
