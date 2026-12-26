@@ -2224,11 +2224,13 @@ dependencies = [
 name = "bongos_attach"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "bongos_attach_model",
  "bongos_mcp",
  "bongos_mcp_model",
  "bongos_work_model",
  "gpui",
+ "image",
  "log",
  "parking_lot",
  "paths",

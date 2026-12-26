@@ -3,6 +3,8 @@
 #[cfg(unix)]
 pub mod input;
 #[cfg(unix)]
+pub mod screenshot;
+#[cfg(unix)]
 pub mod server;
 
 use bongos_attach_model::AttachMode;
@@ -24,7 +26,10 @@ pub fn init(cx: &mut gpui::App, mode: AttachMode) {
 fn init_with(cx: &mut gpui::App, mode: AttachMode, options: impl FnOnce() -> AttachOptions) {
     if mode == AttachMode::On {
         let server = AttachServer::install(options(), cx);
-        server.update(cx, |server, _| input::register(server));
+        server.update(cx, |server, _| {
+            input::register(server);
+            screenshot::register(server);
+        });
     }
 }
 

@@ -17,9 +17,11 @@ bongos_attach_model.workspace = true
 gpui.workspace = true
 
 [target.'cfg(unix)'.dependencies]
+base64.workspace = true
 bongos_mcp.workspace = true
 bongos_mcp_model.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
+image.workspace = true
 log.workspace = true
 parking_lot.workspace = true
 paths.workspace = true
