@@ -31,6 +31,14 @@ const HIDDEN: &[(&str, &str)] = &[
         "Signed approvals are always enforced, so the only setting here is removed and ignored.",
     ),
     (
+        "toolbar.selections_menu",
+        "The selection controls button was removed, so this key is ignored.",
+    ),
+    (
+        "search.button",
+        "Replaced by status_bar.project_search_button; a value here still applies when that key is not set in the same file.",
+    ),
+    (
         "context_servers.*.settings",
         "The value is arbitrary JSON that differs for every context server; edit it in the settings file.",
     ),
@@ -504,6 +512,25 @@ fn the_served_schema_reads_the_same_as_the_rows(cx: &mut App) {
             assert!(!choices.is_empty(), "{path} has no choices");
         }
     }
+}
+
+#[gpui::test]
+fn the_project_search_button_setting_is_a_labeled_switch_on_by_default(cx: &mut App) {
+    let schema = real_schema(cx);
+    let row = all_rows(&schema)
+        .into_iter()
+        .find(|row| row.path.to_string() == "status_bar.project_search_button")
+        .expect("status_bar.project_search_button has a row");
+    assert_eq!(row.control, Control::Switch);
+    assert_eq!(row.label, "Show project search button");
+    assert!(
+        row.description
+            .starts_with("Whether to show the project search button in the status bar."),
+        "description: {}",
+        row.description
+    );
+    assert_eq!(row.default, DefaultShown::Value(Value::Bool(true)));
+    assert_eq!(row.meta.hidden, None);
 }
 
 #[gpui::test]

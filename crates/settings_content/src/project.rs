@@ -37,6 +37,7 @@ impl RootUserSettings for ProjectSettingsContent {
     fn parse_json_with_comments(json: &str) -> anyhow::Result<Self> {
         parse_json_with_comments(json)
     }
+    fn fold_legacy_keys(&mut self) {}
 }
 
 #[with_fallible_options]
