@@ -3762,6 +3762,13 @@ pub(crate) mod tests {
     async fn test_quick_action_bar_has_no_buffer_search_button(cx: &mut TestAppContext) {
         let app_state = init_test(cx);
         cx.update(|cx| {
+            SettingsStore::update_global(cx, |store, cx| {
+                store.update_user_settings(cx, |settings| {
+                    settings.editor.search.get_or_insert_default().button = Some(false);
+                });
+            });
+        });
+        cx.update(|cx| {
             open_new(
                 Default::default(),
                 app_state.clone(),
@@ -3801,16 +3808,16 @@ pub(crate) mod tests {
             cx.debug_bounds("ICON-Sliders").is_some(),
             "the quick action bar should render its editor controls"
         );
-        let bar = cx
-            .debug_bounds("QUICK-ACTION-BAR")
-            .expect("the quick action bar should render");
-        // The status bar's project search button also uses the magnifying glass.
-        if let Some(icon) = cx.debug_bounds("ICON-MagnifyingGlass") {
-            assert!(
-                !bar.contains(&icon.center()),
-                "a singleton editor's quick action bar must not render a buffer search button"
-            );
-        }
+        assert!(
+            cx.debug_bounds("QUICK-ACTION-BAR").is_some(),
+            "the quick action bar should render"
+        );
+        // The status bar's project search button is hidden above, so any
+        // magnifying glass icon would come from the quick action bar.
+        assert!(
+            cx.debug_bounds("ICON-MagnifyingGlass").is_none(),
+            "a singleton editor's quick action bar must not render a buffer search button"
+        );
     }
 
     #[gpui::test]
