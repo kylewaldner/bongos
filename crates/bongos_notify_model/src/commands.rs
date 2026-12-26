@@ -15,6 +15,12 @@ pub enum CommandError {
 /// Runs an external program. The real implementation lives with the app.
 pub trait CommandRunner: Send + Sync {
     fn run(&self, program: &str, args: &[String]) -> Result<(), CommandError>;
+
+    /// Starts a program that may outlive this call (the app itself, an opener) with no stdio and
+    /// without waiting for it. Fakes that only record calls can keep this default.
+    fn spawn_detached(&self, program: &str, args: &[String]) -> Result<(), CommandError> {
+        self.run(program, args)
+    }
 }
 
 impl From<CommandError> for Undelivered {
@@ -111,6 +117,10 @@ impl<R: CommandRunner> NotificationSink for OsascriptSink<R> {
 impl<T: CommandRunner + ?Sized> CommandRunner for Arc<T> {
     fn run(&self, program: &str, args: &[String]) -> Result<(), CommandError> {
         (**self).run(program, args)
+    }
+
+    fn spawn_detached(&self, program: &str, args: &[String]) -> Result<(), CommandError> {
+        (**self).spawn_detached(program, args)
     }
 }
 

@@ -372,3 +372,108 @@ fn the_file_sink_writes_one_json_line() {
         })
     );
 }
+
+struct RecordingRunner(std::sync::Mutex<Vec<Vec<String>>>);
+
+impl CommandRunner for RecordingRunner {
+    fn run(&self, program: &str, args: &[String]) -> Result<(), bongos_notify_model::CommandError> {
+        let mut call = vec![program.to_string()];
+        call.extend(args.iter().cloned());
+        self.0.lock().unwrap().push(call);
+        Ok(())
+    }
+}
+
+/// Clicks on a notification for the inbox under `presence`: what ran, and whether an opener
+/// was asked.
+fn click_under(presence: Presence, cx: &mut TestAppContext) -> (Vec<Vec<String>>, bool) {
+    let runner = Arc::new(RecordingRunner(Default::default()));
+    let opened = Rc::new(Cell::new(false));
+    cx.update(|cx| {
+        set_presence_provider(cx, Box::new(move |_| presence));
+        let seen = opened.clone();
+        TargetOpeners::register(
+            move |_, _| {
+                seen.set(true);
+                false
+            },
+            cx,
+        );
+        handle_click(
+            Target::Inbox,
+            runner.clone(),
+            PathBuf::from("/bin/bongos"),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    let calls = runner.0.lock().unwrap().clone();
+    (calls, opened.get())
+}
+
+#[gpui::test]
+fn a_notification_click_follows_the_presence(cx: &mut TestAppContext) {
+    let url = Target::Inbox.url();
+    for presence in [Presence::Host { window_clients: 1 }, Presence::Detached] {
+        let (calls, opened) = click_under(presence, cx);
+        assert_eq!(calls, vec![vec!["/bin/bongos".to_string(), url.clone()]]);
+        assert!(!opened);
+    }
+    let (calls, opened) = click_under(Presence::Window { focused: false }, cx);
+    assert!(calls.is_empty());
+    assert!(opened);
+}
+
+fn echo_lines(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+    let lines = Rc::new(RefCell::new(Vec::new()));
+    let sink = lines.clone();
+    cx.update(|cx| {
+        set_echo(
+            cx,
+            Box::new(move |line, _| sink.borrow_mut().push(line.to_string())),
+        )
+    });
+    lines
+}
+
+#[gpui::test]
+fn notifications_send_test_action_reports_delivery_or_the_reason(cx: &mut TestAppContext) {
+    let harness = setup(Some(on()), cx);
+    let lines = echo_lines(cx);
+    let window = cx.add_empty_window();
+    window.dispatch_action(SendTest);
+    window.run_until_parked();
+    assert_eq!(*lines.borrow(), ["Test notification sent"]);
+    assert_eq!(harness.sink.delivered().len(), 1);
+
+    window.update(|_, cx| {
+        NotificationSettings::override_global(
+            NotificationSettings {
+                policy: Policy::default(),
+            },
+            cx,
+        )
+    });
+    window.dispatch_action(SendTest);
+    window.run_until_parked();
+    assert_eq!(lines.borrow()[1], Undelivered::Off.reason());
+}
+
+#[gpui::test]
+fn notifications_toggle_action_flips_the_switch_and_says_so(cx: &mut TestAppContext) {
+    let _harness = setup(Some(Policy::default()), cx);
+    cx.update(|cx| {
+        <dyn Fs>::set_global(fs::FakeFs::new(cx.background_executor().clone()), cx);
+    });
+    let lines = echo_lines(cx);
+    let window = cx.add_empty_window();
+    window.dispatch_action(Toggle);
+    window.run_until_parked();
+    assert_eq!(*lines.borrow(), ["Notifications on"]);
+    window.update(|_, cx| {
+        NotificationSettings::override_global(NotificationSettings { policy: on() }, cx)
+    });
+    window.dispatch_action(Toggle);
+    window.run_until_parked();
+    assert_eq!(lines.borrow()[1], "Notifications off");
+}

@@ -136,8 +136,6 @@ fn render_inbox_kinds_page(
 
 /// The Notifications page. It reads the outcome of the newest test notification, so it is rebuilt
 /// when that changes.
-// Not listed among the settings pages yet; it is added to the list in a later change.
-#[allow(dead_code)]
 pub(crate) fn notifications_page(cx: &App) -> SettingsPage {
     let status = test_notification_status(cx);
     SettingsPage {
@@ -347,10 +345,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_page_is_not_listed_yet(cx: &mut gpui::TestAppContext) {
+    fn the_notifications_page_is_listed(cx: &mut gpui::TestAppContext) {
         cx.update(|cx| crate::test::register_settings(cx));
         cx.update(|cx| workspace::AppState::set_global(workspace::AppState::test(cx), cx));
         let pages = cx.update(|cx| crate::page_data::settings_data(cx));
-        assert!(pages.iter().all(|page| page.title != "Notifications"));
+        assert!(pages.iter().any(|page| page.title == "Notifications"));
     }
 }

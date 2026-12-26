@@ -61,3 +61,43 @@ fn host_click_falls_back_to_the_system_opener_when_the_first_spawn_fails() {
     assert_eq!(calls.len(), 2);
     assert_eq!(calls[1], ("xdg-open".to_string(), vec![target.url()]));
 }
+
+#[test]
+fn a_click_spawns_detached_instead_of_running() {
+    struct Spy(Mutex<Vec<&'static str>>);
+    impl CommandRunner for Spy {
+        fn run(&self, _: &str, _: &[String]) -> Result<(), CommandError> {
+            self.0.lock().unwrap().push("run");
+            Ok(())
+        }
+        fn spawn_detached(&self, _: &str, _: &[String]) -> Result<(), CommandError> {
+            self.0.lock().unwrap().push("spawn_detached");
+            Ok(())
+        }
+    }
+    let spy = Arc::new(Spy(Mutex::new(Vec::new())));
+    let runner: Arc<dyn CommandRunner> = spy.clone();
+    assert!(host_click(
+        &runner,
+        Path::new("/opt/bongos/bongos"),
+        "xdg-open",
+        &Target::Lanes
+    ));
+    assert_eq!(*spy.0.lock().unwrap(), ["spawn_detached"]);
+}
+
+#[test]
+fn the_headless_binary_is_replaced_by_its_sibling_gui_or_the_opener() {
+    let headless = Path::new("/opt/bongos/bongos-headless");
+    let sibling = PathBuf::from(format!(
+        "/opt/bongos/bongos{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    assert_eq!(gui_binary(headless, "xdg-open", |p| p == sibling), sibling);
+    assert_eq!(
+        gui_binary(headless, "xdg-open", |_| false),
+        PathBuf::from("xdg-open")
+    );
+    let gui = Path::new("/opt/bongos/bongos");
+    assert_eq!(gui_binary(gui, "xdg-open", |_| false), gui);
+}
