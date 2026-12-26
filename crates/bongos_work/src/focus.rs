@@ -9,6 +9,7 @@
 //! dropped silently.
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use anyhow::Result;
 use bongos_work_model::derive::{self, Shape};
@@ -36,6 +37,25 @@ pub fn register(workspace: &mut Workspace) {
         .register_action(|w, _: &task::Focus, window, cx| focus(w, window, cx))
         .register_action(|w, _: &task::Unfocus, window, cx| unfocus(w, window, cx))
         .register_action(|w, _: &project::Focus, window, cx| focus_project(w, window, cx));
+}
+
+/// What focusing a project would do instead of switching to its top task. Nothing installs one
+/// yet, and [`focus_task_then`] does not consult it.
+pub type ProjectLandingHook = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+struct GlobalProjectLanding(ProjectLandingHook);
+
+impl Global for GlobalProjectLanding {}
+
+/// Installs the hook for the landing of a project focus, replacing any earlier one.
+pub fn set_project_landing(cx: &mut App, hook: ProjectLandingHook) {
+    cx.set_global(GlobalProjectLanding(hook));
+}
+
+/// The installed landing hook, if any.
+pub fn project_landing(cx: &App) -> Option<ProjectLandingHook> {
+    cx.try_global::<GlobalProjectLanding>()
+        .map(|global| global.0.clone())
 }
 
 /// The focused task, shared by every window.

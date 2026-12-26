@@ -553,3 +553,29 @@ async fn view_observers_fire_when_the_panel_activates_and_on_task_focus(cx: &mut
         "task: focus tells observers"
     );
 }
+
+#[gpui::test]
+async fn view_seam_provider_answers_task_at_point_without_panel_focus(cx: &mut TestAppContext) {
+    let (harness, cx) = harness(cx, true, true).await;
+    cx.update(|_, cx| {
+        cx.set_global(AppDatabase::test_new());
+        focus::init(cx);
+    });
+    let panel = open_panel(&harness, cx).await;
+    press(cx, menu::Confirm);
+    let at_point = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| crate::task_at_point(harness.workspace.read(cx), window, cx))
+    };
+    cx.update(|_, cx| {
+        crate::set_task_at_point_provider(cx, Rc::new(|_, _, _| Some("l2".to_string())));
+        crate::set_task_at_point_provider(cx, Rc::new(|_, _, _| Some("gone".to_string())));
+    });
+
+    // The panel has focus: its selection still wins.
+    assert!(cx.update(|window, cx| panel.focus_handle(cx).contains_focused(window, cx)));
+    assert_eq!(at_point(cx), Some("l1".to_string()));
+
+    // Focus leaves the panel: the provider answers, not an id that names no task.
+    focus_main_pane(&harness, cx);
+    assert_eq!(at_point(cx), Some("l2".to_string()));
+}

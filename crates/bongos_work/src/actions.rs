@@ -296,8 +296,26 @@ pub mod project {
             /// Breaks a lock another engine holds on the remote. Hidden and refused while
             /// `project_authority.enabled` is off. Bound to `ctrl-c w g u`.
             BreakLock,
+            /// Lists the projects. Has no handler yet.
+            List,
+            /// Opens a project. Has no handler yet.
+            Open,
+            /// Shows the project's code. Has no handler yet.
+            View,
         ]
     );
+
+    /// Opens the code of a project, in its worktree when `worktree` is set. Has no handler yet.
+    #[derive(
+        Clone, Debug, Default, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action,
+    )]
+    #[action(namespace = project)]
+    #[serde(deny_unknown_fields)]
+    pub struct Code {
+        /// Whether to open the worktree rather than the project folder.
+        #[serde(default)]
+        pub worktree: bool,
+    }
 }
 
 /// Actions in the `work` namespace.
