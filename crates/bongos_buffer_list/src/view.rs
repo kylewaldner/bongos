@@ -2,6 +2,7 @@
 
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -63,8 +64,10 @@ pub struct BufferListView {
     window_ids: Vec<WindowId>,
     /// The number of the window this view was last drawn in.
     here: Option<u32>,
-    /// The workspace this view was made for; its first visible worktree is the current project.
-    workspace: Option<WeakEntity<Workspace>>,
+    /// The root of the current project: the first visible worktree of the project of the
+    /// workspace this view was made for. It reads the project, never the workspace, so it works
+    /// inside a workspace update (the list's actions run in one).
+    current_project: Rc<dyn Fn(&App) -> Option<PathBuf>>,
     stale: bool,
     previous: Option<BufferId>,
     scroll: UniformListScrollHandle,
@@ -90,11 +93,8 @@ impl BufferListView {
         }) {
             subscriptions.push(subscription);
         }
-        let (listing, window_ids) = build_listing(
-            model.read(cx).state(),
-            current_project(workspace.as_ref(), cx),
-            cx,
-        );
+        let current_project = project_root_of(workspace.as_ref(), cx);
+        let (listing, window_ids) = build_listing(model.read(cx).state(), current_project(cx), cx);
         let refresh = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(VISITED_REFRESH).await;
@@ -114,7 +114,7 @@ impl BufferListView {
             listing,
             window_ids,
             here: None,
-            workspace,
+            current_project,
             stale: false,
             previous: None,
             scroll: UniformListScrollHandle::new(),
@@ -234,12 +234,14 @@ impl BufferListView {
     fn rebuild(&mut self, cx: &mut Context<Self>) {
         self.stale = false;
         self.rebuilds += 1;
-        (self.listing, self.window_ids) = build_listing(
-            self.model.read(cx).state(),
-            current_project(self.workspace.as_ref(), cx),
-            cx,
-        );
+        (self.listing, self.window_ids) =
+            build_listing(self.model.read(cx).state(), self.current_project(cx), cx);
         cx.notify();
+    }
+
+    /// The root of the current project, whose group the list shows first.
+    pub(crate) fn current_project(&self, cx: &App) -> Option<PathBuf> {
+        (self.current_project)(cx)
     }
 
     /// The buffer on the cursor's line, `None` on a group line.
@@ -301,8 +303,7 @@ impl BufferListView {
             Some(Line::Group { key, .. }) => {
                 let mut state = self.model.read(cx).state().clone();
                 state.folds.clear();
-                let (unfolded, _) =
-                    build_listing(&state, current_project(self.workspace.as_ref(), cx), cx);
+                let (unfolded, _) = build_listing(&state, self.current_project(cx), cx);
                 group_rows(&unfolded, key)
             }
             None => Vec::new(),
@@ -480,12 +481,21 @@ fn row_input(row: &BufferRow, windows: &[WindowId], worktrees: &[TaskWorktree]) 
     input
 }
 
-/// The root of the first visible worktree of the project of `workspace`.
-fn current_project(workspace: Option<&WeakEntity<Workspace>>, cx: &App) -> Option<PathBuf> {
-    let workspace = workspace?.upgrade()?;
-    let project = workspace.read(cx).project().clone();
-    let worktree = project.read(cx).visible_worktrees(cx).next()?;
-    Some(worktree.read(cx).abs_path().to_path_buf())
+/// Reads the root of the first visible worktree of the project of `workspace`. The workspace is
+/// read once, here; the returned function reads only the project.
+fn project_root_of(
+    workspace: Option<&WeakEntity<Workspace>>,
+    cx: &App,
+) -> Rc<dyn Fn(&App) -> Option<PathBuf>> {
+    let Some(workspace) = workspace.and_then(|workspace| workspace.upgrade()) else {
+        return Rc::new(|_: &App| None);
+    };
+    let project = workspace.read(cx).project().downgrade();
+    Rc::new(move |cx: &App| {
+        let project = project.upgrade()?;
+        let worktree = project.read(cx).visible_worktrees(cx).next()?;
+        Some(worktree.read(cx).abs_path().to_path_buf())
+    })
 }
 
 fn build_listing(
@@ -526,13 +536,18 @@ fn group_rows(listing: &Listing, key: &GroupKey) -> Vec<BufferId> {
         .collect()
 }
 
-/// Every live buffer in the order the list shows them with no folds and no filters.
-pub(crate) fn rows_in_list_order(state: &ListState, cx: &App) -> Vec<BufferId> {
+/// Every live buffer in the order the list shows them with no folds and no filters, the group
+/// of the project at `current` first.
+pub(crate) fn rows_in_list_order(
+    state: &ListState,
+    current: Option<PathBuf>,
+    cx: &App,
+) -> Vec<BufferId> {
     let state = ListState {
         sort: state.sort,
         ..ListState::default()
     };
-    build_listing(&state, None, cx)
+    build_listing(&state, current, cx)
         .0
         .lines
         .iter()

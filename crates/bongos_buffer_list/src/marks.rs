@@ -7,6 +7,7 @@
 //! or its buffer is gone; a cancelled or failed one stays. One run at a time.
 
 use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
 
 use anyhow::{Context as _, Result};
@@ -46,10 +47,12 @@ struct Plan {
 }
 
 /// Runs the marks of `model`, asking in `window` of `workspace`. Returns the run, or `None` when
-/// nothing runs (no marks, or a run is under way; both are echoed).
+/// nothing runs (no marks, or a run is under way; both are echoed). `current` is the root of the
+/// list's current project, so the marks run in the order the list shows them.
 pub(crate) fn execute(
     model: &Entity<BufferListModel>,
     workspace: &Entity<Workspace>,
+    current: Option<PathBuf>,
     focus: FocusHandle,
     window: &mut Window,
     cx: &mut App,
@@ -65,7 +68,7 @@ pub(crate) fn execute(
         bongos_minibuffer::message(window, cx, NO_MARKS);
         return None;
     }
-    let order = rows_in_list_order(&state, cx);
+    let order = rows_in_list_order(&state, current, cx);
     let list = list_buffer_id(cx);
     let marked = |wanted: Mark| -> Vec<BufferId> {
         order
