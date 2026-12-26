@@ -563,11 +563,16 @@ pub fn show_approval_key(approver: String, cx: &App) -> Task<Result<String, KeyS
 
 /// `project: confirm pairing`, once the person said yes: signs `request` with this machine's key
 /// for its approver (made when missing) and returns the response line
-/// (see [`crate::pairing::confirm_request`]).
+/// (see [`crate::pairing::confirm_request`]). A refused `person` signs nothing: the "Yes" of the
+/// modal before it is a keystroke agent input can send too.
 pub fn confirm_pairing(
+    person: &PersonAtKeyboard,
     request: ApprovalStatement,
     cx: &App,
 ) -> Task<Result<String, crate::pairing::ConfirmError>> {
+    if person.is_refused() {
+        return Task::ready(Err(crate::pairing::ConfirmError::NotAPerson));
+    }
     let Some(keys) = keys_of_window(cx) else {
         return Task::ready(Err(crate::pairing::ConfirmError::KeyStore(
             KeyStoreError::Unavailable("this process has no approval key store".into()),

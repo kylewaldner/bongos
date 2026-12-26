@@ -563,3 +563,40 @@ fn no_key_on_the_confirming_machine_signs_nothing() {
         Err(ChangeConfirmError::KeyChanged)
     );
 }
+
+#[gpui::test]
+async fn a_refused_marker_signs_no_protected_change_in_a_window(cx: &mut gpui::TestAppContext) {
+    let store = Arc::new(FakeKeyStore::new());
+    let key = block_on(store.create(PERSON)).unwrap();
+    let approvals = tempfile::TempDir::new().unwrap();
+    let shared: crate::window::SharedKeyStore = store.clone();
+    cx.update(|cx| {
+        crate::window::window_signer(shared, approvals.path().to_path_buf(), cx);
+    });
+    let confirm = |marker: bongos_work_model::PersonAtKeyboard, cx: &mut gpui::TestAppContext| {
+        let key_id = key.key_id().to_string();
+        cx.update(move |cx| {
+            crate::change_pairing::window_confirm_change(
+                &marker,
+                request("nonce-1"),
+                PERSON.to_string(),
+                key_id,
+                cx,
+            )
+        })
+    };
+
+    let refused = confirm(
+        bongos_work_model::PersonAtKeyboard::for_test_refused(),
+        cx,
+    )
+    .await;
+    assert_eq!(refused, Err(ChangeConfirmError::NotAPerson));
+
+    // The same window and key sign for a marker that is not refused.
+    let line = confirm(bongos_work_model::PersonAtKeyboard::for_test(), cx)
+        .await
+        .unwrap();
+    assert!(ChangePairingResponse::parse(&line).is_ok(), "{line}");
+    assert_eq!(store.created(), 1, "only the test's own key exists");
+}
