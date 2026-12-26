@@ -50,17 +50,38 @@ use std::collections::{BTreeMap, BTreeSet};
 use bongos_forge::{CallOptions, Forge, JobInfo, RepoRef, RunInfo};
 use bongos_hosted_model::dispatch::WorkClass;
 use bongos_hosted_model::fan::{
-    self, FAN_FILE, Failure, FanRequest, FanResult, IndexState, Requested, branch_job_name,
-    branch_ref, evidence_key, evidence_record, head_ref, ref_prefix, request_record, result_record,
-    round_run_name,
+    self, FAN_FILE, Failure, FanRequest, FanResult, FileReport, IndexState, Requested,
+    branch_job_name, branch_ref, evidence_key, evidence_record, file_key, file_record, head_ref,
+    ref_prefix, request_record, result_record, round_run_name,
 };
 use bongos_hosted_model::note::{EndClass, HostedRun};
 use bongos_hosted_model::{FanSettings, HostedSettings, WaitPolicy};
 use bongos_project_repo_model::authority::RecordKey;
+use bongos_workflow_model::branch_files::FILES_PER_NODE_MAX;
 use serde_json::Value;
 
 use crate::dispatch::{PassWrite, RUNS_LIMIT, Records};
 use crate::progress::cancel_name;
+
+/// The file records of `index` in `round` that may exist: one per file its node declares when
+/// the request is known, else every slot a node may have.
+pub(crate) fn file_records(
+    id: &str,
+    index: u32,
+    round: u32,
+    request: Option<&FanRequest>,
+) -> Vec<RecordKey> {
+    let slots = request
+        .and_then(|request| {
+            let (node, _) = request.index_node(index as usize)?;
+            Some(request.files.get(node).map_or(0, Vec::len))
+        })
+        .unwrap_or(FILES_PER_NODE_MAX)
+        .min(FILES_PER_NODE_MAX);
+    (0..slots as u8)
+        .map(|slot| file_record(id, index, round, slot))
+        .collect()
+}
 
 /// The failure reason of a branch whose run a cancel record named.
 pub const CANCELLED: &str = "Cancelled";
@@ -160,6 +181,13 @@ pub struct BranchKey {
     pub index: u32,
 }
 
+/// One declared file of a finished branch: its report and the body of the record it names.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FinishedFile {
+    pub report: FileReport,
+    pub body: Option<String>,
+}
+
 /// What a poll learned about one branch.
 #[derive(Clone, Debug, PartialEq)]
 pub enum News {
@@ -173,6 +201,9 @@ pub enum News {
         elapsed_ms: u64,
         /// The evidence record its result names, as the branch job wrote it in its round.
         bundle: Option<String>,
+        /// The declared files its result reports, in slot order, each with the record body its
+        /// round's job wrote (none for a report that names no record, as a missing file's).
+        files: Vec<FinishedFile>,
     },
     /// The branch job could not run it, or it was lost past its retries, or a driver before
     /// this one took it local; the starting job runs it itself.
@@ -1159,27 +1190,9 @@ impl<'a> Driver<'a> {
                 class: None,
             });
         }
-        let bundle = match &result.evidence {
-            None => None,
-            // A name other than its round's record is never read, and its round's record may
-            // never come: the round is lost, as when the record it names is missing.
-            Some(named) if *named != evidence_key(&key.request, key.index, round) => {
-                return Acted::EvidenceMissing(format!(
-                    "request {} index {}: the result names the evidence {named}, not its round \
-                     {round} record",
-                    key.request, key.index
-                ));
-            }
-            Some(named) => match self.evidence(key, round, named) {
-                Ok(Some(bundle)) => Some(bundle),
-                Ok(None) => {
-                    return Acted::EvidenceMissing(format!(
-                        "request {} index {}: the evidence {named} its result names is missing",
-                        key.request, key.index
-                    ));
-                }
-                Err(problem) => return Acted::Problem(problem),
-            },
+        let (bundle, files) = match self.reports(key, round, &result) {
+            Ok(read) => read,
+            Err(acted) => return *acted,
         };
         if let Some(ref_name) = &result.branch_ref {
             if *ref_name != branch_ref(&key.request, key.index, round) {
@@ -1209,22 +1222,93 @@ impl<'a> Driver<'a> {
             cost_usd: result.cost_usd,
             elapsed_ms: result.elapsed_ms,
             bundle,
+            files,
         })
     }
 
-    /// The evidence record `named` of `round`, as the result of `key` in that round names it
-    /// (the caller checked it is that round's); only that round's record is ever read, so a lost
-    /// round's partial evidence is not. `None` when the record is not there.
-    fn evidence(&self, key: &BranchKey, round: u32, named: &str) -> Result<Option<String>, String> {
+    /// The evidence record and the file records `result` of `key` names in `round`, all read in
+    /// one call. Every name is checked before anything is read: a name other than its round's
+    /// record (or a slot past [`FILES_PER_NODE_MAX`]) is never read, and its round's record may
+    /// never come, so the round is lost, as when a record it names is missing. Only that round's
+    /// records are ever read, so a lost round's partial records are not. A read that failed is a
+    /// problem, retried at the next poll.
+    fn reports(
+        &self,
+        key: &BranchKey,
+        round: u32,
+        result: &FanResult,
+    ) -> Result<(Option<String>, Vec<FinishedFile>), Box<Acted>> {
         let (id, index) = (&key.request, key.index);
-        let record = evidence_record(id, index, round);
-        let records = self
-            .store
-            .read_fresh(std::slice::from_ref(&record))
-            .map_err(|error| {
-                format!("request {id} index {index}: the evidence {named} was not read: {error}")
-            })?;
-        Ok(records.get(&record).map(|stored| stored.body.clone()))
+        let lost = |what: String| {
+            Box::new(Acted::EvidenceMissing(format!(
+                "request {id} index {index}: {what}"
+            )))
+        };
+        if let Some(named) = &result.evidence
+            && *named != evidence_key(id, index, round)
+        {
+            return Err(lost(format!(
+                "the result names the evidence {named}, not its round {round} record"
+            )));
+        }
+        for file in &result.files {
+            if usize::from(file.slot) >= FILES_PER_NODE_MAX {
+                return Err(lost(format!(
+                    "the result reports the file slot {}, past the {FILES_PER_NODE_MAX} a node has",
+                    file.slot
+                )));
+            }
+            if let Some(named) = &file.record
+                && *named != file_key(id, index, round, file.slot)
+            {
+                return Err(lost(format!(
+                    "the result names the file record {named}, not its round {round} slot {} \
+                     record",
+                    file.slot
+                )));
+            }
+        }
+        let mut wanted: Vec<RecordKey> = Vec::new();
+        if result.evidence.is_some() {
+            wanted.push(evidence_record(id, index, round));
+        }
+        for file in result.files.iter().filter(|file| file.record.is_some()) {
+            let record = file_record(id, index, round, file.slot);
+            if !wanted.contains(&record) {
+                wanted.push(record);
+            }
+        }
+        let stored = if wanted.is_empty() {
+            Records::default()
+        } else {
+            self.store.read_fresh(&wanted).map_err(|error| {
+                Box::new(Acted::Problem(format!(
+                    "request {id} index {index}: its round {round} records were not read: {error}"
+                )))
+            })?
+        };
+        if let Some(missing) = wanted.iter().find(|record| !stored.contains_key(*record)) {
+            return Err(lost(format!(
+                "the record {missing:?} its result names is missing"
+            )));
+        }
+        let bundle = result
+            .evidence
+            .is_some()
+            .then(|| stored[&evidence_record(id, index, round)].body.clone());
+        let files = result
+            .files
+            .iter()
+            .map(|file| FinishedFile {
+                report: file.clone(),
+                body: file.record.is_some().then(|| {
+                    stored[&file_record(id, index, round, file.slot)]
+                        .body
+                        .clone()
+                }),
+            })
+            .collect();
+        Ok((bundle, files))
     }
 
     /// The losses and waits of `request`: what to swap in, and the news that stand once it is.
@@ -1371,6 +1455,7 @@ impl<'a> Driver<'a> {
                     cost_usd: 0.0,
                     elapsed_ms: 0,
                     bundle: None,
+                    files: Vec::new(),
                 });
             } else if rounds_of(request, index) <= self.settings.retries {
                 match fan::retry(&next, index) {
@@ -1511,7 +1596,7 @@ impl<'a> Driver<'a> {
             .iter()
             .map(|(_, round)| *round)
             .fold(rounds, u32::max);
-        match self.delete_records(id, count, rounds) {
+        match self.delete_records(id, count, rounds, request.as_ref()) {
             Ok(()) => {
                 if problems.is_empty() {
                     self.ended.remove(id);
@@ -1614,11 +1699,20 @@ impl<'a> Driver<'a> {
     /// Deletes the results of the `count` indexes of `id` and their evidence records of rounds 1
     /// to `rounds`, then its request; results and evidence are deleted whether or not the
     /// request is still there.
-    fn delete_records(&self, id: &str, count: u32, rounds: u32) -> Result<(), String> {
+    fn delete_records(
+        &self,
+        id: &str,
+        count: u32,
+        rounds: u32,
+        request: Option<&FanRequest>,
+    ) -> Result<(), String> {
         let key = request_record(id);
         let mut keys: Vec<RecordKey> = (0..count).map(|index| result_record(id, index)).collect();
         for index in 0..count {
-            keys.extend((1..=rounds).map(|round| evidence_record(id, index, round)));
+            for round in 1..=rounds {
+                keys.push(evidence_record(id, index, round));
+                keys.extend(file_records(id, index, round, request));
+            }
         }
         keys.push(key.clone());
         let records = self
