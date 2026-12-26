@@ -3024,9 +3024,9 @@
     // Whether a spread fan-out may name side nodes (`fan_out.beside`) that run beside its
     // branches. On by default.
     "fan_beside": true,
-    // Whether a node may declare `files`, the files it collects from a fan-out's branches. Off
-    // by default.
-    "branch_files": false,
+    // Whether a node may declare `files`, the files it collects from a fan-out's branches. On by
+    // default.
+    "branch_files": true,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
     "run_max_cost_usd": null,
