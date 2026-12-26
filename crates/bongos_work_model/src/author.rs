@@ -176,6 +176,59 @@ impl AgentInput {
     pub fn active() -> bool {
         AGENT_INPUT_DEPTH.with(|depth| depth.get() > 0)
     }
+
+    /// Marks `window` agent-driven: from now until the platform delivers the person's next key
+    /// or mouse press to it, every [`PersonAtKeyboard::from_action`] in that window is refused,
+    /// whenever it runs. This covers effects that escape [`AgentInput::scope`] by running later
+    /// in a spawned task (a picker confirming once its matching ends). Records the window's
+    /// [`gpui::Window::platform_input_count`], which only the platform raises, and drops the
+    /// marks of closed windows.
+    ///
+    /// The count is raised only for platform key-down and mouse-down events. Text an input
+    /// method commits (Wayland's text-input-v3, for one) reaches the window through its input
+    /// handler instead, so a person typing only through an input method leaves the mark set.
+    /// That is accepted: a mark that stays set only refuses person proof (the person's next
+    /// key or mouse press ends it), it never grants any.
+    #[cfg(feature = "gpui")]
+    pub fn mark(window: &gpui::Window, cx: &mut gpui::App) {
+        let open: std::collections::HashSet<gpui::WindowId> = cx
+            .windows()
+            .iter()
+            .map(|handle| handle.window_id())
+            .collect();
+        let marks = cx.default_global::<AgentDrivenWindows>();
+        marks.0.retain(|id, _| open.contains(id));
+        marks.0.insert(
+            window.window_handle().window_id(),
+            window.platform_input_count(),
+        );
+    }
+
+    /// Whether `window` is still agent-driven: marked, and no key or mouse press came from the
+    /// platform since.
+    #[cfg(feature = "gpui")]
+    pub fn drives(window: &gpui::Window, cx: &gpui::App) -> bool {
+        cx.try_global::<AgentDrivenWindows>()
+            .and_then(|marks| marks.0.get(&window.window_handle().window_id()))
+            .is_some_and(|count| *count == window.platform_input_count())
+    }
+}
+
+/// The windows agent input marked, each with its platform input count when it was marked (see
+/// [`AgentInput::mark`]). A window is agent-driven while its count has not moved.
+#[cfg(feature = "gpui")]
+#[derive(Default)]
+pub struct AgentDrivenWindows(std::collections::HashMap<gpui::WindowId, u64>);
+
+#[cfg(feature = "gpui")]
+impl gpui::Global for AgentDrivenWindows {}
+
+#[cfg(feature = "gpui")]
+impl AgentDrivenWindows {
+    /// Whether `window` has a mark, current or not.
+    pub fn contains(&self, window: gpui::WindowId) -> bool {
+        self.0.contains_key(&window)
+    }
 }
 
 /// Ends one [`AgentInput::scope`] when dropped, also when a panic unwinds through it. It is not
@@ -214,10 +267,14 @@ impl PersonAtKeyboard {
         }
     }
 
-    /// Called by UI action handlers, which have a window to pass.
+    /// Called by UI action handlers, which have a window to pass. Refused while agent input runs
+    /// on this thread or while `window` is agent-driven (see [`AgentInput::mark`]).
     #[cfg(feature = "gpui")]
-    pub fn from_action(_window: &gpui::Window, _cx: &gpui::App) -> Self {
-        Self::on_this_thread()
+    pub fn from_action(window: &gpui::Window, cx: &gpui::App) -> Self {
+        let marker = Self::on_this_thread();
+        Self {
+            refused: marker.refused || AgentInput::drives(window, cx),
+        }
     }
 
     /// Called by headless commands, which have a person's verified proof instead of a window.

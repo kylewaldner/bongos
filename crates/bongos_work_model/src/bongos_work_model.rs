@@ -32,6 +32,8 @@ pub use artifacts::{
     ProjectSessionContext, SessionContext, SharedArtifact, project_session_context,
     session_context, session_context_in_tree, session_context_of, shared_artifacts,
 };
+#[cfg(feature = "gpui")]
+pub use author::AgentDrivenWindows;
 pub use author::{AgentInput, AgentInputGuard, Author, AuthorKind, PersonAtKeyboard};
 pub use error::{Error, ErrorKind, Result};
 pub use io::{
