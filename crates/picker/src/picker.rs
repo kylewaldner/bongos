@@ -1278,13 +1278,13 @@ impl<D: PickerDelegate> Picker<D> {
             }))
             // As of this writing, GPUI intercepts `ctrl-[mouse-event]`s on macOS
             // and produces right mouse button events. This matches platforms norms
-            // but means that UIs which depend on holding ctrl down (such as the tab
-            // switcher) can't be clicked on. Hence, this handler.
+            // but means that UIs which depend on holding ctrl down (such as a
+            // buffer switcher) can't be clicked on. Hence, this handler.
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseUpEvent, window, cx| {
                     // We specifically want to use the platform key here, as
-                    // ctrl will already be held down for the tab switcher.
+                    // ctrl will already be held down for such UIs.
                     this.handle_click(ix, event.modifiers.platform, window, cx)
                 }),
             )

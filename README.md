@@ -3209,14 +3209,14 @@ Emacs, and a goto stack lets you go back to where you were after a jump. Under t
 ## Minibuffer
 
 As in Emacs, prompts open in a one-line strip at the bottom of the window, below the status bar,
-instead of a centered modal: M-x (the command palette), the file finder, the tab switcher, the
+instead of a centered modal: M-x (the command palette), the file finder,
 Work prompts and questions, messages (the echo area) and the hint that lists what keys can follow a
 prefix. It is on by default. The matches show in a list above the strip and focus returns where
 it was when the prompt ends. The list rises above the status bar, and the strip line shows the
 match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path", "buffer_list_filter", "buffer_list_choose"]`. Remove a name
+`["command_palette", "file_finder", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path", "buffer_list_filter", "buffer_list_choose"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json

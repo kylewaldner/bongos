@@ -426,7 +426,6 @@ fn no_bongos_crate_uses_the_dock_api_in_its_tests() {
 
 /// Sources of Zed's crates moved off the dock API: whole crates end in `/`.
 const MOVED_OFF_DOCKS: &[&str] = &[
-    "crates/tab_switcher/",
     "crates/settings_ui/",
     "crates/git_ui/",
     "crates/agent_ui/src/agent_ui.rs",
@@ -460,7 +459,7 @@ fn workspace_dock_api_uses(text: &str) -> Vec<&'static str> {
     .collect()
 }
 
-/// The tab switcher, the settings, git, agent and edit-prediction sources name no dock API: they
+/// The settings, git, agent and edit-prediction sources name no dock API: they
 /// reach panes through the center group and surfaces through `workspace::buffers`.
 #[test]
 fn moved_zed_crates_name_no_dock_api() {
