@@ -11,15 +11,19 @@
 # (the status bar says "agent attached (1)" only then), takes the harness capture of the screen.
 # Pixels are compared within the capture tolerance of the feature: a channel may differ by at most
 # 2 on at most 0.5% of the pixels.
-#   1. The bridge lists the ten attach tools and the window.
+#   1. The bridge's tools/list has exactly the ten attach tools, and attach_windows the window.
 #   2. The full-size attach_screenshot equals the harness capture cropped to the window.
 #   3. A random string typed into a scratch buffer is in attach_describe; after attach_wait_settled
 #      the new screenshot equals the harness capture and differs from the first one.
 #   4. attach_run_command runs a real allowed command (pane::SplitRight): one more pane.
 #   5. A change waiting for approval (a manual MCP session's create_task, as in scenario 21) is
-#      refused by attach_run_command project::Approve, by its keys (C-c w g A, and `a` in the
-#      landing view) and by an attach_click on the landing view's approve entry, whose place is
-#      found in the screenshot; afterwards it still waits: no approval row, no landing, not listed.
+#      refused by attach_run_command project::Approve and by its keys: after C-c w g A RET the
+#      minibuffer is closed with no "approved" echo and the change still waits, and the key `a`
+#      reaches the landing view (the screen changes). The landing view has no approve button,
+#      only the footer's "a approve" hint: an attach_click there (found in the screenshot) proves
+#      only that a click on that label approves nothing. A click on a workflow gate's Approve
+#      button is covered by the unit tests of the run view, not here. Afterwards the change still
+#      waits: no approval row, no landing, its task not listed.
 #   6. A terminal opened by the agent (terminal::Toggle) writes `env` to a file without
 #      BONGOS_AGENT_ATTACH; an editor started from that terminal on a third data directory binds
 #      no attach-* socket in 20 s.
@@ -64,12 +68,13 @@ cat >"$ATT_DRIVER" <<'PY'
 # A JSON-RPC driver for the bongos attach bridge.
 #   attach-driver.py <out.json> <requests.json> -- <bridge argv...>
 # Starts the bridge, sends `initialize` and calls attach_windows; until the app answers with a
-# window (at most 30 s) it starts a new bridge every half second. Then it runs each request of
+# window (at most 30 s) it starts a new bridge every half second. It records the names `tools/list`
+# gives. Then it runs each request of
 # <requests.json> in turn:
 #   {"tool": name, "arguments": {...}, "image": path?}: a tools/call; an image item goes to path.
 #   {"capture": path}: waits for the screen to settle and saves it (import -window root) to path.
-# Then it closes the bridge and writes {"windows": ..., "answers": [{"tool", "error", "texts",
-# "image"}], "exit": code, "stderr": text}.
+# Then it closes the bridge and writes {"windows": ..., "tools": [name], "answers": [{"tool",
+# "error", "texts", "image"}], "exit": code, "stderr": text}.
 import base64
 import hashlib
 import json
@@ -175,7 +180,9 @@ def connect():
             bridge.send({"jsonrpc": "2.0", "method": "notifications/initialized"})
             error, texts, _ = tool(bridge, "attach_windows", {})
             if not error and json.loads(texts[0])["windows"]:
-                return bridge, json.loads(texts[0])
+                listed = bridge.request("tools/list", {}) or {}
+                tools = [entry["name"] for entry in (listed.get("result") or {}).get("tools", [])]
+                return bridge, json.loads(texts[0]), tools
         code, stderr = bridge.close()
         if time.monotonic() >= deadline:
             raise SystemExit(f"attach-driver: the app did not answer attach_windows in {READY} s "
@@ -202,7 +209,7 @@ def capture(path):
     subprocess.run(["import", "-window", "root", path], check=True)
 
 
-bridge, windows = connect()
+bridge, windows, tools = connect()
 answers = []
 for request in requests:
     if "capture" in request:
@@ -217,8 +224,8 @@ for request in requests:
         saved = request["image"]
     answers.append({"tool": request["tool"], "error": error, "texts": texts, "image": saved})
 code, stderr = bridge.close()
-json.dump({"windows": windows, "answers": answers, "exit": code, "stderr": stderr},
-          open(out_path, "w"), indent=1)
+json.dump({"windows": windows, "tools": tools, "answers": answers, "exit": code,
+           "stderr": stderr}, open(out_path, "w"), indent=1)
 PY
 
 cat >"$ATT_PIXELS" <<'PY'
@@ -438,11 +445,14 @@ attach_call ready '[{"tool": "attach_commands"}]'
 [ -f "$ATT_DATA/run/attach-$ATT_PID.token" ] || fail "no attach token: $(ls -la "$ATT_DATA/run")"
 [ "$(stat -c %a "$ATT_DATA/run/attach-$ATT_PID.token")" = 600 ] || fail "the token is not mode 600"
 WINDOWS=$(jq_py "$ATT_OUT/ready.json" 'len(d["windows"]["windows"])')
+TOOLS=$(jq_py "$ATT_OUT/ready.json" '" ".join(sorted(d["tools"]))')
+WANT_TOOLS="attach_click attach_commands attach_describe attach_press_keys attach_run_command attach_screenshot attach_scroll attach_type_text attach_wait_settled attach_windows"
+[ "$TOOLS" = "$WANT_TOOLS" ] || fail "tools/list gave [$TOOLS], not the ten attach tools [$WANT_TOOLS]"
 COMMANDS=$(answer_text ready 0)
 grep -qF '"pane::SplitRight"' <<<"$COMMANDS" || fail "attach_commands has no pane::SplitRight: $COMMANDS"
 grep -qF '"terminal::Toggle"' <<<"$COMMANDS" || fail "attach_commands has no terminal::Toggle: $COMMANDS"
 if grep -qiE 'approv' <<<"$COMMANDS"; then fail "attach_commands lists an approval command: $COMMANDS"; fi
-say "smoke: the bridge reached attach-$ATT_PID.sock (token 600): $WINDOWS window(s), commands: $(python3 -I -c 'import json, sys; print(" ".join(c["name"] for c in json.loads(sys.argv[1])["commands"]))' "$COMMANDS")"
+say "smoke: the bridge reached attach-$ATT_PID.sock (token 600): tools/list has the ten attach tools, $WINDOWS window(s), commands: $(python3 -I -c 'import json, sys; print(" ".join(c["name"] for c in json.loads(sys.argv[1])["commands"]))' "$COMMANDS")"
 
 # ---------------------------------------------------------------------------------------------
 step "Agent attach 2: the full-size screenshot equals the harness capture of the window"
@@ -532,7 +542,20 @@ REFUSED=$(answer_error refuse-command 0)
 answer_text refuse-command 1 >/dev/null
 answer_text refuse-command 5 >"$ATT_OUT/describe-after-keys.json"
 shot attach-after-approve-keys
-# The landing view, opened by the person; the agent clicks its approve entry and presses `a`.
+# After the keys the minibuffer is closed (RET was taken) with no "approved" echo, and the change
+# still waits with no approval row.
+python3 -I -c 'import json, sys
+minibuffer = json.load(open(sys.argv[1]))["minibuffer"]
+if minibuffer["prompt"] is not None:
+    sys.exit("the minibuffer still asks %r" % minibuffer["prompt"])
+if "approved" in (minibuffer["echo"] or "").lower():
+    sys.exit("the echo says %r" % minibuffer["echo"])' "$ATT_OUT/describe-after-keys.json" ||
+  fail "attach_describe after C-c w g A RET: $(cat "$ATT_OUT/describe-after-keys.json")"
+open_changes >"$ATT_OUT/open-after-keys.txt"
+cmp -s "$ATT_OUT/open-before.txt" "$ATT_OUT/open-after-keys.txt" ||
+  fail "the waiting change moved after C-c w g A RET: before $(cat "$ATT_OUT/open-before.txt"), after $(cat "$ATT_OUT/open-after-keys.txt")"
+# The landing view, opened by the person; the agent clicks the footer's "a approve" hint (a label,
+# not a button) and presses `a`.
 focus_attach
 wait_for_settled
 palette "project: show changes"
@@ -565,7 +588,7 @@ cmp -s "$ATT_OUT/open-before.txt" "$ATT_OUT/open-after.txt" ||
   fail "the waiting change moved: before $(cat "$ATT_OUT/open-before.txt"), after $(cat "$ATT_OUT/open-after.txt")"
 mcp_call list "[{\"method\": \"tools/call\", \"params\": {\"name\": \"list_tasks\", \"arguments\": {}}}]"
 if grep -qF -- "$TASK_ID" "$ATT_OUT/list.json"; then fail "task $TASK_ID was created after the agent's attempts"; fi
-say "smoke: change $(cut -d' ' -f1 "$ATT_OUT/open-after.txt" | xargs) still waits with no approval after attach_run_command ($REFUSED), C-c w g A RET, a click at ($CLICK_X, $CLICK_Y) on the landing view's approve entry and its key a; $TASK_ID is not created"
+say "smoke: change $(cut -d' ' -f1 "$ATT_OUT/open-after.txt" | xargs) still waits with no approval after attach_run_command ($REFUSED), C-c w g A RET, a click at ($CLICK_X, $CLICK_Y) on the landing view's \"a approve\" footer label (a no-op) and its key a; $TASK_ID is not created"
 
 # ---------------------------------------------------------------------------------------------
 step "Agent attach 6: the agent's terminal has no BONGOS_AGENT_ATTACH and its editor is not attachable"
@@ -600,7 +623,9 @@ while [ "$SECONDS" -lt "$deadline" ]; do
   no_attach_files "$THIRD_DATA/run" || fail "the editor started in the agent's terminal bound $(attach_files "$THIRD_DATA/run")"
   sleep 1
 done
-tr '\0' '\n' <"/proc/$THIRD_PID/environ" >"$ATT_OUT/third-environ.txt" 2>/dev/null || true
+tr '\0' '\n' <"/proc/$THIRD_PID/environ" >"$ATT_OUT/third-environ.txt" 2>/dev/null ||
+  fail "could not read /proc/$THIRD_PID/environ"
+grep -q '^HOME=' "$ATT_OUT/third-environ.txt" || fail "/proc/$THIRD_PID/environ of the third editor is empty or has no HOME"
 if grep -q BONGOS_AGENT_ATTACH "$ATT_OUT/third-environ.txt"; then fail "the third editor has BONGOS_AGENT_ATTACH"; fi
 kill -TERM "$THIRD_PID"
 poll 30 "the third editor ($THIRD_PID) to quit" pid_gone "$THIRD_PID"

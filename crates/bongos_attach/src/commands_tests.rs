@@ -174,7 +174,7 @@ async fn show_log_lists_typed_text_in_full_and_a_screenshot_as_window_and_size(
 }
 
 #[gpui::test]
-async fn the_commands_have_names_and_no_default_keys(cx: &mut TestAppContext) {
+async fn the_commands_have_names_and_emacs_keys_but_no_default_keys(cx: &mut TestAppContext) {
     use gpui::Action as _;
     assert_eq!(DetachAgents.name(), "attach::DetachAgents");
     assert_eq!(ShowSetup.name(), "attach::ShowSetup");
