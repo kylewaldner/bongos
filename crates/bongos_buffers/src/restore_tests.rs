@@ -1109,3 +1109,27 @@ async fn restored_terminal_row_with_no_restorer_is_kept_for_the_next_start(
     assert_eq!(report.kept.len(), 1, "{report:?}");
     assert!(world.rows().is_empty());
 }
+
+#[gpui::test]
+async fn an_updated_row_fact_schedules_no_restore_write(cx: &mut TestAppContext) {
+    let mut world = world(cx, Vec::new()).await;
+    world.restore().await;
+    let id = world.add_note(1, "text");
+    world.flush().await;
+    let pending = |world: &mut World| {
+        world
+            .cx
+            .update(|_, cx| cx.global::<RestoreState>().pending.is_some())
+    };
+    assert!(!pending(&mut world), "the flush left nothing scheduled");
+    world.cx.update(|_, cx| {
+        let registry = LiveBuffers::global(cx).expect("registry installed");
+        registry.update(cx, |_, cx| cx.emit(live::LiveBuffersEvent::Updated(id)));
+    });
+    assert!(!pending(&mut world), "an update writes nothing");
+    world.cx.update(|_, cx| {
+        let registry = LiveBuffers::global(cx).expect("registry installed");
+        registry.update(cx, |_, cx| cx.emit(live::LiveBuffersEvent::Changed(id)));
+    });
+    assert!(pending(&mut world), "a change does schedule a write");
+}

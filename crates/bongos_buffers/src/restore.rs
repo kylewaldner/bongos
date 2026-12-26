@@ -211,6 +211,11 @@ impl Global for RestoreState {}
 pub fn init(cx: &mut App) {
     cx.default_global::<RestoreState>();
     if let Some(subscription) = live::subscribe(cx, |event, cx| {
+        // A row fact that changed (title, dirty flag) leaves the hidden set as it is; scheduling
+        // a write for each would keep pushing the debounced write back.
+        if matches!(event, live::LiveBuffersEvent::Updated(_)) {
+            return;
+        }
         if let live::LiveBuffersEvent::Removed(id) = event
             && cx.has_global::<RestoreState>()
         {

@@ -1,6 +1,7 @@
 //! Core of the buffer system above the pure model: the mode registry, the live buffer registry
 //! and the surfaces it holds.
 
+pub mod activity;
 pub mod live;
 pub mod modes;
 pub mod quit;
