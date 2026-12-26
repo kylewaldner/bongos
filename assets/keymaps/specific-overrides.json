@@ -68,6 +68,14 @@
       "alt-o": "minibuffer::Actions",
     },
   },
+  // A session that picks several candidates (`multi_pick` on its view) marks the selected row with
+  // M-m; every other minibuffer keeps M-m as back-to-indentation.
+  {
+    "context": "Minibuffer > multi_pick > Editor",
+    "bindings": {
+      "alt-m": "minibuffer::ToggleMark",
+    },
+  },
   // The file finder keeps its `FileFinder` context in the strip; its split keys are for the
   // centered modal, so the strip gets the Emacs keys back (splits are on `alt-o`).
   {
