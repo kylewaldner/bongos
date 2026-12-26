@@ -1204,13 +1204,19 @@ fn under_wait_a_placement_failing_past_wait_minutes_keeps_waiting_and_tells_once
         world.advance(poll_seconds());
         waited += poll_seconds();
         let answer = seam.place(spread_spec(vec![json!("a")]));
-        assert!(matches!(answer, Placed::Wait(_)), "{answer:?} after {waited} s");
+        assert!(
+            matches!(answer, Placed::Wait(_)),
+            "{answer:?} after {waited} s"
+        );
         told.extend(seam.news());
         assert_eq!(long_count(&told), 0, "told too early, after {waited} s");
     }
     world.advance(wait - waited);
     let answer = seam.place(spread_spec(vec![json!("a")]));
-    assert!(matches!(answer, Placed::Wait(_)), "{answer:?} at wait_minutes");
+    assert!(
+        matches!(answer, Placed::Wait(_)),
+        "{answer:?} at wait_minutes"
+    );
     told.extend(seam.news());
     assert_eq!(long_count(&told), 1, "{told:?}");
 
@@ -1218,7 +1224,10 @@ fn under_wait_a_placement_failing_past_wait_minutes_keeps_waiting_and_tells_once
     for _ in 0..5 {
         world.advance(poll_seconds());
         let answer = seam.place(spread_spec(vec![json!("a")]));
-        assert!(matches!(answer, Placed::Wait(_)), "{answer:?} past wait_minutes");
+        assert!(
+            matches!(answer, Placed::Wait(_)),
+            "{answer:?} past wait_minutes"
+        );
         told.extend(seam.news());
     }
 
