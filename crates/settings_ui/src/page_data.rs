@@ -7255,16 +7255,19 @@ fn window_and_layout_page() -> SettingsPage {
                 description: "Show the project search button in the status bar.",
                 field: Box::new(SettingField {
                     organization_override: None,
-                    json_path: Some("search.button"),
+                    json_path: Some("status_bar.project_search_button"),
                     pick: |settings_content| {
-                        settings_content.editor.search.as_ref()?.button.as_ref()
+                        settings_content
+                            .status_bar
+                            .as_ref()?
+                            .project_search_button
+                            .as_ref()
                     },
                     write: |settings_content, value, _| {
                         settings_content
-                            .editor
-                            .search
+                            .status_bar
                             .get_or_insert_default()
-                            .button = value;
+                            .project_search_button = value;
                     },
                 }),
                 metadata: None,

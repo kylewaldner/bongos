@@ -5,6 +5,7 @@ mod extension;
 mod fallible_options;
 mod language;
 mod language_model;
+mod legacy;
 pub mod merge_from;
 mod project;
 mod serde_helper;
@@ -21,6 +22,7 @@ pub use extension::*;
 pub use fallible_options::*;
 pub use language::*;
 pub use language_model::*;
+pub use legacy::{fold_legacy_keys, fold_legacy_user_keys};
 pub use merge_from::MergeFrom as MergeFromTrait;
 pub use project::*;
 use serde::de::DeserializeOwned;
@@ -469,6 +471,8 @@ impl SettingsContent {
 pub trait RootUserSettings: Sized + DeserializeOwned {
     fn parse_json(json: &str) -> (Option<Self>, ParseStatus);
     fn parse_json_with_comments(json: &str) -> anyhow::Result<Self>;
+    /// Folds replaced keys into the keys that replace them (see [`fold_legacy_keys`]).
+    fn fold_legacy_keys(&mut self);
 }
 
 impl RootUserSettings for SettingsContent {
@@ -477,6 +481,9 @@ impl RootUserSettings for SettingsContent {
     }
     fn parse_json_with_comments(json: &str) -> anyhow::Result<Self> {
         parse_json_with_comments(json)
+    }
+    fn fold_legacy_keys(&mut self) {
+        fold_legacy_keys(self)
     }
 }
 // Explicit opt-in instead of blanket impl to avoid monomorphizing downstream. Just a hunch though.
@@ -487,6 +494,11 @@ impl RootUserSettings for Option<SettingsContent> {
     fn parse_json_with_comments(json: &str) -> anyhow::Result<Self> {
         parse_json_with_comments(json)
     }
+    fn fold_legacy_keys(&mut self) {
+        if let Some(content) = self {
+            fold_legacy_keys(content)
+        }
+    }
 }
 impl RootUserSettings for UserSettingsContent {
     fn parse_json(json: &str) -> (Option<Self>, ParseStatus) {
@@ -494,6 +506,9 @@ impl RootUserSettings for UserSettingsContent {
     }
     fn parse_json_with_comments(json: &str) -> anyhow::Result<Self> {
         parse_json_with_comments(json)
+    }
+    fn fold_legacy_keys(&mut self) {
+        fold_legacy_user_keys(self)
     }
 }
 

@@ -715,8 +715,6 @@
   "search_wrap": true,
   // Search options to enable by default when opening new project and buffer searches.
   "search": {
-    // Whether to show the project search button in the status bar.
-    "button": true,
     // Whether to only match on whole words.
     "whole_word": false,
     // Whether to match case sensitively.
@@ -1789,6 +1787,9 @@
     "line_endings_button": false,
     // Control when to show the active encoding in the status bar.
     "active_encoding_button": "non_utf8",
+    // Whether to show the project search button in the status bar. Hiding it keeps
+    // the project search command and its key.
+    "project_search_button": true,
   },
   // Settings specific to the terminal
   "terminal": {

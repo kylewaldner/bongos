@@ -494,6 +494,11 @@ pub struct StatusBarSettingsContent {
     ///
     /// Default: non_utf8
     pub active_encoding_button: Option<EncodingDisplayOptions>,
+    /// Whether to show the project search button in the status bar. Hiding it keeps the project search command and its key.
+    ///
+    /// Default: true
+    #[schemars(extend("x-label" = "Show project search button"))]
+    pub project_search_button: Option<bool>,
 }
 
 #[derive(
