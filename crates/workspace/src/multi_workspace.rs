@@ -18,7 +18,7 @@ use ui::prelude::*;
 use util::ResultExt;
 use util::path_list::PathList;
 
-use agent_settings::AgentSettings;
+use ai_settings::AiSettings;
 
 use crate::open_remote_project_with_existing_connection;
 use crate::{
@@ -115,9 +115,8 @@ impl MultiWorkspace {
         });
         let quit_subscription = cx.on_app_quit(Self::app_will_quit);
         let settings_subscription = cx.observe_global_in::<settings::SettingsStore>(window, {
-            let mut previous_multi_workspace_enabled = !DisableAiSettings::get_global(cx)
-                .disable_ai
-                && AgentSettings::get_global(cx).enabled;
+            let mut previous_multi_workspace_enabled =
+                !DisableAiSettings::get_global(cx).disable_ai && AiSettings::get_global(cx).enabled;
             move |this, _window, cx| {
                 let multi_workspace_enabled = this.multi_workspace_enabled(cx);
                 if previous_multi_workspace_enabled && !multi_workspace_enabled {
@@ -150,7 +149,7 @@ impl MultiWorkspace {
     }
 
     pub fn multi_workspace_enabled(&self, cx: &App) -> bool {
-        !DisableAiSettings::get_global(cx).disable_ai && AgentSettings::get_global(cx).enabled
+        !DisableAiSettings::get_global(cx).disable_ai && AiSettings::get_global(cx).enabled
     }
 
     /// Activates the next or previous workspace of this window in the order of

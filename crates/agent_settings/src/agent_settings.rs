@@ -1,5 +1,4 @@
 mod agent_profile;
-mod user_agents_md;
 
 use std::cmp::Ordering::{Equal, Greater, Less};
 use std::fmt;
@@ -21,7 +20,7 @@ use settings::{
 use util::ResultExt as _;
 
 pub use crate::agent_profile::*;
-pub use crate::user_agents_md::{UserAgentsMd, UserAgentsMdState, init as init_user_agents_md};
+pub use ai_settings::{UserAgentsMd, UserAgentsMdState, init_user_agents_md};
 
 pub const SUMMARIZE_THREAD_PROMPT: &str = include_str!("prompts/summarize_thread_prompt.txt");
 pub const SUMMARIZE_THREAD_DETAILED_PROMPT: &str =
