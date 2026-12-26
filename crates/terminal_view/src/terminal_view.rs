@@ -26,13 +26,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use settings::{SeedQuerySetting, Settings, SettingsStore, TerminalBell, TerminalBlink};
 use std::{
-    any::Any,
-    cmp,
-    ops::Range as StdRange,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
-    time::Duration,
+    any::Any, cmp, ops::Range as StdRange, path::PathBuf, rc::Rc, sync::Arc, time::Duration,
 };
 use task::TaskId;
 use terminal::{
