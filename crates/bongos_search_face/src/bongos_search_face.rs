@@ -5,17 +5,20 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use bongos_isearch::actions::{Backward, BackwardRegexp, Forward, ForwardRegexp};
-use bongos_isearch::seams::{Face, SearchRequest, face, set_interactive_face};
+use bongos_isearch::seams::{
+    Face, SearchRequest, carry_query, face, set_interactive_face, take_carried_query,
+};
 use bongos_isearch_model::{CaseMode, Direction as RequestDirection};
 use bongos_query_replace::actions::{QueryReplace, QueryReplaceRegexp};
 use bongos_query_replace::edits::merge_group;
-use editor::{Editor, SelectionEffects};
+use editor::{Editor, EditorSettings, SelectionEffects};
 use gpui::{Action, App, Entity, EntityId, Global, Subscription, WeakEntity, Window};
 use multi_buffer::ToOffset as _;
 use search::SearchOptions;
-use search::buffer_search::{BarState, BufferSearchBar};
+use search::buffer_search::{BarState, BufferSearchBar, Dismiss};
+use settings::{Settings as _, SettingsStore};
 use workspace::{
-    Workspace,
+    MultiWorkspace, Workspace,
     searchable::{Direction, FilteredSearchRange},
 };
 
@@ -25,6 +28,7 @@ mod face_tests;
 /// Installs the face and the starters that step an open bar.
 pub fn init(cx: &mut App) {
     set_interactive_face(Rc::new(open), cx);
+    observe_style_switch(cx);
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         register(workspace, |_: &Forward| (false, Direction::Next));
         register(workspace, |_: &Backward| (false, Direction::Prev));
@@ -32,6 +36,44 @@ pub fn init(cx: &mut App) {
         register(workspace, |_: &BackwardRegexp| (true, Direction::Prev));
         register_replace::<QueryReplace>(workspace, false);
         register_replace::<QueryReplaceRegexp>(workspace, true);
+    })
+    .detach();
+}
+
+/// A change of `search.style` dismisses every open bar and carries the query of one of them to
+/// the next search.
+fn observe_style_switch(cx: &mut App) {
+    let mut style = EditorSettings::get_global(cx).search.style;
+    cx.observe_global::<SettingsStore>(move |cx| {
+        let now = EditorSettings::get_global(cx).search.style;
+        if std::mem::replace(&mut style, now) == now {
+            return;
+        }
+        for window in cx.windows() {
+            let Some(handle) = window.downcast::<MultiWorkspace>() else {
+                continue;
+            };
+            handle
+                .update(cx, |multi, window, cx| {
+                    let workspaces: Vec<_> = multi.workspaces().cloned().collect();
+                    for workspace in workspaces {
+                        let panes = workspace.read(cx).panes().to_vec();
+                        for pane in panes {
+                            let bar = pane
+                                .read(cx)
+                                .toolbar()
+                                .read(cx)
+                                .item_of_type::<BufferSearchBar>();
+                            let Some(bar) = bar.filter(|bar| !bar.read(cx).is_dismissed()) else {
+                                continue;
+                            };
+                            carry_query(bar.read(cx).query(cx), cx);
+                            bar.update(cx, |bar, cx| bar.dismiss(&Dismiss, window, cx));
+                        }
+                    }
+                })
+                .ok();
+        }
     })
     .detach();
 }
@@ -169,6 +211,13 @@ fn open(editor: &Entity<Editor>, request: SearchRequest, window: &mut Window, cx
         Some(_) if within_region => String::new(),
         Some(replace) => replace.from.clone().unwrap_or_default(),
         None => seed,
+    };
+    // The carried query is spent by every start; it seeds only one without another seed.
+    let carried = take_carried_query(cx);
+    let seed = if seed.is_empty() {
+        carried.unwrap_or(seed)
+    } else {
+        seed
     };
     bar.update(cx, |bar, cx| {
         if within_region {
