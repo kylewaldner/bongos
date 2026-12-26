@@ -21,7 +21,7 @@ use gpui::{App, Context, WeakEntity, Window, actions};
 use workspace::Workspace;
 
 use crate::MINIBUFFER_NAME;
-use crate::output::{self, Destination, NO_TERMINAL, focused_capture, snapshot_all, toast};
+use crate::output::{self, Destination, focused_capture, snapshot_all, toast};
 
 actions!(
     terminal,
@@ -280,8 +280,9 @@ fn open_append<D>(
 
 /// Starts the history modal for the focused terminal.
 pub fn history(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
-    let Some(handle) = focused_capture(workspace, cx) else {
-        return toast(workspace, NO_TERMINAL.to_string(), cx);
+    let handle = match focused_capture(workspace, cx) {
+        Ok(handle) => handle,
+        Err(message) => return toast(workspace, message.to_string(), cx),
     };
     let snapshot = snapshot_all(&handle);
     if snapshot.records.is_empty() {

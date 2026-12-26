@@ -149,8 +149,8 @@ pub struct TerminalSettingsContent {
     ///
     /// Default: true
     pub shell_integration: Option<bool>,
-    /// The directory a terminal starts in when no project or file decides it.
-    /// Leave it unset to use this platform's home directory.
+    /// The start directory of `terminal: open at home` only. Leave it unset to use the `HOME`
+    /// directory of the main shell. It does not change `$HOME` in any shell.
     ///
     /// Default: null
     #[schemars(extend("x-kind" = "folder"))]

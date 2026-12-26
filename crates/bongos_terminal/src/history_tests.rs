@@ -23,7 +23,7 @@ use workspace::{AppState, MultiWorkspace, Workspace};
 use zed_actions::minibuffer;
 
 use super::*;
-use crate::output::{LastToast, NO_COMMANDS, NO_MARKS, SCRATCH_BASE_NAME};
+use crate::output::{LastToast, NO_BOUNDARIES, NO_COMMANDS, NO_MARKS, SCRATCH_BASE_NAME};
 
 fn start() -> LocalTime {
     FixedOffset::west_opt(5 * 3600)
@@ -89,6 +89,12 @@ struct Env {
 
 /// A window whose active pane holds a terminal view with a capture store on a fake clock.
 async fn open_window(cx: &mut TestAppContext) -> Env {
+    open_window_with(cx, true).await
+}
+
+/// As [`open_window`]; without `capture` the terminal has no capture store (shell integration
+/// off), and `Env::store` is a store the terminal does not feed.
+async fn open_window_with(cx: &mut TestAppContext, capture: bool) -> Env {
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
         theme_settings::init(theme::LoadThemes::JustBase, cx);
@@ -123,19 +129,27 @@ async fn open_window(cx: &mut TestAppContext) -> Env {
     let terminal = cx.update(|_, cx| {
         let clock = clock.clone();
         cx.new(|cx| {
-            terminal::TerminalBuilder::new_display_only(
+            let builder = terminal::TerminalBuilder::new_display_only(
                 Default::default(),
                 terminal::terminal_settings::AlternateScroll::On,
                 None,
                 0,
                 cx.background_executor(),
                 util::paths::PathStyle::local(),
-            )
-            .with_capture("nonce", clock)
-            .subscribe(cx)
+            );
+            if capture {
+                builder.with_capture("nonce", clock).subscribe(cx)
+            } else {
+                builder.subscribe(cx)
+            }
         })
     });
-    let handle = terminal.read_with(&cx, |terminal, _| terminal.capture().unwrap());
+    let store = if capture {
+        let handle = terminal.read_with(&cx, |terminal, _| terminal.capture().unwrap());
+        Store { handle, clock }
+    } else {
+        Store::new()
+    };
     let project = workspace.read_with(&cx, |workspace, _| workspace.project().clone());
     workspace.update_in(&mut cx, |workspace, window, cx| {
         let view = cx.new(|cx| {
@@ -154,7 +168,7 @@ async fn open_window(cx: &mut TestAppContext) -> Env {
     Env {
         workspace,
         cx,
-        store: Store { handle, clock },
+        store,
         _window: window,
     }
 }
@@ -445,6 +459,17 @@ async fn an_empty_history_opens_no_session_and_says_why(cx: &mut TestAppContext)
     assert!(!env.session_open());
     assert_eq!(env.last_toast().as_deref(), Some(NO_COMMANDS));
     assert_eq!(NO_COMMANDS, "no commands yet");
+}
+
+#[gpui::test]
+async fn a_terminal_without_a_capture_store_says_it_has_no_command_boundaries(
+    cx: &mut TestAppContext,
+) {
+    let mut env = open_window_with(cx, false).await;
+    env.open_history();
+    assert!(!env.session_open());
+    assert_eq!(env.last_toast().as_deref(), Some(NO_BOUNDARIES));
+    assert_eq!(NO_BOUNDARIES, "no command boundaries in this shell");
 }
 
 #[gpui::test]

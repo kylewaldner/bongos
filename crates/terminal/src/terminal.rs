@@ -3655,6 +3655,16 @@ mod tests {
         });
     }
 
+    /// Turns shell integration off, so a test that starts a real system shell injects nothing
+    /// into the shared data directory.
+    fn disable_shell_integration(cx: &mut App) {
+        cx.update_global::<settings::SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |content| {
+                content.terminal.get_or_insert_default().shell_integration = Some(false);
+            });
+        });
+    }
+
     /// Helper to build a test terminal running a shell command.
     /// Returns the terminal entity and a receiver for the completion signal.
     async fn build_test_terminal(
@@ -3914,6 +3924,7 @@ mod tests {
     #[gpui::test(iterations = 10)]
     async fn test_terminal_closes_after_nonzero_exit(cx: &mut TestAppContext) {
         init_test(cx);
+        cx.update(disable_shell_integration);
 
         cx.executor().allow_parking();
 
@@ -4820,6 +4831,7 @@ mod tests {
             cx.update(|cx| {
                 let settings_store = settings::SettingsStore::test(cx);
                 cx.set_global(settings_store);
+                super::disable_shell_integration(cx);
             });
 
             cx.executor().allow_parking();

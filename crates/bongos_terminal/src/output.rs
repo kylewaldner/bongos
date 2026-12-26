@@ -2,7 +2,7 @@
 //! new scratch buffer, and `terminal: clear captured output`.
 //!
 //! The actions work on the focused terminal, else the first terminal of the active pane, else the
-//! first terminal of any pane. They are unbound.
+//! first terminal of any pane. They are bound under `C-c t` in the Emacs keymaps.
 //!
 //! Privacy: captured output is memory-only. The kill ring entry is pushed with
 //! [`editor::kill_ring::push_unpersisted_text`], so it never reaches the kill ring's saved JSON
@@ -48,6 +48,8 @@ actions!(
 pub const SCRATCH_BASE_NAME: &str = "*terminal output*";
 
 pub const NO_TERMINAL: &str = "no terminal";
+/// A terminal exists but has no capture store (shell integration off or an unsupported shell).
+pub const NO_BOUNDARIES: &str = "no command boundaries in this shell";
 pub const NO_COMMANDS: &str = "no commands yet";
 pub const NO_MARKS: &str = "no commands recorded: shell integration is not active in this terminal";
 pub const NO_OUTPUT: &str = "the command produced no output";
@@ -303,10 +305,21 @@ fn append_to_scratch(name: String, plan: Plan, window: &mut Window, cx: &mut Con
 }
 
 /// The capture handle of the focused terminal: the active item of the active pane when it is a
-/// terminal, else the first terminal of the active pane, else the first of any pane.
-pub(crate) fn focused_capture(workspace: &Workspace, cx: &App) -> Option<CaptureHandle> {
+/// terminal, else the first terminal of the active pane, else the first of any pane. The error is
+/// the message to show: [`NO_TERMINAL`] when there is no terminal, [`NO_BOUNDARIES`] when the
+/// terminal has no capture store.
+pub(crate) fn focused_capture(
+    workspace: &Workspace,
+    cx: &App,
+) -> Result<CaptureHandle, &'static str> {
     let active = workspace.active_pane().read(cx);
-    let from_view = |view: gpui::Entity<TerminalView>| view.read(cx).terminal().read(cx).capture();
+    let from_view = |view: gpui::Entity<TerminalView>| {
+        view.read(cx)
+            .terminal()
+            .read(cx)
+            .capture()
+            .ok_or(NO_BOUNDARIES)
+    };
     if let Some(view) = active
         .active_item()
         .and_then(|item| item.downcast::<TerminalView>())
@@ -320,7 +333,7 @@ pub(crate) fn focused_capture(workspace: &Workspace, cx: &App) -> Option<Capture
     };
     in_pane(workspace.active_pane())
         .or_else(|| workspace.panes().iter().find_map(in_pane))
-        .and_then(from_view)
+        .map_or(Err(NO_TERMINAL), from_view)
 }
 
 fn output_command(
@@ -330,8 +343,9 @@ fn output_command(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(handle) = focused_capture(workspace, cx) else {
-        return toast(workspace, NO_TERMINAL.to_string(), cx);
+    let handle = match focused_capture(workspace, cx) {
+        Ok(handle) => handle,
+        Err(message) => return toast(workspace, message.to_string(), cx),
     };
     let snapshot = snapshot_last(&handle);
     deliver_to(
@@ -363,11 +377,11 @@ pub(crate) fn register(workspace: &mut Workspace) {
     output_action!(workspace, OutputToScratchBoth, Both, ScratchNew);
     workspace.register_action(|workspace, _: &ClearCapturedOutput, _, cx| {
         let message = match focused_capture(workspace, cx) {
-            Some(handle) => {
+            Ok(handle) => {
                 handle.lock().clear();
                 "Cleared the captured terminal output".to_string()
             }
-            None => NO_TERMINAL.to_string(),
+            Err(message) => message.to_string(),
         };
         toast(workspace, message, cx);
     });

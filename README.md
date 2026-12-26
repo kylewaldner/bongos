@@ -279,10 +279,12 @@ line `... output cut here, N lines omitted ...` between), 100 MiB across a termi
 (the oldest go first). A full-screen program (an editor, `less`) is not captured as text. Carriage
 returns and backspaces are applied and escape sequences dropped, so a progress bar gives its last state.
 
-Privacy: captured output lives in memory only. It is never written to disk or to a log, the kill ring
+Privacy: captured output lives in memory only. It is never written to disk, and it is never logged, the kill ring
 entry is never saved with the session, and the scratch buffer is discardable, so no session stores
-the text. A crash loses it. Each terminal's marks carry a secret that is not in the environment
-of the programs the shell runs, so a program cannot forge a command. Set `shell_integration` to
+the text. A crash loses it. Each terminal's marks need a secret that is kept out of the
+environment of the programs the shell runs, so an ordinary program cannot forge a command. In rare
+cases a child process of the shell could still get the secret (the children of fish's
+`config.fish`, or a program that reads `/proc/<pid>/environ`). Set `shell_integration` to
 `false` to capture nothing.
 
 ## Project repositories

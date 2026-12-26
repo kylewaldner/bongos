@@ -9,8 +9,8 @@
 //!   shell's environment, else the process's `HOME`. Its buffer belongs to no project. The
 //!   setting is only the start directory: the shell's own `$HOME` is never set.
 //!
-//! The actions are unbound. The buffer is placed by `terminal.default_position`; an open command
-//! invoked with a prefix argument asks for the position in the minibuffer instead, once, and
+//! The actions are bound under `C-c t` in the Emacs keymaps. The buffer is placed by
+//! `terminal.default_position`; an open command invoked with a prefix argument asks for the position in the minibuffer instead, once, and
 //! leaves the setting alone (see [`position`]).
 
 pub mod history;

@@ -2004,8 +2004,8 @@
     // `terminal: output to ...` commands and `terminal: history` find the last command's output;
     // turn it off to start shells untouched. A change applies to terminals opened afterwards.
     "shell_integration": true,
-    // The directory a terminal starts in when no project or file decides it. Unset uses the
-    // platform's home directory.
+    // The start directory of `terminal: open at home` only. Unset uses the main shell's HOME
+    // directory. It does not change $HOME.
     "home_directory": null,
     // Where a new terminal opens: "bottom", "right_side_column", "left_side_column",
     // "right_side_full", "left_side_full" or "full_screen".

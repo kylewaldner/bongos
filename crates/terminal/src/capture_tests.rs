@@ -467,6 +467,7 @@ mod stderr {
     use std::fs::{File, OpenOptions};
     use std::io::Write as _;
     use std::os::unix::fs::OpenOptionsExt as _;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc;
     use std::time::Duration;
 
@@ -522,13 +523,60 @@ mod stderr {
     }
 
     fn open_stream(store: &CaptureHandle) -> Arc<StderrStream> {
+        open_counting_stream(store).0
+    }
+
+    /// What a stream's sink has been given so far.
+    #[derive(Default)]
+    struct Seen {
+        ends: AtomicUsize,
+        output_bytes: AtomicUsize,
+    }
+
+    fn open_counting_stream(store: &CaptureHandle) -> (Arc<StderrStream>, Arc<Seen>) {
+        let seen = Arc::new(Seen::default());
+        let counted = seen.clone();
         let mut stderr_tap = CaptureTap::new(NONCE.to_string(), store.clone(), Arc::default());
-        StderrStream::open(
+        let stream = StderrStream::open(
             window_size_from_terminal_bounds(TerminalBounds::default()),
             NONCE,
-            Box::new(move |pieces| stderr_tap.feed_stderr(pieces)),
+            Box::new(move |pieces| {
+                for piece in pieces {
+                    match piece {
+                        StderrPiece::End => {
+                            counted.ends.fetch_add(1, Ordering::SeqCst);
+                        }
+                        StderrPiece::Output(bytes) => {
+                            counted.output_bytes.fetch_add(bytes.len(), Ordering::SeqCst);
+                        }
+                        StderrPiece::Start => {}
+                    }
+                }
+                stderr_tap.feed_stderr(pieces)
+            }),
         )
-        .expect("open")
+        .expect("open");
+        (stream, seen)
+    }
+
+    /// Pumps as the master turns readable until `done` holds. Waits on the master's readiness,
+    /// never a fixed time; the deadline only fails a test that would hang.
+    fn pump_until_seen(stream: &StderrStream, done: impl Fn() -> bool) {
+        use std::os::fd::AsRawFd as _;
+        let deadline = std::time::Instant::now() + DEADLINE;
+        stream.pump().expect("pump");
+        while !done() {
+            let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(!remaining.is_zero(), "the standard error bytes never arrived");
+            let mut fd = libc::pollfd {
+                fd: stream.pty().master_fd().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let timeout = remaining.as_millis().clamp(1, libc::c_int::MAX as u128) as libc::c_int;
+            unsafe { libc::poll(&mut fd, 1, timeout) };
+            stream.pump().expect("pump");
+        }
     }
 
     fn stream_text(record: &CommandRecord, stream: Stream) -> String {
@@ -573,7 +621,9 @@ mod stderr {
     fn main_tap_reads_stderr_to_the_end_marker_after_the_end_mark() {
         let store = new_handle(Arc::new(fake_clock()));
         let stream = open_stream(&store);
-        let mut tap = tap(&store).with_stderr(stream.clone());
+        let mut tap = tap(&store)
+            .with_stderr(stream.clone())
+            .with_stderr_end_deadline(DEADLINE);
         tap.feed(&command_start("cc"));
         let mut slave = open_slave(stream.pty());
         slave
@@ -596,7 +646,7 @@ mod stderr {
     #[test]
     fn stderr_of_the_next_command_read_before_the_end_mark_joins_its_own_record() {
         let store = new_handle(Arc::new(fake_clock()));
-        let stream = open_stream(&store);
+        let (stream, seen) = open_counting_stream(&store);
         let mut tap = tap(&store).with_stderr(stream.clone());
         tap.feed(&command_start("cat bigfile"));
         tap.feed(b"lots\r\n");
@@ -606,7 +656,7 @@ mod stderr {
         slave.write_all(&stderr_window(b"second\n")).expect("write");
         drop(slave);
         // What the reader thread does when the master turns readable.
-        assert!(stream.pump().expect("pump"));
+        pump_until_seen(&stream, || seen.ends.load(Ordering::SeqCst) == 2);
         assert_eq!(stream.pty().drain_nonblocking().unwrap(), b"", "all read");
 
         let mut chunk = mark(Mark::CommandEnd { exit: Some(0) });
@@ -631,7 +681,7 @@ mod stderr {
     #[test]
     fn a_missing_end_marker_closes_the_record_at_the_deadline() {
         let store = new_handle(Arc::new(fake_clock()));
-        let stream = open_stream(&store);
+        let (stream, seen) = open_counting_stream(&store);
         let mut tap = tap(&store)
             .with_stderr(stream.clone())
             .with_stderr_end_deadline(Duration::ZERO);
@@ -641,6 +691,10 @@ mod stderr {
             .write_all(&encode_stderr_marker(NONCE, &StderrPiece::Start))
             .expect("write");
         slave.write_all(b"partial\n").expect("write");
+        // The bytes have reached the master before the zero deadline can matter.
+        pump_until_seen(&stream, || {
+            seen.output_bytes.load(Ordering::SeqCst) >= "partial\r\n".len()
+        });
         tap.feed(&mark(Mark::CommandEnd { exit: Some(4) }));
         {
             let store = store.lock();
@@ -653,6 +707,7 @@ mod stderr {
         tap.feed(&command_start("next"));
         slave.write_all(&stderr_window(b"fine\n")).expect("write");
         drop(slave);
+        pump_until_seen(&stream, || seen.ends.load(Ordering::SeqCst) >= 1);
         tap.feed(&mark(Mark::CommandEnd { exit: Some(0) }));
         let store = store.lock();
         let record = store.last().unwrap();
