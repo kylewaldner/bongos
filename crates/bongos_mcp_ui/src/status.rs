@@ -150,6 +150,10 @@ impl StatusItemView for McpStatus {
         self.text(cx).is_some()
     }
 
+    fn agent_text(&self, cx: &App) -> Option<String> {
+        self.text(cx).map(|shown| shown.text)
+    }
+
     fn hide_setting(&self, _: &App) -> Option<workspace::HideStatusItem> {
         None
     }
@@ -175,6 +179,17 @@ pub(crate) mod tests {
         assert_eq!(shown.text, "MCP 3");
         assert!(!shown.is_error && shown.tooltip.is_none());
         assert_eq!(item_text(&ServerStatus::Off, false), None);
+    }
+
+    #[gpui::test]
+    fn agent_text_is_the_shown_text_or_none(cx: &mut TestAppContext) {
+        let status = cx.new(|cx| McpStatus::for_service(None, cx));
+        assert_eq!(cx.read(|cx| status.read(cx).agent_text(cx)), None);
+        cx.update(|cx| McpSlotCompanion::set(Some("attach ready".into()), cx));
+        assert_eq!(
+            cx.read(|cx| status.read(cx).agent_text(cx)).as_deref(),
+            Some("attach ready")
+        );
     }
 
     #[test]
