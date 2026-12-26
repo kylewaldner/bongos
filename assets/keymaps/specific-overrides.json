@@ -249,6 +249,7 @@
       "f p": "buffer_list::FilterProject",
       "f s": "buffer_list::CycleShown",
       "F": "buffer_list::ClearFilters",
+      "/": "buffer_list::Narrow",
     },
   },
   {

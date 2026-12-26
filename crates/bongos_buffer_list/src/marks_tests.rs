@@ -27,7 +27,7 @@ use crate::view_tests::{open_list, open_window};
 use crate::*;
 
 /// The shared state of a test buffer: what it would lose and what was done to it.
-struct State {
+pub(crate) struct State {
     name: &'static str,
     modified: Cell<bool>,
     live: Option<&'static str>,
@@ -39,7 +39,7 @@ struct State {
     gate: RefCell<Option<oneshot::Receiver<()>>>,
 }
 
-fn state(name: &'static str) -> Rc<State> {
+pub(crate) fn state(name: &'static str) -> Rc<State> {
     Rc::new(State {
         name,
         modified: Cell::new(false),
@@ -71,7 +71,7 @@ fn gate(state: &Rc<State>) -> oneshot::Sender<()> {
     sender
 }
 
-struct TestKind(Rc<State>);
+pub(crate) struct TestKind(pub(crate) Rc<State>);
 
 struct TestView {
     focus_handle: FocusHandle,
@@ -189,7 +189,7 @@ impl BufferKind for TestKind {
 
 /// Installs the registry, the kill handler, the minibuffer and the list, and collects the
 /// messages of the echo area.
-fn init_test(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
+pub(crate) fn init_test(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     cx.update(|cx| {
         AppState::test(cx);
         theme_settings::init(LoadThemes::JustBase, cx);
@@ -215,7 +215,7 @@ fn init_test(cx: &mut TestAppContext) -> Rc<RefCell<Vec<String>>> {
     messages
 }
 
-fn register(state: &Rc<State>, cx: &mut TestAppContext) -> BufferId {
+pub(crate) fn register(state: &Rc<State>, cx: &mut TestAppContext) -> BufferId {
     let kind: Rc<dyn BufferKind> = Rc::new(TestKind(state.clone()));
     cx.update(|cx| live::register(kind, None, cx))
         .expect("the registry is installed")
@@ -237,7 +237,7 @@ fn show(
 }
 
 /// A window with the list open and focused, and the list's view.
-async fn list_window(
+pub(crate) async fn list_window(
     cx: &mut TestAppContext,
 ) -> (AnyWindowHandle, Entity<Workspace>, Entity<BufferListView>) {
     let (window, workspace) = open_window(cx).await;
@@ -256,7 +256,7 @@ fn focus_list(view: &Entity<BufferListView>, window: AnyWindowHandle, cx: &mut T
     cx.run_until_parked();
 }
 
-fn dispatch(action: impl Action, window: AnyWindowHandle, cx: &mut TestAppContext) {
+pub(crate) fn dispatch(action: impl Action, window: AnyWindowHandle, cx: &mut TestAppContext) {
     cx.update_window(window, |_, window, cx| {
         window.draw(cx).clear();
         window.dispatch_action(action.boxed_clone(), cx);
@@ -265,7 +265,7 @@ fn dispatch(action: impl Action, window: AnyWindowHandle, cx: &mut TestAppContex
     cx.run_until_parked();
 }
 
-fn model(view: &Entity<BufferListView>, cx: &mut TestAppContext) -> Entity<BufferListModel> {
+pub(crate) fn model(view: &Entity<BufferListView>, cx: &mut TestAppContext) -> Entity<BufferListModel> {
     cx.update(|cx| view.read(cx).model().clone())
 }
 
@@ -287,7 +287,7 @@ fn mark_of(view: &Entity<BufferListView>, id: BufferId, cx: &mut TestAppContext)
     })
 }
 
-fn mark_count(view: &Entity<BufferListView>, cx: &mut TestAppContext) -> usize {
+pub(crate) fn mark_count(view: &Entity<BufferListView>, cx: &mut TestAppContext) -> usize {
     cx.update(|cx| view.read(cx).model().read(cx).state().marks.len())
 }
 
@@ -334,6 +334,27 @@ fn go_to(
         dispatch(Next, window, cx);
     }
     panic!("the cursor never reached the row");
+}
+
+/// Moves the cursor with Next and Previous until it is on `line`.
+fn go_to_line(
+    line: usize,
+    view: &Entity<BufferListView>,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) {
+    for _ in 0..40 {
+        let at = cursor(view, cx);
+        if at == line {
+            return;
+        }
+        if at < line {
+            dispatch(Next, window, cx);
+        } else {
+            dispatch(Previous, window, cx);
+        }
+    }
+    panic!("the cursor never reached line {line}");
 }
 
 fn cursor(view: &Entity<BufferListView>, cx: &mut TestAppContext) -> usize {
@@ -634,7 +655,7 @@ async fn the_lists_own_mark_runs_last_and_the_pane_shows_the_previous_buffer(
 
 #[gpui::test]
 async fn the_list_is_not_killed_while_another_mark_is_kept(cx: &mut TestAppContext) {
-    init_test(cx);
+    let messages = init_test(cx);
     let edited = modified("edited");
     let edited_id = register(&edited, cx);
     let (window, workspace, view) = list_window(cx).await;
@@ -652,6 +673,12 @@ async fn the_list_is_not_killed_while_another_mark_is_kept(cx: &mut TestAppConte
     assert_eq!(mark_of(&view, edited_id, cx), Some(Mark::Kill));
     assert_eq!(mark_of(&view, list, cx), Some(Mark::Kill));
     assert!(!running(&model, cx));
+    // The user is told why the list stays.
+    assert!(
+        messages.borrow().contains(&LIST_KEPT.to_string()),
+        "{:?}",
+        messages.borrow()
+    );
 }
 
 #[gpui::test]
@@ -751,6 +778,11 @@ async fn a_buffer_killed_elsewhere_mid_run_is_skipped_and_its_mark_dropped(
     cx.update(|cx| assert!(live::remove(gone_id, cx)));
     cx.run_until_parked();
     assert_eq!(mark_of(&view, gone_id, cx), None);
+    // The kill waits for the save.
+    assert_eq!(slow.saves.get(), 0);
+    assert_eq!(kept.kills.get(), 0);
+    assert!(alive(kept_id, cx));
+    assert!(running(&model, cx));
     release.send(()).ok();
     cx.run_until_parked();
 
@@ -759,5 +791,61 @@ async fn a_buffer_killed_elsewhere_mid_run_is_skipped_and_its_mark_dropped(
     assert_eq!(gone.kills.get(), 0);
     assert_eq!(kept.kills.get(), 1);
     assert!(!alive(kept_id, cx));
+    assert_eq!(mark_count(&view, cx), 0);
+}
+
+#[gpui::test]
+async fn marks_on_a_second_group_line_reach_only_that_group(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = project::FakeFs::new(cx.executor());
+    project::Fs::create_dir(fs.as_ref(), std::path::Path::new("/second"))
+        .await
+        .expect("the directory is created");
+    let project = project::Project::test(fs, [std::path::Path::new("/second")], cx).await;
+    let loose = register(&state("loose"), cx);
+    let homed = {
+        let kind: Rc<dyn BufferKind> = Rc::new(TestKind(state("homed")));
+        let weak = project.downgrade();
+        cx.update(|cx| live::register(kind, Some(weak), cx))
+            .expect("the registry is installed")
+    };
+    let other = {
+        let kind: Rc<dyn BufferKind> = Rc::new(TestKind(state("other")));
+        let weak = project.downgrade();
+        cx.update(|cx| live::register(kind, Some(weak), cx))
+            .expect("the registry is installed")
+    };
+    let (window, _, view) = list_window(cx).await;
+    let list = cx
+        .update(|cx| list_buffer_id(cx))
+        .expect("the list is live");
+
+    // The line of the top group of the project: the other top group is `(no project)`.
+    let second = cx
+        .update(|cx| {
+            view.read(cx)
+                .listing()
+                .lines
+                .iter()
+                .position(|line| matches!(line, Line::Group { title, depth: 0, .. } if title.contains("second")))
+        })
+        .expect("the project has a group line");
+    go_to_line(second, &view, window, cx);
+
+    dispatch(MarkKill, window, cx);
+    assert_eq!(mark_of(&view, homed, cx), Some(Mark::Kill));
+    assert_eq!(mark_of(&view, other, cx), Some(Mark::Kill));
+    assert_eq!(mark_of(&view, loose, cx), None);
+    assert_eq!(mark_of(&view, list, cx), None);
+    assert_eq!(mark_count(&view, cx), 2);
+
+    go_to_line(second, &view, window, cx);
+    dispatch(MarkSave, window, cx);
+    assert_eq!(mark_of(&view, homed, cx), Some(Mark::Save));
+    assert_eq!(mark_of(&view, other, cx), Some(Mark::Save));
+    assert_eq!(mark_count(&view, cx), 2);
+
+    go_to_line(second, &view, window, cx);
+    dispatch(Unmark, window, cx);
     assert_eq!(mark_count(&view, cx), 0);
 }
