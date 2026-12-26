@@ -13,7 +13,9 @@
 //! - Fan-out: `to = [a, b]` starts one branch per listed node; `fan_out = { over, to, width }` one
 //!   branch of `to` per entry of the list field. A list longer than `width` (default
 //!   [`Limits::fan_out_width`]) fails the fan-out node `branch limit exceeded`. Branch `i` of fan
-//!   node `f` adds `(f, i)` to the key's branch. With [`Limits::place_spread`], a fan-out whose
+//!   node `f` adds `(f, i)` to the key's branch. A `fan_out` with `beside` also starts one branch
+//!   per side node after its item branches (indexes `n..n+s`); sides carry no item, never count
+//!   toward `width` and join like item branches. With [`Limits::place_spread`], a fan-out whose
 //!   route sets `spread` (a list `to` or a `fan_out`) is first offered whole for placement
 //!   ([`Command::Spread`]); its keys start here only once the log keeps it (`FanKept`), and a
 //!   placed key (`FanPlaced`) counts as running but holds no session or branch slot.
@@ -234,6 +236,9 @@ pub enum Command {
         work: Option<Work>,
         /// The route's `over` name the items are written under.
         over: String,
+        /// The fan's side nodes (`fan_out.beside`), which run beside the chosen width and never
+        /// widen it; 0 without them.
+        sides: u32,
     },
     /// Hold the run on `key` (`Held`): a checks node gave no verdict and nothing routes it. The
     /// run then waits for a resume, which reruns the key.
@@ -348,6 +353,8 @@ pub struct WidthAsk {
     pub spread: bool,
     pub work: Option<Work>,
     pub over: String,
+    /// The fan's side nodes (`fan_out.beside`); 0 without them.
+    pub sides: u32,
 }
 
 impl Plan {
@@ -467,6 +474,7 @@ pub fn step(
             spread: ask.spread,
             work: ask.work,
             over: ask.over.clone(),
+            sides: ask.sides,
         }));
         // A spread's keys wait for its placement or its keep: they get no start in this step.
         let spreading: BTreeSet<&NodeKey> =
@@ -1301,6 +1309,7 @@ impl<'a> Walk<'a> {
                         per_branch: fan_out.min_per_branch.unwrap_or(1),
                     }),
                     over: fan_out.over.clone(),
+                    sides: fan_out.beside.len() as u32,
                 };
                 self.push(&chain.scope, Item::Width(ask));
                 return;
@@ -1325,7 +1334,10 @@ impl<'a> Walk<'a> {
             self.fail(&chain.scope, time, failure);
             return;
         }
-        let targets = vec![fan_out.to.clone(); count];
+        // Item branches first (0..count), then one branch per side node: a side key carries no
+        // item and never counts toward the width.
+        let mut targets = vec![fan_out.to.clone(); count];
+        targets.extend(fan_out.beside.iter().cloned());
         self.spawn_fan(
             chain,
             targets,

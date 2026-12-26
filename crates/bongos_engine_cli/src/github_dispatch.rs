@@ -178,6 +178,34 @@ pub(super) fn cache_place(
     )
 }
 
+/// `github cache-fit --profile <profile> --index <n>`: answered like [`cache_key`]; this process
+/// then measures the profile's `n`-th keyed cache with its own file system, evicts the oldest
+/// entries of the profile's caches to make room with the Actions credential of its own
+/// environment, and writes `fit-<n>` to the step's output file. Exits 0 whatever it found.
+pub(super) fn cache_fit(
+    project: &ProjectRef,
+    profile: &str,
+    index: usize,
+    env: &dyn Env,
+) -> Outcome {
+    cache_word(
+        project,
+        "cache-fit",
+        profile,
+        env,
+        |forge, answer, env, log| {
+            bongos_hosted::cache_words::run_fit_answer(
+                forge,
+                answer,
+                index,
+                env,
+                &bongos_hosted::cache_place::StdFs,
+                log,
+            )
+        },
+    )
+}
+
 fn cache_word(
     project: &ProjectRef,
     verb: &'static str,

@@ -251,3 +251,63 @@ async fn the_expanded_row_changes_only_by_the_summary_line(cx: &mut TestAppConte
 fn dispatch_toggle(cx: &mut VisualTestContext) {
     crate::command_tests::dispatch(cx, "work::ToggleRow");
 }
+
+/// A source that counts the views it is told show a task, and the holds they drop.
+#[derive(Default)]
+struct Watching {
+    shown: std::cell::RefCell<Vec<String>>,
+    dropped: Rc<std::cell::Cell<u32>>,
+}
+
+impl TaskSectionSource for Watching {
+    fn section(&self, _: &str, _: bool, _: &App) -> Option<TaskSection> {
+        None
+    }
+
+    fn summary(&self, _: &str, _: &App) -> Option<String> {
+        None
+    }
+
+    fn activate(&self, _: &str, _: &str, _: &mut gpui::Window, _: &mut App) {}
+
+    fn shown(&self, task_id: &str, _: &mut App) -> Option<gpui::Subscription> {
+        self.shown.borrow_mut().push(task_id.to_string());
+        let dropped = self.dropped.clone();
+        Some(gpui::Subscription::new(move || {
+            dropped.set(dropped.get() + 1)
+        }))
+    }
+}
+
+#[gpui::test]
+async fn a_view_tells_the_sources_it_shows_the_task_and_drops_the_hold_when_released(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = harness(cx, true, true).await;
+    let source = Rc::new(Watching::default());
+    cx.update(|_, cx| TaskSectionsRegistry::add_source("watching", 0, source.clone(), cx));
+    harness.workspace.update_in(cx, |workspace, window, cx| {
+        show_details("l1", None, workspace, window, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(*source.shown.borrow(), ["l1"]);
+
+    // A rebuild asks nothing again.
+    let view = views(&harness, cx).remove(0);
+    view.update(cx, |view, cx| view.rebuild(cx));
+    assert_eq!(*source.shown.borrow(), ["l1"]);
+    assert_eq!(source.dropped.get(), 0);
+
+    drop(view);
+
+    // A view of its own, released when its last handle goes: the hold goes with it.
+    let other = cx
+        .update(|_, cx| gpui::AppContext::new(cx, |cx| TaskDetailView::new("l2".to_string(), cx)));
+    assert_eq!(*source.shown.borrow(), ["l1", "l2"]);
+    let weak = other.downgrade();
+    drop(other);
+    // Released entities go at the end of the next effect cycle.
+    cx.update(|_, _| {});
+    assert!(weak.upgrade().is_none(), "the view is released");
+    assert_eq!(source.dropped.get(), 1);
+}

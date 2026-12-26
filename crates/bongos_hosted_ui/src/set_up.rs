@@ -32,8 +32,9 @@ pub const CONFIRM_QUESTION: &str = "Set up GitHub-hosted lanes? These files are 
 
 pub use crate::git_writes::GitWrites;
 
-/// What set up reads, from the project repository, with the plan under `budget`
-/// (`github_lanes.job_budget`). Blocks; use it off the main thread.
+/// What set up reads, from the project repository, with the plan under `settings`
+/// (`github_lanes.job_budget`, `github_lanes.warm_setup` and `github_lanes.cache_limits`).
+/// Blocks; use it off the main thread.
 pub fn read_input(repo: &ProjectRepo, settings: PlanSettings) -> Result<SetUpInput, String> {
     if smol::block_on(in_transaction(repo)) {
         return Ok(SetUpInput {

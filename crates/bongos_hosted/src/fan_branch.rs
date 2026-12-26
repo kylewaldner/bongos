@@ -20,7 +20,9 @@
 //! `RepositoryUnavailable`. Of two jobs of one index one stands: a ref another job pushed at
 //! another commit, or a result another job wrote, makes this one change nothing and exit 0.
 //!
-//! The index runs `nodes[i]` of a list fan (it gets no item then), else the request's `node`.
+//! The index runs [`FanRequest::index_node`]: `nodes[i]` of a list fan (it gets no item then),
+//! else the request's `node` with its item; an index past the items runs its side node with no
+//! item.
 //! A program or checks branch ([`BranchKind`]) holds no agent credential either, and what it
 //! reports (its result, its failure and its evidence bundle) passes through the job's
 //! [`Scrub`] first; with no scrub the branch answers [`UNSCRUBBED`] and runs nothing. An agent
@@ -79,11 +81,13 @@ pub struct BranchRun {
     pub round: u32,
     /// The head commit, fetched into the task repository's clone.
     pub head: String,
-    /// The node this index runs: `nodes[index]` of a list fan, else the request's `node`.
+    /// The node this index runs: `nodes[index]` of a list fan, the side node of a side index,
+    /// else the request's `node`.
     pub node: String,
     /// What that node is.
     pub kind: BranchKind,
-    /// The item of this index; `None` for a list fan, whose branches are its nodes.
+    /// The item of this index; `None` for a list fan, whose branches are its nodes, and for a
+    /// side index.
     pub item: Option<Value>,
     /// The local branch the node's work lands on.
     pub branch: String,
@@ -230,12 +234,14 @@ pub struct BranchContext<'a> {
     pub scrub: Option<&'a Scrub>,
 }
 
-/// The node index `index` of `request` runs: `nodes[index]` of a list fan, else `node`.
+/// The node index `index` of `request` runs ([`FanRequest::index_node`]): `nodes[index]` of a
+/// list fan, the side node of a side index, else `node`. A request with no sides names `node`
+/// past its items too, as it always has.
 pub fn node_of(request: &FanRequest, index: u32) -> Option<&str> {
-    if request.nodes.is_empty() {
-        Some(request.node.as_str())
-    } else {
-        request.nodes.get(index as usize).map(String::as_str)
+    match request.index_node(index as usize) {
+        Some((node, _)) => Some(node),
+        None if request.sides.is_empty() && request.nodes.is_empty() => Some(request.node.as_str()),
+        None => None,
     }
 }
 
@@ -326,7 +332,10 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
             "request {id} index {index} is {state}, not dispatched-{round}"
         ));
     }
-    let Some(item) = request.items.get(index as usize).cloned() else {
+    let Some((node, item)) = request
+        .index_node(index as usize)
+        .map(|(node, item)| (node.to_string(), item.cloned()))
+    else {
         return BranchEnd::Skipped(format!("request {id} has no item {index}"));
     };
     let head = match host.fetch_head(&request, &head_ref(id)) {
@@ -359,9 +368,6 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
         }
         Err(error) => return BranchEnd::Failed(error),
     }
-    let Some(node) = node_of(&request, index).map(str::to_string) else {
-        return BranchEnd::Skipped(format!("request {id} has no node {index}"));
-    };
     // A node the definition does not know fails in the run; until then it is held to a
     // program's rules, which give it the least.
     let kind = host.node_kind(&node).unwrap_or(BranchKind::Program);
@@ -389,8 +395,8 @@ pub fn run_branch(host: &dyn BranchHost, job: &BranchJob, context: &BranchContex
         head,
         node,
         kind,
-        // A list fan's branches are its nodes: there is no item to give.
-        item: request.nodes.is_empty().then_some(item),
+        // A list fan's branches are its nodes, and a side has none: there is no item to give.
+        item: item.filter(|_| request.nodes.is_empty()),
         branch: local_branch(id, index, round),
         env,
         request,

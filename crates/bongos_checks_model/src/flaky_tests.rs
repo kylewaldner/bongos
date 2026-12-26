@@ -1,11 +1,12 @@
 use std::collections::BTreeMap;
 
 use crate::decl::FlakyPolicy;
-use crate::evidence::Scope;
+use crate::evidence::{EvidenceRecord, Params, Scope, StartedBy};
 use crate::evidence_tests::record;
 use crate::flaky::{
     ClassifyInput, FlakeHistory, ItemStatus, PlanInput, Registry, Rerun, RerunPlan, RerunResult,
-    TestVerdict, classify, over_threshold, parse, plan_reruns, rows, signature,
+    SliceOf, TestVerdict, WatchRow, classify, over_threshold, parse, plan_reruns, rows, signature,
+    watch_pass, watch_result,
 };
 use crate::verdict::Verdict;
 
@@ -516,4 +517,110 @@ fn rows_are_ordered_by_check_then_key_whatever_the_file_order() {
         ]
     );
     assert_eq!(first, second);
+}
+
+// Watch passes.
+
+fn watch(slice: Option<(&str, &str)>) -> WatchRow {
+    WatchRow {
+        item: "fixes#1".to_string(),
+        attempts: 1,
+        check: "unit".to_string(),
+        slice: slice.map(|(fan, key)| SliceOf {
+            fan: fan.to_string(),
+            key: key.to_string(),
+        }),
+        since: "10".to_string(),
+        passes: Vec::new(),
+    }
+}
+
+/// A passing record of project run `run` after the watch started, of one slice of fan `review#1`
+/// holding `items`.
+fn slice_pass(items: &[&str]) -> EvidenceRecord {
+    let mut pass = record("unit", "20", Scope::Unscoped);
+    pass.project_run = Some("run-1".to_string());
+    pass.started_by = StartedBy::Run {
+        run_id: "run-1".to_string(),
+        node_key: "review[items=2]#1".to_string(),
+    };
+    pass.variant.params = Some(Params {
+        items: keys(items),
+        repeat_index: None,
+        tree: None,
+        at: None,
+        flaky_rerun: false,
+    });
+    pass
+}
+
+#[test]
+fn a_pass_of_the_same_check_and_slice_counts_toward_a_watch() {
+    let slice = watch(Some(("review#1", "x")));
+    assert!(watch_pass(&slice, &slice_pass(&["x"]), "x"));
+    let mut whole = slice_pass(&[]);
+    whole.started_by = StartedBy::Run {
+        run_id: "run-1".to_string(),
+        node_key: "review#1".to_string(),
+    };
+    whole.variant.params = None;
+    assert!(watch_pass(&watch(None), &whole, "x"));
+    assert!(!watch_pass(&slice, &whole, "x"), "a whole run is no slice");
+    assert!(!watch_pass(&watch(None), &slice_pass(&["x"]), "x"));
+}
+
+#[test]
+fn a_re_cut_slice_of_the_fan_holding_the_key_counts_with_other_items() {
+    let slice = watch(Some(("review#1", "x")));
+    assert!(watch_pass(&slice, &slice_pass(&["a", "x", "b"]), "x"));
+}
+
+#[test]
+fn a_slice_not_holding_the_key_does_not_count() {
+    let slice = watch(Some(("review#1", "x")));
+    assert!(!watch_pass(&slice, &slice_pass(&["a", "b"]), "x"));
+}
+
+#[test]
+fn a_slice_of_another_fan_does_not_count() {
+    let slice = watch(Some(("other#1", "x")));
+    assert!(!watch_pass(&slice, &slice_pass(&["x"]), "x"));
+}
+
+#[test]
+fn a_record_of_another_check_does_not_count_toward_a_watch() {
+    let slice = watch(Some(("review#1", "x")));
+    let mut other = slice_pass(&["x"]);
+    other.check = "smoke".to_string();
+    assert!(!watch_pass(&slice, &other, "x"));
+}
+
+#[test]
+fn a_record_at_or_before_since_does_not_count() {
+    let slice = watch(Some(("review#1", "x")));
+    for id in ["10", "05"] {
+        let mut early = slice_pass(&["x"]);
+        early.id = id.to_string();
+        assert!(!watch_pass(&slice, &early, "x"), "{id}");
+    }
+}
+
+#[test]
+fn a_flaky_rerun_record_does_not_count_toward_a_watch() {
+    let slice = watch(Some(("review#1", "x")));
+    let mut rerun = slice_pass(&["x"]);
+    rerun.variant.params.as_mut().unwrap().flaky_rerun = true;
+    assert!(!watch_pass(&slice, &rerun, "x"));
+}
+
+#[test]
+fn a_watched_record_failing_the_key_is_a_fail_of_the_watch() {
+    let slice = watch(Some(("review#1", "x")));
+    let mut fail = slice_pass(&["x"]);
+    fail.verdict = Verdict::Fail;
+    fail.failing = keys(&["x"]);
+    assert_eq!(watch_result(&slice, &fail, "x"), Some(RerunResult::Fail));
+    assert!(!watch_pass(&slice, &fail, "x"));
+    fail.check = "smoke".to_string();
+    assert_eq!(watch_result(&slice, &fail, "x"), None, "another check");
 }

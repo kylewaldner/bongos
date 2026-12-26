@@ -29,7 +29,8 @@ const REF_PREFIX: &str = "refs/bongos/state/v1/";
 
 pub struct RepoSource {
     repo: ProjectRepo,
-    /// `github_lanes.job_budget` and `github_lanes.warm_setup`, read once by the caller.
+    /// `github_lanes.job_budget`, `github_lanes.warm_setup` and `github_lanes.cache_limits`,
+    /// read once by the caller.
     settings: PlanSettings,
 }
 

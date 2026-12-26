@@ -503,6 +503,7 @@ async fn run_landing(
             let failed = FailedRow {
                 enabled: true,
                 parameterized: plan.settings.flaky_parameterized,
+                slices: plan.settings.flaky_slices,
                 decl: &plan.decl,
                 pin: &pin,
                 writer: &plan.writer,
@@ -511,6 +512,7 @@ async fn run_landing(
                 clock: plan.clock.as_ref(),
                 hosted: cx.update(|cx| HostedRunner::get(cx)),
                 included: &included,
+                rerun_by: None,
             };
             let rerun = |params: Params, started_by: StartedBy, stop: StopHandle| {
                 // A landing has no base branch, so a base rerun has no tree to run on.
