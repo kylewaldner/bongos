@@ -20,6 +20,7 @@ editor.workspace = true
 gpui.workspace = true
 multi_buffer.workspace = true
 search.workspace = true
+settings.workspace = true
 workspace.workspace = true
 
 [dev-dependencies]
