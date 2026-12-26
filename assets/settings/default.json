@@ -2658,6 +2658,7 @@
     // "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline",
     // "project_symbols", "xref_history", "string_rectangle", "language_extensions",
     // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory",
+    // "project_search_quick", "project_search_pattern", "project_search_directory",
     // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename",
     // "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name",
     // "scratch_save_project", "scratch_overwrite", "notes_list",
@@ -2689,6 +2690,9 @@
       "find_in_files",
       "search_buffer_lines",
       "find_directory",
+      "project_search_quick",
+      "project_search_pattern",
+      "project_search_directory",
       "markdown_block",
       "set_style",
       "scratch_sort",
@@ -2739,6 +2743,12 @@
     "include_recent_closed": true,
     // The largest file, in bytes, that a picker preview shows (default 2 MiB).
     "preview_max_file_size": 2097152,
+  },
+  // Settings for project search.
+  "project_search": {
+    // Where quick project search opens: "modal", a centered dialog with clickable controls, or
+    // "minibuffer", the bottom strip prompt. Independent of `minibuffer.style`.
+    "quick_style": "modal",
   },
   // Settings for the undo tree: a view of a buffer's undo history as a tree.
   "undo_tree": {
