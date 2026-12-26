@@ -93,11 +93,24 @@ fn update_command_palette_filter(cx: &mut App) {
             TypeId::of::<ToggleEditPrediction>(),
         ];
 
+        let skill_creator_actions = [
+            TypeId::of::<zed_actions::assistant::OpenSkillCreator>(),
+            TypeId::of::<zed_actions::assistant::CreateSkillFromUrl>(),
+        ];
+
         if disable_ai {
+            filter.hide_namespace("agent");
+            filter.hide_namespace("agents");
+            filter.hide_namespace("assistant");
+            filter.hide_action_types(&skill_creator_actions);
             filter.hide_namespace("copilot");
             filter.hide_namespace("edit_prediction");
             filter.hide_action_types(&edit_prediction_actions);
         } else {
+            filter.show_namespace("agent");
+            filter.show_namespace("agents");
+            filter.show_namespace("assistant");
+            filter.show_action_types(skill_creator_actions.iter());
             match edit_prediction_provider {
                 EditPredictionProvider::None => {
                     filter.hide_namespace("edit_prediction");
@@ -198,6 +211,25 @@ mod tests {
             assert!(filter.is_hidden(&editor::actions::AcceptEditPrediction));
             assert!(filter.is_hidden(&edit_prediction::ClearHistory));
             assert!(filter.is_hidden(&copilot::SignIn));
+        });
+    }
+
+    #[gpui::test]
+    fn disable_ai_hides_the_skill_creator_actions(cx: &mut TestAppContext) {
+        init_filter_test(cx);
+
+        set_provider_and_disable_ai(EditPredictionProvider::None, false, cx);
+        cx.update(|cx| {
+            let filter = CommandPaletteFilter::try_global(cx).unwrap();
+            assert!(!filter.is_hidden(&zed_actions::assistant::OpenSkillCreator));
+            assert!(!filter.is_hidden(&zed_actions::assistant::CreateSkillFromUrl));
+        });
+
+        set_provider_and_disable_ai(EditPredictionProvider::None, true, cx);
+        cx.update(|cx| {
+            let filter = CommandPaletteFilter::try_global(cx).unwrap();
+            assert!(filter.is_hidden(&zed_actions::assistant::OpenSkillCreator));
+            assert!(filter.is_hidden(&zed_actions::assistant::CreateSkillFromUrl));
         });
     }
 }
