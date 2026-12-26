@@ -54,6 +54,7 @@ use ::settings::Settings as _;
 use bongos_lanes::{JobRepositories, SummarySections};
 use bongos_project_repo::{
     ApprovalHooks, CheckSettings, DefinitionRuleSet, LandingChecks, StateExporters,
+    outcome_problems,
 };
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
 use bongos_work_engine::start_hooks::TaskStartHooks;
@@ -82,6 +83,15 @@ pub fn is_on() -> bool {
 pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
     set.add_check_name(review_checks::GRAPH_REVIEW_CHECK);
     set.add_check_name(review_checks::GRAPH_SETTINGS_CHECK);
+    set.add_tree_check(review_checks::GRAPH_SETTINGS_CHECK, |files, _| {
+        let Some(project) = files.definitions().and_then(|tree| tree.project) else {
+            return Vec::new();
+        };
+        outcome_problems(
+            review_checks::GRAPH_SETTINGS_CHECK,
+            &review_checks::settings_outcome(&project),
+        )
+    });
     set.add_check_name(repos_check::REPOSITORIES_CHECK);
     let stamp = bongos_project_repo_model::RelPath::new(rebalance_check::stamp_path());
     set.add_amending(

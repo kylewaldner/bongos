@@ -4,11 +4,14 @@
 //! is the app setting `unattended_runs.routing.table`, read from the change's tree.
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Component, Path};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, RwLock};
 
-use bongos_project_repo::{CheckInput, CheckOutcome, CheckPhase, LandingCheck};
+use bongos_project_repo::{
+    CheckInput, CheckOutcome, CheckPhase, CheckSettings, LandingCheck, OwnedTreeFiles, TreeFiles,
+    TreeProblem, outcome_problems,
+};
 use bongos_project_repo_model::checks::Stamp;
 use bongos_project_repo_model::layout::{
     DEFINITIONS_DIR, PROJECT_FILE, WORKFLOW_FILE, WORKFLOWS_DIR,
@@ -36,9 +39,10 @@ pub trait HealTree {
     fn workflow_dirs(&self) -> Vec<String>;
 }
 
-struct DirTree(PathBuf);
+/// The files of a tree a tree check or a landing check holds, as [`HealTree`] reads them.
+struct FilesTree<'a>(&'a TreeFiles<'a>);
 
-impl HealTree for DirTree {
+impl HealTree for FilesTree<'_> {
     fn read(&self, path: &str) -> Option<String> {
         let relative = Path::new(path);
         if !relative
@@ -47,21 +51,50 @@ impl HealTree for DirTree {
         {
             return None;
         }
-        std::fs::read_to_string(self.0.join(relative)).ok()
+        let normal: Vec<_> = relative
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect();
+        self.0.text(&normal.join("/"))
     }
 
     fn workflow_dirs(&self) -> Vec<String> {
-        let Ok(entries) = std::fs::read_dir(self.0.join(WORKFLOWS_DIR)) else {
-            return Vec::new();
-        };
-        let mut dirs: Vec<String> = entries
-            .flatten()
-            .filter(|entry| entry.path().is_dir())
-            .filter_map(|entry| entry.file_name().into_string().ok())
+        let rooted = format!("{DEFINITIONS_DIR}/{WORKFLOWS_DIR}/");
+        let dirs: BTreeSet<String> = self
+            .0
+            .paths
+            .iter()
+            .filter_map(|path| path.strip_prefix(&rooted)?.split_once('/'))
+            .map(|(dir, _)| dir.to_string())
             .collect();
-        dirs.sort();
-        dirs
+        dirs.into_iter().collect()
     }
+}
+
+/// The refusals of `heal-tiers` over the files of a tree alone: every heal tier of the project
+/// file and of every workflow definition that the routing table at `table` does not declare, as
+/// problems. None while `enabled` is false.
+pub fn heal_tree_problems(files: &TreeFiles, table: &str, enabled: bool) -> Vec<TreeProblem> {
+    let prefix = format!("{DEFINITIONS_DIR}/");
+    let changed: Vec<(String, FileChange)> = files
+        .paths
+        .iter()
+        .map(|path| {
+            let path = path.strip_prefix(&prefix).unwrap_or(path);
+            (path.to_string(), FileChange::Added)
+        })
+        .collect();
+    let refusals = heal_tier_problems(&FilesTree(files), &changed, table, enabled);
+    outcome_problems(HEAL_TIERS_CHECK, &CheckOutcome::from_refusals(refusals))
+}
+
+/// The routing table's path and whether supervision is on, as `settings` give them.
+pub(crate) fn tree_check_values(settings: &CheckSettings) -> (String, bool) {
+    let table = settings
+        .str_at("unattended_runs.routing.table")
+        .unwrap_or(DEFAULT_TABLE)
+        .to_string();
+    (table, settings.bool_at("supervision.enabled", false))
 }
 
 /// The `heal-tiers` check. It holds the app values it reads when it runs, which the settings
@@ -150,12 +183,17 @@ impl LandingCheck for HealTiers {
     }
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
-        let tree = DirTree(input.root.join(DEFINITIONS_DIR));
+        let definitions = input.root.join(DEFINITIONS_DIR);
         let files = input.summary.files.clone();
         let table = self.table();
         let enabled = self.enabled();
-        async move { CheckOutcome::from_refusals(heal_tier_problems(&tree, &files, &table, enabled)) }
-            .boxed()
+        async move {
+            let owned = OwnedTreeFiles::read(&definitions);
+            let view = owned.view();
+            let tree = FilesTree(&view);
+            CheckOutcome::from_refusals(heal_tier_problems(&tree, &files, &table, enabled))
+        }
+        .boxed()
     }
 }
 

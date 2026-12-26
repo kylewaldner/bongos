@@ -57,6 +57,54 @@ pub fn init_paths() -> HashMap<io::ErrorKind, Vec<&'static Path>> {
 mod tests {
     use super::*;
 
+    /// The checks that compare with master, read live state or start a run are landing checks
+    /// only: none of them is a tree check, and the ones that judge a tree alone are.
+    #[test]
+    fn the_checks_that_need_more_than_the_files_are_not_tree_checks() {
+        use bongos_project_repo::{CheckSettings, DefinitionRuleSet};
+
+        let settings = CheckSettings::empty()
+            .with("pools.enabled", true.into())
+            .with("project_profile.enabled", true.into())
+            .with("supervision.enabled", true.into());
+        let mut set = DefinitionRuleSet::new();
+        bongos_checks::contribute(&mut set, &settings);
+        bongos_graph::contribute(&mut set, &settings);
+        bongos_pools::contribute(&mut set, &settings);
+        bongos_project_profile::contribute(&mut set, &settings);
+        bongos_supervision::contribute(&mut set, &settings);
+
+        let names: Vec<&str> = set
+            .tree_checks()
+            .iter()
+            .map(|check| check.name.as_str())
+            .collect();
+        for judged in [
+            "checks-valid",
+            "pool-references",
+            "graph-settings",
+            "heal-tiers",
+            "project-profile",
+        ] {
+            assert!(
+                names.contains(&judged),
+                "{judged} is a tree check: {names:?}"
+            );
+        }
+        for registered in [
+            "flaky-registry",
+            "compatibility-mark",
+            "graph-review",
+            "repositories-valid",
+        ] {
+            assert!(set.has_check(registered), "{registered} is registered");
+            assert!(
+                !names.contains(&registered),
+                "{registered} is not a tree check: {names:?}"
+            );
+        }
+    }
+
     /// A host and a client built together report the same version, so the check that compares
     /// them passes: the process's version is the committed one.
     #[test]

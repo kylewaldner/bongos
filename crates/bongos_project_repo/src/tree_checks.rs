@@ -3,13 +3,14 @@
 //! and no master. This crate contributes the built-ins that judge the new tree by itself; the
 //! ones that compare with master, read live state or look at the author are not here.
 
+use std::path::Path;
 use std::sync::Arc;
 
 use bongos_project_repo_model::checks::{
     CheckOutcome, DECLARATIONS_VALID_CHECK, NO_CYCLE_CHECK, NO_STATE_CHECK, REFERENCES_CHECK,
     RELEASE_PIN_CHECK, SECRETS_CHECK, SIZE_AND_KIND_CHECK, SizeLimits, no_cycle,
 };
-use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
+use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE, TASK_FILE};
 use bongos_project_repo_model::{DefinitionTree, FileChange, Problem, RelPath, summarize};
 
 use crate::builtin_checks::{
@@ -35,6 +36,42 @@ impl<'a> TreeFiles<'a> {
         self.paths.iter().map(String::as_str)
     }
 
+    /// The bytes of the file `path`, relative to `definitions/`, among the definition files and
+    /// the files of the registered folders.
+    pub fn file(&self, path: &str) -> Option<&'a [u8]> {
+        let files = self
+            .files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes));
+        let folder = self
+            .folder_files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes));
+        files
+            .chain(folder)
+            .find(|(candidate, _)| *candidate == path)
+            .map(|(_, bytes)| bytes.as_slice())
+    }
+
+    /// The text of the file `path` (relative to `definitions/`); `None` when it is missing or
+    /// not UTF-8.
+    pub fn text(&self, path: &str) -> Option<String> {
+        String::from_utf8(self.file(path)?.to_vec()).ok()
+    }
+
+    /// Every file with its path relative to `definitions/`, definition files first.
+    pub fn all_relative(&self) -> impl Iterator<Item = (&'a str, &'a [u8])> {
+        let files = self
+            .files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()));
+        let folder = self
+            .folder_files
+            .iter()
+            .map(|(path, bytes)| (path.as_str(), bytes.as_slice()));
+        files.chain(folder)
+    }
+
     /// Every file under `definitions/` with its bytes, by path from the repository root.
     fn all_files(&self) -> Vec<(String, &'a [u8])> {
         let rooted = |path: &str| format!("{DEFINITIONS_DIR}/{path}");
@@ -50,8 +87,86 @@ impl<'a> TreeFiles<'a> {
     }
 
     /// The parsed definitions; `None` when they do not parse (check 1 says why).
-    fn definitions(&self) -> Option<DefinitionTree> {
+    pub fn definitions(&self) -> Option<DefinitionTree> {
         DefinitionTree::parse_files(self.files.iter().cloned()).ok()
+    }
+}
+
+/// The files of a `definitions/` folder on disk, owned, so a landing check can judge them with
+/// the function a tree check runs over [`TreeFiles`]. Every file is read; `project.toml` and the
+/// `task.toml` files are the definition files and the rest are folder files. `.git` is skipped.
+#[derive(Clone, Debug, Default)]
+pub struct OwnedTreeFiles {
+    paths: Vec<String>,
+    files: Vec<(RelPath, Vec<u8>)>,
+    folder_files: Vec<(String, Vec<u8>)>,
+}
+
+impl OwnedTreeFiles {
+    /// Reads every file under `definitions`; a folder that is missing holds no files.
+    pub fn read(definitions: &Path) -> Self {
+        let mut tree = Self::default();
+        tree.read_folder(definitions, "");
+        tree
+    }
+
+    fn read_folder(&mut self, dir: &Path, relative: &str) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name == ".git" {
+                continue;
+            }
+            let path = if relative.is_empty() {
+                name.clone()
+            } else {
+                format!("{relative}/{name}")
+            };
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                self.read_folder(&entry.path(), &path);
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(entry.path()) else {
+                continue;
+            };
+            self.add(path, bytes);
+        }
+    }
+
+    /// Adds the file `path`, relative to `definitions/`.
+    fn add(&mut self, path: String, bytes: Vec<u8>) {
+        let name = path.rsplit('/').next().unwrap_or(&path);
+        self.paths.push(format!("{DEFINITIONS_DIR}/{path}"));
+        match RelPath::new(path.clone()) {
+            Some(rel) if name == TASK_FILE || name == PROJECT_FILE => {
+                self.files.push((rel, bytes));
+            }
+            _ => self.folder_files.push((path, bytes)),
+        }
+    }
+
+    /// The files `files` (paths relative to `definitions/`, with their bytes).
+    pub fn from_files(files: impl IntoIterator<Item = (String, Vec<u8>)>) -> Self {
+        let mut tree = Self::default();
+        for (path, bytes) in files {
+            tree.add(path, bytes);
+        }
+        tree
+    }
+
+    /// The files as a tree check reads them.
+    pub fn view(&self) -> TreeFiles<'_> {
+        TreeFiles {
+            paths: &self.paths,
+            files: &self.files,
+            folder_files: &self.folder_files,
+        }
     }
 }
 
@@ -79,7 +194,7 @@ pub struct TreeCheck {
 
 /// The problems of `outcome`, one per line of a refusal, each `rule`'s. A line is machine
 /// dependent when `machine_dependent` says so.
-fn problems_of(
+pub fn problems_of(
     rule: &str,
     outcome: &CheckOutcome,
     machine_dependent: &dyn Fn(&str) -> bool,
@@ -106,6 +221,11 @@ fn problems_of(
             .collect(),
         CheckOutcome::NoVerdict { reason, .. } => vec![problem(reason, false)],
     }
+}
+
+/// The problems of `outcome` for the check `rule`, none of them machine dependent.
+pub fn outcome_problems(rule: &str, outcome: &CheckOutcome) -> Vec<TreeProblem> {
+    problems_of(rule, outcome, &never)
 }
 
 fn never(_: &str) -> bool {

@@ -218,3 +218,42 @@ fn init_registers_the_folder_and_the_landing_check(cx: &mut TestAppContext) {
         "{reasons}"
     );
 }
+
+#[test]
+fn the_rule_set_judges_the_task_check_sets_of_a_tree_as_checks_valid_does() {
+    use std::collections::BTreeSet;
+
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles, outcome_problems};
+
+    use crate::definitions::{check_task_sets, contribute};
+    use crate::test_support::PROJECT_TOML;
+
+    let files = OwnedTreeFiles::from_files(
+        [
+            ("project.toml", PROJECT_TOML.to_string()),
+            ("task.toml", definition_toml("g1", "Invoicing", "")),
+            ("checks/a", "#!/bin/sh\nexit 0\n".to_string()),
+            ("tasks/backfill/task.toml", task_with(BAD_TASK_CHECKS)),
+        ]
+        .map(|(path, text)| (path.to_string(), text.into_bytes())),
+    );
+    let mut set = DefinitionRuleSet::new();
+    contribute(&mut set, &CheckSettings::empty());
+    let found = set.tree_problems(&files.view());
+
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, CHECKS_VALID);
+    assert!(
+        found[0]
+            .problem
+            .reason
+            .contains("both run and command are given"),
+        "{found:?}"
+    );
+    assert!(!found[0].machine_dependent);
+    let landing = check_task_sets(&files.view(), Some(&BTreeSet::from(["l1".to_string()])));
+    assert_eq!(outcome_problems(CHECKS_VALID, &landing), found);
+
+    let broken = OwnedTreeFiles::from_files([("task.toml".to_string(), b"= not toml".to_vec())]);
+    assert!(set.tree_problems(&broken.view()).is_empty());
+}

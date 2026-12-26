@@ -210,9 +210,15 @@ pub fn init(cx: &mut App) {
 
 /// Adds the `watchers`, `healing` and `supervision` folders and the names of the `heal-tiers` and
 /// `compatibility-mark` checks to `set`, whatever `settings` say (the folders are validated
-/// whether supervision is on or off).
-pub fn contribute(set: &mut DefinitionRuleSet, _settings: &CheckSettings) {
+/// whether supervision is on or off). The `heal-tiers` check over a tree's files judges nothing
+/// unless `supervision.enabled` is on in `settings`, and reads the routing table at
+/// `unattended_runs.routing.table`.
+pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
     set.add_check_name(heal_tiers::HEAL_TIERS_CHECK);
+    let (table, enabled) = heal_tiers::tree_check_values(settings);
+    set.add_tree_check(heal_tiers::HEAL_TIERS_CHECK, move |files, _| {
+        heal_tiers::heal_tree_problems(files, &table, enabled)
+    });
     set.add_check_name(compatibility_mark::COMPATIBILITY_MARK_CHECK);
     set.add_folder(
         watcher_folder::WATCHERS_FOLDER,

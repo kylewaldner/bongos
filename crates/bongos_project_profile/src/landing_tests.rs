@@ -401,3 +401,44 @@ fn the_folder_validator_names_file_and_line() {
             .is_empty()
     );
 }
+
+#[test]
+fn the_rule_set_judges_the_profiles_of_a_tree_as_project_profile_does() {
+    use bongos_project_repo::{CheckSettings, DefinitionRuleSet, OwnedTreeFiles};
+
+    let text = GOOD.replace("[lanes.build]", "[lanes.buidl]");
+    let line = line_of(&text, "[lanes.buidl]");
+    let tree = |profile: &str| {
+        OwnedTreeFiles::from_files(
+            [
+                ("lanes/lanes.toml", LANES),
+                ("pools/pools.toml", POOLS),
+                ("triggers/triggers.toml", TRIGGERS),
+                (PROFILE, profile),
+            ]
+            .map(|(path, text)| (path.to_string(), text.as_bytes().to_vec())),
+        )
+    };
+    let mut on = DefinitionRuleSet::new();
+    crate::contribute(
+        &mut on,
+        &CheckSettings::empty().with("project_profile.enabled", true.into()),
+    );
+    let found = on.tree_problems(&tree(&text).view());
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].rule, CHECK_NAME);
+    assert_eq!(found[0].problem.path, PROFILE);
+    assert_eq!(
+        found[0].problem.reason,
+        format!("line {line}: lane kind `buidl` is not in lanes/lanes.toml")
+    );
+    assert!(!found[0].machine_dependent);
+    // The landing of the same profile into a project that had none says the same.
+    let shown = format!("{} {}", found[0].problem.path, found[0].problem.reason);
+    assert_eq!(landing(&text), [shown]);
+
+    assert!(on.tree_problems(&tree(GOOD).view()).is_empty());
+    let mut off = DefinitionRuleSet::new();
+    crate::contribute(&mut off, &CheckSettings::empty());
+    assert!(off.tree_checks().is_empty());
+}
