@@ -131,13 +131,6 @@ pub struct OpenSettingsAt {
     pub target: Option<OpenSettingsAtTarget>,
 }
 
-/// `OpenSettingsAt` path of the agent skills page in the settings UI.
-pub const AGENT_SKILLS_SETTINGS_PATH: &str = "agent.skills";
-
-/// `OpenSettingsAt` path of the agent sandbox permissions page in the settings
-/// UI.
-pub const AGENT_SANDBOX_SETTINGS_PATH: &str = "agent.sandbox_permissions";
-
 #[derive(PartialEq, Clone, Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OpenSettingsAtTarget {
@@ -598,10 +591,6 @@ pub mod assistant {
             #[action(deprecated_aliases = ["assistant::ToggleFocus"])]
             ToggleFocus,
             FocusAgent,
-            /// Opens the skill creator window for creating a new skill.
-            OpenSkillCreator,
-            /// Opens the skill creator window to import a skill from a GitHub URL.
-            CreateSkillFromUrl,
             /// Opens the user-global AGENTS.md rules file.
             #[action(name = "OpenGlobalAGENTS.mdRules")]
             OpenGlobalAgentsMdRules,
