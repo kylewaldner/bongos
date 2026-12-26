@@ -77,14 +77,22 @@ fn a_click_spawns_detached_instead_of_running() {
     }
     let spy = Arc::new(Spy(Mutex::new(Vec::new())));
     let runner: Arc<dyn CommandRunner> = spy.clone();
-    assert!(host_click(&runner, Path::new("/opt/bongos/bongos"), "xdg-open", &Target::Lanes));
+    assert!(host_click(
+        &runner,
+        Path::new("/opt/bongos/bongos"),
+        "xdg-open",
+        &Target::Lanes
+    ));
     assert_eq!(*spy.0.lock().unwrap(), ["spawn_detached"]);
 }
 
 #[test]
 fn the_headless_binary_is_replaced_by_its_sibling_gui_or_the_opener() {
     let headless = Path::new("/opt/bongos/bongos-headless");
-    let sibling = PathBuf::from(format!("/opt/bongos/bongos{}", std::env::consts::EXE_SUFFIX));
+    let sibling = PathBuf::from(format!(
+        "/opt/bongos/bongos{}",
+        std::env::consts::EXE_SUFFIX
+    ));
     assert_eq!(gui_binary(headless, "xdg-open", |p| p == sibling), sibling);
     assert_eq!(
         gui_binary(headless, "xdg-open", |_| false),

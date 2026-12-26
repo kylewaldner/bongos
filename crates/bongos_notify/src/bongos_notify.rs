@@ -218,9 +218,10 @@ fn register_actions(cx: &mut App) {
 /// which way it went; a failed write says so instead.
 fn toggle(cx: &mut App) {
     let now_on = !policy(cx).enabled;
-    let written = update_settings_file_with_completion(<dyn Fs>::global(cx), cx, move |content, _| {
-        content.notifications.get_or_insert_default().enabled = Some(now_on);
-    });
+    let written =
+        update_settings_file_with_completion(<dyn Fs>::global(cx), cx, move |content, _| {
+            content.notifications.get_or_insert_default().enabled = Some(now_on);
+        });
     cx.spawn(async move |cx| {
         let line = match written.await {
             Ok(Ok(())) if now_on => "Notifications on".to_string(),
