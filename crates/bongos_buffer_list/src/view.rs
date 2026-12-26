@@ -18,12 +18,12 @@ use bongos_buffers_model::{BufferId, ModeName};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, KeyContext, ParentElement as _, Render, SharedString,
-    Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, WindowId, div, px,
-    relative, uniform_list,
+    Styled as _, Subscription, Task, UniformListScrollHandle, WeakEntity, Window, WindowId, div,
+    px, relative, uniform_list,
 };
 use ui::{
-    Badge, BadgeKind, Color, Disclosure, DotState, Label, LabelCommon as _, ListItem, StatusDot,
-    StatusRow, Toggleable as _, h_flex, v_flex,
+    Badge, BadgeKind, Color, Disclosure, Label, LabelCommon as _, ListItem, StatusDot, StatusRow,
+    Toggleable as _, h_flex, v_flex,
 };
 use util::ResultExt as _;
 use workspace::{
@@ -90,7 +90,11 @@ impl BufferListView {
         }) {
             subscriptions.push(subscription);
         }
-        let (listing, window_ids) = build_listing(model.read(cx).state(), current_project(workspace.as_ref(), cx), cx);
+        let (listing, window_ids) = build_listing(
+            model.read(cx).state(),
+            current_project(workspace.as_ref(), cx),
+            cx,
+        );
         let refresh = cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(VISITED_REFRESH).await;
@@ -142,7 +146,7 @@ impl BufferListView {
 
     /// The dot the row of buffer `id` draws, if the listing has the row.
     #[cfg(test)]
-    pub fn dot_of(&self, id: BufferId) -> Option<DotState> {
+    pub fn dot_of(&self, id: BufferId) -> Option<ui::DotState> {
         self.listing.lines.iter().find_map(|line| match line {
             Line::Row { row, .. } if row.id == id => activity::dot(row.activity),
             _ => None,
@@ -297,7 +301,8 @@ impl BufferListView {
             Some(Line::Group { key, .. }) => {
                 let mut state = self.model.read(cx).state().clone();
                 state.folds.clear();
-                let (unfolded, _) = build_listing(&state, current_project(self.workspace.as_ref(), cx), cx);
+                let (unfolded, _) =
+                    build_listing(&state, current_project(self.workspace.as_ref(), cx), cx);
                 group_rows(&unfolded, key)
             }
             None => Vec::new(),

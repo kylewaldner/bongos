@@ -6,7 +6,7 @@ use bongos_buffer_list_model::Line;
 use bongos_buffers_core::live;
 use bongos_buffers_model::{Activity, BufferId};
 use gpui::{AnyWindowHandle, AppContext as _, Entity, TestAppContext, WindowHandle};
-use project::{FakeFs, Project};
+use project::{FakeFs, Fs as _, Project};
 use ui::DotState;
 use workspace::{MultiWorkspace, Workspace};
 
@@ -177,12 +177,8 @@ async fn the_current_projects_group_is_listed_first(cx: &mut TestAppContext) {
         .expect("the window is open");
     cx.update(|cx| {
         for project in [&alpha, &zeta] {
-            live::register(
-                Rc::new(PlainKind::default()),
-                Some(project.downgrade()),
-                cx,
-            )
-            .expect("the registry exists");
+            live::register(Rc::new(PlainKind::default()), Some(project.downgrade()), cx)
+                .expect("the registry exists");
         }
     });
     let view = open_list(&workspace, window.into(), cx);
@@ -192,7 +188,9 @@ async fn the_current_projects_group_is_listed_first(cx: &mut TestAppContext) {
             .lines
             .iter()
             .filter_map(|line| match line {
-                Line::Group { title, depth: 0, .. } => Some(title.clone()),
+                Line::Group {
+                    title, depth: 0, ..
+                } => Some(title.clone()),
                 _ => None,
             })
             .collect()
