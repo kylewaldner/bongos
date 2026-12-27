@@ -236,7 +236,17 @@ const REMOVED_AGENT_CRATES: &[&[&str]] = &[
     &[],
     // Step 6: the inline assistant.
     // Add names this step removes (crate names).
-    &[],
+    &[
+        "agent",
+        "agent_servers",
+        "acp_thread",
+        "agent_settings",
+        "action_log",
+        "streaming_diff",
+        "eval_utils",
+        "html_to_markdown",
+        "agent-client-protocol",
+    ],
     // Step 7: the agents sidebar and thread switching.
     // Add names this step removes (crate names).
     &[],
