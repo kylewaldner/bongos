@@ -410,6 +410,10 @@ pub fn check_parsed_in(
     base: ValidationContext,
     adjust: impl FnOnce(&Definition, &mut ValidationContext),
 ) -> (DefinitionReport, Option<Definition>) {
+    let base = ValidationContext {
+        prompt_dir: Some(resolved.dir.clone()),
+        ..base
+    };
     check_parsed_from(&FsSource::new(&resolved.dir), resolved, base, adjust)
 }
 
@@ -467,7 +471,6 @@ pub fn check_parsed_from(
             .unwrap_or_default()
             .into_iter()
             .collect::<BTreeSet<_>>(),
-        prompt_dir: Some(resolved.dir.clone()),
         ..base
     };
     adjust(&definition, &mut context);

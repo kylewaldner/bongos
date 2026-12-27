@@ -350,6 +350,7 @@ fn validation_context(settings: &CheckSettings) -> ValidationContext {
         allow_network: settings.bool_at("workflows.programs.allow_network", defaults.allow_network),
         spread_kinds: settings.bool_at("github_lanes.fan_out_checks", defaults.spread_kinds),
         fan_beside: settings.bool_at("workflows.fan_beside", defaults.fan_beside),
+        branch_files: settings.bool_at("workflows.branch_files", defaults.branch_files),
         ..defaults
     }
 }

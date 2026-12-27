@@ -242,6 +242,8 @@ pub struct DefinitionsContext {
     pub files: BTreeSet<String>,
     pub spread_kinds: bool,
     pub fan_beside: bool,
+    pub branch_files: bool,
+    pub prompt_dir: Option<PathBuf>,
 }
 
 impl Default for DefinitionsContext {
@@ -273,6 +275,8 @@ impl ValidationContext {
             files: self.files.clone(),
             spread_kinds: self.spread_kinds,
             fan_beside: self.fan_beside,
+            branch_files: self.branch_files,
+            prompt_dir: self.prompt_dir.clone(),
         }
     }
 
@@ -297,6 +301,8 @@ impl ValidationContext {
             spread_limit: machine.spread_limit,
             spread_kinds: definitions.spread_kinds,
             fan_beside: definitions.fan_beside,
+            branch_files: definitions.branch_files,
+            prompt_dir: definitions.prompt_dir,
         }
     }
 
