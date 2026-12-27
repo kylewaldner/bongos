@@ -1,8 +1,5 @@
 //! The actions of the removed Selection menu (the editor toolbar dropdown) stay registered, reach
 //! the command palette from a focused editor, and keep their keys in every profile.
-//!
-//! `agent::AddSelectionToThread` is not in the table: its panel was removed, so it has no handler,
-//! key or menu use left. Nothing here checks it, so it may stay registered or go.
 
 use editor::Editor;
 use gpui::{Keymap, TestAppContext, VisualTestContext};
