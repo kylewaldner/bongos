@@ -272,7 +272,7 @@ const REMOVED_AGENT_CRATES: &[&[&str]] = &[
     &[],
     // Step 10: the agent crates, second batch.
     // Add names this step removes (crate names).
-    &[],
+    &["prompt_store", "agent_skills"],
     // Step 11: the agent crates, third batch.
     // Add names this step removes (crate names).
     &[],
