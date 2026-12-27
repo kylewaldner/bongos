@@ -9,7 +9,7 @@ use bongos_navigation_model::quick::{Mode, QuickQuery};
 use gpui::{App, Context, Window};
 use workspace::{MinibufferStyle, Workspace};
 
-use crate::find::toggles::directories;
+use crate::quick::matches::directories;
 use crate::quick::session::{self, QuickSession};
 use crate::registry::{self, SessionHandle};
 

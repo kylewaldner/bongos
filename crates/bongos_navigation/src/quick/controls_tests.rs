@@ -13,7 +13,7 @@ use settings::{QuickStyleContent, SettingsStore};
 use workspace::Workspace;
 
 use super::{Kind, PatternRow, pattern_rows};
-use crate::find::picker::tests::{dispatch, open_file, setup, type_text};
+use crate::test_support::{dispatch, open_file, setup, type_text};
 use crate::quick::actions::{
     QuickToBuffer, QuickToggleCaseSensitive, QuickToggleRegex, QuickToggleWholeWord,
 };

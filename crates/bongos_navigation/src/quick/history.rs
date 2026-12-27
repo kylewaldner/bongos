@@ -1,7 +1,7 @@
 //! The history of quick project search queries. The history ring holds each input; the whole
 //! [`QuickQuery`] it was run with is kept beside it in the `project_search_quick` namespace of the
 //! key-value store, keyed by the input, for as many inputs as the ring keeps. The storage is
-//! generic over the stored type, and find in files keeps its flags with it.
+//! generic over the stored type.
 
 use bongos_minibuffer::HistoryStore;
 use bongos_minibuffer_model::HistoryRing;

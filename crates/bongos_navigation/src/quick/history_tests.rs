@@ -13,7 +13,7 @@ use workspace::Workspace;
 use zed_actions::minibuffer;
 
 use super::{NAMESPACE, read, record, write_in};
-use crate::find::picker::tests::{dispatch, setup, type_text};
+use crate::test_support::{dispatch, setup, type_text};
 use crate::quick::engine::QuickRow;
 use crate::quick::session::{HISTORY, HOST, QuickSession, open_with};
 

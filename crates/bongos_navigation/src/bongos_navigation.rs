@@ -1,8 +1,7 @@
-//! Navigation pickers: the buffer switcher, go to file, find in files and the lines picker, with
+//! Navigation pickers: the buffer switcher, go to file and the lines picker, with
 //! the `navigation` actions that start and drive them.
 
 pub mod actions;
-pub mod find;
 pub mod goto_file;
 pub mod goto_file_open;
 pub mod lines;

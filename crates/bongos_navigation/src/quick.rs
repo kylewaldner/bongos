@@ -5,6 +5,7 @@ pub mod actions;
 pub mod controls;
 pub mod engine;
 pub mod history;
+pub mod matches;
 pub mod modes;
 pub mod patterns;
 pub mod replace;

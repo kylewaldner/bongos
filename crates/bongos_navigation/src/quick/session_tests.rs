@@ -14,7 +14,7 @@ use workspace::{MinibufferHost, Workspace};
 use zed_actions::minibuffer;
 
 use super::{HOST, QuickSession, open_with};
-use crate::find::picker::tests::{
+use crate::test_support::{
     active_editor, active_pane, dispatch, file_name, open_file, select, selections, setup,
     type_text, world,
 };

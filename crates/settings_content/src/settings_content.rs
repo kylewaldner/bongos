@@ -258,7 +258,7 @@ pub struct SettingsContent {
     /// Settings for the minibuffer: the strip at the bottom of the window that hosts prompts.
     pub minibuffer: Option<MinibufferSettingsContent>,
 
-    /// Settings for the navigation pickers: the buffer switcher, go to file and find in files.
+    /// Settings for the navigation pickers: the buffer switcher, go to file and the lines picker.
     pub navigation: Option<NavigationSettingsContent>,
     /// Settings for project search.
     pub project_search: Option<ProjectSearchSettingsContent>,

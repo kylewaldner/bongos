@@ -10,7 +10,7 @@ use settings::{QuickStyleContent, SettingsStore};
 use workspace::Workspace;
 
 use super::open_prefixed;
-use crate::find::picker::tests::{dispatch, open_file, setup, type_text};
+use crate::test_support::{dispatch, open_file, setup, type_text};
 use crate::quick::engine::QuickRow;
 use crate::quick::session::{HOST, QuickSession};
 use crate::registry;
