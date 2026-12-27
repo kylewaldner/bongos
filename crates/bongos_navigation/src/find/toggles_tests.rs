@@ -7,7 +7,7 @@ use gpui::{Entity, TestAppContext, VisualTestContext};
 use workspace::Workspace;
 use zed_actions::minibuffer;
 
-use crate::find::engine::FindRow;
+use crate::quick::engine::QuickRow;
 use crate::find::flag_history;
 use crate::find::picker::tests::{dispatch, find, open_file, rows, setup, type_text};
 use crate::find::picker::{FindPicker, HISTORY};
@@ -228,8 +228,8 @@ async fn history_prev_restores_the_flags_of_the_entry(cx: &mut TestAppContext) {
         .read(|cx| picker.handle().expect("the session is open").selected(cx))
         .expect("the search found a row");
     assert!(matches!(
-        selected.downcast_ref::<FindRow>(),
-        Some(FindRow::Match { line: 1, .. })
+        selected.downcast_ref::<QuickRow>(),
+        Some(QuickRow::Match { line: 1, .. })
     ));
     assert_eq!(picker.input(), "alp.a");
     dispatch("menu::Cancel", cx);

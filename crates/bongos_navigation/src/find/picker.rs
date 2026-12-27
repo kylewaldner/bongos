@@ -22,7 +22,8 @@ use settings::SeedQuerySetting;
 use text::{Anchor, ToPoint as _};
 use workspace::{Pane, Workspace, searchable::SearchableItem as _};
 
-use crate::find::engine::{self, FindRequest, FindRow};
+use crate::find::engine::{self, FindRequest};
+use crate::quick::engine::{QuickRow, QuickStatus};
 use crate::find::export;
 use crate::find::flag_history;
 use crate::find::replace;
@@ -198,9 +199,9 @@ impl FindPicker {
         self.settled.get()
     }
 
-    fn set_status(&self, status: engine::FindStatus, cx: &mut App) {
+    fn set_status(&self, status: QuickStatus, cx: &mut App) {
         self.settled
-            .set(!matches!(status, engine::FindStatus::Searching));
+            .set(!matches!(status, QuickStatus::Searching));
         if let Some(handle) = self.handle() {
             handle.set_status(status.label(), cx);
         }
@@ -232,7 +233,7 @@ impl FindPicker {
 
     /// The match of `value` in the pane a confirm would open it in.
     fn preview_target(&self, value: &Value, cx: &App) -> Option<PreviewTarget> {
-        let FindRow::Match { buffer, range, .. } = value.downcast_ref::<FindRow>()? else {
+        let QuickRow::Match { buffer, range, .. } = value.downcast_ref::<QuickRow>()? else {
             return None;
         };
         let workspace = self.workspace.upgrade()?;
@@ -289,7 +290,7 @@ impl FindPicker {
         window: &mut Window,
         cx: &mut App,
     ) {
-        let Some(FindRow::Match { buffer, range, .. }) = value.downcast_ref::<FindRow>() else {
+        let Some(QuickRow::Match { buffer, range, .. }) = value.downcast_ref::<QuickRow>() else {
             return;
         };
         let Some(workspace) = self.workspace.upgrade() else {
@@ -513,7 +514,7 @@ pub fn open_with(
                 if picker.replace_mode() {
                     picker.replace(window, cx);
                 } else if let Outcome::Candidate(value) = outcome {
-                    if matches!(value.downcast_ref::<FindRow>(), Some(FindRow::More { .. })) {
+                    if matches!(value.downcast_ref::<QuickRow>(), Some(QuickRow::More { .. })) {
                         picker.export(window, cx);
                     } else {
                         picker.open_row(value, None, window, cx);

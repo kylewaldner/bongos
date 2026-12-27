@@ -16,7 +16,7 @@ use workspace::{AppState, MultiWorkspace, Pane, Workspace, WorkspaceHandle as _}
 use zed_actions::minibuffer;
 
 use super::{FindPicker, HOST, open};
-use crate::find::engine::FindRow;
+use crate::quick::engine::QuickRow;
 use crate::registry;
 use crate::test_support::{WorldSnapshot, world_snapshot};
 
@@ -169,7 +169,7 @@ pub(crate) fn rows(picker: &FindPicker, cx: &mut VisualTestContext) -> Vec<Strin
         if seen.iter().any(|old| Arc::ptr_eq(old, &value)) {
             break;
         }
-        if let Some(FindRow::Match { buffer, line, .. }) = value.downcast_ref::<FindRow>() {
+        if let Some(QuickRow::Match { buffer, line, .. }) = value.downcast_ref::<QuickRow>() {
             let path = cx.read(|cx| {
                 buffer
                     .read(cx)
