@@ -36,7 +36,7 @@ pub struct StateDoc {
 }
 
 /// The results of one node: the result itself when the node ran once, else one entry per branch
-/// and pass.
+/// and pass (for a fan's branches, those of the fan's latest round only).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum NodeResults {
@@ -201,21 +201,49 @@ pub fn build_branch(
 
 /// The results of the node instances `keep` takes, by node: the last successful finish of each
 /// instance, with the edit of a gate approved over it applied; one node's result alone when it
-/// has one instance, else one entry per branch and pass.
+/// has one instance, else one entry per branch and pass. A fan node's branches are those of the
+/// fan's latest round only: when a loop fans again with fewer branches, the earlier round's
+/// results are gone.
 pub fn results_of(
     state: &RunState,
     keep: impl Fn(&NodeKey) -> bool,
 ) -> BTreeMap<String, NodeResults> {
-    // The last successful finish of each instance wins (a retry replaces an earlier result).
+    // The last successful finish of each instance wins (a retry replaces an earlier result). Each
+    // is kept with the position of its finish, which says what round of its fans it belongs to.
     let mut by_key = BTreeMap::new();
-    for finished in &state.finished {
+    for (position, finished) in state.finished.iter().enumerate() {
         if !keep(&finished.key) {
             continue;
         }
         if let (Some(result), None) = (&finished.result, &finished.failure) {
-            by_key.insert(finished.key.clone(), result.clone());
+            by_key.insert(finished.key.clone(), (position, result.clone()));
         }
     }
+    // A fan's round is the last finished pass of its source node in the branch around it (1
+    // before any). A branch of an earlier, wider round is not part of the fan any more, whatever
+    // the loop has done since (a branch that lost a hosted race stays out too). Root instances
+    // belong to no fan, so a loop keeps every pass of them.
+    let round_before = |node: &str, branch: &[(String, u32)], end: usize| {
+        state.finished[..end]
+            .iter()
+            .filter(|done| done.key.node == node && done.key.branch == branch)
+            .map(|done| done.key.pass)
+            .max()
+            .unwrap_or(1)
+    };
+    let by_key: BTreeMap<NodeKey, serde_json::Value> = by_key
+        .into_iter()
+        .filter(|(key, (position, _))| {
+            (0..key.branch.len()).all(|level| {
+                let (fan, _) = &key.branch[level];
+                let around = &key.branch[..level];
+                round_before(fan, around, *position)
+                    >= round_before(fan, around, state.finished.len())
+            })
+        })
+        .map(|(key, (_, result))| (key, result))
+        .collect();
+    let mut by_key = by_key;
     // A gate approved with an edit hands on the edited result: the last close of a gate that was
     // approved (not sent back) sets its field in the result of that node.
     let mut last_close: BTreeMap<&NodeKey, &crate::record::ClosedGate> = BTreeMap::new();

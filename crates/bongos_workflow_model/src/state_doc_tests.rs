@@ -394,3 +394,88 @@ fn a_failed_later_try_keeps_the_files_of_the_last_successful_one() {
     ]);
     assert_eq!(value["files"]["summary"][0]["name"], json!("report"));
 }
+
+fn fan_events(rounds: &[(u32, u32)]) -> Vec<Event> {
+    // Each round: the plan node finishes at that pass, then one passing work result per branch.
+    let mut events = vec![Event::Created];
+    for (round, width) in rounds {
+        events.push(finished(
+            NodeKey::new("plan", *round),
+            1,
+            Some(json!({ "items": width })),
+        ));
+        for index in 0..*width {
+            events.push(finished(
+                NodeKey::new("work", 1).in_branch("plan", index),
+                1,
+                Some(json!({ "round": round, "n": index })),
+            ));
+        }
+    }
+    events
+}
+
+#[test]
+fn a_narrower_fan_round_drops_the_results_of_the_wider_round() {
+    let mut events = vec![
+        Event::Created,
+        finished(NodeKey::new("plan", 1), 1, Some(json!({ "items": 3 }))),
+        finished(
+            NodeKey::new("work", 1).in_branch("plan", 0),
+            1,
+            Some(json!({ "ok": 0 })),
+        ),
+        finished(
+            NodeKey::new("work", 1).in_branch("plan", 1),
+            1,
+            Some(json!({ "ok": 1 })),
+        ),
+        finished(NodeKey::new("work", 1).in_branch("plan", 2), 1, None),
+        finished(NodeKey::new("gather", 1), 1, Some(json!({}))),
+        finished(NodeKey::new("plan", 2), 1, Some(json!({ "items": 1 }))),
+    ];
+    // Before any round-2 branch finishes, the round-1 results are already stale.
+    assert!(doc_of(&events)["results"]["work"].is_null());
+    events.push(finished(
+        NodeKey::new("work", 1).in_branch("plan", 0),
+        1,
+        Some(json!({ "ok": "again" })),
+    ));
+    assert_eq!(doc_of(&events)["results"]["work"], json!({ "ok": "again" }));
+}
+
+#[test]
+fn only_the_latest_fan_round_is_listed_after_each_round() {
+    let one = |round: u32, n: u32| json!({ "branch": format!("plan-{n}"), "pass": 1, "result": { "round": round, "n": n } });
+    let wide = fan_events(&[(1, 4)]);
+    assert_eq!(
+        doc_of(&wide)["results"]["work"],
+        json!([one(1, 0), one(1, 1), one(1, 2), one(1, 3)])
+    );
+    let narrow = fan_events(&[(1, 4), (2, 2)]);
+    assert_eq!(
+        doc_of(&narrow)["results"]["work"],
+        json!([one(2, 0), one(2, 1)])
+    );
+    let wider = fan_events(&[(1, 4), (2, 2), (3, 3)]);
+    assert_eq!(
+        doc_of(&wider)["results"]["work"],
+        json!([one(3, 0), one(3, 1), one(3, 2)])
+    );
+}
+
+#[test]
+fn a_root_loop_node_keeps_every_pass() {
+    let events = vec![
+        Event::Created,
+        finished(NodeKey::new("loop", 1), 1, Some(json!({ "a": 1 }))),
+        finished(NodeKey::new("loop", 2), 1, Some(json!({ "a": 2 }))),
+    ];
+    assert_eq!(
+        doc_of(&events)["results"]["loop"],
+        json!([
+            { "branch": "root", "pass": 1, "result": { "a": 1 } },
+            { "branch": "root", "pass": 2, "result": { "a": 2 } }
+        ])
+    );
+}
