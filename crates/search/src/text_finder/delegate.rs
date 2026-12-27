@@ -28,7 +28,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{ops::Range, time::Duration};
 
 use collections::{HashMap, HashSet};
-use editor::{MultiBufferSnapshot, PathKey, multibuffer_context_lines};
+use editor::MultiBufferSnapshot;
 use file_icons::FileIcons;
 use futures::StreamExt;
 use gpui::{
@@ -155,7 +155,7 @@ fn multibuffer_ranges_to_search_matches<'a>(
 }
 
 /// Stream the matches already sitting in the project search's multibuffer into
-/// the picker, a chunk at a time. Inverse of [`matches_to_multibuffer`].
+/// the picker, a chunk at a time. Inverse of [`matches_by_buffer`].
 async fn stream_plunder_to_picker(
     project_search_view: Entity<ProjectSearchView>,
     cancel_flag: Arc<AtomicBool>,
@@ -437,18 +437,12 @@ impl Delegate {
     }
 }
 
-pub(crate) enum PopulateProjectSearch {
-    Completed,
-    SupersededByNewSearch,
-}
-
-/// Convert the picker's list of matches into multibuffer. Inverse of
-/// [`plunder_multibuffer`].
-pub(crate) async fn matches_to_multibuffer(
-    project_search_view: &Entity<ProjectSearchView>,
+/// Group the picker's list of matches by buffer, in result order, for
+/// [`crate::project_search::populate_results`] to put into the project
+/// search's multibuffer. Inverse of [`plunder_multibuffer`].
+pub(crate) fn matches_by_buffer(
     matches: &[SearchMatch],
-    cx: &mut AsyncApp,
-) -> PopulateProjectSearch {
+) -> Vec<(Entity<Buffer>, Vec<Range<Anchor>>)> {
     let mut buffer_order_in_text_finder: Vec<EntityId> = Vec::new();
     let mut by_buffer: HashMap<_, (_, Vec<_>)> = HashMap::default();
 
@@ -463,63 +457,10 @@ pub(crate) async fn matches_to_multibuffer(
             });
     }
 
-    let excerpts =
-        project_search_view.read_with(cx, |view, cx| view.entity.read(cx).excerpts.clone());
-    excerpts.update(cx, |excerpts, cx| excerpts.clear(cx));
-
-    // Every await point is a place where the user could type a search
-    // query in which case we gotta abort. Store the search id so we
-    // can check if that happened.
-    let search_id = project_search_view.update(cx, |view, cx| {
-        view.entity.update(cx, |search, _| {
-            search.match_ranges.clear();
-            search.search_id
-        })
-    });
-
-    let context_lines = cx.update(|cx| multibuffer_context_lines(cx));
-
-    let still_current = |cx: &mut AsyncApp| {
-        project_search_view.update(cx, |view, cx| view.entity.read(cx).search_id == search_id)
-    };
-
-    let mut excerpts_added = 0;
-    for buffer_id in buffer_order_in_text_finder {
-        if !still_current(cx) {
-            return PopulateProjectSearch::SupersededByNewSearch;
-        }
-        let (buffer, ranges) = by_buffer.remove(&buffer_id).expect("just put them in");
-        excerpts_added += ranges.len();
-        let new_ranges = excerpts
-            .update(cx, |excerpts, cx| {
-                excerpts.set_anchored_excerpts_for_path(
-                    PathKey::for_buffer(&buffer, cx),
-                    buffer,
-                    ranges,
-                    context_lines,
-                    cx,
-                )
-            })
-            .await;
-
-        if !still_current(cx) {
-            return PopulateProjectSearch::SupersededByNewSearch;
-        }
-        project_search_view.update(cx, |view, cx| {
-            view.entity.update(cx, |search, cx| {
-                search.match_ranges.extend(new_ranges);
-                cx.notify();
-            })
-        });
-
-        // Adding items to the multibuffer can take time. Be sure to not hold
-        // the foreground hostage.
-        if excerpts_added > 100 {
-            yield_now().await;
-            excerpts_added = 0;
-        }
-    }
-    PopulateProjectSearch::Completed
+    buffer_order_in_text_finder
+        .into_iter()
+        .map(|buffer_id| by_buffer.remove(&buffer_id).expect("just put them in"))
+        .collect()
 }
 
 const SEARCH_DEBOUNCE_MS: u64 = 100;
