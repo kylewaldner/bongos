@@ -12,11 +12,12 @@ use gpui::{
     MouseDownEvent, MouseUpEvent, Pixels, SharedString, TestAppContext, VisualTestContext,
     WindowHandle, px,
 };
+use gpui::{IntoElement as _, ParentElement as _, Styled as _};
 use picker::PickerDelegate as _;
 use project::Project;
 use settings::{MinibufferStyleContent, SettingsStore};
 use ui::IconName;
-use workspace::{AppState, MinibufferHost, MultiWorkspace, Workspace};
+use workspace::{AppState, MinibufferHost, MinibufferStyle, MultiWorkspace, Workspace};
 use zed_actions::minibuffer;
 
 use crate::{Candidate, HistoryStore, Outcome, Session, SessionHandle, SessionView, Source, open};
@@ -660,4 +661,110 @@ async fn minibuffer_strip_row_keeps_the_kind_at_the_right_edge(cx: &mut TestAppC
         row.right() - kind.right() < px(24.),
         "{kind:?} is at the right edge of {row:?}"
     );
+}
+
+#[gpui::test]
+async fn style_modal_opens_a_dialog_under_the_minibuffer_setting(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        session(&Shared::default(), &["a"]).style(MinibufferStyle::Modal),
+    );
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Dialog));
+    assert!(cx.debug_bounds("minibuffer-dialog-input").is_some());
+}
+
+#[gpui::test]
+async fn style_minibuffer_opens_the_strip_under_the_modal_setting(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        session(&Shared::default(), &["a"]).style(MinibufferStyle::Minibuffer),
+    );
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Strip));
+    assert!(cx.debug_bounds("minibuffer-dialog-input").is_none());
+}
+
+#[gpui::test]
+async fn no_style_follows_the_setting(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+    open_session(&workspace, cx, session(&Shared::default(), &["a"]));
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Dialog));
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+    set_style(MinibufferStyleContent::Minibuffer, cx);
+    open_session(&workspace, cx, session(&Shared::default(), &["a"]));
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Strip));
+}
+
+#[gpui::test]
+async fn an_unrouted_name_is_centered_whatever_the_style(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Modal).await;
+    let cx = &mut cx;
+    for style in [MinibufferStyle::Modal, MinibufferStyle::Minibuffer] {
+        let unrouted = Session::completing_read("unrouted_host", "Pick: ")
+            .source(Source::Fixed(vec![Candidate::text("a")]))
+            .style(style);
+        open_session(&workspace, cx, unrouted);
+        assert_eq!(host(&workspace, cx), None, "{style:?}");
+        assert!(view(&workspace, cx).is_some());
+        let view_host = view(&workspace, cx)
+            .unwrap()
+            .read_with(cx, |view, _| view.host());
+        assert_eq!(view_host, None, "{style:?}");
+    }
+}
+
+#[gpui::test]
+async fn dialog_controls_draw_in_the_dialog_and_not_in_the_strip(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    let with_controls = |style| {
+        session(&Shared::default(), &["a", "b"])
+            .style(style)
+            .dialog_controls(Rc::new(|_, _| {
+                gpui::div()
+                    .h(gpui::px(20.))
+                    .child("controls")
+                    .into_any_element()
+            }))
+    };
+    open_session(&workspace, cx, with_controls(MinibufferStyle::Modal));
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Dialog));
+    let controls = bounds("minibuffer-dialog-controls", cx);
+    let input = bounds("minibuffer-dialog-input", cx);
+    let list = bounds("minibuffer-dialog-list", cx);
+    assert!(controls.top() >= input.bottom() - px(1.));
+    assert!(list.top() >= controls.bottom() - px(1.));
+    cx.dispatch_action(minibuffer::Cancel);
+    cx.run_until_parked();
+
+    open_session(&workspace, cx, with_controls(MinibufferStyle::Minibuffer));
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Strip));
+    assert!(cx.debug_bounds("minibuffer-dialog-controls").is_none());
+}
+
+#[gpui::test]
+async fn changing_the_setting_leaves_an_open_prompts_host_unchanged(cx: &mut TestAppContext) {
+    let (workspace, mut cx) = window(cx, MinibufferStyleContent::Minibuffer).await;
+    let cx = &mut cx;
+    open_session(
+        &workspace,
+        cx,
+        session(&Shared::default(), &["a"]).style(MinibufferStyle::Modal),
+    );
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Dialog));
+    set_style(MinibufferStyleContent::Minibuffer, cx);
+    redraw(&workspace, cx);
+    assert_eq!(host(&workspace, cx), Some(MinibufferHost::Dialog));
+    let view_host = view(&workspace, cx)
+        .unwrap()
+        .read_with(cx, |view, _| view.host());
+    assert_eq!(view_host, Some(MinibufferHost::Dialog));
+    assert!(cx.debug_bounds("minibuffer-dialog-input").is_some());
 }

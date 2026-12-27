@@ -2642,23 +2642,23 @@
   // Settings for the minibuffer: the strip at the bottom of the window that hosts prompts.
   "minibuffer": {
     // The prompts that open in the minibuffer instead of a centered modal. Names:
-    // "command_palette", "file_finder", "tab_switcher", "work", "messages", "key_hint",
+    // "command_palette", "file_finder", "work", "messages", "key_hint",
     // "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline",
     // "project_symbols", "xref_history", "string_rectangle", "language_extensions",
-    // "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory",
+    // "switch_buffer", "go_to_file", "search_buffer_lines",
+    // "project_search_quick", "project_search_pattern", "project_search_directory",
     // "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename",
     // "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name",
     // "scratch_save_project", "scratch_overwrite", "notes_list",
     // "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete",
     // "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push",
     // "notion_confirm", "notion_new_page", "setup_repository_path", "project_open",
-    // "projects_list_filter".
+    // "projects_list_filter", "buffer_list_filter", "buffer_list_choose".
     // Remove a name to bring that prompt back as a centered modal. While the list is empty
     // there is no minibuffer, nothing is routed to it and its commands are hidden.
     "enabled_for": [
       "command_palette",
       "file_finder",
-      "tab_switcher",
       "work",
       "messages",
       "key_hint",
@@ -2675,9 +2675,10 @@
       "language_extensions",
       "switch_buffer",
       "go_to_file",
-      "find_in_files",
       "search_buffer_lines",
-      "find_directory",
+      "project_search_quick",
+      "project_search_pattern",
+      "project_search_directory",
       "markdown_block",
       "set_style",
       "scratch_sort",
@@ -2704,7 +2705,9 @@
       "notion_new_page",
       "setup_repository_path",
       "project_open",
-      "projects_list_filter"
+      "projects_list_filter",
+      "buffer_list_filter",
+      "buffer_list_choose"
     ],
     // The most candidate rows the minibuffer shows at once.
     "max_rows": 15,
@@ -2720,12 +2723,18 @@
     // questions stay in the strip. "minibuffer": every routed prompt opens in the strip.
     "style": "modal",
   },
-  // Settings for the navigation pickers: the buffer switcher, go to file and find in files.
+  // Settings for the navigation pickers: the buffer switcher, go to file and the lines picker.
   "navigation": {
     // Whether the buffer switcher lists recently closed files after the open buffers.
     "include_recent_closed": true,
     // The largest file, in bytes, that a picker preview shows (default 2 MiB).
     "preview_max_file_size": 2097152,
+  },
+  // Settings for project search.
+  "project_search": {
+    // Where quick project search opens: "modal", a centered dialog with clickable controls, or
+    // "minibuffer", the bottom strip prompt. Independent of `minibuffer.style`.
+    "quick_style": "modal",
   },
   // Settings for the undo tree: a view of a buffer's undo history as a tree.
   "undo_tree": {
@@ -3017,6 +3026,9 @@
     // Whether a spread fan-out may name side nodes (`fan_out.beside`) that run beside its
     // branches. On by default.
     "fan_beside": true,
+    // Whether a node may declare `files`, the files it collects from a fan-out's branches. On by
+    // default.
+    "branch_files": true,
     // The most a single run may cost, in US dollars. Null means no cap; a value at or
     // below 0 also means no cap.
     "run_max_cost_usd": null,

@@ -44,6 +44,7 @@ fn fixture(run: &str, head: &str, items: Vec<serde_json::Value>) -> FanRequest {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     }
 }
 
@@ -68,6 +69,7 @@ fn result(req: &FanRequest, index: u32) -> FanResult {
         elapsed_ms: 1200,
         failure: None,
         evidence: None,
+        files: Default::default(),
     }
 }
 
@@ -795,4 +797,102 @@ fn fan_request_without_sides_leaves_no_key_and_round_trips() {
     let text = with_sides.to_toml_string();
     assert!(text.lines().any(|line| line.starts_with("sides")), "{text}");
     assert_eq!(FanRequest::parse(&text), Ok(with_sides));
+}
+
+fn file_report(slot: u8) -> FileReport {
+    FileReport {
+        slot,
+        name: format!("report-{slot}.txt"),
+        path: format!("out/report-{slot}.txt"),
+        bytes: 12,
+        missing: false,
+        sha256: "c".repeat(64),
+        record: Some("hosted/fan-x-0-r1-file-0".to_string()),
+    }
+}
+
+#[test]
+fn fan_request_and_result_without_files_keep_their_id_and_toml() {
+    let req = three();
+    let id = req.id();
+    assert_eq!(
+        id,
+        request_id_with_sides(
+            &req.run,
+            req.attempt,
+            &req.fan,
+            &req.node,
+            &req.head,
+            &[],
+            &[]
+        )
+    );
+    let body = req.to_toml_string();
+    assert!(!body.contains("files"), "{body}");
+    assert_eq!(FanRequest::parse(&body).unwrap(), req);
+    let done = result(&req, 0);
+    let text = done.to_toml_string();
+    assert!(!text.contains("files"), "{text}");
+    assert_eq!(FanResult::parse(&text).unwrap(), done);
+}
+
+#[test]
+fn fan_request_with_files_keeps_its_id() {
+    let plain = three();
+    let mut listed = plain.clone();
+    listed.files = BTreeMap::from([("run-suite".to_string(), vec!["a.txt".to_string()])]);
+    assert_eq!(listed.id(), plain.id());
+    let body = listed.to_toml_string();
+    assert!(body.contains("files"), "{body}");
+    assert_eq!(FanRequest::parse(&body).unwrap(), listed);
+}
+
+#[test]
+fn fan_request_differing_only_in_files_is_refused_naming_it() {
+    let stored = three();
+    let mut other = stored.clone();
+    other.files = BTreeMap::from([("run-suite".to_string(), vec!["a.txt".to_string()])]);
+    let id = other.id();
+    assert_eq!(
+        request(Some(&stored), other).unwrap_err().0,
+        format!("request {id} exists with another files")
+    );
+}
+
+#[test]
+fn fan_file_key_is_no_fan_record_name() {
+    let id = three().id();
+    let key = file_key(&id, 4, 2, 7);
+    assert_eq!(key, format!("hosted/fan-{id}-4-r2-file-7"));
+    let name = key.strip_prefix("hosted/").unwrap();
+    assert_eq!(parse_record_name(name), None);
+    assert!(RecordKey::Hosted(name.to_string()).validated().is_ok());
+    assert_eq!(
+        file_record(&id, 4, 2, 7),
+        RecordKey::Hosted(name.to_string())
+    );
+}
+
+#[test]
+fn fan_result_without_files_in_its_toml_parses() {
+    let req = three();
+    let old = format!(
+        "request = \"{}\"\nindex = 0\nround = 1\ncost_usd = 0.5\nelapsed_ms = 7\n",
+        req.id()
+    );
+    let parsed = FanResult::parse(&old).unwrap();
+    assert!(parsed.files.is_empty());
+}
+
+#[test]
+fn fan_result_with_files_round_trips() {
+    let mut done = result(&three(), 1);
+    done.files = vec![file_report(0), {
+        let mut gone = file_report(3);
+        gone.missing = true;
+        gone.record = None;
+        gone
+    }];
+    let parsed = FanResult::parse(&done.to_toml_string()).unwrap();
+    assert_eq!(parsed, done);
 }

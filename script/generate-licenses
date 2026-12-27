@@ -3,8 +3,29 @@
 set -euo pipefail
 
 CARGO_ABOUT_VERSION="0.8.2"
-OUTPUT_FILE="${1:-$(pwd)/assets/licenses.md}"
 TEMPLATE_FILE="script/licenses/template.md.hbs"
+
+ensure_cargo_about() {
+    if cargo about --version 2>/dev/null | grep "cargo-about $CARGO_ABOUT_VERSION" &>/dev/null; then
+        echo "cargo-about@$CARGO_ABOUT_VERSION is already installed."
+        return 0
+    fi
+    echo "Installing cargo-about@$CARGO_ABOUT_VERSION..."
+    cargo install --locked "cargo-about@$CARGO_ABOUT_VERSION" || true
+    if ! cargo about --version 2>/dev/null | grep "cargo-about $CARGO_ABOUT_VERSION" &>/dev/null; then
+        echo "generate-licenses: cargo-about $CARGO_ABOUT_VERSION is not usable after install." >&2
+        echo "  command -v cargo-about: $(command -v cargo-about || echo 'not found')" >&2
+        echo "  cargo bin dir: ${CARGO_HOME:-$HOME/.cargo}/bin" >&2
+        exit 1
+    fi
+}
+
+if [ "${1-}" = "--ensure-tool" ]; then
+    ensure_cargo_about
+    exit 0
+fi
+
+OUTPUT_FILE="${1:-$(pwd)/assets/licenses.md}"
 
 fail_on_stderr() {
     local tmpfile=$(mktemp)
@@ -55,12 +76,7 @@ echo -n "" >"$OUTPUT_FILE"
     echo -e "\n# ###### CODE LICENSES ######\n"
 } >>"$OUTPUT_FILE"
 
-if ! cargo about --version | grep "cargo-about $CARGO_ABOUT_VERSION" &>/dev/null; then
-    echo "Installing cargo-about@$CARGO_ABOUT_VERSION..."
-    cargo install "cargo-about@$CARGO_ABOUT_VERSION"
-else
-    echo "cargo-about@$CARGO_ABOUT_VERSION is already installed."
-fi
+ensure_cargo_about
 
 echo "Generating cargo licenses"
 if [ -z "${ALLOW_MISSING_LICENSES-}" ]; then FAIL_FLAG=--fail; else FAIL_FLAG=""; fi

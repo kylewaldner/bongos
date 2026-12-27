@@ -14,6 +14,7 @@ doctest = false
 
 [dependencies]
 anyhow.workspace = true
+async-channel.workspace = true
 bongos_buffers_core.workspace = true
 bongos_buffers_model.workspace = true
 bongos_emacs.workspace = true
@@ -33,6 +34,7 @@ language.workspace = true
 log.workspace = true
 project.workspace = true
 search.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 settings.workspace = true
 text.workspace = true
@@ -42,7 +44,6 @@ workspace.workspace = true
 zed_actions.workspace = true
 
 [dev-dependencies]
-async-channel.workspace = true
 bongos_window = { workspace = true, features = ["test-support"] }
 db = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

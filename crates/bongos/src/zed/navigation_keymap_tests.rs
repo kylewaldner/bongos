@@ -1,11 +1,11 @@
 //! The navigation keys: the Emacs rows that start the pickers resolve on both platforms, the keys
-//! of an open session beat the minibuffer row and the Emacs `ctrl-k`, `alt-?` is find in files
-//! in an editor, the `navigation` commands are in the command palette, a session opens in the
+//! of an open session beat the minibuffer row and the Emacs `ctrl-k`, `alt-?` is quick project
+//! search in an editor, the `navigation` commands are in the command palette, a session opens in the
 //! minibuffer strip, and the navigation settings are defined by default.
 
 use gpui::{
-    Focusable as _, KeyBinding, KeyContext, Keymap, Keystroke, TestAppContext, VisualTestContext,
-    WindowHandle,
+    BorrowAppContext as _, Focusable as _, KeyBinding, KeyContext, Keymap, Keystroke,
+    TestAppContext, VisualTestContext, WindowHandle,
 };
 use project::Project;
 use settings::{KeybindSource, KeymapFile, Settings as _, SettingsStore};
@@ -41,40 +41,48 @@ const SWITCHER: [&str; 5] = [
     "Editor mode=full",
 ];
 const CENTERED_SWITCHER: [&str; 4] = ["Workspace", "NavSwitcher", "Picker", "Editor mode=full"];
-const FIND: [&str; 5] = [
+const QUICK: [&str; 5] = [
     "Workspace",
     "Minibuffer",
-    "FindInFiles",
+    "ProjectSearchQuick",
     "Picker",
     "Editor mode=full",
 ];
 
-const CENTERED_FIND: [&str; 4] = ["Workspace", "FindInFiles", "Picker", "Editor mode=full"];
+const CENTERED_QUICK: [&str; 4] = [
+    "Workspace",
+    "ProjectSearchQuick",
+    "Picker",
+    "Editor mode=full",
+];
 
 /// The keys that start a navigation picker, with the context they are pressed in.
 const STARTERS: &[(&str, &[&str], &str)] = &[
     ("ctrl-x b", &WORKSPACE, "navigation::SwitchBuffer"),
-    ("ctrl-x ctrl-b", &WORKSPACE, "tab_switcher::Toggle"),
+    ("ctrl-x ctrl-b", &WORKSPACE, "buffer_list::Open"),
     ("ctrl-x ctrl-f", &WORKSPACE, "navigation::GoToFile"),
     (
         "ctrl-x 4 ctrl-f",
         &WORKSPACE,
         "navigation::GoToFileOtherPane",
     ),
-    ("alt-?", &WORKSPACE, "navigation::FindInFiles"),
+    ("alt-?", &WORKSPACE, "project_search::Quick"),
     ("alt-s /", &EDITOR, "navigation::SearchBufferLines"),
 ];
 
-/// The keys of a find in files session.
-const FIND_KEYS: &[(&str, &str)] = &[
-    ("alt-r", "navigation::ToggleRegex"),
-    ("alt-c", "navigation::ToggleCaseSensitive"),
-    ("alt-w", "navigation::ToggleWholeWord"),
-    ("alt-b", "navigation::ScopeOpenBuffers"),
-    ("alt-d", "navigation::ScopeDirectory"),
-    ("alt-%", "navigation::ToggleReplace"),
-    ("ctrl-c ctrl-o", "navigation::ExportToMultibuffer"),
-    ("ctrl-c ctrl-r", "navigation::ReplaceAll"),
+/// The keys of a quick project search session.
+const QUICK_KEYS: &[(&str, &str)] = &[
+    ("alt-r", "project_search::QuickToggleRegex"),
+    ("alt-c", "project_search::QuickToggleCaseSensitive"),
+    ("alt-w", "project_search::QuickToggleWholeWord"),
+    ("alt-i", "project_search::QuickSetInclude"),
+    ("alt-e", "project_search::QuickSetExclude"),
+    ("alt-d", "project_search::QuickScopeDirectory"),
+    ("alt-b", "project_search::QuickScopeOpenBuffers"),
+    ("alt-%", "project_search::QuickToggleReplace"),
+    ("ctrl-c %", "project_search::QuickToggleReplace"),
+    ("ctrl-c ctrl-r", "project_search::QuickReplaceAll"),
+    ("ctrl-c ctrl-b", "project_search::QuickToBuffer"),
 ];
 
 /// The keymaps in load order, with the sources the app loads them with (`load_default_keymap`).
@@ -132,8 +140,8 @@ async fn navigation_keys_resolve_on_linux_and_macos(cx: &mut TestAppContext) {
             assert_eq!(names.first(), Some(action), "{}: {input}", platform.emacs);
             assert!(!pending, "{}: {input}", platform.emacs);
         }
-        for (input, action) in FIND_KEYS {
-            let (names, pending) = resolve(&keymap, input, &FIND);
+        for (input, action) in QUICK_KEYS {
+            let (names, pending) = resolve(&keymap, input, &QUICK);
             assert_eq!(names.first(), Some(action), "{}: {input}", platform.emacs);
             assert!(!pending, "{}: {input}", platform.emacs);
         }
@@ -181,8 +189,8 @@ async fn session_keys_beat_the_minibuffer_row_and_the_emacs_kill_line(cx: &mut T
         }
         // In the strip and in the centered picker alike, the session's keys come first, ahead of
         // the `Minibuffer > Editor` row and the Emacs editor keys (`alt-c` is capitalize there).
-        for contexts in [&FIND[..], &CENTERED_FIND[..]] {
-            for (input, action) in FIND_KEYS {
+        for contexts in [&QUICK[..], &CENTERED_QUICK[..]] {
+            for (input, action) in QUICK_KEYS {
                 let names = resolve(&keymap, input, contexts).0;
                 assert_eq!(
                     names.first(),
@@ -193,7 +201,7 @@ async fn session_keys_beat_the_minibuffer_row_and_the_emacs_kill_line(cx: &mut T
             }
         }
         // Outside the session the same keys keep their Emacs meaning.
-        for (input, action) in FIND_KEYS {
+        for (input, action) in QUICK_KEYS {
             let names = resolve(&keymap, input, &EDITOR).0;
             assert_ne!(names.first(), Some(action), "{}: {input}", platform.emacs);
         }
@@ -201,12 +209,12 @@ async fn session_keys_beat_the_minibuffer_row_and_the_emacs_kill_line(cx: &mut T
 }
 
 #[gpui::test]
-async fn alt_question_mark_is_find_in_files_in_an_editor(cx: &mut TestAppContext) {
+async fn alt_question_mark_is_quick_project_search_in_an_editor(cx: &mut TestAppContext) {
     init_keymap_test(cx);
     for platform in [LINUX, MACOS] {
         let keymap = Keymap::new(load_all(&platform, cx));
         let (names, pending) = resolve(&keymap, "alt-?", &EDITOR);
-        assert_eq!(names.first(), Some(&"navigation::FindInFiles"));
+        assert_eq!(names.first(), Some(&"project_search::Quick"));
         assert!(!pending);
         assert!(
             !names.contains(&"editor::FindAllReferences"),
@@ -238,15 +246,6 @@ async fn navigation_commands_are_in_the_command_palette(cx: &mut TestAppContext)
             "GoToFileOtherPane",
             "GoToFileSplitRight",
             "GoToFileSplitDown",
-            "FindInFiles",
-            "ToggleRegex",
-            "ToggleCaseSensitive",
-            "ToggleWholeWord",
-            "ScopeOpenBuffers",
-            "ScopeDirectory",
-            "ToggleReplace",
-            "ReplaceAll",
-            "ExportToMultibuffer",
             "SearchBufferLines",
         ] {
             let name = format!("navigation::{expected}");
@@ -278,9 +277,7 @@ async fn sessions_open_in_the_minibuffer_strip(cx: &mut TestAppContext) {
         for host in [
             "switch_buffer",
             "go_to_file",
-            "find_in_files",
             "search_buffer_lines",
-            "find_directory",
             "set_style",
         ] {
             assert!(workspace::routes_to_minibuffer(host, cx), "{host}");
@@ -309,12 +306,100 @@ async fn sessions_open_in_the_minibuffer_strip(cx: &mut TestAppContext) {
     cx.dispatch_action(zed_actions::minibuffer::Cancel);
     cx.run_until_parked();
     assert!(!in_strip(&mut cx));
-    cx.dispatch_action(bongos_navigation::actions::FindInFiles);
+    cx.dispatch_action(bongos_navigation::actions::GoToFile);
     cx.run_until_parked();
-    assert!(in_strip(&mut cx), "find in files is in the strip");
-    assert!(
-        cx.read(|cx| bongos_navigation::registry::current(cx, workspace.entity_id()).is_some())
-    );
+    assert!(in_strip(&mut cx), "go to file is in the strip");
+}
+
+#[gpui::test]
+async fn quick_project_search_opens_in_the_style_it_is_set_to(cx: &mut TestAppContext) {
+    let app_state = cx.update(|cx| {
+        let app_state = AppState::test(cx);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        command_palette_hooks::init(cx);
+        editor::init(cx);
+        bongos_minibuffer::init(cx);
+        bongos_navigation::init(cx);
+        app_state
+    });
+    cx.update(|cx| {
+        cx.default_global::<workspace::MinibufferRouting>()
+            .set_style(workspace::MinibufferStyle::Minibuffer);
+        assert!(workspace::routes_to_minibuffer("project_search_quick", cx));
+    });
+    let project = Project::test(app_state.fs.clone(), [], cx).await;
+    let window: WindowHandle<MultiWorkspace> =
+        cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let workspace = window
+        .read_with(cx, |multi_workspace, _| multi_workspace.workspace().clone())
+        .unwrap();
+    let mut cx = VisualTestContext::from_window(window.into(), cx);
+    workspace.update_in(&mut cx, |workspace, window, cx| {
+        window.focus(&workspace.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    for (style, host) in [
+        (
+            settings::QuickStyleContent::Minibuffer,
+            workspace::MinibufferHost::Strip,
+        ),
+        (
+            settings::QuickStyleContent::Modal,
+            workspace::MinibufferHost::Dialog,
+        ),
+    ] {
+        cx.update(|_, cx| {
+            cx.update_global::<SettingsStore, _>(|store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.project_search.get_or_insert_default().quick_style = Some(style);
+                });
+            });
+        });
+        cx.dispatch_action(bongos_navigation::quick::actions::Quick);
+        cx.run_until_parked();
+        assert_eq!(
+            workspace.read_with(&cx, |workspace, cx| workspace
+                .modal_layer()
+                .read(cx)
+                .minibuffer_modal()),
+            Some(host),
+            "{style:?}"
+        );
+        assert!(
+            cx.read(|cx| bongos_navigation::registry::current(cx, workspace.entity_id()).is_some())
+        );
+        cx.dispatch_action(zed_actions::minibuffer::Cancel);
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+async fn isearch_query_replace_and_the_switcher_keep_their_keys(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    for platform in [LINUX, MACOS] {
+        let keymap = Keymap::new(load_all(&platform, cx));
+        let rows: [(&str, &[&str], &str); 6] = [
+            ("ctrl-s", &EDITOR, "isearch::Forward"),
+            ("ctrl-r", &EDITOR, "isearch::Backward"),
+            ("alt-%", &EDITOR, "query_replace::QueryReplace"),
+            ("ctrl-k", &SWITCHER, "navigation::KillBuffer"),
+            ("ctrl-k", &CENTERED_SWITCHER, "navigation::KillBuffer"),
+            ("alt-s /", &EDITOR, "navigation::SearchBufferLines"),
+        ];
+        for (input, contexts, action) in rows {
+            let names = resolve(&keymap, input, contexts).0;
+            assert_eq!(names.first(), Some(&action), "{}: {input}", platform.emacs);
+        }
+        let isearch = ["Workspace", "Minibuffer", "Isearch", "Editor mode=full"];
+        for (input, action) in [
+            ("ctrl-s", "isearch::RepeatForward"),
+            ("ctrl-r", "isearch::RepeatBackward"),
+            ("ctrl-g", "isearch::Abort"),
+        ] {
+            let names = resolve(&keymap, input, &isearch).0;
+            assert_eq!(names.first(), Some(&action), "{}: {input}", platform.emacs);
+        }
+    }
 }
 
 #[gpui::test]

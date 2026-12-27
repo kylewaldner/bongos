@@ -9,6 +9,7 @@
 //! [`scheduler`] decides what a run does next from its definition and replayed state; `fake` (feature
 //! `test-support`) drives it with scripted results.
 
+pub mod branch_files;
 pub mod definition;
 pub mod env;
 pub mod failing_tests;
@@ -63,6 +64,8 @@ pub use validate::{
     project_subject_problems, validate,
 };
 
+#[cfg(test)]
+mod branch_files_tests;
 #[cfg(test)]
 mod definition_tests;
 #[cfg(test)]

@@ -188,6 +188,7 @@ fn finished(key: NodeKey, summary: &str) -> FanNews {
         cost_usd: 0.0,
         elapsed_ms: 0,
         bundle: None,
+        files: Vec::new(),
     }
 }
 
@@ -613,6 +614,7 @@ fn news_of_a_key_not_placed_changes_nothing() {
         cost_usd: 0.0,
         elapsed_ms: 0,
         bundle: None,
+        files: Vec::new(),
     });
     settle(&mut runtime);
 
@@ -1146,6 +1148,7 @@ fn the_request_of_a_spread_list_fan_passes_the_index_checks() {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: Default::default(),
+        files: Default::default(),
     };
     assert!(matches!(
         fan::request(None, request),
@@ -1277,6 +1280,7 @@ fn branch_paths() -> bongos_workflow_model::state_doc::Paths {
         worktree: "/worktrees/each-1".into(),
         scratch: "/scratch/each-1".into(),
         trees: Default::default(),
+        files_dir: None,
     }
 }
 
@@ -1531,6 +1535,7 @@ fn bundled(key: NodeKey, bundle: &str) -> FanNews {
         cost_usd: 0.5,
         elapsed_ms: 7,
         bundle: Some(bundle.to_string()),
+        files: Vec::new(),
     }
 }
 
@@ -2644,3 +2649,40 @@ fn a_placed_sides_result_is_adopted_like_a_branchs() {
         Lifecycle::Ended(EndState::Succeeded)
     );
 }
+
+#[test]
+fn a_spread_node_naming_landed_files_is_kept_here_naming_why() {
+    let mut node = parse(SPREAD).unwrap().node("each").unwrap().clone();
+    let state = replay(&[Event::Created]);
+    let split = NodeKey::new("split", 1);
+    let kept = static_check(
+        &node,
+        &state,
+        &split,
+        &[each(0)],
+        &[],
+        Some("{{files.perf.timings}}"),
+    );
+    assert_eq!(
+        kept,
+        Err(
+            "node 'each' reads files.perf.timings, a file landed in this run's directory"
+                .to_string()
+        )
+    );
+    node.with.insert(
+        "timings".to_string(),
+        toml::Value::String("{{files.perf.timings}}".to_string()),
+    );
+    let kept = static_check(&node, &state, &split, &[each(0)], &[], None);
+    assert_eq!(
+        kept,
+        Err(
+            "node 'each' reads files.perf.timings, a file landed in this run's directory"
+                .to_string()
+        )
+    );
+}
+
+#[path = "fan_placement_files_tests.rs"]
+mod files_tests;

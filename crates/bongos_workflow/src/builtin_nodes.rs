@@ -63,7 +63,11 @@ pub fn render_builtin_with(
 ) -> Result<toml::Table, String> {
     let inputs = start.binding.map_or(&[][..], |binding| &binding.inputs[..]);
     let mut scope = crate::task_link::prompt_scope(inputs);
-    crate::dispatch_agent::add_results(&mut scope, start.state);
+    crate::dispatch_agent::add_results(
+        &mut scope,
+        start.state,
+        start.binding.map(|binding| binding.attempt_dir.as_path()),
+    );
     if let Some(item) = item {
         scope.set("item", item.to_string());
     }

@@ -382,6 +382,15 @@ pub enum Event {
         repo: String,
         head: String,
     },
+    /// The files the try of `key` collected from its branch, in declared order; replay keeps
+    /// every one in log order. `round` is the pass of the fan the branch ran in.
+    FilesLanded {
+        key: NodeKey,
+        #[serde(rename = "try")]
+        try_number: u32,
+        round: u32,
+        files: Vec<crate::branch_files::FileEntry>,
+    },
     /// The run waits on the environment at `key` (`None` for a wait of the whole run): the key's
     /// try failed with an environment failure, a start gate made it wait, or a check had no
     /// verdict. Nothing of the run starts while a wait is open; it holds no session and no slot.
@@ -1776,6 +1785,17 @@ pub struct RunState {
     pub fans_handled: BTreeSet<NodeKey>,
     /// The width chosen for each auto fan-out instance (`FanWidthChosen`).
     pub fan_widths: BTreeMap<NodeKey, u32>,
+    /// Every `FilesLanded`, in log order: what [`crate::branch_files::latest`] reads.
+    pub files_landed: Vec<LandedFiles>,
+}
+
+/// The files one try landed (`FilesLanded`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LandedFiles {
+    pub key: NodeKey,
+    pub try_number: u32,
+    pub round: u32,
+    pub files: Vec<crate::branch_files::FileEntry>,
 }
 
 /// One refusal of a test-mode run (`TestModeRefused`).
@@ -2037,7 +2057,9 @@ pub fn replay(events: &[Event]) -> RunState {
             // A finish touches only the running, finished and cost fields, never the lifecycle.
             // A repository merged by a try stopped by the cancel is merged all the same.
             match event {
-                Event::NodeFinished { .. } | Event::RepoMerged { .. } => apply(&mut state, event),
+                Event::NodeFinished { .. }
+                | Event::RepoMerged { .. }
+                | Event::FilesLanded { .. } => apply(&mut state, event),
                 _ => state.ignored_after_end += 1,
             }
             continue;
@@ -2514,6 +2536,17 @@ fn apply(state: &mut RunState, event: &Event) {
         // Informational: a run handed over while it waits at its end (`Ending`) keeps `ending`, so
         // the process that loads it parks it and lands its graph edits from where they were.
         Event::HandedOver { .. } => {}
+        Event::FilesLanded {
+            key,
+            try_number,
+            round,
+            files,
+        } => state.files_landed.push(LandedFiles {
+            key: key.clone(),
+            try_number: *try_number,
+            round: *round,
+            files: files.clone(),
+        }),
         Event::RepoMerged { key, repo, head } => {
             let merged = state.repos_merged.entry(key.clone()).or_default();
             match merged.iter_mut().find(|merge| &merge.repo == repo) {

@@ -17,7 +17,6 @@ pub const ALLOWED: &[&str] = &[
     "pane::SplitDown",
     "pane::SplitRight",
     "project_panel::Toggle",
-    "tab_switcher::Toggle",
     "terminal::Open",
     "workspace::ActivateNextPane",
     "workspace::Open",

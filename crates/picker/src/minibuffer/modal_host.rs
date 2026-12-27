@@ -60,6 +60,19 @@ impl<D: PickerDelegate> Picker<D> {
                     )
             }));
 
+        let controls = self
+            .delegate
+            .minibuffer_dialog_controls(window, cx)
+            .map(|controls| {
+                div()
+                    .debug_selector(|| "minibuffer-dialog-controls".into())
+                    .w_full()
+                    .flex_none()
+                    .border_t_1()
+                    .border_color(border)
+                    .child(controls)
+            });
+
         let list = list.map(|list| {
             v_flex()
                 .id("minibuffer-dialog-list")
@@ -113,6 +126,7 @@ impl<D: PickerDelegate> Picker<D> {
         self.with_minibuffer_actions(v_flex(), cx)
             .w_full()
             .child(input_row)
+            .children(controls)
             .children(list)
             .children(footer)
             .into_any_element()

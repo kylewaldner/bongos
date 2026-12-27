@@ -377,7 +377,11 @@ impl RecordNode {
     fn expanded(start: &BuiltinStart<'_>) -> Result<toml::Table, Failure> {
         let binding = binding(start)?;
         let mut scope = crate::task_link::prompt_scope(&binding.inputs);
-        crate::dispatch_agent::add_results(&mut scope, start.state);
+        crate::dispatch_agent::add_results(
+            &mut scope,
+            start.state,
+            start.binding.map(|binding| binding.attempt_dir.as_path()),
+        );
         expand_with(node_with(start)?, &scope, true)
             .map_err(|error| invalid(start.key, format!("`with` cannot be expanded: {error}")))
     }
