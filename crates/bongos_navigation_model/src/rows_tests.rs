@@ -27,7 +27,7 @@ fn snippet_keeps_long_matches_whole_on_long_lines() {
 
 #[test]
 fn rows_and_pane_names_are_formatted() {
-    assert_eq!(find_row("src/a.kt", 12, "val x"), "src/a.kt:12  val x");
+    assert_eq!(match_row("src/a.kt", 12, "val x"), "src/a.kt:12  val x");
     let pos = |hi, hc, vi, vc| PanePosition::Center {
         horizontal_index: hi,
         horizontal_count: hc,
