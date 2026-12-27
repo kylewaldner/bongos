@@ -69,7 +69,7 @@ async fn the_quick_style_is_independent_of_the_minibuffer_style(cx: &mut TestApp
 }
 
 #[gpui::test]
-async fn the_quick_actions_are_hidden_from_the_command_palette(cx: &mut TestAppContext) {
+async fn the_quick_actions_are_shown_in_the_command_palette(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
         let names: Vec<&str> = READS.iter().chain(IGNORED.iter()).copied().collect();
@@ -79,7 +79,7 @@ async fn the_quick_actions_are_hidden_from_the_command_palette(cx: &mut TestAppC
                 .build_action(name, None)
                 .unwrap_or_else(|_| panic!("{name} is registered"));
             assert!(
-                CommandPaletteFilter::try_global(cx)
+                !CommandPaletteFilter::try_global(cx)
                     .expect("the filter is installed")
                     .is_hidden(action.as_ref()),
                 "{name}"

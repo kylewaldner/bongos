@@ -1,12 +1,8 @@
-//! The `project_search` actions of quick project search. They are hidden from the command palette
-//! and unbound until the feature is finished. The openers start or change a session; the others
-//! act on the open one and say `No navigation picker` when there is none. Each routes to the
-//! module that owns it.
-
-use std::any::TypeId;
+//! The `project_search` actions of quick project search. They show in the command palette and the
+//! keymaps bind them. The openers start or change a session; the others act on the open one and
+//! say `No navigation picker` when there is none. Each routes to the module that owns it.
 
 use bongos_emacs::prefix_arg::{Meaning, declare};
-use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, Context, Window, actions};
 use workspace::Workspace;
 
@@ -89,30 +85,7 @@ pub const IN_SESSION: [&str; 10] = [
 
 type Handler = fn(&mut Workspace, &mut Window, &mut Context<Workspace>);
 
-/// Every action, for hiding them from the command palette.
-pub fn action_types() -> Vec<TypeId> {
-    vec![
-        TypeId::of::<Quick>(),
-        TypeId::of::<QuickRegex>(),
-        TypeId::of::<QuickCaseSensitive>(),
-        TypeId::of::<QuickWholeWord>(),
-        TypeId::of::<QuickInclude>(),
-        TypeId::of::<QuickExclude>(),
-        TypeId::of::<QuickToBuffer>(),
-        TypeId::of::<QuickToggleRegex>(),
-        TypeId::of::<QuickToggleCaseSensitive>(),
-        TypeId::of::<QuickToggleWholeWord>(),
-        TypeId::of::<QuickSetInclude>(),
-        TypeId::of::<QuickSetExclude>(),
-        TypeId::of::<QuickScopeDirectory>(),
-        TypeId::of::<QuickScopeOpenBuffers>(),
-        TypeId::of::<QuickToggleReplace>(),
-        TypeId::of::<QuickReplaceAll>(),
-    ]
-}
-
-/// Declares the prefix argument of every action, hides them from the command palette and
-/// registers the handlers of every workspace.
+/// Declares the prefix argument of every action and registers the handlers of every workspace.
 pub fn init(cx: &mut App) {
     for name in READS {
         declare(cx, name, Meaning::Reads);
@@ -120,8 +93,6 @@ pub fn init(cx: &mut App) {
     for name in IGNORED {
         declare(cx, name, Meaning::Ignored);
     }
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| filter.hide_action_types(&types));
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         macro_rules! route {
             ($($action:ident => $handler:path),* $(,)?) => {$(

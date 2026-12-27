@@ -91,6 +91,8 @@ mod open_listener;
 #[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
+mod quick_search_keymap_tests;
+#[cfg(test)]
 mod project_view_keymap_tests;
 #[cfg(test)]
 mod prompts_keymap_tests;
