@@ -300,6 +300,15 @@ pub trait PickerDelegate: Sized + 'static {
         None
     }
 
+    /// Controls the dialog draws between the input row and the list. The strip never draws them.
+    fn minibuffer_dialog_controls(
+        &self,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     /// A message the minibuffer carries beside the input. The host that draws the picker draws
     /// it; the parts only carry it.
     fn minibuffer_status(&self, _cx: &App) -> Option<SharedString> {
