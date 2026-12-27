@@ -5855,7 +5855,6 @@ pub(crate) mod tests {
                 "cli",
                 "command_palette",
                 "console",
-                "context_server",
                 "copilot",
                 "csv",
                 "cursor",

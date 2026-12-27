@@ -266,7 +266,7 @@ const REMOVED_AGENT_CRATES: &[&[&str]] = &[
     ],
     // Step 8: the agent protocol registry.
     // Add names this step removes (crate names).
-    &[],
+    &["context_server"],
     // Step 9: the agent crates, first batch.
     // Add names this step removes (crate names).
     &[],

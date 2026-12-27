@@ -40,8 +40,6 @@ script/bongos/check-hosts MINIDUMP_ENDPOINT
 
 # Stays: documented in the EDD (Hosts table).
 # CIMD_URL is an id sent to OAuth servers; bongos does not fetch it (Risk 7)
-crates/context_server/src/oauth.rs CIMD_URL
-crates/context_server/src/oauth.rs bongos.rocks
 
 # The fallback host in an error message when the cloud URL cannot be built. It is never requested.
 crates/cloud_api_client/src/cloud_api_client.rs cloud.zed.dev
