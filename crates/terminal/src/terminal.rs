@@ -994,6 +994,8 @@ impl TerminalBuilder {
             #[cfg(any(test, feature = "test-support"))]
             simulated_running_process: false,
             #[cfg(any(test, feature = "test-support"))]
+            simulated_working_directory: None,
+            #[cfg(any(test, feature = "test-support"))]
             shutdowns: 0,
         };
 
@@ -1226,6 +1228,8 @@ impl TerminalBuilder {
                 #[cfg(any(test, feature = "test-support"))]
                 simulated_running_process: false,
                 #[cfg(any(test, feature = "test-support"))]
+                simulated_working_directory: None,
+                #[cfg(any(test, feature = "test-support"))]
                 shutdowns: 0,
             };
 
@@ -1398,6 +1402,9 @@ pub struct Terminal {
     input_log: Vec<Vec<u8>>,
     #[cfg(any(test, feature = "test-support"))]
     simulated_running_process: bool,
+    /// The working directory a display-only terminal reports in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    simulated_working_directory: Option<PathBuf>,
     /// How many times [`Terminal::shut_down`] ran.
     #[cfg(any(test, feature = "test-support"))]
     shutdowns: usize,
@@ -1839,6 +1846,19 @@ impl Terminal {
     #[cfg(any(test, feature = "test-support"))]
     pub fn simulate_running_process(&mut self) {
         self.simulated_running_process = true;
+    }
+
+    /// Makes a display-only terminal report `directory` as its working directory.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_working_directory(&mut self, directory: PathBuf) {
+        self.simulated_working_directory = Some(directory);
+    }
+
+    /// Changes the terminal's title as a program setting it would.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn simulate_title_change(&mut self, title: String, cx: &mut Context<Self>) {
+        self.title_override = Some(title);
+        cx.emit(Event::TitleChanged);
     }
 
     /// Makes a display-only terminal run `spawned_task` as a task, with a running process, until
@@ -2728,7 +2748,16 @@ impl Terminal {
                 .read()
                 .as_ref()
                 .map(|process| process.cwd.clone()),
-            TerminalType::DisplayOnly => None,
+            TerminalType::DisplayOnly => {
+                #[cfg(any(test, feature = "test-support"))]
+                {
+                    self.simulated_working_directory.clone()
+                }
+                #[cfg(not(any(test, feature = "test-support")))]
+                {
+                    None
+                }
+            }
         }
     }
 

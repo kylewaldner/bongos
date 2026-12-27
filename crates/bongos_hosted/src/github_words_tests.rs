@@ -368,6 +368,7 @@ fn fan_request(dispatched: u32, requested: u32) -> FanRequest {
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     }
 }
 
@@ -403,6 +404,7 @@ pub fn live_records(lanes: u32) -> Records {
         elapsed_ms: 1,
         failure: None,
         evidence: None,
+        files: Default::default(),
     };
     records.insert(result_record(&id, 0), stored(&result.to_toml_string()));
     records

@@ -22,8 +22,8 @@ perf-timing = { max-threads = 1 }
 #     the best of several runs.
 #   bongos_navigation_model perf_tests: re-ranking 2,000 of 100,000 paths must stay under 8 ms on the
 #     best of three runs.
-#   bongos_navigation perf_tests: the first batch of find in files must arrive within 100 ms on a
-#     20,000-file project, best of three runs.
+#   bongos_navigation perf_tests (quick::engine): the first batch of the project search engine must
+#     arrive within 100 ms on a 20,000-file project, best of three runs.
 #   bongos_graph perf_tests: the rebalance check's fast path on a 200-task graph must take under
 #     5 s in all over one landing.
 #   bongos_markdown_model perf_tests: parsing a generated 5 MB document must stay under 500 ms,

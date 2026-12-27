@@ -1,8 +1,9 @@
 //! Tests of scratch buffers on the live buffer registry.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{cell::RefCell, path::PathBuf, rc::Rc, sync::Arc};
 
-use bongos_buffers_core::live::{self, BufferRow};
+use bongos_buffers_core::live::{self, BufferRow, LiveBuffersEvent};
+use bongos_buffers_model::Location;
 use gpui::{BorrowAppContext as _, Entity, Focusable as _, TestAppContext, VisualTestContext};
 use language::{Language, LanguageConfig, LanguageMatcher};
 use project::Project;
@@ -218,4 +219,42 @@ async fn an_emptied_window_shows_the_scratch_buffer(cx: &mut TestAppContext) {
     world.cx.run_until_parked();
     assert_eq!(world.active_text().as_deref(), Some("*scratch*"));
     assert_eq!(world.scratch_rows().len(), 1);
+}
+
+#[gpui::test]
+async fn a_scratch_buffer_whose_dirty_state_changes_emits_exactly_one_updated(
+    cx: &mut TestAppContext,
+) {
+    let mut world = setup(cx).await;
+    world.scratch();
+    let id = world.scratch_rows()[0].id;
+    let buffer = world.cx.update(|_, cx| {
+        ScratchBuffers::global(cx)
+            .expect("the registry is installed")
+            .read(cx)
+            .get("*scratch*")
+            .expect("the scratch buffer exists")
+            .buffer
+            .clone()
+    });
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let sink = events.clone();
+    let _subscription = world
+        .cx
+        .update(|_, cx| live::subscribe(cx, move |event, _| sink.borrow_mut().push(*event)));
+
+    // A discardable buffer is never dirty, so edits change nothing in its row; losing the
+    // discardable flag is what changes its dirty state.
+    buffer.update(&mut world.cx, |buffer, cx| {
+        buffer.edit([(0..0, "draft")], None, cx)
+    });
+    world.cx.run_until_parked();
+    assert!(events.borrow().is_empty(), "{:?}", events.borrow());
+    buffer.update(&mut world.cx, |buffer, cx| {
+        buffer.set_discardable(false, cx)
+    });
+    world.cx.run_until_parked();
+
+    assert_eq!(*events.borrow(), [LiveBuffersEvent::Updated(id)]);
+    assert_eq!(world.scratch_rows()[0].location, Location::None);
 }

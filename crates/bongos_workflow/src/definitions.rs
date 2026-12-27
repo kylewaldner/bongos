@@ -467,6 +467,7 @@ pub fn check_parsed_from(
             .unwrap_or_default()
             .into_iter()
             .collect::<BTreeSet<_>>(),
+        prompt_dir: Some(resolved.dir.clone()),
         ..base
     };
     adjust(&definition, &mut context);

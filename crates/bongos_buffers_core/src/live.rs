@@ -13,11 +13,16 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     rc::Rc,
+    sync::Arc,
+    time::Instant,
 };
 
 use anyhow::Result;
-use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
+use bongos_buffers_model::{
+    Activity, BufferId, KillCheck, Location, ModeName, RestoreRecord, ShowRule,
+};
 use gpui::{
     AnyWindowHandle, App, AppContext as _, Context, Entity, EntityId, EventEmitter, Global,
     SharedString, Subscription, Task, WeakEntity, Window, WindowId,
@@ -72,6 +77,20 @@ pub trait BufferKind {
     fn project_path(&self, _cx: &App) -> Option<ProjectPath> {
         None
     }
+    /// Where the buffer lives.
+    fn location(&self, _cx: &App) -> Location {
+        Location::None
+    }
+    /// What the process in the buffer is doing.
+    fn activity(&self, _cx: &App) -> Activity {
+        Activity::None
+    }
+    /// Follows the facts a row shows (name, dirty flag, location, activity): the kind calls
+    /// `changed` whenever one of them changes. The registry keeps the returned subscription for
+    /// as long as the buffer lives.
+    fn watch(&self, _changed: Rc<dyn Fn(&mut App)>, _cx: &mut App) -> Option<Subscription> {
+        None
+    }
     /// Loads the buffer's model again when it was released, before a view of it is made.
     /// Returns the loading task, or `None` when the model is loaded already.
     fn prepare_show(&self, _cx: &mut App) -> Option<Task<Result<()>>> {
@@ -104,6 +123,8 @@ struct Entry {
     older_views: Vec<OlderView>,
     recency: u64,
     project: Option<WeakEntity<Project>>,
+    visited: Instant,
+    _watch: Option<Subscription>,
 }
 
 impl Entry {
@@ -122,6 +143,15 @@ impl Entry {
     }
 }
 
+/// The project a buffer belongs to, as a row shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectLabel {
+    /// The name of the project's first visible worktree.
+    pub name: SharedString,
+    /// That worktree's root.
+    pub root: Arc<Path>,
+}
+
 /// One row of the buffer list.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BufferRow {
@@ -136,6 +166,14 @@ pub struct BufferRow {
     pub live: bool,
     /// The OS windows where a pane shows the buffer; empty while it is hidden everywhere.
     pub shown_in: Vec<AnyWindowHandle>,
+    /// Where the buffer lives.
+    pub location: Location,
+    /// What the process in the buffer is doing.
+    pub activity: Activity,
+    /// The project the buffer belongs to, or `None` when it has none.
+    pub project: Option<ProjectLabel>,
+    /// When the buffer was last made the most recent.
+    pub visited: Instant,
 }
 
 /// A change to the registry, emitted once the entry is consistent, once per change.
@@ -144,6 +182,9 @@ pub enum LiveBuffersEvent {
     Added(BufferId),
     Removed(BufferId),
     Changed(BufferId),
+    /// A fact a row shows changed (name, dirty flag, location, activity). Never a switch of
+    /// buffers.
+    Updated(BufferId),
 }
 
 type KillHandler =
@@ -204,6 +245,7 @@ impl LiveBuffers {
         self.counter += 1;
         if let Some(entry) = self.entries.get_mut(&id) {
             entry.recency = self.counter;
+            entry.visited = Instant::now();
         }
     }
 
@@ -427,7 +469,8 @@ pub fn register(
     cx: &mut App,
 ) -> Option<BufferId> {
     let registry = LiveBuffers::global(cx)?;
-    Some(registry.update(cx, |this, cx| {
+    let watched = kind.clone();
+    let id = registry.update(cx, |this, cx| {
         this.next_id += 1;
         let id = BufferId::new(this.next_id);
         this.entries.insert(
@@ -438,12 +481,29 @@ pub fn register(
                 older_views: Vec::new(),
                 recency: 0,
                 project,
+                visited: Instant::now(),
+                _watch: None,
             },
         );
         this.touch(id);
         cx.emit(LiveBuffersEvent::Added(id));
         id
-    }))
+    });
+    // The kind's callback runs outside any registry update, so it may emit at once.
+    let weak = registry.downgrade();
+    let changed: Rc<dyn Fn(&mut App)> = Rc::new(move |cx| {
+        if let Some(registry) = weak.upgrade() {
+            registry.update(cx, |_, cx| cx.emit(LiveBuffersEvent::Updated(id)));
+        }
+    });
+    if let Some(subscription) = watched.watch(changed, cx) {
+        registry.update(cx, |this, _| {
+            if let Some(entry) = this.entries.get_mut(&id) {
+                entry._watch = Some(subscription);
+            }
+        });
+    }
+    Some(id)
 }
 
 /// Makes an existing view, already shown in `pane`, the window's held view of `id`. Returns
@@ -530,32 +590,55 @@ pub fn list(cx: &App) -> Vec<BufferRow> {
     entries.sort_by_key(|(_, entry)| std::cmp::Reverse(entry.recency));
     entries
         .into_iter()
-        .map(|(id, entry)| {
-            let mut shown_in = Vec::new();
-            for view in &entry.views {
-                if let Some(workspace) = view.workspace.upgrade()
-                    && pane_showing(&workspace, view.pane.as_ref(), view.item.item_id(), cx)
-                        .is_some()
-                {
-                    shown_in.push(view.window);
-                }
-            }
-            for older in &entry.older_views {
-                if older.item.upgrade().is_some() && !shown_in.contains(&older.window) {
-                    shown_in.push(older.window);
-                }
-            }
-            BufferRow {
-                id: *id,
-                name: entry.kind.name(cx),
-                mode: entry.kind.major_mode(cx),
-                kind: entry.kind.kind_name(),
-                dirty: entry.kind.kill_check(cx) == KillCheck::Modified,
-                live: entry.kind.has_live_process(cx),
-                shown_in,
-            }
-        })
+        .map(|(id, entry)| build_row(*id, entry, cx))
         .collect()
+}
+
+/// The row of buffer `id`, equal to its row in [`list`].
+pub fn row(id: BufferId, cx: &App) -> Option<BufferRow> {
+    let entry = LiveBuffers::global(cx)?.read(cx).entries.get(&id)?;
+    Some(build_row(id, entry, cx))
+}
+
+fn build_row(id: BufferId, entry: &Entry, cx: &App) -> BufferRow {
+    let mut shown_in = Vec::new();
+    for view in &entry.views {
+        if let Some(workspace) = view.workspace.upgrade()
+            && pane_showing(&workspace, view.pane.as_ref(), view.item.item_id(), cx).is_some()
+        {
+            shown_in.push(view.window);
+        }
+    }
+    for older in &entry.older_views {
+        if older.item.upgrade().is_some() && !shown_in.contains(&older.window) {
+            shown_in.push(older.window);
+        }
+    }
+    let project = entry
+        .project
+        .as_ref()
+        .and_then(|project| project.upgrade())
+        .and_then(|project| {
+            let worktree = project.read(cx).visible_worktrees(cx).next()?;
+            let worktree = worktree.read(cx);
+            Some(ProjectLabel {
+                name: SharedString::from(worktree.root_name_str().to_string()),
+                root: worktree.abs_path(),
+            })
+        });
+    BufferRow {
+        id,
+        name: entry.kind.name(cx),
+        mode: entry.kind.major_mode(cx),
+        kind: entry.kind.kind_name(),
+        dirty: entry.kind.kill_check(cx) == KillCheck::Modified,
+        live: entry.kind.has_live_process(cx),
+        shown_in,
+        location: entry.kind.location(cx),
+        activity: entry.kind.activity(cx),
+        project,
+        visited: entry.visited,
+    }
 }
 
 /// The pane of `workspace` that holds `item_id`, checking `hint` first.

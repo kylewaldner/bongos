@@ -3,6 +3,7 @@
 //! on, what it may write) and hands it to one [`ClaudeRunner`].
 
 use std::fs;
+use std::path::Path;
 
 use bongos_work_model::artifacts::{project_session_context, session_context, session_context_of};
 use bongos_work_model::new_id;
@@ -304,7 +305,7 @@ fn render_node_prompt(node: &NodeStart<'_>, binding: &RunBinding) -> Result<Stri
     let path = dir.join(&file.value);
     let text = fs::read_to_string(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let mut scope = prompt_scope(&binding.inputs);
-    add_results(&mut scope, node.state);
+    add_results(&mut scope, node.state, Some(&binding.attempt_dir));
     add_item(&mut scope, node);
     crate::documents_view::add_run_view_to_scope(&mut scope, &binding.run_dir);
     let base = render(&text, &scope).map_err(|error| format!("{}: {error}", path.display()))?;
@@ -323,8 +324,30 @@ pub(crate) fn object_result(
         .as_object()
 }
 
-/// `nodes.<node>.<field>` from the last successful result of each node.
-pub(crate) fn add_results(scope: &mut Scope, state: &RunState) {
+/// `nodes.<node>.<field>` from the last successful result of each node, and with the run's
+/// `attempt_dir` (a run that landed files), `files.<node>.<name>`: the absolute path of each
+/// present file a node that runs once for its fan landed in the latest round.
+pub(crate) fn add_results(scope: &mut Scope, state: &RunState, attempt_dir: Option<&Path>) {
+    if let Some(attempt_dir) = attempt_dir.filter(|_| !state.files_landed.is_empty()) {
+        let files_dir = crate::branch_files::files_dir(attempt_dir);
+        for (node, landed) in bongos_workflow_model::branch_files::latest(state) {
+            for file in &landed.files {
+                if file.branch.is_some() || file.missing {
+                    continue;
+                }
+                let path =
+                    bongos_workflow_model::branch_files::landed_path(&files_dir, &node, file);
+                scope.set(
+                    format!("files.{node}.{}", file.name),
+                    path.to_string_lossy().into_owned(),
+                );
+            }
+        }
+    }
+    add_node_results(scope, state);
+}
+
+fn add_node_results(scope: &mut Scope, state: &RunState) {
     for finished in &state.finished {
         let Some(fields) = object_result(finished) else {
             continue;

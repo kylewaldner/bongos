@@ -72,19 +72,21 @@
       "alt-o": "minibuffer::Actions",
     },
   },
-  // The find in files picker (the `FindInFiles` context of its session).
+  // The quick project search session (the `ProjectSearchQuick` context of its session).
   {
-    "context": "FindInFiles > Editor",
+    "context": "ProjectSearchQuick > Editor",
     "bindings": {
-      "ctrl-c ctrl-o": "navigation::ExportToMultibuffer",
-      "ctrl-c ctrl-r": "navigation::ReplaceAll",
-      "alt-%": "navigation::ToggleReplace",
-      "ctrl-c %": "navigation::ToggleReplace", // stand-in for M-% where Command is Meta
-      "alt-r": "navigation::ToggleRegex",
-      "alt-c": "navigation::ToggleCaseSensitive",
-      "alt-w": "navigation::ToggleWholeWord",
-      "alt-b": "navigation::ScopeOpenBuffers",
-      "alt-d": "navigation::ScopeDirectory",
+      "ctrl-c ctrl-b": "project_search::QuickToBuffer",
+      "ctrl-c ctrl-r": "project_search::QuickReplaceAll",
+      "alt-%": "project_search::QuickToggleReplace",
+      "ctrl-c %": "project_search::QuickToggleReplace", // stand-in for M-% where Command is Meta
+      "alt-r": "project_search::QuickToggleRegex",
+      "alt-c": "project_search::QuickToggleCaseSensitive",
+      "alt-w": "project_search::QuickToggleWholeWord",
+      "alt-i": "project_search::QuickSetInclude",
+      "alt-e": "project_search::QuickSetExclude",
+      "alt-b": "project_search::QuickScopeOpenBuffers",
+      "alt-d": "project_search::QuickScopeDirectory",
     },
   },
   // An isearch session (the `Isearch` context of its prompt). Without `Minibuffer`, so the keys
@@ -187,6 +189,7 @@
     "context": "NavSwitcher > Editor",
     "bindings": {
       "ctrl-k": "navigation::KillBuffer",
+      "ctrl-c ctrl-b": "buffer_list::OpenFromSwitcher",
     },
   },
   // The `project: open` picker (the `ProjectOpen` context of its session): closes it and shows the
@@ -240,6 +243,30 @@
       "shift-u": "projects_list::Unarchive",
       "a": "projects_list::ToggleArchived",
       "/": "projects_list::Filter",
+    },
+  },
+  {
+    "context": "BufferList",
+    "bindings": {
+      "enter": "buffer_list::Visit",
+      "o": "buffer_list::VisitOtherWindow",
+      "d": "buffer_list::MarkKill",
+      "s": "buffer_list::MarkSave",
+      "u": "buffer_list::Unmark",
+      "x": "buffer_list::Execute",
+      "n": "buffer_list::Next",
+      "down": "buffer_list::Next",
+      "p": "buffer_list::Previous",
+      "up": "buffer_list::Previous",
+      "tab": "buffer_list::ToggleFold",
+      "g": "buffer_list::Refresh",
+      ",": "buffer_list::CycleSort",
+      "f m": "buffer_list::FilterMode",
+      "f p": "buffer_list::FilterProject",
+      "f s": "buffer_list::CycleShown",
+      "F": "buffer_list::ClearFilters",
+      "/": "buffer_list::Narrow",
+      "q": "buffer_list::Bury",
     },
   },
   {

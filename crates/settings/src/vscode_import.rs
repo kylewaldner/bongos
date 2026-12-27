@@ -219,6 +219,7 @@ impl VsCodeSettings {
             which_key: None,
             minibuffer: None,
             navigation: None,
+            project_search: None,
             undo_tree: None,
             scratch_buffers: None,
             buffers: None,

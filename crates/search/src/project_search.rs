@@ -77,7 +77,7 @@ actions!(
     ]
 );
 
-fn split_glob_patterns(text: &str) -> Vec<&str> {
+pub fn split_glob_patterns(text: &str) -> Vec<&str> {
     let mut patterns = Vec::new();
     let mut pattern_start = 0;
     let mut brace_depth: usize = 0;
@@ -470,6 +470,7 @@ impl ProjectSearch {
                 project_search,
                 search,
                 project_search_turning_into_text_finder,
+                false,
                 cx,
             )
             .await
@@ -482,6 +483,7 @@ impl ProjectSearch {
     pub(crate) fn hook_up_ongoing_search(
         &mut self,
         search_results: SearchResults<SearchResult>,
+        limit_reached: bool,
         cx: &mut Context<Self>,
     ) {
         let project_search_turning_into_text_finder =
@@ -492,6 +494,7 @@ impl ProjectSearch {
                 project_search,
                 search_results,
                 project_search_turning_into_text_finder,
+                limit_reached,
                 cx,
             )
             .await
@@ -500,17 +503,18 @@ impl ProjectSearch {
     }
 }
 
-/// Drain a search result stream into the project search's multibuffer.
+/// Drain a search result stream into the project search's multibuffer. `limit_reached` says
+/// whether the results already in the multibuffer reached the search's limit.
 async fn consume_search_stream(
     project_search: WeakEntity<ProjectSearch>,
     search_results: SearchResults<SearchResult>,
     project_search_turning_into_text_finder: Arc<AtomicBool>,
+    mut limit_reached: bool,
     cx: &mut AsyncApp,
 ) -> Option<SearchResults<SearchResult>> {
     // Note: is cancel safe
     let mut matches = pin!(search_results.rx.clone().ready_chunks(1024));
 
-    let mut limit_reached = false;
     while let Some(results) = matches.next().await {
         let (buffers_with_ranges, has_reached_limit, search_activity) = cx
             .background_executor()
@@ -601,6 +605,100 @@ async fn consume_search_stream(
         .ok()?;
 
     None
+}
+
+/// Results of a search run elsewhere, handed over to a new project search item so that it
+/// shows them without searching again.
+pub struct HandedOver {
+    /// The query the results answer.
+    pub query: SearchQuery,
+    /// The matches found so far, grouped by buffer, in result order.
+    pub matches: Vec<(Entity<Buffer>, Vec<Range<language::Anchor>>)>,
+    /// The rest of the search when it is still running; `None` when it has ended.
+    pub rest: Option<SearchResults<SearchResult>>,
+    /// Whether `matches` already reached the search's limit.
+    pub limit_reached: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PopulateProjectSearch {
+    Completed,
+    SupersededByNewSearch,
+    ItemDropped,
+}
+
+/// Fill the project search item's multibuffer with `matches`, replacing what it showed.
+///
+/// Stops early, without touching the item's state again, when the item runs a new search
+/// meanwhile or is dropped.
+pub(crate) async fn populate_results(
+    project_search_view: WeakEntity<ProjectSearchView>,
+    matches: Vec<(Entity<Buffer>, Vec<Range<language::Anchor>>)>,
+    cx: &mut AsyncApp,
+) -> PopulateProjectSearch {
+    // Every await point is a place where the user could type a search
+    // query in which case we gotta abort. Store the search id so we
+    // can check if that happened.
+    let Ok((excerpts, search_id)) = project_search_view.update(cx, |view, cx| {
+        view.entity.update(cx, |search, cx| {
+            search
+                .excerpts
+                .update(cx, |excerpts, cx| excerpts.clear(cx));
+            search.match_ranges.clear();
+            (search.excerpts.clone(), search.search_id)
+        })
+    }) else {
+        return PopulateProjectSearch::ItemDropped;
+    };
+
+    let context_lines = cx.update(|cx| multibuffer_context_lines(cx));
+
+    let still_current = |cx: &mut AsyncApp| match project_search_view
+        .update(cx, |view, cx| view.entity.read(cx).search_id == search_id)
+    {
+        Ok(true) => None,
+        Ok(false) => Some(PopulateProjectSearch::SupersededByNewSearch),
+        Err(_) => Some(PopulateProjectSearch::ItemDropped),
+    };
+
+    let mut excerpts_added = 0;
+    for (buffer, ranges) in matches {
+        if let Some(stopped) = still_current(cx) {
+            return stopped;
+        }
+        excerpts_added += ranges.len();
+        let new_ranges = excerpts
+            .update(cx, |excerpts, cx| {
+                excerpts.set_anchored_excerpts_for_path(
+                    PathKey::for_buffer(&buffer, cx),
+                    buffer,
+                    ranges,
+                    context_lines,
+                    cx,
+                )
+            })
+            .await;
+
+        if let Some(stopped) = still_current(cx) {
+            return stopped;
+        }
+        project_search_view
+            .update(cx, |view, cx| {
+                view.entity.update(cx, |search, cx| {
+                    search.match_ranges.extend(new_ranges);
+                    cx.notify();
+                })
+            })
+            .ok();
+
+        // Adding items to the multibuffer can take time. Be sure to not hold
+        // the foreground hostage.
+        if excerpts_added > 100 {
+            smol::future::yield_now().await;
+            excerpts_added = 0;
+        }
+    }
+    still_current(cx).unwrap_or(PopulateProjectSearch::Completed)
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1220,44 +1318,126 @@ impl ProjectSearchView {
         });
     }
 
-    /// Opens a new project search item, in the pane an open of the workspace goes to, that runs
-    /// `query` over every match: its query editor, options and file filters show `query`.
+    /// Opens a new project search item, in the pane an open of the workspace goes to, that
+    /// shows results a search ran elsewhere instead of searching again: its query editor,
+    /// options and file filters show the handed query, and the item is `Running` until every
+    /// handed match is in place and the handed search, if still running, has ended.
     ///
-    /// The task resolves with the item's search once the search has ended, and with `None` when
-    /// the item is dropped before that.
-    pub fn open_with_query(
+    /// The task resolves with the item's search once that is done, and with `None` when the
+    /// item is dropped first or runs a new search of its own meanwhile (which then drops the
+    /// rest of the handed search). Callers that do not wait detach it.
+    pub fn adopt_results(
         workspace: &mut Workspace,
-        query: SearchQuery,
+        handed_over: HandedOver,
         window: &mut Window,
         cx: &mut Context<Workspace>,
-    ) -> Task<Option<Entity<ProjectSearch>>> {
+    ) -> (
+        Entity<ProjectSearchView>,
+        Task<Option<Entity<ProjectSearch>>>,
+    ) {
+        let HandedOver {
+            query,
+            matches,
+            rest,
+            limit_reached,
+        } = handed_over;
         let included = query.as_inner().files_to_include().sources().join(",");
         let excluded = query.as_inner().files_to_exclude().sources().join(",");
         let opened_only = query.buffers().is_some();
+        let search_options = SearchOptions::from_query(&query);
         let weak_workspace = cx.entity().downgrade();
 
         let entity = cx.new(|cx| {
             let mut entity = ProjectSearch::new(workspace.project().clone(), cx);
-            entity.search(query, cx);
+            entity.last_search_query_text = Some(query.as_str().to_string());
+            entity.active_query = Some(query);
+            entity.search_state = SearchState::Running(SearchActivity::Searching);
             entity
         });
-        let ended = Self::search_ended(&entity, cx);
+        let search = cx.new(|cx| {
+            let mut view = ProjectSearchView::new(weak_workspace, entity.clone(), window, cx, None);
+            view.search_options = search_options;
+            view.adjust_query_regex_language(cx);
+            view
+        });
+        // As for a hand-over from the text finder, advance the search id after the item has
+        // seen it so that the first adopted match gets selected and scrolled into view.
+        let search_id = entity.update(cx, |entity, _| {
+            entity.search_id += 1;
+            entity.search_id
+        });
 
-        let search = cx.new(|cx| ProjectSearchView::new(weak_workspace, entity, window, cx, None));
         let preferred = workspace.active_pane().clone();
         let pane = workspace.pane_for_open(preferred, window, cx);
         workspace.add_item(pane, Box::new(search.clone()), None, true, true, window, cx);
-        search.update(cx, |search, cx| {
-            search.included_files_editor.update(cx, |editor, cx| {
-                editor.set_text(included.as_str(), window, cx)
-            });
-            search.excluded_files_editor.update(cx, |editor, cx| {
-                editor.set_text(excluded.as_str(), window, cx)
-            });
-            search.filters_enabled = !included.is_empty() || !excluded.is_empty();
-            search.included_opened_only = opened_only;
+
+        let task = search.update(cx, |search, cx| {
+            search.show_query_filters(&included, &excluded, opened_only, window, cx);
+            cx.spawn(async move |view, cx| {
+                let current = |view: &WeakEntity<ProjectSearchView>, cx: &mut AsyncApp| {
+                    view.update(cx, |view, cx| view.entity.read(cx).search_id == search_id)
+                        .unwrap_or(false)
+                };
+                if !current(&view, cx) {
+                    return None;
+                }
+                // On a new search in the item, or the item dropped, `rest` is dropped with this
+                // task, which cancels the handed search.
+                if populate_results(view.clone(), matches, cx).await
+                    != PopulateProjectSearch::Completed
+                {
+                    return None;
+                }
+                let Some(rest) = rest else {
+                    return view
+                        .update(cx, |view, cx| {
+                            view.entity.update(cx, |search, cx| {
+                                search.search_state = if search.match_ranges.is_empty() {
+                                    SearchState::Completed(SearchCompletion::NoResults)
+                                } else {
+                                    SearchState::Completed(SearchCompletion::Results {
+                                        limit_reached,
+                                    })
+                                };
+                                cx.notify();
+                            });
+                            view.entity.clone()
+                        })
+                        .ok();
+                };
+                let ended = view
+                    .update(cx, |view, cx| {
+                        view.entity.update(cx, |search, cx| {
+                            search.hook_up_ongoing_search(rest, limit_reached, cx)
+                        });
+                        Self::search_ended(&view.entity, cx)
+                    })
+                    .ok()?;
+                let search = ended.await?;
+                // `search_ended` only waits for the item's search to complete; a new search
+                // run in the item meanwhile completes it too.
+                let still_handed = search.read_with(cx, |search, _| search.search_id) == search_id;
+                still_handed.then_some(search)
+            })
         });
-        ended
+        (search, task)
+    }
+
+    /// Shows a query's file filters in the include and exclude editors.
+    fn show_query_filters(
+        &mut self,
+        included: &str,
+        excluded: &str,
+        opened_only: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.included_files_editor
+            .update(cx, |editor, cx| editor.set_text(included, window, cx));
+        self.excluded_files_editor
+            .update(cx, |editor, cx| editor.set_text(excluded, window, cx));
+        self.filters_enabled = !included.is_empty() || !excluded.is_empty();
+        self.included_opened_only = opened_only;
     }
 
     /// Resolves with `entity` once its search has ended, and with `None` when `entity` is
@@ -2864,7 +3044,9 @@ pub fn perform_project_search(
 #[cfg(test)]
 pub mod tests {
     use std::{
+        cell::{Cell, RefCell},
         path::PathBuf,
+        rc::Rc,
         sync::{
             Arc,
             atomic::{self, AtomicUsize},
@@ -2874,8 +3056,9 @@ pub mod tests {
 
     use super::*;
     use editor::{DisplayPoint, display_map::DisplayRow};
-    use gpui::{Action, TestAppContext, VisualTestContext, WindowHandle};
+    use gpui::{Action, AnyWindowHandle, TestAppContext, VisualTestContext, WindowHandle};
     use language::{FakeLspAdapter, rust_lang};
+    use multi_buffer::ToOffset as _;
     use pretty_assertions::assert_eq;
     use project::{FakeFs, Fs};
     use serde_json::json;
@@ -4133,71 +4316,27 @@ pub mod tests {
     }
 
     #[gpui::test]
-    async fn test_open_with_query_resolves_with_results_and_none_when_dropped(
-        cx: &mut TestAppContext,
-    ) {
+    async fn test_search_ended_resolves_with_none_when_dropped(cx: &mut TestAppContext) {
         init_test(cx);
 
         let fs = FakeFs::new(cx.background_executor.clone());
-        fs.insert_tree(
-            path!("/dir"),
-            json!({
-                "one.rs": "const ONE: usize = 1;",
-                "two.rs": "const TWO: usize = 2;",
-                "three.rs": "const THREE: usize = 3;",
-            }),
-        )
-        .await;
+        fs.insert_tree(path!("/dir"), json!({ "one.rs": "const ONE: usize = 1;" }))
+            .await;
         let project = Project::test(fs.clone(), ["/dir".as_ref()], cx).await;
-        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
-        let workspace = window
-            .read_with(cx, |mw, _| mw.workspace().clone())
-            .unwrap();
-        let cx = &mut VisualTestContext::from_window(window.into(), cx);
         let query = SearchQuery::text(
             "const",
             false,
             true,
             false,
             PathMatcher::default(),
-            PathMatcher::new(["three.rs"], PathStyle::local()).unwrap(),
+            PathMatcher::default(),
             false,
             None,
         )
         .unwrap();
-        let active_view = |cx: &mut VisualTestContext| {
-            cx.read(|cx| {
-                workspace
-                    .read(cx)
-                    .active_pane()
-                    .read(cx)
-                    .active_item()
-                    .and_then(|item| item.downcast::<ProjectSearchView>())
-            })
-        };
-
-        let task = workspace.update_in(cx, |workspace, window, cx| {
-            ProjectSearchView::open_with_query(workspace, query.clone(), window, cx)
-        });
-        let view = active_view(cx).expect("the search item is open");
-        let search = task.await.expect("the search ended with its results");
-        cx.read(|cx| {
-            assert_eq!(search.read(cx).match_ranges.len(), 2);
-            assert_eq!(view.read(cx).entity, search);
-            assert_eq!(view.read(cx).search_query_text(cx), "const");
-            let options = view.read(cx).search_options();
-            assert!(options.contains(SearchOptions::CASE_SENSITIVE));
-            assert!(!options.contains(SearchOptions::REGEX));
-            assert_eq!(
-                view.read(cx).file_filters(cx),
-                (String::new(), "three.rs".to_string(), true)
-            );
-            assert!(!view.read(cx).opened_only());
-        });
 
         // A search that is dropped before it ends resolves with nothing.
-        let (task, dropped) = cx.update(|_, cx| {
-            let project = workspace.read(cx).project().clone();
+        let (task, dropped) = cx.update(|cx| {
             let search = cx.new(|cx| {
                 let mut search = ProjectSearch::new(project, cx);
                 search.search(query, cx);
@@ -4210,6 +4349,555 @@ pub mod tests {
         });
         assert!(dropped.upgrade().is_none(), "nothing holds the search");
         assert!(task.await.is_none(), "the dropped search ends the task");
+    }
+
+    type HandedMatches = Vec<(Entity<Buffer>, Vec<Range<language::Anchor>>)>;
+    type Outcome = Rc<RefCell<Option<Option<Entity<ProjectSearch>>>>>;
+
+    /// `count` files with five `needle` matches and one `other` match each, plus an excluded
+    /// file that also matches.
+    fn needle_files(count: usize) -> serde_json::Value {
+        let mut files = serde_json::Map::new();
+        for index in 0..count {
+            files.insert(
+                format!("file{index:02}.rs"),
+                json!("needle one\nneedle two other\nneedle three\nneedle four\nneedle five\n"),
+            );
+        }
+        files.insert("skip.rs".into(), json!("needle skipped other\n"));
+        serde_json::Value::Object(files)
+    }
+
+    fn handed_query(text: &str) -> SearchQuery {
+        SearchQuery::text(
+            text,
+            false,
+            true,
+            false,
+            PathMatcher::new(["*.rs"], PathStyle::local()).unwrap(),
+            PathMatcher::new(["skip.rs"], PathStyle::local()).unwrap(),
+            false,
+            None,
+        )
+        .unwrap()
+    }
+
+    async fn adopt_fixture(
+        files: serde_json::Value,
+        cx: &mut TestAppContext,
+    ) -> (Arc<FakeFs>, Entity<Workspace>, AnyWindowHandle) {
+        init_test(cx);
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.insert_tree(path!("/dir"), files).await;
+        let project = Project::test(fs.clone(), [path!("/dir").as_ref()], cx).await;
+        let window = cx.add_window(|window, cx| MultiWorkspace::test_new(project, window, cx));
+        let workspace = window
+            .read_with(cx, |mw, _| mw.workspace().clone())
+            .unwrap();
+        (fs, workspace, window.into())
+    }
+
+    /// Runs `query` straight on the project, as a search elsewhere would, and collects every
+    /// match.
+    async fn find_matches(
+        workspace: &Entity<Workspace>,
+        query: SearchQuery,
+        cx: &mut VisualTestContext,
+    ) -> HandedMatches {
+        let project = workspace.read_with(cx, |workspace, _| workspace.project().clone());
+        let results = project.update(cx, |project, cx| project.search(query, cx));
+        let mut matches = Vec::new();
+        while let Ok(result) = results.rx.recv().await {
+            if let SearchResult::Buffer { buffer, ranges } = result {
+                matches.push((buffer, ranges));
+            }
+        }
+        matches
+    }
+
+    fn count(matches: &HandedMatches) -> usize {
+        matches.iter().map(|(_, ranges)| ranges.len()).sum()
+    }
+
+    /// A search stream that yields `matches` and ends only when the sender is dropped.
+    fn gated_stream(
+        matches: HandedMatches,
+    ) -> (
+        smol::channel::Sender<SearchResult>,
+        SearchResults<SearchResult>,
+    ) {
+        let (tx, rx) = smol::channel::unbounded();
+        for (buffer, ranges) in matches {
+            tx.try_send(SearchResult::Buffer { buffer, ranges })
+                .unwrap();
+        }
+        let results = SearchResults {
+            task_handle: Task::ready(()),
+            rx,
+        };
+        (tx, results)
+    }
+
+    fn adopt(
+        workspace: &Entity<Workspace>,
+        handed_over: HandedOver,
+        cx: &mut VisualTestContext,
+    ) -> (Entity<ProjectSearchView>, Outcome) {
+        let (view, task) = workspace.update_in(cx, |workspace, window, cx| {
+            ProjectSearchView::adopt_results(workspace, handed_over, window, cx)
+        });
+        let outcome: Outcome = Rc::new(RefCell::new(None));
+        let sink = outcome.clone();
+        cx.update(|_, cx| {
+            cx.spawn(async move |_| {
+                *sink.borrow_mut() = Some(task.await);
+            })
+            .detach()
+        });
+        (view, outcome)
+    }
+
+    fn state(view: &Entity<ProjectSearchView>, cx: &VisualTestContext) -> SearchState {
+        cx.read(|cx| view.read(cx).entity.read(cx).search_state)
+    }
+
+    fn shown_matches(view: &Entity<ProjectSearchView>, cx: &VisualTestContext) -> Vec<String> {
+        cx.read(|cx| {
+            let search = view.read(cx).entity.read(cx);
+            let snapshot = search.excerpts.read(cx).snapshot(cx);
+            search
+                .match_ranges
+                .iter()
+                .map(|range| snapshot.text_for_range(range.clone()).collect::<String>())
+                .collect()
+        })
+    }
+
+    /// Drops the item by closing its window. A test window never draws a frame, and the
+    /// next-frame callback that focusing the item queued holds the item until one, so closing
+    /// just the item's tab would not drop it here; the window must be deactivated first so that
+    /// the test platform lets go of it.
+    fn close_window(window: AnyWindowHandle, cx: &mut App) {
+        window
+            .update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+    }
+
+    #[gpui::test]
+    async fn test_adopt_results_shows_completed_results(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(3), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let query = handed_query("needle");
+        let matches = find_matches(&workspace, query.clone(), cx).await;
+        assert_eq!(count(&matches), 15);
+
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query,
+                matches,
+                rest: None,
+                limit_reached: false,
+            },
+            cx,
+        );
+        cx.run_until_parked();
+
+        let search = outcome.take().unwrap().expect("the hand-off completed");
+        assert_eq!(shown_matches(&view, cx), vec!["needle"; 15]);
+        cx.read(|cx| {
+            assert_eq!(view.read(cx).entity, search);
+            assert_eq!(view.read(cx).search_query_text(cx), "needle");
+            let options = view.read(cx).search_options();
+            assert!(options.contains(SearchOptions::CASE_SENSITIVE));
+            assert!(!options.contains(SearchOptions::WHOLE_WORD));
+            assert!(!options.contains(SearchOptions::REGEX));
+            assert_eq!(
+                view.read(cx).file_filters(cx),
+                ("*.rs".to_string(), "skip.rs".to_string(), true)
+            );
+            assert!(!view.read(cx).opened_only());
+            assert_eq!(
+                workspace
+                    .read(cx)
+                    .active_item(cx)
+                    .map(|item| item.item_id()),
+                Some(view.entity_id())
+            );
+        });
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Completed(SearchCompletion::Results {
+                limit_reached: false
+            })
+        );
+    }
+
+    #[gpui::test]
+    async fn test_adopt_results_does_not_search_again(cx: &mut TestAppContext) {
+        let (fs, workspace, window) = adopt_fixture(needle_files(2), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let query = handed_query("needle");
+        let matches = find_matches(&workspace, query.clone(), cx).await;
+
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query,
+                matches,
+                rest: None,
+                limit_reached: false,
+            },
+            cx,
+        );
+        fs.insert_file(path!("/dir/late.rs"), b"needle late\n".to_vec())
+            .await;
+        cx.run_until_parked();
+
+        assert!(outcome.take().unwrap().is_some());
+        assert_eq!(shown_matches(&view, cx).len(), 10, "late.rs is not found");
+        cx.read(|cx| {
+            let project = workspace.read(cx).project().read(cx);
+            for kind in [
+                SearchInputKind::Query,
+                SearchInputKind::Include,
+                SearchInputKind::Exclude,
+            ] {
+                assert_eq!(project.search_history(kind).len(), 0);
+            }
+        });
+    }
+
+    #[gpui::test]
+    async fn test_adopt_results_running_stream_completes(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(6), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let query = handed_query("needle");
+        let mut matches = find_matches(&workspace, query.clone(), cx).await;
+        let streamed = matches.split_off(2);
+        let (tx, rest) = gated_stream(streamed);
+        drop(tx);
+
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query,
+                matches,
+                rest: Some(rest),
+                limit_reached: true,
+            },
+            cx,
+        );
+        cx.run_until_parked();
+
+        let search = outcome.take().unwrap().expect("the stream ended");
+        cx.read(|cx| assert_eq!(view.read(cx).entity, search));
+        let shown = shown_matches(&view, cx);
+        assert_eq!(shown, vec!["needle"; 30]);
+        let distinct = cx.read(|cx| {
+            let search = search.read(cx);
+            let snapshot = search.excerpts.read(cx).snapshot(cx);
+            search
+                .match_ranges
+                .iter()
+                .map(|range| range.start.to_offset(&snapshot))
+                .collect::<collections::HashSet<_>>()
+                .len()
+        });
+        assert_eq!(distinct, 30, "no match is shown twice");
+        cx.read(|cx| {
+            assert_eq!(
+                search.read(cx).excerpts.read(cx).all_buffers_iter().count(),
+                6
+            )
+        });
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Completed(SearchCompletion::Results {
+                limit_reached: true
+            })
+        );
+    }
+
+    #[gpui::test]
+    async fn test_adopt_results_is_running_until_every_match_is_in(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(40), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let query = handed_query("needle");
+        let matches = find_matches(&workspace, query.clone(), cx).await;
+        let total = count(&matches);
+        assert_eq!(total, 200);
+
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query: query.clone(),
+                matches,
+                rest: None,
+                limit_reached: false,
+            },
+            cx,
+        );
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Running(SearchActivity::Searching)
+        );
+        // Every change while filling is seen with the match count at that moment.
+        let seen: Rc<RefCell<Vec<(usize, SearchState, bool)>>> = Rc::default();
+        let _subscription = cx.update(|_, cx| {
+            let entity = view.read(cx).entity.clone();
+            let seen = seen.clone();
+            let outcome = outcome.clone();
+            cx.observe(&entity, move |entity, cx| {
+                let search = entity.read(cx);
+                seen.borrow_mut().push((
+                    search.match_ranges.len(),
+                    search.search_state,
+                    outcome.borrow().is_some(),
+                ));
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(outcome.take().unwrap().is_some());
+        assert_eq!(shown_matches(&view, cx).len(), total);
+        let seen = seen.take();
+        let partial = seen
+            .iter()
+            .filter(|(len, _, _)| *len > 0 && *len < total)
+            .count();
+        assert!(partial > 1, "the filling spans several steps: {seen:?}");
+        for (len, state, resolved) in &seen {
+            if *len < total {
+                assert_eq!(*state, SearchState::Running(SearchActivity::Searching));
+                assert!(!resolved, "the task resolved before every match was in");
+            }
+        }
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Completed(SearchCompletion::Results {
+                limit_reached: false
+            })
+        );
+
+        // A hand-off without matches ends with no results.
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query,
+                matches: Vec::new(),
+                rest: None,
+                limit_reached: false,
+            },
+            cx,
+        );
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Running(SearchActivity::Searching)
+        );
+        cx.run_until_parked();
+        assert!(outcome.take().unwrap().is_some());
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Completed(SearchCompletion::NoResults)
+        );
+    }
+
+    #[gpui::test]
+    async fn test_adopt_results_waits_for_the_stream_to_end(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(4), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let query = handed_query("needle");
+        let mut matches = find_matches(&workspace, query.clone(), cx).await;
+        let streamed = matches.split_off(1);
+        let (tx, rest) = gated_stream(streamed);
+
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query,
+                matches,
+                rest: Some(rest),
+                limit_reached: false,
+            },
+            cx,
+        );
+        cx.run_until_parked();
+        assert!(outcome.borrow().is_none(), "the stream has not ended");
+        assert_eq!(shown_matches(&view, cx).len(), 20);
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Running(SearchActivity::Searching)
+        );
+
+        drop(tx);
+        cx.run_until_parked();
+        let search = outcome.take().unwrap().expect("the stream ended");
+        cx.read(|cx| assert_eq!(view.read(cx).entity, search));
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Completed(SearchCompletion::Results {
+                limit_reached: false
+            })
+        );
+    }
+
+    #[gpui::test]
+    async fn test_adopt_results_superseded_by_a_new_search(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(40), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let query = handed_query("needle");
+        let mut matches = find_matches(&workspace, query.clone(), cx).await;
+        let streamed = matches.split_off(30);
+        let (tx, rest) = gated_stream(streamed);
+
+        // A new search while the handed matches are filling in.
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query: query.clone(),
+                matches,
+                rest: Some(rest),
+                limit_reached: false,
+            },
+            cx,
+        );
+        view.update_in(cx, |view, window, cx| {
+            view.query_editor
+                .update(cx, |editor, cx| editor.set_text("other", window, cx));
+        });
+        let fired = Rc::new(Cell::new(false));
+        let _subscription = cx.update(|_, cx| {
+            let entity = view.read(cx).entity.clone();
+            let view = view.downgrade();
+            let fired = fired.clone();
+            cx.observe(&entity, move |entity, cx| {
+                if !fired.get() && entity.read(cx).match_ranges.len() >= 50 {
+                    fired.set(true);
+                    view.update(cx, |view, cx| view.search(cx)).unwrap();
+                }
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(fired.get());
+        assert!(
+            outcome.take().unwrap().is_none(),
+            "the hand-off was superseded"
+        );
+        assert!(tx.is_closed(), "the handed search was cancelled");
+        assert_eq!(shown_matches(&view, cx), vec!["other"; 40]);
+        assert_eq!(
+            state(&view, cx),
+            SearchState::Completed(SearchCompletion::Results {
+                limit_reached: false
+            })
+        );
+
+        // A new search after the streaming hand-off is hooked up, before its end.
+        let mut matches = find_matches(&workspace, query.clone(), cx).await;
+        let streamed = matches.split_off(30);
+        let (tx, rest) = gated_stream(streamed);
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query,
+                matches,
+                rest: Some(rest),
+                limit_reached: false,
+            },
+            cx,
+        );
+        cx.run_until_parked();
+        assert!(outcome.borrow().is_none());
+        view.update_in(cx, |view, window, cx| {
+            view.query_editor
+                .update(cx, |editor, cx| editor.set_text("other", window, cx));
+            view.search(cx);
+        });
+        cx.run_until_parked();
+        assert!(
+            outcome.take().unwrap().is_none(),
+            "the hand-off was superseded"
+        );
+        assert!(tx.is_closed(), "the handed search was cancelled");
+        assert_eq!(shown_matches(&view, cx), vec!["other"; 40]);
+    }
+
+    #[gpui::test]
+    async fn test_adopt_results_item_dropped_while_populating(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(40), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let query = handed_query("needle");
+        let mut matches = find_matches(&workspace, query.clone(), cx).await;
+        let streamed = matches.split_off(30);
+        let (tx, rest) = gated_stream(streamed);
+        // See `close_window`.
+        cx.deactivate_window();
+
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query,
+                matches,
+                rest: Some(rest),
+                limit_reached: false,
+            },
+            cx,
+        );
+        let weak_view = view.downgrade();
+        let entity = cx.read(|cx| view.read(cx).entity.clone());
+        drop((view, workspace));
+        let fired = Rc::new(Cell::new(false));
+        let _subscription = cx.update(|_, cx| {
+            let fired = fired.clone();
+            cx.observe(&entity, move |entity, cx| {
+                if !fired.get() && entity.read(cx).match_ranges.len() >= 50 {
+                    fired.set(true);
+                    close_window(window, cx);
+                }
+            })
+        });
+        drop(entity);
+        cx.run_until_parked();
+
+        assert!(fired.get());
+        assert!(weak_view.upgrade().is_none(), "the item is gone");
+        assert!(outcome.take().unwrap().is_none());
+        assert!(tx.is_closed(), "the handed search was cancelled");
+    }
+
+    #[gpui::test]
+    async fn test_adopt_results_item_dropped_before_stream_end(cx: &mut TestAppContext) {
+        let (_fs, workspace, window) = adopt_fixture(needle_files(4), cx).await;
+        let cx = &mut VisualTestContext::from_window(window, cx);
+        let query = handed_query("needle");
+        let mut matches = find_matches(&workspace, query.clone(), cx).await;
+        let streamed = matches.split_off(2);
+        let (tx, rest) = gated_stream(streamed);
+
+        let (view, outcome) = adopt(
+            &workspace,
+            HandedOver {
+                query,
+                matches,
+                rest: Some(rest),
+                limit_reached: false,
+            },
+            cx,
+        );
+        cx.run_until_parked();
+        assert!(outcome.borrow().is_none(), "the stream has not ended");
+        assert_eq!(shown_matches(&view, cx).len(), 20);
+
+        let weak_view = view.downgrade();
+        drop((view, workspace));
+        cx.deactivate_window();
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
+        assert!(weak_view.upgrade().is_none(), "the item is gone");
+        assert!(outcome.take().unwrap().is_none());
+        assert!(tx.is_closed(), "the handed search was cancelled");
     }
 
     #[perf]

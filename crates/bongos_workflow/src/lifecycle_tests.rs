@@ -2185,6 +2185,7 @@ fn an_edited_gate_field_is_what_the_next_node_state_holds() {
             worktree: world.root.clone(),
             scratch: world.root.clone(),
             trees: Default::default(),
+            files_dir: None,
         },
     );
     let value: serde_json::Value = serde_json::from_str(&doc.to_json()).unwrap();

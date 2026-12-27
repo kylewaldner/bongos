@@ -98,7 +98,12 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full QueryReplaceBatch"],
     &["Workspace", "NavSwitcher", "Picker", "Editor mode=full"],
     &["Workspace", "ProjectOpen", "Picker", "Editor mode=full"],
-    &["Workspace", "FindInFiles", "Picker", "Editor mode=full"],
+    &[
+        "Workspace",
+        "ProjectSearchQuick",
+        "Picker",
+        "Editor mode=full",
+    ],
     &["Workspace", "TextFinder"],
     &[
         "Workspace",
@@ -109,6 +114,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Editor mode=full markdown_table"],
     &["Workspace", "Pane", "Editor mode=full prompts"],
     &["Workspace", "Pane", "ChatList"],
+    &["Workspace", "Pane", "BufferList"],
     &[
         "Workspace",
         "Pane",
@@ -223,7 +229,6 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
         "Editor mode=single_line",
     ],
     &["Workspace", "GitPicker"],
-    &["Workspace", "TabSwitcher"],
     &["Workspace", "ToolchainSelector"],
     &["Workspace", "RunModal"],
     &["Workspace", "KeybindEditorModal", "Editor mode=single_line"],

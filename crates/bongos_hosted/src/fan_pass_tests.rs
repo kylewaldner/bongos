@@ -54,6 +54,7 @@ fn request(indexes: Vec<IndexState>, rounds: Vec<Round>, age_minutes: u64) -> Fa
         run_branch: String::new(),
         base_branch: String::new(),
         frozen: BTreeMap::new(),
+        files: Default::default(),
     }
 }
 
@@ -89,6 +90,7 @@ fn add_result(store: &mut FakeStore, request: &FanRequest, index: u32, round: u3
         elapsed_ms: 1,
         failure: None,
         evidence: None,
+        files: Default::default(),
     };
     store.put(key, &result.to_toml_string());
 }
@@ -416,6 +418,57 @@ fn fan_pass_a_failed_dispatch_is_recorded_and_not_repeated_blind() {
     assert_eq!(calls.len(), 2);
     assert!(calls[1].contains(&"round=2".to_string()), "{calls:?}");
     assert!(calls[1].contains(&"indexes=[0,1]".to_string()), "{calls:?}");
+}
+
+#[test]
+fn fan_pass_a_removed_request_takes_the_declared_file_records_of_its_rounds_with_it() {
+    let forge = forge();
+    forge.push_run_view(Ok(completed_driver()));
+    forge.default_run_cancel(Ok(()));
+    let mut req = request(
+        vec![IndexState::Dispatched(1), IndexState::Dispatched(1)],
+        vec![Round {
+            round: 1,
+            indexes: vec![0, 1],
+            dispatched_at: NOW - 40 * 60,
+        }],
+        45,
+    );
+    req.files.insert(
+        "run-suite".to_string(),
+        vec!["a.txt".to_string(), "b.txt".to_string()],
+    );
+    let id = req.id();
+    let store = store_with(&forge, &req);
+    for index in 0..2 {
+        for slot in 0..2 {
+            store.put(
+                bongos_hosted_model::fan::file_record(&id, index, 1, slot),
+                "body",
+            );
+        }
+    }
+    forge.default_runs_list(Ok(Vec::new()));
+    let (_report, log, _left) = cleanup_pass(&store, &forge, &opts(true), &id);
+    let deleted = log
+        .iter()
+        .find(|line| line.starts_with("delete ") && line.contains("-file-"))
+        .unwrap_or_else(|| panic!("{log:?}"));
+    for index in 0..2 {
+        for slot in 0..2 {
+            assert!(
+                deleted.contains(&format!("fan-{id}-{index}-r1-file-{slot}")),
+                "{deleted}"
+            );
+        }
+    }
+    assert!(
+        !store
+            .records
+            .borrow()
+            .keys()
+            .any(|key| hosted_name(key).contains("-file-"))
+    );
 }
 
 #[test]

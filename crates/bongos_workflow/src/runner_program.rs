@@ -106,7 +106,7 @@ pub const RESULT_FILE: &str = "result.json";
 pub const SCRATCH_RESULT_FILE: &str = "result.json";
 
 /// The variables the program runner sets besides the agent runners' `BONGOS_*` names.
-pub const PROGRAM_ENV_NAMES: &[&str] = &["BONGOS_STATE", "BONGOS_RESULT"];
+pub const PROGRAM_ENV_NAMES: &[&str] = &["BONGOS_STATE", "BONGOS_RESULT", "BONGOS_FILES"];
 
 /// The largest result a script may write.
 pub const RESULT_CAP: u64 = 256 * 1024;
@@ -361,6 +361,9 @@ pub struct ProgramNode {
     /// The branch of a spread fan-out the try runs for, in words (`branch 3 of 'shard'`); its time
     /// cap names it. `None` for every other try.
     pub branch_label: Option<String>,
+    /// `BONGOS_FILES`: the attempt's files folder, for a node of a run whose definition declares
+    /// `files`; `None` (no variable) for every other node and for a detached branch job.
+    pub files_dir: Option<PathBuf>,
 }
 
 impl ProgramNode {
@@ -480,8 +483,8 @@ pub fn check_policy_outside_writable(node: &ProgramNode, dir: &Path) -> Result<(
     Ok(())
 }
 
-/// The environment of a program: the agent runners' names, `BONGOS_STATE`, `BONGOS_RESULT` and
-/// `TMPDIR` in the scratch directory.
+/// The environment of a program: the agent runners' names, `BONGOS_STATE`, `BONGOS_RESULT`,
+/// `BONGOS_FILES` when the node has a files folder, and `TMPDIR` in the scratch directory.
 pub fn launch_env(
     base: &BTreeMap<String, String>,
     run: &str,
@@ -518,6 +521,10 @@ pub fn launch_env(
     let path = |path: &Path| path.to_string_lossy().into_owned();
     env.insert("BONGOS_STATE".to_string(), path(state_file));
     env.insert("BONGOS_RESULT".to_string(), path(&node.result_path()));
+    match &node.files_dir {
+        Some(files_dir) => env.insert("BONGOS_FILES".to_string(), path(files_dir)),
+        None => env.remove("BONGOS_FILES"),
+    };
     env.insert(
         "TMPDIR".to_string(),
         path(&node.scratch.join(crate::worktrees::SCRATCH_TMP_DIR)),
