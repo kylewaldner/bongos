@@ -1,5 +1,5 @@
 use std::{
-    path::{Path, PathBuf},
+    path::Path,
     sync::Arc,
 };
 
@@ -68,16 +68,13 @@ pub struct ProjectSettingsContent {
     #[schemars(extend("x-label" = "Debug adapters", "x-section" = "Debug adapters"))]
     pub dap: HashMap<Arc<str>, DapSettingsContent>,
 
-    /// Settings for context servers used for AI-related features.
-    #[serde(default)]
-    pub context_servers: HashMap<Arc<str>, ContextServerSettingsContent>,
+    /// The context servers of the removed agent. Nothing reads them.
+    #[schemars(extend("x-hidden" = "Zed's agent was removed; this key is ignored."))]
+    pub context_servers: Option<serde_json::Value>,
 
-    /// Default timeout in seconds for context server tool calls.
-    /// Can be overridden per-server in context_servers configuration.
-    ///
-    /// Default: 60
-    #[schemars(range(min = 0, max = 3600))]
-    pub context_server_timeout: Option<u64>,
+    /// The context server timeout of the removed agent. Nothing reads it.
+    #[schemars(extend("x-hidden" = "Zed's agent was removed; this key is ignored."))]
+    pub context_server_timeout: Option<serde_json::Value>,
 
     /// Configuration for how direnv configuration should be loaded
     pub load_direnv: Option<DirenvSettings>,
@@ -513,136 +510,6 @@ pub struct SessionSettingsContent {
     pub trust_all_worktrees: Option<bool>,
 }
 
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema, MergeFrom, Debug)]
-#[serde(untagged, rename_all = "snake_case")]
-pub enum ContextServerSettingsContent {
-    Stdio {
-        /// Whether the context server is enabled.
-        #[serde(default = "default_true")]
-        enabled: bool,
-        /// Whether to run the context server on the remote server when using remote development.
-        ///
-        /// If this is false, the context server will always run on the local machine.
-        ///
-        /// Default: false
-        #[serde(default)]
-        remote: bool,
-        #[serde(flatten)]
-        command: ContextServerCommand,
-    },
-    Http {
-        /// Whether the context server is enabled.
-        #[serde(default = "default_true")]
-        enabled: bool,
-        /// The URL of the remote context server.
-        #[schemars(extend("x-label" = "URL"))]
-        url: String,
-        /// Optional headers to send.
-        #[serde(skip_serializing_if = "HashMap::is_empty", default)]
-        headers: HashMap<String, String>,
-        /// Timeout for tool calls in seconds. Defaults to global context_server_timeout if not specified.
-        timeout: Option<u64>,
-        /// Pre-registered OAuth client credentials for authorization servers that
-        /// require out-of-band client registration.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        oauth: Option<OAuthClientSettings>,
-    },
-    Extension {
-        /// Whether the context server is enabled.
-        #[serde(default = "default_true")]
-        enabled: bool,
-        /// Whether to run the context server on the remote server when using remote development.
-        ///
-        /// If this is false, the context server will always run on the local machine.
-        ///
-        /// Default: false
-        #[serde(default)]
-        remote: bool,
-        /// The settings for this context server specified by the extension.
-        ///
-        /// Consult the documentation for the context server to see what settings
-        /// are supported.
-        #[schemars(extend("x-hidden" = "The value is arbitrary JSON that differs for every context server; edit it in the settings file."))]
-        settings: serde_json::Value,
-    },
-}
-
-impl ContextServerSettingsContent {
-    pub fn set_enabled(&mut self, enabled: bool) {
-        match self {
-            ContextServerSettingsContent::Stdio {
-                enabled: custom_enabled,
-                ..
-            } => {
-                *custom_enabled = enabled;
-            }
-            ContextServerSettingsContent::Extension {
-                enabled: ext_enabled,
-                ..
-            } => *ext_enabled = enabled,
-            ContextServerSettingsContent::Http {
-                enabled: remote_enabled,
-                ..
-            } => *remote_enabled = enabled,
-        }
-    }
-}
-
-/// Pre-registered OAuth client credentials for MCP servers that don't support
-/// Dynamic Client Registration.
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema, MergeFrom, Debug)]
-pub struct OAuthClientSettings {
-    /// The OAuth client ID obtained from out-of-band registration with the
-    /// authorization server.
-    pub client_id: String,
-    /// The OAuth client secret, if this is a confidential client. For security,
-    /// prefer providing this interactively; we will prompt and store it in
-    /// the system keychain.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_secret: Option<String>,
-}
-
-#[with_fallible_options]
-#[derive(Deserialize, Serialize, Clone, PartialEq, Eq, JsonSchema, MergeFrom)]
-pub struct ContextServerCommand {
-    /// The command that starts the context server.
-    #[serde(rename = "command")]
-    #[schemars(extend("x-kind" = "command"))]
-    pub path: PathBuf,
-    /// Arguments passed to the command.
-    #[serde(default)]
-    pub args: Vec<String>,
-    /// Environment variables set for the command, as a map of name to value.
-    pub env: Option<HashMap<String, String>>,
-    /// Timeout for tool calls in seconds. Defaults to 60 if not specified.
-    pub timeout: Option<u64>,
-}
-
-impl std::fmt::Debug for ContextServerCommand {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let filtered_env = self.env.as_ref().map(|env| {
-            env.iter()
-                .map(|(k, v)| {
-                    (
-                        k,
-                        if util::redact::should_redact(k) {
-                            "[REDACTED]"
-                        } else {
-                            v
-                        },
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
-
-        f.debug_struct("ContextServerCommand")
-            .field("path", &self.path)
-            .field("args", &self.args)
-            .field("env", &filtered_env)
-            .finish()
-    }
-}
-
 #[with_fallible_options]
 #[derive(Clone, Debug, PartialEq, Default, Serialize, Deserialize, JsonSchema, MergeFrom)]
 pub struct GitSettings {
@@ -998,28 +865,4 @@ pub enum GitHostingProviderKind {
     Gitea,
     Forgejo,
     SourceHut,
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_stdio_context_server_without_args() {
-        let settings: ContextServerSettingsContent =
-            serde_json::from_str(r#"{ "command": "echo" }"#)
-                .expect("stdio context server without `args` should parse");
-        let ContextServerSettingsContent::Stdio { command, .. } = settings else {
-            panic!("expected Stdio variant, got {settings:?}");
-        };
-        assert_eq!(command.path, PathBuf::from("echo"));
-        assert!(command.args.is_empty());
-
-        let settings: ContextServerSettingsContent =
-            serde_json::from_str(r#"{ "command": "echo", "args": ["hello"] }"#).unwrap();
-        let ContextServerSettingsContent::Stdio { command, .. } = settings else {
-            panic!("expected Stdio variant, got {settings:?}");
-        };
-        assert_eq!(command.args, vec!["hello".to_string()]);
-    }
 }

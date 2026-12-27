@@ -157,14 +157,12 @@ pub struct ThemeSettingsContent {
     #[schemars(default = "default_font_features")]
     #[schemars(extend("x-section" = "Fonts"))]
     pub buffer_font_features: Option<FontFeaturesContent>,
-    /// The font size for agent responses in the agent panel. Falls back to the UI font size if unset.
-    #[schemars(extend("x-label" = "Agent UI font size", "x-section" = "Fonts"))]
-    #[schemars(range(min = 6.0, max = 100.0))]
-    pub agent_ui_font_size: Option<FontSize>,
-    /// The font size for user messages in the agent panel.
-    #[schemars(extend("x-section" = "Fonts"))]
-    #[schemars(range(min = 6.0, max = 100.0))]
-    pub agent_buffer_font_size: Option<FontSize>,
+    /// A font size of the removed agent panel. Nothing reads it.
+    #[schemars(extend("x-hidden" = "Zed's agent was removed; this key is ignored."))]
+    pub agent_ui_font_size: Option<serde_json::Value>,
+    /// A font size of the removed agent panel. Nothing reads it.
+    #[schemars(extend("x-hidden" = "Zed's agent was removed; this key is ignored."))]
+    pub agent_buffer_font_size: Option<serde_json::Value>,
     /// The font size for the git commit message editor. Falls back to the buffer font size if unset.
     #[schemars(extend("x-label" = "Git commit buffer font size", "x-section" = "Fonts"))]
     #[schemars(range(min = 6.0, max = 100.0))]

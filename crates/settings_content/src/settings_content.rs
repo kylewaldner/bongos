@@ -149,7 +149,9 @@ pub struct SettingsContent {
     pub preview_tabs: Option<PreviewTabsSettingsContent>,
 
     pub agent: Option<AgentSettingsContent>,
-    pub agent_servers: Option<AllAgentServersSettings>,
+    /// The agent servers of the removed agent. Nothing reads them.
+    #[schemars(extend("x-hidden" = "Zed's agent was removed; this key is ignored."))]
+    pub agent_servers: Option<serde_json::Value>,
 
     /// Configuration of audio in bongos.
     pub audio: Option<AudioSettingsContent>,
@@ -219,8 +221,9 @@ pub struct SettingsContent {
 
     pub project_panel: Option<ProjectPanelSettingsContent>,
 
-    /// Configuration for the Message Editor
-    pub message_editor: Option<MessageEditorSettings>,
+    /// The message editor settings of the removed agent. Nothing reads them.
+    #[schemars(extend("x-hidden" = "Zed's agent was removed; this key is ignored."))]
+    pub message_editor: Option<serde_json::Value>,
 
     /// Configuration for Node-related features
     pub node: Option<NodeBinarySettings>,
@@ -900,16 +903,6 @@ pub struct ScrollbarSettings {
     ///
     /// Default: null
     pub show: Option<ShowScrollbar>,
-}
-
-#[with_fallible_options]
-#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
-pub struct MessageEditorSettings {
-    /// Whether to automatically replace emoji shortcodes with emoji characters.
-    /// For example: typing `:wave:` gets replaced with `👋`.
-    ///
-    /// Default: true
-    pub auto_replace_emoji_shortcode: Option<bool>,
 }
 
 #[with_fallible_options]
@@ -3848,7 +3841,7 @@ mod removed_dock_keys_tests {
             "bottom_dock_layout": "full",
             "resize_all_panels_in_dock": ["left", "bottom"],
             "confirm_quit": true,
-            "agent": { "dock": "left", "button": false, "sidebar_side": "right" },
+            "agent": { "dock": "left", "enabled": false },
             "collaboration_panel": { "dock": "right", "button": false, "default_width": 250 },
             "debugger": { "dock": "bottom", "button": false, "timeout": 1234 },
             "terminal": { "dock": "bottom", "copy_on_select": true },
@@ -3859,8 +3852,7 @@ mod removed_dock_keys_tests {
         let content = content.unwrap();
         assert_eq!(content.workspace.confirm_quit, Some(true));
         let agent = content.agent.unwrap();
-        assert_eq!(agent.button, Some(false));
-        assert_eq!(agent.sidebar_side, Some(crate::SidebarPlacement::Right));
+        assert_eq!(agent.enabled, Some(false));
         assert_eq!(content.debugger.unwrap().timeout, Some(1234));
         assert_eq!(content.terminal.unwrap().copy_on_select, Some(true));
         assert_eq!(content.project_panel.unwrap().default_width, Some(311.0));
@@ -3887,7 +3879,7 @@ mod removed_dock_keys_tests {
             "a schema name contains DockPosition"
         );
         // The check sees a definition when there is one.
-        assert!(text.contains("SidebarPlacement"));
+        assert!(text.contains("HideMouseMode"));
     }
 }
 

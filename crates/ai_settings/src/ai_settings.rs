@@ -192,6 +192,31 @@ mod tests {
         });
     }
 
+    /// The defaults of the five keys, read from `default.json` with no user file, are the ones
+    /// commit message generation has always had.
+    #[gpui::test]
+    fn ai_settings_defaults_match_the_shipped_defaults(cx: &mut TestAppContext) {
+        init_settings(cx);
+
+        cx.update(|cx| {
+            let settings = AiSettings::get_global(cx);
+            assert!(settings.enabled);
+            assert_eq!(
+                settings.default_model,
+                Some(LanguageModelSelection {
+                    provider: "anthropic".into(),
+                    model: "claude-sonnet-5-5".to_string(),
+                    enable_thinking: false,
+                    effort: None,
+                    speed: None,
+                })
+            );
+            assert_eq!(settings.commit_message_model, None);
+            assert_eq!(settings.commit_message_instructions, None);
+            assert_eq!(settings.model_parameters, Vec::new());
+        });
+    }
+
     #[gpui::test]
     fn ai_settings_enabled_is_false_when_ai_is_disabled(cx: &mut TestAppContext) {
         init_settings(cx);
