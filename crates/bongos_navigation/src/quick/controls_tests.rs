@@ -13,7 +13,6 @@ use settings::{QuickStyleContent, SettingsStore};
 use workspace::Workspace;
 
 use super::{Kind, PatternRow, pattern_rows};
-use crate::test_support::{dispatch, open_file, setup, type_text};
 use crate::quick::actions::{
     QuickToBuffer, QuickToggleCaseSensitive, QuickToggleRegex, QuickToggleWholeWord,
 };
@@ -21,6 +20,7 @@ use crate::quick::engine::QuickRow;
 use crate::quick::patterns::PATTERN_HOST;
 use crate::quick::session::{HOST, QuickSession, open_with};
 use crate::registry;
+use crate::test_support::{dispatch, open_file, setup, type_text};
 
 const FILES: [(&str, &str); 3] = [
     ("a.rs", "foo\nFoo\nfoobar\nf.o\n"),

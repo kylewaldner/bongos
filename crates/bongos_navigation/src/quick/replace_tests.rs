@@ -16,9 +16,9 @@ use settings::SettingsStore;
 use workspace::{MinibufferRouting, SaveIntent, Workspace};
 use zed_actions::minibuffer;
 
-use crate::test_support::{dispatch, setup, type_text};
 use crate::quick::actions::{QuickReplaceAll, QuickToggleReplace};
 use crate::quick::session::{HOST, QuickSession, open_with};
+use crate::test_support::{dispatch, setup, type_text};
 
 const A: &str = "foo foo\n";
 const B: &str = "foo\nfoo\n";
