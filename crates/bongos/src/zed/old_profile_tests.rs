@@ -29,9 +29,7 @@ const AGENT_ROWS: &[&str] = &[
 ];
 
 /// A settings file with the whole old `agent` block and the other agent keys parses with no error,
-/// so the app shows no "Invalid user settings file" notification. The fixture's
-/// `always_allow_tool_actions` is removed by a settings migration, so the real app may show its
-/// "settings can be migrated" banner; that is expected, and only a failed migration is an error.
+/// so the app shows no "Invalid user settings file" notification, and no migration fails.
 #[gpui::test]
 async fn old_settings_file_parses_with_no_error(cx: &mut TestAppContext) {
     init_keymap_test(cx);
@@ -52,25 +50,6 @@ async fn old_settings_file_parses_with_no_error(cx: &mut TestAppContext) {
     });
 }
 
-/// The keys of the `agent` block that are still read.
-const AI_KEYS: &[&str] = &[
-    "enabled",
-    "default_model",
-    "commit_message_model",
-    "commit_message_instructions",
-    "model_parameters",
-];
-
-/// The top-level keys of the removed agent, hidden and ignored.
-const REMOVED_TOP_LEVEL_KEYS: &[&str] = &[
-    "agent_servers",
-    "context_servers",
-    "context_server_timeout",
-    "message_editor",
-    "agent_ui_font_size",
-    "agent_buffer_font_size",
-];
-
 /// The old settings file, once the agent settings are reduced: it parses with no error, the
 /// schema finds no problem in it (every agent key is hidden and allowed), and the AI settings that
 /// remain read its default model and commit message instructions.
@@ -84,29 +63,8 @@ async fn old_settings_file_loads_with_no_problem_and_keeps_its_ai_settings(
             store.set_user_settings(OLD_SETTINGS, cx)
         });
         assert_eq!(result.parse_status, ParseStatus::Success);
-        assert!(
-            !matches!(result.migration_status, MigrationStatus::Failed { .. }),
-            "{:?}",
-            result.migration_status
-        );
-
-        // Historic migrations still rewrite some keys of the removed agent in memory (they drop
-        // `always_allow_tool_actions` and tag `agent_servers` entries); none touches a key that is
-        // still read.
-        let migrated = migrator::migrate_settings(OLD_SETTINGS)
-            .expect("the old settings migrate")
-            .unwrap_or_else(|| OLD_SETTINGS.to_string());
-        let kept = |text: &str| {
-            let mut value: serde_json::Value = settings::parse_json_with_comments(text).unwrap();
-            let object = value.as_object_mut().unwrap();
-            for key in REMOVED_TOP_LEVEL_KEYS {
-                object.remove(*key);
-            }
-            let agent = object["agent"].as_object_mut().unwrap();
-            agent.retain(|key, _| AI_KEYS.contains(&key.as_str()));
-            value
-        };
-        assert_eq!(kept(&migrated), kept(OLD_SETTINGS));
+        // No migration runs on the old file, so the app shows no "settings can be migrated" banner.
+        assert_eq!(result.migration_status, MigrationStatus::NotNeeded);
 
         let schema = SettingsStore::json_schema(&settings::SettingsJsonSchemaParams {
             language_names: &[],
@@ -123,7 +81,7 @@ async fn old_settings_file_loads_with_no_problem_and_keeps_its_ai_settings(
             Vec::new()
         );
         assert_eq!(
-            bongos_settings_model::problems(&migrated, &schema),
+            bongos_settings_model::problems(OLD_SETTINGS, &schema),
             Vec::new()
         );
         settings::validate_user_settings_text(OLD_SETTINGS).expect("the old settings validate");

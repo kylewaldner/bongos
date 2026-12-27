@@ -197,13 +197,7 @@ pub(crate) mod m_2025_05_08 {
     pub(crate) use settings::SETTINGS_PATTERNS;
 }
 
-pub(crate) mod m_2025_06_16 {
-    mod settings;
-
-    pub(crate) use settings::SETTINGS_PATTERNS;
-}
-
-pub(crate) mod m_2025_06_25 {
+ pub(crate) mod m_2025_06_25 {
     mod settings;
 
     pub(crate) use settings::SETTINGS_PATTERNS;
@@ -263,19 +257,7 @@ pub(crate) mod m_2025_11_12 {
     pub(crate) use settings::SETTINGS_PATTERNS;
 }
 
-pub(crate) mod m_2025_11_20 {
-    mod settings;
-
-    pub(crate) use settings::SETTINGS_PATTERNS;
-}
-
-pub(crate) mod m_2025_11_25 {
-    mod settings;
-
-    pub(crate) use settings::remove_context_server_source;
-}
-
-pub(crate) mod m_2025_12_01 {
+  pub(crate) mod m_2025_12_01 {
     mod settings;
 
     pub(crate) use settings::SETTINGS_PATTERNS;
@@ -311,13 +293,7 @@ pub(crate) mod m_2026_02_03 {
     pub(crate) use settings::migrate_experimental_sweep_mercury;
 }
 
-pub(crate) mod m_2026_02_04 {
-    mod settings;
-
-    pub(crate) use settings::migrate_tool_permission_defaults;
-}
-
-pub(crate) mod m_2026_02_25 {
+ pub(crate) mod m_2026_02_25 {
     mod settings;
 
     pub(crate) use settings::migrate_builtin_agent_servers_to_registry;
