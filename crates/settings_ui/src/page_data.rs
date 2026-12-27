@@ -10638,8 +10638,6 @@ fn ai_page(cx: &App) -> SettingsPage {
     fn language_models_section(cx: &App) -> Box<[SettingsPageItem]> {
         use feature_flags::FeatureFlagAppExt as _;
 
-        // The LLM provider page is gated behind a feature flag while its
-        // configuration is being moved out of the old agent panel.
         let agent_settings_ui_enabled = cx.has_flag::<feature_flags::AgentSettingsUiFeatureFlag>();
 
         let mut items = Vec::new();

@@ -941,7 +941,6 @@ impl GitPanel {
                 | LanguageModelEvent::ProvidersChanged => {
                     cx.notify();
                 }
-                _ => {}
             })
             .detach();
 

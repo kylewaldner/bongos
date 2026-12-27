@@ -3771,6 +3771,14 @@ pub(crate) mod tests {
                 );
                 let placed = status_bar.placed_slots();
                 assert!(placed.windows(2).all(|pair| pair[0] <= pair[1]));
+                // A slot holds one item, so the bar holding exactly the listed slots means it holds
+                // exactly the listed item types: no agent, thread or sidebar item is left.
+                #[cfg_attr(not(unix), allow(unused_mut))]
+                let mut listed: Vec<StatusSlot> = expected.iter().map(|(_, slot)| *slot).collect();
+                #[cfg(unix)]
+                listed.push(StatusSlot::Mcp);
+                listed.sort();
+                assert_eq!(placed, listed);
             })
             .unwrap();
     }
