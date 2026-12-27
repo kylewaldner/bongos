@@ -33,10 +33,6 @@ actions!(
         NextProject,
         /// Activates the previous workspace of the window.
         PreviousProject,
-        /// Activates the next thread in sidebar order.
-        NextThread,
-        /// Activates the previous thread in sidebar order.
-        PreviousThread,
         /// Creates a new thread in the current workspace.
         NewThread,
         /// Moves the active project to a new window.

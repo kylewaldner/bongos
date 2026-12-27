@@ -5838,12 +5838,8 @@ pub(crate) mod tests {
             let expected_namespaces = vec![
                 "action",
                 "activity_indicator",
-                "agent",
-                "agents_sidebar",
                 "app_menu",
                 "artifact",
-                "assistant",
-                "assistant2",
                 "attach",
                 "avy",
                 "branch_picker",

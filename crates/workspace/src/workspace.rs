@@ -40,8 +40,7 @@ pub use buffers::{
 };
 pub use multi_workspace::{
     CloseWindowGuard, MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NewThread,
-    NextProject, NextThread, PreviousProject, PreviousThread, ProjectGroup, ProjectGroupKey,
-    SerializedProjectGroupState,
+    NextProject, PreviousProject, ProjectGroup, ProjectGroupKey, SerializedProjectGroupState,
 };
 pub use path_list::{PathList, SerializedPathList};
 pub use remote::{
