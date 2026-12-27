@@ -45,7 +45,11 @@ pub fn prompt(flags: &Flags) -> String {
 
 /// The prompt, with `[replace]` after the flags in replace mode.
 pub fn prompt_for(flags: &Flags, replace: bool) -> String {
-    let mode = if replace { replace::PROMPT_MARK } else { "" };
+    let mode = if replace {
+        crate::quick::replace::PROMPT_MARK
+    } else {
+        ""
+    };
     format!("Find {}{mode}: ", flags.prompt_marks())
 }
 
