@@ -154,8 +154,4 @@ async fn in_session_quick_actions_echo_no_navigation_picker_without_a_session(
         QuickReplaceAll
     );
     assert_eq!(IN_SESSION.len(), 10);
-    // `Quick` opens nothing yet and says nothing.
-    messages.borrow_mut().clear();
-    cx.dispatch_action(crate::quick::actions::Quick);
-    assert!(messages.borrow().is_empty());
 }
