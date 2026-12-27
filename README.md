@@ -2319,6 +2319,8 @@ run.
   workflow, task and branches. It has no `todo`, its `task_dir` is the branch's scratch folder,
   `passes` is empty, `cost_usd` is 0 and `graph_edits` is empty. A script that read the run's cost
   or a result that is not upstream of the fan reads less than it did inside the run.
+  `results.<node>` for a fan node holds only the fan's latest round: when a loop fans again with fewer
+  branches, the branches of the earlier, wider round are not listed.
 - **The ceiling.** The `max_minutes` of a spread branch is checked against the smaller of
   `workflows.ceilings.spread_max_minutes` (360) and `fan.job_minutes` of `github.toml`, and the
   error names whichever is smaller ("max_minutes 200 is above the ceiling 180 (fan.job_minutes)").
