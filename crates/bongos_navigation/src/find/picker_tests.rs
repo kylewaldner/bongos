@@ -97,7 +97,11 @@ pub(crate) async fn open_file(
     item.downcast::<Editor>().expect("an editor")
 }
 
-fn select(editor: &Entity<Editor>, range: std::ops::Range<Point>, cx: &mut VisualTestContext) {
+pub(crate) fn select(
+    editor: &Entity<Editor>,
+    range: std::ops::Range<Point>,
+    cx: &mut VisualTestContext,
+) {
     editor.update_in(cx, |editor, window, cx| {
         editor.change_selections(Default::default(), window, cx, |selections| {
             selections.select_ranges([range])
@@ -131,23 +135,32 @@ pub(crate) fn type_text(text: &str, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn active_pane(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Pane> {
+pub(crate) fn active_pane(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Entity<Pane> {
     cx.read(|cx| workspace.read(cx).active_pane().clone())
 }
 
-fn active_editor(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> Entity<Editor> {
+pub(crate) fn active_editor(
+    workspace: &Entity<Workspace>,
+    cx: &mut VisualTestContext,
+) -> Entity<Editor> {
     cx.read(|cx| workspace.read(cx).active_item_as::<Editor>(cx))
         .expect("an editor is active")
 }
 
-fn selections(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> Vec<std::ops::Range<Point>> {
+pub(crate) fn selections(
+    editor: &Entity<Editor>,
+    cx: &mut VisualTestContext,
+) -> Vec<std::ops::Range<Point>> {
     editor.update(cx, |editor, cx| {
         let snapshot = editor.display_snapshot(cx);
         editor.selections.ranges::<Point>(&snapshot)
     })
 }
 
-fn file_name(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
+pub(crate) fn file_name(editor: &Entity<Editor>, cx: &mut VisualTestContext) -> String {
     cx.read(|cx| {
         let buffer = editor
             .read(cx)
@@ -188,7 +201,7 @@ pub(crate) fn rows(picker: &FindPicker, cx: &mut VisualTestContext) -> Vec<Strin
 
 /// The world as a picker must leave it. Focus going to the picker and back stamps the pane's
 /// active item again, so activations are compared by order, not by stamp.
-fn world(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> WorldSnapshot {
+pub(crate) fn world(workspace: &Entity<Workspace>, cx: &mut VisualTestContext) -> WorldSnapshot {
     let mut world = cx.update(|_, cx| world_snapshot(workspace, cx));
     for pane in &mut world.panes {
         for (_, stamp) in &mut pane.activation_history {
