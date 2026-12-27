@@ -867,10 +867,7 @@ async fn no_bundled_keymap_names_a_removed_action_or_context(cx: &mut TestAppCon
     // The agent panel, inline assist, agent diff, threads sidebar and ACP logs are gone, so no
     // bundled keymap may bind their actions or name their contexts.
     const REMOVED: &[&str] = &[
-        "agent::",
-        "agents_sidebar::",
         "inline_assistant::",
-        "assistant::InlineAssist",
         "acp::",
         concat!("Agent", "Panel"),
         "AcpThread",

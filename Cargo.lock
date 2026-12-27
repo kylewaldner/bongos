@@ -1747,7 +1747,6 @@ dependencies = [
  "project",
  "project_panel",
  "project_symbols",
- "prompt_store",
  "proto",
  "rayon",
  "recent_projects",

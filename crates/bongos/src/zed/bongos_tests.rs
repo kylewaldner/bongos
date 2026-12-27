@@ -193,7 +193,15 @@ const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
     ],
     // Step 5: the agent servers and context servers.
     // Add names this step removes (actions).
-    &[],
+    &[
+        "agent::",
+        "assistant::",
+        "assistant2::",
+        "agents_sidebar::",
+        "bongos::AcpRegistry",
+        "multi_workspace::NextThread",
+        "multi_workspace::PreviousThread",
+    ],
     // Step 6: the inline assistant.
     // Add names this step removes (actions).
     &[],
