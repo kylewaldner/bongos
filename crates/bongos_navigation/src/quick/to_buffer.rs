@@ -8,7 +8,7 @@ use search::ProjectSearchView;
 use workspace::{MinibufferMessageKind, MinibufferRouting, Workspace};
 
 use crate::quick::history;
-use crate::quick::session::QuickSession;
+use crate::quick::session::{HISTORY, QuickSession};
 use crate::registry::SessionHandle;
 
 /// What the echo area says when the input of the session is empty.
@@ -45,6 +45,8 @@ pub fn to_buffer(
     };
     let kvp = HistoryStore::global(cx).kvp().clone();
     history::record(&kvp, &query, cx);
+    // Closing is a cancel, which does not push the minibuffer ring.
+    HistoryStore::global(cx).push(HISTORY, &query.text, cx);
     if let Some(handle) = session.handle() {
         handle.close(window, cx);
     }

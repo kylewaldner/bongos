@@ -16,7 +16,7 @@ use crate::find::picker::tests::{dispatch, setup, type_text};
 use crate::quick::actions::QuickToBuffer;
 use crate::quick::engine::QuickRow;
 use crate::quick::history;
-use crate::quick::session::{HOST, QuickSession, open_with};
+use crate::quick::session::{HISTORY, HOST, QuickSession, open_with};
 use crate::registry::{self, NO_PICKER};
 
 async fn setup_quick(
@@ -182,6 +182,8 @@ async fn to_buffer_in_either_style_hands_the_query_and_the_matches_over_without_
             history::read(&kvp, "nee.le")
         });
         assert!(kept.is_some_and(|query| query.regex && query.include == "src/**"));
+        let ring = cx.update(|_, cx| HistoryStore::global(cx).ring(HISTORY));
+        assert_eq!(ring.entries().last().map(String::as_str), Some("nee.le"));
 
         messages.borrow_mut().clear();
         cx.dispatch_action(QuickToBuffer);
