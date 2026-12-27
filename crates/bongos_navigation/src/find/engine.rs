@@ -1,35 +1,20 @@
-//! The search behind find in files, and its scope.
-//!
-//! [`search`] is the session's dynamic source: it turns a [`FindRequest`] into a project search
-//! and streams its matches as rows, one batch per file, while the search runs. The search ends,
-//! and Zed's search with it, when its [`Cancel`] is set, when the receiver is gone, or when every
-//! file has been searched. Nothing is written anywhere.
-
-use std::ops::Range;
-use std::rc::Rc;
+//! The request behind find in files, and its scope. The search itself is the quick project
+//! search engine: [`search`] turns a [`FindRequest`] into an [`EngineRequest`] and streams its
+//! rows.
 
 use bongos_minibuffer::Candidate;
 use bongos_minibuffer_model::Cancel;
 use bongos_navigation_model::flags::Flags;
 use bongos_navigation_model::quick;
-use bongos_navigation_model::rows;
 use bongos_navigation_model::scope::{self, ScopeToken};
 use futures::channel::mpsc;
-use futures::{FutureExt as _, select_biased};
-use gpui::{App, AsyncApp, Entity, SharedString};
-use language::{Bias, Buffer, Point};
+use gpui::{App, Entity, SharedString};
+use language::Buffer;
 use project::Project;
-use project::project_search::SearchResults;
-use project::search::{SearchQuery, SearchResult};
-use text::{Anchor, ToPoint as _};
-use util::paths::{PathMatcher, PathStyle};
+use project::search::SearchQuery;
+use util::paths::PathStyle;
 
-/// Rows sent at most for one query; the matches past it are counted in a last [`FindRow::More`].
-pub const MAX_ROWS: usize = 2_000;
-/// Characters of a line kept around its match.
-pub const SNIPPET_CHARS: usize = 200;
-/// Batches the receiver may hold before the search waits for it.
-const BATCHES_IN_FLIGHT: usize = 16;
+use crate::quick::engine::{self, EngineRequest, QuickStatus};
 
 /// What to search for, and where.
 #[derive(Clone, Debug, Default)]
@@ -71,7 +56,7 @@ impl FindRequest {
 
     /// The include globs. Directory tokens and globs narrow together (`src/main *.kt` is the
     /// Kotlin files under `src/main`), and the base directory narrows every one of them.
-    fn include_globs(&self) -> Vec<String> {
+    pub(crate) fn include_globs(&self) -> Vec<String> {
         let dirs: Vec<&str> = self
             .scope
             .iter()
@@ -105,286 +90,34 @@ impl FindRequest {
         full_paths: bool,
         path_style: PathStyle,
     ) -> Result<SearchQuery, SharedString> {
-        let include = PathMatcher::new(self.include_globs(), path_style)
-            .map_err(|error| SharedString::from(format!("Invalid glob: {error}")))?;
-        let exclude = PathMatcher::new(self.exclude_globs(), path_style)
-            .map_err(|error| SharedString::from(format!("Invalid glob: {error}")))?;
-        let case_sensitive = self.flags.case_sensitive(&self.text);
-        let buffers = self.flags.open_buffers.then(|| self.buffers.clone());
-        if self.flags.regex {
-            SearchQuery::regex(
-                &self.text,
-                self.flags.whole_word,
-                case_sensitive,
-                false,
-                false,
-                include,
-                exclude,
-                full_paths,
-                buffers,
-            )
-            .map_err(|error| format!("Invalid regexp: {error}").into())
-        } else {
-            SearchQuery::text(
-                &self.text,
-                self.flags.whole_word,
-                case_sensitive,
-                false,
-                include,
-                exclude,
-                full_paths,
-                buffers,
-            )
-            .map_err(|error| format!("Invalid search: {error}").into())
+        EngineRequest::from(self.clone()).query(full_paths, path_style)
+    }
+}
+
+impl From<FindRequest> for EngineRequest {
+    fn from(request: FindRequest) -> Self {
+        Self {
+            case_sensitive: request.flags.case_sensitive(&request.text),
+            regex: request.flags.regex,
+            whole_word: request.flags.whole_word,
+            include: request.include_globs(),
+            exclude: request.exclude_globs(),
+            buffers: request.flags.open_buffers.then_some(request.buffers),
+            text: request.text,
         }
     }
 }
 
-/// The value of a find row.
-#[derive(Clone, Debug)]
-pub enum FindRow {
-    /// One match: its buffer, its range and its 1-based line.
-    Match {
-        buffer: Entity<Buffer>,
-        range: Range<Anchor>,
-        line: u32,
-    },
-    /// The matches past [`MAX_ROWS`], which are not shown. `at_least` is set when Zed's search
-    /// hit its own cap, so `count` is a floor.
-    More { count: usize, at_least: bool },
-}
-
-/// The text of the [`FindRow::More`] row.
-fn more_label(count: usize, at_least: bool) -> String {
-    let plus = if at_least { "+" } else { "" };
-    format!("{count}{plus} more matches: RET opens them all")
-}
-
-/// Where a search stands, for the session's status.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FindStatus {
-    /// The search runs; rows may still come.
-    Searching,
-    /// The search ended (or never started, for empty text).
-    Done,
-    /// No search was started: the request is not valid (`Invalid regexp: <reason>`).
-    Invalid(SharedString),
-}
-
-impl FindStatus {
-    /// The text shown after the input.
-    pub fn label(&self) -> SharedString {
-        match self {
-            FindStatus::Searching => "searching".into(),
-            FindStatus::Done => SharedString::default(),
-            FindStatus::Invalid(reason) => reason.clone(),
-        }
-    }
-}
-
-/// Reports the status of one search. It is never called once the search's [`Cancel`] is set or
-/// its receiver is gone, and never from inside `search` itself (the first report is deferred).
-pub type StatusHandler = Rc<dyn Fn(FindStatus, &mut App)>;
-
-/// Starts the search for `request` at once and returns its rows as they are found: one batch
-/// per file, `path:line  snippet` rows with the match highlighted, at most [`MAX_ROWS`] rows then
-/// one [`FindRow::More`] row counting the rest. `on_status` hears [`FindStatus::Searching`] then
-/// [`FindStatus::Done`] when the stream ends, or only [`FindStatus::Invalid`] (nothing is sent)
-/// or [`FindStatus::Done`] (empty text) when no search starts.
-///
-/// The search stops, dropping Zed's search, as soon as `cancel` is set; a dropped receiver is
-/// noticed at the search's next result or its end. No row is sent once `cancel` is set.
+/// Starts the search for `request` and returns its rows as they are found; see
+/// [`engine::search`]. Find in files shows rows only, so the collector of the matches is dropped
+/// and the search lives as long as the row stream.
 pub fn search(
     project: &Entity<Project>,
     request: FindRequest,
     cancel: Cancel,
-    on_status: impl Fn(FindStatus, &mut App) + 'static,
+    on_status: impl Fn(QuickStatus, &mut App) + 'static,
     cx: &mut App,
 ) -> mpsc::Receiver<Vec<Candidate>> {
-    let on_status: StatusHandler = Rc::new(on_status);
-    let (tx, rx) = mpsc::channel(BATCHES_IN_FLIGHT);
-    if request.text.is_empty() {
-        report_deferred(FindStatus::Done, &cancel, &on_status, cx);
-        return rx;
-    }
-    let (full_paths, path_style) = {
-        let project = project.read(cx);
-        (
-            project.visible_worktrees(cx).nth(1).is_some(),
-            project.path_style(cx),
-        )
-    };
-    let query = match request.query(full_paths, path_style) {
-        Ok(query) => query,
-        Err(reason) => {
-            report_deferred(FindStatus::Invalid(reason), &cancel, &on_status, cx);
-            return rx;
-        }
-    };
-    report_deferred(FindStatus::Searching, &cancel, &on_status, cx);
-    let results = project.update(cx, |project, cx| project.search(query, cx));
-    cx.spawn(async move |cx| stream(results, tx, cancel, full_paths, on_status, cx).await)
-        .detach();
-    rx
+    let (rows, _collector) = engine::search(project, request.into(), cancel, on_status, cx);
+    rows
 }
-
-fn report_deferred(status: FindStatus, cancel: &Cancel, on_status: &StatusHandler, cx: &mut App) {
-    let cancel = cancel.clone();
-    let on_status = on_status.clone();
-    cx.defer(move |cx| {
-        if !cancel.is_cancelled() {
-            on_status(status, cx);
-        }
-    });
-}
-
-/// Turns the results of a project search into batches of rows on `tx`. It holds `results`, so
-/// Zed's search stops when this returns: when the search ends, when `cancel` is set (at once),
-/// or when the receiver is gone (at the next result).
-pub(crate) async fn stream(
-    results: SearchResults<SearchResult>,
-    mut tx: mpsc::Sender<Vec<Candidate>>,
-    cancel: Cancel,
-    full_paths: bool,
-    on_status: StatusHandler,
-    cx: &mut AsyncApp,
-) {
-    let SearchResults { task_handle, rx } = results;
-    let _search = task_handle;
-    let stale = |tx: &mpsc::Sender<Vec<Candidate>>| cancel.is_cancelled() || tx.is_closed();
-    let mut shown = 0;
-    let mut more = 0;
-    // Zed stops its search at a cap of matches; the count of the rest is then a floor.
-    let mut limit_reached = false;
-    loop {
-        let next = select_biased! {
-            _ = cancel.cancelled().fuse() => return,
-            next = rx.recv().fuse() => next,
-        };
-        if stale(&tx) {
-            return;
-        }
-        let Ok(result) = next else {
-            break;
-        };
-        let (buffer, ranges) = match result {
-            SearchResult::Buffer { buffer, ranges } => (buffer, ranges),
-            SearchResult::LimitReached => {
-                limit_reached = true;
-                continue;
-            }
-            SearchResult::WaitingForScan | SearchResult::Searching => continue,
-        };
-        let room = MAX_ROWS - shown;
-        let batch = cx.update(|cx| buffer_rows(&buffer, &ranges, room, full_paths, cx));
-        shown += batch.len();
-        more += ranges.len() - batch.len();
-        if !batch.is_empty() && !send(&mut tx, batch, &cancel).await {
-            return;
-        }
-    }
-    if more > 0 {
-        let row = Candidate::new(
-            more_label(more, limit_reached),
-            FindRow::More {
-                count: more,
-                at_least: limit_reached,
-            },
-        );
-        if !send(&mut tx, vec![row], &cancel).await {
-            return;
-        }
-    }
-    if !stale(&tx) {
-        cx.update(|cx| on_status(FindStatus::Done, cx));
-    }
-}
-
-/// Sends `batch` when the receiver has room for it, unless `cancel` is set first or the
-/// receiver is gone. Returns whether it was sent.
-async fn send(
-    tx: &mut mpsc::Sender<Vec<Candidate>>,
-    batch: Vec<Candidate>,
-    cancel: &Cancel,
-) -> bool {
-    let ready = select_biased! {
-        _ = cancel.cancelled().fuse() => false,
-        ready = futures::future::poll_fn(|cx| tx.poll_ready(cx)).fuse() => ready.is_ok(),
-    };
-    // Checked again right before sending: nothing of a cancelled query is ever sent.
-    ready && !cancel.is_cancelled() && tx.start_send(batch).is_ok()
-}
-
-/// The rows of one file's matches, at most `room` of them.
-fn buffer_rows(
-    buffer: &Entity<Buffer>,
-    ranges: &[Range<Anchor>],
-    room: usize,
-    full_paths: bool,
-    cx: &App,
-) -> Vec<Candidate> {
-    if room == 0 || ranges.is_empty() {
-        return Vec::new();
-    }
-    let buffer_ref = buffer.read(cx);
-    let path: String = match buffer_ref.file() {
-        Some(file) if full_paths => file.full_path(cx).to_string_lossy().into_owned(),
-        Some(file) => file.path().display(file.path_style(cx)).into_owned(),
-        None => "untitled".to_string(),
-    };
-    let snapshot = buffer_ref.snapshot();
-    ranges
-        .iter()
-        .take(room)
-        .map(|range| {
-            let start = range.start.to_point(&snapshot);
-            let end = range.end.to_point(&snapshot);
-            let line_len = snapshot.line_len(start.row);
-            let match_end = if end.row == start.row {
-                end.column
-            } else {
-                line_len
-            };
-            // Only the bytes around the match are copied, so a huge line costs no more than a
-            // short one. The window holds more than the snippet can use on each side (a character
-            // is at most 4 bytes), so the snippet reads as it would from the whole line.
-            let reach = (SNIPPET_CHARS * 4 + 4) as u32;
-            let match_end = match_end.min(start.column.saturating_add(reach));
-            let from = snapshot.clip_point(
-                Point::new(start.row, start.column.saturating_sub(reach)),
-                Bias::Right,
-            );
-            let to = snapshot.clip_point(
-                Point::new(start.row, match_end.saturating_add(reach).min(line_len)),
-                Bias::Left,
-            );
-            let line: String = snapshot.text_for_range(from..to).collect();
-            let snippet = rows::snippet(
-                &line,
-                (start.column - from.column) as usize..(match_end - from.column) as usize,
-                SNIPPET_CHARS,
-            );
-            let line_number = start.row + 1;
-            let primary = rows::find_row(&path, line_number, &snippet.text);
-            let prefix = primary.len() - snippet.text.len();
-            let highlights = snippet
-                .ranges
-                .iter()
-                .map(|range| range.start + prefix..range.end + prefix)
-                .collect();
-            Candidate::new(
-                primary,
-                FindRow::Match {
-                    buffer: buffer.clone(),
-                    range: range.clone(),
-                    line: line_number,
-                },
-            )
-            .highlights(highlights)
-        })
-        .collect()
-}
-
-#[cfg(test)]
-#[path = "engine_tests.rs"]
-mod engine_tests;

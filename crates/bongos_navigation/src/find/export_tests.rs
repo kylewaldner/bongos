@@ -7,9 +7,9 @@ use search::{ProjectSearchView, SearchOptions};
 use workspace::{OpenTarget, Pane, Workspace};
 
 use crate::actions::ExportToMultibuffer;
-use crate::find::engine::FindRow;
 use crate::find::picker::KEY_CONTEXT;
 use crate::find::picker::tests::{dispatch, find, open_file, setup, type_text};
+use crate::quick::engine::QuickRow;
 use crate::registry;
 
 fn search_views(
@@ -122,8 +122,8 @@ async fn confirming_the_more_row_exports_every_match(cx: &mut TestAppContext) {
         .read(|cx| picker.handle().expect("the session is open").selected(cx))
         .expect("a row is selected");
     assert!(matches!(
-        selected.downcast_ref::<FindRow>(),
-        Some(FindRow::More { count: 50, .. })
+        selected.downcast_ref::<QuickRow>(),
+        Some(QuickRow::More { count: 50, .. })
     ));
 
     dispatch("menu::Confirm", cx);
