@@ -305,6 +305,7 @@ pub fn apply_plan_with(
                 &plan.proposal.host,
                 &plan.proposal.files,
                 open_pr,
+                &input.offline(),
                 verify,
             );
             lines.extend(outcome.lines);
@@ -451,6 +452,7 @@ pub(crate) fn apply_mode(
             no_wait,
             clock: &clock,
             read_record: &mut read_record,
+            rules: bongos_hosted::offline::RULES,
         };
         apply_plan_with(
             &ApplyRequest {

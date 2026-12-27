@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use bongos_work_model::deps::effective_areas;
 use bongos_work_model::graph::child_order;
-use bongos_work_model::mentions::{self, MentionTarget};
+use bongos_work_model::mentions::{Matcher, MentionTarget};
 use bongos_work_model::store::Task;
 use serde::Serialize;
 
@@ -392,6 +392,21 @@ fn findings(
 
     let mut nodes = Vec::new();
     with_ancestors(top, &mut Vec::new(), &mut nodes);
+    // Every task as a target, built once; each task's own ancestors and descendants are dropped
+    // from its mentions afterwards.
+    let targets: Vec<MentionTarget> = nodes
+        .iter()
+        .map(|(other, _)| {
+            let other_id = other.definition.id.as_str();
+            MentionTarget::new(
+                other_id,
+                Some(&graph.display_path(other_id)),
+                Some(&graph.slug_path(other_id)),
+                Some(&other.definition.goal),
+            )
+        })
+        .collect();
+    let matcher = Matcher::new(&targets);
     for (node, ancestors) in &nodes {
         let id = node.definition.id.as_str();
         if !touched.contains(id) {
@@ -400,20 +415,6 @@ fn findings(
         let mut excluded = BTreeSet::new();
         descendant_ids(node, &mut excluded);
         excluded.extend(ancestors.iter().copied());
-        let targets: Vec<MentionTarget> = nodes
-            .iter()
-            .map(|(other, _)| *other)
-            .filter(|other| !excluded.contains(other.definition.id.as_str()))
-            .map(|other| {
-                let other_id = other.definition.id.as_str();
-                MentionTarget::new(
-                    other_id,
-                    Some(&graph.display_path(other_id)),
-                    Some(&graph.slug_path(other_id)),
-                    Some(&other.definition.goal),
-                )
-            })
-            .collect();
         let task_marks = node.definition.not_a_dependency();
         let texts = std::iter::once((None, None, node.definition.goal.as_str())).chain(
             node.definition.todos.iter().map(|todo| {
@@ -427,7 +428,10 @@ fn findings(
         let mut seen = BTreeSet::new();
         for (marks, todo, text) in texts {
             let marks = marks.unwrap_or_default();
-            for mention in mentions::find(text, &targets) {
+            for mention in matcher.find(text) {
+                if excluded.contains(mention.target.as_str()) {
+                    continue;
+                }
                 let target = mention.target.as_str();
                 if marks.iter().chain(&task_marks).any(|mark| mark == target)
                     || graph.waits_for(id, target)

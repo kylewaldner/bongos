@@ -52,7 +52,10 @@ pub use blockers_engine::{BlockerSource, BlockerSources, Standing};
 pub use code_root::code_root;
 pub use engine::KVP_NAMESPACE;
 pub use oneoffs_engine::{ensure_oneoffs_project_headless, oneoffs_project_top};
-pub use opening::{OpenedProject, ProjectOpener, ProjectOpening, ProjectServed};
+pub use opening::{
+    OpenCheck, OpenedProject, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener, ProjectOpening,
+    ProjectServed,
+};
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, project_repo_of, watch_landings,
 };

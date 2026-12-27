@@ -11,7 +11,9 @@
 //! - `verify: NOT STARTED, ...` (the files never landed, or the pull request that carries them is
 //!   open, so nothing was waited for or dispatched): exit 5;
 //! - `verify: FAILED ...` (the record said failed, the dispatch kept failing, or a read of the host
-//!   kept failing): exit 1.
+//!   kept failing): exit 1;
+//! - `verify: REFUSED, ...` (an offline rule of [`bongos_hosted::offline`] refused, before any
+//!   read of the host): exit 1.
 //!
 //! A read of the host (its default branch, its files) that fails transiently is tried
 //! [`bongos_hosted::verify_wait::READ_ATTEMPTS`] times in all and then ends the wait as a failure;
@@ -23,6 +25,8 @@
 
 use bongos_forge::{CallOptions, Forge, RepoRef};
 use bongos_hosted::job::JobClock;
+use bongos_hosted::offline::{self, HostedRule, OfflineInput};
+use bongos_hosted::set_up::Refusal;
 use bongos_hosted::verify_wait::{
     VerifyKind, VerifyOutcome, VerifyTimes, WaitOptions, after_set_up_outcome,
     files_not_landed_line,
@@ -41,6 +45,8 @@ pub struct SetUpVerify<'a> {
     pub clock: &'a dyn JobClock,
     /// Reads the body of `hosted/verify` fresh.
     pub read_record: &'a mut dyn FnMut() -> Result<Option<String>, String>,
+    /// The offline rules the verify runs before any forge read ([`offline::RULES`]).
+    pub rules: &'a [HostedRule],
 }
 
 /// The line shown when a step failed or a requirement is missing: the verify was not started.
@@ -49,16 +55,34 @@ pub fn skipped_line() -> String {
         .to_string()
 }
 
+/// The lines of a verify the offline rules refuse: one per refusal.
+pub fn refused_lines(refusals: &[Refusal]) -> Vec<String> {
+    refusals
+        .iter()
+        .map(|refusal| format!("verify: REFUSED, {refusal}"))
+        .collect()
+}
+
 /// The verify after set up. `open_pr` is whether a pull request that carries the host files is
-/// open: they cannot be on the default branch, so no time is spent waiting for them.
+/// open: they cannot be on the default branch, so no time is spent waiting for them. The offline
+/// rules (`verify.rules`) over `offline` run first: any refusal ends the verify as failed before
+/// a single forge call.
 pub fn run_verify(
     forge: &dyn Forge,
     call: &CallOptions,
     host: &RepoRef,
     files: &[GeneratedFile],
     open_pr: bool,
+    offline: &OfflineInput<'_>,
     verify: &mut SetUpVerify<'_>,
 ) -> VerifyOutcome {
+    let refusals = offline::refusals_with(verify.rules, offline);
+    if !refusals.is_empty() {
+        return VerifyOutcome {
+            kind: VerifyKind::Failed,
+            lines: refused_lines(&refusals),
+        };
+    }
     if open_pr {
         return VerifyOutcome {
             kind: VerifyKind::NotStarted,
