@@ -127,14 +127,11 @@ questions_asked() {
 question_asked_since() { [ "$(questions_asked)" -gt "$1" ]; }
 
 # Fails when the proxy got a request since the scenario began other than the two kinds every launch
-# makes (the ACP registry and localhost, as in scenarios 04, 28 and 44).
+# makes (localhost, as in scenarios 04, 28 and 44).
 assert_proxy_strays_none() {
-  local registry_host strays
-  registry_host=$(sed -nE 's|^const REGISTRY_URL: &str = "https://([^/"]+)/.*|\1|p' \
-    "$BONGOS_ROOT/crates/project/src/agent_registry_store.rs")
-  [ -n "$registry_host" ] || fail "no REGISTRY_URL host in crates/project/src/agent_registry_store.rs"
+  local strays
   strays=$(tail -n +"$((PROXY_LINES_BEFORE + 1))" "$RUN/proxy.log" |
-    awk -v registry="CONNECT $registry_host" 'NF && $0 != registry && $0 != "GET localhost"')
+    awk 'NF && $0 != "GET localhost"')
   [ -z "$strays" ] || fail "the proxy got other requests during the scenario: $strays"
 }
 

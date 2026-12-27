@@ -363,11 +363,8 @@ say "smoke: the run quit mid-node came back interrupted, started nothing by itse
 
 # ---------------------------------------------------------------------------------------------
 step "Privacy: no request beyond the two kinds every launch makes"
-registry_host=$(sed -nE 's|^const REGISTRY_URL: &str = "https://([^/"]+)/.*|\1|p' \
-  "$BONGOS_ROOT/crates/project/src/agent_registry_store.rs")
-[ -n "$registry_host" ] || fail "no REGISTRY_URL host in crates/project/src/agent_registry_store.rs"
 strays=$(tail -n +"$((PROXY_LINES_BEFORE + 1))" "$RUN/proxy.log" |
-  awk -v registry="CONNECT $registry_host" 'NF && $0 != registry && $0 != "GET localhost"')
+  awk 'NF && $0 != "GET localhost"')
 [ -z "$strays" ] || fail "the proxy got other requests during the scenario: $strays"
 quit_any
 
