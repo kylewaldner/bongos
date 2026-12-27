@@ -80,10 +80,6 @@ async fn old_settings_file_loads_with_no_problem_and_keeps_its_ai_settings(
             bongos_settings_model::problems(OLD_SETTINGS, &schema),
             Vec::new()
         );
-        assert_eq!(
-            bongos_settings_model::problems(OLD_SETTINGS, &schema),
-            Vec::new()
-        );
         settings::validate_user_settings_text(OLD_SETTINGS).expect("the old settings validate");
 
         let ai = ai_settings::AiSettings::get_global(cx);
