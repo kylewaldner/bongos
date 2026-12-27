@@ -92,10 +92,8 @@ impl FeatureFlag for AgentThreadWorktreeLabelFlag {
 }
 register_feature_flag!(AgentThreadWorktreeLabelFlag);
 
-/// Moves LLM provider and MCP server configuration out of the dedicated agent
-/// panel page and into the settings UI. When enabled, the agent panel no longer
-/// shows its configuration overlay and the settings UI exposes the "LLM
-/// Providers" and "MCP Servers" sub-pages instead.
+/// Shows the "LLM Providers" sub-page, where API keys and settings for LLM
+/// providers are configured, in the settings UI.
 pub struct AgentSettingsUiFeatureFlag;
 
 impl FeatureFlag for AgentSettingsUiFeatureFlag {
