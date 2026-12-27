@@ -10,7 +10,7 @@ use std::{
 
 use bongos_emacs::item_editor::item_editor;
 use bongos_minibuffer::{
-    Outcome, Preview as SessionPreview, Session, SessionHandle, Source, Value,
+    HistoryStore, Outcome, Preview as SessionPreview, Session, SessionHandle, Source, Value,
 };
 use bongos_navigation_model::quick::{Mode, PromptStyle, QuickQuery};
 use editor::Editor;
@@ -23,7 +23,7 @@ use crate::ProjectSearchQuickSettings;
 use crate::find::picker::{match_preview_target, open_buffers, open_match, seed};
 use crate::preview::{Preview, PreviewSession};
 use crate::quick::engine::{self, Collector, EngineRequest, QuickRow, QuickStatus};
-use crate::quick::{controls, to_buffer};
+use crate::quick::{controls, history, to_buffer};
 use crate::registry;
 use crate::target;
 
@@ -308,6 +308,14 @@ pub fn open_query(
                 }
             }
         })
+        .on_history_entry({
+            let session = Rc::downgrade(&session);
+            move |entry, _, window, cx| {
+                if let Some(session) = session.upgrade() {
+                    history::on_entry(&session, entry, window, cx);
+                }
+            }
+        })
         .on_preview({
             let session = session.clone();
             move |event, window, cx| session.on_preview(event, window, cx)
@@ -315,6 +323,8 @@ pub fn open_query(
         .on_confirm({
             let session = session.clone();
             move |outcome, window, cx| {
+                let kvp = HistoryStore::global(cx).kvp().clone();
+                history::record(&kvp, &session.query(), cx);
                 if let Outcome::Candidate(value) = outcome {
                     if matches!(
                         value.downcast_ref::<QuickRow>(),
