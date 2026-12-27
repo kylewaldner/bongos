@@ -20,9 +20,9 @@ use settings::Settings as _;
 use workspace::{MinibufferStyle, Pane, Workspace};
 
 use crate::ProjectSearchQuickSettings;
-use crate::find::picker::{match_preview_target, open_buffers, open_match, seed};
 use crate::preview::{Preview, PreviewSession};
 use crate::quick::engine::{self, Collector, EngineRequest, QuickRow, QuickStatus};
+use crate::quick::matches::{match_preview_target, open_buffers, open_match, seed};
 use crate::quick::{controls, history, replace, to_buffer};
 use crate::registry;
 use crate::target;

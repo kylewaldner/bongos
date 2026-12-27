@@ -10,13 +10,13 @@ use settings::{QuickStyleContent, SettingsStore};
 use workspace::Workspace;
 
 use super::{DIRECTORY_HOST, PATTERN_HOST};
-use crate::find::picker::tests::{dispatch, setup, type_text};
 use crate::quick::actions::{
     QuickExclude, QuickInclude, QuickScopeDirectory, QuickSetExclude, QuickSetInclude,
 };
 use crate::quick::engine::QuickRow;
 use crate::quick::session::{HOST, QuickSession, open_with};
 use crate::registry;
+use crate::test_support::{dispatch, setup, type_text};
 
 async fn setup_patterns(
     cx: &mut TestAppContext,

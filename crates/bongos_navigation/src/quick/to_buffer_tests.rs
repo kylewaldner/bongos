@@ -12,12 +12,12 @@ use settings::{QuickStyleContent, SettingsStore};
 use workspace::{MinibufferRouting, SaveIntent, SplitDirection, Workspace, item::ItemHandle};
 
 use super::NOTHING_TO_SEARCH;
-use crate::find::picker::tests::{dispatch, setup, type_text};
 use crate::quick::actions::QuickToBuffer;
 use crate::quick::engine::QuickRow;
 use crate::quick::history;
 use crate::quick::session::{HISTORY, HOST, QuickSession, open_with};
 use crate::registry::{self, NO_PICKER};
+use crate::test_support::{dispatch, setup, type_text};
 
 async fn setup_quick(
     cx: &mut TestAppContext,

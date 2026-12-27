@@ -3266,7 +3266,7 @@ keymap these keys open them:
 | C-x b | `navigation::SwitchBuffer` | open the buffer switcher; C-x b RET goes back to the previous buffer |
 | C-x C-f | `navigation::GoToFile` | go to a file by path; C-g closes it and opens nothing |
 | C-x 4 C-f | `navigation::GoToFileOtherPane` | the same, opening the file in another pane |
-| M-? | `navigation::FindInFiles` | find a query in the files of the project |
+| M-? | `project_search::Quick` | find a query in the files of the project |
 | M-s / | `navigation::SearchBufferLines` | search the lines of the current buffer; RET jumps to the line |
 
 M-? replaced find-all-references; references stay on alt-shift-f12 and in M-x.
@@ -3276,14 +3276,9 @@ Keys inside the pickers:
 | Key | Action | What it does |
 |---|---|---|
 | C-k | `navigation::KillBuffer` | in the switcher, kill the selected buffer |
-| C-c C-o | `navigation::ExportToMultibuffer` | in find in files, export the matches to a results multibuffer |
-| C-c C-r | `navigation::ReplaceAll` | in find in files, replace in all matches |
-| M-% | `navigation::ToggleReplace` | in find in files, show or hide the replace field |
-| M-r, M-c, M-w | `navigation::ToggleRegex`, `ToggleCaseSensitive`, `ToggleWholeWord` | in find in files, toggle regex, case sensitivity and whole words |
-| M-b, M-d | `navigation::ScopeOpenBuffers`, `ScopeDirectory` | in find in files, limit the search to open buffers or to a directory |
 
-`minibuffer.enabled_for` routes them with the names `switch_buffer`, `go_to_file`, `find_in_files`
-and `search_buffer_lines`, plus `find_directory` for the directory prompt of find in files (M-d); remove a name to get that picker as a centered modal. Two settings:
+`minibuffer.enabled_for` routes them with the names `switch_buffer`, `go_to_file` and
+`search_buffer_lines`; remove a name to get that picker as a centered modal. Two settings:
 
 - `navigation.include_recent_closed` (true): the switcher also lists recently closed files.
 - `navigation.preview_max_file_size` (2097152 bytes): the largest file the preview pane shows.
@@ -3332,7 +3327,7 @@ it was when the prompt ends. The list rises above the status bar, and the strip 
 match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "find_in_files", "search_buffer_lines", "find_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path", "project_open", "projects_list_filter", "buffer_list_filter", "buffer_list_choose"]`. Remove a name
+`["command_palette", "file_finder", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "search_buffer_lines", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path", "project_open", "projects_list_filter", "buffer_list_filter", "buffer_list_choose"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json
@@ -3859,7 +3854,7 @@ text.
 ## Modal minibuffer
 
 By default (`minibuffer.style` is `"modal"`) pickers open in a centered dialog over a dimmed window
-instead of in the strip. Go to file, find in files and the other pickers with a preview open a large
+instead of in the strip. Go to file, project search and the other pickers with a preview open a large
 dialog (900 px wide, a title, the list on the left and the preview on the right); M-x and the other
 pickers without a preview open a compact one (560 px). A yes/no question is a compact dialog with
 the question and two buttons, `y` and `n` answer, and Enter picks the safe default. The dialog keeps

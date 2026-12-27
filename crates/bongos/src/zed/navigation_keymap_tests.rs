@@ -246,15 +246,6 @@ async fn navigation_commands_are_in_the_command_palette(cx: &mut TestAppContext)
             "GoToFileOtherPane",
             "GoToFileSplitRight",
             "GoToFileSplitDown",
-            "FindInFiles",
-            "ToggleRegex",
-            "ToggleCaseSensitive",
-            "ToggleWholeWord",
-            "ScopeOpenBuffers",
-            "ScopeDirectory",
-            "ToggleReplace",
-            "ReplaceAll",
-            "ExportToMultibuffer",
             "SearchBufferLines",
         ] {
             let name = format!("navigation::{expected}");
@@ -286,9 +277,7 @@ async fn sessions_open_in_the_minibuffer_strip(cx: &mut TestAppContext) {
         for host in [
             "switch_buffer",
             "go_to_file",
-            "find_in_files",
             "search_buffer_lines",
-            "find_directory",
             "set_style",
         ] {
             assert!(workspace::routes_to_minibuffer(host, cx), "{host}");
@@ -317,12 +306,9 @@ async fn sessions_open_in_the_minibuffer_strip(cx: &mut TestAppContext) {
     cx.dispatch_action(zed_actions::minibuffer::Cancel);
     cx.run_until_parked();
     assert!(!in_strip(&mut cx));
-    cx.dispatch_action(bongos_navigation::actions::FindInFiles);
+    cx.dispatch_action(bongos_navigation::actions::GoToFile);
     cx.run_until_parked();
-    assert!(in_strip(&mut cx), "find in files is in the strip");
-    assert!(
-        cx.read(|cx| bongos_navigation::registry::current(cx, workspace.entity_id()).is_some())
-    );
+    assert!(in_strip(&mut cx), "go to file is in the strip");
 }
 
 #[gpui::test]
@@ -412,47 +398,6 @@ async fn isearch_query_replace_and_the_switcher_keep_their_keys(cx: &mut TestApp
         ] {
             let names = resolve(&keymap, input, &isearch).0;
             assert_eq!(names.first(), Some(&action), "{}: {input}", platform.emacs);
-        }
-    }
-}
-
-#[gpui::test]
-async fn find_in_files_is_bound_in_no_shipped_keymap(cx: &mut TestAppContext) {
-    init_keymap_test(cx);
-    for platform in [LINUX, MACOS] {
-        for path in [platform.default, platform.emacs, platform.overrides] {
-            let bindings = cx.update(|cx| KeymapFile::load_asset(path, None, cx).unwrap());
-            for binding in bindings {
-                assert_ne!(
-                    binding.action().name(),
-                    "navigation::FindInFiles",
-                    "{path} binds find in files"
-                );
-            }
-        }
-    }
-    for base in [
-        settings::BaseKeymap::VSCode,
-        settings::BaseKeymap::Vim,
-        settings::BaseKeymap::Emacs,
-        settings::BaseKeymap::None,
-    ] {
-        for vim_enabled in [false, true] {
-            for (macos, meta) in [
-                (false, settings::MetaModifier::Alt),
-                (true, settings::MetaModifier::Alt),
-                (true, settings::MetaModifier::Command),
-            ] {
-                let bindings =
-                    cx.update(|cx| super::profile_key_bindings(base, vim_enabled, macos, meta, cx));
-                for binding in bindings {
-                    assert_ne!(
-                        binding.action().name(),
-                        "navigation::FindInFiles",
-                        "{base:?} vim={vim_enabled} macos={macos} {meta:?}"
-                    );
-                }
-            }
         }
     }
 }

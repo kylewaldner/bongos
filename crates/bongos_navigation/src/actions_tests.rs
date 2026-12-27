@@ -12,7 +12,7 @@ use settings::{Settings as _, SettingsStore};
 use workspace::{AppState, MinibufferRouting, MultiWorkspace};
 
 use crate::NavigationSettings;
-use crate::actions::{IGNORED, IN_SESSION, READS};
+use crate::actions::{IGNORED, IN_SESSION};
 use crate::registry::NO_PICKER;
 
 fn init(cx: &mut TestAppContext) {
@@ -70,20 +70,9 @@ async fn in_session_actions_echo_no_navigation_picker_without_a_session(cx: &mut
             assert_eq!(*messages.borrow(), [NO_PICKER], stringify!($action));
         )*};
     }
-    echoes!(
-        KillBuffer,
-        OpenInPane,
-        ToggleRegex,
-        ToggleCaseSensitive,
-        ToggleWholeWord,
-        ScopeOpenBuffers,
-        ScopeDirectory,
-        ToggleReplace,
-        ReplaceAll,
-        ExportToMultibuffer
-    );
+    echoes!(KillBuffer, OpenInPane);
     assert_eq!(NO_PICKER, "No navigation picker");
-    assert_eq!(IN_SESSION.len() + 7, READS.len() + IGNORED.len());
+    assert_eq!(IN_SESSION.len() + 6, IGNORED.len());
 }
 
 #[gpui::test]
@@ -102,14 +91,10 @@ async fn the_navigation_namespace_is_shown_in_the_command_palette(cx: &mut TestA
 }
 
 #[gpui::test]
-async fn find_in_files_reads_the_prefix_argument_and_the_others_ignore_it(cx: &mut TestAppContext) {
+async fn every_navigation_action_ignores_the_prefix_argument(cx: &mut TestAppContext) {
     init(cx);
     cx.update(|cx| {
-        assert_eq!(READS, ["navigation::FindInFiles"]);
-        assert_eq!(READS.len() + IGNORED.len(), 17);
-        for name in READS {
-            assert!(matches!(meaning(cx, name), Some(Meaning::Reads)), "{name}");
-        }
+        assert_eq!(IGNORED.len(), 8);
         for name in IGNORED {
             assert!(
                 matches!(meaning(cx, name), Some(Meaning::Ignored)),

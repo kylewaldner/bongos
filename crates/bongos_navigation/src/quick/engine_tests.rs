@@ -1,6 +1,5 @@
 use std::cell::{Cell, RefCell};
 
-use bongos_navigation_model::flags::Flags;
 use fs::FakeFs;
 use futures::StreamExt as _;
 use gpui::{Task, TestAppContext};
@@ -10,7 +9,6 @@ use util::path;
 use util::rel_path::RelPath;
 
 use super::*;
-use crate::find::engine::FindRequest;
 
 type Statuses = Rc<RefCell<Vec<QuickStatus>>>;
 
@@ -45,9 +43,12 @@ fn start(
     (rx, collector, statuses)
 }
 
-/// The request find in files makes for `input`.
+/// The request for a plain search of `input`.
 fn find(input: &str) -> EngineRequest {
-    FindRequest::new(input, Flags::default()).into()
+    EngineRequest {
+        text: input.to_string(),
+        ..EngineRequest::default()
+    }
 }
 
 fn texts(rows: &[Candidate]) -> Vec<String> {
@@ -330,40 +331,6 @@ async fn a_huge_line_gives_the_same_snippet_as_a_short_one(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-async fn a_directory_a_glob_and_a_negated_glob_filter_the_files(cx: &mut TestAppContext) {
-    let project = project(
-        json!({
-            "src": {
-                "main": {
-                    "A.kt": "needle",
-                    "ATest.kt": "needle",
-                    "B.java": "needle",
-                    "deep": { "D.kt": "needle" },
-                },
-                "other": { "C.kt": "needle" },
-            },
-        }),
-        cx,
-    )
-    .await;
-    let (rx, _, _) = start(
-        &project,
-        find("needle -- src/main *.kt !*Test.kt"),
-        &Cancel::new(),
-        cx,
-    );
-    let batches: Vec<Vec<Candidate>> = rx.collect().await;
-    assert_eq!(paths(&batches), ["src/main/A.kt", "src/main/deep/D.kt"]);
-
-    // A glob with a `/` is not joined under the directory token.
-    assert_eq!(
-        find("needle -- src/main src/**/*.kt").include,
-        ["src/**/*.kt"]
-    );
-    assert_eq!(find("needle -- src/main *.kt").include, ["src/main/*.kt"]);
-}
-
-#[gpui::test]
 async fn include_and_exclude_both_set_skip_a_file_matching_both(cx: &mut TestAppContext) {
     let project = project(
         json!({
@@ -420,12 +387,11 @@ async fn open_buffers_only_searches_the_given_buffers(cx: &mut TestAppContext) {
     .await;
     let a = open(&project, path!("/root/a.txt"), cx).await;
     let _b = open(&project, path!("/root/b.txt"), cx).await;
-    let flags = Flags {
-        open_buffers: true,
-        ..Flags::default()
+    let request = EngineRequest {
+        buffers: Some(vec![a]),
+        ..find("needle")
     };
-    let request = FindRequest::new("needle", flags).buffers(vec![a]);
-    let (rx, _, _) = start(&project, request.into(), &Cancel::new(), cx);
+    let (rx, _, _) = start(&project, request, &Cancel::new(), cx);
     let batches: Vec<Vec<Candidate>> = rx.collect().await;
     assert_eq!(paths(&batches), ["a.txt"]);
 }

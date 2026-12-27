@@ -1,4 +1,4 @@
-//! The search engine of quick project search, also behind find in files.
+//! The search engine of quick project search.
 //!
 //! [`search`] turns an [`EngineRequest`] into a project search and streams its matches as rows,
 //! one batch per file, while the search runs. Next to the rows it returns a [`Collector`] that

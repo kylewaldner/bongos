@@ -6,7 +6,7 @@
 //! are found again on the results as they are when the replace starts, so a file edited meanwhile
 //! is replaced as it is now. The edits are the query replace's own: one undo step per buffer,
 //! buffers left modified and unsaved. An item closed before it holds every match, or a new search
-//! in it, starts no replace. The code that starts the replace is shared with find in files.
+//! in it, starts no replace.
 
 use std::rc::Rc;
 

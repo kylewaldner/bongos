@@ -37,7 +37,7 @@ the Meta command instead of its usual macOS action. The macOS action is still re
 | Command-F, B, D, L, U, T, Y, M, R, G, N, P, I | the matching `M-` chord | `C-s` search; the menus; `C-x 5 2` new window; `M-x` |
 | Command-S | `M-s` prefix | `C-x C-s` save |
 | Command-; | `M-;` avy jump | not a macOS shortcut |
-| Command-. ? ^ < > { } % | xref, find in files, join lines, buffer start and end, paragraphs, query replace | `C-Home`, `C-End` |
+| Command-. ? ^ < > { } % | xref, project search, join lines, buffer start and end, paragraphs, query replace | `C-Home`, `C-End` |
 | Command-A, E, K, J, @, \, /, , | sentence moves and kill, comment newline, mark word, delete horizontal space, dabbrev, go back | `C-x h` select all; `C-x C-;` comments; the Settings menu item; `M-x` |
 | Control-Command-F, B, J, @, \, V, Shift-V | expression moves, newline, mark expression, indent region, scroll the other window | full screen stays on Fn-F and `M-x`; a terminal keeps Control-Command-V |
 | Command-0 to 9, Command-- | digit and negative argument | font size and tabs through `M-x` |

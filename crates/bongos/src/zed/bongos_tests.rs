@@ -47,6 +47,16 @@ const REMOVED_ACTIONS: &[&str] = &[
     "zed::ToggleBaseKeymapSelector",
     "zed::CopySystemSpecsIntoClipboard",
     "zed::CopyInstalledExtensionsIntoClipboard",
+    // The find in files actions, replaced by the `project_search::Quick` family.
+    "navigation::FindInFiles",
+    "navigation::ToggleRegex",
+    "navigation::ToggleCaseSensitive",
+    "navigation::ToggleWholeWord",
+    "navigation::ScopeOpenBuffers",
+    "navigation::ScopeDirectory",
+    "navigation::ToggleReplace",
+    "navigation::ReplaceAll",
+    "navigation::ExportToMultibuffer",
 ];
 
 /// Fragments that must not appear in any action name (lowercased, underscores removed, so they
@@ -842,7 +852,7 @@ async fn query_replace_commands_dispatch_by_name(cx: &mut TestAppContext) {
 }
 
 /// The `navigation` commands, with the palette text of each.
-const NAVIGATION_ACTIONS: [(&str, &str); 17] = [
+const NAVIGATION_ACTIONS: [(&str, &str); 8] = [
     ("navigation::SwitchBuffer", "navigation: switch buffer"),
     ("navigation::KillBuffer", "navigation: kill buffer"),
     ("navigation::OpenInPane", "navigation: open in pane"),
@@ -858,27 +868,6 @@ const NAVIGATION_ACTIONS: [(&str, &str); 17] = [
     (
         "navigation::GoToFileSplitDown",
         "navigation: go to file split down",
-    ),
-    ("navigation::FindInFiles", "navigation: find in files"),
-    ("navigation::ToggleRegex", "navigation: toggle regex"),
-    (
-        "navigation::ToggleCaseSensitive",
-        "navigation: toggle case sensitive",
-    ),
-    (
-        "navigation::ToggleWholeWord",
-        "navigation: toggle whole word",
-    ),
-    (
-        "navigation::ScopeOpenBuffers",
-        "navigation: scope open buffers",
-    ),
-    ("navigation::ScopeDirectory", "navigation: scope directory"),
-    ("navigation::ToggleReplace", "navigation: toggle replace"),
-    ("navigation::ReplaceAll", "navigation: replace all"),
-    (
-        "navigation::ExportToMultibuffer",
-        "navigation: export to multibuffer",
     ),
     (
         "navigation::SearchBufferLines",
@@ -904,9 +893,9 @@ async fn navigation_commands_dispatch_by_name(cx: &mut TestAppContext) {
             .count();
         assert_eq!(names, NAVIGATION_ACTIONS.len());
         assert!(
-            cx.build_action("navigation::FindInFiles", None)
+            cx.build_action("navigation::SwitchBuffer", None)
                 .unwrap()
-                .partial_eq(&bongos_navigation::actions::FindInFiles)
+                .partial_eq(&bongos_navigation::actions::SwitchBuffer)
         );
     });
 }
@@ -1960,6 +1949,15 @@ fn no_keymap_names_a_removed_action() {
         "inbox::OpenAsSidebar",
         "work::TogglePanel",
         "chat::TogglePanel",
+        "navigation::FindInFiles",
+        "navigation::ToggleRegex",
+        "navigation::ToggleCaseSensitive",
+        "navigation::ToggleWholeWord",
+        "navigation::ScopeOpenBuffers",
+        "navigation::ScopeDirectory",
+        "navigation::ToggleReplace",
+        "navigation::ReplaceAll",
+        "navigation::ExportToMultibuffer",
     ];
     fn visit(dir: &std::path::Path, found: &mut usize) {
         for entry in std::fs::read_dir(dir).unwrap() {
