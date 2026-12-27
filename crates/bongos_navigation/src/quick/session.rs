@@ -23,7 +23,7 @@ use crate::ProjectSearchQuickSettings;
 use crate::find::picker::{match_preview_target, open_buffers, open_match, seed};
 use crate::preview::{Preview, PreviewSession};
 use crate::quick::engine::{self, Collector, EngineRequest, QuickRow, QuickStatus};
-use crate::quick::{controls, history, to_buffer};
+use crate::quick::{controls, history, replace, to_buffer};
 use crate::registry;
 use crate::target;
 
@@ -49,6 +49,8 @@ pub struct QuickSession {
     collector: RefCell<Option<Rc<Collector>>>,
     /// Whether the search of the current query has ended, so its rows are all there.
     settled: Cell<bool>,
+    /// Whether the session is in replace mode: RET asks for a replacement of every match.
+    replace: Cell<bool>,
     /// Made at the first preview: the workspace cannot be read while it opens the session.
     preview: RefCell<Option<Entity<PreviewSession>>>,
     /// The open session; taken when it ends.
@@ -70,7 +72,7 @@ impl QuickSession {
     /// Replaces the state, shows it in the prompt and searches again.
     pub fn set_query(&self, query: QuickQuery, window: &mut Window, cx: &mut App) {
         let text = query.text.clone();
-        let prompt = query.prompt(self.prompt_style());
+        let prompt = self.prompt_for(&query);
         self.state.replace(query);
         let Some(handle) = self.handle() else {
             return;
@@ -112,6 +114,31 @@ impl QuickSession {
     /// a row has no match.
     pub fn settled(&self) -> bool {
         self.settled.get()
+    }
+
+    /// Whether the session is in replace mode.
+    pub fn replace_mode(&self) -> bool {
+        self.replace.get()
+    }
+
+    /// Switches replace mode and shows it in the prompt.
+    pub fn set_replace_mode(&self, replace: bool, window: &mut Window, cx: &mut App) {
+        self.replace.set(replace);
+        if let Some(handle) = self.handle() {
+            handle.set_prompt(self.prompt_for(&self.state.borrow()), window, cx);
+        }
+    }
+
+    /// The prompt of `query`, with the replace mark before the colon in replace mode.
+    fn prompt_for(&self, query: &QuickQuery) -> String {
+        let prompt = query.prompt(self.prompt_style());
+        if !self.replace.get() {
+            return prompt;
+        }
+        match prompt.strip_suffix(": ") {
+            Some(head) => format!("{head} {}: ", replace::PROMPT_MARK),
+            None => format!("{prompt} {}", replace::PROMPT_MARK),
+        }
     }
 
     fn prompt_style(&self) -> PromptStyle {
@@ -251,10 +278,11 @@ pub fn open_query(
         state: RefCell::new(query),
         collector: RefCell::new(None),
         settled: Cell::new(false),
+        replace: Cell::new(false),
         preview: RefCell::new(None),
         handle: RefCell::new(None),
     });
-    let prompt = session.state.borrow().prompt(session.prompt_style());
+    let prompt = session.prompt_for(&session.state.borrow());
 
     let project = workspace.project().clone();
     let source = {
@@ -325,7 +353,9 @@ pub fn open_query(
             move |outcome, window, cx| {
                 let kvp = HistoryStore::global(cx).kvp().clone();
                 history::record(&kvp, &session.query(), cx);
-                if let Outcome::Candidate(value) = outcome {
+                if session.replace_mode() {
+                    replace::confirm(&session, window, cx);
+                } else if let Outcome::Candidate(value) = outcome {
                     if matches!(
                         value.downcast_ref::<QuickRow>(),
                         Some(QuickRow::More { .. })
