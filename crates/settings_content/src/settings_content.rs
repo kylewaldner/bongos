@@ -1420,10 +1420,7 @@ pub struct ProjectSearchSettingsContent {
     /// the next search.
     ///
     /// Default: modal
-    #[schemars(extend(
-        "x-label" = "Quick project search style",
-        "x-hidden" = "being built"
-    ))]
+    #[schemars(extend("x-label" = "Quick project search style"))]
     pub quick_style: Option<QuickStyleContent>,
 }
 
