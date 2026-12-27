@@ -5,7 +5,9 @@
 
 use db::kvp::KeyValueStore;
 use gpui::{BorrowAppContext as _, TestAppContext, WindowId};
-use settings::{KeymapFile, KeymapFileLoadResult, MigrationStatus, ParseStatus, SettingsStore};
+use settings::{
+    KeymapFile, KeymapFileLoadResult, MigrationStatus, ParseStatus, Settings as _, SettingsStore,
+};
 use util::path_list::PathList;
 use workspace::{
     SerializedWorkspaceLocation, SessionWorkspace, WorkspaceId, read_serialized_multi_workspaces,
@@ -47,6 +49,100 @@ async fn old_settings_file_parses_with_no_error(cx: &mut TestAppContext) {
             ParseStatus::Unchanged => panic!("the old settings were not read"),
             ParseStatus::Failed { error } => panic!("the old settings failed to parse: {error}"),
         }
+    });
+}
+
+/// The keys of the `agent` block that are still read.
+const AI_KEYS: &[&str] = &[
+    "enabled",
+    "default_model",
+    "commit_message_model",
+    "commit_message_instructions",
+    "model_parameters",
+];
+
+/// The top-level keys of the removed agent, hidden and ignored.
+const REMOVED_TOP_LEVEL_KEYS: &[&str] = &[
+    "agent_servers",
+    "context_servers",
+    "context_server_timeout",
+    "message_editor",
+    "agent_ui_font_size",
+    "agent_buffer_font_size",
+];
+
+/// The old settings file, once the agent settings are reduced: it parses with no error, the
+/// schema finds no problem in it (every agent key is hidden and allowed), and the AI settings that
+/// remain read its default model and commit message instructions.
+#[gpui::test]
+async fn old_settings_file_loads_with_no_problem_and_keeps_its_ai_settings(
+    cx: &mut TestAppContext,
+) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let result = cx.update_global(|store: &mut SettingsStore, cx| {
+            store.set_user_settings(OLD_SETTINGS, cx)
+        });
+        assert_eq!(result.parse_status, ParseStatus::Success);
+        assert!(
+            !matches!(result.migration_status, MigrationStatus::Failed { .. }),
+            "{:?}",
+            result.migration_status
+        );
+
+        // Historic migrations still rewrite some keys of the removed agent in memory (they drop
+        // `always_allow_tool_actions` and tag `agent_servers` entries); none touches a key that is
+        // still read.
+        let migrated = migrator::migrate_settings(OLD_SETTINGS)
+            .expect("the old settings migrate")
+            .unwrap_or_else(|| OLD_SETTINGS.to_string());
+        let kept = |text: &str| {
+            let mut value: serde_json::Value = settings::parse_json_with_comments(text).unwrap();
+            let object = value.as_object_mut().unwrap();
+            for key in REMOVED_TOP_LEVEL_KEYS {
+                object.remove(*key);
+            }
+            let agent = object["agent"].as_object_mut().unwrap();
+            agent.retain(|key, _| AI_KEYS.contains(&key.as_str()));
+            value
+        };
+        assert_eq!(kept(&migrated), kept(OLD_SETTINGS));
+
+        let schema = SettingsStore::json_schema(&settings::SettingsJsonSchemaParams {
+            language_names: &[],
+            font_names: &[],
+            theme_names: &[],
+            lsp_adapter_names: &[],
+            action_names: &[],
+            action_documentation: &Default::default(),
+            deprecations: &Default::default(),
+            deprecation_messages: &Default::default(),
+        });
+        assert_eq!(
+            bongos_settings_model::problems(OLD_SETTINGS, &schema),
+            Vec::new()
+        );
+        assert_eq!(
+            bongos_settings_model::problems(&migrated, &schema),
+            Vec::new()
+        );
+        settings::validate_user_settings_text(OLD_SETTINGS).expect("the old settings validate");
+
+        let ai = ai_settings::AiSettings::get_global(cx);
+        let default_model = ai.default_model.as_ref().expect("a default model");
+        assert_eq!(default_model.provider.0, "anthropic");
+        assert_eq!(default_model.model, "claude-sonnet-4");
+        assert_eq!(
+            ai.commit_message_instructions.as_deref(),
+            Some("Write the subject in the imperative mood.")
+        );
+        assert_eq!(
+            ai.commit_message_model
+                .as_ref()
+                .map(|model| model.model.as_str()),
+            Some("claude-haiku-4")
+        );
+        assert!(ai.enabled);
     });
 }
 

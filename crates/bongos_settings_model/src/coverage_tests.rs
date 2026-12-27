@@ -38,10 +38,13 @@ const HIDDEN: &[(&str, &str)] = &[
         "search.button",
         "Replaced by status_bar.project_search_button; a value here still applies when that key is not set in the same file.",
     ),
-    (
-        "context_servers.*.settings",
-        "The value is arbitrary JSON that differs for every context server; edit it in the settings file.",
-    ),
+    ("agent.*", AGENT_REASON),
+    ("agent_servers", AGENT_REASON),
+    ("agent_buffer_font_size", AGENT_REASON),
+    ("agent_ui_font_size", AGENT_REASON),
+    ("context_server_timeout", AGENT_REASON),
+    ("context_servers", AGENT_REASON),
+    ("message_editor", AGENT_REASON),
     (
         "journal",
         "Nothing in bongos reads the journal settings, so changing them has no effect.",
@@ -55,6 +58,10 @@ const HIDDEN: &[(&str, &str)] = &[
         "The value is arbitrary JSON that differs for every language server; edit it in the settings file.",
     ),
 ];
+
+/// Why the keys of Zed's removed agent are hidden: nothing reads them, and an old settings file
+/// that has them still loads.
+const AGENT_REASON: &str = "Zed's agent was removed; this key is ignored.";
 
 /// Why the release channel and platform overrides (`dev`, `linux`, ...) are hidden: each one
 /// repeats every setting.
@@ -318,6 +325,58 @@ fn every_row_has_a_control_unless_it_is_hidden_for_a_reason(cx: &mut App) {
         hidden, pinned,
         "the settings marked x-hidden, or their reasons, differ from the pinned list"
     );
+}
+
+/// Every key of Zed's removed agent is hidden with its reason, in the schema and in [`HIDDEN`],
+/// and no row shows it.
+#[gpui::test]
+fn the_removed_agent_keys_are_hidden_with_their_reason(cx: &mut App) {
+    const REMOVED: &[&str] = &[
+        "agent.*",
+        "agent_servers",
+        "agent_buffer_font_size",
+        "agent_ui_font_size",
+        "context_server_timeout",
+        "context_servers",
+        "message_editor",
+    ];
+    let schema = real_schema(cx);
+    let hidden = hidden_settings(&schema);
+    for path in REMOVED {
+        assert_eq!(
+            hidden.get(*path).map(String::as_str),
+            Some(AGENT_REASON),
+            "{path} in the schema"
+        );
+        assert!(
+            HIDDEN.contains(&(*path, AGENT_REASON)),
+            "{path} is not pinned in HIDDEN with its reason"
+        );
+    }
+    let agent_rows: BTreeSet<String> = all_rows(&schema)
+        .into_iter()
+        .map(|row| row.path.to_string())
+        .filter(|path| path == "agent" || path.starts_with("agent."))
+        .map(|path| path.split('.').nth(1).unwrap_or_default().to_string())
+        .collect();
+    let kept: BTreeSet<String> = [
+        "commit_message_instructions",
+        "commit_message_model",
+        "default_model",
+        "enabled",
+        "model_parameters",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
+    assert_eq!(agent_rows, kept);
+    let top: BTreeSet<String> = all_rows(&schema)
+        .into_iter()
+        .filter_map(|row| row.path.to_string().split('.').next().map(String::from))
+        .collect();
+    for key in REMOVED.iter().filter(|path| !path.contains('.')) {
+        assert!(!top.contains(*key), "{key} has a row");
+    }
 }
 
 #[gpui::test]
