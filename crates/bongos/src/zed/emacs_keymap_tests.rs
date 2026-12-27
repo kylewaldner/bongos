@@ -852,6 +852,12 @@ fn only_vscode_base_bindings(keymap: &[KeyBinding]) -> bool {
                         | "keymap_editor::OpenCreateKeybindingModal"
                         | "help::DescribeMode"
                         | "buffer_list::Open"
+                        | "project_search::Quick"
+                        | "project_search::QuickRegex"
+                        | "project_search::QuickCaseSensitive"
+                        | "project_search::QuickWholeWord"
+                        | "project_search::QuickInclude"
+                        | "project_search::QuickExclude"
                 )
         })
 }

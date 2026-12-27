@@ -18,6 +18,12 @@
     "context": "Workspace || Editor",
     "bindings": {
       "ctrl-k ctrl-b": "buffer_list::Open",
+      "ctrl-k ctrl-f": "project_search::Quick",
+      "ctrl-k ctrl-shift-r": "project_search::QuickRegex",
+      "ctrl-k ctrl-shift-c": "project_search::QuickCaseSensitive",
+      "ctrl-k ctrl-shift-w": "project_search::QuickWholeWord",
+      "ctrl-k ctrl-shift-i": "project_search::QuickInclude",
+      "ctrl-k ctrl-shift-x": "project_search::QuickExclude",
     },
   },
 ]
