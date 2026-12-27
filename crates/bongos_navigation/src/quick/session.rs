@@ -299,7 +299,7 @@ pub fn open_query(
         .source(Source::Dynamic(Box::new(source)))
         .initial_input(seed)
         .select_initial_input()
-        .dialog_controls(Rc::new(controls::controls))
+        .dialog_controls(controls::controls(Rc::downgrade(&session)))
         .on_input({
             let session = Rc::downgrade(&session);
             move |text, _, _, _| {
