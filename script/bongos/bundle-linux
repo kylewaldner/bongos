@@ -55,6 +55,8 @@ while [ $# -gt 0 ]; do
   esac
 done
 log_init bundle-linux
+# Fail in seconds, not after the build, when cargo-about is missing.
+script/generate-licenses --ensure-tool
 
 out="${out:-$CARGO_TARGET_DIR/bundle-linux}"
 mkdir -p "$out"
