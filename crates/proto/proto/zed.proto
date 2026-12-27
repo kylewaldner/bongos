@@ -392,13 +392,6 @@ message Envelope {
     ResolveToolchain resolve_toolchain = 371;
     ResolveToolchainResponse resolve_toolchain_response = 372;
 
-    GetAgentServerCommand get_agent_server_command = 373;
-    AgentServerCommand agent_server_command = 374;
-
-    ExternalAgentsUpdated external_agents_updated = 375;
-    ExternalAgentLoadingStatusUpdated external_agent_loading_status_updated = 376;
-    NewExternalAgentVersionAvailable new_external_agent_version_available = 377;
-
     StashDrop stash_drop = 378;
     StashApply stash_apply = 379;
 
@@ -426,8 +419,6 @@ message Envelope {
     RunGitHook run_git_hook = 399;
 
     GitDeleteBranch git_delete_branch = 400;
-
-    ExternalExtensionAgentsUpdated external_extension_agents_updated = 401;
 
     GitCreateRemote git_create_remote = 402;
     GitRemoveRemote git_remove_remote = 403;
@@ -519,6 +510,7 @@ message Envelope {
   reserved 429 to 430;
   reserved 211 to 216, 232 to 233;
   reserved 397 to 398;
+  reserved 373 to 377, 401;
 }
 
 message Hello {
