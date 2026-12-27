@@ -21,7 +21,7 @@ use search::ProjectSearchView;
 use search::project_search::ProjectSearch;
 use workspace::Workspace;
 
-use crate::quick::engine::Collector;
+use crate::quick::engine::{Collector, Handoff};
 use crate::quick::history;
 use crate::quick::session::{HISTORY, HOST, QuickSession};
 use crate::registry::SessionHandle;
@@ -88,6 +88,11 @@ pub fn replace_all(
         bongos_minibuffer::message(window, cx, NOTHING_TO_REPLACE);
         return;
     }
+    // Taken before the session closes: closing stops a search that still runs.
+    let Some(handoff) = collector.and_then(|collector| collector.take_handoff()) else {
+        bongos_minibuffer::message(window, cx, NOTHING_TO_REPLACE);
+        return;
+    };
     let kvp = HistoryStore::global(cx).kvp().clone();
     history::record(&kvp, &query, cx);
     // Closing is a cancel, which does not push the minibuffer ring.
@@ -95,7 +100,7 @@ pub fn replace_all(
     if let Some(handle) = session.handle() {
         handle.close(window, cx);
     }
-    ask(query, collector, true, workspace, window, cx);
+    ask(query, handoff, true, workspace, window, cx);
 }
 
 /// Runs when RET is pressed in replace mode. The confirm has already ended the session and
@@ -110,8 +115,13 @@ pub fn confirm(session: &QuickSession, window: &mut Window, cx: &mut App) {
         bongos_minibuffer::message(window, cx, NOTHING_TO_REPLACE);
         return;
     }
+    // Taken now, while the pass still runs: ending the session stops it.
+    let Some(handoff) = collector.and_then(|collector| collector.take_handoff()) else {
+        bongos_minibuffer::message(window, cx, NOTHING_TO_REPLACE);
+        return;
+    };
     workspace.update(cx, |workspace, cx| {
-        ask(query, collector, false, workspace, window, cx)
+        ask(query, handoff, false, workspace, window, cx)
     });
 }
 
@@ -122,11 +132,12 @@ fn has_matches(query: &QuickQuery, collector: Option<&Collector>) -> bool {
         && collector.is_some_and(|c| c.query().is_some())
 }
 
-/// Asks for the replacement of `query`, then hands the matches of `collector` over and replaces;
-/// `all` replaces every match after a confirmation, else the decision view asks at each one.
+/// Asks for the replacement of `query`, then adopts the matches of `handoff` and replaces; `all`
+/// replaces every match after a confirmation, else the decision view asks at each one. Cancelling
+/// the prompt drops the hand-off, which stops the search it still holds.
 fn ask(
     query: QuickQuery,
-    collector: Option<Rc<Collector>>,
+    handoff: Handoff,
     all: bool,
     workspace: &mut Workspace,
     window: &mut Window,
@@ -142,10 +153,8 @@ fn ask(
             let Some(workspace) = weak.upgrade() else {
                 return;
             };
-            let query = query.clone();
-            let collector = collector.clone();
             workspace.update(cx, |workspace, cx| {
-                hand_over_and_replace(query, collector, to, all, workspace, window, cx)
+                hand_over_and_replace(query, handoff, to, all, workspace, window, cx)
             });
         });
     bongos_minibuffer::open(workspace, session, window, cx);
@@ -154,17 +163,13 @@ fn ask(
 /// Hands the matches over without searching again and, once the item holds every one, replaces.
 fn hand_over_and_replace(
     query: QuickQuery,
-    collector: Option<Rc<Collector>>,
+    handoff: Handoff,
     to: String,
     all: bool,
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let Some(handoff) = collector.and_then(|collector| collector.take_handoff()) else {
-        bongos_minibuffer::message(window, cx, NOTHING_TO_REPLACE);
-        return;
-    };
     let adopted = ProjectSearchView::adopt_results(workspace, handoff.into(), window, cx).1;
     let job = Job {
         from: query.text.clone(),
