@@ -420,8 +420,16 @@ fn a_narrower_fan_round_drops_the_results_of_the_wider_round() {
     let mut events = vec![
         Event::Created,
         finished(NodeKey::new("plan", 1), 1, Some(json!({ "items": 3 }))),
-        finished(NodeKey::new("work", 1).in_branch("plan", 0), 1, Some(json!({ "ok": 0 }))),
-        finished(NodeKey::new("work", 1).in_branch("plan", 1), 1, Some(json!({ "ok": 1 }))),
+        finished(
+            NodeKey::new("work", 1).in_branch("plan", 0),
+            1,
+            Some(json!({ "ok": 0 })),
+        ),
+        finished(
+            NodeKey::new("work", 1).in_branch("plan", 1),
+            1,
+            Some(json!({ "ok": 1 })),
+        ),
         finished(NodeKey::new("work", 1).in_branch("plan", 2), 1, None),
         finished(NodeKey::new("gather", 1), 1, Some(json!({}))),
         finished(NodeKey::new("plan", 2), 1, Some(json!({ "items": 1 }))),
@@ -445,7 +453,10 @@ fn only_the_latest_fan_round_is_listed_after_each_round() {
         json!([one(1, 0), one(1, 1), one(1, 2), one(1, 3)])
     );
     let narrow = fan_events(&[(1, 4), (2, 2)]);
-    assert_eq!(doc_of(&narrow)["results"]["work"], json!([one(2, 0), one(2, 1)]));
+    assert_eq!(
+        doc_of(&narrow)["results"]["work"],
+        json!([one(2, 0), one(2, 1)])
+    );
     let wider = fan_events(&[(1, 4), (2, 2), (3, 3)]);
     assert_eq!(
         doc_of(&wider)["results"]["work"],
