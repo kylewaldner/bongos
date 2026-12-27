@@ -18,7 +18,6 @@ crates/client/src/telemetry.rs 1 permanent: the telemetry event_source property 
 crates/cloud_api_client/src/cloud_api_client.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/cloud_api_types/src/cloud_api_types.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
 crates/cloud_api_types/src/websocket_protocol.rs 1 permanent: cloud wire names: x-zed-* header names and the cloud host
-crates/context_server/src/listener.rs 1 permanent: internal temp prefix and provider name
 crates/copilot/src/copilot.rs 2 service: Copilot editorInfo and editorPluginInfo names the sign-in is validated against
 crates/copilot_chat/src/copilot_chat.rs 1 service: the Editor-Version header GitHub Copilot validates
 crates/dap_adapters/src/go.rs 1 service: the GitHub repository name of the delve shim that is downloaded
