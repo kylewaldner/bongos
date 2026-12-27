@@ -15,10 +15,10 @@ use super::tests::init_keymap_test;
 const MARK_MODE_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full selection_mode"];
 const PICKER: [&str; 3] = ["Workspace", "Picker", "Editor mode=single_line"];
 const MINIBUFFER_PICKER: [&str; 4] = ["Workspace", "Minibuffer", "Picker", "Editor mode=full"];
-const FIND_IN_FILES: [&str; 5] = [
+const QUICK_SEARCH: [&str; 5] = [
     "Workspace",
     "Minibuffer",
-    "FindInFiles",
+    "ProjectSearchQuick",
     "Picker",
     "Editor mode=full",
 ];
@@ -81,7 +81,7 @@ const NEW_SELECTION_ROWS: &[(&str, &str)] = &[
 const KEPT: &[(&str, &[&str], &str)] = &[
     ("alt-.", &EDITOR, "emacs::XrefFindDefinitions"),
     ("alt-;", &EDITOR, "avy::GotoCharTimer"),
-    ("alt-?", &WORKSPACE, "navigation::FindInFiles"),
+    ("alt-?", &WORKSPACE, "project_search::Quick"),
     ("alt-s /", &EDITOR, "navigation::SearchBufferLines"),
     ("alt-i", &EDITOR, "emacs::SymbolOverlayPut"),
     ("alt-_", &EDITOR, "editor::Redo"),
@@ -271,7 +271,7 @@ async fn prompts_treat_m_a_and_m_e_by_their_kind(cx: &mut TestAppContext) {
             Some("emacs::BackwardSentence"),
             "{name}"
         );
-        for contexts in [&PICKER[..], &MINIBUFFER_PICKER[..], &FIND_IN_FILES[..]] {
+        for contexts in [&PICKER[..], &MINIBUFFER_PICKER[..]] {
             for keys in [&m_a, &m_e] {
                 assert_eq!(
                     first(&profile.keymap, keys, contexts),
@@ -280,6 +280,17 @@ async fn prompts_treat_m_a_and_m_e_by_their_kind(cx: &mut TestAppContext) {
                 );
             }
         }
+        // The quick project search session keeps `M-a` inert and binds `M-e` to its exclude.
+        assert_eq!(
+            first(&profile.keymap, &m_a, &QUICK_SEARCH),
+            Some("emacs::Ignore"),
+            "{name}"
+        );
+        assert_eq!(
+            first(&profile.keymap, &m_e, &QUICK_SEARCH),
+            Some("project_search::QuickSetExclude"),
+            "{name}"
+        );
         assert_eq!(
             first(&profile.keymap, &m_e, &ISEARCH),
             Some("isearch::EditString"),
