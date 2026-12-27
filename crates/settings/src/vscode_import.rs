@@ -267,8 +267,7 @@ impl VsCodeSettings {
     fn agent_settings_content(&self) -> Option<AgentSettingsContent> {
         let enabled = self.read_bool("chat.agent.enabled");
         skip_default(AgentSettingsContent {
-            enabled: enabled,
-            button: enabled,
+            enabled,
             ..Default::default()
         })
     }
@@ -552,7 +551,7 @@ impl VsCodeSettings {
             lsp: Default::default(),
             terminal: None,
             dap: Default::default(),
-            context_servers: Default::default(),
+            context_servers: None,
             context_server_timeout: None,
             load_direnv: None,
             git_hosting_providers: None,
@@ -1116,10 +1115,46 @@ mod tests {
         .unwrap()
         .settings_content();
 
-        assert!(settings.project.context_servers.is_empty());
+        assert!(settings.project.context_servers.is_none());
         assert_eq!(
             settings.project.all_languages.defaults.tab_size,
             std::num::NonZeroU32::new(3)
         );
+    }
+
+    /// The agent settings an import builds hold only what AI settings read: whether AI is
+    /// enabled. None of the removed agent's keys, and none of the removed top-level keys, are set.
+    #[test]
+    fn an_import_builds_the_reduced_agent_settings() {
+        let settings = VsCodeSettings::from_str(
+            r#"{
+                "chat.agent.enabled": false,
+                "chat.editor.fontSize": 18,
+                "editor.fontSize": 13
+            }"#,
+            VsCodeSettingsSource::VsCode,
+        )
+        .unwrap()
+        .settings_content();
+
+        assert_eq!(
+            settings.agent,
+            Some(AgentSettingsContent {
+                enabled: Some(false),
+                ..Default::default()
+            })
+        );
+        assert!(settings.agent.unwrap().removed_keys.is_empty());
+        assert_eq!(settings.agent_servers, None);
+        assert_eq!(settings.message_editor, None);
+        assert_eq!(settings.project.context_servers, None);
+        assert_eq!(settings.project.context_server_timeout, None);
+        assert_eq!(settings.theme.agent_ui_font_size, None);
+        assert_eq!(settings.theme.agent_buffer_font_size, None);
+
+        let unset = VsCodeSettings::from_str("{}", VsCodeSettingsSource::VsCode)
+            .unwrap()
+            .settings_content();
+        assert_eq!(unset.agent, None);
     }
 }

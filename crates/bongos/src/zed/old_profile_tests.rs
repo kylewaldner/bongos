@@ -5,7 +5,9 @@
 
 use db::kvp::KeyValueStore;
 use gpui::{BorrowAppContext as _, TestAppContext, WindowId};
-use settings::{KeymapFile, KeymapFileLoadResult, MigrationStatus, ParseStatus, SettingsStore};
+use settings::{
+    KeymapFile, KeymapFileLoadResult, MigrationStatus, ParseStatus, Settings as _, SettingsStore,
+};
 use util::path_list::PathList;
 use workspace::{
     SerializedWorkspaceLocation, SessionWorkspace, WorkspaceId, read_serialized_multi_workspaces,
@@ -27,9 +29,7 @@ const AGENT_ROWS: &[&str] = &[
 ];
 
 /// A settings file with the whole old `agent` block and the other agent keys parses with no error,
-/// so the app shows no "Invalid user settings file" notification. The fixture's
-/// `always_allow_tool_actions` is removed by a settings migration, so the real app may show its
-/// "settings can be migrated" banner; that is expected, and only a failed migration is an error.
+/// so the app shows no "Invalid user settings file" notification, and no migration fails.
 #[gpui::test]
 async fn old_settings_file_parses_with_no_error(cx: &mut TestAppContext) {
     init_keymap_test(cx);
@@ -47,6 +47,56 @@ async fn old_settings_file_parses_with_no_error(cx: &mut TestAppContext) {
             ParseStatus::Unchanged => panic!("the old settings were not read"),
             ParseStatus::Failed { error } => panic!("the old settings failed to parse: {error}"),
         }
+    });
+}
+
+/// The old settings file, once the agent settings are reduced: it parses with no error, the
+/// schema finds no problem in it (every agent key is hidden and allowed), and the AI settings that
+/// remain read its default model and commit message instructions.
+#[gpui::test]
+async fn old_settings_file_loads_with_no_problem_and_keeps_its_ai_settings(
+    cx: &mut TestAppContext,
+) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        let result = cx.update_global(|store: &mut SettingsStore, cx| {
+            store.set_user_settings(OLD_SETTINGS, cx)
+        });
+        assert_eq!(result.parse_status, ParseStatus::Success);
+        // No migration runs on the old file, so the app shows no "settings can be migrated" banner.
+        assert_eq!(result.migration_status, MigrationStatus::NotNeeded);
+
+        let schema = SettingsStore::json_schema(&settings::SettingsJsonSchemaParams {
+            language_names: &[],
+            font_names: &[],
+            theme_names: &[],
+            lsp_adapter_names: &[],
+            action_names: &[],
+            action_documentation: &Default::default(),
+            deprecations: &Default::default(),
+            deprecation_messages: &Default::default(),
+        });
+        assert_eq!(
+            bongos_settings_model::problems(OLD_SETTINGS, &schema),
+            Vec::new()
+        );
+        settings::validate_user_settings_text(OLD_SETTINGS).expect("the old settings validate");
+
+        let ai = ai_settings::AiSettings::get_global(cx);
+        let default_model = ai.default_model.as_ref().expect("a default model");
+        assert_eq!(default_model.provider.0, "anthropic");
+        assert_eq!(default_model.model, "claude-sonnet-4");
+        assert_eq!(
+            ai.commit_message_instructions.as_deref(),
+            Some("Write the subject in the imperative mood.")
+        );
+        assert_eq!(
+            ai.commit_message_model
+                .as_ref()
+                .map(|model| model.model.as_str()),
+            Some("claude-haiku-4")
+        );
+        assert!(ai.enabled);
     });
 }
 

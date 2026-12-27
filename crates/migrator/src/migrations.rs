@@ -197,19 +197,7 @@ pub(crate) mod m_2025_05_08 {
     pub(crate) use settings::SETTINGS_PATTERNS;
 }
 
-pub(crate) mod m_2025_06_16 {
-    mod settings;
-
-    pub(crate) use settings::SETTINGS_PATTERNS;
-}
-
 pub(crate) mod m_2025_06_25 {
-    mod settings;
-
-    pub(crate) use settings::SETTINGS_PATTERNS;
-}
-
-pub(crate) mod m_2025_06_27 {
     mod settings;
 
     pub(crate) use settings::SETTINGS_PATTERNS;
@@ -231,12 +219,6 @@ pub(crate) mod m_2025_10_02 {
     mod settings;
 
     pub(crate) use settings::remove_formatters_on_save;
-}
-
-pub(crate) mod m_2025_10_03 {
-    mod settings;
-
-    pub(crate) use settings::SETTINGS_PATTERNS;
 }
 
 pub(crate) mod m_2025_10_16 {
@@ -261,18 +243,6 @@ pub(crate) mod m_2025_11_12 {
     mod settings;
 
     pub(crate) use settings::SETTINGS_PATTERNS;
-}
-
-pub(crate) mod m_2025_11_20 {
-    mod settings;
-
-    pub(crate) use settings::SETTINGS_PATTERNS;
-}
-
-pub(crate) mod m_2025_11_25 {
-    mod settings;
-
-    pub(crate) use settings::remove_context_server_source;
 }
 
 pub(crate) mod m_2025_12_01 {
@@ -311,18 +281,6 @@ pub(crate) mod m_2026_02_03 {
     pub(crate) use settings::migrate_experimental_sweep_mercury;
 }
 
-pub(crate) mod m_2026_02_04 {
-    mod settings;
-
-    pub(crate) use settings::migrate_tool_permission_defaults;
-}
-
-pub(crate) mod m_2026_02_25 {
-    mod settings;
-
-    pub(crate) use settings::migrate_builtin_agent_servers_to_registry;
-}
-
 pub(crate) mod m_2026_03_16 {
     mod settings;
 
@@ -335,22 +293,10 @@ pub(crate) mod m_2026_03_23 {
     pub(crate) use keymap::KEYMAP_PATTERNS;
 }
 
-pub(crate) mod m_2026_03_30 {
-    mod settings;
-
-    pub(crate) use settings::make_play_sound_when_agent_done_an_enum;
-}
-
 pub(crate) mod m_2026_04_01 {
     mod settings;
 
     pub(crate) use settings::restructure_profiles_with_settings_key;
-}
-
-pub(crate) mod m_2026_04_10 {
-    mod settings;
-
-    pub(crate) use settings::rename_web_search_to_search_web;
 }
 
 pub(crate) mod m_2026_04_17 {

@@ -1633,6 +1633,7 @@ dependencies = [
  "bongos_server_model",
  "bongos_settings_editor",
  "bongos_settings_import",
+ "bongos_settings_model",
  "bongos_setup",
  "bongos_shell_env",
  "bongos_shell_env_ui",
