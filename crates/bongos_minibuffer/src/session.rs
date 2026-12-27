@@ -12,10 +12,10 @@ use std::sync::Arc;
 
 use bongos_minibuffer_model::Cancel;
 use futures::channel::mpsc;
-use gpui::{Action, App, Context, KeyContext, SharedString, WeakEntity, Window};
+use gpui::{Action, AnyElement, App, Context, KeyContext, SharedString, WeakEntity, Window};
 use ui::IconName;
 use util::ResultExt as _;
-use workspace::{PromptPlacement, Workspace};
+use workspace::{MinibufferStyle, PromptPlacement, Workspace};
 
 use crate::history_store::HistoryStore;
 use crate::session_view::SessionView;
@@ -196,7 +196,12 @@ pub struct Session {
     on_confirm: Option<ConfirmHandler>,
     on_cancel: Option<CancelHandler>,
     placement: PromptPlacement,
+    style: Option<MinibufferStyle>,
+    dialog_controls: Option<DialogControls>,
 }
+
+/// Builds the controls a dialog draws between its input row and its list.
+pub(crate) type DialogControls = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
 
 impl Session {
     /// A completing read asked by `host`, which is the name it is routed by (listed in
@@ -229,7 +234,26 @@ impl Session {
             on_confirm: None,
             on_cancel: None,
             placement: PromptPlacement::Picker,
+            style: None,
+            dialog_controls: None,
         }
+    }
+
+    /// Opens the session in `style` whatever `minibuffer.style` says; fixed when it opens. An
+    /// unrouted name stays the plain centered modal.
+    pub fn style(mut self, style: MinibufferStyle) -> Self {
+        self.style = Some(style);
+        self
+    }
+
+    /// Controls the dialog draws between the input row and the list, rebuilt on every render. The
+    /// strip does not draw them.
+    pub fn dialog_controls(
+        mut self,
+        controls: Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>,
+    ) -> Self {
+        self.dialog_controls = Some(controls);
+        self
     }
 
     /// Marks the session as a short question answered in place rather than a picker.
@@ -461,6 +485,8 @@ pub(crate) struct Core {
     on_confirm: RefCell<Option<ConfirmHandler>>,
     on_cancel: RefCell<Option<CancelHandler>>,
     pub(crate) placement: PromptPlacement,
+    pub(crate) style: Option<MinibufferStyle>,
+    pub(crate) dialog_controls: Option<DialogControls>,
 }
 
 impl Core {
@@ -708,6 +734,8 @@ pub fn open(
         on_confirm,
         on_cancel,
         placement,
+        style,
+        dialog_controls,
     } = session;
     let core = Rc::new(Core {
         host,
@@ -736,6 +764,8 @@ pub fn open(
         on_confirm: RefCell::new(on_confirm),
         on_cancel: RefCell::new(on_cancel),
         placement,
+        style,
+        dialog_controls,
     });
 
     // `toggle_modal` alone would close a modal of the same type instead of replacing it.

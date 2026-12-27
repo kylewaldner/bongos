@@ -1,4 +1,5 @@
-use settings::{RegisterSetting, Settings, SettingsContent};
+use settings::{QuickStyleContent, RegisterSetting, Settings, SettingsContent};
+use workspace::MinibufferStyle;
 
 /// The `navigation` settings.
 #[derive(Clone, Debug, PartialEq, RegisterSetting)]
@@ -22,6 +23,31 @@ impl Settings for NavigationSettings {
             preview_max_file_size: navigation
                 .preview_max_file_size
                 .expect("default.json defines `navigation.preview_max_file_size`"),
+        }
+    }
+}
+
+/// The `project_search` settings.
+#[derive(Clone, Debug, PartialEq, RegisterSetting)]
+pub struct ProjectSearchQuickSettings {
+    /// Where quick project search opens, read when a search opens.
+    pub quick_style: MinibufferStyle,
+}
+
+impl Settings for ProjectSearchQuickSettings {
+    fn from_settings(content: &SettingsContent) -> Self {
+        let search = content
+            .project_search
+            .clone()
+            .expect("default.json defines `project_search`");
+        Self {
+            quick_style: match search
+                .quick_style
+                .expect("default.json defines `project_search.quick_style`")
+            {
+                QuickStyleContent::Modal => MinibufferStyle::Modal,
+                QuickStyleContent::Minibuffer => MinibufferStyle::Minibuffer,
+            },
         }
     }
 }

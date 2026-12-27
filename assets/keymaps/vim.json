@@ -21,6 +21,13 @@
       "right": "vim::Right",
       "l": "vim::Right",
       "space": "vim::WrappingRight",
+      "space b l": "buffer_list::Open", // list-buffers
+      "space s p p": "project_search::Quick", // quick project search
+      "space s p r": "project_search::QuickRegex",
+      "space s p c": "project_search::QuickCaseSensitive",
+      "space s p w": "project_search::QuickWholeWord",
+      "space s p i": "project_search::QuickInclude",
+      "space s p x": "project_search::QuickExclude",
       "end": "vim::EndOfLine",
       "$": "vim::EndOfLine",
       "^": "vim::FirstNonWhitespace",
@@ -530,7 +537,7 @@
       "space w d": "pane::SplitDown", // not a helix default
 
       // Space mode
-      "space b": "tab_switcher::ToggleAll",
+      "space b b": "navigation::SwitchBuffer",
       "space f": "file_finder::Toggle",
       "space k": "editor::Hover",
       "space s": "outline::Toggle",

@@ -391,6 +391,9 @@ async fn test_run_in_terminal_makes_a_terminal_buffer_while_buffers_are_enabled(
     executor: BackgroundExecutor,
     cx: &mut TestAppContext,
 ) {
+    // needed because the debugger launches a terminal which starts a background PTY;
+    // display-only terminals do not cover the debugger's run-in-terminal path
+    cx.executor().allow_parking();
     init_test(cx);
     cx.update(|cx| {
         bongos_buffers_core::init(cx);

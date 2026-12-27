@@ -11,7 +11,7 @@ use settings::SettingsStore;
 use workspace::{AppState, MultiWorkspace, Pane, Workspace, item::test::TestItem};
 use zed_actions::minibuffer;
 
-use crate::switcher::{HOST, candidates, start};
+use crate::switcher::{HOST, candidates, close_taking_input, start};
 
 async fn setup(cx: &mut TestAppContext) -> (Entity<Workspace>, VisualTestContext) {
     let params = cx.update(|cx| {
@@ -429,6 +429,32 @@ mod live {
                 .and_then(|value| value.downcast_ref::<LiveTarget>().map(|target| target.id))
         });
         assert_eq!(selected, Some(billing));
+    }
+
+    #[gpui::test]
+    async fn close_taking_input_returns_the_typed_text_and_closes(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = setup(cx).await;
+        let cx = &mut cx;
+        register(FakeKind::new("conf.txt", "m", ShowRule::Twice), cx);
+        let handle = open_switcher(&workspace, cx);
+        cx.update(|window, cx| handle.set_input("conf", window, cx));
+        cx.run_until_parked();
+
+        let taken = cx.update(|window, cx| close_taking_input(&workspace, window, cx));
+        cx.run_until_parked();
+
+        assert_eq!(taken.as_deref(), Some("conf"));
+        assert!(!handle.is_open());
+        let again = cx.update(|window, cx| close_taking_input(&workspace, window, cx));
+        assert_eq!(again, None);
+    }
+
+    #[gpui::test]
+    async fn close_taking_input_without_a_switcher_returns_none(cx: &mut TestAppContext) {
+        let (workspace, mut cx) = setup(cx).await;
+        let cx = &mut cx;
+        let taken = cx.update(|window, cx| close_taking_input(&workspace, window, cx));
+        assert_eq!(taken, None);
     }
 
     #[gpui::test]

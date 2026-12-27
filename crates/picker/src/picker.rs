@@ -300,6 +300,15 @@ pub trait PickerDelegate: Sized + 'static {
         None
     }
 
+    /// Controls the dialog draws between the input row and the list. The strip never draws them.
+    fn minibuffer_dialog_controls(
+        &self,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> Option<AnyElement> {
+        None
+    }
+
     /// A message the minibuffer carries beside the input. The host that draws the picker draws
     /// it; the parts only carry it.
     fn minibuffer_status(&self, _cx: &App) -> Option<SharedString> {
@@ -1284,13 +1293,13 @@ impl<D: PickerDelegate> Picker<D> {
             }))
             // As of this writing, GPUI intercepts `ctrl-[mouse-event]`s on macOS
             // and produces right mouse button events. This matches platforms norms
-            // but means that UIs which depend on holding ctrl down (such as the tab
-            // switcher) can't be clicked on. Hence, this handler.
+            // but means that UIs which depend on holding ctrl down (such as a
+            // buffer switcher) can't be clicked on. Hence, this handler.
             .on_mouse_up(
                 MouseButton::Right,
                 cx.listener(move |this, event: &MouseUpEvent, window, cx| {
                     // We specifically want to use the platform key here, as
-                    // ctrl will already be held down for the tab switcher.
+                    // ctrl will already be held down for such UIs.
                     this.handle_click(ix, event.modifiers.platform, window, cx)
                 }),
             )

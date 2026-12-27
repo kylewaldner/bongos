@@ -61,6 +61,12 @@ pub trait ModalView: ManagedView {
     fn dialog_title(&self) -> Option<SharedString> {
         None
     }
+
+    /// The style this prompt opens in, in place of the `minibuffer.style` setting; `None` follows
+    /// the setting. Fixed at open: changing the setting later does not move an open prompt.
+    fn minibuffer_style(&self) -> Option<MinibufferStyle> {
+        None
+    }
 }
 
 /// The size of a prompt's dialog.
@@ -124,10 +130,22 @@ pub fn host_for(
 
 /// [`host_for`] with the style from the [`MinibufferRouting`] global and whether `name` is routed.
 pub fn minibuffer_host(name: &str, placement: PromptPlacement, cx: &App) -> Option<MinibufferHost> {
-    let style = cx
-        .try_global::<MinibufferRouting>()
-        .map(|routing| routing.style())
-        .unwrap_or_default();
+    minibuffer_host_styled(name, placement, None, cx)
+}
+
+/// [`minibuffer_host`] with `style` in place of the setting when it is `Some`. An unrouted name
+/// is not hosted by the minibuffer whatever the style.
+pub fn minibuffer_host_styled(
+    name: &str,
+    placement: PromptPlacement,
+    style: Option<MinibufferStyle>,
+    cx: &App,
+) -> Option<MinibufferHost> {
+    let style = style.unwrap_or_else(|| {
+        cx.try_global::<MinibufferRouting>()
+            .map(|routing| routing.style())
+            .unwrap_or_default()
+    });
     host_for(style, placement, routes_to_minibuffer(name, cx))
 }
 
@@ -319,9 +337,9 @@ enum Placement {
 impl Placement {
     /// Where `view` opens now, from its [`ModalView::minibuffer_name`] and placement.
     fn for_modal<V: ModalView>(view: &V, cx: &App) -> Self {
-        let host = view
-            .minibuffer_name()
-            .and_then(|name| minibuffer_host(name, view.prompt_placement(), cx));
+        let host = view.minibuffer_name().and_then(|name| {
+            minibuffer_host_styled(name, view.prompt_placement(), view.minibuffer_style(), cx)
+        });
         match host {
             None => Placement::Centered,
             Some(MinibufferHost::Strip) => Placement::Bottom,

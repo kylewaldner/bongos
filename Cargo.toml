@@ -161,7 +161,6 @@ members = [
     "crates/svg_preview",
     "crates/system_specs",
     "crates/syntax_theme",
-    "crates/tab_switcher",
     "crates/task",
     "crates/tasks_ui",
     "crates/telemetry",
@@ -197,6 +196,8 @@ members = [
     "crates/bongos_avy_model",
     "crates/bongos_buffers",
     "crates/bongos_buffers_core",
+    "crates/bongos_buffer_list",
+    "crates/bongos_buffer_list_model",
     "crates/bongos_buffers_model",
     "crates/bongos_builder",
     "crates/bongos_builder_model",
@@ -513,7 +514,6 @@ sum_tree = { path = "crates/sum_tree" }
 codestral = { path = "crates/codestral" }
 system_specs = { path = "crates/system_specs" }
 syntax_theme = { path = "crates/syntax_theme" }
-tab_switcher = { path = "crates/tab_switcher" }
 task = { path = "crates/task" }
 tasks_ui = { path = "crates/tasks_ui" }
 telemetry = { path = "crates/telemetry" }
@@ -551,6 +551,8 @@ bongos_avy = { path = "crates/bongos_avy" }
 bongos_avy_model = { path = "crates/bongos_avy_model" }
 bongos_buffers = { path = "crates/bongos_buffers" }
 bongos_buffers_core = { path = "crates/bongos_buffers_core" }
+bongos_buffer_list = { path = "crates/bongos_buffer_list" }
+bongos_buffer_list_model = { path = "crates/bongos_buffer_list_model" }
 bongos_buffers_model = { path = "crates/bongos_buffers_model" }
 bongos_builder = { path = "crates/bongos_builder" }
 bongos_builder_model = { path = "crates/bongos_builder_model" }
