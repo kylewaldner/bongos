@@ -3283,6 +3283,28 @@ Keys inside the pickers:
 - `navigation.include_recent_closed` (true): the switcher also lists recently closed files.
 - `navigation.preview_max_file_size` (2097152 bytes): the largest file the preview pane shows.
 
+## Quick project search
+
+M-? searches the whole project as you type, as `project-find-regexp` does in Emacs. Matches list as
+`path:line text` with a preview of the selected one; RET opens it. It is on by default.
+
+- **Style.** `project_search.quick_style` is `modal` (the default, a centered modal with a preview
+  pane) or `minibuffer` (the matches rise above the strip at the bottom of the window).
+- **Modes.** A prefix argument sets modes on the opened search: `C-u M-?` regex, `C-u C-u M-?` case
+  sensitive, `C-u C-u C-u M-?` both. In the open search, M-r, M-c and M-w switch regex, case
+  sensitivity and whole word mode, M-i and M-e ask for an include and an exclude pattern (globs
+  relative to the project root, for example `*.kt` and `**/notes/**`), and M-d limits it to a
+  directory.
+- **Keys.** Under the Emacs base keymap, alt-s p r, c, w, i and x open it with regex, case
+  sensitivity, whole word mode, an include pattern and an exclude pattern. Under vim, `space s p p`
+  opens it and `space s p r|c|w|i|x` do the same. Under VSCode, `ctrl-k ctrl-f` opens it and
+  `ctrl-k ctrl-shift-r|c|w|i|x` do the same.
+- **To a buffer.** C-c C-b hands the session over to a project search buffer with the same results,
+  without searching again.
+
+`minibuffer.enabled_for` routes the prompts with the names `project_search_quick`,
+`project_search_pattern` and `project_search_directory`.
+
 ## Symbol jump and goto stack
 
 M-n and M-p jump between the occurrences of the symbol at the cursor, as `symbol-overlay` does in
@@ -3327,7 +3349,7 @@ it was when the prompt ends. The list rises above the status bar, and the strip 
 match count, the prompt, your input and the key hints.
 
 `minibuffer.enabled_for` names the prompts that use the strip. Its default is
-`["command_palette", "file_finder", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "search_buffer_lines", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path", "project_open", "projects_list_filter", "buffer_list_filter", "buffer_list_choose"]`. Remove a name
+`["command_palette", "file_finder", "work", "messages", "key_hint", "goto_line", "zap", "isearch", "kill_ring", "query_replace", "set_keybindings", "outline", "project_symbols", "xref_history", "string_rectangle", "language_extensions", "switch_buffer", "go_to_file", "search_buffer_lines", "project_search_quick", "project_search_pattern", "project_search_directory", "markdown_block", "set_style", "scratch_sort", "scratch_delete", "scratch_rename", "scratch_buffer_name", "scratch_write_file", "scratch_save_where", "scratch_save_name", "scratch_save_project", "scratch_overwrite", "notes_list", "notes_title", "notes_url", "notes_scope", "notes_default", "notes_delete", "docs_home_kind", "docs_home_path", "docs_home_root", "notion_pull", "notion_push", "notion_confirm", "notion_new_page", "setup_repository_path", "project_open", "projects_list_filter", "buffer_list_filter", "buffer_list_choose"]`. Remove a name
 to bring that prompt back as a centered modal, for example:
 
 ```json

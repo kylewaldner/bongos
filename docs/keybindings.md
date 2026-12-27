@@ -470,6 +470,12 @@ These commands have their own keys in each profile's keymap, not derived from th
 | --- | --- | --- | --- |
 | `buffer_list::Open` (in `Workspace`) | `ctrl-x ctrl-b` / `ctrl-x ctrl-b` | `space b l` / `space b l` | `ctrl-k ctrl-b` / `cmd-k cmd-b` |
 | `buffer_list::OpenFromSwitcher` (in `NavSwitcher > Editor`) | `ctrl-c ctrl-b` / `ctrl-c ctrl-b` | `ctrl-c ctrl-b` / `ctrl-c ctrl-b` | `ctrl-c ctrl-b` / `ctrl-c ctrl-b` |
+| `project_search::Quick` (in `Workspace`) | `alt-?` / `alt-?` | `space s p p` / `space s p p` | `ctrl-k ctrl-f` / `cmd-k cmd-f` |
+| `project_search::QuickRegex` (in `Editor`) | `alt-s p r` / `alt-s p r` | `space s p r` / `space s p r` | `ctrl-k ctrl-shift-r` / `cmd-k cmd-shift-r` |
+| `project_search::QuickCaseSensitive` (in `Editor`) | `alt-s p c` / `alt-s p c` | `space s p c` / `space s p c` | `ctrl-k ctrl-shift-c` / `cmd-k cmd-shift-c` |
+| `project_search::QuickWholeWord` (in `Editor`) | `alt-s p w` / `alt-s p w` | `space s p w` / `space s p w` | `ctrl-k ctrl-shift-w` / `cmd-k cmd-shift-w` |
+| `project_search::QuickInclude` (in `Editor`) | `alt-s p i` / `alt-s p i` | `space s p i` / `space s p i` | `ctrl-k ctrl-shift-i` / `cmd-k cmd-shift-i` |
+| `project_search::QuickExclude` (in `Editor`) | `alt-s p x` / `alt-s p x` | `space s p x` / `space s p x` | `ctrl-k ctrl-shift-x` / `cmd-k cmd-shift-x` |
 
 ## Profile rules
 
