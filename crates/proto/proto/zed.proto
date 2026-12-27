@@ -432,8 +432,6 @@ message Envelope {
 
     FindSearchCandidatesChunk find_search_candidates_chunk = 409;
     FindSearchCandidatesCancelled find_search_candidates_cancelled = 410;
-    GetContextServerCommand get_context_server_command = 411;
-    ContextServerCommand context_server_command = 412;
 
     AllocateWorktreeId allocate_worktree_id = 413;
     AllocateWorktreeIdResponse allocate_worktree_id_response = 414;
@@ -507,6 +505,7 @@ message Envelope {
   reserved 280 to 281;
   reserved 332 to 333;
   reserved 394 to 396;
+  reserved 411 to 412;
   reserved 429 to 430;
   reserved 211 to 216, 232 to 233;
   reserved 397 to 398;

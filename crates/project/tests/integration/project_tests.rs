@@ -2,7 +2,6 @@
 
 mod bookmark_store;
 mod color_extractor;
-mod context_server_store;
 mod debugger;
 mod environment;
 mod fundamental_tests;
