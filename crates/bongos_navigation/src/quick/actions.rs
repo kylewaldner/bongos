@@ -10,7 +10,7 @@ use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, Context, Window, actions};
 use workspace::Workspace;
 
-use crate::quick::{modes, patterns, replace, session, to_buffer};
+use crate::quick::{modes, patterns, replace, to_buffer};
 use crate::registry;
 
 actions!(
@@ -141,7 +141,7 @@ pub fn init(cx: &mut App) {
             )*};
         }
         route! {
-            Quick => session::open,
+            Quick => modes::open,
             QuickRegex => modes::regex,
             QuickCaseSensitive => modes::case_sensitive,
             QuickWholeWord => modes::whole_word,
