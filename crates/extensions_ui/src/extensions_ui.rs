@@ -194,6 +194,39 @@ fn shows_uninstall(record: Option<&InstallRecord>) -> bool {
     record.is_none()
 }
 
+/// One action button on an installed extension's card.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CardButton {
+    Rebuild,
+    Git(GitInstallButton),
+    Uninstall,
+}
+
+impl CardButton {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Rebuild => "Rebuild",
+            Self::Git(button) => button.label(),
+            Self::Uninstall => "Uninstall",
+        }
+    }
+}
+
+/// The card's action buttons in display order. The card renders exactly this list.
+fn card_buttons(is_dev: bool, record: Option<&InstallRecord>) -> Vec<CardButton> {
+    let mut buttons = Vec::new();
+    if shows_dev_rebuild(is_dev, record) {
+        buttons.push(CardButton::Rebuild);
+    }
+    if let Some(record) = record {
+        buttons.extend(git_install_buttons(record).into_iter().map(CardButton::Git));
+    }
+    if shows_uninstall(record) {
+        buttons.push(CardButton::Uninstall);
+    }
+    buttons
+}
+
 fn git_install_buttons(record: &InstallRecord) -> Vec<GitInstallButton> {
     let mut buttons = vec![GitInstallButton::Update];
     if record.listed {
@@ -510,76 +543,59 @@ impl ExtensionsPage {
                             ),
                     )
                     .child(
-                        h_flex()
-                            .gap_1()
-                            .justify_between()
-                            .when(shows_dev_rebuild(is_dev, record.as_ref()), |this| {
-                                this.child(
-                                    Button::new(
-                                        SharedString::from(format!("rebuild-{}", extension.id)),
-                                        "Rebuild",
-                                    )
-                                    .color(Color::Accent)
-                                    .disabled(busy)
-                                    .on_click({
-                                        let extension_id = extension.id.clone();
-                                        move |_, _, cx| {
+                        h_flex().gap_1().justify_between().children(
+                            card_buttons(is_dev, record.as_ref())
+                                .into_iter()
+                                .map(|button| {
+                                    let extension_id = extension.id.clone();
+                                    match button {
+                                        CardButton::Rebuild => Button::new(
+                                            SharedString::from(format!("rebuild-{}", extension.id)),
+                                            button.label(),
+                                        )
+                                        .color(Color::Accent)
+                                        .disabled(busy)
+                                        .on_click(move |_, _, cx| {
                                             ExtensionStore::global(cx).update(cx, |store, cx| {
                                                 store
                                                     .rebuild_dev_extension(extension_id.clone(), cx)
                                             });
-                                        }
-                                    }),
-                                )
-                            })
-                            .children(
-                                record
-                                    .as_ref()
-                                    .map(git_install_buttons)
-                                    .unwrap_or_default()
-                                    .into_iter()
-                                    .map(|button| {
-                                        Button::new(
+                                        }),
+                                        CardButton::Git(git) => Button::new(
                                             SharedString::from(format!(
                                                 "git-{}-{}",
-                                                button.key(),
+                                                git.key(),
                                                 extension.id
                                             )),
                                             button.label(),
                                         )
                                         .color(Color::Accent)
                                         .disabled(busy)
-                                        .on_click({
-                                            let extension_id = extension.id.clone();
-                                            move |_, window, cx| {
-                                                window.dispatch_action(
-                                                    button.action(extension_id.as_ref()),
-                                                    cx,
-                                                );
-                                            }
-                                        })
-                                    }),
-                            )
-                            .when(shows_uninstall(record.as_ref()), |this| {
-                                this.child(
-                                    Button::new(
-                                        SharedString::from(format!("uninstall-{}", extension.id)),
-                                        "Uninstall",
-                                    )
-                                    .color(Color::Accent)
-                                    .disabled(busy)
-                                    .on_click({
-                                        let extension_id = extension.id.clone();
-                                        move |_, _, cx| {
+                                        .on_click(move |_, window, cx| {
+                                            window.dispatch_action(
+                                                git.action(extension_id.as_ref()),
+                                                cx,
+                                            );
+                                        }),
+                                        CardButton::Uninstall => Button::new(
+                                            SharedString::from(format!(
+                                                "uninstall-{}",
+                                                extension.id
+                                            )),
+                                            button.label(),
+                                        )
+                                        .color(Color::Accent)
+                                        .disabled(busy)
+                                        .on_click(move |_, _, cx| {
                                             ExtensionStore::global(cx).update(cx, |store, cx| {
                                                 store
                                                     .uninstall_extension(extension_id.clone(), cx)
                                                     .detach_and_log_err(cx);
                                             });
-                                        }
-                                    }),
-                                )
-                            }),
+                                        }),
+                                    }
+                                }),
+                        ),
                     ),
             )
             .child(
@@ -1145,13 +1161,10 @@ mod tests {
             .insert("legacy".into(), extension::ContextServerManifestEntry {});
         assert!(!manifest.context_servers.is_empty());
 
-        let mut labels = Vec::new();
-        if shows_dev_rebuild(true, None) {
-            labels.push("Rebuild");
-        }
-        if shows_uninstall(None) {
-            labels.push("Uninstall");
-        }
+        let labels: Vec<_> = card_buttons(true, None)
+            .into_iter()
+            .map(CardButton::label)
+            .collect();
         assert_eq!(labels, vec!["Rebuild", "Uninstall"]);
         assert!(!labels.contains(&"Configure"));
     }

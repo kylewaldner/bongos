@@ -1307,7 +1307,7 @@ requires_argument = false
 "#;
 
 #[gpui::test]
-async fn test_manifest_with_context_servers_still_loads(cx: &mut TestAppContext) {
+async fn test_manifest_with_context_servers_parses_and_is_installed(cx: &mut TestAppContext) {
     let tree = TempTree::new(json!({
         "installed": {},
         "cache": {},
