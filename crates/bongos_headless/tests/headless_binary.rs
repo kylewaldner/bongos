@@ -31,19 +31,36 @@ struct Ran {
 
 /// Runs the executable with `args`, its home in `home` and nothing of this process's data
 /// directory, and waits for it to exit.
+fn run(args: &[&str], home: &Path) -> Ran {
+    run_with(args, home, &[])
+}
+
+/// [`run`] with the extra environment variables `env`, set after the home's.
+fn run_with(args: &[&str], home: &Path, env: &[(&str, &Path)]) -> Ran {
+    run_in(args, home, env, None)
+}
+
 #[allow(
     clippy::disallowed_methods,
     reason = "a plain test thread runs the executable; there is no async executor to block"
 )]
-fn run(args: &[&str], home: &Path) -> Ran {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_bongos-headless"))
+fn run_in(args: &[&str], home: &Path, env: &[(&str, &Path)], cwd: Option<&Path>) -> Ran {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_bongos-headless"));
+    command
         .args(args)
         .env("HOME", home)
         .env("XDG_CONFIG_HOME", home.join(".config"))
         .env("XDG_DATA_HOME", home.join(".local/share"))
         .env("XDG_STATE_HOME", home.join(".local/state"))
         .env("XDG_CACHE_HOME", home.join(".cache"))
-        .env_remove("BONGOS_DATA_DIR")
+        .env_remove("BONGOS_DATA_DIR");
+    if let Some(cwd) = cwd {
+        command.current_dir(cwd);
+    }
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -189,4 +206,354 @@ fn headless_sandbox_bridge_is_the_sandbox_launcher() {
         "{}",
         ran.stderr
     );
+}
+
+const PROJECT: &str = "schema = 1\nid = \"project-1\"\ntitle = \"Invoicing\"\n";
+
+const LANE_TABLE: &str = "schema = 1\n\n[[kind]]\nname = \"build\"\ncount = 2\n\
+                          rules = [\"implement\"]\n\n[rules.implement]\nworkflow = \"implement\"\n";
+
+const IMPLEMENT: &str = "schema = 1\nname = \"implement\"\nstart = \"work\"\n\n[nodes.work]\n\
+                         kind = \"agent\"\nprompt = \"work.md\"\nroutes = [{ to = \"done\" }]\n\n\
+                         [ends.done]\nkind = \"success\"\n";
+
+fn task(id: &str) -> String {
+    format!(
+        "schema = 1\nid = \"{id}\"\ngoal = \"{id}\"\nkind = \"other\"\n\
+         created = 2026-01-01T10:00:00Z\n"
+    )
+}
+
+/// The problem the problem fixture adds: a file `definitions/` does not know.
+const STRAY_LINE: &str =
+    "definitions/stray/file.md: schema: not a known file or folder of definitions/";
+
+/// A checkout in `root`: a `.git` folder and a `definitions/` folder every rule accepts, with a
+/// stray file when `problem`.
+fn write_checkout(root: &Path, problem: bool) {
+    let mut files = vec![
+        (".git/HEAD", "ref: refs/heads/main\n".to_string()),
+        (".git/config", "[core]\n\tbare = false\n".to_string()),
+        (
+            ".git/refs/heads/main",
+            "0123456789abcdef0123456789abcdef01234567\n".to_string(),
+        ),
+        ("README.md", "A project.\n".to_string()),
+        ("definitions/project.toml", PROJECT.to_string()),
+        ("definitions/task.toml", task("g1")),
+        ("definitions/tasks/build/task.toml", task("l1")),
+        ("definitions/lanes/lanes.toml", LANE_TABLE.to_string()),
+        (
+            "definitions/workflows/implement/workflow.toml",
+            IMPLEMENT.to_string(),
+        ),
+        (
+            "definitions/workflows/implement/work.md",
+            "Read the plan.\n".to_string(),
+        ),
+    ];
+    if problem {
+        files.push(("definitions/stray/file.md", "x\n".to_string()));
+    }
+    for (path, text) in files {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().expect("a parent")).expect("the folder");
+        std::fs::write(path, text).expect("the file");
+    }
+}
+
+/// Every entry under `root` by relative path: a file's bytes, a folder as `None`, a link's target.
+fn snapshot(root: &Path) -> std::collections::BTreeMap<String, Option<Vec<u8>>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).expect("a readable folder") {
+            let path = entry.expect("an entry").path();
+            let key = path
+                .strip_prefix(root)
+                .expect("under the root")
+                .to_string_lossy()
+                .into_owned();
+            let kind = std::fs::symlink_metadata(&path)
+                .expect("metadata")
+                .file_type();
+            if kind.is_symlink() {
+                let target = std::fs::read_link(&path).expect("a link");
+                out.insert(
+                    key,
+                    Some(target.to_string_lossy().into_owned().into_bytes()),
+                );
+            } else if kind.is_dir() {
+                out.insert(key, None);
+                pending.push(path);
+            } else {
+                out.insert(key, Some(std::fs::read(&path).expect("a readable file")));
+            }
+        }
+    }
+    out
+}
+
+/// A home, a `TMPDIR` and a checkout, each a unique folder of its own.
+struct CheckDirs {
+    home: tempfile::TempDir,
+    tmp: tempfile::TempDir,
+    checkout: tempfile::TempDir,
+}
+
+impl CheckDirs {
+    fn new(problem: bool) -> Self {
+        let dirs = Self {
+            home: tempfile::tempdir().expect("a temporary home"),
+            tmp: tempfile::tempdir().expect("a temporary TMPDIR"),
+            checkout: tempfile::tempdir().expect("a temporary checkout"),
+        };
+        write_checkout(dirs.checkout.path(), problem);
+        dirs
+    }
+
+    fn checkout(&self) -> &str {
+        self.checkout
+            .path()
+            .to_str()
+            .expect("a UTF-8 temporary path")
+    }
+
+    /// `project check <checkout> <flags>` with this `TMPDIR`.
+    fn check(&self, flags: &[&str]) -> Ran {
+        let mut args = vec!["project", "check", self.checkout()];
+        args.extend_from_slice(flags);
+        run_with(&args, self.home.path(), &[("TMPDIR", self.tmp.path())])
+    }
+
+    fn tmp_is_empty(&self) -> bool {
+        std::fs::read_dir(self.tmp.path())
+            .expect("the TMPDIR")
+            .next()
+            .is_none()
+    }
+}
+
+#[test]
+fn project_check_exit_codes_say_clean_problems_or_cannot_check() {
+    let clean = CheckDirs::new(false);
+    let ran = clean.check(&[]);
+    assert_eq!(ran.status.code(), Some(0), "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stdout.ends_with("definitions are clean\n"),
+        "{}",
+        ran.stdout
+    );
+    assert_eq!(ran.stderr, "");
+
+    let problem = CheckDirs::new(true);
+    let ran = problem.check(&[]);
+    assert_eq!(ran.status.code(), Some(1), "{}{}", ran.stdout, ran.stderr);
+    assert!(
+        ran.stdout.contains(&format!("{STRAY_LINE}\n")),
+        "{}",
+        ran.stdout
+    );
+    assert!(
+        ran.stdout
+            .ends_with("1 problems (definitions 1, machine 0, hosted offline 0)\n"),
+        "{}",
+        ran.stdout
+    );
+
+    let missing = clean.checkout.path().join("no-such-checkout");
+    let missing = missing.to_str().expect("a UTF-8 temporary path");
+    let ran = run_with(
+        &["project", "check", missing],
+        clean.home.path(),
+        &[("TMPDIR", clean.tmp.path())],
+    );
+    assert_eq!(ran.status.code(), Some(2), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "");
+    assert!(
+        ran.stderr.contains("not an existing folder"),
+        "{}",
+        ran.stderr
+    );
+
+    let ran = run_with(
+        &["project", "check", "--frobnicate"],
+        clean.home.path(),
+        &[("TMPDIR", clean.tmp.path())],
+    );
+    assert_eq!(ran.status.code(), Some(2), "{}", ran.stderr);
+    assert!(clean.tmp_is_empty());
+}
+
+#[test]
+fn project_check_json_lists_the_problems_of_the_text() {
+    let dirs = CheckDirs::new(true);
+    let text = dirs.check(&[]);
+    let json = dirs.check(&["--json"]);
+    assert_eq!(json.status.code(), Some(1), "{}", json.stderr);
+    let document: serde_json::Value =
+        serde_json::from_str(&json.stdout).expect("one JSON document");
+    assert_eq!(document["schema"], "definitions-check 1");
+    assert_eq!(document["clean"], false);
+    let problems = document["problems"].as_array().expect("a problem list");
+    let lines: Vec<String> = problems
+        .iter()
+        .map(|problem| {
+            let file = problem["file"].as_str().expect("a file");
+            let rule = problem["rule"].as_str().expect("a rule");
+            let message = problem["message"].as_str().expect("a message");
+            match problem["line"].as_u64() {
+                Some(line) => format!("{file}:{line}: {rule}: {message}"),
+                None => format!("{file}: {rule}: {message}"),
+            }
+        })
+        .collect();
+    assert_eq!(lines, [STRAY_LINE]);
+    let text_lines: Vec<&str> = text
+        .stdout
+        .lines()
+        .filter(|line| line.starts_with("definitions/"))
+        .collect();
+    assert_eq!(text_lines, lines);
+    assert_eq!(document["counts"]["definitions"], 1);
+}
+
+#[test]
+fn project_check_leaves_the_checkout_unchanged() {
+    let dirs = CheckDirs::new(true);
+    let before = snapshot(dirs.checkout.path());
+    assert!(before.contains_key(".git/HEAD"));
+    for flags in [
+        &[][..],
+        &["--json"],
+        &["--machine"],
+        &["--json", "--machine"],
+    ] {
+        let ran = dirs.check(flags);
+        assert_eq!(ran.status.code(), Some(1), "{flags:?}: {}", ran.stderr);
+        assert_eq!(snapshot(dirs.checkout.path()), before, "{flags:?}");
+    }
+}
+
+#[test]
+fn project_check_removes_its_home_from_tmpdir() {
+    let dirs = CheckDirs::new(false);
+    for flags in [&[][..], &["--machine"]] {
+        let ran = dirs.check(flags);
+        assert_eq!(ran.status.code(), Some(0), "{flags:?}: {}", ran.stderr);
+        assert!(dirs.tmp_is_empty(), "{flags:?}");
+    }
+    // The home is made in TMPDIR: where it cannot be made, nothing is checked.
+    let missing = dirs.tmp.path().join("missing");
+    let ran = run_with(
+        &["project", "check", dirs.checkout()],
+        dirs.home.path(),
+        &[("TMPDIR", &missing)],
+    );
+    assert_eq!(ran.status.code(), Some(2), "{}", ran.stderr);
+    assert_eq!(ran.stdout, "");
+    assert!(ran.stderr.contains("temporary home"), "{}", ran.stderr);
+    assert!(dirs.tmp_is_empty());
+}
+
+#[test]
+fn project_check_ignores_a_broken_home() {
+    let dirs = CheckDirs::new(true);
+    let plain = dirs.check(&[]);
+    let broken = tempfile::tempdir().expect("a sentinel home");
+    let data = broken.path().join("data");
+    for settings in [
+        broken.path().join(".config/bongos/settings.json"),
+        broken
+            .path()
+            .join(".local/share/bongos/config/settings.json"),
+        data.join("config/settings.json"),
+    ] {
+        std::fs::create_dir_all(settings.parent().expect("a parent")).expect("the folder");
+        std::fs::write(
+            &settings,
+            "{ \"project_repository\": { \"text_file_limit_bytes\": 1 ",
+        )
+        .expect("a broken settings file");
+    }
+    let before = snapshot(broken.path());
+    let ran = run_with(
+        &["project", "check", dirs.checkout()],
+        broken.path(),
+        &[("TMPDIR", dirs.tmp.path()), ("BONGOS_DATA_DIR", &data)],
+    );
+    assert_eq!(ran.status.code(), plain.status.code(), "{}", ran.stderr);
+    assert_eq!(ran.stdout, plain.stdout);
+    assert_eq!(ran.stderr, plain.stderr);
+    assert_eq!(snapshot(broken.path()), before);
+    assert!(dirs.tmp_is_empty());
+}
+
+#[test]
+fn project_hand_over_still_reaches_the_lanes_words() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let ran = run(&["project", "hand-over"], home.path());
+    assert_ne!(ran.status.code(), Some(0), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("project check"), "{}", ran.stderr);
+    assert!(!ran.stderr.contains("unknown command"), "{}", ran.stderr);
+    assert!(ran.stderr.contains(HAND_OVER_REFUSAL), "{}", ran.stderr);
+}
+
+/// What the lanes' words say in a home with no project set up.
+const HAND_OVER_REFUSAL: &str = "no project is set up on this machine";
+
+#[test]
+fn project_check_runs_each_get_a_fresh_home_and_equal_reports() {
+    let dirs = CheckDirs::new(false);
+    std::fs::write(
+        dirs.home.path().join(".claude.json"),
+        r#"{ "mcpServers": { "docs": {} } }"#,
+    )
+    .expect("the agent configuration");
+    let before = snapshot(dirs.home.path());
+    let first = dirs.check(&["--json", "--machine"]);
+    assert!(dirs.tmp_is_empty());
+    let second = dirs.check(&["--json", "--machine"]);
+    assert!(dirs.tmp_is_empty());
+    assert_eq!(first.status.code(), Some(0), "{}", first.stderr);
+    assert_eq!(second.status.code(), first.status.code());
+    assert_eq!(second.stdout, first.stdout);
+    assert_eq!(snapshot(dirs.home.path()), before);
+    let document: serde_json::Value =
+        serde_json::from_str(&first.stdout).expect("one JSON document");
+    let ran = document["machine_checks"]["ran"]
+        .as_array()
+        .expect("the machine checks run");
+    for name in ["mcp-servers", "profile-layer", "protected-locations"] {
+        assert!(ran.iter().any(|ran| ran == name), "{name}: {ran:?}");
+    }
+}
+
+#[test]
+fn project_check_machine_reads_project_mcp_servers_for_a_relative_checkout() {
+    let dirs = CheckDirs::new(false);
+    let workflow = dirs
+        .checkout
+        .path()
+        .join("definitions/workflows/implement/workflow.toml");
+    let text = std::fs::read_to_string(&workflow).expect("the workflow");
+    let text = text.replace(
+        "kind = \"agent\"\n",
+        "kind = \"agent\"\nagent = \"claude\"\nallowed_tools = [\"mcp__projdocs__lookup\"]\n",
+    );
+    assert!(text.contains("projdocs"), "{text}");
+    std::fs::write(&workflow, text).expect("the workflow");
+    let canonical = std::fs::canonicalize(dirs.checkout.path()).expect("the checkout");
+    let key = canonical.to_str().expect("a UTF-8 path");
+    let config = serde_json::json!({ "projects": { key: { "mcpServers": { "projdocs": {} } } } });
+    std::fs::write(dirs.home.path().join(".claude.json"), config.to_string())
+        .expect("the agent configuration");
+    let ran = run_in(
+        &["project", "check", ".", "--machine"],
+        dirs.home.path(),
+        &[("TMPDIR", dirs.tmp.path())],
+        Some(dirs.checkout.path()),
+    );
+    assert_eq!(ran.status.code(), Some(0), "{}{}", ran.stdout, ran.stderr);
+    assert!(!ran.stdout.contains("projdocs"), "{}", ran.stdout);
 }

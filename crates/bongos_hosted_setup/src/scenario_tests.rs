@@ -308,6 +308,7 @@ impl Machine<'_> {
                 no_wait,
                 clock: &step,
                 read_record: &mut read,
+                rules: bongos_hosted::offline::RULES,
             };
             apply_plan_with(&request, Some(&mut verify))
         } else {

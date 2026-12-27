@@ -740,14 +740,21 @@ fn a_failed_rebalancer_run_gives_no_verdict_naming_the_run() {
 fn a_rebalancer_without_a_verify_node_fails_validation() {
     let mut definition = shipped();
     assert!(
-        crate::validate_hook::check_rebalancer(&definition, std::path::Path::new(".")).is_empty()
+        crate::validate_hook::check_rebalancer(
+            &definition,
+            &bongos_workflow_model::FsSource::new(".")
+        )
+        .is_empty()
     );
     definition.nodes.retain(|node| {
         node.use_node
             .as_ref()
             .is_none_or(|used| used.value != REBALANCE_VERIFY)
     });
-    let problems = crate::validate_hook::check_rebalancer(&definition, std::path::Path::new("."));
+    let problems = crate::validate_hook::check_rebalancer(
+        &definition,
+        &bongos_workflow_model::FsSource::new("."),
+    );
     assert_eq!(
         problems
             .iter()
@@ -757,6 +764,10 @@ fn a_rebalancer_without_a_verify_node_fails_validation() {
     );
     definition.name = "other".to_string();
     assert!(
-        crate::validate_hook::check_rebalancer(&definition, std::path::Path::new(".")).is_empty()
+        crate::validate_hook::check_rebalancer(
+            &definition,
+            &bongos_workflow_model::FsSource::new(".")
+        )
+        .is_empty()
     );
 }

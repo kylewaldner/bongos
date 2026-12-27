@@ -12,7 +12,7 @@ use std::sync::{Arc, LazyLock};
 use anyhow::Context as _;
 use bongos_project_repo::{
     CreateRequest, Git, GitError, LoadedProject, Location, ProjectRepo, ProjectRepositorySettings,
-    RepositoryLocations, StateEvent, StateHandle,
+    RepositoryLocations, StateEvent, StateHandle, definition_files_at,
 };
 use bongos_work_model::layout;
 use bongos_work_model::store::{Project, WorkTree};
@@ -20,7 +20,9 @@ use gpui::{App, AppContext as _, AsyncApp, Global, Task};
 use settings::Settings as _;
 use util::ResultExt as _;
 
-use crate::opening::{OpenedProject, ProjectOpener, ProjectOpening, open_as_writer};
+use crate::opening::{
+    OpenCheck, OpenedProject, ProjectOpenCheck, ProjectOpener, ProjectOpening, open_as_writer,
+};
 use crate::project_repos::{open_repos, register_project_repo_following, serve_now};
 use crate::projects_engine::{create_request, locations_path};
 
@@ -135,17 +137,22 @@ struct OpenedOneoffs(Vec<Task<()>>);
 impl Global for OpenedOneoffs {}
 
 /// Opens the project repository at `location` for this process: its state writer, its definitions.
+/// With a `check`, the files of `definitions/` at the commit it shows are read from git and
+/// judged by it once loaded; a refusal ends the open with its reason, and the state store is let
+/// go with the half-opened project.
 #[doc(hidden)]
 pub async fn load_location(
     location: Location,
     backup: bongos_project_repo::BackupOptions,
     opener: Option<ProjectOpener>,
+    check: Option<OpenCheck>,
 ) -> anyhow::Result<Opened> {
     let git = Git::locate()?;
     let opened = match opener {
         Some(opener) => opener(&location)?,
         None => open_as_writer(&location)?,
     };
+    let checked_with = check.map(|check| (check, git.clone(), location.repository.clone()));
     let (repo, changes) = match opened {
         OpenedProject::Writer(writer) => (
             ProjectRepo::new(location, git).with_state(StateHandle::Writer(writer)),
@@ -165,6 +172,13 @@ pub async fn load_location(
     repo.set_backup_options(backup);
     let loaded = LoadedProject::new(repo);
     loaded.load().await?;
+    if let Some((check, git, repository)) = checked_with {
+        let commit = loaded
+            .commit()
+            .context("the project loaded no commit to check")?;
+        let files = definition_files_at(&git, &repository, &commit.0, &check.limits).await?;
+        (check.check)(&files).map_err(|refusal| anyhow::anyhow!(refusal))?;
+    }
     anyhow::Ok(Opened { loaded, changes })
 }
 
@@ -190,9 +204,10 @@ pub async fn open_location(location: Location, cx: &mut AsyncApp) -> anyhow::Res
     }
     let backup = cx.update(|cx| ProjectRepositorySettings::get_global(cx).backup_options());
     let opener = cx.update(|cx| ProjectOpening::opener(cx));
+    let check = cx.update(|cx| ProjectOpenCheck::get(cx));
     let id = location.id.clone();
     let loaded = cx
-        .background_spawn(async move { load_location(location, backup, opener).await })
+        .background_spawn(async move { load_location(location, backup, opener, check).await })
         .await?;
     // Another open of this location may have been served while this one loaded.
     cx.update(|cx| {

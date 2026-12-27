@@ -294,6 +294,54 @@ every landing on `main` again. Enforcement is always on; there is no setting for
   `weaker (unconfined agents can reach the key)`. The Confinement section of the Work page in
   the settings window states which case applies on this machine.
 
+## Checking a project's definitions
+
+`bongos-headless project check [<checkout>] [--json] [--machine]` checks the `definitions/` folder
+of a checkout on disk (the current folder when none is given) and prints every problem in one
+run. It reads the checkout and writes nothing to it; it runs no program node, check, hook or git
+command, and opens no network connection, so it needs no token and works offline. It makes an
+empty home and data folder of its own in `TMPDIR`, reads nothing of the person's settings or
+state, and removes the folder when it ends. The settings values are the shipped ones.
+`--user-data-dir` is not supported for this command.
+
+- **Groups.** Problems are listed in three groups. `definitions` holds what is wrong with the
+  files themselves (an unknown file or folder under `definitions/`, a task, lane table, workflow,
+  document or profile that does not parse or validate). `machine` holds what depends on this
+  machine (an MCP server that is not installed, or a workflow name that no profile layer holds).
+  `hosted-offline` holds the rules of the hosted set-up that can be checked without GitHub.
+- **Output.** The text report lists each problem as `file:line: rule: message` under its group,
+  then what was not checked, the machine checks that ran and did not run, and a last line:
+  `definitions are clean` or `N problems (definitions A, machine B, hosted offline C)`.
+- **JSON.** `--json` prints one document instead, with the keys `schema` (`"definitions-check 1"`),
+  `checkout`, `clean`, `problems` (a list of `file`, `line` (a number or null), `rule`, `message`
+  and `group`), `counts` (`definitions`, `machine`, `hosted_offline`), `machine_checks` (`ran` and
+  `not_run`, each a list of check names) and `not_checked`. The problems are in the order of the
+  text, and two runs on the same checkout print the same bytes.
+- **Exit codes.** 0: no problem. 1: at least one problem. 2: the checkout cannot be checked (it is
+  not an existing folder, its files cannot be read, `TMPDIR` is not writable) or the command line
+  is wrong.
+- **Not checked.** The report always says what it does not look at: token reach, secrets,
+  repository settings, workflow files on the host, the project repository remote,
+  change-relative landing checks, usage-dependent start rules and files outside `definitions/`.
+- **`--machine`.** Also reads some facts of this machine, read-only, from its real folders: the
+  workflow names of the profile layer, the protected locations
+  and the MCP server names in the agent CLIs' configuration files (never their credentials).
+  The checks that need settings (`mcp-exclude`, `spread-limit`, `open-projects` and the active
+  profile) stay under "not run", because no settings are read. Without `--machine` every machine
+  check is listed as not run.
+- **In the editor.** `project: check definitions` runs the same check over the open project's
+  repository and shows the report in a problems view; `project profile: validate` shows the
+  same report for the focused working copy or master.
+- **Refusing to open.** `project_check.refuse_at_start` is on by default. While it is on, a
+  project whose definitions have a problem in the `definitions` group does not open; the message
+  lists the first problems and names this command. A problem that depends on this machine, and
+  one of the hosted offline rules, never refuses. Turn the setting off to open every project as
+  always.
+- **Settings drift.** The command and the open check use the shipped settings, so they agree with
+  each other. Running a workflow for the first time and the landing checks use the person's
+  settings, so someone who has turned `github_lanes.fan_out_checks` off may see a problem here that
+  first use accepts. The check is the stricter side.
+
 ## Project view
 
 A project has a buffer of its own, in `project-view-mode`, with a heading of three views over the
