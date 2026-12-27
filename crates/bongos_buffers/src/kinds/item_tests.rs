@@ -12,8 +12,11 @@ use gpui::{
     Window,
 };
 use language::Buffer;
-use project::{Project, search::SearchQuery};
-use search::ProjectSearchView;
+use project::{
+    Project,
+    search::{SearchQuery, SearchResult},
+};
+use search::{ProjectSearchView, project_search::HandedOver};
 use serde_json::json;
 use settings::SettingsStore;
 use util::paths::PathMatcher;
@@ -142,10 +145,28 @@ impl World {
             None,
         )
         .expect("a valid query");
+        let project = self
+            .workspace
+            .read_with(&self.cx, |workspace, _| workspace.project().clone());
+        let results = project.update(&mut self.cx, |project, cx| {
+            project.search(query.clone(), cx)
+        });
+        let mut matches = Vec::new();
+        while let Ok(result) = results.rx.recv().await {
+            if let SearchResult::Buffer { buffer, ranges } = result {
+                matches.push((buffer, ranges));
+            }
+        }
         let task = self
             .workspace
             .update_in(&mut self.cx, |workspace, window, cx| {
-                ProjectSearchView::open_with_query(workspace, query, window, cx)
+                let handed_over = HandedOver {
+                    query,
+                    matches,
+                    rest: None,
+                    limit_reached: false,
+                };
+                ProjectSearchView::adopt_results(workspace, handed_over, window, cx).1
             });
         task.await;
         self.cx.run_until_parked();

@@ -426,109 +426,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "agent_ui"
-version = "0.1.0"
-dependencies = [
- "acp_thread",
- "action_log",
- "agent",
- "agent-client-protocol",
- "agent_servers",
- "agent_settings",
- "agent_skills",
- "anyhow",
- "async-channel 2.5.0",
- "audio",
- "base64 0.22.1",
- "buffer_diff",
- "chrono",
- "client",
- "clock",
- "cloud_api_types",
- "collections",
- "command_palette_hooks",
- "component",
- "context_server",
- "db",
- "editor",
- "eval_utils",
- "extension",
- "extension_host",
- "feature_flags",
- "file_icons",
- "fs",
- "futures 0.3.32",
- "fuzzy",
- "git",
- "git_ui",
- "gpui",
- "gpui_tokio",
- "heapless",
- "html_to_markdown",
- "http_client",
- "image",
- "indoc",
- "itertools 0.14.0",
- "jsonschema",
- "language",
- "language_model",
- "language_models",
- "languages",
- "log",
- "lru",
- "lsp",
- "markdown",
- "menu",
- "multi_buffer",
- "node_runtime",
- "notifications",
- "ordered-float 2.10.1",
- "parking_lot",
- "paths",
- "picker",
- "platform_title_bar",
- "postage",
- "pretty_assertions",
- "project",
- "prompt_store",
- "proto",
- "rand 0.9.4",
- "release_channel",
- "remote",
- "reqwest_client",
- "rope",
- "sandbox",
- "schemars 1.0.4",
- "search",
- "semver",
- "serde",
- "serde_json",
- "serde_json_lenient",
- "settings",
- "streaming_diff",
- "task",
- "telemetry",
- "tempfile",
- "terminal",
- "terminal_view",
- "text",
- "theme",
- "theme_settings",
- "time",
- "tree-sitter-md",
- "ui",
- "ui_input",
- "unindent",
- "url",
- "util",
- "uuid",
- "vim",
- "watch",
- "workspace",
- "zed_actions",
-]
-
-[[package]]
 name = "ahash"
 version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1966,7 +1863,6 @@ dependencies = [
  "agent",
  "agent-client-protocol",
  "agent_settings",
- "agent_ui",
  "ai_settings",
  "anyhow",
  "ashpd",
@@ -1979,6 +1875,7 @@ dependencies = [
  "bongos_attach_model",
  "bongos_authority",
  "bongos_avy",
+ "bongos_buffer_list",
  "bongos_buffers",
  "bongos_buffers_core",
  "bongos_builder",
@@ -2145,7 +2042,6 @@ dependencies = [
  "snippets_ui",
  "svg_preview",
  "system_specs",
- "tab_switcher",
  "task",
  "tasks_ui",
  "telemetry",
@@ -2331,6 +2227,44 @@ name = "bongos_avy_model"
 version = "0.1.0"
 
 [[package]]
+name = "bongos_buffer_list"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "bongos_buffer_list_model",
+ "bongos_buffers",
+ "bongos_buffers_core",
+ "bongos_buffers_model",
+ "bongos_emacs",
+ "bongos_minibuffer",
+ "bongos_navigation",
+ "bongos_work_engine",
+ "bongos_work_model",
+ "command_palette_hooks",
+ "editor",
+ "futures 0.3.32",
+ "gpui",
+ "paths",
+ "project",
+ "schemars 1.0.4",
+ "serde",
+ "settings",
+ "theme",
+ "theme_settings",
+ "ui",
+ "util",
+ "workspace",
+]
+
+[[package]]
+name = "bongos_buffer_list_model"
+version = "0.1.0"
+dependencies = [
+ "bongos_buffers_model",
+ "bongos_minibuffer_model",
+]
+
+[[package]]
 name = "bongos_buffers"
 version = "0.1.0"
 dependencies = [
@@ -2377,6 +2311,7 @@ dependencies = [
  "settings",
  "theme",
  "theme_settings",
+ "ui",
  "workspace",
 ]
 
@@ -3586,7 +3521,6 @@ dependencies = [
  "picker",
  "project",
  "settings",
- "tab_switcher",
  "theme",
  "theme_settings",
  "ui",
@@ -3649,6 +3583,7 @@ dependencies = [
  "log",
  "project",
  "search",
+ "serde",
  "serde_json",
  "settings",
  "terminal_view",
@@ -11623,15 +11558,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lru"
-version = "0.16.4"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
-dependencies = [
- "hashbrown 0.16.1",
-]
-
-[[package]]
 name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -17545,33 +17471,6 @@ dependencies = [
  "semver",
  "serde",
  "sysinfo 0.37.2",
-]
-
-[[package]]
-name = "tab_switcher"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "bongos_buffers_core",
- "bongos_buffers_model",
- "collections",
- "ctor",
- "editor",
- "fuzzy_nucleo",
- "gpui",
- "menu",
- "picker",
- "project",
- "schemars 1.0.4",
- "serde",
- "serde_json",
- "settings",
- "theme",
- "theme_settings",
- "ui",
- "util",
- "workspace",
- "zlog",
 ]
 
 [[package]]

@@ -926,7 +926,6 @@ fn main() {
             session.id().to_owned(),
             cx,
         );
-        let is_new_install = matches!(&installation_id, Some(IdType::New(_)));
 
         // We should rename these in the future to `first app open`, `first app open for release channel`, and `app open`
         if let (Some(system_id), Some(installation_id)) = (&system_id, &installation_id) {
@@ -1019,18 +1018,6 @@ fn main() {
         edit_prediction_ui::init(cx);
         snippet_provider::init(cx);
         edit_prediction_registry::init(app_state.client.clone(), cx);
-        project::AgentRegistryStore::init_global(
-            cx,
-            app_state.fs.clone(),
-            app_state.client.http_client(),
-        );
-        agent_ui::init(
-            app_state.fs.clone(),
-            app_state.languages.clone(),
-            is_new_install,
-            false,
-            cx,
-        );
         zed::watch_user_agents_md(app_state.fs.clone(), cx);
 
         recent_projects::init(cx);
@@ -1047,7 +1034,6 @@ fn main() {
 
         go_to_line::init(cx);
         file_finder::init(cx);
-        tab_switcher::init(cx);
         outline::init(cx);
         project_symbols::init(cx);
         project_panel::init(cx);
@@ -1095,6 +1081,7 @@ fn main() {
         bongos_navigation::init(cx);
         bongos_buffers_core::init(cx);
         bongos_buffers::init(cx);
+        bongos_buffer_list::init(cx);
         bongos_modes::init(cx);
         bongos_project_view::init(cx);
         bongos_save_flow::init(cx);

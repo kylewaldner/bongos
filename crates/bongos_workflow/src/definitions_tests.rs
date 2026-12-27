@@ -470,3 +470,33 @@ fn two_loads_of_one_definition_give_equal_nodes_with_the_schema_stored() {
     );
     assert_eq!(node.output.len(), 2);
 }
+
+#[test]
+fn check_parsed_in_reports_one_rule_for_one_files_mistake() {
+    let temp = TempDir::new().unwrap();
+    let dir = temp.path().join("flow");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join(DEFINITION_FILE),
+        "schema = 1\nname = \"flow\"\nstart = \"only\"\n[nodes.only]\nkind = \"program\"\nuse = \"wait\"\nfiles = [{ name = \"timings\", path = \"out/timings.json\" }]\nroutes = [{ to = \"done\" }]\n[ends.done]\nkind = \"success\"\n",
+    )
+    .unwrap();
+    let resolved = Resolved {
+        name: "flow".to_string(),
+        layer: Layer::Profile,
+        dir,
+        overrides: Vec::new(),
+    };
+    let base = ValidationContext {
+        branch_files: true,
+        ..ValidationContext::default()
+    };
+    let (report, definition) = crate::definitions::check_parsed_in(&resolved, base, |_, _| {});
+    assert!(definition.is_some());
+    assert!(report.load_error.is_none());
+    assert_eq!(report.diagnostics.len(), 1, "{:?}", report.diagnostics);
+    let found = &report.diagnostics[0];
+    assert_eq!(found.node.as_deref(), Some("only"));
+    assert_eq!(found.line, 7);
+    assert_eq!(found.message, "files: node 'only' is not in a fan branch");
+}

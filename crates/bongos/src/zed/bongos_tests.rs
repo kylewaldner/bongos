@@ -47,6 +47,16 @@ const REMOVED_ACTIONS: &[&str] = &[
     "zed::ToggleBaseKeymapSelector",
     "zed::CopySystemSpecsIntoClipboard",
     "zed::CopyInstalledExtensionsIntoClipboard",
+    // The find in files actions, replaced by the `project_search::Quick` family.
+    "navigation::FindInFiles",
+    "navigation::ToggleRegex",
+    "navigation::ToggleCaseSensitive",
+    "navigation::ToggleWholeWord",
+    "navigation::ScopeOpenBuffers",
+    "navigation::ScopeDirectory",
+    "navigation::ToggleReplace",
+    "navigation::ReplaceAll",
+    "navigation::ExportToMultibuffer",
 ];
 
 /// Fragments that must not appear in any action name (lowercased, underscores removed, so they
@@ -169,7 +179,11 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
 const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
     // Step 3: the agent panel and its actions.
     // Add names this step removes (actions).
-    &[],
+    &[
+        "agent::RerunRulesToSkillsMigration",
+        "agent::ManageProfiles",
+        "agent::AddContextServer",
+    ],
     // Step 4: the agent settings and profiles.
     // Add names this step removes (actions).
     &[
@@ -213,7 +227,7 @@ const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
 const REMOVED_AGENT_CRATES: &[&[&str]] = &[
     // Step 3: the agent panel and its actions.
     // Add names this step removes (crate names).
-    &[],
+    &["agent_ui"],
     // Step 4: the agent settings and profiles.
     // Add names this step removes (crate names).
     &[],
@@ -397,7 +411,7 @@ fn agent_ui_removal_guards_pass_with_the_current_lists() {
         ["agent_ui"]
     );
 
-    // The real lists: nothing listed is left in the keymaps or manifests.
+    // The real lists: nothing listed is still bound or named.
     assert_eq!(REMOVED_BY_AGENT_UI.len(), 10);
     assert_eq!(REMOVED_AGENT_CRATES.len(), 10);
     let offenders = removal_guard_offenders(REMOVED_BY_AGENT_UI, REMOVED_AGENT_CRATES);
@@ -417,6 +431,29 @@ fn agent_ui_removal_guards_pass_with_the_current_lists() {
             .any(|line| line.contains("names the crate gpui")),
         "{offenders:?}"
     );
+}
+
+/// The agent registry page and the profiles, context server and rules-to-skills actions are gone:
+/// no action of those names exists, so nothing can open their pages or modals.
+#[gpui::test]
+async fn removed_agent_ui_actions_are_not_available(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        for name in [
+            "agent::ManageProfiles",
+            "agent::AddContextServer",
+            "agent::RerunRulesToSkillsMigration",
+        ] {
+            assert!(
+                cx.build_action(name, None).is_err(),
+                "{name} should not be an action"
+            );
+            assert!(
+                !cx.all_action_names().contains(&name),
+                "{name} is registered"
+            );
+        }
+    });
 }
 
 #[gpui::test]
@@ -1104,7 +1141,7 @@ async fn query_replace_commands_dispatch_by_name(cx: &mut TestAppContext) {
 }
 
 /// The `navigation` commands, with the palette text of each.
-const NAVIGATION_ACTIONS: [(&str, &str); 17] = [
+const NAVIGATION_ACTIONS: [(&str, &str); 8] = [
     ("navigation::SwitchBuffer", "navigation: switch buffer"),
     ("navigation::KillBuffer", "navigation: kill buffer"),
     ("navigation::OpenInPane", "navigation: open in pane"),
@@ -1120,27 +1157,6 @@ const NAVIGATION_ACTIONS: [(&str, &str); 17] = [
     (
         "navigation::GoToFileSplitDown",
         "navigation: go to file split down",
-    ),
-    ("navigation::FindInFiles", "navigation: find in files"),
-    ("navigation::ToggleRegex", "navigation: toggle regex"),
-    (
-        "navigation::ToggleCaseSensitive",
-        "navigation: toggle case sensitive",
-    ),
-    (
-        "navigation::ToggleWholeWord",
-        "navigation: toggle whole word",
-    ),
-    (
-        "navigation::ScopeOpenBuffers",
-        "navigation: scope open buffers",
-    ),
-    ("navigation::ScopeDirectory", "navigation: scope directory"),
-    ("navigation::ToggleReplace", "navigation: toggle replace"),
-    ("navigation::ReplaceAll", "navigation: replace all"),
-    (
-        "navigation::ExportToMultibuffer",
-        "navigation: export to multibuffer",
     ),
     (
         "navigation::SearchBufferLines",
@@ -1166,9 +1182,96 @@ async fn navigation_commands_dispatch_by_name(cx: &mut TestAppContext) {
             .count();
         assert_eq!(names, NAVIGATION_ACTIONS.len());
         assert!(
-            cx.build_action("navigation::FindInFiles", None)
+            cx.build_action("navigation::SwitchBuffer", None)
                 .unwrap()
-                .partial_eq(&bongos_navigation::actions::FindInFiles)
+                .partial_eq(&bongos_navigation::actions::SwitchBuffer)
+        );
+    });
+}
+
+/// The quick project search commands, with the palette text of each.
+const PROJECT_SEARCH_ACTIONS: [(&str, &str); 16] = [
+    ("project_search::Quick", "project search: quick"),
+    ("project_search::QuickRegex", "project search: quick regex"),
+    (
+        "project_search::QuickCaseSensitive",
+        "project search: quick case sensitive",
+    ),
+    (
+        "project_search::QuickWholeWord",
+        "project search: quick whole word",
+    ),
+    (
+        "project_search::QuickInclude",
+        "project search: quick include",
+    ),
+    (
+        "project_search::QuickExclude",
+        "project search: quick exclude",
+    ),
+    (
+        "project_search::QuickToBuffer",
+        "project search: quick to buffer",
+    ),
+    (
+        "project_search::QuickToggleRegex",
+        "project search: quick toggle regex",
+    ),
+    (
+        "project_search::QuickToggleCaseSensitive",
+        "project search: quick toggle case sensitive",
+    ),
+    (
+        "project_search::QuickToggleWholeWord",
+        "project search: quick toggle whole word",
+    ),
+    (
+        "project_search::QuickSetInclude",
+        "project search: quick set include",
+    ),
+    (
+        "project_search::QuickSetExclude",
+        "project search: quick set exclude",
+    ),
+    (
+        "project_search::QuickScopeDirectory",
+        "project search: quick scope directory",
+    ),
+    (
+        "project_search::QuickScopeOpenBuffers",
+        "project search: quick scope open buffers",
+    ),
+    (
+        "project_search::QuickToggleReplace",
+        "project search: quick toggle replace",
+    ),
+    (
+        "project_search::QuickReplaceAll",
+        "project search: quick replace all",
+    ),
+];
+
+#[gpui::test]
+async fn project_search_commands_dispatch_by_name(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    cx.update(|cx| {
+        for (name, humanized) in PROJECT_SEARCH_ACTIONS {
+            let action = cx
+                .build_action(name, None)
+                .unwrap_or_else(|_| panic!("{name} is registered"));
+            assert_eq!(action.name(), name);
+            assert_eq!(command_palette::humanize_action_name(name), humanized);
+        }
+        let names = cx
+            .all_action_names()
+            .iter()
+            .filter(|name| name.starts_with("project_search::Quick"))
+            .count();
+        assert_eq!(names, PROJECT_SEARCH_ACTIONS.len());
+        assert!(
+            cx.build_action("project_search::Quick", None)
+                .unwrap()
+                .partial_eq(&bongos_navigation::quick::actions::Quick)
         );
     });
 }
@@ -2135,6 +2238,15 @@ fn no_keymap_names_a_removed_action() {
         "inbox::OpenAsSidebar",
         "work::TogglePanel",
         "chat::TogglePanel",
+        "navigation::FindInFiles",
+        "navigation::ToggleRegex",
+        "navigation::ToggleCaseSensitive",
+        "navigation::ToggleWholeWord",
+        "navigation::ScopeOpenBuffers",
+        "navigation::ScopeDirectory",
+        "navigation::ToggleReplace",
+        "navigation::ReplaceAll",
+        "navigation::ExportToMultibuffer",
     ];
     fn visit(dir: &std::path::Path, found: &mut usize) {
         for entry in std::fs::read_dir(dir).unwrap() {

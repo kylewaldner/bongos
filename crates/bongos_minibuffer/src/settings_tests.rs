@@ -15,10 +15,9 @@ use workspace::{
 use crate::MinibufferSettings;
 
 /// The default of `minibuffer.enabled_for`: every surface the minibuffer hosts.
-const DEFAULT_ROUTES: [&str; 49] = [
+const DEFAULT_ROUTES: [&str; 51] = [
     "command_palette",
     "file_finder",
-    "tab_switcher",
     "work",
     "messages",
     "key_hint",
@@ -35,9 +34,10 @@ const DEFAULT_ROUTES: [&str; 49] = [
     "language_extensions",
     "switch_buffer",
     "go_to_file",
-    "find_in_files",
     "search_buffer_lines",
-    "find_directory",
+    "project_search_quick",
+    "project_search_pattern",
+    "project_search_directory",
     "markdown_block",
     "set_style",
     "scratch_sort",
@@ -65,7 +65,24 @@ const DEFAULT_ROUTES: [&str; 49] = [
     "setup_repository_path",
     "project_open",
     "projects_list_filter",
+    "buffer_list_filter",
+    "buffer_list_choose",
 ];
+
+#[test]
+fn the_default_routes_include_the_quick_project_search_names() {
+    for name in [
+        "project_search_quick",
+        "project_search_pattern",
+        "project_search_directory",
+    ] {
+        assert!(DEFAULT_ROUTES.contains(&name), "{name}");
+        assert!(
+            settings::ui_meta::MINIBUFFER_ROUTES.contains(&name),
+            "{name}"
+        );
+    }
+}
 
 fn use_default_settings(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -230,6 +247,20 @@ fn style_setting(cx: &mut TestAppContext) -> MinibufferStyle {
         assert_eq!(cx.global::<MinibufferRouting>().style(), setting);
         setting
     })
+}
+
+#[gpui::test]
+async fn a_user_file_naming_the_removed_find_in_files_routes_still_loads(cx: &mut TestAppContext) {
+    use_default_settings(cx);
+    set_user_json(
+        cx,
+        r#"{ "minibuffer": { "enabled_for": ["command_palette", "find_in_files", "find_directory"] } }"#,
+    )
+    .unwrap();
+    cx.update(|cx| {
+        assert!(routes_to_minibuffer("command_palette", cx));
+        assert!(!routes_to_minibuffer("go_to_file", cx));
+    });
 }
 
 #[gpui::test]

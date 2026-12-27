@@ -9,6 +9,7 @@ use std::sync::Arc;
 use bongos_confine::private_git::{self, RecoverOutcome};
 use bongos_confine::safe_git::linked_git_dir_from_record;
 use bongos_confine::{HostGit, TreeAccess, TreeGit};
+use bongos_workflow_model::branch_files;
 use bongos_workflow_model::record::{StartedBy, TodoRef};
 use bongos_workflow_model::state_doc::{self, Paths, RunIdentity};
 use bongos_workflow_model::unsandboxed::{AllowedBy, Mode, Permit};
@@ -70,28 +71,41 @@ pub(crate) fn expand_with(
 
 /// The `settings` a program node reads: its `with`, expanded over the run's inputs and the
 /// results of the nodes that finished ([`expand_with`], a name with no value left as written).
+#[cfg(test)]
 pub(crate) fn program_settings(
     with: &toml::Table,
     inputs: &[bongos_workflow_model::inputs::Input],
     state: &bongos_workflow_model::RunState,
 ) -> toml::Table {
-    program_settings_in(with, inputs, state, None)
+    program_settings_in(with, inputs, state, None, None)
 }
 
 /// [`program_settings`] of a run whose directory is `run_dir`: with a documents view there, the
-/// `documents.*` names are filled too.
+/// `documents.*` names are filled too; with its `attempt_dir`, the `files.*` names.
 pub(crate) fn program_settings_in(
     with: &toml::Table,
     inputs: &[bongos_workflow_model::inputs::Input],
     state: &bongos_workflow_model::RunState,
     run_dir: Option<&std::path::Path>,
+    attempt_dir: Option<&std::path::Path>,
 ) -> toml::Table {
     let mut scope = crate::task_link::prompt_scope(inputs);
-    crate::dispatch_agent::add_results(&mut scope, state);
+    crate::dispatch_agent::add_results(&mut scope, state, attempt_dir);
     if let Some(run_dir) = run_dir {
         crate::documents_view::add_run_view_to_scope(&mut scope, run_dir);
     }
     expand_with(with, &scope, false).unwrap_or_else(|_| with.clone())
+}
+
+/// `BONGOS_FILES` of a program node: the attempt's files folder when the run's definition
+/// declares `files` (which checking allows only with `workflows.branch_files` on); `None` for a
+/// detached branch job, which runs away from its run's attempt.
+pub(crate) fn program_files_dir(
+    definition: &bongos_workflow_model::Definition,
+    binding: &RunBinding,
+) -> Option<PathBuf> {
+    (branch_files::declares_files(definition) && !binding.setup.detached)
+        .then(|| crate::branch_files::files_dir(&binding.attempt_dir))
 }
 
 /// The network entry that stands for the host of the task repository's push remote.
@@ -230,11 +244,16 @@ impl NodeKind for ProgramNodes {
             &binding.inputs,
             node.state,
             Some(&binding.run_dir),
+            Some(&binding.attempt_dir),
         );
+        let files_dir = program_files_dir(node.definition, binding);
         let paths = Paths {
             worktree: worktree.clone(),
             scratch: scratch.clone(),
             trees: trees.iter().cloned().collect(),
+            files_dir: files_dir
+                .clone()
+                .filter(|_| node.frozen.is_none() && !node.state.files_landed.is_empty()),
         };
         // A branch of a spread fan-out reads what was frozen for it, not the run's state.
         let state = match node.frozen {
@@ -317,6 +336,7 @@ impl NodeKind for ProgramNodes {
                 &|| task_origin_url_configured(&Git::new("git"), binding),
             ),
             branch_label: node.frozen.map(|frozen| frozen.label.clone()),
+            files_dir,
         };
         self.runner_for(interpreter, inputs)
             .start(node.run, key, node.try_number, program_node)

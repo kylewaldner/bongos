@@ -766,10 +766,12 @@ impl WaitNode {
         let binding = binding(start)?;
         // `{{inputs.x}}` and `{{nodes.n.f}}` in `with` read the run's inputs and the results of
         // the nodes that finished, so `pr = "{{nodes.publish.pr}}"` is the published pull request.
-        let with = &crate::dispatch_program::program_settings(
+        let with = &crate::dispatch_program::program_settings_in(
             node_with(start)?,
             &binding.inputs,
             start.state,
+            None,
+            Some(&binding.attempt_dir),
         );
         let key = start.key;
         let condition = with

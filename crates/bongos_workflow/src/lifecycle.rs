@@ -1157,6 +1157,7 @@ fn setup_of(
         env: record.env.clone(),
         snapshot: snapshot.is_some(),
         work_dir: matches!(record.tree, Some(RunTreeRecord::Work)),
+        detached: false,
         project,
         facts: crate::runtime::RunFacts {
             unattended: record.unattended.is_some_and(|choice| choice.value),

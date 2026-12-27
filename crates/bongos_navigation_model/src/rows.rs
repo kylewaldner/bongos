@@ -1,4 +1,4 @@
-//! Result rows: snippets trimmed around a match, pane names and find rows.
+//! Result rows: snippets trimmed around a match, pane names and match rows.
 
 use std::ops::Range;
 
@@ -113,7 +113,7 @@ pub fn pane_name(position: PanePosition) -> &'static str {
 }
 
 /// `path:line  snippet`, with two spaces before the snippet.
-pub fn find_row(path: &str, line: u32, snippet: &str) -> String {
+pub fn match_row(path: &str, line: u32, snippet: &str) -> String {
     format!("{path}:{line}  {snippet}")
 }
 

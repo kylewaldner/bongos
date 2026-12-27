@@ -102,7 +102,6 @@ impl ChoicesFrom {
 pub const MINIBUFFER_ROUTES: &[&str] = &[
     "command_palette",
     "file_finder",
-    "tab_switcher",
     "work",
     "messages",
     "key_hint",
@@ -119,9 +118,10 @@ pub const MINIBUFFER_ROUTES: &[&str] = &[
     "language_extensions",
     "switch_buffer",
     "go_to_file",
-    "find_in_files",
     "search_buffer_lines",
-    "find_directory",
+    "project_search_quick",
+    "project_search_pattern",
+    "project_search_directory",
     "markdown_block",
     "set_style",
     "scratch_sort",
@@ -149,4 +149,6 @@ pub const MINIBUFFER_ROUTES: &[&str] = &[
     "setup_repository_path",
     "project_open",
     "projects_list_filter",
+    "buffer_list_filter",
+    "buffer_list_choose",
 ];

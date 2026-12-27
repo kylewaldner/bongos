@@ -95,6 +95,7 @@ no_github() {
     .github/workflows/index-update.yml
     .github/workflows/pipeline-control.yml
     .github/workflows/release-check.yml
+    .github/workflows/release-check-macos.yml
     .github/workflows/ticket-triage.yml
     .github/workflows/triage-heartbeat.yml
     .github/workflows/track-pipeline-issue.yml

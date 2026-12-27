@@ -34,7 +34,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use bongos_buffers::ScratchBuffers;
-use bongos_buffers::save::{Reply, ScratchSaveRequest, ask_file_path, set_scratch_save_handler};
+use bongos_buffers::save::{
+    Reply, ScratchSaveRequest, ask_file_path, begin_note_write, set_scratch_save_handler,
+};
 use bongos_minibuffer::{Candidate, DynamicSource, Outcome, Session, Source};
 use bongos_notes::{Scope, ScopeKind};
 use bongos_save_flow_model::{
@@ -811,6 +813,8 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
         );
         return;
     };
+    // The save that asked waits for the note; dropping this says the note did not replace it.
+    let note_write = chain.reply.as_ref().map(|_| begin_note_write(&buffer, cx));
     let snapshot = buffer.read(cx).snapshot();
     let saved_version = snapshot.version().clone();
     // Typing after the answer would not reach the note, so the buffer takes none until the
@@ -829,6 +833,7 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
     window
         .spawn(cx, async move |cx| {
             let _guard = guard;
+            let note_write = note_write;
             // A quick project is made before its note, and only here, on the last answer.
             let (write, made_project) = match write {
                 Write::NewProject { title, name } => {
@@ -893,7 +898,10 @@ fn save(chain: Chain, destination: Destination, window: &mut Window, cx: &mut Ap
                 Ok(item) => {
                     if buffer.read(cx).version() == saved_version {
                         locked.keep();
-                        replace_scratch(item, &place, &buffer, &name, window, cx)
+                        replace_scratch(item, &place, &buffer, &name, window, cx);
+                        if let Some(note_write) = note_write {
+                            note_write.finish(true);
+                        }
                     } else {
                         // Text reached the buffer after the snapshot, so it is not in the note.
                         locked.unlock(cx);
