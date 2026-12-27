@@ -1289,3 +1289,46 @@ fn init_test(cx: &mut TestAppContext) {
         gpui_tokio::init(cx);
     });
 }
+
+const CONTEXT_SERVER_MANIFEST: &str = r#"
+id = "link-fixture"
+name = "Link Fixture"
+version = "0.0.1"
+schema_version = 1
+authors = []
+description = "fixture"
+repository = "https://example.com/link-fixture"
+
+[context_servers.legacy-server]
+
+[slash_commands.hello]
+description = "says hello"
+requires_argument = false
+"#;
+
+#[gpui::test]
+async fn test_manifest_with_context_servers_still_loads(cx: &mut TestAppContext) {
+    let tree = TempTree::new(json!({
+        "installed": {},
+        "cache": {},
+        "one": { "extension.toml": CONTEXT_SERVER_MANIFEST },
+    }));
+    let (store, _fs) = link_test_store(cx, &tree).await;
+    let root = tree.path().canonicalize().unwrap();
+
+    store
+        .update(cx, |store, cx| {
+            store.link_extension("link-fixture".into(), root.join("one"), cx)
+        })
+        .await
+        .unwrap();
+
+    store.read_with(cx, |store, _| {
+        let entry = store
+            .installed_extensions()
+            .get("link-fixture")
+            .expect("the extension loaded");
+        assert!(entry.manifest.context_servers.contains_key("legacy-server"));
+        assert!(entry.manifest.slash_commands.contains_key("hello"));
+    });
+}

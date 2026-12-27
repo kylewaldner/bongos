@@ -495,8 +495,6 @@ impl ExtensionsPage {
 
         let repository_url = extension.repository.clone();
 
-        let can_configure = !extension.context_servers.is_empty();
-
         ExtensionCard::new()
             .child(
                 h_flex()
@@ -527,62 +525,57 @@ impl ExtensionsPage {
                                         let extension_id = extension.id.clone();
                                         move |_, _, cx| {
                                             ExtensionStore::global(cx).update(cx, |store, cx| {
-                                                store.rebuild_dev_extension(extension_id.clone(), cx)
+                                                store
+                                                    .rebuild_dev_extension(extension_id.clone(), cx)
                                             });
                                         }
                                     }),
                                 )
                             })
-                            .children(record.as_ref().map(git_install_buttons).unwrap_or_default().into_iter().map(|button| {
-                                Button::new(
-                                    SharedString::from(format!("git-{}-{}", button.key(), extension.id)),
-                                    button.label(),
-                                )
-                                .color(Color::Accent)
-                                .disabled(busy)
-                                .on_click({
-                                    let extension_id = extension.id.clone();
-                                    move |_, window, cx| {
-                                        window.dispatch_action(button.action(extension_id.as_ref()), cx);
-                                    }
-                                })
-                            }))
-                            .when(shows_uninstall(record.as_ref()), |this| this.child(
-                                Button::new(SharedString::from(format!("uninstall-{}", extension.id)), "Uninstall")
+                            .children(
+                                record
+                                    .as_ref()
+                                    .map(git_install_buttons)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .map(|button| {
+                                        Button::new(
+                                            SharedString::from(format!(
+                                                "git-{}-{}",
+                                                button.key(),
+                                                extension.id
+                                            )),
+                                            button.label(),
+                                        )
+                                        .color(Color::Accent)
+                                        .disabled(busy)
+                                        .on_click({
+                                            let extension_id = extension.id.clone();
+                                            move |_, window, cx| {
+                                                window.dispatch_action(
+                                                    button.action(extension_id.as_ref()),
+                                                    cx,
+                                                );
+                                            }
+                                        })
+                                    }),
+                            )
+                            .when(shows_uninstall(record.as_ref()), |this| {
+                                this.child(
+                                    Button::new(
+                                        SharedString::from(format!("uninstall-{}", extension.id)),
+                                        "Uninstall",
+                                    )
                                     .color(Color::Accent)
                                     .disabled(busy)
                                     .on_click({
                                         let extension_id = extension.id.clone();
                                         move |_, _, cx| {
                                             ExtensionStore::global(cx).update(cx, |store, cx| {
-                                                store.uninstall_extension(extension_id.clone(), cx).detach_and_log_err(cx);
+                                                store
+                                                    .uninstall_extension(extension_id.clone(), cx)
+                                                    .detach_and_log_err(cx);
                                             });
-                                        }
-                                    }),
-                            ))
-                            .when(can_configure, |this| {
-                                this.child(
-                                    Button::new(
-                                        SharedString::from(format!("configure-{}", extension.id)),
-                                        "Configure",
-                                    )
-                                    .color(Color::Accent)
-                                    .disabled(busy)
-                                    .on_click({
-                                        let manifest = Arc::new(extension.clone());
-                                        move |_, _, cx| {
-                                            if let Some(events) =
-                                                extension::ExtensionEvents::try_global(cx)
-                                            {
-                                                events.update(cx, |this, cx| {
-                                                    this.emit(
-                                                        extension::Event::ConfigureExtensionRequested(
-                                                            manifest.clone(),
-                                                        ),
-                                                        cx,
-                                                    )
-                                                });
-                                            }
                                         }
                                     }),
                                 )
@@ -1142,6 +1135,25 @@ mod tests {
         assert!(shows_dev_rebuild(true, None));
         assert!(shows_uninstall(None));
         assert!(!shows_dev_rebuild(false, None));
+    }
+
+    #[test]
+    fn context_server_extension_card_has_no_configure_button() {
+        let mut manifest = (*manifest("servers")).clone();
+        manifest
+            .context_servers
+            .insert("legacy".into(), extension::ContextServerManifestEntry {});
+        assert!(!manifest.context_servers.is_empty());
+
+        let mut labels = Vec::new();
+        if shows_dev_rebuild(true, None) {
+            labels.push("Rebuild");
+        }
+        if shows_uninstall(None) {
+            labels.push("Uninstall");
+        }
+        assert_eq!(labels, vec!["Rebuild", "Uninstall"]);
+        assert!(!labels.contains(&"Configure"));
     }
 
     #[gpui::test]
