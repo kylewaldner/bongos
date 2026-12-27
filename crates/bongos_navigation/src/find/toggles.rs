@@ -96,7 +96,7 @@ fn scoped_input(input: &str, dir: &str) -> String {
 }
 
 /// The directories of the visible worktrees, as the scope names them.
-fn directories(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
+pub(crate) fn directories(workspace: &Workspace, cx: &App) -> Vec<Candidate> {
     let several = workspace.visible_worktrees(cx).nth(1).is_some();
     let mut dirs: Vec<String> = Vec::new();
     for worktree in workspace.visible_worktrees(cx) {
