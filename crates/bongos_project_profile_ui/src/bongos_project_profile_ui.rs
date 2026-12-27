@@ -4,6 +4,7 @@
 //! `bongos_project_profile`, knows none of them; [`init`] registers what they need.
 
 pub mod actions;
+pub mod check_report;
 pub mod install_view;
 pub mod installed_view;
 pub mod problems_view;

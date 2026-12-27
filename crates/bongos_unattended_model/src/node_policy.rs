@@ -4,7 +4,8 @@
 
 use std::path::Path;
 
-use bongos_workflow_model::Definition;
+use bongos_workflow_model::source::utf8;
+use bongos_workflow_model::{Definition, DefinitionSource};
 
 use crate::policy::{
     Builtins, LayerDecl, Mode, POLICY_FOLDER, POLICY_KEY, PolicyFolder, Rule, effective,
@@ -39,6 +40,35 @@ pub fn read_folder(definitions: &Path) -> Result<PolicyFolder, String> {
             continue;
         };
         let text = std::fs::read_to_string(entry.path())
+            .map_err(|error| format!("{}: {error}", relative.display()))?;
+        let file = parse_policy_file(&text).map_err(|problems| {
+            let first = problems.first();
+            format!(
+                "{}: line {}: {}",
+                relative.display(),
+                first.map_or(1, |problem| problem.line),
+                first.map_or("", |problem| problem.message.as_str())
+            )
+        })?;
+        folder.files.insert(stem, file);
+    }
+    Ok(folder)
+}
+
+/// [`read_folder`] over `source`, rooted at the definitions.
+pub fn read_folder_from(source: &dyn DefinitionSource) -> Result<PolicyFolder, String> {
+    let mut folder = PolicyFolder::default();
+    let Ok(names) = source.list(POLICY_FOLDER) else {
+        return Ok(folder);
+    };
+    for name in names.iter().filter(|name| !name.contains('/')) {
+        let relative = Path::new(POLICY_FOLDER).join(name);
+        let Some(stem) = policy_stem(&relative) else {
+            continue;
+        };
+        let text = source
+            .read(&format!("{POLICY_FOLDER}/{name}"))
+            .and_then(utf8)
             .map_err(|error| format!("{}: {error}", relative.display()))?;
         let file = parse_policy_file(&text).map_err(|problems| {
             let first = problems.first();

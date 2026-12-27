@@ -30,6 +30,8 @@ pub struct CheckInput<'a> {
     pub master_root: &'a Path,
     pub summary: &'a ChangeSummary,
     pub meta: &'a ChangeMeta,
+    /// The workflow validation hooks registered in the app.
+    pub hooks: &'a [bongos_workflow_model::ValidationHook],
     pub live: &'a bongos_project_repo_model::checks::LiveFacts,
     /// What a check that bounds its own run (a `script` check) waits on.
     pub(crate) timer: crate::landing_queue::Timer,
@@ -119,6 +121,7 @@ pub struct CheckRegistry {
     pub(crate) live: Vec<Arc<dyn LiveSource>>,
     pub(crate) prefetch: Vec<Arc<dyn LivePrefetch>>,
     pub(crate) workflows: Option<WorkflowResolver>,
+    pub(crate) hooks: Vec<bongos_workflow_model::ValidationHook>,
     pub(crate) approval_hooks: Vec<Arc<dyn crate::approval::ApprovalHook>>,
 }
 
@@ -133,6 +136,15 @@ impl CheckRegistry {
                 .map(|(name, parse)| (name.clone(), *parse)),
         );
         self.folders.extend(more.folders.iter().cloned());
+        for hook in &more.hooks {
+            if !self
+                .hooks
+                .iter()
+                .any(|known| std::ptr::fn_addr_eq(*known, *hook))
+            {
+                self.hooks.push(*hook);
+            }
+        }
         self.live.extend(more.live.iter().cloned());
         self.prefetch.extend(more.prefetch.iter().cloned());
         self.approval_hooks
@@ -141,14 +153,6 @@ impl CheckRegistry {
             self.workflows = more.workflows.clone();
         }
         self
-    }
-
-    /// The parser of `kind`: a registered one, or the `script` kind this crate ships.
-    pub(crate) fn kind(&self, kind: &str) -> Option<CheckKindParser> {
-        self.kinds.get(kind).copied().or_else(|| {
-            (kind == crate::script_check::SCRIPT_KIND)
-                .then_some(crate::script_check::parse_script as CheckKindParser)
-        })
     }
 }
 
@@ -206,6 +210,31 @@ pub struct DefinitionFolders;
 impl DefinitionFolders {
     pub fn register(name: &str, validator: FolderValidator, cx: &mut App) {
         global_mut(cx).folders.push((name.to_string(), validator));
+    }
+
+    /// Registers every folder and every workflow validation hook of `rules`, in order.
+    pub fn register_all(rules: &crate::DefinitionRuleSet, cx: &mut App) {
+        for (name, validator) in rules.folders() {
+            Self::register(name, *validator, cx);
+        }
+        for hook in rules.hooks() {
+            Self::register_hook(*hook, cx);
+        }
+    }
+
+    /// Registers the workflow validation `hook`; registering it twice keeps one.
+    pub fn register_hook(hook: bongos_workflow_model::ValidationHook, cx: &mut App) {
+        let hooks = &mut global_mut(cx).hooks;
+        if !hooks.iter().any(|known| std::ptr::fn_addr_eq(*known, hook)) {
+            hooks.push(hook);
+        }
+    }
+
+    /// Takes the workflow validation `hook` out again, as when its feature is turned off.
+    pub fn unregister_hook(hook: bongos_workflow_model::ValidationHook, cx: &mut App) {
+        global_mut(cx)
+            .hooks
+            .retain(|known| !std::ptr::fn_addr_eq(*known, hook));
     }
 }
 

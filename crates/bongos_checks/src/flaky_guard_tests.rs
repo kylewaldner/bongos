@@ -692,6 +692,31 @@ fn the_folder_validator_parses_the_registry_with_its_lines_only_when_on() {
     );
 }
 
+#[test]
+fn the_flaky_registry_is_validated_through_the_contributed_rules_with_no_app() {
+    let mut rules = bongos_project_repo::DefinitionRuleSet::new();
+    crate::contribute(&mut rules, &bongos_project_repo::CheckSettings::empty());
+    let folder_problems = |text: &str| {
+        bongos_project_repo::schema_check_files(
+            ["definitions/checks/flaky.toml"],
+            Vec::new(),
+            &[(flaky::REGISTRY_PATH.to_string(), text.as_bytes().to_vec())],
+            &rules,
+            &[],
+        )
+        .into_iter()
+        .filter(|problem| problem.path == flaky::REGISTRY_PATH)
+        .map(|problem| problem.reason)
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(folder_problems(MASTER), Vec::<String>::new());
+    let duplicate = format!("{MASTER}{}", table("suite::old", "fixes#2"));
+    assert_eq!(
+        folder_problems(&duplicate),
+        vec!["line 11: duplicate entry for check `tests` and key `suite::old`".to_string()]
+    );
+}
+
 /// The registry writer's author, as `flaky_writer` makes it.
 fn writer_author() -> bongos_work_model::Author {
     bongos_work_model::Author::workflow(crate::flaky_writer::WRITER)

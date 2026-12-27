@@ -1620,14 +1620,15 @@ impl WorkflowEngine {
     }
 
     /// [`Self::validate`] over `dirs`, such as the layers [`Self::dirs_for`] built, under
-    /// `context`, such as `WorkflowsSettings::validation_context`.
+    /// `context`, such as `WorkflowsSettings::validation_context`, with the hooks of `rules`.
     pub fn validate_in(
         &self,
         dirs: &LayerDirs,
         name: Option<&str>,
         context: &ValidationContext,
+        rules: &bongos_project_repo::DefinitionRuleSet,
     ) -> Result<Report, DefinitionError> {
-        definitions::validate_definitions_in(dirs, name, context)
+        definitions::validate_definitions_in(dirs, name, context, rules)
     }
 
     /// Creates a definition in the profile layer from the minimal template, or with `template`

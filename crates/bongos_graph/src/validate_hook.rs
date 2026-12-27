@@ -2,12 +2,11 @@
 //! name exactly one open project, by title or id. An unknown or ambiguous name is an error on its
 //! line. With no project open there is nothing to resolve against, and nothing is reported.
 
-use std::path::Path;
 use std::sync::Mutex;
 
 use bongos_work_engine::project_repos::OpenProjectRepos;
 use bongos_workflow_model::definition::{Definition, Scope};
-use bongos_workflow_model::{Diagnostic, Severity};
+use bongos_workflow_model::{DefinitionSource, Diagnostic, Severity};
 
 /// The open projects the hook resolves names against, set by `init`.
 static OPEN_PROJECTS: Mutex<Option<OpenProjectRepos>> = Mutex::new(None);
@@ -44,8 +43,9 @@ fn open_projects() -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
-/// The hook registered with `ValidationHooks`.
-pub fn check_projects(definition: &Definition, _dir: &Path) -> Vec<Diagnostic> {
+/// The check a rule set holds while graph edits are on. It reads no file: the open projects are
+/// this machine's.
+pub fn check_projects(definition: &Definition, _source: &dyn DefinitionSource) -> Vec<Diagnostic> {
     check_projects_against(definition, &open_projects())
 }
 
@@ -92,7 +92,10 @@ pub fn check_projects_against(
 /// The `workflow: validate` check of a project's own rebalancer: a workflow named `rebalance`,
 /// which a project layer may define to override the shipped one, keeps the contract the
 /// `rebalance` amending check reads, a node using `rebalance-verify`.
-pub fn check_rebalancer(definition: &Definition, _dir: &Path) -> Vec<Diagnostic> {
+pub fn check_rebalancer(
+    definition: &Definition,
+    _source: &dyn DefinitionSource,
+) -> Vec<Diagnostic> {
     if definition.name != bongos_workflow::shipped::REBALANCE {
         return Vec::new();
     }
