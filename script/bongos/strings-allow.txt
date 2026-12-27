@@ -111,8 +111,6 @@ crates/task/src/task_template.rs 2 permanent: test fixtures and preview examples
 crates/tasks_ui/src/tasks_ui.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/alacritty/hyperlinks.rs 6 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/terminal/src/terminal.rs 3 permanent: test fixtures: hyperlink test links
-crates/ui/src/components/ai/skills_illustration.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
-crates/ui/src/components/ai/thread_item.rs 15 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/ui/src/components/button/button_link.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/ui/src/components/button/icon_button.rs 1 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim
 crates/ui/src/components/collab/collab_notification.rs 3 permanent: test fixtures and preview examples that name zed paths, repositories or URLs; not shown as a claim

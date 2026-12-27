@@ -58,7 +58,6 @@ use project::{
     },
     project_settings::{GitPathStyle, ProjectSettings},
 };
-use prompt_store::RULES_FILE_NAMES;
 use proto::RpcError;
 use serde::{Deserialize, Serialize};
 use settings::{
@@ -315,6 +314,19 @@ fn git_panel_view_options_menu(
             })
     })
 }
+
+/// Project rules files the commit message prompt looks for, in lookup order.
+const RULES_FILE_NAMES: &[&str] = &[
+    ".rules",
+    ".cursorrules",
+    ".windsurfrules",
+    ".clinerules",
+    ".github/copilot-instructions.md",
+    "AGENT.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+];
 
 const GIT_PANEL_KEY: &str = "GitPanel";
 
@@ -7670,6 +7682,24 @@ pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rules_file_names_keep_their_order() {
+        assert_eq!(
+            super::RULES_FILE_NAMES,
+            &[
+                ".rules",
+                ".cursorrules",
+                ".windsurfrules",
+                ".clinerules",
+                ".github/copilot-instructions.md",
+                "AGENT.md",
+                "AGENTS.md",
+                "CLAUDE.md",
+                "GEMINI.md",
+            ]
+        );
+    }
+
     use git::{
         repository::repo_path,
         status::{StatusCode, UnmergedStatus, UnmergedStatusCode},
