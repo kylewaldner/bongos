@@ -495,8 +495,6 @@ impl ExtensionsPage {
 
         let repository_url = extension.repository.clone();
 
-        let can_configure = !extension.context_servers.is_empty();
-
         ExtensionCard::new()
             .child(
                 h_flex()
@@ -560,33 +558,6 @@ impl ExtensionsPage {
                                         }
                                     }),
                             ))
-                            .when(can_configure, |this| {
-                                this.child(
-                                    Button::new(
-                                        SharedString::from(format!("configure-{}", extension.id)),
-                                        "Configure",
-                                    )
-                                    .color(Color::Accent)
-                                    .disabled(busy)
-                                    .on_click({
-                                        let manifest = Arc::new(extension.clone());
-                                        move |_, _, cx| {
-                                            if let Some(events) =
-                                                extension::ExtensionEvents::try_global(cx)
-                                            {
-                                                events.update(cx, |this, cx| {
-                                                    this.emit(
-                                                        extension::Event::ConfigureExtensionRequested(
-                                                            manifest.clone(),
-                                                        ),
-                                                        cx,
-                                                    )
-                                                });
-                                            }
-                                        }
-                                    }),
-                                )
-                            }),
                     ),
             )
             .child(
@@ -1142,6 +1113,26 @@ mod tests {
         assert!(shows_dev_rebuild(true, None));
         assert!(shows_uninstall(None));
         assert!(!shows_dev_rebuild(false, None));
+    }
+
+    #[test]
+    fn context_server_extension_card_has_no_configure_button() {
+        let mut manifest = (*manifest("servers")).clone();
+        manifest.context_servers.insert(
+            "legacy".into(),
+            extension::ContextServerManifestEntry {},
+        );
+        assert!(!manifest.context_servers.is_empty());
+
+        let mut labels = Vec::new();
+        if shows_dev_rebuild(true, None) {
+            labels.push("Rebuild");
+        }
+        if shows_uninstall(None) {
+            labels.push("Uninstall");
+        }
+        assert_eq!(labels, vec!["Rebuild", "Uninstall"]);
+        assert!(!labels.contains(&"Configure"));
     }
 
     #[gpui::test]

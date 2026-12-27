@@ -73,9 +73,7 @@ pub fn init(cx: &mut App) {
                     schema_store.notify_schema_changed(ChangedSchemas::Settings, cx);
                 });
             }
-            extension::Event::ExtensionUninstalled(_)
-            | extension::Event::ExtensionInstalled(_)
-            | extension::Event::ConfigureExtensionRequested(_) => {}
+            extension::Event::ExtensionUninstalled(_) | extension::Event::ExtensionInstalled(_) => {}
         })
         .detach();
     }
@@ -616,4 +614,29 @@ fn schema_file_match(path: &std::path::Path) -> String {
         .display()
         .to_string()
         .replace('\\', "/")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn installed_changed_invalidates_cached_settings_schemas(cx: &mut TestAppContext) {
+        let uri = format!("{SCHEMA_URI_PREFIX}settings/installed-changed-test");
+        cx.update(|cx| {
+            extension::init(cx);
+            init(cx);
+            DYNAMIC_SCHEMA_CACHE
+                .write()
+                .insert(uri.clone(), "{}".to_string());
+
+            let events = extension::ExtensionEvents::try_global(cx).expect("events are set up");
+            events.update(cx, |events, cx| {
+                events.emit(extension::Event::ExtensionsInstalledChanged, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert!(!DYNAMIC_SCHEMA_CACHE.read().contains_key(&uri));
+    }
 }
