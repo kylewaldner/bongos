@@ -55,9 +55,6 @@ while [ $# -gt 0 ]; do
   esac
 done
 log_init bundle-linux
-# Fail in seconds, not after the build, when cargo-about is missing.
-script/generate-licenses --ensure-tool
-
 out="${out:-$CARGO_TARGET_DIR/bundle-linux}"
 mkdir -p "$out"
 out="$(cd "$out" && pwd -P)"
@@ -80,6 +77,9 @@ else
   [ -n "$version" ] || { echo "bongos: no version in crates/bongos/Cargo.toml"; exit 1; }
   unset BONGOS_RELEASE_VERSION
 fi
+
+# Fail in seconds, not after the build, when cargo-about is missing.
+script/generate-licenses --ensure-tool
 
 suffix=""
 app_name="bongos"
