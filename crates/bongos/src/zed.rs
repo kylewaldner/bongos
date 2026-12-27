@@ -8,6 +8,8 @@ mod avy_keymap_tests;
 #[cfg(test)]
 mod bongos_tests;
 #[cfg(test)]
+mod buffer_list_keymap_tests;
+#[cfg(test)]
 mod buffer_spike_tests;
 #[cfg(test)]
 mod buffers_keymap_tests;
@@ -97,6 +99,8 @@ mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
 mod quick_action_bar;
+#[cfg(test)]
+mod quick_search_keymap_tests;
 #[cfg(test)]
 mod rectangle_keymap_tests;
 #[cfg(test)]
@@ -5847,6 +5851,7 @@ pub(crate) mod tests {
                 "bongos",
                 "branches",
                 "buffer",
+                "buffer_list",
                 "buffer_search",
                 "builder",
                 "chat",
@@ -5951,7 +5956,6 @@ pub(crate) mod tests {
                 "supervision_view",
                 "svg",
                 "syntax_tree_view",
-                "tab_switcher",
                 "task",
                 "task_detail",
                 "terminal",

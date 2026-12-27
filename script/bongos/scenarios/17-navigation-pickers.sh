@@ -12,8 +12,8 @@
 #      title unchanged.
 #   2. C-x C-f opens go to file (go-to-file.png, bottom rows change); C-g closes it, the bottom rows
 #      are as they were and the title is unchanged: no file was opened.
-#   3. M-? opens find in files; the query `hello from` matches Main.kt only (find-in-files.png);
-#      C-c C-o closes the strip and opens the results multibuffer (find-export.png); the window
+#   3. M-? opens project search; the query `hello from` matches Main.kt only (project-search.png);
+#      C-c C-b closes the strip and opens the results buffer (project-search-export.png); the window
 #      title stays on Main.kt, so the multibuffer is read from the screenshot only.
 #   4. C-x C-f Main.kt RET returns to Main.kt; M-s / opens search buffer lines (search-lines.png),
 #      typed over the seed `fun` at the cursor, `println` RET jumps to its line, which a typed `#`
@@ -53,14 +53,15 @@ marker_on_line_2() {
 title_is() { title_matches "$1"; }
 
 # ---------------------------------------------------------------------------------------------
-step "Navigation pickers: switch buffer, go to file, find in files, search buffer lines"
+step "Navigation pickers: switch buffer, go to file, project search, search buffer lines"
 mkdir -p "$RUN/config-backup"
 cp "$GLOBAL_FILE" "$RUN/config-backup/global-17.json"
 cp "$MAIN" "$RUN/config-backup/Main-17.kt"
 grep -v '"base_keymap"' "$RUN/config-backup/global-17.json" >"$GLOBAL_FILE"
-# The default style is modal; these prompts are tested in the strip, so pin the strip style.
-sed -i '1s/^{$/{\n  "minibuffer": { "style": "minibuffer" },/' "$GLOBAL_FILE"
-grep -q '"style": "minibuffer"' "$GLOBAL_FILE" || {
+# The default style is modal; these prompts are tested in the strip, so pin the strip style, and
+# quick project search (M-?) has its own style setting, so pin that one too.
+sed -i '1s/^{$/{\n  "minibuffer": { "style": "minibuffer" },\n  "project_search": { "quick_style": "minibuffer" },/' "$GLOBAL_FILE"
+grep -q '"quick_style": "minibuffer"' "$GLOBAL_FILE" && grep -q '"style": "minibuffer"' "$GLOBAL_FILE" || {
   echo "smoke: the strip style pin is missing from $GLOBAL_FILE (its first line is not a bare {)" >&2
   exit 1
 }
@@ -121,20 +122,20 @@ act keys ctrl+g
 [ "$(bottom_hash)" = "$closed" ] || fail "C-g did not close go to file"
 title_is 'Main\.kt' || fail "C-g in go to file changed the title: $(xdo getwindowname "$WIN")"
 
-# 3. Find in files: the query matches Main.kt only; C-c C-o exports it.
+# 3. Project search: the query matches Main.kt only; C-c C-b opens it in a buffer.
 closed=$(bottom_hash)
 act keys alt+question
 [ "$(bottom_hash)" != "$closed" ] || fail "M-? changed nothing at the bottom of the window"
 act type_text 'hello from'
-shot find-in-files
-say "smoke: screenshot $RUN/find-in-files.png"
+shot project-search
+say "smoke: screenshot $RUN/project-search.png"
 strip_open=$(bottom_hash)
-act keys ctrl+c ctrl+o
-# The window title stays on Main.kt, so the multibuffer shows only in find-export.png; what the
+act keys ctrl+c ctrl+b
+# The window title stays on Main.kt, so the multibuffer shows only in project-search-export.png; what the
 # scenario can assert is that the strip closed (its rows are gone from the bottom).
-[ "$(bottom_hash)" != "$strip_open" ] || fail "C-c C-o left the find strip as it was"
-shot find-export
-say "smoke: screenshot $RUN/find-export.png"
+[ "$(bottom_hash)" != "$strip_open" ] || fail "C-c C-b left the project search strip as it was"
+shot project-search-export
+say "smoke: screenshot $RUN/project-search-export.png"
 
 # 4. Search buffer lines in Main.kt: RET jumps to the line.
 act keys ctrl+x ctrl+f

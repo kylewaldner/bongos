@@ -410,7 +410,7 @@ fn replace_in_buffer(
                 let workspace = workspace.upgrade().context("the workspace is gone")?;
                 return add_new_buffer(terminal, reveal, &project, &workspace, window, cx);
             }
-            let old = existing.replace_terminal(terminal.clone());
+            let old = existing.replace_terminal(terminal.clone(), cx);
             let this_window = window.window_handle().window_id();
             for (view_window, _, item) in live::views_of(id, cx) {
                 let Some(view) = item.downcast::<TerminalView>() else {

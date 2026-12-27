@@ -258,8 +258,10 @@ pub struct SettingsContent {
     /// Settings for the minibuffer: the strip at the bottom of the window that hosts prompts.
     pub minibuffer: Option<MinibufferSettingsContent>,
 
-    /// Settings for the navigation pickers: the buffer switcher, go to file and find in files.
+    /// Settings for the navigation pickers: the buffer switcher, go to file and the lines picker.
     pub navigation: Option<NavigationSettingsContent>,
+    /// Settings for project search.
+    pub project_search: Option<ProjectSearchSettingsContent>,
     /// Settings for the undo tree: a view of a buffer's undo history as a tree.
     pub undo_tree: Option<UndoTreeSettingsContent>,
     /// Settings for scratch buffers: buffers that belong to no file.
@@ -1406,6 +1408,43 @@ pub enum MinibufferStyleContent {
     Modal,
     /// Every routed prompt opens in the strip.
     #[default]
+    Minibuffer,
+}
+
+/// Settings for project search.
+#[with_fallible_options]
+#[derive(Clone, Default, Serialize, Deserialize, JsonSchema, MergeFrom, Debug, PartialEq)]
+pub struct ProjectSearchSettingsContent {
+    /// Where quick project search opens: `modal`, a centered dialog with clickable controls, or
+    /// `minibuffer`, the bottom strip prompt. Independent of `minibuffer.style`. Takes effect for
+    /// the next search.
+    ///
+    /// Default: modal
+    #[schemars(extend("x-label" = "Quick project search style"))]
+    pub quick_style: Option<QuickStyleContent>,
+}
+
+/// Where quick project search opens.
+#[derive(
+    Debug,
+    PartialEq,
+    Eq,
+    Clone,
+    Copy,
+    Default,
+    Serialize,
+    Deserialize,
+    JsonSchema,
+    MergeFrom,
+    strum::VariantArray,
+    strum::VariantNames,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum QuickStyleContent {
+    /// A centered dialog with clickable controls.
+    #[default]
+    Modal,
+    /// The prompt in the bottom strip.
     Minibuffer,
 }
 

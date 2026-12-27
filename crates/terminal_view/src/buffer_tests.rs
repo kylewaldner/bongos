@@ -6,7 +6,7 @@ use bongos_buffers_core::{
     live::{self, BufferKind as _, LiveBuffers},
     modes::{ModeKind, ModeRegistry},
 };
-use bongos_buffers_model::{BufferId, KillCheck, ModeName, ShowRule};
+use bongos_buffers_model::{Activity, BufferId, KillCheck, Location, ModeName, ShowRule};
 use gpui::{AppContext as _, Entity, TestAppContext, VisualTestContext, WeakEntity};
 use project::Project;
 use terminal::{Terminal, TerminalBuilder, terminal_settings::AlternateScroll};
@@ -468,4 +468,141 @@ async fn output_arriving_during_a_move_between_os_windows_is_kept(cx: &mut TestA
     ] {
         assert!(content.contains(line), "{line:?} is kept: {content:?}");
     }
+}
+
+fn new_terminal(cx: &mut TestAppContext) -> Entity<Terminal> {
+    cx.new(|cx| {
+        TerminalBuilder::new_display_only(
+            Default::default(),
+            AlternateScroll::On,
+            None,
+            0,
+            cx.background_executor(),
+            PathStyle::local(),
+        )
+        .subscribe(cx)
+    })
+}
+
+/// A watched terminal buffer, with a count of the times the watch called back.
+fn watched(
+    terminal: &Entity<Terminal>,
+    cx: &mut TestAppContext,
+) -> (
+    Rc<TerminalBuffer>,
+    Rc<std::cell::Cell<usize>>,
+    gpui::Subscription,
+) {
+    let buffer = Rc::new(TerminalBuffer::new(terminal.clone(), None));
+    let count = Rc::new(std::cell::Cell::new(0usize));
+    let subscription = cx.update(|cx| {
+        let count = count.clone();
+        buffer
+            .watch(Rc::new(move |_| count.set(count.get() + 1)), cx)
+            .expect("a terminal buffer watches")
+    });
+    (buffer, count, subscription)
+}
+
+#[gpui::test]
+async fn watch_reports_a_title_change(cx: &mut TestAppContext) {
+    let terminal = new_terminal(cx);
+    let (_buffer, count, _watch) = watched(&terminal, cx);
+    terminal.update(cx, |terminal, cx| {
+        terminal.simulate_title_change("cargo test".into(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(count.get(), 1);
+    terminal.update(cx, |terminal, cx| {
+        terminal.simulate_title_change("cargo test".into(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(count.get(), 1, "the same title is not a change");
+}
+
+#[gpui::test]
+async fn watch_reports_an_exit(cx: &mut TestAppContext) {
+    let terminal = new_terminal(cx);
+    let (buffer, count, _watch) = watched(&terminal, cx);
+    assert_eq!(cx.update(|cx| buffer.activity(cx)), Activity::Running);
+    terminal.update(cx, |terminal, cx| {
+        terminal.simulate_child_exit(ExitStatus::default(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(count.get(), 1);
+    assert_eq!(cx.update(|cx| buffer.activity(cx)), Activity::Exited);
+}
+
+#[gpui::test]
+async fn watch_reports_a_bell_as_waiting(cx: &mut TestAppContext) {
+    let terminal = new_terminal(cx);
+    let (buffer, count, _watch) = watched(&terminal, cx);
+    terminal.update(cx, |terminal, cx| terminal.write_output(b"\x07", cx));
+    cx.run_until_parked();
+    assert_eq!(count.get(), 1);
+    assert_eq!(cx.update(|cx| buffer.activity(cx)), Activity::Waiting);
+    terminal.update(cx, |terminal, cx| terminal.clear_bell(cx));
+    cx.run_until_parked();
+    assert_eq!(count.get(), 2);
+    assert_eq!(cx.update(|cx| buffer.activity(cx)), Activity::Running);
+}
+
+#[gpui::test]
+async fn output_does_not_call_the_watch_back(cx: &mut TestAppContext) {
+    let terminal = new_terminal(cx);
+    let (_buffer, count, _watch) = watched(&terminal, cx);
+    terminal.update(cx, |terminal, cx| {
+        terminal.write_output(b"plain output\nmore\n", cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(count.get(), 0);
+}
+
+#[gpui::test]
+async fn replacing_the_terminal_moves_the_watch(cx: &mut TestAppContext) {
+    let old = new_terminal(cx);
+    let (buffer, count, _watch) = watched(&old, cx);
+    let new = new_terminal(cx);
+    cx.update(|cx| buffer.replace_terminal(new.clone(), cx));
+    assert_eq!(count.get(), 1, "the replace is one change");
+
+    old.update(cx, |terminal, cx| {
+        terminal.simulate_child_exit(ExitStatus::default(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(count.get(), 1, "the old terminal is not followed");
+
+    new.update(cx, |terminal, cx| {
+        terminal.simulate_child_exit(ExitStatus::default(), cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(count.get(), 2);
+}
+
+#[gpui::test]
+async fn dropping_the_watch_stops_the_calls(cx: &mut TestAppContext) {
+    let terminal = new_terminal(cx);
+    let (buffer, count, watch) = watched(&terminal, cx);
+    drop(watch);
+    terminal.update(cx, |terminal, cx| {
+        terminal.simulate_child_exit(ExitStatus::default(), cx)
+    });
+    cx.run_until_parked();
+    let replacement = new_terminal(cx);
+    cx.update(|cx| buffer.replace_terminal(replacement, cx));
+    assert_eq!(count.get(), 0);
+}
+
+#[gpui::test]
+async fn location_is_the_working_directory(cx: &mut TestAppContext) {
+    let terminal = new_terminal(cx);
+    let buffer = TerminalBuffer::new(terminal.clone(), None);
+    assert_eq!(cx.update(|cx| buffer.location(cx)), Location::None);
+    terminal.update(cx, |terminal, _| {
+        terminal.simulate_working_directory("/work/here".into())
+    });
+    assert_eq!(
+        cx.update(|cx| buffer.location(cx)),
+        Location::Directory("/work/here".into())
+    );
 }

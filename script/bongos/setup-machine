@@ -74,7 +74,7 @@ else
   fail "gh is missing or not logged in; run gh auth login"
 fi
 
-for tool in nextest sweep; do
+for tool in nextest sweep about; do
   if cargo "$tool" --version >/dev/null 2>&1; then
     ok "cargo $tool"
   else

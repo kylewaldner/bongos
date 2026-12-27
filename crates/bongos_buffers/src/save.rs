@@ -5,17 +5,24 @@
 
 use std::{
     cell::RefCell,
+    collections::HashMap,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
+use anyhow::{Result, anyhow};
+use bongos_buffers_core::live::{self, LiveBuffers};
+use bongos_buffers_model::{BufferId, KillCheck};
 use bongos_minibuffer::{Outcome, Session, strict_yes_or_no};
 use editor::Editor;
 use futures::channel::oneshot;
-use gpui::{App, Context, Entity, Global, Window};
+use gpui::{App, Context, Entity, EntityId, Global, Task, Window};
 use language::Buffer;
 use settings::Settings as _;
-use workspace::{ItemHandle, MinibufferMessageKind, MinibufferRouting, Workspace};
+use workspace::{
+    ItemHandle, MinibufferMessageKind, MinibufferRouting, Pane, SaveIntent, Workspace,
+    item::SaveOptions,
+};
 
 use crate::registry::ScratchBuffers;
 use crate::settings::ScratchBuffersSettings;
@@ -83,6 +90,197 @@ impl Global for ScratchSaveHandlerSlot {}
 /// prompt asks otherwise. Replaces an earlier handler.
 pub fn set_scratch_save_handler(handler: ScratchSaveHandler, cx: &mut App) {
     cx.set_global(ScratchSaveHandlerSlot(Some(handler)));
+}
+
+/// The note writes that run now, by buffer: what [`NoteWrite`] resolves, for the save of that
+/// buffer to wait for.
+#[derive(Default)]
+struct NoteWrites(HashMap<EntityId, oneshot::Receiver<bool>>);
+
+impl Global for NoteWrites {}
+
+/// A save handler's write of a note for a scratch buffer, started after it answered the pane
+/// `None`. [`save_buffer`] waits for it: `finish(true)` says the note replaced the scratch buffer;
+/// finishing otherwise, or dropping it, says it did not (a failed write cannot hang the save).
+pub struct NoteWrite(Option<oneshot::Sender<bool>>);
+
+impl NoteWrite {
+    /// Ends the write: `saved` is whether the note took the place of the scratch buffer.
+    pub fn finish(mut self, saved: bool) {
+        if let Some(sender) = self.0.take() {
+            sender.send(saved).ok();
+        }
+    }
+}
+
+/// Starts the write of a note for `buffer`; call it in the turn that answered the pane `None`.
+pub fn begin_note_write(buffer: &Entity<Buffer>, cx: &mut App) -> NoteWrite {
+    let (sender, receiver) = oneshot::channel();
+    cx.default_global::<NoteWrites>()
+        .0
+        .insert(buffer.entity_id(), receiver);
+    NoteWrite(Some(sender))
+}
+
+/// The saves of buffers that run now, by buffer: those that asked to save the same buffer meanwhile
+/// wait for the answer of the first.
+#[derive(Clone, Default)]
+struct SavesInFlight(Rc<RefCell<HashMap<BufferId, Vec<oneshot::Sender<bool>>>>>);
+
+impl Global for SavesInFlight {}
+
+/// Ends the save of a buffer, whether its task finished or was dropped: waiters then see no answer
+/// and count it as not saved.
+struct SaveGuard {
+    saves: SavesInFlight,
+    id: BufferId,
+}
+
+impl Drop for SaveGuard {
+    fn drop(&mut self) {
+        self.saves.0.borrow_mut().remove(&self.id);
+    }
+}
+
+/// Saves buffer `id` through one of its views, the one in `window` first. A buffer with a file
+/// saves with no question. A buffer with none (a scratch buffer) goes through its pane's save, so
+/// the "Write file:" prompt asks for the name. A save asked for while another of the same buffer
+/// runs waits for it and shares its answer: no second question.
+///
+/// Answers `Ok(true)` only when, once the save ends, the buffer is clean or gone (a scratch buffer
+/// written as a file, or taken by a note, is gone). A cancel, a failure (echoed), a buffer that is
+/// still modified and a buffer gone before the save are `Ok(false)`.
+pub fn save_buffer(
+    id: BufferId,
+    workspace: &Entity<Workspace>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Task<Result<bool>> {
+    let invoking = window.window_handle();
+    let saves = cx.default_global::<SavesInFlight>().clone();
+    let waiting = {
+        let mut running = saves.0.borrow_mut();
+        match running.get_mut(&id) {
+            Some(waiters) => {
+                let (sender, receiver) = oneshot::channel();
+                waiters.push(sender);
+                Some(receiver)
+            }
+            None => None,
+        }
+    };
+    if let Some(receiver) = waiting {
+        return cx.spawn(async move |_| Ok(receiver.await.unwrap_or(false)));
+    }
+    let Some(kind) = LiveBuffers::global(cx).and_then(|registry| registry.read(cx).kind(id)) else {
+        return Task::ready(Ok(false));
+    };
+    let name = kind.name(cx).to_string();
+    let views = live::views_of(id, cx);
+    let view = views
+        .iter()
+        .find(|(view_window, _, _)| *view_window == invoking)
+        .or_else(|| views.first())
+        .cloned();
+    // The project of the buffer, else that of the view's workspace, else the argument's.
+    let project = LiveBuffers::global(cx)
+        .and_then(|registry| registry.read(cx).project(id))
+        .and_then(|project| project.upgrade())
+        .or_else(|| {
+            let (_, view_workspace, _) = view.as_ref()?;
+            Some(view_workspace.upgrade()?.read(cx).project().clone())
+        })
+        .unwrap_or_else(|| workspace.read(cx).project().clone());
+    let mut item_saved = None;
+    let saving = view.map(|(view_window, view_workspace, item)| {
+        item_saved = Some(item.boxed_clone());
+        let start = move |window: &mut Window, cx: &mut App| -> Result<Task<Result<bool>>> {
+            if item.can_save(cx) || !item.can_save_as(cx) {
+                let saving = item.save(SaveOptions::default(), project, window, cx);
+                return Ok(cx.spawn(async move |_| saving.await.map(|()| true)));
+            }
+            // No file yet: the pane's save asks for the name.
+            let pane = view_workspace
+                .upgrade()
+                .and_then(|workspace| {
+                    workspace
+                        .read(cx)
+                        .panes()
+                        .iter()
+                        .find(|pane| pane.read(cx).index_for_item(item.as_ref()).is_some())
+                        .cloned()
+                })
+                .ok_or_else(|| anyhow!("no pane shows it"))?
+                .downgrade();
+            Ok(window.spawn(cx, async move |cx| {
+                Pane::save_item(project, &pane, item.as_ref(), SaveIntent::Save, cx).await
+            }))
+        };
+        if view_window == invoking {
+            start(window, cx)
+        } else {
+            view_window
+                .update(cx, |_, window, cx| start(window, cx))
+                .unwrap_or_else(|_| Err(anyhow!("its window is closed")))
+        }
+    });
+    saves.0.borrow_mut().insert(id, Vec::new());
+    let guard = SaveGuard {
+        saves: saves.clone(),
+        id,
+    };
+    cx.spawn(async move |cx| {
+        let outcome = match saving {
+            Some(Ok(saving)) => saving.await,
+            Some(Err(error)) => Err(error),
+            None => Err(anyhow!("no view to save it from")),
+        };
+        // A note write the handler started answers for the pane, which wrote nothing.
+        let note = cx.update(|cx| {
+            let buffer = item_saved
+                .as_deref()?
+                .act_as::<Editor>(cx)?
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()?;
+            cx.default_global::<NoteWrites>()
+                .0
+                .remove(&buffer.entity_id())
+        });
+        let outcome = match (outcome, note) {
+            (Ok(false), Some(note)) => Ok(note.await.unwrap_or(false)),
+            (outcome, _) => outcome,
+        };
+        let saved = cx.update(|cx| {
+            let saved = match outcome {
+                Ok(written) => settled(id, written, item_saved.as_deref(), cx),
+                Err(error) => {
+                    let text = format!("Could not save {name}: {error:#}");
+                    crate::kill::echo_error(invoking, text, cx);
+                    false
+                }
+            };
+            let waiters = saves.0.borrow_mut().remove(&id).unwrap_or_default();
+            for waiter in waiters {
+                waiter.send(saved).ok();
+            }
+            saved
+        });
+        drop(guard);
+        Ok(saved)
+    })
+}
+
+/// Whether buffer `id` is saved after its save ended: gone (whether or not this save wrote it:
+/// another path may have taken it), or written and not modified.
+fn settled(id: BufferId, written: bool, item: Option<&dyn ItemHandle>, cx: &App) -> bool {
+    let Some(kind) = LiveBuffers::global(cx).and_then(|registry| registry.read(cx).kind(id)) else {
+        return true;
+    };
+    written
+        && kind.kill_check(cx) != KillCheck::Modified
+        && !item.is_some_and(|item| item.is_dirty(cx))
 }
 
 /// Installs the file prompt of scratch buffers on every workspace.

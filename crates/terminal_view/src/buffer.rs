@@ -15,8 +15,13 @@ use bongos_buffers_core::{
     live::{self, BufferKind, LiveBuffers},
     modes::{Mode, ModeKind, ModeRegistry},
 };
-use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
-use gpui::{App, AppContext as _, Context, Entity, Global, SharedString, Task, WeakEntity, Window};
+use bongos_buffers_model::{
+    Activity, BufferId, KillCheck, Location, ModeName, RestoreRecord, ShowRule,
+};
+use gpui::{
+    App, AppContext as _, Context, Entity, Global, SharedString, Subscription, Task, WeakEntity,
+    Window,
+};
 use project::Project;
 use terminal::Terminal;
 use util::ResultExt as _;
@@ -36,6 +41,97 @@ pub const RUNNING_PROCESS_REASON: &str = "Terminal has a running process";
 pub struct TerminalBuffer {
     terminal: RefCell<Entity<Terminal>>,
     project: Option<WeakEntity<Project>>,
+    watch: Rc<Watch>,
+}
+
+/// The facts of the terminal a buffer row shows, as the watch last saw them.
+#[derive(Clone, PartialEq)]
+struct Facts {
+    exited: bool,
+    bell: bool,
+    running: bool,
+    title: String,
+    directory: Option<PathBuf>,
+}
+
+impl Facts {
+    fn of(terminal: &Terminal) -> Self {
+        Self {
+            exited: terminal.has_exited(),
+            bell: terminal.has_bell(),
+            running: terminal.has_running_process(),
+            title: terminal.title(true),
+            directory: terminal.working_directory(),
+        }
+    }
+}
+
+/// What follows a terminal for the buffer list: the callback to tell, the facts last seen and the
+/// subscriptions to the terminal. Subscriptions hold it weakly, so dropping the buffer's
+/// registry subscription ends them all.
+#[derive(Default)]
+struct Watch {
+    changed: RefCell<Option<Rc<dyn Fn(&mut App)>>>,
+    facts: RefCell<Option<Facts>>,
+    subscriptions: RefCell<Vec<Subscription>>,
+}
+
+impl Watch {
+    /// Follows `terminal` instead of any terminal followed before, with its facts as the new
+    /// baseline.
+    fn follow(self: &Rc<Self>, terminal: &Entity<Terminal>, cx: &mut App) {
+        *self.facts.borrow_mut() = Some(Facts::of(terminal.read(cx)));
+        let weak = Rc::downgrade(self);
+        let on_notify = {
+            let weak = weak.clone();
+            cx.observe(terminal, move |terminal, cx| {
+                if let Some(watch) = weak.upgrade() {
+                    watch.recheck(&terminal, cx);
+                }
+            })
+        };
+        // A bell and a title change emit an event without notifying.
+        let on_event = cx.subscribe(terminal, move |terminal, event: &terminal::Event, cx| {
+            if matches!(event, terminal::Event::Bell | terminal::Event::TitleChanged)
+                && let Some(watch) = weak.upgrade()
+            {
+                watch.recheck(&terminal, cx);
+            }
+        });
+        let old = std::mem::replace(
+            &mut *self.subscriptions.borrow_mut(),
+            vec![on_notify, on_event],
+        );
+        drop(old);
+    }
+
+    /// Calls the callback when a fact changed since the last check.
+    fn recheck(&self, terminal: &Entity<Terminal>, cx: &mut App) {
+        let facts = Facts::of(terminal.read(cx));
+        {
+            let mut seen = self.facts.borrow_mut();
+            if seen.as_ref() == Some(&facts) {
+                return;
+            }
+            *seen = Some(facts);
+        }
+        self.notify(cx);
+    }
+
+    fn notify(&self, cx: &mut App) {
+        // No borrow is held while the callback runs.
+        let changed = self.changed.borrow().clone();
+        if let Some(changed) = changed {
+            changed(cx);
+        }
+    }
+
+    fn stop(&self) {
+        let changed = self.changed.borrow_mut().take();
+        let subscriptions = std::mem::take(&mut *self.subscriptions.borrow_mut());
+        drop(subscriptions);
+        drop(changed);
+    }
 }
 
 impl TerminalBuffer {
@@ -45,6 +141,7 @@ impl TerminalBuffer {
         Self {
             terminal: RefCell::new(terminal),
             project,
+            watch: Rc::new(Watch::default()),
         }
     }
 
@@ -54,9 +151,19 @@ impl TerminalBuffer {
     }
 
     /// Puts `terminal` in the buffer and returns the terminal it held. Views keep showing the
-    /// old terminal until they are given the new one.
-    pub(crate) fn replace_terminal(&self, terminal: Entity<Terminal>) -> Entity<Terminal> {
-        self.terminal.replace(terminal)
+    /// old terminal until they are given the new one. The buffer list is told once, and follows
+    /// the new terminal from then on.
+    pub(crate) fn replace_terminal(
+        &self,
+        terminal: Entity<Terminal>,
+        cx: &mut App,
+    ) -> Entity<Terminal> {
+        let old = self.terminal.replace(terminal.clone());
+        if self.watch.changed.borrow().is_some() {
+            self.watch.follow(&terminal, cx);
+            self.watch.notify(cx);
+        }
+        old
     }
 
     /// Whether the terminal rang a bell nobody attended to yet, read from the model.
@@ -130,6 +237,32 @@ impl BufferKind for TerminalBuffer {
 
     fn has_live_process(&self, cx: &App) -> bool {
         self.terminal().read(cx).has_running_process()
+    }
+
+    fn location(&self, cx: &App) -> Location {
+        match self.terminal().read(cx).working_directory() {
+            Some(directory) => Location::Directory(directory),
+            None => Location::None,
+        }
+    }
+
+    fn activity(&self, cx: &App) -> Activity {
+        let terminal = self.terminal();
+        let terminal = terminal.read(cx);
+        if terminal.has_exited() {
+            Activity::Exited
+        } else if terminal.has_bell() {
+            Activity::Waiting
+        } else {
+            Activity::Running
+        }
+    }
+
+    fn watch(&self, changed: Rc<dyn Fn(&mut App)>, cx: &mut App) -> Option<Subscription> {
+        *self.watch.changed.borrow_mut() = Some(changed);
+        self.watch.follow(&self.terminal(), cx);
+        let watch = self.watch.clone();
+        Some(Subscription::new(move || watch.stop()))
     }
 
     fn restore_record(&self, cx: &App) -> Option<RestoreRecord> {

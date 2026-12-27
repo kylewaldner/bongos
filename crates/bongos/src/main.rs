@@ -1034,7 +1034,6 @@ fn main() {
 
         go_to_line::init(cx);
         file_finder::init(cx);
-        tab_switcher::init(cx);
         outline::init(cx);
         project_symbols::init(cx);
         project_panel::init(cx);
@@ -1082,6 +1081,7 @@ fn main() {
         bongos_navigation::init(cx);
         bongos_buffers_core::init(cx);
         bongos_buffers::init(cx);
+        bongos_buffer_list::init(cx);
         bongos_modes::init(cx);
         bongos_project_view::init(cx);
         bongos_save_flow::init(cx);

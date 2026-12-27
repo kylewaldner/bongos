@@ -34,6 +34,11 @@ struct State {
     kills: Cell<usize>,
     fail_kill: Cell<bool>,
     fail_save: Cell<bool>,
+    /// A save that ends without writing the changes.
+    leave_modified: Cell<bool>,
+    /// A save that ends with the buffer gone from the registry, as a scratch buffer taken by a
+    /// note.
+    vanish: Cell<Option<BufferId>>,
 }
 
 struct TestKind(Rc<State>);
@@ -77,13 +82,17 @@ impl Item for TestView {
         _: SaveOptions,
         _: Entity<Project>,
         _: &mut Window,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Task<Result<()>> {
         if self.state.fail_save.get() {
             return Task::ready(Err(anyhow!("the disk is full")));
         }
         self.state.saves.set(self.state.saves.get() + 1);
-        self.state.modified.set(false);
+        if let Some(id) = self.state.vanish.get() {
+            live::remove(id, cx);
+        } else if !self.state.leave_modified.get() {
+            self.state.modified.set(false);
+        }
         Task::ready(Ok(()))
     }
 }
@@ -155,6 +164,8 @@ fn state(name: &'static str) -> Rc<State> {
         kills: Cell::new(0),
         fail_kill: Cell::new(false),
         fail_save: Cell::new(false),
+        leave_modified: Cell::new(false),
+        vanish: Cell::new(None),
     })
 }
 
@@ -633,4 +644,35 @@ async fn a_second_kill_while_asking_is_ignored_and_a_show_waits_for_the_result(
     cx.run_until_parked();
     assert!(alive(id, cx));
     assert_eq!(shown(&pane, cx), Some(id));
+}
+
+#[gpui::test]
+async fn a_save_that_leaves_the_buffer_modified_keeps_it_and_drops_the_kill_mark(
+    cx: &mut TestAppContext,
+) {
+    let (window, workspace, pane, modified, id, kill, _) = ask_about_modified(cx).await;
+    modified.leave_modified.set(true);
+    answer(window, "s", cx);
+    kill.await.unwrap();
+    assert_eq!(prompt(&workspace, cx), None);
+    assert_eq!(modified.saves.get(), 1);
+    assert_eq!(modified.kills.get(), 0);
+    assert!(alive(id, cx));
+    assert_eq!(shown(&pane, cx), Some(id));
+    assert!(!cx.update(|cx| live::is_killing(id, cx)));
+}
+
+#[gpui::test]
+async fn a_save_that_takes_the_buffer_out_of_the_registry_ends_the_kill_with_nothing_left(
+    cx: &mut TestAppContext,
+) {
+    let (window, workspace, _, modified, id, kill, _) = ask_about_modified(cx).await;
+    modified.vanish.set(Some(id));
+    answer(window, "s", cx);
+    kill.await.unwrap();
+    assert_eq!(prompt(&workspace, cx), None);
+    assert_eq!(modified.saves.get(), 1);
+    assert_eq!(modified.kills.get(), 0, "nothing is left to kill");
+    assert!(!alive(id, cx));
+    assert!(!cx.update(|cx| live::is_killing(id, cx)));
 }
