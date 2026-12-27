@@ -6,11 +6,6 @@
 assets/keymaps/specific-overrides.json 3 permanent: gpui's built-in zed::Unbind keeps its name
 assets/licenses.md 16 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
 assets/settings/default.json 5 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples name zed paths
-crates/acp_thread/src/mention.rs 28 permanent: the zed:/// mention URI scheme stored in saved threads
-crates/agent/src/agent.rs 6 permanent: "Zed Agent" is the stored native agent id in saved threads, and test scopes named zed
-crates/agent/src/db.rs 2 permanent: internal temp directory prefix
-crates/agent/src/thread.rs 1 permanent: internal temp directory prefix
-crates/agent_servers/src/acp.rs 2 permanent: test fixtures: the agent id zed-test
 crates/bongos/src/visual_test_runner.rs 12 permanent: visual test fixture paths
 crates/bongos/src/zed.rs 2 permanent: the zed namespace in test_action_namespaces stays
 crates/bongos/src/zed/app_menus.rs 1 permanent: the no-Import-Zed-Settings menu test names Zed
