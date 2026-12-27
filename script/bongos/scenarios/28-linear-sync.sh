@@ -428,15 +428,12 @@ settle_after_fake() {
 }
 
 # Fails when the proxy got a request since the scenario began other than the two kinds every launch
-# makes (the ACP registry and localhost, as in scenarios 03, 25 and 26), or any request naming Linear.
+# makes (localhost, as in scenarios 03, 25 and 26), or any request naming Linear.
 proxy_strays() {
-  local registry_host requests strays
-  registry_host=$(sed -nE 's|^const REGISTRY_URL: &str = "https://([^/"]+)/.*|\1|p' \
-    "$BONGOS_ROOT/crates/project/src/agent_registry_store.rs")
-  [ -n "$registry_host" ] || fail "no REGISTRY_URL host in crates/project/src/agent_registry_store.rs"
+  local requests strays
   requests=$(tail -n +"$((PROXY_LINES_BEFORE + 1))" "$RUN/proxy.log")
   strays=$(printf '%s\n' "$requests" |
-    awk -v registry="CONNECT $registry_host" 'NF && $0 != registry && $0 != "GET localhost"')
+    awk 'NF && $0 != "GET localhost"')
   if [ -n "$strays" ]; then
     echo "bongos: the proxy got other requests while $1:" >&2
     printf '%s\n' "$strays" | sort | uniq -c >&2

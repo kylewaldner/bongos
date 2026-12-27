@@ -65,14 +65,11 @@ preinstall() {
 }
 
 # Nothing may have reached JetBrains or any other host, and no install may have run. The proxy sees
-# the two kinds of request every launch makes (the ACP registry and localhost, as in scenarios 03,
+# the one kind of request every launch makes (localhost, as in scenarios 03,
 # 25, 26 and 28); anything else fails.
 assert_no_download() {
-  local registry_host strays
-  registry_host=$(sed -nE 's|^const REGISTRY_URL: &str = "https://([^/"]+)/.*|\1|p' \
-    "$BONGOS_ROOT/crates/project/src/agent_registry_store.rs")
-  [ -n "$registry_host" ] || { echo "bongos: no REGISTRY_URL host in crates/project/src/agent_registry_store.rs" >&2; exit 1; }
-  strays=$(awk -v registry="CONNECT $registry_host" 'NF && $0 != registry && $0 != "GET localhost"' "$RUN/proxy.log")
+  local strays
+  strays=$(awk 'NF && $0 != "GET localhost"' "$RUN/proxy.log")
   if [ -n "$strays" ]; then
     echo "bongos: a request reached the download proxy:" >&2
     echo "$strays" >&2

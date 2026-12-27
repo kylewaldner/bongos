@@ -794,17 +794,14 @@ quit_any
 
 # ---------------------------------------------------------------------------------------------
 step "Builder 9: no network"
-registry_host=$(sed -nE 's|^const REGISTRY_URL: &str = "https://([^/"]+)/.*|\1|p' \
-  "$BONGOS_ROOT/crates/project/src/agent_registry_store.rs")
-[ -n "$registry_host" ] || fail "no REGISTRY_URL host in crates/project/src/agent_registry_store.rs"
 builder_requests=$(tail -n +"$((PROXY_LINES_BEFORE + 1))" "$RUN/proxy.log")
 stray_requests=$(printf '%s\n' "$builder_requests" |
-  awk -v registry="CONNECT $registry_host" 'NF && $0 != registry && $0 != "GET localhost"')
+  awk 'NF && $0 != "GET localhost"')
 if [ -n "$stray_requests" ]; then
   echo "bongos: the task builder scenario reached the proxy for other hosts:" >&2
   printf '%s\n' "$stray_requests" | sort | uniq -c >&2
   exit 1
 fi
-say "smoke: no request beyond the app's startup ones ($(printf '%s' "$builder_requests" | grep -c . || true) requests, all to the ACP registry or localhost)"
+say "smoke: no request beyond the app's startup ones ($(printf '%s' "$builder_requests" | grep -c . || true) requests, all to localhost)"
 
 cp "$RUN/config-backup/settings-26.json" "$SETTINGS_FILE"

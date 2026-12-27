@@ -257,7 +257,13 @@ const REMOVED_AGENT_CRATES: &[&[&str]] = &[
     ],
     // Step 7: the agents sidebar and thread switching.
     // Add names this step removes (crate names).
-    &[],
+    &[
+        "AgentServerStore",
+        "AgentRegistryStore",
+        "agent_server_store",
+        "agent_registry_store",
+        "AgentId",
+    ],
     // Step 8: the agent protocol registry.
     // Add names this step removes (crate names).
     &[],

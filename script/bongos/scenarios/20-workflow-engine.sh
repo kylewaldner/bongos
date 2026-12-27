@@ -19,8 +19,7 @@
 #      (no non-empty runs/ directory under ~/.bongos outside workflows/).
 #   6. With workflows.enabled set to false in settings.json, the Runs panel goes away and C-c f n
 #      does nothing (no workflow is created); set back to true, the same key creates one again.
-#   7. The proxy got no request beyond the two kinds every launch makes (the ACP registry and
-#      localhost, as in scenarios 28, 03, 25 and 26).
+#   7. The proxy got no request beyond the one kind every launch makes (localhost, as in scenarios 28, 03, 25 and 26).
 # Not covered: the Work page of the settings window (the harness cannot show a second window
 # reliably, see scenario 01).
 # Reading a message or the diagnostics is not possible (a toast and a read-only buffer have no
@@ -178,12 +177,9 @@ poll 30 "the definition made after workflows came back on" path_exists "$NEW_DIR
 say "smoke: workflows off: $RUN/workflow-off.png"
 
 # ---------------------------------------------------------------------------------------------
-step "Privacy: no request beyond the two kinds every launch makes"
-registry_host=$(sed -nE 's|^const REGISTRY_URL: &str = "https://([^/"]+)/.*|\1|p' \
-  "$BONGOS_ROOT/crates/project/src/agent_registry_store.rs")
-[ -n "$registry_host" ] || fail "no REGISTRY_URL host in crates/project/src/agent_registry_store.rs"
+step "Privacy: no request beyond the one kind every launch makes"
 strays=$(tail -n +"$((PROXY_LINES_BEFORE + 1))" "$RUN/proxy.log" |
-  awk -v registry="CONNECT $registry_host" 'NF && $0 != registry && $0 != "GET localhost"')
+  awk 'NF && $0 != "GET localhost"')
 [ -z "$strays" ] || fail "the proxy got other requests during the scenario: $strays"
 quit_app
 
