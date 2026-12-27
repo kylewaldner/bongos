@@ -3423,3 +3423,107 @@ async fn isearch_with_default_settings_opens_the_search_bar(cx: &mut TestAppCont
     );
     let _ = editor;
 }
+
+/// Asserts that `boxes`, given in drawing order, run left to right without overlapping and lie
+/// inside a window `width` pixels wide.
+fn assert_in_a_row(
+    what: &str,
+    boxes: &[(&str, gpui::Bounds<gpui::Pixels>)],
+    width: gpui::Pixels,
+) {
+    for (name, bounds) in boxes {
+        assert!(
+            bounds.left() >= gpui::px(0.) && bounds.right() <= width,
+            "{what} at {width:?}: {name} {bounds:?} is not inside the window"
+        );
+    }
+    for pair in boxes.windows(2) {
+        let [(left_name, left), (right_name, right)] = pair else {
+            continue;
+        };
+        assert!(
+            left.right() <= right.left(),
+            "{what} at {width:?}: {left_name} {left:?} overlaps or follows {right_name} {right:?}"
+        );
+    }
+}
+
+/// With a Rust buffer open, at 800 and at 1,600 pixels wide, the status bar's slot boxes and the
+/// editor toolbar's left and right groups keep their order, do not overlap and end inside the
+/// window, now that the agent and sidebar items are gone.
+#[gpui::test]
+async fn status_bar_and_toolbar_fit_at_800_and_1600_pixels(cx: &mut TestAppContext) {
+    use gpui::{VisualTestContext, px, size};
+    use serde_json::json;
+    use util::path;
+    use workspace::{MultiWorkspace, StatusSlot};
+
+    let app_state = super::tests::init_test(cx);
+    app_state.languages.add(language::rust_lang());
+    app_state
+        .fs
+        .as_fake()
+        .insert_tree(
+            path!("/root"),
+            json!({ "main.rs": "fn main() {\n    println!(\"hello\");\n}\n" }),
+        )
+        .await;
+    cx.update(|cx| {
+        workspace::open_paths(
+            &[path!("/root/main.rs").into()],
+            app_state.clone(),
+            workspace::OpenOptions::default(),
+            cx,
+        )
+    })
+    .await
+    .unwrap();
+    cx.run_until_parked();
+    let multi_workspace = cx.windows()[0].downcast::<MultiWorkspace>().unwrap();
+    let language = multi_workspace
+        .read_with(cx, |multi_workspace, cx| {
+            let editor = multi_workspace
+                .workspace()
+                .read(cx)
+                .active_item_as::<editor::Editor>(cx)
+                .expect("the Rust buffer is open");
+            editor
+                .read(cx)
+                .buffer()
+                .read(cx)
+                .as_singleton()
+                .and_then(|buffer| buffer.read(cx).language().map(|language| language.name()))
+        })
+        .unwrap();
+    assert_eq!(language.as_ref().map(|name| name.as_ref()), Some("Rust"));
+
+    let slot_selectors: Vec<&'static str> = StatusSlot::ALL
+        .iter()
+        .map(|slot| &*Box::leak(format!("status-slot-{}", slot.name()).into_boxed_str()))
+        .collect();
+    let cx = &mut VisualTestContext::from_window(multi_workspace.into(), cx);
+    for width in [px(800.), px(1600.)] {
+        cx.simulate_resize(size(width, px(900.)));
+        cx.run_until_parked();
+
+        let slots: Vec<_> = slot_selectors
+            .iter()
+            .filter_map(|selector| Some((*selector, cx.debug_bounds(selector)?)))
+            .collect();
+        assert!(
+            slots.len() >= 3,
+            "the status bar draws its items at {width:?}: {slots:?}"
+        );
+        assert_in_a_row("the status bar", &slots, width);
+
+        let toolbar: Vec<_> = ["toolbar-left", "toolbar-right"]
+            .into_iter()
+            .filter_map(|selector| Some((selector, cx.debug_bounds(selector)?)))
+            .collect();
+        assert!(
+            toolbar.iter().any(|(name, _)| *name == "toolbar-right"),
+            "the editor toolbar draws its right group at {width:?}: {toolbar:?}"
+        );
+        assert_in_a_row("the editor toolbar", &toolbar, width);
+    }
+}

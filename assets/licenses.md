@@ -18375,9 +18375,6 @@ limitations under the License.
 * [accesskit_macos 0.26.0]( https://github.com/AccessKit/accesskit )
 * [accesskit_unix 0.21.0]( https://github.com/AccessKit/accesskit )
 * [accesskit_windows 0.33.1]( https://github.com/AccessKit/accesskit )
-* [agent-client-protocol-derive 1.0.1]( https://github.com/agentclientprotocol/rust-sdk )
-* [agent-client-protocol-schema 1.1.0]( https://github.com/agentclientprotocol/agent-client-protocol )
-* [agent-client-protocol 1.0.1]( https://github.com/agentclientprotocol/rust-sdk )
 * [allocator-api2 0.2.21]( https://github.com/zakarumych/allocator-api2 )
 * [alsa 0.10.0]( https://github.com/diwic/alsa-rs )
 * [android_system_properties 0.1.5]( https://github.com/nical/android_system_properties )
@@ -18671,7 +18668,6 @@ limitations under the License.
 ##### Used by:
 
 * [gpui 0.2.2]( https://github.com/zed-industries/zed )
-* [html_to_markdown 0.1.0]( https://github.com/zed-industries/zed )
 
 Copyright 2022 - 2025 Zed Industries, Inc.
 

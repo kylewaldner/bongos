@@ -30,7 +30,6 @@ futures.workspace = true
 gpui.workspace = true
 indoc.workspace = true
 language.workspace = true
-menu.workspace = true
 multi_buffer.workspace = true
 paths.workspace = true
 project.workspace = true
