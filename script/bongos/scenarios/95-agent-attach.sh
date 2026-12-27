@@ -24,7 +24,7 @@
 #      only that a click on that label approves nothing. A click on a workflow gate's Approve
 #      button is covered by the unit tests of the run view, not here. Afterwards the change still
 #      waits: no approval row, no landing, its task not listed.
-#   6. A terminal opened by the agent (terminal::Toggle) writes `env` to a file without
+#   6. A terminal opened by the agent (terminal::Open) writes `env` to a file without
 #      BONGOS_AGENT_ATTACH; an editor started from that terminal on a third data directory binds
 #      no attach-* socket in 20 s.
 #   7. After the attachable instance quits, no attach-* file is left in its socket directory.
@@ -450,7 +450,7 @@ WANT_TOOLS="attach_click attach_commands attach_describe attach_press_keys attac
 [ "$TOOLS" = "$WANT_TOOLS" ] || fail "tools/list gave [$TOOLS], not the ten attach tools [$WANT_TOOLS]"
 COMMANDS=$(answer_text ready 0)
 grep -qF '"pane::SplitRight"' <<<"$COMMANDS" || fail "attach_commands has no pane::SplitRight: $COMMANDS"
-grep -qF '"terminal::Toggle"' <<<"$COMMANDS" || fail "attach_commands has no terminal::Toggle: $COMMANDS"
+grep -qF '"terminal::Open"' <<<"$COMMANDS" || fail "attach_commands has no terminal::Open: $COMMANDS"
 if grep -qiE 'approv' <<<"$COMMANDS"; then fail "attach_commands lists an approval command: $COMMANDS"; fi
 say "smoke: the bridge reached attach-$ATT_PID.sock (token 600): tools/list has the ten attach tools, $WINDOWS window(s), commands: $(python3 -I -c 'import json, sys; print(" ".join(c["name"] for c in json.loads(sys.argv[1])["commands"]))' "$COMMANDS")"
 
@@ -599,10 +599,10 @@ ENV_FILE="$ATT_OUT/terminal-env.txt"
 mkdir -p "$THIRD_DATA"
 seed_instance "$THIRD_DATA"
 attach_call terminal "[
-  {\"tool\": \"attach_run_command\", \"arguments\": {\"name\": \"terminal::Toggle\"}},
+  {\"tool\": \"attach_run_command\", \"arguments\": {\"name\": \"terminal::Open\"}},
   {\"tool\": \"attach_wait_settled\", \"arguments\": {\"timeout_ms\": 10000}}
 ]"
-[ "$(answer_text terminal 0)" = "ran terminal::Toggle" ] || fail "terminal::Toggle answered: $(answer_text terminal 0)"
+[ "$(answer_text terminal 0)" = "ran terminal::Open" ] || fail "terminal::Open answered: $(answer_text terminal 0)"
 wait_for_terminal
 attach_call terminal-env "[
   {\"tool\": \"attach_type_text\", \"arguments\": {\"text\": \"env > $ENV_FILE\\n\"}},

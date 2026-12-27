@@ -375,6 +375,8 @@ pub mod minibuffer {
             HistoryNext,
             /// Lists the actions available on the selected candidate.
             Actions,
+            /// Marks or unmarks the selected candidate of a prompt that picks several.
+            ToggleMark,
             /// Opens the minibuffer.
             Open,
             /// Chooses where routed prompts open: the strip or a centered dialog.

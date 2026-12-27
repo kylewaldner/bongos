@@ -72,6 +72,14 @@
       "alt-o": "minibuffer::Actions",
     },
   },
+  // A session that picks several candidates (`multi_pick` on its view) marks the selected row with
+  // M-m; every other minibuffer keeps M-m as back-to-indentation.
+  {
+    "context": "multi_pick > Editor",
+    "bindings": {
+      "alt-m": "minibuffer::ToggleMark",
+    },
+  },
   // The quick project search session (the `ProjectSearchQuick` context of its session).
   {
     "context": "ProjectSearchQuick > Editor",

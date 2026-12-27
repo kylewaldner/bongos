@@ -186,3 +186,36 @@ fn output_is_deterministic_and_empty_input_derives_nothing() {
         );
     }
 }
+
+#[test]
+fn each_terminal_command_derives_and_other_terminal_actions_stay_skipped() {
+    let rows: Vec<(String, &str)> = crate::TERMINAL_COMMAND_ACTIONS
+        .iter()
+        .enumerate()
+        .map(|(index, name)| (format!("ctrl-c t {}", (b'a' + index as u8) as char), *name))
+        .collect();
+    assert_eq!(rows.len(), 12);
+    let mut bindings = String::new();
+    for (keys, name) in &rows {
+        bindings.push_str(&format!("\"{keys}\": \"{name}\",\n"));
+    }
+    bindings.push_str("\"ctrl-c t z\": \"terminal::SendKeystroke\",\n");
+    bindings.push_str("\"ctrl-c t y\": [\"terminal::SendText\", \"x\"],\n");
+    bindings.push_str("\"ctrl-c t x\": \"terminal::Copy\",\n");
+    let source = format!(r#"[{{ "context": "Workspace", "bindings": {{ {bindings} }} }}]"#);
+    for (leader, prefix, context) in [
+        (Leader::VsCode, "ctrl-k b", "Workspace"),
+        (Leader::VimSpace, "space", "VimControl && !menu"),
+    ] {
+        let derived: Value =
+            serde_json::from_str(&leader_bindings(&source, leader, false).unwrap()).unwrap();
+        let section = &derived.as_array().unwrap()[0];
+        assert_eq!(section["context"], context);
+        let bound = section["bindings"].as_object().unwrap();
+        assert_eq!(bound.len(), 12, "{leader:?}");
+        for (keys, name) in &rows {
+            let tail = keys.strip_prefix("ctrl-c ").unwrap();
+            assert_eq!(bound[&format!("{prefix} {tail}")], *name, "{leader:?}");
+        }
+    }
+}
