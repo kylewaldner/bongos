@@ -3674,6 +3674,7 @@ dependencies = [
  "log",
  "project",
  "search",
+ "serde",
  "serde_json",
  "settings",
  "terminal_view",
