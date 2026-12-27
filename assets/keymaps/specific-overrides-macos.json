@@ -72,19 +72,21 @@
       "alt-o": "minibuffer::Actions",
     },
   },
-  // The find in files picker (the `FindInFiles` context of its session).
+  // The quick project search session (the `ProjectSearchQuick` context of its session).
   {
-    "context": "FindInFiles > Editor",
+    "context": "ProjectSearchQuick > Editor",
     "bindings": {
-      "ctrl-c ctrl-o": "navigation::ExportToMultibuffer",
-      "ctrl-c ctrl-r": "navigation::ReplaceAll",
-      "alt-%": "navigation::ToggleReplace",
-      "ctrl-c %": "navigation::ToggleReplace", // stand-in for M-% where Command is Meta
-      "alt-r": "navigation::ToggleRegex",
-      "alt-c": "navigation::ToggleCaseSensitive",
-      "alt-w": "navigation::ToggleWholeWord",
-      "alt-b": "navigation::ScopeOpenBuffers",
-      "alt-d": "navigation::ScopeDirectory",
+      "ctrl-c ctrl-b": "project_search::QuickToBuffer",
+      "ctrl-c ctrl-r": "project_search::QuickReplaceAll",
+      "alt-%": "project_search::QuickToggleReplace",
+      "ctrl-c %": "project_search::QuickToggleReplace", // stand-in for M-% where Command is Meta
+      "alt-r": "project_search::QuickToggleRegex",
+      "alt-c": "project_search::QuickToggleCaseSensitive",
+      "alt-w": "project_search::QuickToggleWholeWord",
+      "alt-i": "project_search::QuickSetInclude",
+      "alt-e": "project_search::QuickSetExclude",
+      "alt-b": "project_search::QuickScopeOpenBuffers",
+      "alt-d": "project_search::QuickScopeDirectory",
     },
   },
   // An isearch session (the `Isearch` context of its prompt). Without `Minibuffer`, so the keys

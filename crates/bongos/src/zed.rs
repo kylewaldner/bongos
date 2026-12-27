@@ -98,6 +98,8 @@ mod prompts_keymap_tests;
 mod query_replace_keymap_tests;
 mod quick_action_bar;
 #[cfg(test)]
+mod quick_search_keymap_tests;
+#[cfg(test)]
 mod rectangle_keymap_tests;
 #[cfg(test)]
 mod review_keymap_tests;

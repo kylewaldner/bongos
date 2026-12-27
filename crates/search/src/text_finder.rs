@@ -15,10 +15,13 @@ use workspace::{DismissDecision, ModalView, Workspace, searchable::SearchableIte
 
 mod delegate;
 mod render;
-use delegate::{Delegate, matches_to_multibuffer};
+use delegate::{Delegate, matches_by_buffer};
 use util::ResultExt as _;
 
-use crate::{ProjectSearchView, text_finder::delegate::PopulateProjectSearch};
+use crate::{
+    ProjectSearchView,
+    project_search::{PopulateProjectSearch, populate_results},
+};
 
 actions!(text_finder, [ToProjectSearch,]);
 
@@ -117,16 +120,18 @@ impl TextFinder {
                 })
                 .log_err();
 
-            if let PopulateProjectSearch::SupersededByNewSearch =
-                matches_to_multibuffer(&project_search_view, &matches, cx).await
+            let matches = matches_by_buffer(&matches);
+            if populate_results(project_search_view.downgrade(), matches, cx).await
+                != PopulateProjectSearch::Completed
             {
                 return;
             }
 
             if let Some(stream) = search_stream {
                 project_search_view.update(cx, |view, cx| {
-                    view.entity
-                        .update(cx, |search, cx| search.hook_up_ongoing_search(stream, cx));
+                    view.entity.update(cx, |search, cx| {
+                        search.hook_up_ongoing_search(stream, false, cx)
+                    });
                 });
             }
         })

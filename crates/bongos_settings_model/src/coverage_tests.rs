@@ -565,3 +565,33 @@ fn the_search_style_is_interactive_by_default_and_shows_in_the_editor(cx: &mut A
         row.description
     );
 }
+
+#[gpui::test]
+fn the_quick_project_search_style_shows_in_the_editor_with_a_description_and_modal_default(
+    cx: &mut App,
+) {
+    let schema = real_schema(cx);
+    assert!(
+        !hidden_settings(&schema).contains_key("project_search.quick_style"),
+        "project_search.quick_style is hidden"
+    );
+    let row = all_rows(&schema)
+        .into_iter()
+        .find(|row| row.path.to_string() == "project_search.quick_style")
+        .expect("project_search.quick_style has a row in the settings editor");
+    assert_eq!(row.label, "Quick project search style");
+    assert!(
+        matches!(row.control, Control::Dropdown(_)),
+        "{:?}",
+        row.control
+    );
+    assert!(
+        row.description.contains("Default: modal"),
+        "{}",
+        row.description
+    );
+    assert_eq!(
+        row.default,
+        DefaultShown::Value(Value::String("modal".into()))
+    );
+}

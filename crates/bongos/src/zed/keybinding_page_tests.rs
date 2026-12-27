@@ -164,6 +164,66 @@ const OTHER_KEYS: &[OtherKey] = &[
         stacks: [&SWITCHER_STACK, &SWITCHER_STACK, &SWITCHER_STACK],
         keys: [["ctrl-c ctrl-b", "ctrl-c ctrl-b"]; 3],
     },
+    OtherKey {
+        name: "project_search::Quick",
+        context: "Workspace",
+        stacks: [&WORKSPACE, &VIM_NORMAL, &WORKSPACE],
+        keys: [
+            ["alt-?", "alt-?"],
+            ["space s p p", "space s p p"],
+            ["ctrl-k ctrl-f", "cmd-k cmd-f"],
+        ],
+    },
+    OtherKey {
+        name: "project_search::QuickRegex",
+        context: "Editor",
+        stacks: [&EDITOR, &VIM_NORMAL, &EDITOR],
+        keys: [
+            ["alt-s p r", "alt-s p r"],
+            ["space s p r", "space s p r"],
+            ["ctrl-k ctrl-shift-r", "cmd-k cmd-shift-r"],
+        ],
+    },
+    OtherKey {
+        name: "project_search::QuickCaseSensitive",
+        context: "Editor",
+        stacks: [&EDITOR, &VIM_NORMAL, &EDITOR],
+        keys: [
+            ["alt-s p c", "alt-s p c"],
+            ["space s p c", "space s p c"],
+            ["ctrl-k ctrl-shift-c", "cmd-k cmd-shift-c"],
+        ],
+    },
+    OtherKey {
+        name: "project_search::QuickWholeWord",
+        context: "Editor",
+        stacks: [&EDITOR, &VIM_NORMAL, &EDITOR],
+        keys: [
+            ["alt-s p w", "alt-s p w"],
+            ["space s p w", "space s p w"],
+            ["ctrl-k ctrl-shift-w", "cmd-k cmd-shift-w"],
+        ],
+    },
+    OtherKey {
+        name: "project_search::QuickInclude",
+        context: "Editor",
+        stacks: [&EDITOR, &VIM_NORMAL, &EDITOR],
+        keys: [
+            ["alt-s p i", "alt-s p i"],
+            ["space s p i", "space s p i"],
+            ["ctrl-k ctrl-shift-i", "cmd-k cmd-shift-i"],
+        ],
+    },
+    OtherKey {
+        name: "project_search::QuickExclude",
+        context: "Editor",
+        stacks: [&EDITOR, &VIM_NORMAL, &EDITOR],
+        keys: [
+            ["alt-s p x", "alt-s p x"],
+            ["space s p x", "space s p x"],
+            ["ctrl-k ctrl-shift-x", "cmd-k cmd-shift-x"],
+        ],
+    },
 ];
 
 /// The terminal contexts the exceptions are checked in.
