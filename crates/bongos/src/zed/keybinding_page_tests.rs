@@ -163,7 +163,8 @@ const OTHER_KEYS: &[OtherKey] = &[
         context: "NavSwitcher > Editor",
         stacks: [&SWITCHER_STACK, &SWITCHER_STACK, &SWITCHER_STACK],
         keys: [["ctrl-c ctrl-b", "ctrl-c ctrl-b"]; 3],
-    },    OtherKey {
+    },
+    OtherKey {
         name: "project_search::Quick",
         context: "Workspace",
         stacks: [&WORKSPACE, &VIM_NORMAL, &WORKSPACE],

@@ -91,14 +91,14 @@ mod open_listener;
 #[cfg(test)]
 mod project_profile_keymap_tests;
 #[cfg(test)]
-mod quick_search_keymap_tests;
-#[cfg(test)]
 mod project_view_keymap_tests;
 #[cfg(test)]
 mod prompts_keymap_tests;
 #[cfg(test)]
 mod query_replace_keymap_tests;
 mod quick_action_bar;
+#[cfg(test)]
+mod quick_search_keymap_tests;
 #[cfg(test)]
 mod rectangle_keymap_tests;
 #[cfg(test)]

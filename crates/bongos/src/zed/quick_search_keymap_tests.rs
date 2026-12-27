@@ -5,7 +5,8 @@
 
 use collections::HashMap;
 use gpui::{
-    BorrowAppContext as _, Focusable as _, Keymap, Keystroke, TestAppContext, VisualTestContext, WindowHandle,
+    BorrowAppContext as _, Focusable as _, Keymap, Keystroke, TestAppContext, VisualTestContext,
+    WindowHandle,
 };
 use project::Project;
 use serde_json::Value;
