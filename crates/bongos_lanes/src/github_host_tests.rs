@@ -2170,6 +2170,7 @@ mod held_by_fix {
         remote.put(task_key(&task).unwrap(), toml::to_string(&claim).unwrap());
         let lane_claim = LaneClaim {
             task,
+            work_ahead: false,
             runs_on: None,
             progress: None,
         };
@@ -2983,6 +2984,7 @@ mod evidence_writes {
         );
         let lane_claim = LaneClaim {
             task,
+            work_ahead: false,
             runs_on: None,
             progress: None,
         };

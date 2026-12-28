@@ -732,6 +732,46 @@ mod eligibility {
         assert_eq!(picked(&off).0, "c");
     }
 
+    // A leaf another engine works ahead is started by no lane here, with this machine's
+    // pipelining off or the table's off: the switch only restricts what lanes here work ahead.
+    #[test]
+    fn a_leaf_another_engine_works_ahead_is_refused_with_pipelining_off() {
+        let graph = under_t(&["a", "c"], vec![done("a"), after(ready("c"), "a", true)]);
+        let mut elsewhere = record("c", "a", None);
+        elsewhere.engine = Some("engine-b".to_string());
+        let mut opts = PickOptions {
+            pipelining: false,
+            ..PickOptions::default()
+        };
+        opts.work_ahead_held.insert(id("c"), elsewhere);
+        let held = WaitReason::WorkedAheadBy { child: id("c") };
+
+        let free = LanesState::default();
+        let owner = owned("T", lane(1));
+        for (table, options) in [(table(2, true), &opts), (table(2, false), &on())] {
+            let mut options = options.clone();
+            options.work_ahead_held = opts.work_ahead_held.clone();
+            // Unowned, no lane starts it; owned, not even the owner lane.
+            for (state, lanes) in [(&free, vec![lane(1), lane(2)]), (&owner, vec![lane(1)])] {
+                for lane in lanes {
+                    assert_eq!(
+                        reason_of(&pick(&graph, state, &table, &lane, &options), "c"),
+                        held
+                    );
+                }
+            }
+        }
+        // With no record the leaf is picked as before.
+        let none = PickOptions {
+            pipelining: false,
+            ..PickOptions::default()
+        };
+        assert_eq!(
+            picked(&pick(&graph, &free, &table(2, true), &lane(1), &none)).0,
+            "c"
+        );
+    }
+
     // A group target is a dependency on a group.
     #[test]
     fn a_group_parent_is_an_edge_on_a_group() {

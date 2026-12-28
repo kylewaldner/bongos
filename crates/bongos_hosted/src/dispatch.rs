@@ -655,7 +655,7 @@ pub fn high_water(records: &Records, runs: &[RunInfo], kinds: &[String]) -> BTre
         }
     }
     for (key, stored) in records {
-        let RecordKey::Task(_) = key else {
+        let (RecordKey::Task(_) | RecordKey::WorkAhead(_)) = key else {
             continue;
         };
         let Ok(table) = stored.body.parse::<toml::Table>() else {
@@ -696,6 +696,14 @@ fn key_set(
         .iter()
         .map(|id| RecordKey::Task(id.clone()))
         .collect();
+    // The work-ahead records of the leaves, which the health step gives back as it does a task
+    // claim of a dead job.
+    keys.extend(
+        options
+            .task_ids
+            .iter()
+            .map(|id| RecordKey::WorkAhead(id.clone())),
+    );
     for kind in &options.kinds {
         let last = slots.get(kind).copied().unwrap_or(0);
         keys.extend((1..=last).filter_map(|slot| lane_key(kind, slot)));

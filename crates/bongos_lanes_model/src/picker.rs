@@ -147,7 +147,8 @@ pub struct PickOptions {
     /// (`lane`), another engine (`engine`), or nobody (both `None`, its job ended). With
     /// pipelining on, a held leaf is started by no lane but the holding one, whether or not a
     /// lane owns its top-level task ([`WaitReason::WorkedAheadBy`],
-    /// [`WorkAheadRecord::held_by_other_than`]); a free one by any lane.
+    /// [`WorkAheadRecord::held_by_other_than`]); a free one by any lane. A record another engine
+    /// holds refuses the leaf to every lane here with pipelining off too.
     pub work_ahead_held: BTreeMap<TaskId, WorkAheadRecord>,
 }
 
@@ -1252,13 +1253,16 @@ impl<'a> Picker<'a> {
                     return Err(reason.clone());
                 }
             }
-            // Another lane (or engine) works the leaf ahead of its parent.
-            if self.pipelining
-                && self
-                    .opts
-                    .work_ahead_held
-                    .get(&leaf.id)
-                    .is_some_and(|record| record.held_by_other_than(lane))
+            // Another lane (or engine) works the leaf ahead of its parent. Another engine's
+            // record holds the leaf whatever this machine's switch says: the switch only
+            // restricts what lanes here work ahead.
+            if self
+                .opts
+                .work_ahead_held
+                .get(&leaf.id)
+                .is_some_and(|record| {
+                    record.engine.is_some() || (self.pipelining && record.held_by_other_than(lane))
+                })
             {
                 return Err(WaitReason::WorkedAheadBy {
                     child: leaf.id.clone(),
