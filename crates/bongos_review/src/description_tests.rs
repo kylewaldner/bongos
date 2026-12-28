@@ -73,3 +73,40 @@ fn an_unstacked_pull_request_has_no_stack_and_a_cycle_ends() {
     let rows = stack_rows(&pull_request("abc", "other"), &cyclic);
     assert!(rows.len() <= 3);
 }
+
+/// A description is drawn at the editor's font sizes. The font sizes of the removed agent panel,
+/// still in an old settings file, change nothing.
+#[gpui::test]
+fn a_description_uses_the_editor_font_size(cx: &mut gpui::TestAppContext) {
+    use gpui::{BorrowAppContext as _, px};
+    use settings::SettingsStore;
+
+    cx.update(|cx| {
+        let store = SettingsStore::test(cx);
+        cx.set_global(store);
+        theme_settings::init(theme::LoadThemes::JustBase, cx);
+        cx.update_global(|store: &mut SettingsStore, cx| {
+            store
+                .set_user_settings(
+                    r#"{
+                        "ui_font_size": 17,
+                        "buffer_font_size": 21,
+                        "agent_ui_font_size": 30,
+                        "agent_buffer_font_size": 9
+                    }"#,
+                    cx,
+                )
+                .unwrap();
+        });
+    });
+    let cx = cx.add_empty_window();
+    let (body, code) = cx.update(|window, cx| {
+        let style = crate::description::description_style(window, cx);
+        (
+            style.base_text_style.font_size,
+            style.code_block.text.font_size,
+        )
+    });
+    assert_eq!(body, px(17.).into());
+    assert_eq!(code, Some(px(21.).into()));
+}

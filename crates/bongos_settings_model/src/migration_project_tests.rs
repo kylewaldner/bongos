@@ -16,7 +16,6 @@ const NAMED_KEYS: &[&str] = &[
     "terminal",
     "title_bar",
     "agent",
-    "agent_servers",
     "language_models",
     "git",
     "diagnostics",
@@ -26,7 +25,11 @@ const NAMED_KEYS: &[&str] = &[
 ];
 
 /// In-scope top-level keys that are not shown on purpose (each carries an `x-hidden` reason).
-const HIDDEN: &[&str] = &["command_aliases"];
+const HIDDEN: &[&str] = &[
+    "command_aliases",
+    "context_servers",
+    "context_server_timeout",
+];
 
 fn schema() -> Value {
     serde_json::to_value(schemars::schema_for!(SettingsContent)).unwrap()

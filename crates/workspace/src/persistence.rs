@@ -4477,6 +4477,69 @@ mod tests {
         assert!(!legacy_dock_columns_are_null(&db, id));
     }
 
+    /// A workspace saved before the agent was removed: its dock columns name the agent panel (the
+    /// columns are legacy and nothing reads them) and its pane holds an agent thread item beside a
+    /// live one. The rows load with no error and keep the item rows, and the item kind has no
+    /// deserializer, so restoring it builds nothing and leaves the pane empty.
+    #[gpui::test]
+    async fn test_old_agent_dock_and_item_rows_are_read_past(cx: &mut gpui::TestAppContext) {
+        crate::tests::init_test(cx);
+
+        let db = WorkspaceDb::open_test_db("test_old_agent_dock_and_item_rows_are_read_past").await;
+        let center_pane = SerializedPaneGroup::Pane(SerializedPane::new(
+            vec![
+                SerializedItem::new("AgentThread", 1, true, false),
+                SerializedItem::new("Terminal", 2, false, false),
+            ],
+            true,
+            0,
+        ));
+        let workspace = default_workspace(&["/tmp"], &center_pane);
+        db.save_workspace(workspace.clone()).await;
+        let id = workspace.id;
+        db.write(move |conn| {
+            conn.exec_bound(sql!(
+                UPDATE workspaces
+                SET
+                    right_dock_visible = ?,
+                    right_dock_active_panel = ?,
+                    right_dock_zoom = ?
+                WHERE workspace_id = ?
+            ))
+            .unwrap()((true, "AgentPanel", false, id))
+            .unwrap()
+        })
+        .await;
+        assert!(!legacy_dock_columns_are_null(&db, id));
+
+        let restored = db.workspace_for_roots(&["/tmp"]).unwrap();
+        assert_eq!(restored.id, id);
+        assert_eq!(restored.center_group, center_pane);
+
+        // No deserializer is registered for the kind: restoring it is an error the restore logs,
+        // and the pane gets no item.
+        let fs = fs::FakeFs::new(cx.executor());
+        let project = Project::test(fs, [], cx).await;
+        let (multi_workspace, cx) =
+            cx.add_window_view(|window, cx| MultiWorkspace::test_new(project.clone(), window, cx));
+        let workspace = multi_workspace.read_with(cx, |mw, _| mw.workspace().clone());
+        let pane = workspace.read_with(cx, |workspace, _| workspace.active_pane().clone());
+        let weak_workspace = workspace.downgrade();
+        let task = pane.update_in(cx, |_, window, cx| {
+            crate::SerializableItemRegistry::deserialize(
+                "AgentThread",
+                project.clone(),
+                weak_workspace,
+                id,
+                1,
+                window,
+                cx,
+            )
+        });
+        assert!(task.await.is_err());
+        assert_eq!(pane.read_with(cx, |pane, _| pane.items_len()), 0);
+    }
+
     #[gpui::test]
     async fn test_cleanup_panes() {
         zlog::init_test();

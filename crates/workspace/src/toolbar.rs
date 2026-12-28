@@ -141,6 +141,7 @@ impl Render for Toolbar {
                                     .flex_auto()
                                     .justify_start()
                                     .overflow_x_hidden()
+                                    .debug_selector(|| "toolbar-left".to_string())
                                     .children(self.left_items().map(|item| item.to_any())),
                             )
                         })
@@ -151,6 +152,7 @@ impl Render for Toolbar {
                                     .flex_row_reverse()
                                     .when(has_left_items, |this| this.flex_none())
                                     .justify_end()
+                                    .debug_selector(|| "toolbar-right".to_string())
                                     .children(self.right_items().map(|item| item.to_any())),
                             )
                         }),

@@ -499,6 +499,15 @@ launch.
   (`claude --resume <id>`, `codex resume <id>`) in its recorded directory. Archiving moves a record to
   the archive and keeps it. Only `chat: delete` removes a record, and the CLIs' own transcripts are
   never touched.
+- **Zed's agent.** Zed's own agent is removed: its panel, buttons, sidebar, inline assist and the UI
+  for its MCP context servers. Chats are the way to work with an agent. What stays: the Chats panel,
+  the LLM provider settings, edit prediction, commit message generation and review. Five `agent`
+  settings keys remain: `enabled`, `default_model`, `commit_message_model`,
+  `commit_message_instructions` and `model_parameters`. Other keys in an old `agent` block, and
+  `agent_servers`, `context_servers` and the old keymap rows for the agent, are ignored without an
+  error (a keymap row for a removed action is listed in the keymap notice). Context servers that
+  extensions declare are ignored. The agent font size settings (`agent_ui_font_size`,
+  `agent_buffer_font_size`) are gone; review descriptions use the editor font.
 
 ## IDE MCP server
 
@@ -4520,7 +4529,7 @@ next to a letter, digit or underscore (`zed_actions` and `ZED_TERM` do not count
 
 - Rust string literals under `crates/` (normal, byte and raw, across lines; comments are skipped, and
   test files and `tests`, `test_data`, `fixtures` and `benches` directories are left out). Doc comments also
-  count in `settings_content`, `zed_actions`, `workspace` and `agent_ui`, because they become schema and
+  count in `settings_content`, `zed_actions` and `workspace`, because they become schema and
   action descriptions;
 - every line of the JSON in `assets/settings` and `assets/keymaps`;
 - shipped markdown: `assets/**/*.md`, `crates/*/builtin/**/*.md` and any `.md` named in an `include_str!`.

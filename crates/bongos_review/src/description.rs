@@ -4,7 +4,7 @@
 //! pull request's copy, tested without a window.
 
 use bongos_review_model::{PrKey, PullRequest, StackEntry};
-use gpui::{ClickEvent, Context, Window, div, prelude::*, px};
+use gpui::{App, ClickEvent, Context, Window, div, prelude::*, px};
 use markdown::{Markdown, MarkdownElement, MarkdownFont, MarkdownStyle};
 use theme::ActiveTheme as _;
 use ui::{Label, LabelCommon as _, LabelSize, h_flex, v_flex};
@@ -224,7 +224,7 @@ impl ReviewView {
                 .child(div().text_color(colors.text_muted).child("opened this")),
         );
         if let Some(markdown) = &self.description_markdown {
-            let style = MarkdownStyle::themed(MarkdownFont::Agent, window, cx);
+            let style = description_style(window, cx);
             column = column.child(MarkdownElement::new(markdown.clone(), style));
         }
         if !description.labels.is_empty() {
@@ -293,4 +293,10 @@ impl ReviewView {
         }
         column
     }
+}
+
+/// The style of a pull request description: the editor's font sizes, as in the rest of the
+/// review view.
+pub(crate) fn description_style(window: &Window, cx: &App) -> MarkdownStyle {
+    MarkdownStyle::themed(MarkdownFont::Editor, window, cx)
 }

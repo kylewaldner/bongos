@@ -527,21 +527,6 @@ impl From<SlashCommandArgumentCompletion> for extension::SlashCommandArgumentCom
     }
 }
 
-impl TryFrom<ContextServerConfiguration> for extension::ContextServerConfiguration {
-    type Error = anyhow::Error;
-
-    fn try_from(value: ContextServerConfiguration) -> Result<Self, Self::Error> {
-        let settings_schema: serde_json::Value = serde_json::from_str(&value.settings_schema)
-            .context("Failed to parse settings_schema")?;
-
-        Ok(Self {
-            installation_instructions: value.installation_instructions,
-            default_settings: value.default_settings,
-            settings_schema,
-        })
-    }
-}
-
 impl HostKeyValueStore for WasmState {
     async fn insert(
         &mut self,
@@ -938,6 +923,33 @@ impl dap::Host for WasmState {
     }
 }
 
+/// The error returned to an extension that asks for a settings category the host does not serve.
+fn unsupported_settings_category(category: &str) -> anyhow::Error {
+    match category {
+        "context_servers" => {
+            anyhow::anyhow!("The `context_servers` settings category is no longer supported")
+        }
+        _ => anyhow::anyhow!("Unknown settings category: {category}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::unsupported_settings_category;
+
+    #[test]
+    fn context_servers_settings_category_returns_error() {
+        assert_eq!(
+            unsupported_settings_category("context_servers").to_string(),
+            "The `context_servers` settings category is no longer supported"
+        );
+        assert_eq!(
+            unsupported_settings_category("other").to_string(),
+            "Unknown settings category: other"
+        );
+    }
+}
+
 impl ExtensionImports for WasmState {
     async fn get_settings(
         &mut self,
@@ -990,48 +1002,7 @@ impl ExtensionImports for WasmState {
                             initialization_options: settings.initialization_options,
                         })?)
                     }
-                    "context_servers" => {
-                        let settings = key
-                            .and_then(|key| {
-                                ProjectSettings::get(location, cx)
-                                    .context_servers
-                                    .get(key.as_str())
-                            })
-                            .cloned()
-                            .unwrap_or_else(|| {
-                                project::project_settings::ContextServerSettings::default_extension(
-                                )
-                            });
-
-                        match settings {
-                            project::project_settings::ContextServerSettings::Stdio {
-                                enabled: _,
-                                command,
-                                ..
-                            } => Ok(serde_json::to_string(&settings::ContextServerSettings {
-                                command: Some(settings::CommandSettings {
-                                    path: command.path.to_str().map(|path| path.to_string()),
-                                    arguments: Some(command.args),
-                                    env: command.env.map(|env| env.into_iter().collect()),
-                                }),
-                                settings: None,
-                            })?),
-                            project::project_settings::ContextServerSettings::Extension {
-                                enabled: _,
-                                settings,
-                                ..
-                            } => Ok(serde_json::to_string(&settings::ContextServerSettings {
-                                command: None,
-                                settings: Some(settings),
-                            })?),
-                            project::project_settings::ContextServerSettings::Http { .. } => {
-                                bail!("remote context server settings not supported in 0.6.0")
-                            }
-                        }
-                    }
-                    _ => {
-                        bail!("Unknown settings category: {}", category);
-                    }
+                    _ => Err(unsupported_settings_category(&category)),
                 })
             }
             .boxed_local()
