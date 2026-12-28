@@ -105,6 +105,30 @@ pub fn close_paths(paths: Vec<PathBuf>, cx: &mut App) -> Task<Result<()>> {
     })
 }
 
+/// The files under `paths` that a buffer of any window holds with unsaved changes, sorted, each
+/// once: what [`close_paths`] would lose.
+pub fn unsaved_under(paths: &[PathBuf], cx: &App) -> Vec<PathBuf> {
+    let roots: Vec<PathBuf> = paths
+        .iter()
+        .filter_map(|path| resolve_path(path).ok())
+        .collect();
+    let mut unsaved: Vec<PathBuf> = projects(cx)
+        .iter()
+        .flat_map(|project| project.read(cx).opened_buffers(cx))
+        .filter_map(|buffer| {
+            let buffer = buffer.read(cx);
+            if !buffer.is_dirty() {
+                return None;
+            }
+            let path = buffer.file()?.as_local()?.abs_path(cx);
+            under(&path, &roots).then_some(path)
+        })
+        .collect();
+    unsaved.sort();
+    unsaved.dedup();
+    unsaved
+}
+
 fn multi_windows(cx: &App) -> Vec<WindowHandle<MultiWorkspace>> {
     cx.windows()
         .into_iter()

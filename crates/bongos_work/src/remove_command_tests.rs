@@ -1,6 +1,7 @@
 //! `project: remove` driven in a window over real project repositories: the list and its rows, the
 //! listing buffer, the removal and its toast, a failure that serves the project again, the
-//! project leaving the views, and a second remove of the same project.
+//! project leaving the views, a second remove of the same project, a project that changed since
+//! its listing, the inbox items about its tasks, and its buffers with unsaved changes.
 
 use std::sync::Arc;
 
@@ -497,4 +498,199 @@ async fn with_no_project_there_is_nothing_to_remove(cx: &mut TestAppContext) {
     let toast = wait_toast(cx, "There is no project").await;
     assert_eq!(toast, "There is no project");
     assert!(harness.picker(cx).is_none());
+}
+
+/// Opens `name` under `folder`, made in the workspace's file system; the editor is returned.
+async fn open_file(
+    harness: &Harness,
+    folder: &std::path::Path,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> gpui::Entity<Editor> {
+    let fs = harness
+        .workspace
+        .read_with(cx, |workspace, _| workspace.app_state().fs.as_fake());
+    let mut files = serde_json::Map::new();
+    files.insert(name.to_string(), "saved\n".into());
+    fs.insert_tree(folder, serde_json::Value::Object(files)).await;
+    let path = folder.join(name);
+    let item = harness
+        .workspace
+        .update_in(cx, |workspace, window, cx| {
+            workspace.open_abs_path(path, workspace::OpenOptions::default(), window, cx)
+        })
+        .await
+        .unwrap();
+    item.downcast::<Editor>().expect("the file opens in an editor")
+}
+
+/// Types into `editor` without saving.
+fn type_into(editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext) {
+    editor.update_in(cx, |editor, window, cx| {
+        editor.insert("not saved\n", window, cx)
+    });
+    cx.run_until_parked();
+}
+
+/// Opens `name` under `folder` and types into it without saving.
+async fn unsaved_file(
+    harness: &Harness,
+    folder: &std::path::Path,
+    name: &str,
+    cx: &mut VisualTestContext,
+) -> gpui::Entity<Editor> {
+    let editor = open_file(harness, folder, name, cx).await;
+    type_into(&editor, cx);
+    editor
+}
+
+fn dirty(editor: &gpui::Entity<Editor>, cx: &mut VisualTestContext) -> bool {
+    editor.read_with(cx, |editor, cx| editor.buffer().read(cx).is_dirty(cx))
+}
+
+#[gpui::test]
+async fn a_discard_after_the_project_changed_since_the_listing_is_refused(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx, billing, _) = two_projects(cx).await;
+    open_list(&harness, cx, "billing").await;
+    harness.answer(cx, &Input::Pick("repository")).await;
+    wait_rows(&harness, cx, "the discard row", |rows| {
+        rows.last().is_some_and(|row| row == "Remove and discard")
+    })
+    .await;
+    let shown = listing(&harness, cx);
+
+    // The project changes between the listing and the answer.
+    if billing.working_copies.exists() {
+        std::fs::remove_dir_all(&billing.working_copies).unwrap();
+    } else {
+        std::fs::create_dir_all(&billing.working_copies).unwrap();
+    }
+    harness.answer(cx, &Input::Pick("discard")).await;
+
+    let toast = wait_toast(cx, "Project changed since the listing").await;
+    assert!(toast.contains("look at it again"), "{toast}");
+    // The listing shows the project as it is now and the list is open on it again.
+    wait_rows(&harness, cx, "the list to reopen", |_| true).await;
+    assert_ne!(listing(&harness, cx), shown);
+    assert!(billing.repository.is_dir(), "nothing was deleted");
+    assert!(billing.state.is_dir());
+    assert!(in_record(&harness, cx, &billing.id));
+    assert!(
+        cx.update(|_, cx| {
+            OpenProjectRepos::listed(cx)
+                .iter()
+                .any(|loaded| loaded.repo().location().id == billing.id)
+        }),
+        "the project was never closed"
+    );
+    harness.answer(cx, &Input::Pick("Cancel")).await;
+}
+
+#[gpui::test]
+async fn remove_deletes_the_inbox_items_aimed_at_the_projects_tasks(cx: &mut TestAppContext) {
+    use bongos_inbox_model::format::Item;
+    use bongos_inbox_model::maildir;
+    use chrono::TimeZone as _;
+
+    let (harness, cx, billing, _) = two_projects(cx).await;
+    let inbox = tempfile::TempDir::new().unwrap();
+    let root = inbox.path().join("inbox");
+    maildir::ensure_layout(&root).unwrap();
+    let task_of_project = cx.update(|_, cx| crate::task_of_project(cx));
+    bongos_inbox_engine::project_sources::init(
+        bongos_inbox_engine::InboxDirs::at(root.clone()),
+        task_of_project,
+    );
+    let tree = harness.tree(cx);
+    let task = |slug: &str| {
+        tree.projects
+            .iter()
+            .find(|project| project.slug == slug)
+            .and_then(|project| project.task.id().map(str::to_string))
+            .unwrap()
+    };
+    let item = |summary: &str, target: String| Item {
+        version: 1,
+        kind: "note".into(),
+        created: chrono::Utc.timestamp_opt(0, 0).unwrap(),
+        source: "agent/test".into(),
+        group: None,
+        target: Some(target),
+        summary: summary.into(),
+        actions: vec!["accept".into()],
+        extra: Vec::new(),
+        body: format!("Body of {summary}.\n"),
+        body_loaded: true,
+    };
+    let mine = maildir::deliver(&root, &item("mine", format!("task:{}", task("billing")))).unwrap();
+    let other =
+        maildir::deliver(&root, &item("other", format!("task:{}", task("payroll")))).unwrap();
+
+    open_list(&harness, cx, "billing").await;
+    let text = listing(&harness, cx);
+    assert!(text.contains("1 inbox items"), "{text}");
+    harness.answer(cx, &Input::Pick("Remove")).await;
+    wait_toast(cx, "Removed project billing").await;
+    assert!(!mine.exists(), "the item about billing was deleted");
+    assert!(other.exists(), "the item about payroll was kept");
+    assert!(!in_record(&harness, cx, &billing.id));
+}
+
+#[gpui::test]
+async fn an_unsaved_buffer_of_the_project_refuses_remove_and_discard_overrides_it(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx, billing, payroll) = two_projects(cx).await;
+    let editor = unsaved_file(&harness, &billing.files, "notes.md", cx).await;
+    // An unsaved buffer of another project is not in the way.
+    let elsewhere = unsaved_file(&harness, &payroll.files, "other.md", cx).await;
+
+    let rows = open_list(&harness, cx, "billing").await;
+    assert_eq!(rows.last().map(String::as_str), Some("Remove and discard"));
+    let text = listing(&harness, cx);
+    let refusal = format!(
+        "Refused: {} has unsaved changes in a buffer.",
+        billing.files.join("notes.md").display()
+    );
+    assert!(text.contains(&refusal), "{text}");
+    assert!(!text.contains("other.md"), "{text}");
+
+    harness.answer(cx, &Input::Pick("Remove")).await;
+    let toast = wait_toast(cx, "Not removed").await;
+    assert!(toast.contains("Save or close the buffer"), "{toast}");
+    assert!(dirty(&editor, cx), "the unsaved changes are kept");
+    assert!(in_record(&harness, cx, &billing.id));
+
+    open_list(&harness, cx, "billing").await;
+    harness.answer(cx, &Input::Pick("discard")).await;
+    wait_toast(cx, "Removed project billing").await;
+    assert!(!in_record(&harness, cx, &billing.id));
+    assert!(dirty(&elsewhere, cx), "the other project's buffer is kept");
+}
+
+#[gpui::test]
+async fn a_buffer_left_unsaved_after_the_listing_stops_the_remove(cx: &mut TestAppContext) {
+    let (harness, cx, billing, _) = two_projects(cx).await;
+    let editor = open_file(&harness, &billing.files, "notes.md", cx).await;
+    let rows = open_list(&harness, cx, "billing").await;
+    assert_eq!(rows.last().map(String::as_str), Some("Remove"));
+    let unsaved = billing.files.join("notes.md").display().to_string();
+    assert!(!listing(&harness, cx).contains(&unsaved));
+
+    // The file is changed and not saved between the listing and the answer.
+    type_into(&editor, cx);
+    harness.answer(cx, &Input::Pick("Remove")).await;
+
+    wait_toast(cx, "Project changed since the listing").await;
+    wait_rows(&harness, cx, "the list to reopen", |rows| {
+        rows.last().is_some_and(|row| row == "Remove and discard")
+    })
+    .await;
+    let text = listing(&harness, cx);
+    assert!(text.contains(&unsaved), "{text}");
+    assert!(dirty(&editor, cx), "the unsaved changes are kept");
+    assert!(in_record(&harness, cx, &billing.id));
+    harness.answer(cx, &Input::Pick("Cancel")).await;
 }

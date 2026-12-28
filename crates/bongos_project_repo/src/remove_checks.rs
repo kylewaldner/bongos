@@ -47,6 +47,9 @@ pub struct RemoveFacts {
     pub protected: Vec<PathBuf>,
     /// The project is the one-offs project.
     pub oneoffs: bool,
+    /// Files of the project with unsaved changes in a buffer of this process, each refusing the
+    /// remove until it is saved or closed (a discard goes ahead and loses the changes).
+    pub unsaved: Vec<PathBuf>,
 }
 
 impl RemoveFacts {
@@ -62,6 +65,7 @@ impl RemoveFacts {
             records: MachineRecordSources::global().all(),
             protected,
             oneoffs: false,
+            unsaved: Vec::new(),
         }
     }
 }
@@ -93,6 +97,12 @@ pub async fn plan_removal(
 
     check_running(&location, facts, &mut draft);
     check_live_host(&location, facts, &mut draft);
+    draft.refusals.extend(
+        facts
+            .unsaved
+            .iter()
+            .map(|path| Refusal::UnsavedBuffer(path.clone())),
+    );
     if repository_present {
         check_working_copies(&location, &facts.git, &mut draft).await;
     } else {

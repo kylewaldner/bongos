@@ -29,7 +29,7 @@ use util::ResultExt as _;
 use workspace::Workspace;
 
 use crate::actions::project;
-use crate::close::close_project_here;
+use crate::close::{close_project_here, unsaved_under};
 use crate::commands::{ready, show_toast};
 use crate::focus::Focus;
 use crate::modals;
@@ -52,6 +52,13 @@ pub fn register(workspace: &mut Workspace) {
 struct InFlight(Rc<RefCell<HashSet<String>>>);
 
 impl Global for InFlight {}
+
+/// The projects (by id) a remove is running on in this window, from its listing until it ended.
+pub(crate) fn being_removed(cx: &App) -> HashSet<String> {
+    cx.try_global::<InFlight>()
+        .map(|in_flight| in_flight.0.borrow().clone())
+        .unwrap_or_default()
+}
 
 /// The claim on a project for the length of its remove; dropping it, however the remove ended
 /// (done, refused, failed, cancelled, or the list closed), lets the next one start.
@@ -131,26 +138,72 @@ fn facts_of(locations_path: &PathBuf) -> anyhow::Result<RemoveFacts> {
     Ok(RemoveFacts::machine(locations, git))
 }
 
-/// The plan of `request`, made on a background task and fitted to this window: the holder of the
+/// The plan of `request` as shown, made on a background task and fitted to this window: the
+/// files of the project with unsaved changes in a buffer refuse it, and the holder of the
 /// project's lock that is this process (the window's own writer) is not in the way of its own
-/// remove, which lets the writer go first.
+/// remove, which lets the writer go first. It is planned as a discarding remove, so the listing
+/// names what a discard loses and its fingerprint covers that; [`acted_on`] fits it to the remove
+/// that is asked for.
 fn plan_of(
     request: RemoveRequest,
     locations_path: PathBuf,
     oneoffs_title: String,
     cx: &App,
 ) -> Task<anyhow::Result<RemovePlan>> {
-    cx.background_spawn(async move {
-        let facts = facts_of(&locations_path)?;
-        let mut plan = plan_removal(&request, &facts).await?;
-        let me = std::process::id();
-        plan.refusals.retain(
-            |refusal| !matches!(refusal, Refusal::LiveHost { pid, window: false } if *pid == me),
-        );
-        plan.fingerprint = fingerprint(&plan.parts, &plan.refusals, &plan.lost);
-        plan.oneoffs = plan.title.trim() == oneoffs_title;
-        Ok(plan)
+    cx.spawn(async move |cx| {
+        let id = request.project_id.clone();
+        let path = locations_path.clone();
+        let location = cx
+            .background_executor()
+            .spawn(async move {
+                anyhow::Ok(RepositoryLocations::load(&path)?.location(&id).cloned())
+            })
+            .await?;
+        let unsaved = match location {
+            Some(location) => cx.update(|cx| unsaved_under(&project_paths(&location), cx)),
+            None => Vec::new(),
+        };
+        cx.background_executor()
+            .spawn(async move {
+            let mut facts = facts_of(&locations_path)?;
+            facts.unsaved = unsaved;
+            let request = RemoveRequest {
+                discard: true,
+                ..request
+            };
+            let mut plan = plan_removal(&request, &facts).await?;
+            let me = std::process::id();
+            plan.refusals.retain(
+                |refusal| !matches!(refusal, Refusal::LiveHost { pid, window: false } if *pid == me),
+            );
+            plan.fingerprint = fingerprint(&plan.parts, &plan.refusals, &plan.lost);
+            plan.oneoffs = plan.title.trim() == oneoffs_title;
+            Ok(plan)
+        })
+        .await
     })
+}
+
+/// The shown `plan` fitted to the remove of `request`: a remove that does not discard loses
+/// nothing, so its plan names nothing lost, as the engine plans it again.
+fn acted_on(plan: &RemovePlan, request: &RemoveRequest) -> RemovePlan {
+    let mut plan = plan.clone();
+    if !request.discard {
+        plan.lost.clear();
+        plan.fingerprint = fingerprint(&plan.parts, &plan.refusals, &plan.lost);
+    }
+    plan
+}
+
+/// The files the unsaved-buffer refusals of `plan` name.
+fn unsaved_of(plan: &RemovePlan) -> Vec<PathBuf> {
+    plan.refusals
+        .iter()
+        .filter_map(|refusal| match refusal {
+            Refusal::UnsavedBuffer(path) => Some(path.clone()),
+            _ => None,
+        })
+        .collect()
 }
 
 fn oneoffs_title(cx: &App) -> String {
@@ -380,42 +433,88 @@ fn chosen(
 /// What a removal came to.
 struct Outcome {
     report: RemoveReport,
-    /// The state folder was not renamed aside: the project is as it was.
+    /// This run changed nothing on disk (it renamed no state folder aside and deleted nothing):
+    /// the project is as it was.
     untouched: bool,
 }
 
-/// Lets this window go of the project, removes it, and says how that went. A removal that failed
-/// before it renamed the state folder serves the project again.
+/// What `run` answers when the project is no longer as the listing showed it.
+const CHANGED: &str = "Project changed since the listing; look at it again";
+
+/// Plans `removal` again, shows the plan in its listing and asks again, after `message`.
+fn ask_again(
+    mut removal: Removal,
+    message: String,
+    workspace: &WeakEntity<Workspace>,
+    cx: &mut gpui::AsyncWindowContext,
+) {
+    removal.request.discard = false;
+    let planning = workspace.update(cx, |workspace, cx| {
+        show_toast(workspace, message, cx);
+        plan_of(
+            removal.request.clone(),
+            locations_path(cx),
+            oneoffs_title(cx),
+            cx,
+        )
+    });
+    let Ok(planning) = planning else {
+        return;
+    };
+    let workspace = workspace.clone();
+    cx.spawn(async move |cx| {
+        let planned = planning.await;
+        workspace
+            .update_in(cx, |workspace, window, cx| match planned {
+                Ok(plan) => {
+                    set_listing(&removal.listing, render_listing(&plan), cx);
+                    removal.plan = plan;
+                    ask(removal, CANCEL, workspace, window, cx);
+                }
+                Err(error) => show_toast(workspace, format!("Remove: {error:#}"), cx),
+            })
+            .log_err();
+    })
+    .detach();
+}
+
+/// Lets this window go of the project, removes it, and says how that went. A discarding remove
+/// first plans again and goes ahead only when the plan is the one shown, so it never loses work
+/// the listing did not name; a buffer with unsaved changes that the listing did not name stops
+/// any remove before the window closes it. A removal that failed before it changed anything
+/// serves the project again.
 fn run(removal: Removal, window: &mut Window, cx: &mut Context<Workspace>) {
     let path = locations_path(cx);
     let oneoffs = oneoffs_title(cx);
     cx.spawn_in(window, async move |workspace, cx| {
-        let Removal {
-            request,
-            mut plan,
-            listing,
-            _guard,
-        } = removal;
-        if request.discard {
-            // What a discarding remove loses is part of the plan it acts on.
-            let planning =
-                cx.update(|_, cx| plan_of(request.clone(), path.clone(), oneoffs.clone(), cx));
+        let mut removal = removal;
+        if removal.request.discard {
+            let planning = cx.update(|_, cx| {
+                plan_of(removal.request.clone(), path.clone(), oneoffs.clone(), cx)
+            });
             let planned = match planning {
                 Ok(planning) => planning.await,
                 Err(error) => Err(anyhow!("{error:#}")),
             };
             match planned {
-                Ok(fresh) => {
-                    cx.update(|_, cx| set_listing(&listing, render_listing(&fresh), cx))
-                        .log_err();
-                    plan = fresh;
+                Ok(fresh) if fresh.fingerprint == removal.plan.fingerprint => {
+                    removal.plan = fresh;
+                }
+                Ok(_) => {
+                    ask_again(removal, CHANGED.to_string(), &workspace, cx);
+                    return;
                 }
                 Err(error) => {
                     say(&workspace, format!("Remove: {error:#}"), cx);
                     return;
                 }
             }
-            if let Some(refusal) = plan.refusals.iter().find(|refusal| !refusal.overridable()) {
+            if let Some(refusal) = removal
+                .plan
+                .refusals
+                .iter()
+                .find(|refusal| !refusal.overridable())
+            {
                 let message = format!(
                     "Not removed: {} {}",
                     refusal.describe(),
@@ -425,15 +524,41 @@ fn run(removal: Removal, window: &mut Window, cx: &mut Context<Workspace>) {
                 return;
             }
         }
-        let title = plan.title.clone();
-        let id = plan.location.id.clone();
-        let paths = project_paths(&plan.location);
-        let closing = cx.update(|_, cx| close_project_here(id, paths, cx));
-        let closed = match closing {
-            Ok(closing) => closing.await,
-            Err(error) => Err(anyhow!("{error:#}")),
+        let paths = project_paths(&removal.plan.location);
+        let shown_unsaved = if removal.request.discard {
+            unsaved_of(&removal.plan)
+        } else {
+            Vec::new()
         };
-        let closed = match closed {
+        // The unsaved buffers are looked at again where the window closes them, with nothing
+        // in between.
+        let closing = cx.update(|_, cx| {
+            let unsaved = unsaved_under(&paths, cx);
+            if unsaved != shown_unsaved {
+                return None;
+            }
+            let id = removal.plan.location.id.clone();
+            Some((unsaved, close_project_here(id, paths.clone(), cx)))
+        });
+        let (unsaved, closing) = match closing {
+            Ok(Some(closing)) => closing,
+            Ok(None) => {
+                ask_again(removal, CHANGED.to_string(), &workspace, cx);
+                return;
+            }
+            Err(error) => {
+                say(&workspace, format!("Remove: {error:#}"), cx);
+                return;
+            }
+        };
+        let Removal {
+            request,
+            plan,
+            listing,
+            _guard,
+        } = removal;
+        let title = plan.title.clone();
+        let closed = match closing.await {
             Ok(closed) => closed,
             Err(error) => {
                 say(
@@ -444,6 +569,7 @@ fn run(removal: Removal, window: &mut Window, cx: &mut Context<Workspace>) {
                 return;
             }
         };
+        let plan = acted_on(&plan, &request);
         let location = plan.location.clone();
         let outcome = cx
             .background_executor()
@@ -460,10 +586,16 @@ fn run(removal: Removal, window: &mut Window, cx: &mut Context<Workspace>) {
                         };
                     }
                 };
-                let report = execute_removal(&request, &plan, &mut facts).await;
+                facts.unsaved = unsaved;
                 let state = &location.state;
-                let untouched = state.symlink_metadata().is_ok()
-                    && tombstone_of(state).symlink_metadata().is_err();
+                let tombstone = tombstone_of(state);
+                let tombstone_before = tombstone.symlink_metadata().is_ok();
+                let report = execute_removal(&request, &plan, &mut facts).await;
+                // A tombstone left by an earlier remove that did not finish is not this run's:
+                // this run renames the state folder aside only when there is none.
+                let renamed = !tombstone_before && tombstone.symlink_metadata().is_ok();
+                let untouched =
+                    state.symlink_metadata().is_ok() && !renamed && report.deleted.is_empty();
                 Outcome { report, untouched }
             })
             .await;
