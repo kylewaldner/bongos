@@ -96,15 +96,18 @@ impl ApplicationMenu {
         cleaned
     }
 
-    fn build_menu_from_items(
-        entry: MenuEntry,
+    /// The popup of `menu`, as the title bar shows it under the menu's name. An item runs its
+    /// action in the element that had focus when the popup was built.
+    pub fn build_menu_from_items(
+        menu: OwnedMenu,
         window: &mut Window,
         cx: &mut App,
     ) -> Entity<ContextMenu> {
-        ContextMenu::build(window, cx, |menu, window, cx| {
+        ContextMenu::build(window, cx, |popup, window, cx| {
             // Grab current focus handle so menu can shown items in context with the focused element
-            let menu = menu.when_some(window.focused(cx), |menu, focused| menu.context(focused));
-            let sanitized_items = Self::sanitize_menu_items(entry.menu.items);
+            let menu_items = menu.items;
+            let menu = popup.when_some(window.focused(cx), |popup, focused| popup.context(focused));
+            let sanitized_items = Self::sanitize_menu_items(menu_items);
 
             sanitized_items
                 .into_iter()
@@ -159,7 +162,7 @@ impl ApplicationMenu {
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
                     .menu(move |window, cx| {
-                        Self::build_menu_from_items(entry.clone(), window, cx).into()
+                        Self::build_menu_from_items(entry.menu.clone(), window, cx).into()
                     })
                     .trigger_with_tooltip(
                         IconButton::new(
@@ -193,7 +196,7 @@ impl ApplicationMenu {
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
                     .menu(move |window, cx| {
-                        Self::build_menu_from_items(entry.clone(), window, cx).into()
+                        Self::build_menu_from_items(entry.menu.clone(), window, cx).into()
                     })
                     .trigger(
                         Button::new(

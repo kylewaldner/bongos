@@ -11,11 +11,15 @@ pub fn menu(_platform: MenuPlatform, _cx: &mut App) -> MenuSpec {
             Entry::Separator,
             Entry::os_action("Cut", editor::actions::Cut, OsAction::Cut),
             Entry::os_action("Copy", editor::actions::Copy, OsAction::Copy),
-            Entry::action("Copy and Trim", editor::actions::CopyAndTrim),
             Entry::os_action("Paste", editor::actions::Paste, OsAction::Paste),
+            Entry::os_action(
+                "Select All",
+                editor::actions::SelectAll,
+                OsAction::SelectAll,
+            ),
             Entry::Separator,
-            Entry::action("Find", search::buffer_search::Deploy::find()),
-            Entry::action("Find in Project", workspace::DeploySearch::default()),
+            Entry::Submenu(find_and_replace()),
+            Entry::action("Go to Line…", bongos_emacs::actions::GotoLine::default()),
             Entry::Separator,
             Entry::action(
                 "Toggle Line Comment",
@@ -25,52 +29,35 @@ pub fn menu(_platform: MenuPlatform, _cx: &mut App) -> MenuSpec {
     )
 }
 
-pub fn selection_menu(_platform: MenuPlatform, _cx: &mut App) -> MenuSpec {
+/// The Emacs search and replace commands, which run bongos isearch and query replace.
+fn find_and_replace() -> MenuSpec {
     MenuSpec::new(
-        "Selection",
+        "Find and Replace",
         vec![
-            Entry::os_action(
-                "Select All",
-                editor::actions::SelectAll,
-                OsAction::SelectAll,
-            ),
-            Entry::action("Expand Selection", editor::actions::SelectLargerSyntaxNode),
-            Entry::action("Shrink Selection", editor::actions::SelectSmallerSyntaxNode),
-            Entry::action("Select Next Sibling", editor::actions::SelectNextSyntaxNode),
+            Entry::action("Search Forward", bongos_isearch::actions::Forward),
+            Entry::action("Search Backward", bongos_isearch::actions::Backward),
             Entry::action(
-                "Select Previous Sibling",
-                editor::actions::SelectPreviousSyntaxNode,
+                "Regexp Search Forward",
+                bongos_isearch::actions::ForwardRegexp,
+            ),
+            Entry::action(
+                "Regexp Search Backward",
+                bongos_isearch::actions::BackwardRegexp,
             ),
             Entry::Separator,
+            Entry::action("Query Replace", bongos_query_replace::actions::QueryReplace),
             Entry::action(
-                "Add Cursor Above",
-                editor::actions::AddSelectionAbove {
-                    skip_soft_wrap: true,
-                },
+                "Query Replace Regexp",
+                bongos_query_replace::actions::QueryReplaceRegexp,
             ),
             Entry::action(
-                "Add Cursor Below",
-                editor::actions::AddSelectionBelow {
-                    skip_soft_wrap: true,
-                },
+                "Replace String",
+                bongos_query_replace::actions::ReplaceString,
             ),
             Entry::action(
-                "Select Next Occurrence",
-                editor::actions::SelectNext {
-                    replace_newest: false,
-                },
+                "Replace Regexp",
+                bongos_query_replace::actions::ReplaceRegexp,
             ),
-            Entry::action(
-                "Select Previous Occurrence",
-                editor::actions::SelectPrevious {
-                    replace_newest: false,
-                },
-            ),
-            Entry::action("Select All Occurrences", editor::actions::SelectAllMatches),
-            Entry::Separator,
-            Entry::action("Move Line Up", editor::actions::MoveLineUp),
-            Entry::action("Move Line Down", editor::actions::MoveLineDown),
-            Entry::action("Duplicate Selection", editor::actions::DuplicateLineDown),
         ],
     )
 }
