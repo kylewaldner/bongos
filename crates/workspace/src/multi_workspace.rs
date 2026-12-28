@@ -33,8 +33,6 @@ actions!(
         NextProject,
         /// Activates the previous workspace of the window.
         PreviousProject,
-        /// Creates a new thread in the current workspace.
-        NewThread,
         /// Moves the active project to a new window.
         MoveProjectToNewWindow,
     ]

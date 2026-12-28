@@ -39,8 +39,8 @@ pub use buffers::{
     clear_title_label_hook, root_label, set_root_label_hook, set_title_label_hook, title_label,
 };
 pub use multi_workspace::{
-    CloseWindowGuard, MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NewThread,
-    NextProject, PreviousProject, ProjectGroup, ProjectGroupKey, SerializedProjectGroupState,
+    CloseWindowGuard, MoveProjectToNewWindow, MultiWorkspace, MultiWorkspaceEvent, NextProject,
+    PreviousProject, ProjectGroup, ProjectGroupKey, SerializedProjectGroupState,
 };
 pub use path_list::{PathList, SerializedPathList};
 pub use remote::{

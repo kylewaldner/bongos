@@ -1,4 +1,4 @@
-use crate::{EnumFeatureFlag, FeatureFlag, PresenceFlag, register_feature_flag};
+use crate::{FeatureFlag, PresenceFlag, register_feature_flag};
 
 pub struct PanicFeatureFlag;
 
@@ -20,45 +20,6 @@ impl FeatureFlag for DiffReviewFeatureFlag {
 }
 register_feature_flag!(DiffReviewFeatureFlag);
 
-/// Gates the `create_thread` and `list_agents_and_models` tools, which let
-/// the agent spawn independent sibling threads that show up in the agent
-/// panel sidebar.
-pub struct CreateThreadToolFeatureFlag;
-
-impl FeatureFlag for CreateThreadToolFeatureFlag {
-    const NAME: &'static str = "create-thread-tool";
-    type Value = PresenceFlag;
-
-    fn enabled_for_staff() -> bool {
-        true
-    }
-}
-register_feature_flag!(CreateThreadToolFeatureFlag);
-
-pub struct LspToolFeatureFlag;
-
-impl FeatureFlag for LspToolFeatureFlag {
-    const NAME: &'static str = "lsp-tool";
-    type Value = PresenceFlag;
-
-    fn enabled_for_staff() -> bool {
-        false
-    }
-}
-register_feature_flag!(LspToolFeatureFlag);
-
-pub struct RenameToolFeatureFlag;
-
-impl FeatureFlag for RenameToolFeatureFlag {
-    const NAME: &'static str = "rename-tool";
-    type Value = PresenceFlag;
-
-    fn enabled_for_staff() -> bool {
-        true
-    }
-}
-register_feature_flag!(RenameToolFeatureFlag);
-
 pub struct ProjectPanelUndoRedoFeatureFlag;
 
 impl FeatureFlag for ProjectPanelUndoRedoFeatureFlag {
@@ -71,27 +32,6 @@ impl FeatureFlag for ProjectPanelUndoRedoFeatureFlag {
 }
 register_feature_flag!(ProjectPanelUndoRedoFeatureFlag);
 
-/// Controls how agent thread worktree chips are labeled in the sidebar.
-#[derive(Clone, Copy, PartialEq, Eq, Debug, EnumFeatureFlag)]
-pub enum AgentThreadWorktreeLabel {
-    #[default]
-    Both,
-    Worktree,
-    Branch,
-}
-
-pub struct AgentThreadWorktreeLabelFlag;
-
-impl FeatureFlag for AgentThreadWorktreeLabelFlag {
-    const NAME: &'static str = "agent-thread-worktree-label";
-    type Value = AgentThreadWorktreeLabel;
-
-    fn enabled_for_staff() -> bool {
-        false
-    }
-}
-register_feature_flag!(AgentThreadWorktreeLabelFlag);
-
 /// Shows the "LLM Providers" sub-page, where API keys and settings for LLM
 /// providers are configured, in the settings UI.
 pub struct AgentSettingsUiFeatureFlag;
@@ -101,14 +41,3 @@ impl FeatureFlag for AgentSettingsUiFeatureFlag {
     type Value = PresenceFlag;
 }
 register_feature_flag!(AgentSettingsUiFeatureFlag);
-
-/// Wraps agent-run terminal commands in an OS-level sandbox where supported
-/// (currently macOS Seatbelt only). When off, terminal commands run with the
-/// agent's full ambient permissions, as they always have.
-pub struct SandboxingFeatureFlag;
-
-impl FeatureFlag for SandboxingFeatureFlag {
-    const NAME: &'static str = "sandboxing";
-    type Value = PresenceFlag;
-}
-register_feature_flag!(SandboxingFeatureFlag);

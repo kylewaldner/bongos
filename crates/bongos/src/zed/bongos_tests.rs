@@ -174,7 +174,7 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
 ///
 /// Final contents, once every step is done: the namespaces `agent::`, `assistant::`, `assistant2::`,
 /// `agents_sidebar::`, `context_server::`, `skill_creator::`, and the names `bongos::AcpRegistry`,
-/// `multi_workspace::NextThread`, `multi_workspace::PreviousThread`. `review::NextThread` is
+/// `multi_workspace::NextThread`, `multi_workspace::PreviousThread`, `multi_workspace::NewThread`. `review::NextThread` is
 /// unrelated and stays.
 const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
     // Step 3: the agent panel and its actions.
@@ -198,9 +198,11 @@ const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
         "assistant::",
         "assistant2::",
         "agents_sidebar::",
+        "context_server::",
         "bongos::AcpRegistry",
         "multi_workspace::NextThread",
         "multi_workspace::PreviousThread",
+        "multi_workspace::NewThread",
     ],
     // Step 6: the inline assistant.
     // Add names this step removes (actions).
@@ -257,13 +259,8 @@ const REMOVED_AGENT_CRATES: &[&[&str]] = &[
     ],
     // Step 7: the agents sidebar and thread switching.
     // Add names this step removes (crate names).
-    &[
-        "AgentServerStore",
-        "AgentRegistryStore",
-        "agent_server_store",
-        "agent_registry_store",
-        "AgentId",
-    ],
+    // (The store and id types of the removed crates are not crates, so a manifest check cannot see them.)
+    &[],
     // Step 8: the agent protocol registry.
     // Add names this step removes (crate names).
     &["context_server"],
