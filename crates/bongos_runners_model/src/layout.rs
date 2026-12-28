@@ -18,6 +18,8 @@ const WIDE_WIDTH: usize = 80;
 const TICK_LABEL_WIDTH: usize = 5;
 const TICK_SPACING: usize = 6;
 const MS_PER_MINUTE: i64 = 60_000;
+/// The widest layout drawn; a wider request is capped to this many columns.
+const MAX_WIDTH: usize = 4096;
 const MIN_SPAN_MINUTES: u32 = 5;
 const MAX_SPAN_MINUTES: u32 = 7 * 24 * 60;
 const TICK_STEPS_MINUTES: [i64; 11] = [1, 2, 5, 10, 15, 30, 60, 120, 360, 720, 1440];
@@ -203,11 +205,12 @@ impl Geometry {
 
     /// The cell range `[first, last)` that covers `start..end`, at least one cell wide.
     fn cells(&self, start: i64, end: i64) -> (usize, usize) {
-        let span = (self.window_end - self.window_start).max(1) as i128;
+        let window_start = i128::from(self.window_start);
+        let span = (i128::from(self.window_end) - window_start).max(1);
         let width = self.chart_width as i128;
-        let first = ((start.max(self.window_start) - self.window_start) as i128 * width / span)
+        let first = ((i128::from(start).max(window_start) - window_start) * width / span)
             .clamp(0, width - 1);
-        let last_ms = (end.min(self.window_end) - self.window_start).max(0) as i128;
+        let last_ms = (i128::from(end.min(self.window_end)) - window_start).max(0);
         let last = (last_ms * width + span - 1) / span;
         let last = last.clamp(first + 1, width);
         (first as usize, last as usize)
@@ -317,6 +320,7 @@ fn system_name(system: RunSystem) -> &'static str {
     }
 }
 
+/// The label of a run's row: its system, lane and, for a hosted run, its step.
 fn run_label(run: &ChartRun) -> String {
     let mut label = format!("{} {}", system_name(run.system), run.lane);
     if let Some(step) = &run.step {
@@ -373,6 +377,8 @@ fn significant_state(rows: &[&ChartRun]) -> RunState {
         .unwrap_or(RunState::Finished)
 }
 
+/// Draws the single row of a folded group: its state counts, the most significant state's tag, and
+/// one bar from the group's first start to its last end.
 fn render_summary(group: &Group<'_>, geometry: &Geometry, now: i64) -> Line {
     let chart_column = geometry.chart_column();
     let mut line = Line::blank(chart_column + geometry.chart_width);
@@ -426,34 +432,39 @@ fn render_heading(group: &Group<'_>, view: &ViewState, columns: usize) -> Line {
     line
 }
 
-fn format_clock(local_ms: i64) -> String {
-    let minutes = local_ms.div_euclid(MS_PER_MINUTE).rem_euclid(24 * 60);
+fn format_clock(local_ms: i128) -> String {
+    let minutes = local_ms
+        .div_euclid(i128::from(MS_PER_MINUTE))
+        .rem_euclid(24 * 60);
     format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
 
 fn render_axis(geometry: &Geometry, view: &ViewState) -> Line {
     let chart_column = geometry.chart_column();
     let mut line = Line::blank(chart_column + geometry.chart_width);
-    let span_ms = geometry.window_end - geometry.window_start;
+    let window_start = i128::from(geometry.window_start);
+    let window_end = i128::from(geometry.window_end);
+    let span_ms = (window_end - window_start).max(1);
+    let chart_cells = geometry.chart_width as i128;
     let step_minutes = TICK_STEPS_MINUTES
         .into_iter()
         .find(|step| {
-            (*step * MS_PER_MINUTE) as i128 * geometry.chart_width as i128 / span_ms.max(1) as i128
+            i128::from(*step) * i128::from(MS_PER_MINUTE) * chart_cells / span_ms
                 >= TICK_SPACING as i128
         })
         .unwrap_or(1440);
-    let step = step_minutes * MS_PER_MINUTE;
-    let offset = i64::from(view.utc_offset_minutes) * MS_PER_MINUTE;
-    let mut tick = (geometry.window_start + offset).div_euclid(step) * step;
-    if tick < geometry.window_start + offset {
+    let step = i128::from(step_minutes) * i128::from(MS_PER_MINUTE);
+    let offset = i128::from(view.utc_offset_minutes) * i128::from(MS_PER_MINUTE);
+    let mut tick = (window_start + offset).div_euclid(step) * step;
+    if tick < window_start + offset {
         tick += step;
     }
-    while tick - offset < geometry.window_end {
-        let column = ((tick - offset - geometry.window_start) as i128
-            * geometry.chart_width as i128
-            / span_ms.max(1) as i128) as usize;
-        if column + TICK_LABEL_WIDTH <= geometry.chart_width {
-            line.put(chart_column + column, &format_clock(tick));
+    // One past the end of the last label drawn, so labels keep a gap; a label that would overlap it is skipped.
+    let mut free_from = 0;
+    while tick - offset < window_end {
+        let column = ((tick - offset - window_start) * chart_cells / span_ms) as usize;
+        if column >= free_from && column + TICK_LABEL_WIDTH <= geometry.chart_width {
+            free_from = column + line.put(chart_column + column, &format_clock(tick)) + 1;
         }
         tick += step;
     }
@@ -486,7 +497,7 @@ fn render_list(groups: &[Group<'_>], now: i64, width: usize) -> Page {
                 system_name(run.system),
                 run.lane,
                 task,
-                format_age(now - run.start)
+                format_age(now.saturating_sub(run.start))
             );
             line.chars = text.chars().collect();
             let tag_len = run.state.tag().chars().count();
@@ -505,8 +516,10 @@ fn render_list(groups: &[Group<'_>], now: i64, width: usize) -> Page {
 /// a running bar ends in `>`, and a stale hosted running bar in `~`. At widths too small for a
 /// 20-column chart the result is one list line per run and has no axis.
 pub fn layout(runs: &[ChartRun], view: &ViewState, width: usize, now: i64) -> Page {
-    let window_end = now - i64::from(view.offset_minutes) * MS_PER_MINUTE;
-    let window_start = window_end - i64::from(view.span_minutes.max(1)) * MS_PER_MINUTE;
+    let width = width.min(MAX_WIDTH);
+    let window_end = now.saturating_sub(i64::from(view.offset_minutes) * MS_PER_MINUTE);
+    let window_start =
+        window_end.saturating_sub(i64::from(view.span_minutes.max(1)) * MS_PER_MINUTE);
     let groups = build_groups(runs, (window_start, window_end), now);
 
     let label_width = if width >= WIDE_WIDTH {
@@ -837,6 +850,46 @@ mod tests {
                 .iter()
                 .any(|line| line.starts_with(NO_TASK_GROUP))
         );
+    }
+
+    #[test]
+    fn extreme_inputs_do_not_panic() {
+        let runs = vec![
+            run("a", "t1", RunState::Running, 30, None),
+            hosted("h1", "t1", "build", 40, Some(10)),
+        ];
+        let mut extreme = runs.clone();
+        extreme[0].start = i64::MIN;
+        extreme[1].start = i64::MAX;
+        extreme[1].end = Some(i64::MAX);
+        for now in [i64::MIN, 0, NOW, i64::MAX] {
+            for span in [0, 1, u32::MAX] {
+                for offset in [0, u32::MAX] {
+                    let mut view = ViewState::default();
+                    view.span_minutes = span;
+                    view.offset_minutes = offset;
+                    for set in [&runs, &extreme] {
+                        for width in [0, 10, 44, 80, usize::MAX] {
+                            let page = layout(set, &view, width, now);
+                            assert_eq!(page.keys.len(), page.lines.len());
+                            assert_eq!(page.spans.len(), page.lines.len());
+                            let width = width.min(MAX_WIDTH);
+                            assert!(page.lines.iter().all(|l| l.chars().count() <= width));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn axis_labels_never_overlap_on_a_long_span() {
+        let mut view = ViewState::default();
+        view.span_minutes = 7 * 1440;
+        let page = layout(&[], &view, 44, NOW);
+        let axis = &page.lines[0];
+        assert!(!axis.contains("::"), "{axis:?}");
+        assert_eq!(axis.matches(':').count(), axis.split_whitespace().count());
     }
 
     #[test]
