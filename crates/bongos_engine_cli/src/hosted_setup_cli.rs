@@ -49,7 +49,7 @@ pub const DECLINED: &str = "nothing was written";
 const MODE: &str = "hosted-setup";
 
 /// The variables whose values are never printed.
-const SECRET_VARIABLES: [&str; 3] = [GITHUB_TOKEN_ENV, ACTIONS_API_ENV, "GH_TOKEN"];
+pub(super) const SECRET_VARIABLES: [&str; 3] = [GITHUB_TOKEN_ENV, ACTIONS_API_ENV, "GH_TOKEN"];
 
 /// `args` with `words` (a word and the two that follow it, as `github set up`) written as the word
 /// and `joined` (`github set-up`), so the words parse as the one verb.
