@@ -2093,6 +2093,7 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_project_repo",
  "bongos_shell_env",
  "bongos_window",
  "bongos_work",
@@ -2683,6 +2684,7 @@ dependencies = [
 name = "bongos_headless"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "askpass",
  "bongos_approvals",
  "bongos_confine",
@@ -2690,6 +2692,7 @@ dependencies = [
  "bongos_definitions_check_model",
  "bongos_engine_cli",
  "bongos_engine_start",
+ "bongos_inbox_engine",
  "bongos_project_profile",
  "bongos_project_repo",
  "bongos_project_repo_model",
@@ -2700,6 +2703,7 @@ dependencies = [
  "bongos_workflow",
  "bongos_workflow_model",
  "dirs",
+ "futures 0.3.32",
  "paths",
  "sandbox",
  "serde_json",
@@ -3737,6 +3741,7 @@ dependencies = [
 name = "bongos_project_repo_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_forge",
  "bongos_work_model",
  "chrono",
  "proptest",
@@ -4752,6 +4757,8 @@ dependencies = [
  "bongos_buffers_core",
  "bongos_buffers_model",
  "bongos_emacs",
+ "bongos_inbox_engine",
+ "bongos_inbox_model",
  "bongos_minibuffer",
  "bongos_navigation",
  "bongos_project_repo",

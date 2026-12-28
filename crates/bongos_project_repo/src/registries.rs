@@ -1,6 +1,7 @@
 //! Registries other features fill from their `init`: exporters of their state into a snapshot,
 //! and sources of activity that a restore must wait for.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Result;
@@ -103,5 +104,95 @@ impl ActivitySources {
 
     pub fn all(&self) -> Vec<Arc<dyn ActivitySource>> {
         self.sources.lock().clone()
+    }
+}
+
+/// Keeps per-machine records about projects outside the project's folder (inbox items, chats,
+/// pins), which removing a project counts in its listing and then forgets.
+pub trait MachineRecordSource: Send + Sync + 'static {
+    fn name(&self) -> &str;
+
+    /// What the source holds for the project, as `(what, how many)` (`("chats", 2)`).
+    fn count(&self, project_id: &str) -> Vec<(String, usize)>;
+
+    /// The files or folders the source keeps for the project, which a remove deletes.
+    fn paths(&self, project_id: &str) -> Vec<PathBuf>;
+
+    /// Drops every record the source holds for the project.
+    fn forget(&self, project_id: &str) -> Result<()>;
+}
+
+/// Deletes `paths` one by one, in order. A file already gone is fine; any other failure is
+/// returned at once and leaves the files after it, so a rerun deletes the rest.
+pub fn remove_files(paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(
+                    anyhow::Error::new(error).context(format!("cannot delete {}", path.display()))
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+pub struct MachineRecordSources {
+    sources: Mutex<Vec<Arc<dyn MachineRecordSource>>>,
+}
+
+static GLOBAL_MACHINE_RECORD_SOURCES: MachineRecordSources = MachineRecordSources {
+    sources: Mutex::new(Vec::new()),
+};
+
+impl MachineRecordSources {
+    pub fn global() -> &'static Self {
+        &GLOBAL_MACHINE_RECORD_SOURCES
+    }
+
+    pub fn register(&self, source: Arc<dyn MachineRecordSource>) {
+        self.sources.lock().push(source);
+    }
+
+    pub fn all(&self) -> Vec<Arc<dyn MachineRecordSource>> {
+        self.sources.lock().clone()
+    }
+
+    /// The counts of every source for the project, in the order the sources registered.
+    pub fn counts(&self, project_id: &str) -> Vec<(String, usize)> {
+        self.all()
+            .iter()
+            .flat_map(|source| source.count(project_id))
+            .collect()
+    }
+}
+
+#[cfg(test)]
+mod remove_files_tests {
+    use super::remove_files;
+
+    #[test]
+    fn failure_stops_and_rerun_deletes_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let missing = dir.path().join("missing");
+        let blocked = dir.path().join("blocked");
+        let last = dir.path().join("last");
+        std::fs::write(&first, "a").unwrap();
+        std::fs::write(&last, "b").unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("inner"), "c").unwrap();
+
+        let paths = vec![first.clone(), missing, blocked.clone(), last.clone()];
+        let error = remove_files(&paths).unwrap_err();
+        assert!(error.to_string().contains("cannot delete"));
+        assert!(!first.exists());
+        assert!(last.exists());
+
+        std::fs::remove_dir_all(&blocked).unwrap();
+        remove_files(&paths).unwrap();
+        assert!(!last.exists());
     }
 }

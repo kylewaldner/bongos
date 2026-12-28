@@ -171,6 +171,24 @@ impl EngineAccesses {
         cx.default_global::<Self>().0.insert(project_id, access);
     }
 
+    /// Forgets the access of `project_id`, a project closed in this process: its group
+    /// forwarder goes, and the checks forwarder too once no project is left.
+    pub fn remove(project_id: &str, cx: &mut App) {
+        let Some(accesses) = cx.try_global::<Self>() else {
+            return;
+        };
+        if !accesses.0.contains_key(project_id) {
+            return;
+        }
+        GroupForwarders::clear(project_id, cx);
+        let accesses = &mut cx.global_mut::<Self>().0;
+        accesses.remove(project_id);
+        if accesses.is_empty() {
+            // No project is left whose checks a forwarder could send.
+            ChecksForwarderRegistry::clear(cx);
+        }
+    }
+
     pub fn get(project_id: &str, cx: &App) -> Option<EngineAccess> {
         cx.try_global::<Self>()?.0.get(project_id).cloned()
     }
