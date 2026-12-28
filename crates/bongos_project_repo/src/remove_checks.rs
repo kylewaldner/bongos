@@ -139,6 +139,7 @@ pub async fn plan_removal(
         .flat_map(|source| source.count(&location.id))
         .collect();
     let fingerprint = fingerprint(&parts, &draft.refusals, &lost);
+    let hosted_lanes = hosted && has_hosted_lanes(&location);
     Ok(RemovePlan {
         location,
         title,
@@ -148,7 +149,7 @@ pub async fn plan_removal(
         skipped_checks: draft.skipped,
         counts,
         authority_note,
-        hosted_lanes: hosted && has_hosted_lanes(&location),
+        hosted_lanes,
         oneoffs: facts.oneoffs,
         fingerprint,
     })
