@@ -2865,14 +2865,15 @@ pub(crate) async fn clear_pause_on(
     Ok("the recorded pause is cleared\n".to_string())
 }
 
-/// Releases `task`, kept halted, on `state` ([`crate::remote_claims::release_halted`]): the
-/// answer's text, or why nothing was written.
+/// Releases `task`, kept halted, on `state` as `acted` ([`crate::remote_claims::release_halted`]):
+/// the answer's text, or why nothing was written.
 pub(crate) async fn release_halted_on(
     state: &dyn bongos_project_repo::SharedState,
     task: &str,
+    acted: bongos_hosted_model::acted::ActedBy,
 ) -> Result<String, String> {
     let task = bongos_lanes_model::TaskId::new(task.to_string());
-    match crate::remote_claims::release_halted(state, &task).await {
+    match crate::remote_claims::release_halted(state, &task, acted).await {
         Ok(crate::remote_claims::HaltedRelease::Released) => Ok(format!(
             "task {task} is released; a lane takes it as any released task\n"
         )),
@@ -2917,19 +2918,31 @@ fn remote_write(
     })
 }
 
-/// `github release`: releases the payload's `task`, kept halted, for a lane to take.
+/// `github release`: releases the payload's `task`, kept halted, for a lane to take, recording
+/// who released it.
 fn release_task(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let Some(task) = payload["task"].as_str().map(str::to_string) else {
         return Task::ready(Err(anyhow!("github release names no task")));
     };
+    release_from_window(repo, task, payload_acted(&payload, unix_now()), cx)
+}
+
+/// Releases `task`, kept halted, from a window, as `acted`: the answer's message is the text of
+/// [`release_halted_on`]. Refused under local authority.
+pub fn release_from_window(
+    repo: ProjectRepo,
+    task: String,
+    acted: bongos_hosted_model::acted::ActedBy,
+    cx: &mut App,
+) -> Task<Result<Value>> {
     remote_write(repo, cx, move |state| {
-        smol::block_on(release_halted_on(state.as_ref(), &task))
+        smol::block_on(release_halted_on(state.as_ref(), &task, acted))
     })
 }
 
-/// Who a `github clear-pause` payload says cleared the pause, at `now`: its `actor` and
+/// Who a `github clear-pause` or `github release` payload says acted, at `now`: its `actor` and
 /// `reason`; a payload without them (an older command line) is the command line, with no reason.
-pub(crate) fn clear_pause_acted(payload: &Value, now: u64) -> bongos_hosted_model::acted::ActedBy {
+pub(crate) fn payload_acted(payload: &Value, now: u64) -> bongos_hosted_model::acted::ActedBy {
     let actor = serde_json::from_value(payload["actor"].clone())
         .unwrap_or(bongos_hosted_model::acted::Actor::CommandLine);
     bongos_hosted_model::acted::ActedBy {
@@ -2941,7 +2954,7 @@ pub(crate) fn clear_pause_acted(payload: &Value, now: u64) -> bongos_hosted_mode
 
 /// `github clear-pause`: deletes the recorded pause of the hosted lanes, recording who cleared it.
 fn clear_pause(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
-    clear_pause_from_window(repo, clear_pause_acted(&payload, unix_now()), cx)
+    clear_pause_from_window(repo, payload_acted(&payload, unix_now()), cx)
 }
 
 /// Clears the recorded pause of the hosted lanes from a window, as `acted`: the answer's message

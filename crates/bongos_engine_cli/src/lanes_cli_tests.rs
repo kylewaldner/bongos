@@ -2468,6 +2468,32 @@ fn github_clear_pause_sends_its_actor_and_reason() {
 }
 
 #[test]
+fn github_release_sends_its_task_actor_and_reason() {
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.vars = Some(std::collections::BTreeMap::from([(
+        bongos_hosted_model::acted::AGENT_VARIABLE.to_string(),
+        "helper".to_string(),
+    )]));
+    let outcome = fake.run("github release t1 --reason fixed-by-hand");
+    assert_eq!(outcome.code, EXIT_DONE, "{outcome:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[0]);
+    assert_eq!(payload["verb"], "release");
+    assert_eq!(payload["task"], "t1");
+    assert_eq!(payload["actor"], json!({ "by": "agent", "name": "helper" }));
+    assert_eq!(payload["reason"], "fixed-by-hand");
+    let mut fake = Fake::new().with_writer(host_writer());
+    fake.vars = Some(std::collections::BTreeMap::new());
+    let bare = fake.run("github release t1");
+    assert_eq!(bare.code, EXIT_DONE, "{bare:?}");
+    let sent = fake.sent();
+    let (_, payload) = extension_of(&sent[0]);
+    assert_eq!(payload["task"], "t1");
+    assert_eq!(payload["actor"], json!({ "by": "command_line" }));
+    assert!(payload.get("reason").is_none(), "{payload}");
+}
+
+#[test]
 fn a_bare_github_release_is_a_usage_error_that_asks_nothing() {
     let fake = Fake::new().with_writer(host_writer());
     let outcome = fake.run("github release");
