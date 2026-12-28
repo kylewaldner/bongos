@@ -367,6 +367,12 @@
     },
   },
   {
+    "context": "GithubStatus",
+    "bindings": {
+      "enter": "github::ActOnStatusLine",
+    },
+  },
+  {
     "context": "ProposalView",
     "bindings": {
       "enter": "proposal::Descend",

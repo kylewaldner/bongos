@@ -337,13 +337,22 @@ enum GithubWord {
         run: String,
     },
     /// Release a task kept halted, so a lane takes it again: its record loses its kept state and
-    /// its note, in one write. A task a fix item or a lane holds is refused.
+    /// its note, in one write that records who released it (a job, an agent or the command line)
+    /// and why. A task a fix item or a lane holds is refused.
     Release {
         /// The task, by id.
         task: String,
+        /// Why the task is released.
+        #[arg(long)]
+        reason: Option<String>,
     },
-    /// Clear the recorded pause of the hosted lanes, so the next pass dispatches again.
-    ClearPause,
+    /// Clear the recorded pause of the hosted lanes, so the next pass dispatches again; the clear
+    /// is recorded with who cleared it (a job, an agent or the command line) and why.
+    ClearPause {
+        /// Why the pause is cleared.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Set up the hosted workflows without a window (also written `set up`), after a proof of a
     /// person.
     SetUp {
@@ -429,8 +438,8 @@ impl GithubWord {
                 GithubWord::CachePlace { args } => ("cache-place", args.clone()),
                 GithubWord::CacheFit { args } => ("cache-fit", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
-                GithubWord::Release { task } => ("release", vec![task.clone()]),
-                GithubWord::ClearPause => ("clear-pause", Vec::new()),
+                GithubWord::Release { task, .. } => ("release", vec![task.clone()]),
+                GithubWord::ClearPause { .. } => ("clear-pause", Vec::new()),
                 // Taken by `hosted_setup_cli` before any read mode is named from this.
                 GithubWord::SetUp { .. }
                 | GithubWord::Regenerate { .. }
@@ -895,6 +904,17 @@ pub trait Env {
     }
 }
 
+/// The payload of `github clear-pause` and `github release`: the actor this process is, by the
+/// variables `var` looks up, and the reason when one is given.
+fn acted_payload(reason: Option<&str>, var: &dyn Fn(&str) -> Option<String>) -> Value {
+    let actor = bongos_hosted_model::acted::Actor::from_vars(var);
+    let mut payload = json!({ "actor": actor });
+    if let Some(reason) = reason {
+        payload["reason"] = json!(reason);
+    }
+    payload
+}
+
 /// What a command printed and how it ended.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -1054,7 +1074,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             | GithubWord::Branch { .. }
             | GithubWord::Evidence { .. }
             | GithubWord::Release { .. }
-            | GithubWord::ClearPause
+            | GithubWord::ClearPause { .. }
             | GithubWord::SetUp { .. }
             | GithubWord::Regenerate { .. }
             | GithubWord::Switch { .. },
@@ -1109,19 +1129,21 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         return github_evidence(&project, run, env);
     }
     if let Word::Github {
-        verb: GithubWord::Release { task },
+        verb: GithubWord::Release { task, reason },
     } = &parsed.word
     {
+        let mut payload = acted_payload(reason.as_deref(), &|name| env.var(name));
+        payload["task"] = json!(task);
         return github_dispatch::in_host(
             &project,
             env,
             "bongos github release",
             "release",
-            json!({ "task": task }),
+            payload,
         );
     }
     if let Word::Github {
-        verb: GithubWord::ClearPause,
+        verb: GithubWord::ClearPause { reason },
     } = &parsed.word
     {
         return github_dispatch::in_host(
@@ -1129,7 +1151,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             env,
             "bongos github clear-pause",
             "clear-pause",
-            json!({}),
+            acted_payload(reason.as_deref(), &|name| env.var(name)),
         );
     }
     if let Word::Github {

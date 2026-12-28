@@ -339,6 +339,7 @@ impl Machine<'_> {
                 budget: Default::default(),
                 now: 0,
                 alerts: None,
+                held: None,
             })
         };
         Ok(

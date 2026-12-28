@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use bongos_hosted::dispatch::{PassRecord, StartEntry, VerifyRecord};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::requirements::{Kind, Presence, Requirement};
-use bongos_project_repo_model::authority::Provenance;
+use bongos_project_repo_model::authority::{Provenance, RecordKey};
 
 use crate::render::{
     FanLive, KindLive, StatusData, SyncData, WorkflowRuns, ago, requirements_text, status_text,
@@ -117,6 +117,7 @@ fn status_fixture() -> StatusData {
             at: Some(NOW - 600),
         },
         job_budget: false,
+        held: None,
     }
 }
 
@@ -359,6 +360,7 @@ fn the_window_and_the_word_agree_on_one_read() {
             verify: None,
             provenance: Provenance::Live,
             job_budget: false,
+            held: None,
         },
         NOW,
     );
@@ -374,6 +376,7 @@ fn the_window_and_the_word_agree_on_one_read() {
         budget: Default::default(),
         now: 0,
         alerts: None,
+        held: None,
     };
     let word_text = word(&loaded, false);
     let total = fixture.hosted.caps.total;
@@ -419,4 +422,36 @@ fn the_status_buffer_shows_derived_caps_under_the_budget_and_todays_without() {
     let text = status_text(&data, NOW);
     assert!(text.contains("account_jobs 20, reserve_jobs 4"), "{text}");
     assert!(text.contains("build: 2 of 3 live"), "{text}");
+}
+
+#[test]
+fn the_window_status_shows_the_held_and_pause_sections() {
+    use bongos_hosted::alert_needs::HeldView;
+    use bongos_hosted::dispatch::{PAUSE_RECORD, Records, Stored};
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::Task("a".to_string()),
+        Stored {
+            version: "v1".to_string(),
+            body: "state = \"halted\"\n\n[note]\nattempts = 2\nclass = \"usage-limit\"\ntree = \"abc\"\ncancels = 0\n"
+                .to_string(),
+        },
+    );
+    records.insert(
+        RecordKey::Hosted(PAUSE_RECORD.to_string()),
+        Stored {
+            version: "v1".to_string(),
+            body: format!("until = {}\nsince = {}\n", NOW + 600, NOW - 120),
+        },
+    );
+    let mut data = status_fixture();
+    data.settings.timing.max_pause_minutes = 1;
+    data.held = Some(HeldView::from_records(&records, None));
+    let text = status_text(&data, NOW);
+    assert!(
+        text.ends_with(
+            "held\n    a: class usage-limit, attempts 2, reason: no reason recorded, may be released\npause\n    ends 1970-01-12 13:56 UTC, 10 minutes left\n    age 2 minutes since it was set, past the limit of 1 minutes\n    reason: no reason recorded\n"
+        ),
+        "{text}"
+    );
 }

@@ -829,3 +829,65 @@ fn the_dry_run_appends_the_arrival_under_each_waiting_task() {
         "{with}"
     );
 }
+
+/// The release action the view offers on a halted row, with the same name and field as the hosted
+/// commands' action; the real one lives in a crate this one does not depend on.
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    gpui::private::serde::Deserialize,
+    gpui::private::schemars::JsonSchema,
+    gpui::Action,
+)]
+#[action(namespace = github)]
+#[serde(crate = "gpui::private::serde")]
+#[schemars(crate = "gpui::private::schemars")]
+struct ReleaseTaskFor {
+    task: String,
+}
+
+fn halted_row(task: &str, held_by: Option<&str>) -> bongos_lanes::HaltedRow {
+    bongos_lanes::HaltedRow {
+        task: task.to_string(),
+        held_by: held_by.map(str::to_string),
+        may_release: held_by.is_none(),
+        released: None,
+    }
+}
+
+#[gpui::test]
+fn the_release_entry_dispatches_the_rows_task(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        command_palette_hooks::init(cx);
+        let action = crate::lanes_view::release_action(&halted_row("task-3", None), cx)
+            .expect("a releasable row has an entry");
+        assert_eq!(
+            action.as_any().downcast_ref::<ReleaseTaskFor>(),
+            Some(&ReleaseTaskFor {
+                task: "task-3".to_string()
+            })
+        );
+    });
+}
+
+#[gpui::test]
+fn the_release_entry_is_absent_while_the_action_is_hidden(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        command_palette_hooks::init(cx);
+        command_palette_hooks::CommandPaletteFilter::update_global(cx, |filter, _| {
+            filter.hide_namespace("github");
+        });
+        assert!(crate::lanes_view::release_action(&halted_row("task-3", None), cx).is_none());
+    });
+}
+
+#[gpui::test]
+fn a_fix_held_row_has_no_release_entry(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        command_palette_hooks::init(cx);
+        let row = halted_row("task-3", Some("fixes#1"));
+        assert!(crate::lanes_view::release_action(&row, cx).is_none());
+    });
+}

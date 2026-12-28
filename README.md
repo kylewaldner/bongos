@@ -2200,6 +2200,22 @@ says so. Every verb also refuses under local authority: run `project: hand over 
   run `github dispatch --project <checkout> [--report]`, `github job --project <checkout> --kind
   <kind>`, `github finish`, `github verify-job --nonce <nonce>` and `github prepare` (clones the
   declared repositories with a credential helper that reads each token from the environment).
+- **Window commands.** `github: release task` (`C-c f G l`) lists the tasks kept halted and
+  releases the one you pick, after confirmation and with a reason. `github: clear pause`
+  (`C-c f G p`) clears the recorded pause, after confirmation. `github: show evidence` shows the
+  evidence record of a run, picked from the tasks kept halted. In the `github: status` buffer
+  `enter` on a held task's line releases it, and `enter` on the pause line clears the pause. The
+  alerts of held tasks and pauses name these commands before the command line. Each `bongos github`
+  word and where to find it:
+
+  | Word | In the window |
+  | --- | --- |
+  | `requirements`, `status`, `set-up`, `regenerate`, `switch` | in the window already |
+  | `sync`, `cancel run` | window only |
+  | `release`, `clear-pause`, `evidence <run>` | window commands `github: release task`, `github: clear pause`, `github: show evidence` |
+  | `dispatch`, `job`, `finish`, `prepare`, `verify-job`, `branch`, `warm`, `cache-key`, `cache-budget`, `cache-prune`, `cache-place`, `cache-fit` | command line only: they run inside hosted jobs or timer workflows |
+  | `generate-files` | command line only: it writes the workflow files of an example project in another repository |
+
 - **Tokens.** Create one fine-grained token per row, limited to the repositories named, and store it
   as a secret under the name `github.toml` gives it. The generated files never put a token in a
   URL. Minimum scopes:

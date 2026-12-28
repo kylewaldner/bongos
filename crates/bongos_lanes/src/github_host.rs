@@ -1548,35 +1548,13 @@ impl GiveBackSeams for HostGiveBack {
         ))
     }
 
-    fn write_pause(&mut self, until: u64) -> Result<bool, String> {
-        use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
-        let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
-        let body = toml::to_string(&PauseRecord { until }).map_err(|error| error.to_string())?;
-        let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+    fn write_pause(&mut self, pause: bongos_hosted::dispatch::PauseRecord) -> Result<bool, String> {
+        write_pause_on(
             self.remote.state.as_ref(),
-            std::slice::from_ref(&key),
-            |fresh| {
-                let record = fresh.get(&key);
-                let later = record
-                    .and_then(|record| toml::from_str::<PauseRecord>(&record.body).ok())
-                    .is_some_and(|pause| pause.until >= until);
-                if later {
-                    return bongos_project_repo::Decision::GiveUp;
-                }
-                bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
-                    key: key.clone(),
-                    expected: record.map(|record| record.version.clone()),
-                    body: Some(body.clone()),
-                }])
-            },
+            pause,
             self.remote.retry,
             &self.waiter,
-        ))
-        .map_err(|error| error.to_string())?;
-        Ok(matches!(
-            outcome,
-            bongos_project_repo::SwapOutcome::Written(_)
-        ))
+        )
     }
 
     fn refresh(&mut self) -> Result<(), String> {
@@ -1588,6 +1566,61 @@ impl GiveBackSeams for HostGiveBack {
         self.wants_dispatch = true;
         Ok(())
     }
+}
+
+/// Writes `pause` as `hosted/pause` on `state` unless a pause until then or later is there; a
+/// pause it extends keeps its `since`. Whether it wrote.
+pub(crate) fn write_pause_on(
+    state: &dyn bongos_project_repo::SharedState,
+    pause: bongos_hosted::dispatch::PauseRecord,
+    retry: bongos_project_repo_model::authority::RetryPolicy,
+    waiter: &dyn bongos_project_repo::RetryWaiter,
+) -> Result<bool, String> {
+    use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
+    let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
+    let mut failed = None;
+    let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let record = fresh.get(&key);
+            let existing =
+                record.and_then(|record| toml::from_str::<PauseRecord>(&record.body).ok());
+            if existing
+                .as_ref()
+                .is_some_and(|existing| existing.until >= pause.until)
+            {
+                return bongos_project_repo::Decision::GiveUp;
+            }
+            let written = PauseRecord {
+                since: existing.and_then(|existing| existing.since).or(pause.since),
+                ..pause.clone()
+            };
+            match toml::to_string(&written) {
+                Ok(body) => {
+                    bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                        key: key.clone(),
+                        expected: record.map(|record| record.version.clone()),
+                        body: Some(body),
+                    }])
+                }
+                Err(error) => {
+                    failed = Some(error.to_string());
+                    bongos_project_repo::Decision::GiveUp
+                }
+            }
+        },
+        retry,
+        waiter,
+    ))
+    .map_err(|error| error.to_string())?;
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    Ok(matches!(
+        outcome,
+        bongos_project_repo::SwapOutcome::Written(_)
+    ))
 }
 
 /// The tries of the changed-file record's swap: the first, then one more after a lost swap
@@ -1949,6 +1982,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             caller,
             outcome: ask.outcome,
             pause_until: ask.pause_until,
+            now: unix_now(),
         });
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -2779,25 +2813,66 @@ fn evidence_read(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
     })
 }
 
-/// Deletes `hosted/pause` at the version read, in one swap: the answer's text, or why nothing
+/// Reads the evidence record of `run` fresh from the remote, from a window: its text, or `None`
+/// when none is recorded. Refused under local authority.
+pub fn evidence_from_window(
+    repo: ProjectRepo,
+    run: String,
+    cx: &mut App,
+) -> Task<Result<Option<String>>> {
+    let answer = evidence_read(repo, json!({ "run": run }), cx);
+    cx.spawn(async move |_| {
+        let value = answer.await?;
+        let message = value["message"].as_str().unwrap_or_default();
+        let parsed: Value =
+            serde_json::from_str(message).context("the evidence answer did not parse")?;
+        Ok(parsed["found"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| parsed["record"].as_str().unwrap_or_default().to_string()))
+    })
+}
+
+/// Deletes `hosted/pause` at the version read and writes `hosted/pause-cleared` (the pause and
+/// `acted`, who cleared it) at the version read, in one swap: the answer's text, or why nothing
 /// was written. No pause is a no-op that says so.
 pub(crate) async fn clear_pause_on(
     state: &dyn bongos_project_repo::SharedState,
+    acted: bongos_hosted_model::acted::ActedBy,
 ) -> Result<String, String> {
-    let key = RecordKey::Hosted(bongos_hosted::dispatch::PAUSE_RECORD.to_string());
+    use bongos_hosted::dispatch::{PAUSE_CLEARED_RECORD, PAUSE_RECORD, PauseCleared, PauseRecord};
+    let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
+    let cleared_key = RecordKey::Hosted(PAUSE_CLEARED_RECORD.to_string());
     let fresh = state
-        .read_fresh(std::slice::from_ref(&key))
+        .read_fresh(&[key.clone(), cleared_key.clone()])
         .await
         .map_err(|error| format!("the pause cannot be read: {error}"))?;
     let Some(record) = fresh.get(&key) else {
         return Ok("no pause recorded\n".to_string());
     };
+    let pause = toml::from_str::<PauseRecord>(&record.body).unwrap_or_default();
+    let line = acted.line();
+    let cleared = toml::to_string(&PauseCleared {
+        until: pause.until,
+        reason: pause.reason,
+        since: pause.since,
+        cleared_by: acted,
+    })
+    .map_err(|error| format!("the pause was not cleared: {error}"))?;
+    // One swap: the store applies both writes or neither.
     state
-        .swap(vec![bongos_project_repo::RecordWrite {
-            key: key.clone(),
-            expected: Some(record.version.clone()),
-            body: None,
-        }])
+        .swap(vec![
+            bongos_project_repo::RecordWrite {
+                key: cleared_key.clone(),
+                expected: fresh.version(&cleared_key),
+                body: Some(cleared),
+            },
+            bongos_project_repo::RecordWrite {
+                key: key.clone(),
+                expected: Some(record.version.clone()),
+                body: None,
+            },
+        ])
         .await
         .map_err(|error| match error {
             bongos_project_repo::StateError::Contention { .. } => {
@@ -2806,18 +2881,19 @@ pub(crate) async fn clear_pause_on(
             }
             error => format!("the pause was not cleared: {error}"),
         })?;
-    log::info!("github: the recorded pause was cleared by a person");
+    log::info!("github: the recorded pause was cleared {line}");
     Ok("the recorded pause is cleared\n".to_string())
 }
 
-/// Releases `task`, kept halted, on `state` ([`crate::remote_claims::release_halted`]): the
-/// answer's text, or why nothing was written.
+/// Releases `task`, kept halted, on `state` as `acted` ([`crate::remote_claims::release_halted`]):
+/// the answer's text, or why nothing was written.
 pub(crate) async fn release_halted_on(
     state: &dyn bongos_project_repo::SharedState,
     task: &str,
+    acted: bongos_hosted_model::acted::ActedBy,
 ) -> Result<String, String> {
     let task = bongos_lanes_model::TaskId::new(task.to_string());
-    match crate::remote_claims::release_halted(state, &task).await {
+    match crate::remote_claims::release_halted(state, &task, acted).await {
         Ok(crate::remote_claims::HaltedRelease::Released) => Ok(format!(
             "task {task} is released; a lane takes it as any released task\n"
         )),
@@ -2862,20 +2938,54 @@ fn remote_write(
     })
 }
 
-/// `github release`: releases the payload's `task`, kept halted, for a lane to take.
+/// `github release`: releases the payload's `task`, kept halted, for a lane to take, recording
+/// who released it.
 fn release_task(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
     let Some(task) = payload["task"].as_str().map(str::to_string) else {
         return Task::ready(Err(anyhow!("github release names no task")));
     };
+    release_from_window(repo, task, payload_acted(&payload, unix_now()), cx)
+}
+
+/// Releases `task`, kept halted, from a window, as `acted`: the answer's message is the text of
+/// [`release_halted_on`]. Refused under local authority.
+pub fn release_from_window(
+    repo: ProjectRepo,
+    task: String,
+    acted: bongos_hosted_model::acted::ActedBy,
+    cx: &mut App,
+) -> Task<Result<Value>> {
     remote_write(repo, cx, move |state| {
-        smol::block_on(release_halted_on(state.as_ref(), &task))
+        smol::block_on(release_halted_on(state.as_ref(), &task, acted))
     })
 }
 
-/// `github clear-pause`: deletes the recorded pause of the hosted lanes.
-fn clear_pause(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
-    remote_write(repo, cx, |state| {
-        smol::block_on(clear_pause_on(state.as_ref()))
+/// Who a `github clear-pause` or `github release` payload says acted, at `now`: its `actor` and
+/// `reason`; a payload without them (an older command line) is the command line, with no reason.
+pub(crate) fn payload_acted(payload: &Value, now: u64) -> bongos_hosted_model::acted::ActedBy {
+    let actor = serde_json::from_value(payload["actor"].clone())
+        .unwrap_or(bongos_hosted_model::acted::Actor::CommandLine);
+    bongos_hosted_model::acted::ActedBy {
+        actor,
+        at: now,
+        reason: payload["reason"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+/// `github clear-pause`: deletes the recorded pause of the hosted lanes, recording who cleared it.
+fn clear_pause(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    clear_pause_from_window(repo, payload_acted(&payload, unix_now()), cx)
+}
+
+/// Clears the recorded pause of the hosted lanes from a window, as `acted`: the answer's message
+/// is the text of [`clear_pause_on`]. Refused under local authority.
+pub fn clear_pause_from_window(
+    repo: ProjectRepo,
+    acted: bongos_hosted_model::acted::ActedBy,
+    cx: &mut App,
+) -> Task<Result<Value>> {
+    remote_write(repo, cx, move |state| {
+        smol::block_on(clear_pause_on(state.as_ref(), acted))
     })
 }
 
@@ -5010,9 +5120,11 @@ impl NeedInputsOwned<'_> {
 
 /// What the views of the hosted lanes read after a pass or a desktop read: live jobs per cap, why
 /// hosted lanes take nothing, the held tasks, the hosted runs, and where it was read.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct HostedView {
     pub(crate) caps: Vec<crate::lanes_rows::CapUsage>,
+    /// The halted tasks holding no lane, from the records the view already read.
+    pub(crate) halted: bongos_hosted::alert_needs::HeldRead,
     pub(crate) waits: Vec<crate::dry_run::HostedWait>,
     pub(crate) held: Vec<(String, crate::remote_claims::TaskClaim)>,
     pub(crate) runs: BTreeMap<String, (String, Option<String>)>,
@@ -5386,8 +5498,13 @@ pub(crate) fn hosted_view_with<'a>(
             )
         })
         .collect();
+    let halted = bongos_hosted::alert_needs::held_tasks(
+        &stored,
+        fix_items_in(&stored, settings.self_healing.queue.as_deref()).as_deref(),
+    );
     HostedView {
         caps,
+        halted,
         waits,
         held,
         runs,
@@ -5480,6 +5597,7 @@ impl HostedView {
 /// Replaces `project`'s hosted view in one update. The Runs panel's globals hold the union over
 /// every project's view.
 pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
+    crate::lanes_rows::HostedHalted::set(view.halted.clone(), cx);
     let mut views = cx.try_global::<HostedViews>().cloned().unwrap_or_default();
     views.0.insert(project.to_string(), view);
     let mut infos = BTreeMap::new();
@@ -5770,7 +5888,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             return Task::ready(Ok(run_live_answer(run, cx)));
         }
         "release" => return release_task(repo, payload, cx),
-        "clear-pause" => return clear_pause(repo, cx),
+        "clear-pause" => return clear_pause(repo, payload, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
         "planned-pick" => return planned_pick(repo, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),
@@ -5882,12 +6000,13 @@ async fn run(
         && let Some(loaded) = loaded.as_mut()
     {
         // Blocking, so `loaded` is not held across an await.
+        let fix_queue = loaded.hosted.self_healing.queue.clone();
         let records = smol::block_on(read_status_records(
             repo,
             &planned_kinds(loaded),
             fan_cap(loaded),
-            loaded.hosted.self_healing.enabled,
             budget,
+            fix_queue.as_deref(),
         ))
         .map_err(|error| Refusal {
             code: 1,
@@ -5895,6 +6014,7 @@ async fn run(
             report: false,
         })?;
         loaded.live = Some(live_counts(loaded, &records));
+        loaded.held = Some(held_view_of(&records, fix_queue.as_deref()));
         loaded.budget = bongos_hosted::github_words::BudgetStatus::read(
             budget,
             now,
@@ -6225,6 +6345,7 @@ pub async fn load_at(
         },
         now,
         alerts,
+        held: None,
     })
 }
 
@@ -6232,26 +6353,133 @@ pub async fn load_at(
 /// `planned` (kind and cap) and, with a `fan_cap` above 0, the fan requests with their results.
 /// The word and the window both count from it, so they agree.
 ///
-/// With `with_endings` (self-healing is on) it also reads the plan's task records, whose notes
-/// carry the endings `status` shows; with it off the read set is what it always was.
+/// It also reads every task record of the plan (their notes carry the endings and the holds),
+/// `hosted/pause`, `hosted/pause-cleared`, the fix queue's record when `fix_queue` names it and
+/// the evidence record of each halted task's run, so [`held_view_of`] can show the held tasks and
+/// the pause from the same read.
 pub async fn read_status_records(
     repo: &ProjectRepo,
     planned: &[(String, u32)],
     fan_cap: u32,
-    with_endings: bool,
     budget: bool,
+    fix_queue: Option<&str>,
 ) -> Result<Records> {
-    // Under the job budget the task records are read too: a claim's lane names a job above a
-    // lowered cap, which the counts must still see.
-    let keys = if with_endings || budget {
-        let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
-            .await
-            .context("reading the plan's tasks")?;
-        status_task_keys(true, lanes.graph.walk().map(|task| task.id.clone()))
-    } else {
-        Vec::new()
+    let keys = held_keys(repo, fix_queue).await?;
+    let mut records = read_records_with_status(repo, keys, planned, fan_cap, budget).await?;
+    read_held_evidence(repo, &mut records, fix_queue).await?;
+    Ok(records)
+}
+
+/// The records the held view reads besides the pass record: every task record of the plan,
+/// `hosted/pause`, `hosted/pause-cleared` and the fix queue's record.
+async fn held_keys(repo: &ProjectRepo, fix_queue: Option<&str>) -> Result<Vec<RecordKey>> {
+    let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
+        .await
+        .context("reading the plan's tasks")?;
+    let mut keys = status_task_keys(true, lanes.graph.walk().map(|task| task.id.clone()));
+    keys.extend(
+        [
+            bongos_hosted::dispatch::PAUSE_RECORD,
+            bongos_hosted::dispatch::PAUSE_CLEARED_RECORD,
+        ]
+        .map(|name| RecordKey::Hosted(name.to_string())),
+    );
+    keys.extend(fix_queue.map(|queue| RecordKey::Queue(queue.to_string())));
+    Ok(keys)
+}
+
+/// Reads `keys` fresh, from the remote when the project has one.
+async fn read_fresh_records(repo: &ProjectRepo, keys: &[RecordKey]) -> Result<Records> {
+    let remote = repo
+        .opened_authority()
+        .and_then(|system| match system.shared() {
+            SharedWrites::Remote(state) => Some(state),
+            SharedWrites::InTransaction => None,
+        });
+    let fresh = match remote {
+        Some(state) => state.read_fresh(keys).await,
+        None => repo.read_fresh(keys).await,
     };
-    read_records_with_status(repo, keys, planned, fan_cap, budget).await
+    Ok(records_of(fresh.context("reading the shared state")?))
+}
+
+/// The items of the fix queue `queue` names in `records`; `None` with no queue named, no record
+/// of it or one that does not parse.
+fn fix_items_in(
+    records: &Records,
+    queue: Option<&str>,
+) -> Option<Vec<bongos_hosted::alert_needs::FixItem>> {
+    let stored = records.get(&RecordKey::Queue(queue?.to_string()))?;
+    fix_items_of(&stored.body).ok()
+}
+
+/// The held tasks and the pause of `records` (a read of [`read_status_records`] or of
+/// [`held_read`]), judged against the fix queue `fix_queue` names.
+pub fn held_view_of(
+    records: &Records,
+    fix_queue: Option<&str>,
+) -> bongos_hosted::alert_needs::HeldView {
+    let items = fix_items_in(records, fix_queue);
+    bongos_hosted::alert_needs::HeldView::from_records(records, items.as_deref())
+}
+
+/// Adds to `records` the `hosted/evidence-<run>` record of each halted task's run.
+async fn read_held_evidence(
+    repo: &ProjectRepo,
+    records: &mut Records,
+    fix_queue: Option<&str>,
+) -> Result<()> {
+    let items = fix_items_in(records, fix_queue);
+    let held = bongos_hosted::alert_needs::held_tasks(records, items.as_deref());
+    let keys: Vec<RecordKey> = held
+        .tasks
+        .iter()
+        .filter_map(|task| task.run.as_ref())
+        .map(|run| RecordKey::Hosted(bongos_hosted::evidence::evidence_name(&run.run_id)))
+        .filter(|key| !records.contains_key(key))
+        .collect();
+    if !keys.is_empty() {
+        records.extend(read_fresh_records(repo, &keys).await?);
+    }
+    Ok(())
+}
+
+/// The name of the fix queue the hosted settings of `repo` name, when they name one.
+async fn fix_queue_of(repo: &ProjectRepo) -> Result<Option<String>> {
+    Ok(hosted_settings_of(repo).await?.self_healing.queue)
+}
+
+/// The hosted settings of `repo` at its shown commit; the defaults when the file is missing or
+/// does not parse.
+async fn hosted_settings_of(repo: &ProjectRepo) -> Result<HostedSettings> {
+    let commit = repo.shown_commit().await?.0;
+    let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
+    Ok(file_at(repo, &commit, &hosted_path)
+        .await?
+        .and_then(|text| HostedSettings::parse(&text).ok())
+        .unwrap_or_default())
+}
+
+/// `timing.max_pause_minutes` of the hosted settings of `repo`: how old a pause may get before
+/// the status calls it past the limit. Reads blocking git, so a window command runs it with
+/// `background_spawn`.
+pub async fn max_pause_minutes(repo: &ProjectRepo) -> Result<u32> {
+    Ok(hosted_settings_of(repo).await?.timing.max_pause_minutes)
+}
+
+/// The held tasks and the pause of `repo`, from one fresh read of the shared state (never the
+/// pass's cache). It reads the same records as [`read_status_records`]. The write that follows is
+/// still at the version read and may lose; the caller shows that as the refusal. Its reads block
+/// on the forge, so a window command runs it with `background_spawn`.
+pub async fn held_read(repo: &ProjectRepo) -> Result<bongos_hosted::alert_needs::HeldView> {
+    let queue = fix_queue_of(repo).await?;
+    let mut keys = held_keys(repo, queue.as_deref()).await?;
+    keys.push(RecordKey::Hosted(
+        bongos_hosted::dispatch::PASS_RECORD.to_string(),
+    ));
+    let mut records = read_fresh_records(repo, &keys).await?;
+    read_held_evidence(repo, &mut records, queue.as_deref()).await?;
+    Ok(held_view_of(&records, queue.as_deref()))
 }
 
 /// The task record keys `status` reads for the endings: those of `ids` with self-healing on, none

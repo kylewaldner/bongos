@@ -229,7 +229,7 @@ impl WorkPanel {
         }
         let rows = self.level.rows();
         if !self.selected.as_ref().is_some_and(|key| rows.contains(key)) {
-            self.selected = rows.first().cloned();
+            self.set_selected(rows.first().cloned(), cx);
         }
         self.scroll_to_selected();
         cx.notify();
@@ -425,7 +425,7 @@ impl WorkPanel {
     /// Goes into the group `key`.
     fn drill(&mut self, key: Key, cx: &mut Context<Self>) {
         self.path.push(key);
-        self.selected = None;
+        self.set_selected(None, cx);
         self.rebuild(cx);
         self.refresh_changes(cx);
     }
@@ -437,7 +437,7 @@ impl WorkPanel {
         }
         let left = self.path[depth].clone();
         self.path.truncate(depth);
-        self.selected = Some(left);
+        self.set_selected(Some(left), cx);
         self.rebuild(cx);
         self.refresh_changes(cx);
     }
@@ -465,8 +465,18 @@ impl WorkPanel {
         self.rebuild(cx);
     }
 
+    /// Sets the selection and publishes its task, or `None` when it is not a task.
+    fn set_selected(&mut self, key: Option<Key>, cx: &mut Context<Self>) {
+        let task = match &key {
+            Some(Key::Task(id)) => Some(id.clone()),
+            _ => None,
+        };
+        self.selected = key;
+        bongos_work_model::SelectedTask::set(task, cx);
+    }
+
     fn select(&mut self, key: Key, cx: &mut Context<Self>) {
-        self.selected = Some(key);
+        self.set_selected(Some(key), cx);
         self.scroll_to_selected();
         cx.notify();
     }

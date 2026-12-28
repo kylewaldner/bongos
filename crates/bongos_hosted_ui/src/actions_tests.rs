@@ -19,7 +19,26 @@ const NAMES: &[&str] = &[
     "github::RegenerateWorkflows",
     "github::Switch",
     "github::CancelRun",
+    "github::ReleaseTask",
+    "github::ReleaseTaskFor",
+    "github::ClearPause",
+    "github::ShowEvidence",
+    "github::ShowEvidenceFor",
 ];
+
+/// Shown and hidden with the setting like the rest, but acts only on the status buffer, so it
+/// toasts nothing while the setting is off.
+const STATUS_ONLY: &str = "github::ActOnStatusLine";
+
+fn build(name: &str, cx: &gpui::App) -> Box<dyn gpui::Action> {
+    let data = match name {
+        "github::ReleaseTaskFor" => Some(serde_json::json!({ "task": "t-a" })),
+        "github::ShowEvidenceFor" => Some(serde_json::json!({ "run": "r-a" })),
+        _ => None,
+    };
+    cx.build_action(name, data)
+        .unwrap_or_else(|_| panic!("{name} is registered"))
+}
 
 fn use_default_settings(cx: &mut TestAppContext) {
     cx.update(|cx| {
@@ -42,9 +61,7 @@ fn set_enabled(cx: &mut TestAppContext, enabled: bool) {
 
 fn palette_hidden(name: &str, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| {
-        let action = cx
-            .build_action(name, None)
-            .unwrap_or_else(|_| panic!("{name} is registered"));
+        let action = build(name, cx);
         CommandPaletteFilter::try_global(cx)
             .expect("the palette filter exists")
             .is_hidden(&*action)
@@ -59,23 +76,24 @@ async fn the_actions_are_hidden_while_the_setting_is_off_and_shown_while_it_is_o
     use_default_settings(cx);
     cx.update(crate::init_palette);
 
-    assert_eq!(NAMES.len(), action_types().len(), "every action is listed");
-    for name in NAMES {
+    let names: Vec<&str> = NAMES.iter().copied().chain([STATUS_ONLY]).collect();
+    assert_eq!(names.len(), action_types().len(), "every action is listed");
+    for name in &names {
         assert!(!palette_hidden(name, cx), "{name} shows by default");
     }
 
     set_enabled(cx, false);
-    for name in NAMES {
+    for name in &names {
         assert!(palette_hidden(name, cx), "{name} is hidden while off");
     }
 
     set_enabled(cx, true);
-    for name in NAMES {
+    for name in &names {
         assert!(!palette_hidden(name, cx), "{name} shows while on");
     }
 
     set_enabled(cx, false);
-    for name in NAMES {
+    for name in &names {
         assert!(palette_hidden(name, cx), "{name} is hidden again while off");
     }
 }
@@ -115,7 +133,7 @@ async fn dispatching_an_action_while_the_setting_is_off_shows_the_off_toast(
         workspace.update(cx, |workspace, cx| {
             workspace.dismiss_notification(&NotificationId::unique::<HostedToast>(), cx)
         });
-        let action = cx.update(|_, cx| cx.build_action(name, None).unwrap());
+        let action = cx.update(|_, cx| build(name, cx));
         cx.update(|window, cx| window.dispatch_action(action, cx));
         cx.run_until_parked();
         let shown = workspace.read_with(cx, |workspace, _| {
