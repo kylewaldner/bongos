@@ -182,7 +182,7 @@ fn collect_hosted(inputs: &Inputs, now: i64, rows: &mut BTreeMap<RunKey, ChartRu
     for lane in &inputs.lanes {
         let Some(url) = &lane.run_url else { continue };
         let key = RunKey::Url(url.clone());
-        if rows.contains_key(&key) {
+        if rows.contains_key(&key) || !lane.state.is_live() {
             continue;
         }
         let mut run = blank(
@@ -344,6 +344,18 @@ mod tests {
         assert_eq!(runs[0].key, RunKey::Url(url.to_string()));
         assert_eq!(runs[0].end, Some(minutes_ago(2)));
         assert_eq!(runs[0].state, RunState::Finished);
+    }
+
+    #[test]
+    fn finished_hosted_lane_without_ledger_row_yields_no_row() {
+        let mut lane = hosted_lane("https://example.test/run/9");
+        lane.state = RunState::Finished;
+        let inputs = Inputs {
+            lanes: vec![lane],
+            remote_read_at: Some(NOW),
+            ..Inputs::default()
+        };
+        assert!(collect(&inputs, &settings(), NOW).is_empty());
     }
 
     #[test]

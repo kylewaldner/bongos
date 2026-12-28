@@ -70,7 +70,7 @@ pub struct ChartRun {
     pub run_url: Option<String>,
     /// Whether the data of the run is out of date.
     pub stale: bool,
-    /// Whether the run is a finished one past half its keep time, drawn dimmed.
+    /// Whether the run has ended (set on every ended run that survives the filters), drawn dimmed.
     pub dimmed: bool,
     /// Whether the clocks of this hosted run disagree with the local clock.
     pub skewed: bool,
