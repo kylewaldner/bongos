@@ -5114,9 +5114,11 @@ impl NeedInputsOwned<'_> {
 
 /// What the views of the hosted lanes read after a pass or a desktop read: live jobs per cap, why
 /// hosted lanes take nothing, the held tasks, the hosted runs, and where it was read.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq)]
 pub struct HostedView {
     pub(crate) caps: Vec<crate::lanes_rows::CapUsage>,
+    /// The halted tasks holding no lane, from the records the view already read.
+    pub(crate) halted: bongos_hosted::alert_needs::HeldRead,
     pub(crate) waits: Vec<crate::dry_run::HostedWait>,
     pub(crate) held: Vec<(String, crate::remote_claims::TaskClaim)>,
     pub(crate) runs: BTreeMap<String, (String, Option<String>)>,
@@ -5490,8 +5492,13 @@ pub(crate) fn hosted_view_with<'a>(
             )
         })
         .collect();
+    let halted = bongos_hosted::alert_needs::held_tasks(
+        &stored,
+        fix_items_in(&stored, settings.self_healing.queue.as_deref()).as_deref(),
+    );
     HostedView {
         caps,
+        halted,
         waits,
         held,
         runs,
@@ -5551,6 +5558,7 @@ pub fn publish_hosted_view(view: HostedView, cx: &mut App) {
     crate::lanes_rows::HostedCapUsage::set(view.caps, cx);
     crate::dry_run::HostedWaits::set(view.waits, cx);
     crate::remote_claims::HeldTasks::set(view.held, cx);
+    crate::lanes_rows::HostedHalted::set(view.halted, cx);
     bongos_workflow::runs_panel::HostedBranchLinks::set(branch_links(&view.progress), cx);
     bongos_workflow::runs_panel::HostedBranchRetries::set(branch_retries(&view.progress), cx);
     crate::remote_claims::HostedLaneProgress::set(view.progress, cx);
