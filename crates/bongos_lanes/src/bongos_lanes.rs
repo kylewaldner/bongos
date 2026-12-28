@@ -71,6 +71,7 @@ mod task_trees;
 mod wait_graph_source;
 mod wait_text;
 mod window_lanes;
+mod work_ahead_watch;
 
 use std::rc::Rc;
 use std::sync::Arc;
@@ -329,3 +330,5 @@ pub mod test_support;
 mod wait_graph_scenarios_tests;
 #[cfg(test)]
 mod wait_graph_source_tests;
+#[cfg(test)]
+mod work_ahead_watch_tests;

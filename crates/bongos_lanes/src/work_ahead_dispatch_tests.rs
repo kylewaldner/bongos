@@ -78,6 +78,7 @@ fn record(child: &str, parent: &str, held: Option<(u32, &str)>) -> WorkAheadReco
         lane: held.map(|(index, _)| build(index)),
         run_id: held.map(|(_, run)| run.to_string()),
         pending_merge: None,
+        merged_tip: None,
         engine: None,
     }
 }

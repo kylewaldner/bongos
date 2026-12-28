@@ -111,7 +111,11 @@ fn work_ahead_record_round_trips() {
         pending_merge: Some(PendingMerge {
             parent_sha: "abc123".to_string(),
             started_at: "stamp-1".to_string(),
+            conflicts: vec!["src/a.rs".to_string()],
+            in_tree: true,
+            try_dir: Some("/runs/r/attempts/1/nodes/build/1-1".into()),
         }),
+        merged_tip: Some("abc000".to_string()),
         engine: Some("hosted-2".to_string()),
     };
     let json = serde_json::to_string(&record).unwrap();
@@ -124,12 +128,14 @@ fn work_ahead_record_round_trips() {
         lane: None,
         run_id: None,
         pending_merge: None,
+        merged_tip: None,
         engine: None,
         state: WorkAheadState::Active,
         ..record
     };
     let json = serde_json::to_string(&bare).unwrap();
     assert!(!json.contains("pending_merge"));
+    assert!(!json.contains("merged_tip"));
     assert!(!json.contains("engine"));
     assert_eq!(
         serde_json::from_str::<WorkAheadRecord>(&json).unwrap(),
@@ -288,6 +294,7 @@ mod eligibility {
             lane: on,
             run_id: None,
             pending_merge: None,
+            merged_tip: None,
             engine: None,
         }
     }

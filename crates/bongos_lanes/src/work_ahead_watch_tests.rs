@@ -1,0 +1,648 @@
+//! The work-ahead watcher over a fake parent source (scripted tips, a wake the test fires) and
+//! fake runs, on an injected clock. Each test that merges makes its own git repository in a
+//! unique temporary directory, whose `main` is the base, `parent` the parent's branch and `child`
+//! the child's; git reads no user or system configuration.
+
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use anyhow::anyhow;
+use bongos_confine::safe_git::SafeGit;
+use bongos_lanes_model::{LaneId, TaskId, WorkAheadRecord, WorkAheadState};
+use bongos_project_repo::StateWriter;
+use bongos_workflow::work_ahead_hook::{self, MARKER_FILE, Marker};
+use bongos_workflow_model::record::Event;
+use futures::channel::oneshot;
+use gpui::{App, Subscription, Task, TestAppContext};
+use tempfile::TempDir;
+
+use crate::store::{put_work_ahead, read_work_ahead};
+use crate::test_support::writer;
+use crate::work_ahead_watch::{
+    ChildPlaces, ParentRef, ParentSource, Place, RunPhase, Sha, WorkAheadWatch,
+};
+
+/// The injected clock: a pinned instant, in unix seconds.
+const NOW: u64 = 1_800_000_000;
+
+type Answer = Result<Option<Sha>, String>;
+
+/// A parent source whose tips the test scripts, one per read, and whose wake the test fires.
+#[derive(Default)]
+struct FakeSource {
+    answers: RefCell<VecDeque<Answer>>,
+    /// Reads answered only when the test sends the answer.
+    gated: RefCell<VecDeque<oneshot::Receiver<Answer>>>,
+    reads: Cell<usize>,
+    subscriptions: Cell<usize>,
+    wake: RefCell<Option<Rc<dyn Fn(&mut App)>>>,
+}
+
+impl FakeSource {
+    fn answer(&self, answer: Answer) {
+        self.answers.borrow_mut().push_back(answer);
+    }
+
+    /// The next read waits for the answer sent on the returned sender.
+    fn gate(&self) -> oneshot::Sender<Answer> {
+        let (sender, receiver) = oneshot::channel();
+        self.gated.borrow_mut().push_back(receiver);
+        sender
+    }
+
+    /// A ref event: the wake the watcher subscribed with.
+    fn fire(&self, cx: &mut App) {
+        let wake = self.wake.borrow().clone();
+        if let Some(wake) = wake {
+            wake(cx);
+        }
+    }
+}
+
+impl ParentSource for Rc<FakeSource> {
+    fn tip(&self, _parent: &ParentRef, cx: &mut App) -> Task<anyhow::Result<Option<Sha>>> {
+        self.reads.set(self.reads.get() + 1);
+        if let Some(receiver) = self.gated.borrow_mut().pop_front() {
+            return cx.foreground_executor().spawn(async move {
+                receiver
+                    .await
+                    .map_err(|_| anyhow!("no answer"))?
+                    .map_err(|error| anyhow!(error))
+            });
+        }
+        let answer = self
+            .answers
+            .borrow_mut()
+            .pop_front()
+            .unwrap_or_else(|| Err("no answer scripted".to_string()));
+        Task::ready(answer.map_err(|error| anyhow!(error)))
+    }
+
+    fn changed(
+        &self,
+        _repositories: &BTreeSet<PathBuf>,
+        wake: Rc<dyn Fn(&mut App)>,
+        _cx: &mut App,
+    ) -> Subscription {
+        self.subscriptions.set(self.subscriptions.get() + 1);
+        *self.wake.borrow_mut() = Some(wake);
+        let this = self.clone();
+        Subscription::new(move || {
+            this.wake.borrow_mut().take();
+        })
+    }
+}
+
+/// The child's place and the run on it, as the test sets them; the halts it was asked for.
+struct FakePlaces {
+    place: Place,
+    phase: RefCell<RunPhase>,
+    halts: RefCell<Vec<(String, String)>>,
+}
+
+impl ChildPlaces for Rc<FakePlaces> {
+    fn place(&self, _record: &WorkAheadRecord, _cx: &App) -> Option<Place> {
+        Some(self.place.clone())
+    }
+
+    fn phase(&self, _record: &WorkAheadRecord, _cx: &App) -> RunPhase {
+        self.phase.borrow().clone()
+    }
+
+    fn halt(&self, run: &str, reason: &str, _cx: &mut App) -> Result<(), String> {
+        self.halts
+            .borrow_mut()
+            .push((run.to_string(), reason.to_string()));
+        Ok(())
+    }
+}
+
+/// A repository whose `main` holds `a.txt`; `parent` and `child` start at `main`'s commit. The
+/// main checkout stays on `main`.
+struct Fixture {
+    temp: TempDir,
+    repo: PathBuf,
+}
+
+impl Fixture {
+    fn new() -> Self {
+        let temp = tempfile::tempdir().expect("temporary directory");
+        let root = temp.path().canonicalize().unwrap();
+        let repo = root.join("repo");
+        std::fs::create_dir_all(&repo).unwrap();
+        let fixture = Self { temp, repo };
+        fixture.git(&fixture.repo, &["init", "--quiet", "-b", "main"]);
+        fixture.commit_file(&fixture.repo, "a.txt", "a\n", "base");
+        fixture.git(&fixture.repo, &["branch", "parent"]);
+        fixture.git(&fixture.repo, &["branch", "child"]);
+        fixture
+    }
+
+    fn root(&self) -> PathBuf {
+        self.temp.path().canonicalize().unwrap()
+    }
+
+    fn envs(&self) -> [(&'static str, PathBuf); 6] {
+        let home = self.root();
+        [
+            ("GIT_CONFIG_GLOBAL", PathBuf::from("/dev/null")),
+            ("GIT_CONFIG_NOSYSTEM", PathBuf::from("1")),
+            ("HOME", home.clone()),
+            ("XDG_CONFIG_HOME", home.join(".config")),
+            ("GIT_AUTHOR_DATE", PathBuf::from("2000-01-01T00:00:00Z")),
+            ("GIT_COMMITTER_DATE", PathBuf::from("2000-01-01T00:00:00Z")),
+        ]
+    }
+
+    /// The git the watcher runs: isolated like [`Fixture::git`], with an identity.
+    fn safe_git(&self) -> SafeGit {
+        let mut git = SafeGit::without_work_tree(self.repo.join(".git"));
+        for (key, value) in self.envs() {
+            git = git.env(key, value);
+        }
+        for (key, value) in [
+            ("GIT_AUTHOR_NAME", "Test"),
+            ("GIT_AUTHOR_EMAIL", "test@example.com"),
+            ("GIT_COMMITTER_NAME", "Test"),
+            ("GIT_COMMITTER_EMAIL", "test@example.com"),
+        ] {
+            git = git.env(key, value);
+        }
+        git
+    }
+
+    /// Runs git in `dir`, which must succeed; its trimmed output.
+    // Blocking is fine here: the fixtures are made before, or between, the steps of a test.
+    #[allow(clippy::disallowed_methods)]
+    fn git(&self, dir: &Path, args: &[&str]) -> String {
+        let output = Command::new("git")
+            .current_dir(dir)
+            .envs(self.envs())
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+            .args(args)
+            .output()
+            .expect("git runs");
+        assert!(
+            output.status.success(),
+            "git {args:?} failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn commit_file(&self, dir: &Path, name: &str, contents: &str, message: &str) -> String {
+        std::fs::write(dir.join(name), contents).unwrap();
+        self.git(dir, &["add", name]);
+        self.git(dir, &["commit", "--quiet", "-m", message]);
+        self.git(dir, &["rev-parse", "HEAD"])
+    }
+
+    /// Commits `name` with `contents` on `branch` without checking it out.
+    fn commit_on(&self, branch: &str, name: &str, contents: &str) -> String {
+        let scratch = self.root().join(format!("scratch-{branch}"));
+        let path = scratch.to_str().unwrap();
+        self.git(&self.repo, &["worktree", "add", "--quiet", path, branch]);
+        let tip = self.commit_file(&scratch, name, contents, &format!("{branch}: {name}"));
+        self.git(&self.repo, &["worktree", "remove", "--force", path]);
+        tip
+    }
+
+    /// A run worktree on the new branch `branch`, cut from `child`.
+    fn run_tree(&self, branch: &str) -> PathBuf {
+        let tree = self.root().join(format!("tree-{branch}"));
+        self.git(
+            &self.repo,
+            &[
+                "worktree",
+                "add",
+                "--quiet",
+                "-b",
+                branch,
+                tree.to_str().unwrap(),
+                "child",
+            ],
+        );
+        tree
+    }
+
+    /// Whether `branch` holds `commit`.
+    #[allow(clippy::disallowed_methods)]
+    fn holds(&self, branch: &str, commit: &str) -> bool {
+        Command::new("git")
+            .current_dir(&self.repo)
+            .envs(self.envs())
+            .args(["merge-base", "--is-ancestor", commit, branch])
+            .status()
+            .expect("git runs")
+            .success()
+    }
+
+    fn place(&self) -> Place {
+        Place {
+            repository: self.repo.clone(),
+            child_branch: "child".to_string(),
+            parent: ParentRef {
+                task: TaskId::new("P"),
+                repository: self.repo.clone(),
+                branch: "parent".to_string(),
+            },
+        }
+    }
+}
+
+/// The record of child `C` worked ahead of `P`, held by `run` on lane `build-1` when given.
+fn record(run: Option<&str>) -> WorkAheadRecord {
+    WorkAheadRecord {
+        child: TaskId::new("C"),
+        parent: TaskId::new("P"),
+        edge: "after".to_string(),
+        state: WorkAheadState::Active,
+        lane: run.map(|_| LaneId::new("build", 1)),
+        run_id: run.map(str::to_string),
+        pending_merge: None,
+        merged_tip: None,
+        engine: None,
+    }
+}
+
+fn put(writer: &StateWriter, record: &WorkAheadRecord) {
+    writer.transact(|tx| put_work_ahead(tx, record)).unwrap();
+}
+
+fn stored(writer: &StateWriter) -> WorkAheadRecord {
+    writer
+        .read(read_work_ahead)
+        .unwrap()
+        .remove(&TaskId::new("C"))
+        .expect("the record of C")
+}
+
+struct Harness {
+    watch: Rc<WorkAheadWatch>,
+    source: Rc<FakeSource>,
+    places: Rc<FakePlaces>,
+}
+
+fn harness(fixture: &Fixture, writer: Arc<StateWriter>, phase: RunPhase) -> Harness {
+    let source = Rc::new(FakeSource::default());
+    let places = Rc::new(FakePlaces {
+        place: fixture.place(),
+        phase: RefCell::new(phase),
+        halts: RefCell::new(Vec::new()),
+    });
+    let watch = WorkAheadWatch::new(
+        writer,
+        Rc::new(source.clone()),
+        Rc::new(places.clone()),
+        fixture.safe_git(),
+        Rc::new(|| NOW),
+    );
+    Harness {
+        watch,
+        source,
+        places,
+    }
+}
+
+/// One evaluation, run to its end.
+async fn wake(harness: &Harness, cx: &mut TestAppContext) {
+    let evaluation = cx.update(|cx| harness.watch.wake(cx));
+    evaluation.await;
+    cx.run_until_parked();
+}
+
+fn boundary(tree: &Path, branch: &str) -> RunPhase {
+    RunPhase::Boundary {
+        run: "run-1".to_string(),
+        worktree: tree.to_path_buf(),
+        branch: branch.to_string(),
+        attempt_dir: None,
+    }
+}
+
+#[gpui::test]
+async fn review_fix_on_parent_reaches_child_in_one_evaluation(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+
+    let fix = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(fix.clone())));
+    // The fix lands as a ref change: one wake, one evaluation.
+    cx.update(|cx| harness.watch.refresh(cx));
+    cx.run_until_parked();
+
+    assert_eq!(harness.source.reads.get(), 1);
+    assert!(fixture.holds("child", &fix));
+    let after = stored(&writer);
+    assert_eq!(after.merged_tip.as_deref(), Some(fix.as_str()));
+    assert_eq!(after.pending_merge, None);
+}
+
+#[gpui::test]
+async fn review_fix_reaches_running_node_through_its_hook(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(Some("run-1")));
+    let tree = fixture.run_tree("run-1");
+    let attempt = fixture.root().join("run").join("attempts").join("1");
+    let try_dir = attempt.join("nodes").join("build").join("1-1");
+    std::fs::create_dir_all(&try_dir).unwrap();
+    std::fs::write(attempt.join("events.jsonl"), "").unwrap();
+    let harness = harness(
+        &fixture,
+        writer.clone(),
+        RunPhase::MidNode {
+            run: "run-1".to_string(),
+            worktree: tree.clone(),
+            branch: "run-1".to_string(),
+            attempt_dir: Some(attempt.clone()),
+            try_dir: try_dir.clone(),
+        },
+    );
+
+    let fix = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(fix.clone())));
+    wake(&harness, cx).await;
+
+    // One evaluation hands the fix to the running node: a notice and the marker.
+    let marker: Marker =
+        serde_json::from_str(&std::fs::read_to_string(try_dir.join(MARKER_FILE)).unwrap()).unwrap();
+    assert_eq!(marker.try_id, "1-1");
+    assert_eq!(marker.n, 1);
+    assert_eq!(marker.parent_tip, fix);
+    assert_eq!(marker.since, NOW);
+    assert!(marker.worktree.is_absolute());
+    assert!(try_dir.join("notices").join("1.json").is_file());
+    assert_eq!(
+        stored(&writer)
+            .pending_merge
+            .and_then(|pending| pending.try_dir),
+        Some(try_dir.clone())
+    );
+
+    // The node stops: its hook merges and tells the agent.
+    let (_, told) = work_ahead_hook::answer(
+        &try_dir,
+        r#"{"hook_event_name":"Stop"}"#,
+        NOW + 5,
+        30,
+        &fixture.safe_git(),
+    );
+    work_ahead_hook::mark_delivered(&try_dir, &told, NOW + 6);
+    assert!(fixture.holds("run-1", &fix));
+
+    *harness.places.phase.borrow_mut() = boundary(&tree, "run-1");
+    harness.source.answer(Ok(Some(fix.clone())));
+    wake(&harness, cx).await;
+
+    let after = stored(&writer);
+    assert_eq!(after.pending_merge, None);
+    assert_eq!(after.merged_tip.as_deref(), Some(fix.as_str()));
+    let events: Vec<Event> = std::fs::read_to_string(attempt.join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        matches!(
+            &events[..],
+            [
+                Event::ForwardMerged { commits: 1, .. },
+                Event::WorkAheadNotice { n: 1, .. },
+            ]
+        ),
+        "{events:?}"
+    );
+}
+
+/// Makes `a.txt` conflict: `child` and `parent` each add a line after the base's.
+fn conflicting(fixture: &Fixture) -> String {
+    fixture.commit_on("child", "a.txt", "a\nchild work\n");
+    fixture.commit_on("parent", "a.txt", "a\nparent fix\n")
+}
+
+/// The conflict in `tree` resolved and committed by a fake agent, with `contents` as `a.txt`.
+fn resolve(fixture: &Fixture, tree: &Path, contents: &str) {
+    std::fs::write(tree.join("a.txt"), contents).unwrap();
+    fixture.git(tree, &["add", "a.txt"]);
+    fixture.git(tree, &["commit", "--quiet", "--no-edit"]);
+}
+
+/// A conflicted merge at a node boundary, then a node that resolves it with `contents` and ends.
+async fn conflict_then_node(
+    contents: &str,
+    cx: &mut TestAppContext,
+) -> (Fixture, Harness, Arc<StateWriter>, TempDir, String) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(Some("run-1")));
+    let tip = conflicting(&fixture);
+    let tree = fixture.run_tree("run-1");
+    let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-1"));
+
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+    let pending = stored(&writer).pending_merge.expect("a pending merge");
+    assert!(pending.in_tree);
+    assert_eq!(pending.conflicts, vec!["a.txt".to_string()]);
+    assert_eq!(pending.parent_sha, tip);
+
+    // The next node runs, resolves the conflict and ends.
+    *harness.places.phase.borrow_mut() = RunPhase::MidNode {
+        run: "run-1".to_string(),
+        worktree: tree.clone(),
+        branch: "run-1".to_string(),
+        attempt_dir: None,
+        try_dir: fixture.root().join("try-2"),
+    };
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+    resolve(&fixture, &tree, contents);
+    *harness.places.phase.borrow_mut() = boundary(&tree, "run-1");
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+    (fixture, harness, writer, root, tip)
+}
+
+#[gpui::test]
+async fn conflict_resolved_keeping_parent_lines_lets_the_run_continue(cx: &mut TestAppContext) {
+    let (fixture, harness, writer, _root, tip) =
+        conflict_then_node("a\nchild work\nparent fix\n", cx).await;
+
+    assert!(harness.places.halts.borrow().is_empty());
+    let after = stored(&writer);
+    assert_eq!(after.pending_merge, None);
+    assert_eq!(after.merged_tip.as_deref(), Some(tip.as_str()));
+    assert!(fixture.holds("run-1", &tip));
+}
+
+#[gpui::test]
+async fn conflict_resolved_dropping_parent_lines_halts_the_run(cx: &mut TestAppContext) {
+    let (_fixture, harness, writer, _root, _tip) = conflict_then_node("a\nchild work\n", cx).await;
+
+    assert_eq!(
+        *harness.places.halts.borrow(),
+        vec![(
+            "run-1".to_string(),
+            "forward merge conflict unresolved: a.txt".to_string()
+        )]
+    );
+    // The conflict stays recorded; a later wake halts nothing more.
+    assert!(
+        stored(&writer)
+            .pending_merge
+            .is_some_and(|pending| pending.in_tree)
+    );
+    harness.source.answer(Ok(None));
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.halts.borrow().len(), 1);
+}
+
+#[gpui::test]
+async fn pending_merge_survives_a_restart_and_the_next_job_applies_it(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    // The child's checkout has uncommitted work: the merge waits.
+    let checkout = fixture.root().join("checkout");
+    fixture.git(
+        &fixture.repo,
+        &[
+            "worktree",
+            "add",
+            "--quiet",
+            checkout.to_str().unwrap(),
+            "child",
+        ],
+    );
+    std::fs::write(checkout.join("wip.txt"), "unsaved\n").unwrap();
+    {
+        let writer = writer(&root);
+        put(&writer, &record(None));
+        let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+        harness.source.answer(Ok(Some(tip.clone())));
+        wake(&harness, cx).await;
+        let pending = stored(&writer).pending_merge.expect("a pending merge");
+        assert_eq!(pending.parent_sha, tip);
+        assert!(!fixture.holds("child", &tip));
+    }
+
+    // A restart: the store is opened again, and a new watcher made.
+    let writer = writer(&root);
+    let mut held = stored(&writer);
+    let pending = held
+        .pending_merge
+        .clone()
+        .expect("the pending merge survived");
+    assert_eq!(pending.parent_sha, tip);
+    held.lane = Some(LaneId::new("build", 1));
+    held.run_id = Some("run-2".to_string());
+    put(&writer, &held);
+    let tree = fixture.run_tree("run-2");
+    let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-2"));
+    // Even with the parent's tip unreadable, the next job applies the pending merge.
+    harness
+        .source
+        .answer(Err("the remote is unreachable".to_string()));
+    wake(&harness, cx).await;
+
+    assert!(fixture.holds("run-2", &tip));
+    let after = stored(&writer);
+    assert_eq!(after.pending_merge, None);
+    assert_eq!(after.merged_tip.as_deref(), Some(tip.as_str()));
+}
+
+#[gpui::test]
+async fn failed_tip_read_retries_at_the_next_wake(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+
+    // The first look reads the tip, and the read fails: nothing changes.
+    harness.source.answer(Err("git failed".to_string()));
+    cx.update(|cx| harness.watch.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(harness.source.reads.get(), 1);
+    assert_eq!(stored(&writer), record(None));
+    assert!(!fixture.holds("child", &tip));
+
+    // The next wake (a ref event) reads it again and merges.
+    harness.source.answer(Ok(Some(tip.clone())));
+    cx.update(|cx| harness.source.fire(cx));
+    cx.run_until_parked();
+    assert_eq!(harness.source.reads.get(), 2);
+    assert!(fixture.holds("child", &tip));
+    assert_eq!(stored(&writer).merged_tip.as_deref(), Some(tip.as_str()));
+}
+
+#[gpui::test]
+async fn empty_state_subscribes_to_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+
+    cx.update(|cx| harness.watch.refresh(cx));
+    wake(&harness, cx).await;
+    assert_eq!(harness.source.subscriptions.get(), 0);
+    assert!(!harness.watch.is_subscribed());
+    assert_eq!(harness.source.reads.get(), 0);
+    assert!(writer.read(read_work_ahead).unwrap().is_empty());
+
+    // A record is what subscribes it.
+    put(&writer, &record(None));
+    harness.source.answer(Ok(None));
+    cx.update(|cx| harness.watch.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(harness.source.subscriptions.get(), 1);
+    assert!(harness.watch.is_subscribed());
+}
+
+#[gpui::test]
+async fn one_merge_per_child_at_a_time(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+
+    let gate = harness.source.gate();
+    let first = cx.update(|cx| harness.watch.wake(cx));
+    cx.run_until_parked();
+    assert_eq!(harness.source.reads.get(), 1);
+    assert_eq!(
+        harness.watch.in_flight(),
+        BTreeSet::from([TaskId::new("C")])
+    );
+
+    // Woken again while its merge is in flight: no second merge starts.
+    let second = cx.update(|cx| harness.watch.wake(cx));
+    cx.run_until_parked();
+    assert_eq!(harness.source.reads.get(), 1);
+    second.await;
+
+    // Once the first is done the child is evaluated again, once, and finds it merged.
+    harness.source.answer(Ok(Some(tip.clone())));
+    gate.send(Ok(Some(tip.clone()))).unwrap();
+    first.await;
+    cx.run_until_parked();
+    assert_eq!(harness.source.reads.get(), 2);
+    assert!(harness.watch.in_flight().is_empty());
+    assert!(fixture.holds("child", &tip));
+    let merges = fixture.git(&fixture.repo, &["rev-list", "--merges", "--count", "child"]);
+    assert_eq!(merges, "1");
+    assert_eq!(stored(&writer).merged_tip.as_deref(), Some(tip.as_str()));
+}

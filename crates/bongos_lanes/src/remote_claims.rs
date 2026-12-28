@@ -2289,6 +2289,7 @@ impl WorkAheadClaim {
             lane: None,
             run_id: None,
             pending_merge: None,
+            merged_tip: None,
             engine: Some(engine.to_string()),
         }
     }

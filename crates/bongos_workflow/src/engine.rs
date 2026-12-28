@@ -2143,6 +2143,20 @@ impl WorkflowEngine {
         self.act(cx, |lifecycle, _| lifecycle.halt(run))
     }
 
+    /// Gives `run` its work-ahead hook when it has none: the hooks live in memory only, so a run
+    /// resumed after a restart gets its hook back this way before its next node starts. A run
+    /// this engine does not know is left alone.
+    pub fn restore_work_ahead_hook(&self, run: &RunId, hook: crate::runner_claude::WorkAheadHook) {
+        if self.lifecycle().status(run).is_none() {
+            return;
+        }
+        self.work_ahead
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry(run.clone())
+            .or_insert(hook);
+    }
+
     /// Stops the try of `key` of `run` and finishes it as failed with `reason`, so the node's own
     /// `retries` follow: a stalled try is stopped this way. `stop` says whether the try uses one
     /// of those retries and whether the retry follows at all (with `hold_retry` the run ends

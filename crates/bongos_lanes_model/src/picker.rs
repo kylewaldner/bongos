@@ -556,6 +556,7 @@ pub fn explain(
                                 lane: Some(lane.clone()),
                                 run_id: None,
                                 pending_merge: None,
+                                merged_tip: None,
                                 engine: None,
                             },
                         );
