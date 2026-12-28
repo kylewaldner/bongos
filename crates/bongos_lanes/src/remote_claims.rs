@@ -219,34 +219,41 @@ pub fn record_results<'a>(
 }
 
 /// The held tasks the task-graph section of the Lanes view marks: each task's name and the owner
-/// of its ref, set by whatever reads the task refs.
-#[derive(Default, Clone)]
-pub struct HeldTasks(pub Vec<(String, TaskClaim)>);
-
-impl gpui::Global for HeldTasks {}
+/// of its ref, read from the view published for each project
+/// ([`crate::github_host::HostedViews`]).
+pub struct HeldTasks;
 
 impl HeldTasks {
-    /// Records `held` as the tasks to mark.
-    pub fn set(held: Vec<(String, TaskClaim)>, cx: &mut gpui::App) {
-        cx.set_global(Self(held));
+    /// The tasks held in `project`; empty when its view was never published.
+    pub fn get(project: &str, cx: &gpui::App) -> Vec<(String, TaskClaim)> {
+        crate::github_host::HostedViews::of(project, cx)
+            .map(|view| view.held.clone())
+            .unwrap_or_default()
+    }
+
+    /// The tasks held in every project, one project after another.
+    pub fn held_all(cx: &gpui::App) -> Vec<(String, TaskClaim)> {
+        cx.try_global::<crate::github_host::HostedViews>()
+            .map(|views| {
+                views
+                    .0
+                    .values()
+                    .flat_map(|view| view.held.clone())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 }
 
 /// The last progress each hosted lane published in its lane ref, which gives the Lanes view's
-/// phase and branch rows and the Runs panel's branch links; set with [`HeldTasks`].
-#[derive(Default, Clone)]
-pub struct HostedLaneProgress(pub Vec<(LaneId, Progress)>);
-
-impl gpui::Global for HostedLaneProgress {}
+/// phase and branch rows and the Runs panel's branch links, read per project like [`HeldTasks`].
+pub struct HostedLaneProgress;
 
 impl HostedLaneProgress {
-    pub fn set(progress: Vec<(LaneId, Progress)>, cx: &mut gpui::App) {
-        cx.set_global(Self(progress));
-    }
-
-    pub fn get(cx: &gpui::App) -> Vec<(LaneId, Progress)> {
-        cx.try_global::<Self>()
-            .map(|progress| progress.0.clone())
+    /// The progress of `project`'s lanes; empty when its view was never published.
+    pub fn get(project: &str, cx: &gpui::App) -> Vec<(LaneId, Progress)> {
+        crate::github_host::HostedViews::of(project, cx)
+            .map(|view| view.progress.clone())
             .unwrap_or_default()
     }
 }

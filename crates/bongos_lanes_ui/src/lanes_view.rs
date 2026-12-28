@@ -244,6 +244,13 @@ pub trait LanesSource {
             bongos_project_repo_model::authority::Provenance::Live,
         )
     }
+    /// The progress the hosted lanes last published, for the hosted rows' phase and branches.
+    fn hosted_progress(
+        &self,
+        _cx: &App,
+    ) -> Vec<(bongos_lanes_model::LaneId, bongos_lanes_model::Progress)> {
+        Vec::new()
+    }
     /// The lanes' status, from the run state and records.
     fn status(&self, cx: &App) -> Result<LanesStatus>;
     /// A dry run of the same moment, for the ready and waiting counts and the reason of an idle
@@ -304,7 +311,7 @@ impl LanesSource for StoreLanes {
     }
 
     fn hosted_caps(&self, cx: &App) -> Vec<bongos_lanes::CapUsage> {
-        bongos_lanes::HostedCapUsage::get(cx)
+        bongos_lanes::HostedCapUsage::get(&self.repo.location().id, cx)
     }
 
     fn hosted_held(
@@ -314,11 +321,18 @@ impl LanesSource for StoreLanes {
         Vec<(String, bongos_lanes::remote_claims::TaskClaim)>,
         bongos_project_repo_model::authority::Provenance,
     ) {
-        let held = cx
-            .try_global::<bongos_lanes::remote_claims::HeldTasks>()
-            .map(|held| held.0.clone())
-            .unwrap_or_default();
-        (held, bongos_lanes::HostedReadProvenance::get(cx))
+        let project = &self.repo.location().id;
+        (
+            bongos_lanes::remote_claims::HeldTasks::get(project, cx),
+            bongos_lanes::HostedReadProvenance::get(project, cx),
+        )
+    }
+
+    fn hosted_progress(
+        &self,
+        cx: &App,
+    ) -> Vec<(bongos_lanes_model::LaneId, bongos_lanes_model::Progress)> {
+        bongos_lanes::remote_claims::HostedLaneProgress::get(&self.repo.location().id, cx)
     }
 
     fn changes(&self) -> Option<mpsc::UnboundedReceiver<StateEvent>> {
@@ -427,7 +441,7 @@ impl LanesView {
             .detach();
         // A remote read of the hosted lanes (a pass, `github: status` or `github: sync`) sets the
         // caps and the held tasks together; the rows are built again from them.
-        cx.observe_global::<bongos_lanes::remote_claims::HeldTasks>(|this, cx| this.rebuild(cx))
+        cx.observe_global::<bongos_lanes::github_host::HostedViews>(|this, cx| this.rebuild(cx))
             .detach();
         view._changes_task = view.source.changes().map(|mut changes| {
             cx.spawn(async move |this: WeakEntity<Self>, cx| {
@@ -520,7 +534,7 @@ impl LanesView {
             rows.hosted = bongos_lanes::hosted_rows_of_status(
                 status,
                 &held,
-                &bongos_lanes::remote_claims::HostedLaneProgress::get(cx),
+                &source.hosted_progress(cx),
                 &provenance,
                 now,
                 now.timestamp().max(0) as u64,

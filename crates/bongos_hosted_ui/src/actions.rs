@@ -132,6 +132,7 @@ fn run(
         return;
     };
     let repo = project.repo().clone();
+    let project_id = repo.location().id.clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let (buffer, view) = cx
@@ -145,7 +146,9 @@ fn run(
         workspace
             .update_in(cx, |workspace, window, cx| {
                 match view {
-                    Some(Ok(view)) => bongos_lanes::github_host::publish_hosted_view(view, cx),
+                    Some(Ok(view)) => {
+                        bongos_lanes::github_host::publish_hosted_view(&project_id, view, cx)
+                    }
                     Some(Err(error)) => {
                         show_toast(workspace, &format!("the hosted lanes: {error}"), cx)
                     }
