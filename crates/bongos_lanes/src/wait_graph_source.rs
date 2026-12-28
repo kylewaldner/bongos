@@ -14,7 +14,7 @@ use anyhow::Result;
 use bongos_lanes_model::table::OwnerMode;
 use bongos_lanes_model::{
     LaneId, LaneTable, LanesState, OwnerState, PickGraph, PickOptions, RunSubject, TaskId,
-    WaitReason, Waiting, area_conflict, explain, short_run, table_lanes,
+    WaitReason, Waiting, WorkAheadReason, area_conflict, explain, short_run, table_lanes,
 };
 use bongos_wait_graph::{EdgeSource, WaitGraph, WaitGraphSettings};
 use bongos_wait_graph_model::{Edge, EdgeKind, Facts, ItemRef, Mode, Target};
@@ -159,8 +159,20 @@ pub(crate) fn reason_edges(task: &TaskId, reason: &WaitReason, ctx: &WaitContext
             person(format!("close or requeue fix {fix}")),
             EdgeKind::Prerequisite,
         ),
-        // A leaf not worked ahead waits on what the reason names (a lane, an area, its parent).
-        WaitReason::WorkAhead(_) => one(running(&why), EdgeKind::Capacity),
+        // A leaf not worked ahead waits on what the reason names: a lane or an area is a
+        // capacity wait; the others (its parent not yet in review, a switch or the shape of the
+        // graph) are a prerequisite, not capacity.
+        WaitReason::WorkAhead(reason) => match reason {
+            WorkAheadReason::NoFreeLane
+            | WorkAheadReason::WorkAheadUsed
+            | WorkAheadReason::Area => one(running(&why), EdgeKind::Capacity),
+            WorkAheadReason::ParentNotInReview
+            | WorkAheadReason::GrandparentNotComplete
+            | WorkAheadReason::SwitchOff
+            | WorkAheadReason::OptedOut
+            | WorkAheadReason::EdgeOnGroup
+            | WorkAheadReason::TwoParents => one(running(&why), EdgeKind::Prerequisite),
+        },
         // A parent with a leaf worked ahead of it is not held up by it.
         WaitReason::WorkedAheadBy { .. } => Vec::new(),
         // The worked-ahead leaf ships once its parent is done: the dependency edge.

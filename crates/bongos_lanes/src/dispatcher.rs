@@ -2134,6 +2134,8 @@ impl Dispatcher {
             let transact = || {
                 with_parts(&parts, || {
                     parts.writer.transact(|tx| {
+                        // A retried attempt starts from none, so it leaves no stale counters.
+                        *self.0.pipeline_counters.borrow_mut() = None;
                         self.lane_transaction(
                             tx,
                             lane,
@@ -2356,11 +2358,23 @@ impl Dispatcher {
                 .lanes
                 .iter()
                 .all(|(id, record)| id == lane || record.job.is_some());
+            // Only a leaf this lane is assigned ahead of its parent counts as possible.
+            let taking = match &outcome {
+                PickOutcome::Assign(assignment) if assignment.work_ahead.is_some() => {
+                    match &assignment.work {
+                        AssignedWork::Leaf { task, .. } => Some(task.clone()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
             if let Some(counters) = crate::pipeline_counters::record_judgements(
                 tx,
                 &self.0.config.run_id,
+                lane,
                 &lines,
                 every_other_lane_busy,
+                taking.as_ref(),
             )? {
                 *self.0.pipeline_counters.borrow_mut() = Some(counters);
             }
@@ -2453,8 +2467,12 @@ impl Dispatcher {
                 if let (Some(_), AssignedWork::Leaf { task, .. }) =
                     (&assignment.work_ahead, &assignment.work)
                 {
-                    let counters =
-                        crate::pipeline_counters::record_taken(tx, &self.0.config.run_id, task)?;
+                    let counters = crate::pipeline_counters::record_taken(
+                        tx,
+                        &self.0.config.run_id,
+                        lane,
+                        task,
+                    )?;
                     *self.0.pipeline_counters.borrow_mut() = Some(counters);
                 }
                 assign_job(tx, state, lane, updated, assignment, commit, now)
