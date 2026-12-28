@@ -678,6 +678,7 @@ fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_t
             kind: ResultKind::Pr,
             url: Some(PR_A.to_string()),
             state: Some(ResultState::Open),
+            landed: None,
         }),
         ..Default::default()
     };
