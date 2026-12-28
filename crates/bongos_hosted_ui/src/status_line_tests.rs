@@ -74,7 +74,7 @@ fn the_hint_names_enter_only_while_the_action_is_shown(cx: &mut TestAppContext) 
     cx.update(|cx| {
         command_palette_hooks::init(cx);
         CommandPaletteFilter::update_global(cx, |filter, _| {
-            filter.hide_action_types(&crate::unfinished_types());
+            filter.hide_action_types(&crate::action_types());
         });
         assert_eq!(
             line_hint(&text, row, cx).as_deref(),
@@ -88,5 +88,57 @@ fn the_hint_names_enter_only_while_the_action_is_shown(cx: &mut TestAppContext) 
             Some("enter: release task t-a")
         );
         assert_eq!(line_hint(&text, 0, cx), None, "no hint on another line");
+    });
+}
+
+#[gpui::test]
+fn the_release_entry_and_the_enter_hint_show_once_the_setting_is_on(cx: &mut TestAppContext) {
+    let text = text();
+    let row = row_starting(&text, "    t-a: ");
+    let halted = bongos_lanes::HaltedRow {
+        task: "t-a".to_string(),
+        held_by: None,
+        may_release: true,
+        released: None,
+    };
+    let set_enabled = |cx: &mut TestAppContext, enabled: bool| {
+        cx.update(|cx| {
+            gpui::BorrowAppContext::update_global::<settings::SettingsStore, _>(cx, |store, cx| {
+                store.update_user_settings(cx, |content| {
+                    content.github_lanes.get_or_insert_default().enabled = Some(enabled);
+                });
+            });
+        });
+    };
+    cx.update(|cx| {
+        command_palette_hooks::init(cx);
+        let store = settings::SettingsStore::new(cx, &settings::default_settings());
+        cx.set_global(store);
+        release_channel::init(semver::Version::new(0, 0, 0), cx);
+        <bongos_project_repo::GithubLanesSettings as settings::Settings>::register(cx);
+        crate::init_palette(cx);
+    });
+    set_enabled(cx, false);
+    cx.update(|cx| {
+        assert!(bongos_lanes_ui::lanes_view::release_action(&halted, cx).is_none());
+        assert_eq!(
+            line_hint(&text, row, cx).as_deref(),
+            Some("release task t-a")
+        );
+    });
+    set_enabled(cx, true);
+    cx.update(|cx| {
+        let action = bongos_lanes_ui::lanes_view::release_action(&halted, cx)
+            .expect("the Release entry shows while on");
+        assert_eq!(
+            action.as_any().downcast_ref::<github::ReleaseTaskFor>(),
+            Some(&github::ReleaseTaskFor {
+                task: "t-a".to_string()
+            })
+        );
+        assert_eq!(
+            line_hint(&text, row, cx).as_deref(),
+            Some("enter: release task t-a")
+        );
     });
 }

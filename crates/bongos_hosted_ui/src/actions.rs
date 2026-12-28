@@ -95,13 +95,6 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<github::RegenerateWorkflows>(),
         TypeId::of::<github::Switch>(),
         TypeId::of::<github::CancelRun>(),
-    ]
-}
-
-/// The actions not yet shown in the command palette, whatever the setting: kept hidden and
-/// unbound.
-pub fn unfinished_types() -> Vec<TypeId> {
-    vec![
         TypeId::of::<github::ReleaseTask>(),
         TypeId::of::<github::ReleaseTaskFor>(),
         TypeId::of::<github::ClearPause>(),
@@ -126,14 +119,12 @@ pub fn init_palette(cx: &mut App) {
 fn sync_palette(cx: &mut App) {
     let enabled = enabled(cx);
     let types = action_types();
-    let unfinished = unfinished_types();
     CommandPaletteFilter::update_global(cx, |filter, _| {
         if enabled {
             filter.show_action_types(&types);
         } else {
             filter.hide_action_types(&types);
         }
-        filter.hide_action_types(&unfinished);
     });
 }
 
