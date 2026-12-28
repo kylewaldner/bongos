@@ -344,7 +344,7 @@ impl RunnersView {
         let hosted = !model.read(cx).header().authority_local;
         if hosted && let Some(repo) = model.read(cx).source().repo() {
             on_workspace(window, cx, move |workspace, window, cx| {
-                bongos_hosted_ui::actions::sync_for(repo, workspace, window, cx)
+                bongos_hosted_ui::actions::refresh_for(repo, workspace, window, cx)
             });
         }
         // The model tells every view the old page, this one included: after this update. The

@@ -177,6 +177,25 @@ fn collect_hosted(inputs: &Inputs, now: i64, rows: &mut BTreeMap<RunKey, ChartRu
             Some(lane) if job.ended.is_none() => lane.state,
             _ => job.state,
         };
+        // A hosted run's job writes a row for the whole run (no task) beside the row of each
+        // task's workflow run; all carry the run's link. The row of a task is the one charted.
+        // The row of the whole run still says when the run ended, which a task's row may not.
+        match rows.get_mut(&key) {
+            Some(row) if run.task.is_none() && row.task.is_some() => {
+                if row.end.is_none() && run.end.is_some() {
+                    row.end = run.end;
+                    row.state = run.state;
+                }
+                continue;
+            }
+            Some(row) if run.task.is_some() && row.task.is_none() => {
+                if run.end.is_none() && row.end.is_some() {
+                    run.end = row.end;
+                    run.state = row.state;
+                }
+            }
+            _ => {}
+        }
         rows.insert(key, run);
     }
     for lane in &inputs.lanes {
@@ -344,6 +363,48 @@ mod tests {
         assert_eq!(runs[0].key, RunKey::Url(url.to_string()));
         assert_eq!(runs[0].end, Some(minutes_ago(2)));
         assert_eq!(runs[0].state, RunState::Finished);
+    }
+
+    #[test]
+    fn a_hosted_runs_row_with_a_task_wins_over_its_taskless_row_in_any_order() {
+        let url = "https://example.test/run/3";
+        let mut whole = hosted_job("whole", Some(url), "hosted-x", minutes_ago(10), None);
+        whole.lane = String::new();
+        let mut of_task = hosted_job("task", Some(url), "hosted-x", minutes_ago(10), None);
+        of_task.task = Some("task-1".to_string());
+        for jobs in [vec![whole.clone(), of_task.clone()], vec![of_task, whole]] {
+            let inputs = Inputs {
+                remote_jobs: jobs,
+                remote_read_at: Some(NOW),
+                ..Inputs::default()
+            };
+            let runs = collect(&inputs, &settings(), NOW);
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].task.as_deref(), Some("task-1"));
+            assert_eq!(runs[0].run_id.as_deref(), Some("task"));
+        }
+    }
+
+    #[test]
+    fn a_taskless_row_that_ended_gives_its_end_to_the_row_of_a_task_in_any_order() {
+        let url = "https://example.test/run/4";
+        let ended = minutes_ago(2);
+        let mut whole = hosted_job("whole", Some(url), "hosted-x", minutes_ago(10), Some(ended));
+        whole.lane = String::new();
+        let mut of_task = hosted_job("task", Some(url), "hosted-x", minutes_ago(10), None);
+        of_task.task = Some("task-1".to_string());
+        for jobs in [vec![whole.clone(), of_task.clone()], vec![of_task, whole]] {
+            let inputs = Inputs {
+                remote_jobs: jobs,
+                remote_read_at: Some(NOW),
+                ..Inputs::default()
+            };
+            let runs = collect(&inputs, &settings(), NOW);
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].run_id.as_deref(), Some("task"));
+            assert_eq!(runs[0].end, Some(ended));
+            assert_eq!(runs[0].state, RunState::Finished);
+        }
     }
 
     #[test]
