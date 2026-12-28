@@ -242,7 +242,7 @@ async fn remove_deletes_the_project_and_the_toast_names_what_was_kept(cx: &mut T
     })
     .await;
     assert!(shows(&harness, cx, "payroll"));
-    assert!(listing(&harness, cx).starts_with("Removed."));
+    assert!(listing(&harness, cx).starts_with("Removed project billing"));
 }
 
 #[gpui::test]
