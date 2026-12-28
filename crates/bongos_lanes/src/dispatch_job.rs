@@ -938,6 +938,23 @@ impl Dispatcher {
         }
     }
 
+    /// The work-ahead hook of the run for `work`: set only for a leaf with an active work-ahead
+    /// record, which runs this program as the hook; `None` for every other start.
+    fn work_ahead_hook(
+        &self,
+        work: &AssignedWork,
+    ) -> Option<bongos_workflow::runner_claude::WorkAheadHook> {
+        let AssignedWork::Leaf { task, .. } = work else {
+            return None;
+        };
+        let records = self.parts().writer.read(read_work_ahead).ok()?;
+        records
+            .get(task)
+            .filter(|record| record.state == WorkAheadState::Active)?;
+        let program = std::env::current_exe().ok()?;
+        Some(bongos_workflow::runner_claude::WorkAheadHook { program })
+    }
+
     fn start_request(&self, pending: &PendingJob, setup: JobSetup) -> StartRequest {
         let config = &self.0.config;
         let subject = match &pending.work {
@@ -991,6 +1008,7 @@ impl Dispatcher {
             test_mode: false,
             pass_limits: Vec::new(),
             node_tiers: Vec::new(),
+            work_ahead: self.work_ahead_hook(&pending.work),
         }
     }
 

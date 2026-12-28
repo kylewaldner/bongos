@@ -217,6 +217,7 @@ impl NodeKind for AgentNodes {
             env: binding.setup.env_edits(),
             fenced,
             policy,
+            work_ahead: inputs.work_ahead.get(node.run).cloned(),
         };
         self.runner_for(cli, inputs)
             .start(node.run, key, node.try_number, claude_node)

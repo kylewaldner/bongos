@@ -12,6 +12,7 @@ use bongos_chat::model::{Agent, Capabilities};
 use bongos_chat::{AgentCommand, Health, HealthState};
 use bongos_confine::safe_git::linked_git_dir_from_record;
 use bongos_confine::{HostGit, RULE, TreeAccess, TreeGit};
+use bongos_unattended_model::enforcement;
 use bongos_workflow_model::record::EndState;
 use bongos_workflow_model::scheduler::Branch;
 use bongos_workflow_model::{
@@ -30,7 +31,7 @@ use crate::launch_extras::{
 use crate::process::ProcessRecord;
 use crate::runner_claude::{
     AgentDefaults, ClaudeCli, ClaudeNode, ClaudeRunner, ENV_NAMES, Exit, NodeCaps, PASSED_ENV,
-    RESULT_FILE, Session, classify, confined_env, launch_env,
+    RESULT_FILE, Session, WorkAheadHook, classify, confined_env, launch_env,
 };
 use crate::runner_program::{SandboxProbe, os_sandbox_probe};
 use crate::runtime::{Finish, RunSpec, Runner, Runtime};
@@ -175,6 +176,7 @@ fn node(definition: &Definition, name: &str, root: &Path, try_number: u32) -> Cl
         env: Vec::new(),
         fenced: false,
         policy: None,
+        work_ahead: None,
     }
 }
 
@@ -1795,4 +1797,154 @@ fn a_routed_effort_is_passed_only_when_the_cli_lists_it() {
     );
     claude_node.caps.effort = None;
     assert_eq!(value_after(&cli.args(&claude_node, system)), None);
+}
+
+fn settings_cli(root: &Path, extra: &[&str]) -> ClaudeCli {
+    let (version, help) = help_of_fake();
+    let help = format!("{help}  --settings <file-or-json>\n");
+    let caps = Capabilities::from_help(&version, &help, &[]);
+    ClaudeCli::check(&command(extra), &ready(caps), &base_env(root)).unwrap()
+}
+
+fn hook() -> WorkAheadHook {
+    WorkAheadHook {
+        program: PathBuf::from("/opt/bongos/bongos"),
+    }
+}
+
+fn policy_of_node() -> crate::tool_policy::StepPolicy {
+    crate::tool_policy::StepPolicy {
+        file: bongos_unattended_model::policy::PolicyFile::default(),
+        hook_program: Some(PathBuf::from("/opt/bongos/bongos")),
+    }
+}
+
+/// Runs one try of `claude_node` to its end on the fake and returns its settings file, if any.
+fn settings_written_by_a_try(root: &Path, claude_node: ClaudeNode) -> Option<String> {
+    let settings = claude_node.try_dir.join("claude-settings.json");
+    let cli = settings_cli(root, &["--fake-scenario", "success"]);
+    let mut runner = ClaudeRunner::new(cli, base_env(root));
+    runner
+        .start("run-1", &key("triage"), 1, claude_node)
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        if runner.poll().pop().is_some() {
+            break;
+        }
+        assert!(Instant::now() < deadline, "the fake did not finish");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    std::fs::read_to_string(settings).ok()
+}
+
+#[test]
+fn argv_of_a_work_ahead_try_with_no_policy_carries_the_settings_file() {
+    let root = TempDir::new().unwrap();
+    let mut claude_node = node(&definition(), "triage", root.path(), 1);
+    let cli = settings_cli(root.path(), &["--verbose"]);
+    let system = Path::new("/record/system.md");
+    let plain = cli.args(&claude_node, system);
+    assert!(!plain.contains(&"--settings".to_string()));
+
+    claude_node.work_ahead = Some(hook());
+    assert!(cli.runs_hook(&claude_node));
+    let args = cli.args(&claude_node, system);
+    let at = args.iter().position(|arg| arg == "--settings").unwrap();
+    assert_eq!(
+        Path::new(&args[at + 1]),
+        claude_node.try_dir.join("claude-settings.json")
+    );
+    assert_eq!(args.last().map(String::as_str), Some("--verbose"));
+    assert_eq!(cli.policy_refusal(&claude_node), None);
+
+    // A policy try gets the same arguments with or without a record.
+    claude_node.policy = Some(policy_of_node());
+    let with_record = cli.args(&claude_node, system);
+    claude_node.work_ahead = None;
+    assert_eq!(cli.args(&claude_node, system), with_record);
+}
+
+#[test]
+fn a_cli_without_the_settings_flag_gets_no_work_ahead_hook_and_no_refusal() {
+    let root = TempDir::new().unwrap();
+    let mut claude_node = node(&definition(), "triage", root.path(), 1);
+    claude_node.work_ahead = Some(hook());
+    let (version, help) = help_of_fake();
+    let help = help.replace("--settings", "--no-such-flag");
+    let caps = Capabilities::from_help(&version, &help, &[]);
+    let cli = ClaudeCli::check(&command(&[]), &ready(caps), &base_env(root.path())).unwrap();
+    assert!(!cli.runs_hook(&claude_node));
+    assert_eq!(cli.policy_refusal(&claude_node), None);
+    assert!(
+        !cli.args(&claude_node, Path::new("/record/system.md"))
+            .contains(&"--settings".to_string())
+    );
+}
+
+#[test]
+fn a_try_with_no_policy_and_a_record_writes_the_two_work_ahead_entries() {
+    let root = TempDir::new().unwrap();
+    let mut claude_node = node(&definition(), "triage", root.path(), 1);
+    claude_node.work_ahead = Some(hook());
+    let command =
+        enforcement::work_ahead_command(Path::new("/opt/bongos/bongos"), &claude_node.try_dir);
+    let text = settings_written_by_a_try(root.path(), claude_node).expect("a settings file");
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(settings, enforcement::settings_json(None, Some(&command)));
+    let hooks = &settings["hooks"];
+    assert_eq!(hooks["PreToolUse"].as_array().unwrap().len(), 1);
+    assert_eq!(hooks["PreToolUse"][0]["hooks"][0]["command"], command);
+    assert_eq!(hooks["Stop"][0]["hooks"][0]["command"], command);
+    assert!(command.contains(" --work-ahead-hook "), "{command}");
+}
+
+#[test]
+fn a_try_with_a_policy_and_a_record_writes_the_policy_entry_and_both_work_ahead_entries() {
+    let root = TempDir::new().unwrap();
+    let mut claude_node = node(&definition(), "triage", root.path(), 1);
+    claude_node.policy = Some(policy_of_node());
+    claude_node.work_ahead = Some(hook());
+    let try_dir = claude_node.try_dir.clone();
+    let policy = enforcement::hook_command(
+        Path::new("/opt/bongos/bongos"),
+        &enforcement::PolicyFiles::location(&try_dir),
+    );
+    let work_ahead = enforcement::work_ahead_command(Path::new("/opt/bongos/bongos"), &try_dir);
+    let text = settings_written_by_a_try(root.path(), claude_node).expect("a settings file");
+    let settings: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        settings,
+        enforcement::settings_json(Some(&policy), Some(&work_ahead))
+    );
+    let hooks = &settings["hooks"];
+    assert_eq!(hooks["PreToolUse"].as_array().unwrap().len(), 2);
+    assert_eq!(hooks["PreToolUse"][0]["hooks"][0]["command"], policy);
+    assert_eq!(hooks["PreToolUse"][1]["hooks"][0]["command"], work_ahead);
+    assert_eq!(hooks["Stop"][0]["hooks"][0]["command"], work_ahead);
+}
+
+#[test]
+fn a_policy_try_with_no_record_writes_the_settings_it_always_wrote() {
+    let root = TempDir::new().unwrap();
+    let mut claude_node = node(&definition(), "triage", root.path(), 1);
+    claude_node.policy = Some(policy_of_node());
+    let try_dir = claude_node.try_dir.clone();
+    let policy = enforcement::hook_command(
+        Path::new("/opt/bongos/bongos"),
+        &enforcement::PolicyFiles::location(&try_dir),
+    );
+    let text = settings_written_by_a_try(root.path(), claude_node).expect("a settings file");
+    let before = serde_json::to_string_pretty(&serde_json::json!({
+        "disableAllHooks": false,
+        "hooks": {
+            "PreToolUse": [{
+                "matcher": "*",
+                "hooks": [{ "type": "command", "command": policy }],
+            }],
+        },
+    }))
+    .unwrap();
+    assert_eq!(text, before);
+    assert!(!text.contains("Stop"));
 }

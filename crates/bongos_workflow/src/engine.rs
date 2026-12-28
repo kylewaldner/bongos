@@ -135,6 +135,8 @@ pub struct WorkflowEngine {
     merger: Merger,
     /// The project repository of each run started in a new-format project.
     projects: RunProjects,
+    /// The work-ahead hook of each run a lane works ahead of its parent, by run id.
+    work_ahead: Arc<Mutex<BTreeMap<RunId, crate::runner_claude::WorkAheadHook>>>,
     /// Whether a node's gate reads the project's `[[gates]]` rules (`github_lanes.enabled`), set
     /// at every tick ([`crate::gate_policy`]).
     gate_policy_on: Arc<AtomicBool>,
@@ -539,6 +541,7 @@ impl WorkflowEngine {
             writes: Arc::new(StoreWrites),
             merger: git_merger(),
             projects,
+            work_ahead: Arc::default(),
             gate_policy_on,
             unattended,
             start_refusals: Arc::default(),
@@ -710,6 +713,11 @@ impl WorkflowEngine {
         next.routing = self.routing_of_runs(cx);
         next.policy = self.policy_inputs(cx);
         next.extra_policy = self.extra_policy(cx);
+        next.work_ahead = self
+            .work_ahead
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
         // The runtime records the refusals of these rules in test-mode runs, and refuses a
         // `command` wait they refuse.
         let test_rules = crate::tool_policy::TestModeRules::rules(cx);
@@ -1843,6 +1851,7 @@ impl WorkflowEngine {
                 }
             }
         }
+        let work_ahead = request.work_ahead.clone();
         let mut result = {
             let mut lifecycle = self.lifecycle();
             lifecycle.set_settings(settings);
@@ -1871,6 +1880,13 @@ impl WorkflowEngine {
             lifecycle.start(request, &task_dirs.dirs, &context)
         };
         if let Ok(run) = &result {
+            // The hook is registered before the run's first node starts.
+            if let Some(hook) = work_ahead {
+                self.work_ahead
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .insert(run.clone(), hook);
+            }
             // Both registrations come before any event of the run is handed on.
             if let Some(reply) = reply.take() {
                 self.landing_waiters
@@ -2540,6 +2556,15 @@ impl WorkflowEngine {
                 let mut projects = self.projects.lock().unwrap_or_else(PoisonError::into_inner);
                 for run in &outcome.cleared {
                     projects.remove(run);
+                }
+            }
+            {
+                let mut work_ahead = self
+                    .work_ahead
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                for run in &outcome.cleared {
+                    work_ahead.remove(run);
                 }
             }
             {
