@@ -23,6 +23,11 @@ const RUNNERS_KEYS: &[(&str, &str)] = &[
     ("]", "runners::ScrollForward"),
     (".", "runners::FollowNow"),
     ("q", "runners::Bury"),
+    ("enter", "runners::OpenRun"),
+    ("t", "runners::JumpToTask"),
+    ("b", "runners::OpenInBrowser"),
+    ("k", "runners::CancelRun"),
+    ("g", "runners::Refresh"),
 ];
 
 #[gpui::test]

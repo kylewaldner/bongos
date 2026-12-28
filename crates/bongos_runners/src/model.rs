@@ -5,7 +5,10 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use bongos_runners_model::{ChartSettings, Header, Page, ViewState, collect_with, page};
+use bongos_runners_model::{
+    ChartRun, ChartSettings, Header, NO_TASK_GROUP, Page, RowKey, ViewState, collect_with, page,
+};
+use bongos_unattended_model::ledger::JobRow;
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity};
 use language::Buffer;
@@ -52,6 +55,8 @@ pub struct RunnersModel {
     last: LastGood,
     header: Header,
     page: Page,
+    /// The runs the last page was laid out from.
+    runs: Vec<ChartRun>,
     redraws: usize,
     redraw_pending: bool,
     /// The views of the buffer, told the old page before its text is replaced.
@@ -117,6 +122,7 @@ impl RunnersModel {
             last: LastGood::default(),
             header: Header::default(),
             page: Page::default(),
+            runs: Vec::new(),
             redraws: 0,
             redraw_pending: false,
             views: Vec::new(),
@@ -152,6 +158,24 @@ impl RunnersModel {
     /// The header figures of the page drawn last.
     pub fn header(&self) -> &Header {
         &self.header
+    }
+
+    /// The run drawn on the row `key`, `None` for a heading or a run no longer drawn.
+    pub fn run_of(&self, key: &RowKey) -> Option<&ChartRun> {
+        let run = key.run.as_ref()?;
+        self.runs.iter().find(|other| {
+            other.key == *run && other.task.as_deref().unwrap_or(NO_TASK_GROUP) == key.task
+        })
+    }
+
+    /// The records the project's chart is read from.
+    pub(crate) fn source(&self) -> &Rc<dyn RunnersSource> {
+        &self.source
+    }
+
+    /// The ledger rows of the last good read.
+    pub(crate) fn ledger_rows(&self) -> &[JobRow] {
+        &self.last.jobs
     }
 
     /// The settings in force.
@@ -384,6 +408,7 @@ impl RunnersModel {
         };
         let page = page(&runs, &header, &view, self.width, now);
         self.header = header;
+        self.runs = runs;
         self.redraws += 1;
         if page != self.page {
             let text = page.lines.join("\n");

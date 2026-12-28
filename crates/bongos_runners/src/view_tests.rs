@@ -44,7 +44,7 @@ use crate::{
 pub(crate) const NOW: i64 = 1_767_268_800_000;
 pub(crate) const MINUTE: i64 = 60_000;
 
-fn rfc3339(ms: i64) -> String {
+pub(crate) fn rfc3339(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
         .expect("a valid time")
         .to_rfc3339()
@@ -55,6 +55,8 @@ pub(crate) struct FakeLanes {
     dry: DryRun,
     caps: Vec<CapUsage>,
     senders: RefCell<Vec<mpsc::UnboundedSender<StateEvent>>>,
+    /// The source note of a project under shared authority; `None` is local authority.
+    pub(crate) note: RefCell<Option<String>>,
 }
 
 impl LanesSource for FakeLanes {
@@ -66,6 +68,10 @@ impl LanesSource for FakeLanes {
         let (sender, receiver) = mpsc::unbounded();
         self.senders.borrow_mut().push(sender);
         Some(receiver)
+    }
+
+    fn source_note(&self, _: u64, _: &gpui::App) -> Option<String> {
+        self.note.borrow().clone()
     }
 
     fn hosted_caps(&self, _: &gpui::App) -> Vec<CapUsage> {
@@ -98,7 +104,8 @@ impl FakeLanes {
 
 pub(crate) struct FakeRunners {
     pub(crate) lanes: Rc<FakeLanes>,
-    jobs: RefCell<Vec<JobRow>>,
+    pub(crate) jobs: RefCell<Vec<JobRow>>,
+    pub(crate) repo: RefCell<Option<bongos_project_repo::ProjectRepo>>,
 }
 
 impl RunnersSource for FakeRunners {
@@ -112,6 +119,10 @@ impl RunnersSource for FakeRunners {
 
     fn run_status(&self, _: &str, _: &gpui::App) -> Option<bongos_workflow::RunStatus> {
         None
+    }
+
+    fn repo(&self) -> Option<bongos_project_repo::ProjectRepo> {
+        self.repo.borrow().clone()
     }
 }
 
@@ -153,7 +164,13 @@ fn status(lanes: Vec<LaneStatus>) -> LanesStatus {
     }
 }
 
-fn ledger_row(run: &str, lane: &str, task: &str, started_ago: i64, ended_ago: i64) -> JobRow {
+pub(crate) fn ledger_row(
+    run: &str,
+    lane: &str,
+    task: &str,
+    started_ago: i64,
+    ended_ago: i64,
+) -> JobRow {
     serde_json::from_value(serde_json::json!({
         "run": run,
         "lane": lane,
@@ -200,6 +217,7 @@ pub(crate) fn fixture(kind: &str, task: &str) -> Rc<FakeRunners> {
                 cap: 4,
             }],
             senders: RefCell::new(Vec::new()),
+            note: RefCell::new(None),
         }),
         jobs: RefCell::new(vec![ledger_row(
             &format!("{kind}-old"),
@@ -208,6 +226,7 @@ pub(crate) fn fixture(kind: &str, task: &str) -> Rc<FakeRunners> {
             40,
             30,
         )]),
+        repo: RefCell::new(None),
     })
 }
 
@@ -224,8 +243,10 @@ fn empty_fixture() -> Rc<FakeRunners> {
             },
             caps: Vec::new(),
             senders: RefCell::new(Vec::new()),
+            note: RefCell::new(None),
         }),
         jobs: RefCell::new(Vec::new()),
+        repo: RefCell::new(None),
     })
 }
 
