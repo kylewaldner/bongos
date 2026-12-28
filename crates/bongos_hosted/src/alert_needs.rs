@@ -42,6 +42,38 @@ use crate::finish::class_word;
 /// How many of the newest events of an evidence record a need quotes.
 pub const EVIDENCE_EVENTS: usize = 3;
 
+/// Whether a need tells the window routes for releasing a task and clearing a pause. Those routes
+/// are only shown once the window commands are reachable; until then the needs tell only the
+/// command line.
+pub const WINDOW_ROUTES: bool = false;
+
+/// The window route that releases a task, when the routes are on (`on`, [`WINDOW_ROUTES`] for a
+/// pass).
+pub fn release_route(on: bool) -> Option<&'static str> {
+    on.then_some("`github: release task` (C-c f G l)")
+}
+
+/// The window route that clears a pause, when the routes are on (`on`, [`WINDOW_ROUTES`] for a
+/// pass).
+pub fn clear_pause_route(on: bool) -> Option<&'static str> {
+    on.then_some("`github: clear pause` (C-c f G p)")
+}
+
+/// The window route that closes a fix item.
+pub const QUEUE_CLOSE_ROUTE: &str = "`queue: close`";
+/// The window route that sets up the hosted files and runs their verify.
+pub const SET_UP_ROUTE: &str = "`github: set up`";
+/// The window route that cancels a run.
+pub const CANCEL_RUN_ROUTE: &str = "`github: cancel run`";
+
+/// `need` with `route` as its window command, when there is one.
+fn routed(need: Need, route: Option<&str>) -> Need {
+    match route {
+        Some(route) => need.with_window(route),
+        None => need,
+    }
+}
+
 /// The command that clears a need a fix item answers: the item is closed once the person acted.
 fn queue_close(item: &str) -> String {
     format!("bongos queue close {item} --reason \"<what you did>\"")
@@ -521,13 +553,14 @@ fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need
     let held = held_tasks(input.records, items);
     let mut whole = !held.unparsable;
     for halted in held.tasks {
-        let (reason, clear) = match halted.held_by.as_deref() {
+        let (reason, clear, route) = match halted.held_by.as_deref() {
             None => (
                 format!(
                     "Task {} is halted on GitHub-hosted lanes and no fix holds it",
                     halted.task
                 ),
                 format!("bongos github release {}", halted.task),
+                release_route(WINDOW_ROUTES),
             ),
             Some(item) => {
                 // Held by an item a person must answer; an item that heals by itself is no need,
@@ -545,16 +578,20 @@ fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need
                         halted.task
                     ),
                     queue_close(item),
+                    Some(QUEUE_CLOSE_ROUTE),
                 )
             }
         };
         let evidence = halted_evidence(input.records, &halted);
-        needs.push(Need::new(
-            NeedKind::NeedsYou,
-            halted.task.clone(),
-            reason,
-            evidence,
-            clear,
+        needs.push(routed(
+            Need::new(
+                NeedKind::NeedsYou,
+                halted.task.clone(),
+                reason,
+                evidence,
+                clear,
+            ),
+            route,
         ));
     }
     whole
@@ -573,16 +610,19 @@ fn repair_exhausted(input: &NeedInputs, items: &[FixItem], needs: &mut Vec<Need>
         if !item.before_tasks.is_empty() {
             evidence.push(format!("holds tasks: {}", item.before_tasks.join(", ")));
         }
-        needs.push(Need::new(
-            NeedKind::RepairExhausted,
-            item.name.clone(),
-            format!(
-                "Fix {} ran out of repair attempts at depth {}",
-                item.name, item.depth
-            ),
-            evidence,
-            queue_close(&item.name),
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::RepairExhausted,
+                item.name.clone(),
+                format!(
+                    "Fix {} ran out of repair attempts at depth {}",
+                    item.name, item.depth
+                ),
+                evidence,
+                queue_close(&item.name),
+            )
+            .with_window(QUEUE_CLOSE_ROUTE),
+        );
     }
 }
 
@@ -597,13 +637,16 @@ fn time_limits(items: &[FixItem], needs: &mut Vec<Need>) {
             Some(name) => format!("job time limit reached: run {name} ({run})"),
             None => format!("job time limit reached: run {run}"),
         };
-        needs.push(Need::new(
-            NeedKind::TimeLimit,
-            item.name.clone(),
-            reason,
-            vec![format!("run: {run}"), format!("stops: {}", item.stops)],
-            queue_close(&item.name),
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::TimeLimit,
+                item.name.clone(),
+                reason,
+                vec![format!("run: {run}"), format!("stops: {}", item.stops)],
+                queue_close(&item.name),
+            )
+            .with_window(QUEUE_CLOSE_ROUTE),
+        );
     }
 }
 
@@ -616,13 +659,16 @@ fn verify(input: &NeedInputs, needs: &mut Vec<Need>) {
             .filter(|check| !check.passed)
             .map(|check| format!("{}: {}", check.name, check.reason))
             .collect();
-        needs.push(Need::new(
-            NeedKind::VerifyFailed,
-            VERIFY_SUBJECT,
-            "The verify run of the hosted files failed",
-            evidence,
-            "bongos github set-up",
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::VerifyFailed,
+                VERIFY_SUBJECT,
+                "The verify run of the hosted files failed",
+                evidence,
+                "bongos github set-up",
+            )
+            .with_window(SET_UP_ROUTE),
+        );
         return;
     }
     // A failed verify is told once, as a failed verify; only a hold with no failure behind it is
@@ -635,13 +681,16 @@ fn verify(input: &NeedInputs, needs: &mut Vec<Need>) {
             None => "no verify record",
             Some(_) => "a hosted file changed since it was verified",
         };
-        needs.push(Need::new(
-            NeedKind::DispatchHeld,
-            VERIFY_SUBJECT,
-            "Dispatch is held: the hosted files have not passed a verify",
-            vec![why.to_string()],
-            "bongos github set-up",
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::DispatchHeld,
+                VERIFY_SUBJECT,
+                "Dispatch is held: the hosted files have not passed a verify",
+                vec![why.to_string()],
+                "bongos github set-up",
+            )
+            .with_window(SET_UP_ROUTE),
+        );
     }
 }
 
@@ -656,7 +705,7 @@ fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
     let ends_at = input
         .now
         .saturating_add((pause.ends_in_minutes as u64).saturating_mul(60));
-    needs.push(Need::new(
+    let need = Need::new(
         NeedKind::DispatchHeld,
         PAUSE_OVER_LIMIT,
         format!(
@@ -669,7 +718,8 @@ fn pause(input: &NeedInputs, needs: &mut Vec<Need>) {
             format_utc(ends_at)
         )],
         "bongos github clear-pause",
-    ));
+    );
+    needs.push(routed(need, clear_pause_route(WINDOW_ROUTES)));
 }
 
 fn watchers(input: &NeedInputs, needs: &mut Vec<Need>) {
@@ -703,13 +753,16 @@ fn watchers(input: &NeedInputs, needs: &mut Vec<Need>) {
             evidence.push(format!("task: {task}"));
         }
         evidence.extend(lines.iter().map(|line| line.text.clone()));
-        needs.push(Need::new(
-            NeedKind::WatcherAlert,
-            subject,
-            reason,
-            evidence,
-            format!("gh run cancel {}", first.run),
-        ));
+        needs.push(
+            Need::new(
+                NeedKind::WatcherAlert,
+                subject,
+                reason,
+                evidence,
+                format!("gh run cancel {}", first.run),
+            )
+            .with_window(CANCEL_RUN_ROUTE),
+        );
     }
 }
 

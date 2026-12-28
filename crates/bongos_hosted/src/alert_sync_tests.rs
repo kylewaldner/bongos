@@ -233,6 +233,51 @@ fn an_unchanged_body_is_not_written() {
 }
 
 #[test]
+fn a_window_route_added_to_a_need_edits_its_open_issue_in_place() {
+    let forge = host();
+    let settings = settings();
+    let plain = collected(vec![need("t-1", &["line one"])]);
+    let record = pass(&forge, &plain, None, &settings, T0).record;
+    let number = open_issues(&forge)[0].number;
+    assert!(!open_issues(&forge)[0].body.contains("in the window run"));
+
+    // The same pass seen again, so only the route changes the body.
+    let route = "`github: release task` (C-c f G l)";
+    let routed = collected(vec![need("t-1", &["line one"]).with_window(route)]);
+    let mut replay = record;
+    replay.open[0].seen = 0;
+    let mark = forge.calls().len();
+    let record = pass(&forge, &routed, Some(&replay), &settings, T0).record;
+    assert_eq!(calls_since(&forge, mark, "issue_edit_body"), 1);
+    assert_eq!(calls_since(&forge, mark, "issue_comment"), 0);
+    assert_eq!(calls_since(&forge, mark, "issue_open"), 0);
+    assert_eq!(calls_since(&forge, mark, "issue_close"), 0);
+    let issues = open_issues(&forge);
+    assert_eq!(issues.len(), 1);
+    assert_eq!(issues[0].number, number);
+    assert!(
+        issues[0]
+            .body
+            .contains(&format!("in the window run {route}, or run:")),
+        "{}",
+        issues[0].body
+    );
+    assert!(issues[0].body.ends_with(&marker(PROJECT, "needs-you/t-1")));
+    assert!(forge.issue_comments(&repo(), number).is_empty());
+    assert_eq!(forge.issues(&repo()).len(), 1);
+
+    // Nothing changed again: no edit.
+    let mut replay = record;
+    replay.open[0].seen = 0;
+    let mark = forge.calls().len();
+    pass(&forge, &routed, Some(&replay), &settings, T0);
+    assert_eq!(calls_since(&forge, mark, "issue_edit_body"), 0);
+    assert_eq!(calls_since(&forge, mark, "issue_comment"), 0);
+    assert_eq!(calls_since(&forge, mark, "issue_open"), 0);
+    assert_eq!(calls_since(&forge, mark, "issue_close"), 0);
+}
+
+#[test]
 fn two_needs_are_two_issues() {
     let forge = host();
     let settings = settings();

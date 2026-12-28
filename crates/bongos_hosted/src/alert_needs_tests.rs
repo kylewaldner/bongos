@@ -6,7 +6,8 @@ use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::RecordKey;
 
 use crate::alert_needs::{
-    Collected, FixItem, FixState, NeedInputs, WatcherLine, collect, held_tasks,
+    CANCEL_RUN_ROUTE, Collected, FixItem, FixState, NeedInputs, QUEUE_CLOSE_ROUTE, SET_UP_ROUTE,
+    WINDOW_ROUTES, WatcherLine, clear_pause_route, collect, held_tasks, release_route,
 };
 use crate::dispatch::{Records, Stored, VERIFY_RECORD, VerifyCheck, VerifyRecord};
 
@@ -778,4 +779,90 @@ fn alert_needs_released_unowned_record_is_listed_and_an_owned_one_is_not() {
     );
     assert_eq!(read.tasks.len(), 1);
     assert_eq!(read.tasks[0].released, None);
+}
+
+#[test]
+fn alert_needs_gated_window_routes_are_off_in_collect_and_named_when_on() {
+    assert_eq!(release_route(WINDOW_ROUTES), None);
+    assert_eq!(clear_pause_route(WINDOW_ROUTES), None);
+    assert_eq!(
+        release_route(true),
+        Some("`github: release task` (C-c f G l)")
+    );
+    assert_eq!(
+        clear_pause_route(true),
+        Some("`github: clear pause` (C-c f G p)")
+    );
+    assert_eq!(release_route(false), None);
+    assert_eq!(clear_pause_route(false), None);
+
+    let mut records = Records::new();
+    halt(&mut records, "t1", None);
+    let settings = settings(false);
+    let mut input = inputs(&records, &settings);
+    input.pause_seen = Some(PauseInput {
+        ends_in_minutes: 30,
+        first_seen_age_minutes: settings.timing.max_pause_minutes + 1,
+    });
+    let collected = collect(&input);
+    assert_eq!(
+        keys(&collected),
+        ["needs-you/t1", "dispatch-held/pause-over-limit"]
+    );
+    for need in &collected.needs {
+        assert_eq!(need.window, None, "{}", need.key());
+    }
+}
+
+#[test]
+fn alert_needs_queue_close_set_up_and_cancel_run_window_routes_are_on() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#1"));
+    let mut settings = settings(true);
+    settings.switches.dispatch = true;
+    let depth = settings.self_healing.repair_depth;
+    let lines = [line("overrun", "12", "overrun:12:job", false)];
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        item("fixes#1", FixState::Open, 1, true),
+        item("fixes#2", FixState::Exhausted, depth, false),
+        time_limit_item("fixes#3", FixState::Open, 1),
+    ]));
+    input.time_limits = true;
+    input.hold = Some(Hold::VerifyNotPassed);
+    input.watch = &lines;
+    let windows = |collected: &Collected| -> Vec<(String, Option<String>)> {
+        collected
+            .needs
+            .iter()
+            .map(|need| (need.key(), need.window.clone()))
+            .collect()
+    };
+    let route = |text: &str| Some(text.to_string());
+    assert_eq!(
+        windows(&collect(&input)),
+        [
+            ("needs-you/t1".to_string(), route(QUEUE_CLOSE_ROUTE)),
+            (
+                "repair-exhausted/fixes#2".to_string(),
+                route(QUEUE_CLOSE_ROUTE)
+            ),
+            ("dispatch-held/verify".to_string(), route(SET_UP_ROUTE)),
+            ("watcher/overrun:12".to_string(), route(CANCEL_RUN_ROUTE)),
+            ("time-limit/fixes#3".to_string(), route(QUEUE_CLOSE_ROUTE)),
+        ]
+    );
+    assert_eq!(QUEUE_CLOSE_ROUTE, "`queue: close`");
+    assert_eq!(SET_UP_ROUTE, "`github: set up`");
+    assert_eq!(CANCEL_RUN_ROUTE, "`github: cancel run`");
+
+    let failed = failed_verify();
+    input.verify_failed = Some(&failed);
+    let collected = collect(&input);
+    let verify = collected
+        .needs
+        .iter()
+        .find(|need| need.key() == "verify-failed/verify")
+        .unwrap();
+    assert_eq!(verify.window.as_deref(), Some(SET_UP_ROUTE));
 }
