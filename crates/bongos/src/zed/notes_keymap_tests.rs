@@ -8,7 +8,7 @@ use settings::{BaseKeymap, MetaModifier, Settings as _, SettingsStore};
 use super::keybinding_profile_tests::{
     EDITOR, VIM_NORMAL, WORKSPACE, context_of, first, keys_of, load_profile, resolve,
 };
-use super::meta_key_keymap_tests::mac_emacs;
+use super::keymap_test_helpers::mac_emacs;
 use super::tests::init_keymap_test;
 
 /// Vim's visual mode, where the `space` chords bind too.
