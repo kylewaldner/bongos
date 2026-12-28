@@ -34,6 +34,8 @@ fn runs() -> Vec<ChartRun> {
                 run_id: None,
                 run_url: None,
                 stale: false,
+                dimmed: false,
+                skewed: false,
             }
         })
         .collect()
