@@ -492,6 +492,19 @@ fn generate_verify_takes_a_nonce() {
 }
 
 #[test]
+fn generate_verify_sets_the_runner_label_it_runs_on() {
+    for (plan, files) in both() {
+        let verify = &get(&files, VERIFY_FILE).content;
+        let label = control_label(&plan);
+        assert!(verify.contains(&format!("    runs-on: {label}\n")));
+        assert!(
+            verify.contains(&format!("      {RUNNER_LABEL_ENV}: {label}\n")),
+            "verify must set the runner label: {verify}"
+        );
+    }
+}
+
+#[test]
 fn generate_push_trigger_helper() {
     assert_eq!(
         render_push_trigger(&["trunk", "release/1"], &["definitions/**"]),
