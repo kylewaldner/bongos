@@ -36,8 +36,8 @@ use workspace::item::{Item, ItemBufferKind, ItemHandle};
 use crate::Dump;
 use crate::model::ProjectViewModel;
 use crate::{
-    Activate, AddRepository, NewNote, Next, NextView, Previous, PreviousView, RemoveRepository,
-    ShowGraph, ShowNotes, ShowRepositories,
+    Activate, AddRepository, NewNote, Next, NextView, Previous, PreviousView, RemoveProject,
+    RemoveRepository, ShowGraph, ShowNotes, ShowRepositories,
 };
 
 /// The major mode of a project view buffer.
@@ -355,6 +355,30 @@ impl ProjectView {
         window.defer(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| {
                 detach_repository(workspace, slug, name, window, cx)
+            });
+        });
+    }
+
+    /// Starts the removal of the project shown, as `project: remove` does for it.
+    pub(crate) fn remove_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let slug = self.model.read(cx).slug().to_string();
+        let id = WorkStore::global(cx)
+            .and_then(|store| store.read(cx).snapshot())
+            .and_then(|tree| {
+                tree.projects
+                    .iter()
+                    .find(|project| project.slug == slug)
+                    .and_then(|project| project.file.as_ref()?.id.clone())
+            });
+        let Some(id) = id else {
+            return;
+        };
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                bongos_work::remove_project(id, workspace, window, cx)
             });
         });
     }
@@ -994,6 +1018,9 @@ impl Render for ProjectView {
             .on_action(cx.listener(|this, _: &RemoveRepository, window, cx| {
                 this.remove_repository(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &RemoveProject, window, cx| this.remove_project(window, cx)),
+            )
             .child(self.heading(cx))
             .child(gpui::div().flex_1().min_h_0().child(content));
         #[cfg(debug_assertions)]
