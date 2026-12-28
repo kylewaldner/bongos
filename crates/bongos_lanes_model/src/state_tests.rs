@@ -649,6 +649,7 @@ fn progress_of_a_lane_working_a_leaf_ahead_carries_its_marker() {
         merged_tip: Some("def".to_string()),
         changed: Vec::new(),
         engine: None,
+        accepted: None,
     };
     let progress = Progress {
         work_ahead: Some(WorkAheadMark::of(&record)),
