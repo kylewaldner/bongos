@@ -1115,7 +1115,7 @@ fn clone_step(plan: &HostedPlan) -> Step {
         None => String::new(),
     };
     let script = format!(
-        "rm -rf {dir}\ngit{helper} clone --quiet -- {source} {dir}\n",
+        "rm -rf {dir}\ngit clone{helper} --quiet -- {source} {dir}\n",
         dir = shell(PROJECT_DIR)
     );
     Step::run("Clone the project repository", script)
