@@ -147,17 +147,45 @@ fn str_field<'a>(table: &'a toml::Table, key: &str) -> Option<&'a str> {
 }
 
 /// A task record released and kept halted: no lane owns it and its state is `halted`.
-struct Halted {
-    task: String,
-    note: Option<HostedNote>,
-    run: Option<HostedRun>,
+#[derive(Debug, Clone, PartialEq)]
+pub struct HeldTask {
+    pub task: String,
+    pub note: Option<HostedNote>,
+    pub run: Option<HostedRun>,
+    /// The failure reason of the holding fix item, when one holds the task and is in the read.
+    pub reason: Option<String>,
+    /// When the task halted. Always `None` for now: a task record and an evidence record carry
+    /// no time.
+    pub halted_at: Option<u64>,
+    /// The fix item that holds the task, when one does.
+    pub held_by: Option<String>,
+    /// Whether the holding fix item is in the read and only a person can answer it.
+    pub person_fix: bool,
+    /// Whether the task is held by an item the read does not have (no fix items at all, or none
+    /// of that name), so whether a person must answer is unknown.
+    pub fix_unseen: bool,
+}
+
+impl HeldTask {
+    /// Whether a person may release the task: no fix item holds it.
+    pub fn may_release(&self) -> bool {
+        self.held_by.is_none()
+    }
 }
 
 /// The halted task records, and whether a task record's body did not parse (it could be a halted
 /// one the read cannot see).
-fn halted_records(records: &Records) -> (Vec<Halted>, bool) {
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeldRead {
+    /// Sorted by task name.
+    pub tasks: Vec<HeldTask>,
+    pub unparsable: bool,
+}
+
+/// The tasks in state `halted` with no lane, sorted by name, judged against `fix_items`.
+pub fn held_tasks(records: &Records, fix_items: Option<&[FixItem]>) -> HeldRead {
     let mut unparsable = false;
-    let mut halted: Vec<Halted> = records
+    let mut tasks: Vec<HeldTask> = records
         .iter()
         .filter_map(|(key, stored)| {
             let RecordKey::Task(task) = key else {
@@ -170,21 +198,31 @@ fn halted_records(records: &Records) -> (Vec<Halted>, bool) {
             if table.contains_key("lane") || str_field(&table, "state") != Some("halted") {
                 return None;
             }
-            Some(Halted {
+            let note: Option<HostedNote> = table
+                .get("note")
+                .cloned()
+                .and_then(|note| note.try_into().ok());
+            let held_by = note.as_ref().and_then(|note| note.held_by.clone());
+            let fix = held_by.as_deref().and_then(|name| {
+                fix_items.and_then(|items| items.iter().find(|fix| fix.name == name))
+            });
+            Some(HeldTask {
                 task: task.clone(),
-                note: table
-                    .get("note")
-                    .cloned()
-                    .and_then(|note| note.try_into().ok()),
                 run: table
                     .get("run")
                     .cloned()
                     .and_then(|run| run.try_into().ok()),
+                reason: fix.map(|fix| fix.reason.clone()),
+                halted_at: None,
+                person_fix: fix.is_some_and(|fix| fix.person),
+                fix_unseen: held_by.is_some() && fix.is_none(),
+                held_by,
+                note,
             })
         })
         .collect();
-    halted.sort_by(|a, b| a.task.cmp(&b.task));
-    (halted, unparsable)
+    tasks.sort_by(|a, b| a.task.cmp(&b.task));
+    HeldRead { tasks, unparsable }
 }
 
 /// The evidence record of `task` in the read: the one of its recorded run when there is one,
@@ -216,7 +254,7 @@ fn evidence_of(records: &Records, task: &str, run: Option<&HostedRun>) -> Option
 
 /// The evidence of a halted task: the stop's reason, the note's class and attempts, and the
 /// newest events of its evidence record when that record is in the read.
-fn halted_evidence(records: &Records, halted: &Halted) -> Vec<String> {
+fn halted_evidence(records: &Records, halted: &HeldTask) -> Vec<String> {
     let mut lines = Vec::new();
     let evidence = evidence_of(records, &halted.task, halted.run.as_ref());
     if let Some(reason) = evidence
@@ -246,14 +284,10 @@ fn halted_evidence(records: &Records, halted: &Halted) -> Vec<String> {
 /// judged (its holding item is not in the read, or a task record did not parse), so the kind is
 /// not whole.
 fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need>) -> bool {
-    let (halted_tasks, unparsable) = halted_records(input.records);
-    let mut whole = !unparsable;
-    for halted in halted_tasks {
-        let held_by = halted
-            .note
-            .as_ref()
-            .and_then(|note| note.held_by.as_deref());
-        let (reason, clear) = match held_by {
+    let held = held_tasks(input.records, items);
+    let mut whole = !held.unparsable;
+    for halted in held.tasks {
+        let (reason, clear) = match halted.held_by.as_deref() {
             None => (
                 format!(
                     "Task {} is halted on GitHub-hosted lanes and no fix holds it",
@@ -264,12 +298,11 @@ fn needs_you(input: &NeedInputs, items: Option<&[FixItem]>, needs: &mut Vec<Need
             Some(item) => {
                 // Held by an item a person must answer; an item that heals by itself is no need,
                 // and one the read could not see leaves the kind not whole.
-                let Some(fix) = items.and_then(|items| items.iter().find(|fix| fix.name == item))
-                else {
+                if halted.fix_unseen {
                     whole = false;
                     continue;
-                };
-                if !fix.person {
+                }
+                if !halted.person_fix {
                     continue;
                 }
                 (
