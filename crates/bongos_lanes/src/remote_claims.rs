@@ -2292,6 +2292,7 @@ impl WorkAheadClaim {
             merged_tip: None,
             changed: Vec::new(),
             engine: Some(engine.to_string()),
+            accepted: None,
         }
     }
 }

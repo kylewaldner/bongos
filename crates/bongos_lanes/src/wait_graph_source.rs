@@ -163,7 +163,8 @@ pub(crate) fn reason_edges(task: &TaskId, reason: &WaitReason, ctx: &WaitContext
         WaitReason::WorkAhead(_)
         | WaitReason::WorkedAheadBy { .. }
         | WaitReason::WaitsForParent { .. }
-        | WaitReason::ParentChanged { .. } => Vec::new(),
+        | WaitReason::ParentChanged { .. }
+        | WaitReason::Parked { .. } => Vec::new(),
         WaitReason::Failed(_) => one(person(why.clone()), EdgeKind::Owner),
         WaitReason::Environment(_) => one(running("environment"), EdgeKind::Environment),
         WaitReason::Other(_) => one(person(why.clone()), EdgeKind::Gate),

@@ -81,6 +81,7 @@ fn record(child: &str, parent: &str, held: Option<(u32, &str)>) -> WorkAheadReco
         merged_tip: None,
         changed: Vec::new(),
         engine: None,
+        accepted: None,
     }
 }
 

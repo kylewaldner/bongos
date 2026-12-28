@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use bongos_confine::safe_git::SafeGit;
-use bongos_lanes_model::{LaneId, TaskId, WorkAheadRecord, WorkAheadState};
+use bongos_lanes_model::{LaneId, ParentChange, TaskId, WorkAheadRecord, WorkAheadState};
 use bongos_project_repo::StateWriter;
 use bongos_workflow::work_ahead_hook::{self, MARKER_FILE, Marker};
 use bongos_workflow_model::record::Event;
@@ -107,6 +107,10 @@ struct FakePlaces {
     refuse: Cell<usize>,
     /// The children and reasons `rerun_after_merge` was called with.
     reruns: RefCell<Vec<(TaskId, String)>>,
+    /// How the parent changed, as the graph and run state would say.
+    change: Cell<Option<ParentChange>>,
+    /// The runs `pause` was called with.
+    pauses: RefCell<Vec<String>>,
 }
 
 impl ChildPlaces for Rc<FakePlaces> {
@@ -133,6 +137,15 @@ impl ChildPlaces for Rc<FakePlaces> {
         self.reruns
             .borrow_mut()
             .push((child.clone(), reason.to_string()));
+    }
+
+    fn parent_change(&self, _record: &WorkAheadRecord, _cx: &App) -> Option<ParentChange> {
+        self.change.get()
+    }
+
+    fn pause(&self, run: &str, _cx: &mut App) -> Result<(), String> {
+        self.pauses.borrow_mut().push(run.to_string());
+        Ok(())
     }
 }
 
@@ -264,6 +277,10 @@ impl Fixture {
         tree
     }
 
+    fn tip_of(&self, branch: &str) -> String {
+        self.git(&self.repo, &["rev-parse", branch])
+    }
+
     /// Whether `branch` holds `commit`.
     #[allow(clippy::disallowed_methods)]
     fn holds(&self, branch: &str, commit: &str) -> bool {
@@ -302,6 +319,7 @@ fn record(run: Option<&str>) -> WorkAheadRecord {
         merged_tip: None,
         changed: Vec::new(),
         engine: None,
+        accepted: None,
     }
 }
 
@@ -331,6 +349,8 @@ fn harness(fixture: &Fixture, writer: Arc<StateWriter>, phase: RunPhase) -> Harn
         halts: RefCell::new(Vec::new()),
         refuse: Cell::new(0),
         reruns: RefCell::default(),
+        change: Cell::new(None),
+        pauses: RefCell::default(),
     });
     let watch = WorkAheadWatch::new(
         writer,
@@ -884,4 +904,227 @@ async fn a_forward_merge_that_leaves_the_tree_equal_reruns_nothing(cx: &mut Test
     assert!(fixture.holds("child", &tip), "the merge was made");
     assert!(harness.places.reruns.borrow().is_empty());
     assert!(stored(&writer).changed.is_empty());
+}
+
+fn history_of(writer: &StateWriter, id: &str) -> Vec<String> {
+    writer
+        .read(|read| read.task(id))
+        .unwrap()
+        .map(|record| {
+            record
+                .history
+                .into_iter()
+                .map(|entry| entry.event)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn changed_at_now(why: ParentChange) -> WorkAheadState {
+    WorkAheadState::ParentChanged {
+        why,
+        since: crate::work_ahead_watch::rfc3339(NOW),
+    }
+}
+
+// A halted, cancelled or split parent stops the forward merges: the record becomes ParentChanged
+// with the cause, the parent's new work is not merged and the child's branch is left as it was.
+#[gpui::test]
+async fn a_halted_cancelled_or_split_parent_stops_the_forward_merges(cx: &mut TestAppContext) {
+    for why in [
+        ParentChange::Halted,
+        ParentChange::Cancelled,
+        ParentChange::Split,
+    ] {
+        let fixture = Fixture::new();
+        let root = TempDir::new().unwrap();
+        let writer = writer(&root);
+        put(&writer, &record(None));
+        let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+        harness.places.change.set(Some(why));
+        let child = fixture.git(&fixture.repo, &["rev-parse", "child"]);
+        let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+        harness.source.answer(Ok(Some(tip.clone())));
+
+        wake(&harness, cx).await;
+
+        let after = stored(&writer);
+        assert_eq!(after.state, changed_at_now(why), "{why:?}");
+        assert!(!fixture.holds("child", &tip), "{why:?}: nothing merged");
+        assert_eq!(fixture.git(&fixture.repo, &["rev-parse", "child"]), child);
+        assert!(harness.places.pauses.borrow().is_empty(), "no run to pause");
+        let history = history_of(&writer, "C");
+        assert_eq!(
+            history,
+            [format!(
+                "parent changed: P {why}; no forward merge or new job until a person resolves it"
+            )]
+        );
+
+        // Later wakes leave it alone, whatever the parent does next.
+        harness.places.change.set(None);
+        let newer = fixture.commit_on("parent", "more.txt", "more\n");
+        harness.source.answer(Ok(Some(newer.clone())));
+        wake(&harness, cx).await;
+        assert_eq!(stored(&writer).state, changed_at_now(why));
+        assert!(!fixture.holds("child", &newer));
+    }
+}
+
+// A parent whose new tip does not hold the tip the child merged was rewritten: no merge.
+#[gpui::test]
+async fn a_rewritten_parent_stops_the_forward_merges(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let merged = fixture.commit_on("parent", "p.txt", "p\n");
+    fixture.git(&fixture.repo, &["branch", "-f", "child", "parent"]);
+    let mut held = record(None);
+    held.merged_tip = Some(merged.clone());
+    put(&writer, &held);
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+
+    // A moved-on parent is merged as usual.
+    let newer = fixture.commit_on("parent", "q.txt", "q\n");
+    harness.source.answer(Ok(Some(newer.clone())));
+    wake(&harness, cx).await;
+    assert!(fixture.holds("child", &newer));
+    assert!(stored(&writer).state.is_active());
+
+    // A force-pushed parent that dropped what the child holds is not.
+    fixture.git(&fixture.repo, &["branch", "-f", "parent", "main"]);
+    let rewritten = fixture.commit_on("parent", "r.txt", "r\n");
+    let child = fixture.git(&fixture.repo, &["rev-parse", "child"]);
+    harness.source.answer(Ok(Some(rewritten.clone())));
+    wake(&harness, cx).await;
+
+    let after = stored(&writer);
+    assert_eq!(after.state, changed_at_now(ParentChange::Rewritten));
+    assert_eq!(after.merged_tip.as_deref(), Some(newer.as_str()));
+    assert_eq!(fixture.git(&fixture.repo, &["rev-parse", "child"]), child);
+}
+
+// A live run on the child pauses at its next node boundary; its tree is not touched, and a merge
+// handed to its running node is taken back.
+#[gpui::test]
+async fn a_parent_change_pauses_the_live_run_and_leaves_its_tree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let tree = fixture.run_tree("run-1");
+    let try_dir = fixture.root().join("runs/r/attempts/1/nodes/build/1-1");
+    std::fs::create_dir_all(&try_dir).unwrap();
+    std::fs::write(try_dir.join(MARKER_FILE), "{}").unwrap();
+    let mut held = record(Some("run-1"));
+    held.pending_merge = Some(bongos_lanes_model::PendingMerge {
+        parent_sha: "abc".to_string(),
+        started_at: "then".to_string(),
+        conflicts: Vec::new(),
+        in_tree: false,
+        try_dir: Some(try_dir.clone()),
+    });
+    put(&writer, &held);
+    let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-1"));
+    harness.places.change.set(Some(ParentChange::Halted));
+    let head = fixture.git(&tree, &["rev-parse", "HEAD"]);
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(tip.clone())));
+
+    wake(&harness, cx).await;
+
+    assert_eq!(*harness.places.pauses.borrow(), ["run-1"]);
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    assert_eq!(fixture.git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(fixture.git(&tree, &["status", "--porcelain"]), "");
+    assert!(
+        !try_dir.join(MARKER_FILE).exists(),
+        "the handed merge is taken back"
+    );
+    let history = history_of(&writer, "C");
+    assert_eq!(
+        history.last().map(String::as_str),
+        Some("run run-1 pauses at its next node boundary")
+    );
+}
+
+// The record whose parent changed is persisted state: a restart reads it again, and the new
+// watcher neither merges into it nor turns it back to active, until a person chooses.
+#[gpui::test]
+async fn a_parent_change_survives_a_restart_until_a_person_chooses(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    {
+        let writer = writer(&root);
+        put(&writer, &record(None));
+        let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+        harness.places.change.set(Some(ParentChange::Halted));
+        harness.source.answer(Ok(Some(fixture.tip_of("parent"))));
+        wake(&harness, cx).await;
+        assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    }
+
+    // A restart: the store is opened again, and the parent resumed meanwhile.
+    let writer = writer(&root);
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(tip.clone())));
+    cx.update(|cx| harness.watch.refresh(cx));
+    cx.run_until_parked();
+    wake(&harness, cx).await;
+    assert_eq!(
+        harness.source.reads.get(),
+        0,
+        "a changed record is not evaluated"
+    );
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    assert!(!fixture.holds("child", &tip));
+
+    // A person continues: the merges resume at once.
+    crate::continue_on(
+        &writer,
+        &TaskId::new("C"),
+        None,
+        &[],
+        "Ada",
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
+    cx.update(|cx| harness.watch.refresh(cx));
+    cx.run_until_parked();
+    assert!(fixture.holds("child", &tip));
+    let after = stored(&writer);
+    assert!(after.state.is_active());
+    // The parent no longer shows the halt it was continued through: it is forgotten.
+    assert_eq!(after.accepted, None);
+}
+
+// A halt a person continued through is not raised again while the parent still shows it.
+#[gpui::test]
+async fn a_continued_halt_is_not_raised_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let mut held = record(None);
+    held.accepted = Some(ParentChange::Halted);
+    put(&writer, &held);
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    harness.places.change.set(Some(ParentChange::Halted));
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(tip.clone())));
+
+    wake(&harness, cx).await;
+
+    let after = stored(&writer);
+    assert!(after.state.is_active());
+    assert_eq!(after.accepted, Some(ParentChange::Halted));
+    assert!(fixture.holds("child", &tip));
+
+    // Another change is raised all the same.
+    harness.places.change.set(Some(ParentChange::Split));
+    let newer = fixture.commit_on("parent", "more.txt", "more\n");
+    harness.source.answer(Ok(Some(newer.clone())));
+    wake(&harness, cx).await;
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Split));
+    assert!(!fixture.holds("child", &newer));
 }

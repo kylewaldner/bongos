@@ -49,8 +49,8 @@ pub use table::{
     validate_lane_table,
 };
 pub use work_ahead::{
-    Counters, PendingMerge, PipelineSettings, WorkAheadJudgement, WorkAheadLine, WorkAheadReason,
-    WorkAheadRecord, WorkAheadState, WorkAheadVerdict, judge,
+    Counters, ParentChange, PendingMerge, PipelineSettings, WorkAheadJudgement, WorkAheadLine,
+    WorkAheadReason, WorkAheadRecord, WorkAheadState, WorkAheadVerdict, judge,
 };
 
 #[cfg(test)]

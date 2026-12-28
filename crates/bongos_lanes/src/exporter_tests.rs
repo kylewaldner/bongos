@@ -143,6 +143,7 @@ fn work_ahead(child: &str, run: Option<&str>) -> bongos_lanes_model::WorkAheadRe
         merged_tip: None,
         changed: Vec::new(),
         engine: None,
+        accepted: None,
     }
 }
 

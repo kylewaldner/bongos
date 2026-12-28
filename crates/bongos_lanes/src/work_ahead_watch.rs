@@ -34,6 +34,21 @@
 //! asks [`forward_merge::need`] again. A tip that cannot be read is tried again at the next wake,
 //! and the record is left as it is. Only merges are made: C's branch is never rebased, reset or
 //! force-pushed.
+//!
+//! # Parent changed
+//!
+//! Before any merge an evaluation asks whether P changed under C ([`ChildPlaces::parent_change`]:
+//! P halted (its owner or its run), was cancelled, or was split into subtasks; and here, P's new
+//! tip does not descend from the `merged_tip` C holds, so P was rewritten). Then the record becomes
+//! [`WorkAheadState::ParentChanged`] in one transaction, with a history line: no merge is made,
+//! a merge handed to C's running node is taken back (its marker removed), and a live run on C is
+//! paused at its next node boundary ([`ChildPlaces::pause`], recorded `Paused` on the run). C's
+//! branch and worktree are not touched. The picker starts no new job of C while its record is not
+//! active, and the record stays across restarts until a person resolves it
+//! ([`crate::work_ahead_resolve`]). Records that are not active are never evaluated, so nothing
+//! here turns them back to active. A change a person chose to continue through
+//! ([`WorkAheadRecord::accepted`]) is not raised again while P still shows it, and is forgotten
+//! once P no longer does.
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,9 +60,12 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use bongos_confine::safe_git::SafeGit;
-use bongos_lanes_model::{PendingMerge, TaskId, WorkAheadRecord, WorkAheadState};
+use bongos_lanes_model::{
+    OwnerState, ParentChange, PendingMerge, TaskId, WorkAheadRecord, WorkAheadState,
+};
 use bongos_project_repo::StateWriter;
 use bongos_work_engine::forward_merge::{self, ForwardMerge, ForwardOutcome, ForwardRequest};
+use bongos_workflow::RunStatus;
 use bongos_workflow::work_ahead_hook::{
     self, MARKER_FILE, MERGED_DIR, Marker, MergedRecord, NOTICES_DIR, Notice,
 };
@@ -172,6 +190,16 @@ pub(crate) trait ChildPlaces {
     /// review that ran is reopened with `reason` in its history. Never called for a merge that
     /// left the tree as it was.
     fn rerun_after_merge(&self, _child: &TaskId, _reason: &str, _cx: &mut App) {}
+    /// How the parent of `record` changed since the child started, as the task graph and the run
+    /// state show it: halted (its owner or its run), cancelled, or split into subtasks. A rewrite
+    /// of its branch is found by the watcher itself. `None` when it did not change.
+    fn parent_change(&self, _record: &WorkAheadRecord, _cx: &App) -> Option<ParentChange> {
+        None
+    }
+    /// Pauses `run` at its next node boundary: the nodes running finish, no new one starts.
+    fn pause(&self, run: &str, _cx: &mut App) -> Result<(), String> {
+        Err(format!("run {run} cannot be paused here"))
+    }
 }
 
 /// The watcher of one project.
@@ -188,8 +216,8 @@ pub(crate) struct WorkAheadWatch {
 struct WatchState {
     /// The subscription to the parent source, with the repositories it watches.
     subscription: Option<(BTreeSet<PathBuf>, Subscription)>,
-    /// The records as last seen: each child with its run.
-    seen: Vec<(TaskId, Option<String>)>,
+    /// The records as last seen: each child with its run, and whether it is active.
+    seen: Vec<(TaskId, Option<String>, bool)>,
     /// The children with an evaluation in flight: one merge per child at a time.
     in_flight: BTreeSet<TaskId>,
     /// The children woken while in flight, evaluated again once done.
@@ -283,7 +311,7 @@ impl WorkAheadWatch {
         }
         for record in records.values() {
             if let (Some(_), Some(run), WorkAheadState::Active) =
-                (&record.lane, &record.run_id, record.state)
+                (&record.lane, &record.run_id, &record.state)
             {
                 self.places.restore_hook(run, cx);
             }
@@ -309,9 +337,16 @@ impl WorkAheadWatch {
             let subscription = self.source.changed(&repositories, wake, cx);
             self.state.borrow_mut().subscription = Some((repositories, subscription));
         }
-        let seen: Vec<(TaskId, Option<String>)> = records
+        // A record a person resolved back to active is evaluated at once, like a new job.
+        let seen: Vec<(TaskId, Option<String>, bool)> = records
             .values()
-            .map(|record| (record.child.clone(), record.run_id.clone()))
+            .map(|record| {
+                (
+                    record.child.clone(),
+                    record.run_id.clone(),
+                    record.state.is_active(),
+                )
+            })
             .collect();
         let changed = self.state.borrow().seen != seen;
         if changed {
@@ -320,12 +355,16 @@ impl WorkAheadWatch {
         }
     }
 
-    /// One evaluation: every record this engine holds or that is free, each child at most once
-    /// at a time (a child in flight is evaluated again when it is done). The task ends when every
-    /// child it started is done.
+    /// One evaluation: every active record this engine holds or that is free, each child at most
+    /// once at a time (a child in flight is evaluated again when it is done). The task ends when
+    /// every child it started is done.
     pub(crate) fn wake(self: &Rc<Self>, cx: &mut App) -> Task<()> {
         let records = match self.writer.read(read_work_ahead) {
-            Ok(records) => watched(records),
+            Ok(records) => {
+                let mut records = watched(records);
+                records.retain(|_, record| record.state.is_active());
+                records
+            }
             Err(error) => {
                 log::warn!("lanes: reading the work-ahead records: {error:#}");
                 return Task::ready(());
@@ -410,6 +449,7 @@ impl WorkAheadWatch {
         };
         let phase = self.places.phase(&record, cx);
         let findings = self.places.findings(&record.parent, cx);
+        let parent_change = self.places.parent_change(&record, cx);
         let tip = self.source.tip(&place.parent, cx);
         let resolving = self.state.borrow().resolving.get(child).cloned();
         let input = StepInput {
@@ -420,6 +460,7 @@ impl WorkAheadWatch {
             now: (self.clock)(),
             findings,
             resolving,
+            parent_change,
         };
         Some((input, tip))
     }
@@ -476,15 +517,44 @@ impl WorkAheadWatch {
             }
             halt = Some(run);
         }
+        if output.parent_changed.is_some()
+            && let Some(run) = &output.pause
+        {
+            match self.places.pause(run, cx) {
+                Ok(()) => history.push(format!("run {run} pauses at its next node boundary")),
+                Err(error) => {
+                    log::warn!("lanes: pausing run {run} after its parent changed: {error}");
+                    history.push(format!("pausing run {run} failed: {error}"));
+                }
+            }
+        }
+        let touches_record = output.update.is_some()
+            || !output.changed.is_empty()
+            || output.parent_changed.is_some()
+            || output.forget_accepted;
         let mut recorded = true;
-        if output.update.is_some() || !history.is_empty() || !output.changed.is_empty() {
+        if touches_record || !history.is_empty() {
             let written = self.writer.transact(|tx| {
-                if output.update.is_some() || !output.changed.is_empty() {
+                if touches_record {
                     let mut records = read_work_ahead_in(tx)?;
                     if let Some(record) = records.get_mut(child) {
                         let mut next = record.clone();
                         if let Some(update) = &output.update {
                             update.apply_to(&mut next);
+                        }
+                        // Only an active record changes state here; one a person resolved or
+                        // parked meanwhile is left as it is.
+                        if let Some(why) = output.parent_changed
+                            && next.state.is_active()
+                        {
+                            next.state = WorkAheadState::ParentChanged {
+                                why,
+                                since: now.clone(),
+                            };
+                            next.accepted = None;
+                        }
+                        if output.forget_accepted {
+                            next.accepted = None;
                         }
                         for file in &output.changed {
                             if !next.changed.contains(file) {
@@ -575,6 +645,8 @@ pub(crate) struct StepInput {
     pub(crate) findings: Option<String>,
     /// The node try seen resolving the conflict in the child's tree, if any.
     pub(crate) resolving: Option<PathBuf>,
+    /// How the parent changed, as [`ChildPlaces::parent_change`] read it.
+    pub(crate) parent_change: Option<ParentChange>,
 }
 
 /// A change to a work-ahead record.
@@ -605,6 +677,12 @@ pub(crate) struct StepOutput {
     pub(crate) tell: Option<(String, PathBuf)>,
     /// The files a merge made here changed in the child's tree; empty when it changed none.
     pub(crate) changed: Vec<String>,
+    /// The parent changed: the record becomes [`WorkAheadState::ParentChanged`].
+    pub(crate) parent_changed: Option<ParentChange>,
+    /// The run to pause at its next node boundary, because the parent changed.
+    pub(crate) pause: Option<String>,
+    /// The parent no longer shows the change a person continued through: it is forgotten.
+    pub(crate) forget_accepted: bool,
 }
 
 impl StepOutput {
@@ -634,11 +712,24 @@ pub(crate) fn step(git: &SafeGit, input: StepInput) -> StepOutput {
         now,
         findings,
         resolving,
+        parent_change,
     } = input;
     let mut out = StepOutput {
         resolving,
         ..StepOutput::default()
     };
+    // A record whose parent changed, or that a person parked, is never merged into.
+    if !record.state.is_active() {
+        return out;
+    }
+    let raised = parent_change.filter(|why| record.accepted != Some(*why));
+    out.forget_accepted = parent_change.is_none()
+        && record
+            .accepted
+            .is_some_and(|accepted| accepted != ParentChange::Rewritten);
+    if let Some(why) = raised.or_else(|| rewritten(git, &record, &place, &tip)) {
+        return parent_changed(&record, &phase, why, out);
+    }
     let mut pending = record.pending_merge.clone();
 
     // A merge made between nodes is told to the node that runs next.
@@ -784,6 +875,68 @@ pub(crate) fn step(git: &SafeGit, input: StepInput) -> StepOutput {
     finish_step(
         git, &record, &place, &phase, tip, now, findings, pending, out,
     )
+}
+
+/// [`ParentChange::Rewritten`] when the parent's tip `tip` does not descend from the parent commit
+/// the child last held (`merged_tip`). Nothing when either is not known or git cannot tell (a
+/// merged tip no longer in the repository): the next wake asks again.
+fn rewritten(
+    git: &SafeGit,
+    record: &WorkAheadRecord,
+    place: &Place,
+    tip: &Result<Option<Sha>, String>,
+) -> Option<ParentChange> {
+    let (Ok(Some(tip)), Some(merged)) = (tip, &record.merged_tip) else {
+        return None;
+    };
+    if tip == merged {
+        return None;
+    }
+    match forward_merge::descends_blocking(git, &place.repository, merged, tip) {
+        Ok(false) => Some(ParentChange::Rewritten),
+        Ok(true) => None,
+        Err(error) => {
+            log::info!(
+                "lanes: checking whether {} was rewritten: {error}; trying again at the next wake",
+                record.parent
+            );
+            None
+        }
+    }
+}
+
+/// The parent of `record` changed (`why`): no merge, the live run on the child paused at its next
+/// node boundary, and a merge handed to its running node taken back.
+fn parent_changed(
+    record: &WorkAheadRecord,
+    phase: &RunPhase,
+    why: ParentChange,
+    mut out: StepOutput,
+) -> StepOutput {
+    out.parent_changed = Some(why);
+    out.history.push(format!(
+        "parent changed: {} {why}; no forward merge or new job until a person resolves it",
+        record.parent
+    ));
+    if *phase != RunPhase::Idle {
+        out.pause = record.run_id.clone();
+    }
+    if let Some(try_dir) = record
+        .pending_merge
+        .as_ref()
+        .and_then(|pending| pending.try_dir.as_ref())
+    {
+        let marker = try_dir.join(MARKER_FILE);
+        if marker.exists()
+            && let Err(error) = std::fs::remove_file(&marker)
+        {
+            log::warn!(
+                "lanes: taking back the forward merge handed to {}: {error}",
+                try_dir.display()
+            );
+        }
+    }
+    out
 }
 
 /// The merge itself, once nothing handed to a node or left in a tree waits.
@@ -1430,7 +1583,7 @@ fn unix_now() -> u64 {
 }
 
 /// The git the watcher runs: git on the `PATH`; every use replaces its git directory.
-fn git() -> SafeGit {
+pub(crate) fn git() -> SafeGit {
     SafeGit::without_work_tree(PathBuf::new())
 }
 
@@ -1543,8 +1696,8 @@ impl ParentSource for LocalRefs {
 
 /// The places and runs of a dispatcher's project: the work tree for the branches, the host for
 /// the repositories, the run engine for the runs.
-struct EnginePlaces {
-    parts: LanesParts,
+pub(crate) struct EnginePlaces {
+    pub(crate) parts: LanesParts,
 }
 
 impl ChildPlaces for EnginePlaces {
@@ -1612,6 +1765,45 @@ impl ChildPlaces for EnginePlaces {
     fn halt(&self, run: &str, reason: &str, cx: &mut App) -> Result<(), String> {
         log::warn!("lanes: halting run {run}: {reason}");
         self.parts.engine.halt_run(run, cx)
+    }
+
+    fn pause(&self, run: &str, cx: &mut App) -> Result<(), String> {
+        log::info!("lanes: pausing run {run}: its work-ahead parent changed");
+        self.parts.engine.pause_run(run, cx)
+    }
+
+    fn parent_change(&self, record: &WorkAheadRecord, cx: &App) -> Option<ParentChange> {
+        let tree = bongos_work_engine::WorkStore::global(cx)?
+            .read(cx)
+            .snapshot()?;
+        let parent = tree.task_by_id(&record.parent.0)?;
+        if parent
+            .file
+            .as_ref()
+            .is_some_and(|file| file.status == bongos_work_model::Status::Cancelled)
+        {
+            return Some(ParentChange::Cancelled);
+        }
+        if !parent.children.is_empty() {
+            return Some(ParentChange::Split);
+        }
+        let engine = &self.parts.engine;
+        let run_halted = engine
+            .active_run_of_task(&record.parent.0)
+            .is_some_and(|run| engine.run_status(&run) == Some(RunStatus::Halted));
+        // The owner record is of the parent's top-level task.
+        let mut top = record.parent.0.clone();
+        while let Some(id) = tree.parent_of(&top).and_then(|task| task.id()) {
+            top = id.to_string();
+        }
+        let owner_halted = self
+            .parts
+            .writer
+            .read(crate::store::read_state)
+            .ok()
+            .and_then(|state| state.owners.get(&TaskId::new(top)).cloned())
+            .is_some_and(|owner| owner.state == OwnerState::Halted);
+        (run_halted || owner_halted).then_some(ParentChange::Halted)
     }
 
     fn rerun_after_merge(&self, child: &TaskId, reason: &str, cx: &mut App) {

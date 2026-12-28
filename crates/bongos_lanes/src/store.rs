@@ -203,6 +203,12 @@ pub fn put_work_ahead(tx: &mut StateTx, record: &WorkAheadRecord) -> Result<()> 
         .put(&format!("{WORK_AHEAD_PREFIX}{}", record.child.0), value)
 }
 
+/// Removes the work-ahead record of the leaf `child`.
+pub(crate) fn delete_work_ahead(tx: &mut StateTx, child: &TaskId) -> Result<()> {
+    tx.kv(LANES_NAMESPACE)
+        .delete(&format!("{WORK_AHEAD_PREFIX}{}", child.0))
+}
+
 /// Clears `lane` and `run_id` of every work-ahead record whose job is over, in the transaction
 /// `tx`: its lane no longer holds that run (the job ended, was cleared or never started), or
 /// `dead` says the run is over. The records stay; another engine's are left alone. The leaves
