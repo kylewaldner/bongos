@@ -37,6 +37,28 @@ pub trait RunnersSource {
     fn repo(&self) -> Option<ProjectRepo> {
         None
     }
+
+    /// The id of the project's repository, the one its refreshes name; `None` when it has none.
+    fn project_id(&self) -> Option<String> {
+        None
+    }
+
+    /// When the project's shared state was last read from the remote and whether the remote
+    /// answers; `None` under local authority.
+    fn remote_facts(&self) -> Option<crate::model::RemoteFacts> {
+        None
+    }
+
+    /// One read of every engine's remote ledger from `since`; `None` when the project keeps no
+    /// remote ledgers (local authority, or no system opened here).
+    fn read_ledgers(
+        &self,
+        _since: bongos_project_repo_model::authority::UnixSeconds,
+        _cx: &App,
+    ) -> Option<gpui::Task<Result<bongos_project_repo::LedgerRead, bongos_project_repo::StateError>>>
+    {
+        None
+    }
 }
 
 /// The records of a project open in this process: its store's lanes and ledger.
@@ -59,6 +81,23 @@ impl RunnersSource for StoreRunners {
 
     fn repo(&self) -> Option<ProjectRepo> {
         Some(self.lanes.repo.clone())
+    }
+
+    fn project_id(&self) -> Option<String> {
+        Some(self.lanes.repo.location().id.clone())
+    }
+
+    fn remote_facts(&self) -> Option<crate::model::RemoteFacts> {
+        crate::model::remote_facts_of(&self.lanes.repo)
+    }
+
+    fn read_ledgers(
+        &self,
+        since: bongos_project_repo_model::authority::UnixSeconds,
+        _: &App,
+    ) -> Option<gpui::Task<Result<bongos_project_repo::LedgerRead, bongos_project_repo::StateError>>>
+    {
+        crate::model::read_ledgers_of(&self.lanes.repo, since)
     }
 }
 

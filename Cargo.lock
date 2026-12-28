@@ -3945,6 +3945,7 @@ dependencies = [
  "bongos_lanes_ui",
  "bongos_minibuffer",
  "bongos_project_repo",
+ "bongos_project_repo_model",
  "bongos_project_view",
  "bongos_runners_model",
  "bongos_unattended",
