@@ -702,3 +702,101 @@ async fn a_buffer_left_unsaved_after_the_listing_stops_the_remove(cx: &mut TestA
     assert!(in_record(&harness, cx, &billing.id));
     harness.answer(cx, &Input::Pick("Cancel")).await;
 }
+
+/// Records a project that is not open: its folders are under `base` (made when `folder_exists`),
+/// and a removal tombstone is beside its state folder when `tombstone`.
+fn record_unopened(
+    cx: &mut VisualTestContext,
+    base: &std::path::Path,
+    id: &str,
+    folder_exists: bool,
+    tombstone: bool,
+) {
+    let folder = base.join(id);
+    let part = |name: &str| folder.join(name);
+    let location = Location {
+        id: id.to_string(),
+        repository: part("repository"),
+        working_copies: part("working-copies"),
+        state: part("state"),
+        files: part("files"),
+        folder: folder.clone(),
+        remote: None,
+        converted_from: None,
+    };
+    if folder_exists {
+        std::fs::create_dir_all(&folder).unwrap();
+    }
+    if tombstone {
+        std::fs::create_dir_all(bongos_project_repo_model::removal::tombstone_of(
+            &location.state,
+        ))
+        .unwrap();
+    }
+    let path = cx.update(|_, cx| crate::projects_engine::locations_path(cx));
+    RepositoryLocations::load(path)
+        .unwrap()
+        .record(location)
+        .unwrap();
+}
+
+#[gpui::test]
+async fn a_project_whose_folder_is_gone_is_marked_in_the_not_opened_group(cx: &mut TestAppContext) {
+    let (harness, cx, _, _) = two_projects(cx).await;
+    let temp = tempfile::TempDir::new().unwrap();
+    record_unopened(cx, temp.path(), "gone-folder", false, false);
+    let panel = open_panel(&harness, cx).await;
+    wait_until(cx, "the Not opened group", |cx| {
+        lines(&panel, cx)
+            .iter()
+            .any(|line| line.contains("gone-folder") && line.contains("folder missing"))
+    })
+    .await;
+    let shown = lines(&panel, cx);
+    assert!(
+        shown.iter().any(|line| line.starts_with("Not opened (1)")),
+        "{shown:?}"
+    );
+    // The open projects are not in the group.
+    assert!(
+        !shown
+            .iter()
+            .any(|line| line.contains("billing") && line.contains("folder missing"))
+    );
+}
+
+#[gpui::test]
+async fn a_removal_tombstone_marks_the_project_removal_interrupted(cx: &mut TestAppContext) {
+    let (harness, cx, _, _) = two_projects(cx).await;
+    let temp = tempfile::TempDir::new().unwrap();
+    record_unopened(cx, temp.path(), "half-removed", true, true);
+    let panel = open_panel(&harness, cx).await;
+    wait_until(cx, "the Not opened group", |cx| {
+        lines(&panel, cx)
+            .iter()
+            .any(|line| line.contains("half-removed") && line.contains("removal interrupted"))
+    })
+    .await;
+}
+
+#[gpui::test]
+async fn the_picker_lists_a_project_that_is_not_opened_by_its_id(cx: &mut TestAppContext) {
+    let (harness, cx, _, _) = two_projects(cx).await;
+    let temp = tempfile::TempDir::new().unwrap();
+    record_unopened(cx, temp.path(), "stale-entry", false, false);
+    cx.update(|_, cx| {
+        Focus::global(cx)
+            .unwrap()
+            .update(cx, |focus, cx| focus.set(None, cx))
+    });
+    dispatch(cx, "project::Remove");
+    wait_until(cx, "the picker", |cx| harness.picker(cx).is_some()).await;
+    let choices = harness.choices(cx);
+    assert_eq!(choices.len(), 3, "{choices:?}");
+    assert!(
+        choices
+            .iter()
+            .any(|choice| choice == "stale-entry (folder missing)"),
+        "{choices:?}"
+    );
+}

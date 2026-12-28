@@ -21,6 +21,7 @@ use bongos_project_repo::{
 };
 use bongos_project_repo_model::removal::tombstone_of;
 use bongos_work_model::rules::Place;
+use bongos_work_model::store::WorkTree;
 use editor::Editor;
 use gpui::{App, AppContext as _, Context, Global, Task, TaskExt as _, WeakEntity, Window};
 use language::Capability;
@@ -35,6 +36,7 @@ use crate::focus::Focus;
 use crate::modals;
 use crate::projects_engine::locations_path;
 use crate::text_views::open_read_only_text;
+use crate::view::{COULD_NOT_OPEN, FOLDER_MISSING, NotOpened, REMOVAL_INTERRUPTED};
 use crate::{WorkStore, reopen_project};
 
 const CANCEL: usize = 0;
@@ -258,19 +260,25 @@ fn remove(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
 /// shows it, else (a stale or interrupted entry) by its id.
 fn pick_project(window: &mut Window, cx: &mut Context<Workspace>) {
     let path = locations_path(cx);
-    let loading = cx.background_spawn(async move { RepositoryLocations::load(path) });
+    let tree = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot());
+    let open_ids = open_ids_of(tree.as_deref());
+    let removing = being_removed(cx);
+    let loading = cx.background_spawn(async move {
+        let locations = RepositoryLocations::load(path)?;
+        let not_opened = not_opened_of(&locations, &open_ids, &removing);
+        Ok::<_, bongos_project_repo::LocationError>((locations, not_opened))
+    });
     cx.spawn_in(window, async move |workspace, cx| {
         let loaded = loading.await;
         workspace
             .update_in(cx, |workspace, window, cx| {
-                let locations = match loaded {
-                    Ok(locations) => locations,
+                let (locations, not_opened) = match loaded {
+                    Ok(loaded) => loaded,
                     Err(error) => {
                         show_toast(workspace, format!("Remove: {error}"), cx);
                         return;
                     }
                 };
-                let tree = WorkStore::global(cx).and_then(|store| store.read(cx).snapshot());
                 let (ids, labels): (Vec<String>, Vec<String>) = locations
                     .locations()
                     .iter()
@@ -282,9 +290,14 @@ fn pick_project(window: &mut Window, cx: &mut Context<Workspace>) {
                                     .then(|| file.title.clone())
                             })
                         });
-                        let label = match title {
-                            Some(title) => format!("{title} ({})", location.id),
-                            None => location.id.clone(),
+                        let mark = not_opened
+                            .iter()
+                            .find(|entry| entry.id == location.id)
+                            .map(|entry| entry.mark);
+                        let label = match (title, mark) {
+                            (Some(title), _) => format!("{title} ({})", location.id),
+                            (None, Some(mark)) => format!("{} ({mark})", location.id),
+                            (None, None) => location.id.clone(),
                         };
                         (location.id.clone(), label)
                     })
@@ -310,8 +323,53 @@ fn pick_project(window: &mut Window, cx: &mut Context<Workspace>) {
     .detach();
 }
 
+/// The projects of the record that none of the open projects of `open_ids` stands for and that no
+/// remove is running on, each with why it is not open: a removal tombstone is present, the
+/// recorded folder is gone, or nothing else explains it. Reads the file system.
+pub(crate) fn not_opened_of(
+    locations: &RepositoryLocations,
+    open_ids: &HashSet<String>,
+    removing: &HashSet<String>,
+) -> Vec<NotOpened> {
+    locations
+        .locations()
+        .iter()
+        .filter(|location| !open_ids.contains(&location.id) && !removing.contains(&location.id))
+        .map(|location| {
+            let mark = if tombstone_of(&location.state).symlink_metadata().is_ok() {
+                REMOVAL_INTERRUPTED
+            } else if !location.folder.exists() {
+                FOLDER_MISSING
+            } else {
+                COULD_NOT_OPEN
+            };
+            NotOpened {
+                id: location.id.clone(),
+                folder: location.folder.display().to_string(),
+                mark,
+            }
+        })
+        .collect()
+}
+
+/// The ids of the projects the Work tree `tree` shows.
+pub(crate) fn open_ids_of(tree: Option<&WorkTree>) -> HashSet<String> {
+    tree.map(|tree| {
+        tree.projects
+            .iter()
+            .filter_map(|project| project.file.as_ref()?.id.clone())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 /// Makes the plan for the project `id` and shows it, unless a remove of it is running.
-fn start(id: String, workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Workspace>) {
+pub fn start(
+    id: String,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let Some(guard) = RemovalGuard::take(&id, cx) else {
         show_toast(
             workspace,
