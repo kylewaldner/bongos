@@ -393,6 +393,15 @@ launch.
   (`claude --resume <id>`, `codex resume <id>`) in its recorded directory. Archiving moves a record to
   the archive and keeps it. Only `chat: delete` removes a record, and the CLIs' own transcripts are
   never touched.
+- **Zed's agent.** Zed's own agent is removed: its panel, buttons, sidebar, inline assist and the UI
+  for its MCP context servers. Chats are the way to work with an agent. What stays: the Chats panel,
+  the LLM provider settings, edit prediction, commit message generation and review. Five `agent`
+  settings keys remain: `enabled`, `default_model`, `commit_message_model`,
+  `commit_message_instructions` and `model_parameters`. Other keys in an old `agent` block, and
+  `agent_servers`, `context_servers` and the old keymap rows for the agent, are ignored without an
+  error (a keymap row for a removed action is listed in the keymap notice). Context servers that
+  extensions declare are ignored. The agent font size settings (`agent_ui_font_size`,
+  `agent_buffer_font_size`) are gone; review descriptions use the editor font.
 
 ## IDE MCP server
 
