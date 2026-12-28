@@ -3,6 +3,8 @@
 
 mod app;
 #[cfg(test)]
+mod bar_tests;
+#[cfg(test)]
 mod binding_tests;
 mod chat;
 #[cfg(test)]
