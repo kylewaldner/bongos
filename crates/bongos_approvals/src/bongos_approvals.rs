@@ -29,6 +29,7 @@ pub mod grants;
 pub mod keys;
 pub mod pairing;
 pub mod person_command;
+pub mod project_sources;
 pub mod verify_view;
 pub mod window;
 
@@ -44,6 +45,8 @@ mod grants_tests;
 mod pairing_tests;
 #[cfg(test)]
 mod person_command_tests;
+#[cfg(test)]
+mod project_sources_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
