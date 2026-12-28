@@ -11,10 +11,14 @@
 //! - [`switch`]: the window half of `github: switch`.
 //! - [`cancel`]: the window half of `github: cancel run`.
 //! - [`release`]: the window half of `github: release task`, with [`held_picker`] its list.
+//! - [`clear_pause`]: the window half of `github: clear pause`.
+//! - [`evidence`]: the window half of `github: show evidence`.
 //! - [`actions`]: the actions, their palette filter and their handlers.
 
 pub mod actions;
 pub mod cancel;
+pub mod clear_pause;
+pub mod evidence;
 pub mod graph_mark;
 pub mod held_picker;
 pub mod regenerate;
@@ -32,6 +36,10 @@ pub use source::{Command, HostedSource, produce};
 mod actions_tests;
 #[cfg(test)]
 mod cancel_tests;
+#[cfg(test)]
+mod clear_pause_tests;
+#[cfg(test)]
+mod evidence_tests;
 #[cfg(test)]
 mod graph_mark_tests;
 #[cfg(test)]

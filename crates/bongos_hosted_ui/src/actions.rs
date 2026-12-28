@@ -46,6 +46,10 @@ pub mod github {
             /// Releases a task kept halted on GitHub-hosted lanes, picked from a list, after
             /// confirmation.
             ReleaseTask,
+            /// Clears the recorded pause of GitHub-hosted lanes, after confirmation.
+            ClearPause,
+            /// Shows the evidence record of a run, picked from the tasks kept halted.
+            ShowEvidence,
         ]
     );
 
@@ -97,6 +101,8 @@ pub fn unfinished_types() -> Vec<TypeId> {
     vec![
         TypeId::of::<github::ReleaseTask>(),
         TypeId::of::<github::ReleaseTaskFor>(),
+        TypeId::of::<github::ClearPause>(),
+        TypeId::of::<github::ShowEvidence>(),
     ]
 }
 
@@ -778,6 +784,16 @@ pub fn register(workspace: &mut Workspace) {
          window: &mut Window,
          cx: &mut Context<Workspace>| {
             crate::release::release_task(Some(action.task.clone()), workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &github::ClearPause, window: &mut Window, cx: &mut Context<Workspace>| {
+            crate::clear_pause::clear_pause(workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &github::ShowEvidence, window: &mut Window, cx: &mut Context<Workspace>| {
+            crate::evidence::show_evidence(None, workspace, window, cx);
         },
     );
     workspace.register_action(
