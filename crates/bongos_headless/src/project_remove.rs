@@ -634,7 +634,7 @@ mod tests {
         facts.records = vec![Arc::new(
             bongos_inbox_engine::project_sources::InboxRecords::new(
                 bongos_inbox_engine::InboxDirs::at(inbox.clone()),
-                task_of_project(world.record.clone()),
+                task_of_project(world.record),
             ),
         )];
         let ran = go(
