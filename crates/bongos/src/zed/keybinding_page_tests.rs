@@ -734,6 +734,30 @@ async fn every_command_resolves_under_all_three_profiles(cx: &mut TestAppContext
     assert!(rendered.problems.is_empty(), "{:#?}", rendered.problems);
 }
 
+// The release and clear-pause keys resolve in the Emacs, Vim and VS Code profiles on both
+// platforms (the render reports a row that does not).
+#[gpui::test]
+async fn release_and_clear_pause_keys_reach_every_profile(cx: &mut TestAppContext) {
+    init_keymap_test(cx);
+    let rendered = render_current(cx);
+    assert!(rendered.problems.is_empty(), "{:#?}", rendered.problems);
+    for (name, tail) in [("github::ReleaseTask", "l"), ("github::ClearPause", "p")] {
+        let line = rendered
+            .page
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{name}`")))
+            .unwrap_or_else(|| panic!("{name} is not on the page"));
+        for expected in [
+            format!("`ctrl-c f shift-g {tail}` / `ctrl-c f shift-g {tail}`"),
+            format!("`ctrl-k b f shift-g {tail}`, `space f shift-g {tail}`"),
+            format!("`cmd-k b f shift-g {tail}`, `space f shift-g {tail}`"),
+            format!("`ctrl-k b f shift-g {tail}` / `cmd-k b f shift-g {tail}`"),
+        ] {
+            assert!(line.contains(&expected), "{expected} is not in {line}");
+        }
+    }
+}
+
 #[gpui::test]
 async fn a_row_added_to_the_emacs_file_reaches_every_profile(cx: &mut TestAppContext) {
     init_keymap_test(cx);

@@ -473,7 +473,7 @@
       "ctrl-c f L b": "graph::Rebalance",
       "ctrl-c f L e": "graph::ShowEdits",
       "ctrl-c f L r": "repository::ShowTrees",
-      // GitHub-hosted lanes (C-c f G): requirements, status, sync, set-up, regenerate, switch, cancel.
+      // GitHub-hosted lanes (C-c f G): requirements, status, sync, set-up, regenerate, switch, cancel, release, clear pause.
       "ctrl-c f G r": "github::Requirements",
       "ctrl-c f G s": "github::Status",
       "ctrl-c f G f": "github::Sync",
@@ -481,6 +481,8 @@
       "ctrl-c f G w": "github::RegenerateWorkflows",
       "ctrl-c f G x": "github::Switch",
       "ctrl-c f G c": "github::CancelRun",
+      "ctrl-c f G l": "github::ReleaseTask",
+      "ctrl-c f G p": "github::ClearPause",
       // Rich markdown (C-c M): the commands act on the active markdown editor.
       "ctrl-c M v": "markdown::ToggleLiveView", // toggle the live view
       "ctrl-c M i": "markdown::InsertBlock", // insert a block
@@ -906,6 +908,12 @@
       "alt-r": "search::ToggleRegex",
       "alt-p": "search::PreviousHistoryQuery",
       "alt-n": "search::NextHistoryQuery",
+    },
+  },
+  {
+    "context": "GithubStatus",
+    "bindings": {
+      "enter": "github::ActOnStatusLine",
     },
   },
   {
