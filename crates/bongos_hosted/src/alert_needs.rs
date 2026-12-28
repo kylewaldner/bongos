@@ -42,10 +42,9 @@ use crate::finish::class_word;
 /// How many of the newest events of an evidence record a need quotes.
 pub const EVIDENCE_EVENTS: usize = 3;
 
-/// Whether a need tells the window routes for releasing a task and clearing a pause. Those routes
-/// are only shown once the window commands are reachable; until then the needs tell only the
+/// Whether a need tells the window routes for releasing a task and clearing a pause, before the
 /// command line.
-pub const WINDOW_ROUTES: bool = false;
+pub const WINDOW_ROUTES: bool = true;
 
 /// The window route that releases a task, when the routes are on (`on`, [`WINDOW_ROUTES`] for a
 /// pass).

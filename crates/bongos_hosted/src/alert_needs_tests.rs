@@ -782,9 +782,16 @@ fn alert_needs_released_unowned_record_is_listed_and_an_owned_one_is_not() {
 }
 
 #[test]
-fn alert_needs_gated_window_routes_are_off_in_collect_and_named_when_on() {
-    assert_eq!(release_route(WINDOW_ROUTES), None);
-    assert_eq!(clear_pause_route(WINDOW_ROUTES), None);
+fn alert_needs_window_routes_are_on_in_collect_and_named_in_the_body() {
+    assert!(WINDOW_ROUTES);
+    assert_eq!(
+        release_route(WINDOW_ROUTES),
+        Some("`github: release task` (C-c f G l)")
+    );
+    assert_eq!(
+        clear_pause_route(WINDOW_ROUTES),
+        Some("`github: clear pause` (C-c f G p)")
+    );
     assert_eq!(
         release_route(true),
         Some("`github: release task` (C-c f G l)")
@@ -809,9 +816,30 @@ fn alert_needs_gated_window_routes_are_off_in_collect_and_named_when_on() {
         keys(&collected),
         ["needs-you/t1", "dispatch-held/pause-over-limit"]
     );
-    for need in &collected.needs {
-        assert_eq!(need.window, None, "{}", need.key());
-    }
+    let windows: Vec<_> = collected
+        .needs
+        .iter()
+        .map(|need| need.window.as_deref())
+        .collect();
+    assert_eq!(windows, [release_route(true), clear_pause_route(true)]);
+    let scrub = |text: &str| text.to_string();
+    let bodies: Vec<String> = collected
+        .needs
+        .iter()
+        .map(|need| {
+            bongos_hosted_model::alerts::render_body("p", need, 1, NOW, &scrub).expect("renders")
+        })
+        .collect();
+    assert!(
+        bodies[0]
+            .contains("To clear it, in the window run `github: release task` (C-c f G l), or run:")
+    );
+    assert!(bodies[0].contains("bongos github release t1"));
+    assert!(
+        bodies[1]
+            .contains("To clear it, in the window run `github: clear pause` (C-c f G p), or run:")
+    );
+    assert!(bodies[1].contains("bongos github clear-pause"));
 }
 
 #[test]

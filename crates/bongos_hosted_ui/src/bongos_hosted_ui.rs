@@ -30,7 +30,7 @@ pub mod set_up;
 pub mod source;
 pub mod status_line;
 
-pub use actions::{OFF_MESSAGE, action_types, github, init_palette, register, unfinished_types};
+pub use actions::{OFF_MESSAGE, action_types, github, init_palette, register};
 pub use bongos_hosted_setup::{git_writes, switch};
 pub use notify::register_openers;
 pub use source::{Command, HostedSource, produce};

@@ -5,7 +5,7 @@
 use std::any::Any;
 
 use command_palette_hooks::CommandPaletteFilter;
-use editor::{Addon, Editor};
+use editor::{Addon, Editor, Inlay};
 use gpui::{App, Context, KeyContext, Window};
 use workspace::Workspace;
 
@@ -92,9 +92,47 @@ impl Addon for StatusAddon {
     }
 }
 
-/// Registers [`StatusAddon`] on `editor`.
-pub fn attach(editor: &mut Editor) {
+/// The id of the hint's inlay among the edit prediction inlays (the buffer has no other).
+const HINT_INLAY: usize = 0;
+
+/// Registers [`StatusAddon`] on `editor` and keeps the hint of the cursor line at the end of that
+/// line, as an inlay.
+pub fn attach(editor: &mut Editor, cx: &mut Context<Editor>) {
     editor.register_addon(StatusAddon);
+    show_hint(editor, cx);
+    cx.subscribe_self(|editor, event: &editor::EditorEvent, cx| {
+        if matches!(event, editor::EditorEvent::SelectionsChanged { .. }) {
+            show_hint(editor, cx);
+        }
+    })
+    .detach();
+}
+
+/// Replaces the hint inlay with the hint of the line under the cursor, when it has one.
+fn show_hint(editor: &mut Editor, cx: &mut Context<Editor>) {
+    let snapshot = editor.display_snapshot(cx);
+    let head = editor
+        .selections
+        .newest::<multi_buffer::MultiBufferPoint>(&snapshot)
+        .head();
+    let hint = line_hint(&editor.text(cx), head.row as usize, cx);
+    let buffer = snapshot.buffer_snapshot();
+    let end = multi_buffer::MultiBufferPoint::new(
+        head.row,
+        buffer.line_len(multi_buffer::MultiBufferRow(head.row)),
+    );
+    let inlay = Inlay::edit_prediction(
+        HINT_INLAY,
+        buffer.anchor_after(end),
+        format!("  {}", hint.as_deref().unwrap_or_default()),
+    );
+    let stale = [inlay.id];
+    let inlays = if hint.is_some() {
+        vec![inlay]
+    } else {
+        Vec::new()
+    };
+    editor.splice_inlays(&stale, inlays, cx);
 }
 
 /// The handler of `github::ActOnStatusLine`: dispatches the action of the line under the cursor
