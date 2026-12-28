@@ -69,6 +69,7 @@ use std::hash::{BuildHasher as _, Hasher as _};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use bongos_hosted_model::acted::ActedBy;
 use bongos_hosted_model::note::{HostedNote, HostedRun, RunEnd};
 use bongos_lanes_model::{
     Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, Progress, RunSubject, TaskId,
@@ -168,6 +169,10 @@ pub struct TaskClaim {
     /// Kept through every take-over and release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<ClaimResult>,
+    /// Who released the task, when, and why, for a release a person or job made; kept until a
+    /// lane takes the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<ActedBy>,
 }
 
 /// A task's result on its remote record: its kind, address and state.

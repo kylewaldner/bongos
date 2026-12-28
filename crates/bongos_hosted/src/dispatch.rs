@@ -63,9 +63,17 @@ pub const PASS_RECORD: &str = "pass";
 pub const VERIFY_RECORD: &str = "verify";
 /// The `hosted/` record of a recorded pause.
 pub const PAUSE_RECORD: &str = "pause";
+/// The `hosted/` record of the last pause a person or job cleared before it ended.
+pub const PAUSE_CLEARED_RECORD: &str = "pause-cleared";
 /// The `hosted/` records every pass reads by name: the pass, verify and pause records and the
 /// alert record ([`ALERTS_RECORD`]), which the alert sync after the pass swaps at the version read.
-const KNOWN_RECORDS: [&str; 4] = [PASS_RECORD, VERIFY_RECORD, PAUSE_RECORD, ALERTS_RECORD];
+const KNOWN_RECORDS: [&str; 5] = [
+    PASS_RECORD,
+    VERIFY_RECORD,
+    PAUSE_RECORD,
+    PAUSE_CLEARED_RECORD,
+    ALERTS_RECORD,
+];
 /// The prefix of a firing record's name.
 pub const FIRING_PREFIX: &str = "firing-";
 /// The timer workflow file the chain starts.
@@ -473,6 +481,27 @@ pub struct VerifyCheck {
 pub struct PauseRecord {
     /// When the pause ends, in unix seconds.
     pub until: u64,
+    /// Why the pause was set, when the writer said.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When the pause was set, in unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+}
+
+/// The body of `hosted/pause-cleared`: the pause that was cleared and who cleared it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseCleared {
+    /// When the cleared pause would have ended, in unix seconds.
+    pub until: u64,
+    /// Why the cleared pause was set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    /// When the cleared pause was set, in unix seconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<u64>,
+    /// Who cleared it, when, and why.
+    pub cleared_by: bongos_hosted_model::acted::ActedBy,
 }
 
 /// What a pass did.

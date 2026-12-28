@@ -24,6 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bongos_hosted_model::HostedSettings;
+use bongos_hosted_model::acted::ActedBy;
 use bongos_hosted_model::alerts::{Need, NeedKind, PAUSE_OVER_LIMIT, VERIFY_SUBJECT, format_utc};
 use bongos_hosted_model::dispatch::{Hold, PauseInput};
 use bongos_hosted_model::healing::is_time_limit;
@@ -164,6 +165,8 @@ pub struct HeldTask {
     /// Whether the task is held by an item the read does not have (no fix items at all, or none
     /// of that name), so whether a person must answer is unknown.
     pub fix_unseen: bool,
+    /// Who released the task, when the record says so.
+    pub released: Option<ActedBy>,
 }
 
 impl HeldTask {
@@ -179,12 +182,16 @@ impl HeldTask {
 pub struct HeldRead {
     /// Sorted by task name.
     pub tasks: Vec<HeldTask>,
+    /// The released records no lane took yet (no owner, not halted), with the task name, newest
+    /// first.
+    pub released: Vec<(String, ActedBy)>,
     pub unparsable: bool,
 }
 
 /// The tasks in state `halted` with no lane, sorted by name, judged against `fix_items`.
 pub fn held_tasks(records: &Records, fix_items: Option<&[FixItem]>) -> HeldRead {
     let mut unparsable = false;
+    let mut released: Vec<(String, ActedBy)> = Vec::new();
     let mut tasks: Vec<HeldTask> = records
         .iter()
         .filter_map(|(key, stored)| {
@@ -195,7 +202,13 @@ pub fn held_tasks(records: &Records, fix_items: Option<&[FixItem]>) -> HeldRead 
                 unparsable = true;
                 return None;
             };
-            if table.contains_key("lane") || str_field(&table, "state") != Some("halted") {
+            if table.contains_key("lane") {
+                return None;
+            }
+            if str_field(&table, "state") != Some("halted") {
+                if let Some(acted) = released_of(&table) {
+                    released.push((task.clone(), acted));
+                }
                 return None;
             }
             let note: Option<HostedNote> = table
@@ -216,13 +229,27 @@ pub fn held_tasks(records: &Records, fix_items: Option<&[FixItem]>) -> HeldRead 
                 halted_at: None,
                 person_fix: fix.is_some_and(|fix| fix.person),
                 fix_unseen: held_by.is_some() && fix.is_none(),
+                released: released_of(&table),
                 held_by,
                 note,
             })
         })
         .collect();
     tasks.sort_by(|a, b| a.task.cmp(&b.task));
-    HeldRead { tasks, unparsable }
+    released.sort_by(|a, b| b.1.at.cmp(&a.1.at).then_with(|| a.0.cmp(&b.0)));
+    HeldRead {
+        tasks,
+        released,
+        unparsable,
+    }
+}
+
+/// The released key of a task record, when it parses.
+fn released_of(table: &toml::Table) -> Option<ActedBy> {
+    table
+        .get("released")
+        .cloned()
+        .and_then(|value| value.try_into().ok())
 }
 
 /// The evidence record of `task` in the read: the one of its recorded run when there is one,

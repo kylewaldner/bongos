@@ -729,3 +729,53 @@ fn alert_needs_rendered_needs_of_a_fixture_set_are_unchanged() {
     );
     assert!(!collected.complete.contains(&NeedKind::NeedsYou));
 }
+
+#[test]
+fn alert_needs_released_unowned_record_is_listed_and_an_owned_one_is_not() {
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+    let by = |at: u64| ActedBy {
+        actor: Actor::Person {
+            name: "kyle".to_string(),
+        },
+        at,
+        reason: "try again".to_string(),
+    };
+    let body = |lane: Option<&str>, at: u64| {
+        let mut table = toml::Table::new();
+        if let Some(lane) = lane {
+            table.insert("lane".to_string(), toml::Value::String(lane.to_string()));
+        }
+        table.insert(
+            "released".to_string(),
+            toml::Value::try_from(by(at)).unwrap(),
+        );
+        toml::to_string(&table).unwrap()
+    };
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Task("a".to_string()),
+        &body(None, 1_700_000_000),
+    );
+    put(
+        &mut records,
+        RecordKey::Task("b".to_string()),
+        &body(None, 1_700_000_500),
+    );
+    put(
+        &mut records,
+        RecordKey::Task("owned".to_string()),
+        &body(Some("build-1"), 1_700_000_900),
+    );
+    halt(&mut records, "h", None);
+    let read = held_tasks(&records, None);
+    assert_eq!(
+        read.released,
+        [
+            ("b".to_string(), by(1_700_000_500)),
+            ("a".to_string(), by(1_700_000_000))
+        ]
+    );
+    assert_eq!(read.tasks.len(), 1);
+    assert_eq!(read.tasks[0].released, None);
+}
