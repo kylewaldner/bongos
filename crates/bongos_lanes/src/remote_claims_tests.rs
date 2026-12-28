@@ -4985,6 +4985,92 @@ async fn an_old_engines_work_ahead_record_is_not_taken_without_the_age_rule(
 }
 
 #[gpui::test]
+async fn a_failed_work_ahead_swap_claims_nothing_and_leaves_the_store(_cx: &mut TestAppContext) {
+    let remote = Arc::new(FakeRemote::default());
+    // A free record from an earlier job, so the swap would take it over.
+    let free = WorkAheadClaim {
+        parent: task("t1"),
+        edge: "after".to_string(),
+        engine: None,
+        lane: None,
+        runs_on: None,
+        run: None,
+    };
+    let body = toml::to_string(&free).unwrap();
+    remote.put(wkey("c1"), body.clone());
+    let request = ahead_request(engine(), 1, "c1");
+    let keys = [wkey("c1"), request.lane_key()];
+    let before = keys.clone().map(|key| remote.body(&key));
+
+    // The remote cannot be reached: the lane waits.
+    *remote.unreachable.lock() = true;
+    let unreachable = claim_ahead_on(&remote, &request).await;
+    assert!(
+        matches!(unreachable, ClaimOutcome::Wait { .. }),
+        "{unreachable:?}"
+    );
+    assert_eq!(keys.clone().map(|key| remote.body(&key)), before);
+    assert_eq!(remote.body(&wkey("c1")), Some(body.clone()));
+    assert_eq!(lane_claim(&remote, &engine(), &build(1)), None);
+    *remote.unreachable.lock() = false;
+
+    // Every try lost to contention: the lane stays idle with the error.
+    *remote.contend.lock() = u32::MAX;
+    let contended = claim_ahead_on(&remote, &request).await;
+    assert!(
+        matches!(&contended, ClaimOutcome::Idle { reason: WaitReason::Other(text), skipped }
+            if text.contains("state contention") && skipped.is_empty()),
+        "{contended:?}"
+    );
+    assert_eq!(keys.map(|key| remote.body(&key)), before);
+    assert_eq!(lane_claim(&remote, &engine(), &build(1)), None);
+    no_task_ref_written(&remote);
+}
+
+#[gpui::test]
+async fn a_lane_whose_ref_holds_another_claim_takes_no_work_ahead_record(
+    _cx: &mut TestAppContext,
+) {
+    let request = ahead_request(engine(), 1, "c1");
+    for (held, work_ahead) in [("t9", false), ("c2", true)] {
+        let remote = Arc::new(FakeRemote::default());
+        let claim = LaneClaim {
+            task: task(held),
+            work_ahead,
+            runs_on: None,
+            progress: None,
+        };
+        let lane_body = toml::to_string(&claim).unwrap();
+        remote.put(request.lane_key(), lane_body.clone());
+
+        let (decision, decided) =
+            decide_work_ahead(&request, &remote.snapshot(&[wkey("c1"), request.lane_key()]));
+        assert!(
+            matches!(decision, bongos_project_repo::Decision::GiveUp),
+            "{held}: nothing is written"
+        );
+        let Decided::Nothing(skipped) = decided else {
+            panic!("{held}: the lane is refused: {decided:?}");
+        };
+        assert!(
+            matches!(&skipped[0].skip, Skip::Unreadable(why)
+                if why.contains(&format!("still holds the claim on {held}"))),
+            "{held}: {:?}",
+            skipped[0].skip
+        );
+
+        let outcome = claim_ahead_on(&remote, &request).await;
+        assert!(
+            matches!(outcome, ClaimOutcome::Idle { .. }),
+            "{held}: {outcome:?}"
+        );
+        assert_eq!(remote.swap_count(), 0, "{held}: nothing is swapped");
+        assert_eq!(remote.body(&wkey("c1")), None);
+        assert_eq!(remote.body(&request.lane_key()), Some(lane_body));
+    }
+}
+
+#[gpui::test]
 async fn a_hosted_engine_adopts_its_work_ahead_record_only_for_its_own_run(
     _cx: &mut TestAppContext,
 ) {
