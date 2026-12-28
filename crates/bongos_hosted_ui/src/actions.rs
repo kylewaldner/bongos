@@ -226,7 +226,9 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         let for_detail = proposal.clone();
         let forge = seam.forge.clone();
         let detail = cx
-            .background_spawn(async move { crate::set_up::confirmation_detail(&for_detail, &*forge) })
+            .background_spawn(
+                async move { crate::set_up::confirmation_detail(&for_detail, &*forge) },
+            )
             .await;
         let answer = workspace.update_in(cx, |_, window, cx| {
             window.prompt(
@@ -533,7 +535,9 @@ pub fn cancel_run_for(
         let for_live = repo.clone();
         let for_seam = seam.clone();
         let read = cx
-            .background_spawn(async move { crate::cancel::read_live(&for_live, settings, &for_seam) })
+            .background_spawn(
+                async move { crate::cancel::read_live(&for_live, settings, &for_seam) },
+            )
             .await;
         let read = match read {
             Ok(read) => read,

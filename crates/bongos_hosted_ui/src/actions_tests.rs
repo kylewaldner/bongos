@@ -223,9 +223,7 @@ async fn cancelling_a_preselected_live_run_skips_the_pick_and_asks_about_that_ru
 }
 
 #[gpui::test]
-async fn cancelling_with_two_live_runs_and_none_selected_asks_which_first(
-    cx: &mut TestAppContext,
-) {
+async fn cancelling_with_two_live_runs_and_none_selected_asks_which_first(cx: &mut TestAppContext) {
     let (workspace, cx) = workspace_with_actions(cx).await;
     let _project = open_project("project-1", cx);
     let repo = only_repo(cx);

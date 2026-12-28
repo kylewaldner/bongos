@@ -23,9 +23,8 @@ pub type SourceFactory =
     Arc<dyn Fn(ProjectRepo, PlanSettings, Arc<dyn Forge>) -> Box<dyn HostedSource> + Send + Sync>;
 
 /// Reads the target of cancelling a run (whether a lane ref holds a task).
-pub type TargetReader = Arc<
-    dyn Fn(&ProjectRepo, &CancelRead, &LiveRun) -> Result<CancelTarget, String> + Send + Sync,
->;
+pub type TargetReader =
+    Arc<dyn Fn(&ProjectRepo, &CancelRead, &LiveRun) -> Result<CancelTarget, String> + Send + Sync>;
 
 #[derive(Clone)]
 pub struct Seam {
