@@ -184,8 +184,8 @@ pub mod project {
             /// Picks a project and opens its directory as a folder in this workspace.
             OpenFolder,
             /// Removes a project from this machine: shows what it deletes and keeps, asks, then
-            /// lets this window go of the project and deletes it. Not in the command palette
-            /// yet, and without a key binding.
+            /// lets this window go of the project and deletes it. Without a key
+            /// binding.
             Remove,
             /// Picks a project and shows its view, like `project: open`.
             Focus,

@@ -204,6 +204,12 @@ fn sync_palette(cx: &mut App) {
         } else {
             filter.hide_action_types(&types);
         }
+        // `project: remove` is handled by its own module; it follows the same setting.
+        if enabled {
+            filter.show_action_types(&[TypeId::of::<project::Remove>()]);
+        } else {
+            filter.hide_action_types(&[TypeId::of::<project::Remove>()]);
+        }
         if !repositories {
             filter.hide_action_types(&repository_types);
         }
@@ -212,8 +218,6 @@ fn sync_palette(cx: &mut App) {
         } else {
             filter.hide_action_types(&key_types);
         }
-        // Not offered in the palette yet, whatever the settings say.
-        filter.hide_action_types(&[TypeId::of::<project::Remove>()]);
     });
 }
 
