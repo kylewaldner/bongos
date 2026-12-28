@@ -29,8 +29,11 @@ SETTINGS_FILE="$CONFIG_DIR/settings.json"
 GLOBAL_FILE="$CONFIG_DIR/global_settings.json"
 MAIN="$RUN/project/Main.kt"
 STRIP_ROWS=40
-UNDER_TABS_FROM=70
-UNDER_TABS_ROWS=40
+# Buffer lines 2 and 3 (no `fun` on them, no cursor, in the 1280x800 window): a search bar opening above
+# the text would push them down, while the match highlights on lines 1 and 4 leave them alone.
+# The band is a fixed place: a window of another size would need other numbers.
+UNDER_TABS_FROM=160
+UNDER_TABS_ROWS=45
 MENU_NAMES=(bongos File Edit View Go Work Chat Notes Window Help)
 
 command -v import >/dev/null || { echo "bongos: ImageMagick is not installed; the scenario needs it" >&2; exit 1; }
@@ -52,6 +55,14 @@ bottom_hash() {
   local X Y WIDTH HEIGHT
   eval "$(xdo getwindowgeometry --shell "$WIN")"
   crop_hash $((HEIGHT - STRIP_ROWS)) "$STRIP_ROWS"
+}
+
+# popup_hash <menu name>: the md5 of the popup's top-left area, which the opaque popup alone paints.
+popup_hash() {
+  local X Y WIDTH HEIGHT
+  eval "$(xdo getwindowgeometry --shell "$WIN")"
+  DISPLAY="$BONGOS_DISPLAY" import -window root \
+    -crop "260x220+$((X + ${MENU_X[$1]} - 10))+$((Y + 32))" rgb:- | md5sum
 }
 
 under_tabs_hash() { crop_hash "$UNDER_TABS_FROM" "$UNDER_TABS_ROWS"; }
@@ -113,13 +124,6 @@ for name in "${MENU_NAMES[@]}"; do
   seen[$h]=$name
   close_menu
 done
-# The Work and Chat menus with chats, lanes and inbox off, to compare with the ones that have them.
-open_menu Work
-work_off=$(screen_hash)
-close_menu
-open_menu Chat
-chat_off=$(screen_hash)
-close_menu
 
 # ---------------------------------------------------------------------------------------------
 step "menu bar 2: Edit > Find and Replace > Search Forward is isearch, with no search bar"
@@ -136,6 +140,7 @@ type_text fun
 poll 30 "the isearch prompt in the strip" test "$(bottom_hash)" != "$strip_before"
 wait_for_settled
 shot menu-isearch
+[ "$(under_tabs_hash)" = "$tabs_before" ] || fail "the rows under the tab bar changed while isearch was open: a search bar may have opened (menu-isearch.png)"
 keys Return
 sleep 1
 type_text '#'
@@ -146,6 +151,14 @@ poll 30 "the cursor after the found fun" test "$(cat "$MAIN")" = "$(printf 'fun#
 
 # ---------------------------------------------------------------------------------------------
 step "menu bar 3: chats, lanes and inbox on: the Work and Chat menus grow"
+# The off baselines are taken here, after the editing above, in the same state the on menus are
+# read in: only the settings change can make the popups differ.
+open_menu Work
+work_off=$(popup_hash Work)
+close_menu
+open_menu Chat
+chat_off=$(popup_hash Chat)
+close_menu
 write_settings Emacs true
 # Linux set_menus redraws no window: a pointer move gives the bar its next frame. The check is on
 # the menus an open popup shows, with a redraw in between.
@@ -154,7 +167,7 @@ work_grew() {
   sleep 0.3
   open_menu Work
   local now
-  now=$(screen_hash)
+  now=$(popup_hash Work)
   close_menu
   [ "$now" != "$work_off" ]
 }
@@ -164,13 +177,20 @@ shot menu-Work-on
 close_menu
 open_menu Chat
 shot menu-Chat-on
-[ "$(screen_hash)" != "$chat_off" ] || fail "the Chat menu did not change when chats came on"
-# New Chat is the first entry.
+[ "$(popup_hash Chat)" != "$chat_off" ] || fail "the Chat menu did not change when chats came on"
+# New Chat is the first entry (Down skips disabled entries, so a disabled New Chat would select
+# another one). The project has no task, so chat: new answers "There is no task" in the minibuffer
+# strip, which was blank: that is the signal the entry ran (chat-new.png). Without a task there is
+# no chat tab to look for.
+close_menu
+strip_pre_chat=$(bottom_hash)
+open_menu Chat
 keys Down
 act keys Return
-sleep 2
+sleep 1
 wait_for_settled
 shot chat-new
+[ "$(bottom_hash)" != "$strip_pre_chat" ] || fail "Chat > New Chat did not answer in the strip (chat-new.png)"
 open_menu Notes
 shot menu-Notes-on
 close_menu
@@ -178,7 +198,7 @@ close_menu
 # ---------------------------------------------------------------------------------------------
 step "menu bar 4: the VSCode keymap changes the binding text of the Edit menu"
 open_menu Edit
-edit_emacs=$(screen_hash)
+edit_emacs=$(popup_hash Edit)
 shot menu-Edit-emacs
 close_menu
 write_settings VSCode true
@@ -189,7 +209,7 @@ edit_differs() {
   sleep 0.3
   open_menu Edit
   local now
-  now=$(screen_hash)
+  now=$(popup_hash Edit)
   close_menu
   [ "$now" != "$edit_emacs" ]
 }

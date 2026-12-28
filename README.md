@@ -3250,7 +3250,7 @@ The keys of every command under each profile are in [docs/keybindings.md](docs/k
 The menu bar has ten menus: the application menu (named bongos, and on macOS the first menu of the
 system bar), File, Edit, View, Go, Work, Chat, Notes, Window and Help. On Linux and Windows they
 show in the title bar when `title_bar.show_menus` is on; with it off, the title bar has one
-application menu button, and F10 opens it and the arrow keys move between menus.
+application menu button, and F10 opens it.
 
 - **Find and Replace.** The Edit menu's Find and Replace entries run the Emacs commands: Search
   Forward and Backward (also as regexp searches) are incremental search, and Query Replace, Query
@@ -3262,8 +3262,9 @@ application menu button, and F10 opens it and the arrow keys move between menus.
   off the Chat menu has no chat commands, and with `lanes.enabled` or `inbox.enabled` off the Work
   menu has no Lanes or Inbox entries; a menu left empty disappears. On Linux the bar shows such a
   change when the window next redraws, not at the instant the setting changes.
-- **macOS.** The menus are the same as on Linux apart from the application menu, which on macOS
-  also holds About, Services, Hide and Quit (Linux keeps About in Help and Quit in File).
+- **macOS.** The menus are the same as on Linux, and the application menu also holds Services and
+  Hide. About is in both the application menu and Help, and Quit is in both the application menu
+  and File.
 
 ## Incremental search
 
