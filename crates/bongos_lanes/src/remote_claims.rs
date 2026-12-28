@@ -1095,6 +1095,18 @@ fn decide_passing(
                 None
             }
         };
+        // A leaf another lane works ahead of its parent is that lane's: the task is not taken
+        // beside it, whatever its own record says.
+        if let Some(owner) = worked_ahead_by_other(request, task, keys, fresh) {
+            skipped.push(Skipped::new(
+                task,
+                Skip::Owned {
+                    engine: owner.engine,
+                    lane: owner.lane,
+                },
+            ));
+            continue;
+        }
         let Some(record) = fresh.get(&key) else {
             match take(&mut skipped) {
                 Some((decision, decided)) => return (decision, decided, skipped),
@@ -1181,6 +1193,24 @@ fn decide_passing(
     }
     let passed = skipped.clone();
     (Decision::GiveUp, Decided::Nothing(skipped), passed)
+}
+
+/// The lane of another engine or lane that holds the work-ahead record of the leaf `task` in
+/// `fresh` (when its ref was read, `keys`); `None` when the record is absent, free or this lane's
+/// own.
+fn worked_ahead_by_other(
+    request: &ClaimRequest,
+    task: &TaskId,
+    keys: &BTreeSet<String>,
+    fresh: &Fresh,
+) -> Option<ClaimOwner> {
+    let key = work_ahead_key(task).ok()?;
+    if !keys.contains(&key.ref_name()) {
+        return None;
+    }
+    let claim = toml::from_str::<WorkAheadClaim>(&fresh.get(&key)?.body).ok()?;
+    let owner = claim.owner()?;
+    (!claim.owned_by(&request.engine, &request.lane)).then_some(owner)
 }
 
 /// The two writes that give `task` (at `key`) to the request's lane, each at the version read,
@@ -1356,6 +1386,17 @@ pub async fn claim_passing(
         .previous_work_ahead(&first)
         .and_then(|child| work_ahead_key(&child).ok());
     for key in owners.into_iter().chain(previous).chain(previous_ahead) {
+        if !keys.contains(&key) {
+            keys.push(key);
+        }
+    }
+    // The work-ahead record of each candidate, in the same read as its task record, so a leaf
+    // another lane already works ahead is passed over at the swap, not only at a later listing.
+    for key in request
+        .candidates
+        .iter()
+        .filter_map(|task| work_ahead_key(task).ok())
+    {
         if !keys.contains(&key) {
             keys.push(key);
         }
@@ -2615,6 +2656,40 @@ pub async fn recover_work_ahead(
         .and_then(|record| toml::from_str::<WorkAheadClaim>(&record.body).ok())
         .filter(|claim| claim.owned_by(engine, lane) && adopts_run(runner, run, claim.run.as_ref()))
         .map(|_| held.task))
+}
+
+/// The leaf `lane` of `engine` works ahead of its parent, whichever run took it, with its record:
+/// its lane ref names the leaf as worked ahead and the leaf's work-ahead record names the lane.
+/// `None` when it holds no such record (or the two disagree).
+pub async fn lane_holding_ahead(
+    state: &dyn SharedState,
+    engine: &EngineId,
+    lane: &LaneId,
+) -> Result<Option<(TaskId, WorkAheadClaim)>, StateError> {
+    let own = lane_key(engine, lane);
+    let read = state
+        .read_fresh(std::slice::from_ref(&own))
+        .await
+        .map_err(state_error)?;
+    let Some(held) = read
+        .get(&own)
+        .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
+        .filter(|held| held.work_ahead)
+    else {
+        return Ok(None);
+    };
+    let Ok(key) = work_ahead_key(&held.task) else {
+        return Ok(None);
+    };
+    let read = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(state_error)?;
+    Ok(read
+        .get(&key)
+        .and_then(|record| toml::from_str::<WorkAheadClaim>(&record.body).ok())
+        .filter(|claim| claim.owned_by(engine, lane))
+        .map(|claim| (held.task, claim)))
 }
 
 /// The work-ahead records of `state` another engine holds, by leaf, as the picker of `engine`

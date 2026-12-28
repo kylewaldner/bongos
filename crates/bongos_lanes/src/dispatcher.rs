@@ -1932,8 +1932,14 @@ impl Dispatcher {
                 if !any {
                     return;
                 }
-                let watch =
-                    crate::work_ahead_watch::WorkAheadWatch::for_dispatcher(self.parts(), cx);
+                let remote_poll = std::time::Duration::from_secs(u64::from(
+                    self.0.table.borrow().pipeline.remote_poll_seconds,
+                ));
+                let watch = crate::work_ahead_watch::WorkAheadWatch::for_dispatcher(
+                    self.parts(),
+                    remote_poll,
+                    cx,
+                );
                 *self.0.work_ahead_watch.borrow_mut() = Some(watch.clone());
                 watch
             }
@@ -3819,7 +3825,7 @@ fn job_subject(work: &AssignedWork) -> RunSubject {
 }
 
 /// The user setting `lanes.pipelining`; off where the settings are not registered.
-fn pipelining_setting(cx: &App) -> bool {
+pub(crate) fn pipelining_setting(cx: &App) -> bool {
     use ::settings::Settings as _;
     crate::LanesSettings::try_get(cx).is_some_and(|settings| settings.pipelining)
 }

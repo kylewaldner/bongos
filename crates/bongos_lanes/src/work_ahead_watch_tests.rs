@@ -24,7 +24,8 @@ use tempfile::TempDir;
 use crate::store::{put_work_ahead, read_work_ahead};
 use crate::test_support::writer;
 use crate::work_ahead_watch::{
-    ChildPlaces, LocalRefs, ParentRef, ParentSource, Place, RunPhase, Sha, WorkAheadWatch,
+    ChildPlaces, LocalRefs, ParentRef, ParentSource, Place, PushedBranch, RunPhase, Sha, TipFetch,
+    WorkAheadWatch,
 };
 
 /// The injected clock: a pinned instant, in unix seconds.
@@ -725,6 +726,83 @@ async fn local_refs_read_a_branch_tip(cx: &mut TestAppContext) {
     let not_a_checkout =
         cx.update(|cx| source.tip(&parent(elsewhere.path().to_path_buf(), "parent"), cx));
     assert!(not_a_checkout.await.is_err());
+}
+
+/// A runner's watcher over a fetch the test scripts: what `origin` has of the parent branch is
+/// `origin`, and `fetches` counts the fetches made.
+fn pushed(
+    fixture: &Fixture,
+    writer: Arc<StateWriter>,
+    origin: &Rc<RefCell<Option<Sha>>>,
+    fetches: &Rc<Cell<usize>>,
+    poll: Duration,
+) -> Rc<WorkAheadWatch> {
+    let fetch: TipFetch = {
+        let origin = origin.clone();
+        let fetches = fetches.clone();
+        Rc::new(move |_parent, _cx| {
+            fetches.set(fetches.get() + 1);
+            Task::ready(Ok(origin.borrow().clone()))
+        })
+    };
+    let places = Rc::new(FakePlaces {
+        place: fixture.place(),
+        phase: RefCell::new(RunPhase::Idle),
+        halts: RefCell::new(Vec::new()),
+        refuse: Cell::new(0),
+        reruns: RefCell::default(),
+    });
+    WorkAheadWatch::new(
+        writer,
+        Rc::new(PushedBranch::new(fetch, poll)),
+        Rc::new(places),
+        fixture.safe_git(),
+        Rc::new(|| NOW),
+    )
+}
+
+// On a runner nothing signals a push: the watcher fetches the parent's branch from origin once
+// per poll interval, on the executor's clock, and a poll that sees a new tip merges it into the
+// child. A poll that sees the same tip evaluates nothing.
+#[gpui::test]
+async fn a_parent_push_reaches_the_child_within_one_poll_on_a_runner(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let origin = Rc::new(RefCell::new(Some(
+        fixture.git(&fixture.repo, &["rev-parse", "parent"]),
+    )));
+    let fetches = Rc::new(Cell::new(0));
+    let poll = Duration::from_secs(60);
+    let watch = pushed(&fixture, writer.clone(), &origin, &fetches, poll);
+
+    cx.update(|cx| watch.refresh(cx));
+    cx.run_until_parked();
+    assert_eq!(fetches.get(), 1, "the first evaluation reads the tip");
+
+    // The parent's job pushes a review fix.
+    let fix = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    *origin.borrow_mut() = Some(fix.clone());
+    cx.executor().advance_clock(poll - Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!fixture.holds("child", &fix), "no poll has come yet");
+
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(fixture.holds("child", &fix), "the poll merged the push");
+    assert_eq!(stored(&writer).merged_tip.as_deref(), Some(fix.as_str()));
+    assert_eq!(fetches.get(), 3, "one poll, one evaluation");
+
+    // A poll that sees the tip it saw wakes nothing.
+    cx.executor().advance_clock(poll);
+    cx.run_until_parked();
+    assert_eq!(
+        fetches.get(),
+        4,
+        "the poll fetched and nothing was evaluated"
+    );
+    assert_eq!(stored(&writer).merged_tip.as_deref(), Some(fix.as_str()));
 }
 
 #[gpui::test]
