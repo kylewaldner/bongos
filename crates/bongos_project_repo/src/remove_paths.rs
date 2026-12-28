@@ -140,10 +140,21 @@ fn has_dot_component(path: &Path) -> bool {
             .any(|part| part == b"." || part == b"..")
 }
 
+/// Whether `path` is `root` or inside it, compared in canonical form (a missing part is judged by
+/// its deepest existing ancestor), so a link or another spelling of either path does not hide
+/// it. A path that cannot be resolved is not inside.
+pub fn is_within(path: &Path, root: &Path) -> bool {
+    match (resolve(path), resolve(root)) {
+        (Ok(path), Ok(root)) => path.starts_with(root),
+        _ => false,
+    }
+}
+
 /// The canonical form of `path`: when it does not exist, the canonical form of its deepest
-/// existing ancestor with the rest appended.
+/// existing ancestor with the rest appended. [`is_within`] compares these, so a caller judging
+/// many paths against the same roots can resolve the roots once.
 /// An error other than a missing path is returned, since the path then cannot be judged.
-fn resolve(path: &Path) -> io::Result<PathBuf> {
+pub fn resolve(path: &Path) -> io::Result<PathBuf> {
     let mut rest = Vec::new();
     let mut current = path;
     loop {

@@ -189,6 +189,7 @@ pub use remove::{
 };
 pub use remove_checks::{LiveWriter, PlanError, RemoveFacts, plan_removal};
 pub use remove_exec::{CHANGED_SINCE_LISTING, execute_removal};
+pub use remove_paths::{is_within, resolve as resolve_path};
 pub use restore::{
     FORMAT_KIND, FORMAT_VERSION, MissingRunRecord, MissingWorktree, NamespaceChange,
     REMOTE_STATE_REF, REPLACED_DIR, RUN_RECORD_MISSING, RestoreCandidate, RestoreCandidates,

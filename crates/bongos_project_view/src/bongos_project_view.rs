@@ -18,7 +18,9 @@ pub use list::{
     projects_list_of,
 };
 pub use model::ProjectViewModel;
-pub use view::{PROJECT_VIEW_MODE, ProjectView, open_project_view, project_view_of};
+pub use view::{
+    PROJECT_VIEW_MODE, ProjectView, close_project_view, open_project_view, project_view_of,
+};
 
 use std::rc::Rc;
 
@@ -102,6 +104,7 @@ pub fn init(cx: &mut App) {
         cx,
         Rc::new(|slug, workspace, window, cx| open_project_view(slug, workspace, window, cx)),
     );
+    bongos_work::set_project_closed(cx, Rc::new(close_project_view));
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         view::register(workspace);
         list::register(workspace);
