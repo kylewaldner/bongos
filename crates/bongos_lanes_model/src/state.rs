@@ -216,6 +216,14 @@ pub enum WaitReason {
     /// The parent changed after the leaf started working ahead of it.
     ParentChanged {
         parent: TaskId,
+        /// How it changed, when known.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        why: Option<crate::work_ahead::ParentChange>,
+    },
+    /// A person parked the worked-ahead leaf after its parent changed.
+    Parked {
+        parent: TaskId,
+        by: String,
     },
     Failed(String),
     Other(String),
@@ -280,7 +288,16 @@ impl fmt::Display for WaitReason {
             WaitReason::WaitsForParent { parent } => {
                 write!(f, "waits for {parent} before it can ship")
             }
-            WaitReason::ParentChanged { parent } => write!(f, "{parent} changed after it started"),
+            WaitReason::ParentChanged { parent, why: None } => {
+                write!(f, "{parent} changed after it started")
+            }
+            WaitReason::ParentChanged {
+                parent,
+                why: Some(why),
+            } => write!(f, "parent changed: {parent} {why}"),
+            WaitReason::Parked { parent, by } => {
+                write!(f, "parked by {by} after {parent} changed")
+            }
             WaitReason::Environment(text) | WaitReason::Failed(text) | WaitReason::Other(text) => {
                 f.write_str(text)
             }
@@ -923,7 +940,7 @@ impl WorkAheadMark {
         Self {
             parent: record.parent.clone(),
             edge: record.edge.clone(),
-            state: record.state,
+            state: record.state.clone(),
             merged_tip: record.merged_tip.clone(),
             merge_pending: record.pending_merge.is_some(),
         }

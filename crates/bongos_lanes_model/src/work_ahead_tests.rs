@@ -1,7 +1,7 @@
 use crate::work_ahead::{DEFAULT_REMOTE_POLL_SECONDS, DEFAULT_SAFE_POINT_WAIT_SECONDS};
 use crate::{
-    Counters, LaneId, PendingMerge, TaskId, ValidationContext, WaitReason, WorkAheadLine,
-    WorkAheadReason, WorkAheadRecord, WorkAheadState, lane_table_warnings_in, parse,
+    Counters, LaneId, ParentChange, PendingMerge, TaskId, ValidationContext, WaitReason,
+    WorkAheadLine, WorkAheadReason, WorkAheadRecord, WorkAheadState, lane_table_warnings_in, parse,
     validate_lane_table,
 };
 
@@ -105,7 +105,10 @@ fn work_ahead_record_round_trips() {
         child: TaskId::new("0194"),
         parent: TaskId::new("0193"),
         edge: "dependency".to_string(),
-        state: WorkAheadState::ParentChanged,
+        state: WorkAheadState::ParentChanged {
+            why: ParentChange::Split,
+            since: "2026-01-01T00:00:00Z".to_string(),
+        },
         lane: Some(LaneId::new("build", 2)),
         run_id: Some("run-1".to_string()),
         pending_merge: Some(PendingMerge {
@@ -118,6 +121,7 @@ fn work_ahead_record_round_trips() {
         merged_tip: Some("abc000".to_string()),
         changed: Vec::new(),
         engine: Some("hosted-2".to_string()),
+        accepted: Some(ParentChange::Halted),
     };
     let json = serde_json::to_string(&record).unwrap();
     assert_eq!(
@@ -132,6 +136,7 @@ fn work_ahead_record_round_trips() {
         merged_tip: None,
         changed: Vec::new(),
         engine: None,
+        accepted: None,
         state: WorkAheadState::Active,
         ..record
     };
@@ -139,10 +144,88 @@ fn work_ahead_record_round_trips() {
     assert!(!json.contains("pending_merge"));
     assert!(!json.contains("merged_tip"));
     assert!(!json.contains("engine"));
+    assert!(!json.contains("accepted"));
+    assert!(json.contains(r#""state":"active""#), "{json}");
     assert_eq!(
         serde_json::from_str::<WorkAheadRecord>(&json).unwrap(),
         bare
     );
+}
+
+#[test]
+fn work_ahead_states_round_trip_through_toml() {
+    // The store keeps records as TOML: `active` stays a string, the others are tables.
+    let states = [
+        WorkAheadState::Active,
+        WorkAheadState::ParentChanged {
+            why: ParentChange::Rewritten,
+            since: "2026-01-01T00:00:00Z".to_string(),
+        },
+        WorkAheadState::Parked {
+            by: "Ada".to_string(),
+            since: "2026-01-02T00:00:00Z".to_string(),
+        },
+    ];
+    for state in states {
+        let record = WorkAheadRecord {
+            child: TaskId::new("0194"),
+            parent: TaskId::new("0193"),
+            edge: "after".to_string(),
+            state: state.clone(),
+            lane: None,
+            run_id: None,
+            pending_merge: None,
+            merged_tip: None,
+            changed: Vec::new(),
+            engine: None,
+            accepted: None,
+        };
+        let value = toml::Value::try_from(&record).unwrap();
+        let back: WorkAheadRecord = value.try_into().unwrap();
+        assert_eq!(back.state, state);
+    }
+    // A record written before the states carried fields reads.
+    let old: WorkAheadRecord =
+        toml::from_str("child = \"c\"\nparent = \"p\"\nedge = \"after\"\nstate = \"active\"\n")
+            .unwrap();
+    assert!(old.state.is_active());
+}
+
+#[test]
+fn a_changed_or_parked_state_is_a_wait_with_its_text() {
+    let parent = TaskId::new("0193");
+    let changed = WorkAheadState::ParentChanged {
+        why: ParentChange::Split,
+        since: String::new(),
+    };
+    let reason = changed.wait_reason(&parent).unwrap();
+    assert_eq!(reason.to_string(), "parent changed: 0193 was split");
+    for (why, text) in [
+        (ParentChange::Halted, "parent changed: 0193 halted"),
+        (
+            ParentChange::Cancelled,
+            "parent changed: 0193 was cancelled",
+        ),
+        (
+            ParentChange::Rewritten,
+            "parent changed: 0193 was rewritten",
+        ),
+    ] {
+        let reason = WaitReason::ParentChanged {
+            parent: parent.clone(),
+            why: Some(why),
+        };
+        assert_eq!(reason.to_string(), text);
+    }
+    let parked = WorkAheadState::Parked {
+        by: "Ada".to_string(),
+        since: String::new(),
+    };
+    assert_eq!(
+        parked.wait_reason(&parent).unwrap().to_string(),
+        "parked by Ada after 0193 changed"
+    );
+    assert_eq!(WorkAheadState::Active.wait_reason(&parent), None);
 }
 
 #[test]
@@ -185,6 +268,15 @@ fn new_wait_reasons_have_wait_text() {
         },
         WaitReason::ParentChanged {
             parent: TaskId::new("0193"),
+            why: None,
+        },
+        WaitReason::ParentChanged {
+            parent: TaskId::new("0193"),
+            why: Some(ParentChange::Halted),
+        },
+        WaitReason::Parked {
+            parent: TaskId::new("0193"),
+            by: "Ada".to_string(),
         },
     ];
     for reason in reasons {
@@ -299,6 +391,7 @@ mod eligibility {
             merged_tip: None,
             changed: Vec::new(),
             engine: None,
+            accepted: None,
         }
     }
 
@@ -707,6 +800,60 @@ mod eligibility {
         );
         assert_eq!(
             picked(&pick(&landed, &state, &table, &lane(1), &opts)).0,
+            "c"
+        );
+    }
+
+    // A child whose parent changed, or that a person parked, starts no new job: it waits with
+    // the reason, whatever its next todo, and starts again once the record is active.
+    #[test]
+    fn a_child_whose_parent_changed_or_parked_starts_no_job() {
+        let table = table(1, true);
+        let state = LanesState::default();
+        let graph = || {
+            let mut c = ready("c");
+            c.branch = true;
+            under_t(
+                &["g", "p", "c"],
+                vec![
+                    done("g"),
+                    after(in_review("p"), "g", true),
+                    edge(c, EdgeKind::StackedOn, "p", "review", true),
+                ],
+            )
+        };
+        let mut changed = record("c", "p", None);
+        changed.state = WorkAheadState::ParentChanged {
+            why: crate::ParentChange::Halted,
+            since: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let mut opts = on();
+        opts.work_ahead_held.insert(id("c"), changed);
+        assert_eq!(
+            reason_of(&pick(&graph(), &state, &table, &lane(1), &opts), "c"),
+            WaitReason::ParentChanged {
+                parent: id("p"),
+                why: Some(crate::ParentChange::Halted),
+            }
+        );
+
+        let mut parked = record("c", "p", None);
+        parked.state = WorkAheadState::Parked {
+            by: "Ada".to_string(),
+            since: "2026-01-01T00:00:00Z".to_string(),
+        };
+        opts.work_ahead_held.insert(id("c"), parked);
+        assert_eq!(
+            reason_of(&pick(&graph(), &state, &table, &lane(1), &opts), "c"),
+            WaitReason::Parked {
+                parent: id("p"),
+                by: "Ada".to_string(),
+            }
+        );
+
+        opts.work_ahead_held.insert(id("c"), record("c", "p", None));
+        assert_eq!(
+            picked(&pick(&graph(), &state, &table, &lane(1), &opts)).0,
             "c"
         );
     }

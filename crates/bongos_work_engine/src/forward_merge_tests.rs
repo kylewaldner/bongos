@@ -392,3 +392,156 @@ fn a_parent_tip_already_in_the_child_is_up_to_date() {
     assert_eq!(fixture.tip("child"), child);
     assert_eq!(fixture.commit_objects(), commits);
 }
+
+/// `child` cut from `parent` after the parent's commit of `p.txt`, then the child's own commit of
+/// `c.txt`, and `main` moved on with `m.txt`: the parent's tip the child holds, and the child's.
+fn child_on_parent(fixture: &Fixture) -> (String, String) {
+    let parent = fixture.commit_on("parent", "p.txt", "p\n");
+    fixture.git(&fixture.repo, &["branch", "-f", "child", "parent"]);
+    let child = fixture.commit_on("child", "c.txt", "c\n");
+    fixture.commit_file(&fixture.repo, "m.txt", "m\n", "main moves on");
+    (parent, child)
+}
+
+fn rebase_request<'a>(fixture: &'a Fixture, merged_tip: &'a str) -> RebaseRequest<'a> {
+    RebaseRequest {
+        repository: &fixture.repo,
+        child: "C",
+        child_branch: "child",
+        merged_tip,
+        default_branch: "main",
+    }
+}
+
+fn files_of(fixture: &Fixture, commit: &str) -> Vec<String> {
+    fixture
+        .git(&fixture.repo, &["ls-tree", "--name-only", commit])
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+#[test]
+fn a_rewritten_parent_tip_does_not_descend_from_the_merged_tip() {
+    let fixture = Fixture::new();
+    let merged = fixture.commit_on("parent", "p.txt", "p\n");
+    let git = fixture.safe_git();
+    let newer = fixture.commit_on("parent", "q.txt", "q\n");
+    assert!(descends_blocking(&git, &fixture.repo, &merged, &newer).unwrap());
+    fixture.git(&fixture.repo, &["branch", "-f", "parent", "main"]);
+    let rewritten = fixture.commit_on("parent", "r.txt", "r\n");
+    assert!(!descends_blocking(&git, &fixture.repo, &merged, &rewritten).unwrap());
+}
+
+#[test]
+fn rebase_keeps_the_old_tip_then_moves_the_child_onto_the_default_branch() {
+    let fixture = Fixture::new();
+    let (parent, child) = child_on_parent(&fixture);
+    let git = fixture.safe_git();
+
+    let outcome = rebase_onto_default_blocking(&git, &rebase_request(&fixture, &parent)).unwrap();
+
+    let new = fixture.tip("child");
+    assert_eq!(
+        outcome,
+        RebaseOutcome::Rebased {
+            kept: "refs/bongos/kept/C/1".to_string(),
+            old: child.clone(),
+            new: new.clone(),
+        }
+    );
+    assert_eq!(fixture.parents(&new), vec![fixture.tip("main")]);
+    assert_eq!(files_of(&fixture, &new), ["a.txt", "c.txt", "m.txt"]);
+    assert_eq!(
+        fixture.git(&fixture.repo, &["rev-parse", "refs/bongos/kept/C/1"]),
+        child
+    );
+    assert_eq!(
+        default_branch_blocking(&git, &fixture.repo).unwrap(),
+        "main"
+    );
+
+    // A second rebase keeps under the next free number.
+    let second = rebase_onto_default_blocking(&git, &rebase_request(&fixture, &new)).unwrap();
+    let RebaseOutcome::Rebased { kept, .. } = second else {
+        panic!("{second:?}");
+    };
+    assert_eq!(kept, "refs/bongos/kept/C/2");
+}
+
+#[test]
+fn a_rebase_conflict_keeps_the_old_tip_and_leaves_the_branch() {
+    let fixture = Fixture::new();
+    let parent = fixture.commit_on("parent", "p.txt", "p\n");
+    fixture.git(&fixture.repo, &["branch", "-f", "child", "parent"]);
+    let child = fixture.commit_on("child", "a.txt", "child\n");
+    fixture.commit_file(&fixture.repo, "a.txt", "main\n", "main edits a");
+    let git = fixture.safe_git();
+
+    let outcome = rebase_onto_default_blocking(&git, &rebase_request(&fixture, &parent)).unwrap();
+
+    assert_eq!(
+        outcome,
+        RebaseOutcome::Conflicted {
+            kept: "refs/bongos/kept/C/1".to_string(),
+            paths: vec!["a.txt".to_string()],
+        }
+    );
+    assert_eq!(fixture.tip("child"), child);
+    assert_eq!(
+        fixture.git(&fixture.repo, &["rev-parse", "refs/bongos/kept/C/1"]),
+        child
+    );
+}
+
+#[test]
+fn a_failed_rebase_swap_keeps_the_old_ref() {
+    let fixture = Fixture::new();
+    let (parent, _) = child_on_parent(&fixture);
+    let git = fixture.safe_git();
+    let mut moved = None;
+    let request = rebase_request(&fixture, &parent);
+
+    let result = futures::executor::block_on(rebase_onto_default_with(&git, &request, &mut || {
+        moved = Some(fixture.commit_on("child", "late.txt", "late\n"));
+    }));
+
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(Some(fixture.tip("child")), moved);
+    assert!(
+        !fixture
+            .git(&fixture.repo, &["for-each-ref", "refs/bongos/kept/C/"])
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_clean_checkout_of_the_child_is_rebased_in_its_tree() {
+    let fixture = Fixture::new();
+    let (parent, _) = child_on_parent(&fixture);
+    let tree = fixture.worktree("child-tree", "child");
+    let git = fixture.safe_git();
+
+    let outcome = rebase_onto_default_blocking(&git, &rebase_request(&fixture, &parent)).unwrap();
+
+    let RebaseOutcome::Rebased { new, .. } = outcome else {
+        panic!("{outcome:?}");
+    };
+    assert_eq!(fixture.git(&tree, &["rev-parse", "HEAD"]), new);
+    assert!(tree.join("m.txt").exists());
+    assert!(!tree.join("p.txt").exists());
+    assert_eq!(fixture.git(&tree, &["status", "--porcelain"]), "");
+
+    // A dirty checkout refuses, writing nothing.
+    std::fs::write(tree.join("c.txt"), "edited\n").unwrap();
+    let before = fixture.tip("child");
+    assert!(rebase_onto_default_blocking(&git, &rebase_request(&fixture, &new)).is_err());
+    assert_eq!(fixture.tip("child"), before);
+    assert_eq!(
+        fixture
+            .git(&fixture.repo, &["for-each-ref", "refs/bongos/kept/C/"])
+            .lines()
+            .count(),
+        1
+    );
+}

@@ -32,7 +32,7 @@ use anyhow::{Context as _, Result};
 use bongos_lanes_model::{
     AssignedWork, Assignment, Author, JobRecord, LaneId, LaneRecord, LaneState, LaneTable,
     LanesState, OwnerChange, OwnerRecord, OwnerState, PickBound, PickGraph, PickOptions,
-    PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, WaitReason,
+    PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, TaskState, WaitReason,
     WorkAheadRecord, WorkAheadState, claim_candidates, owner_after_stop, pick, pick_planned,
     reconcile_counts, stop_at_job_boundary,
 };
@@ -496,6 +496,11 @@ pub trait JobEngine {
     fn halt_run(&self, run: &str, _cx: &mut App) -> Result<(), String> {
         Err(format!("this engine cannot halt run {run}"))
     }
+    /// Pauses the run: no new node starts, the running ones finish, then it reads Paused (its
+    /// log records `Paused`). By default refused.
+    fn pause_run(&self, run: &str, _cx: &mut App) -> Result<(), String> {
+        Err(format!("this engine cannot pause run {run}"))
+    }
     /// Gives the run its work-ahead hook when it has none (the hooks live in engine memory, so a
     /// run resumed after a restart lost it). By default nothing.
     fn restore_work_ahead_hook(
@@ -683,6 +688,10 @@ impl JobEngine for WorkflowEngine {
 
     fn halt_run(&self, run: &str, cx: &mut App) -> Result<(), String> {
         WorkflowEngine::halt(self, &run.to_string(), cx).map_err(|refusal| refusal.to_string())
+    }
+
+    fn pause_run(&self, run: &str, cx: &mut App) -> Result<(), String> {
+        WorkflowEngine::pause(self, &run.to_string(), cx).map_err(|refusal| refusal.to_string())
     }
 
     fn restore_work_ahead_hook(
@@ -3416,6 +3425,7 @@ impl Dispatcher {
                         merged_tip: None,
                         changed: Vec::new(),
                         engine: Some(holder.to_string()),
+                        accepted: None,
                     };
                     self.0
                         .ahead_elsewhere
@@ -3758,7 +3768,7 @@ fn assign_job(
             edge: edge.clone(),
             state: existing
                 .as_ref()
-                .map_or(WorkAheadState::Active, |record| record.state),
+                .map_or(WorkAheadState::Active, |record| record.state.clone()),
             lane: Some(lane.clone()),
             run_id: Some(job.run_id.clone()),
             merged_tip: existing
@@ -3771,6 +3781,7 @@ fn assign_job(
                 .filter(|_| !hands_over_changed(&assignment.inputs))
                 .map(|record| record.changed.clone())
                 .unwrap_or_default(),
+            accepted: existing.as_ref().and_then(|record| record.accepted),
             pending_merge: existing.and_then(|record| record.pending_merge),
             engine: None,
         };
@@ -3820,15 +3831,22 @@ pub(crate) fn pipelining_setting(cx: &App) -> bool {
 }
 
 /// The work-ahead records the picker reads ([`PickOptions::work_ahead_held`]): every record but a
-/// free one (no lane or engine holds it) whose leaf or parent `graph` shows finished, which no
-/// longer marks anything as worked ahead. A held record always stays.
+/// free one (no lane or engine holds it) whose leaf `graph` shows finished, or a free active one
+/// whose parent is done, which no longer marks anything as worked ahead. A held record always
+/// stays, and so does one of an unfinished leaf whose parent changed or that is parked, until a
+/// person resolves it. So does an active one whose parent was cancelled: the watcher turns it
+/// into a parent change at its next evaluation, and until then the leaf is not picked as if its
+/// parent were done.
 pub(crate) fn live_work_ahead(
     mut records: BTreeMap<TaskId, WorkAheadRecord>,
     graph: &PickGraph,
 ) -> BTreeMap<TaskId, WorkAheadRecord> {
-    let finished = |task: &TaskId| graph.task(task).is_some_and(|task| task.is_finished());
+    let state = |task: &TaskId| graph.task(task).map(|task| task.state);
+    let finished = |task: &TaskId| state(task).is_some_and(TaskState::is_finished);
     records.retain(|_, record| {
-        record.is_held() || !(finished(&record.child) || finished(&record.parent))
+        record.is_held()
+            || !(finished(&record.child)
+                || (record.state.is_active() && state(&record.parent) == Some(TaskState::Done)))
     });
     records
 }
