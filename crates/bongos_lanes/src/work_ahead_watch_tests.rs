@@ -444,6 +444,15 @@ async fn review_fix_reaches_running_node_through_its_hook(cx: &mut TestAppContex
     let after = stored(&writer);
     assert_eq!(after.pending_merge, None);
     assert_eq!(after.merged_tip.as_deref(), Some(fix.as_str()));
+    // The merge the hook made changed the child's tree: checks and review run again.
+    assert_eq!(after.changed, vec!["fix.txt".to_string()]);
+    assert_eq!(
+        *harness.places.reruns.borrow(),
+        vec![(
+            TaskId::new("C"),
+            "forward merge of P changed fix.txt".to_string()
+        )]
+    );
     let events: Vec<Event> = std::fs::read_to_string(attempt.join("events.jsonl"))
         .unwrap()
         .lines()

@@ -476,6 +476,7 @@ impl WorkAheadWatch {
             }
             halt = Some(run);
         }
+        let mut recorded = true;
         if output.update.is_some() || !history.is_empty() || !output.changed.is_empty() {
             let written = self.writer.transact(|tx| {
                 if output.update.is_some() || !output.changed.is_empty() {
@@ -502,12 +503,15 @@ impl WorkAheadWatch {
             });
             if let Err(error) = written {
                 log::warn!("lanes: recording the forward merge of {child}: {error:#}");
+                recorded = false;
             }
         }
-        if !output.changed.is_empty() {
+        if recorded
+            && !output.changed.is_empty()
+            && let Some(parent) = self.parent_of(child)
+        {
             let reason = format!(
-                "forward merge of {} changed {}",
-                self.parent_of(child),
+                "forward merge of {parent} changed {}",
                 files_text(&output.changed)
             );
             self.places.rerun_after_merge(child, &reason, cx);
@@ -519,14 +523,10 @@ impl WorkAheadWatch {
         }
     }
 
-    /// The parent of `child`'s record, for the history text.
-    fn parent_of(&self, child: &TaskId) -> TaskId {
-        match self.writer.read(read_work_ahead) {
-            Ok(records) => records
-                .get(child)
-                .map_or_else(|| child.clone(), |record| record.parent.clone()),
-            Err(_) => child.clone(),
-        }
+    /// The parent of `child`'s record, for the history text; `None` when the record is gone.
+    fn parent_of(&self, child: &TaskId) -> Option<TaskId> {
+        let records = self.writer.read(read_work_ahead).ok()?;
+        records.get(child).map(|record| record.parent.clone())
     }
 
     /// Hands the notices of `dir` not told yet to the next agent node's prompt of `run`, and
@@ -656,6 +656,23 @@ pub(crate) fn step(git: &SafeGit, input: StepInput) -> StepOutput {
             append_events(attempt, &events);
         }
         out.history.extend(history);
+        // What the hook merged changed these files in the child's tree.
+        for event in &events {
+            if let Event::ForwardMerged {
+                files,
+                conflicts,
+                delayed: None,
+                ..
+            } = event
+                && conflicts.is_empty()
+            {
+                for file in files {
+                    if !out.changed.contains(file) {
+                        out.changed.push(file.clone());
+                    }
+                }
+            }
+        }
         let marker = read_marker(&try_dir);
         let marker_left = marker.is_some();
         let running = phase.running_try() == Some(try_dir.as_path());

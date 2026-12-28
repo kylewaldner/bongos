@@ -711,6 +711,38 @@ mod eligibility {
         );
     }
 
+    // A review run of a worked-ahead child gets the files merged since its review last ran.
+    #[test]
+    fn a_review_run_gets_the_files_forward_merges_changed() {
+        let table = table(1, true);
+        let state = LanesState::default();
+        let mut opts = on();
+        let mut held = record("c", "p", None);
+        held.changed = vec!["a.rs".to_string(), "b.rs".to_string()];
+        opts.work_ahead_held.insert(id("c"), held);
+        let tree = |todo: &str| {
+            let mut c = ready("c");
+            c.open_todo.as_mut().unwrap().name = todo.to_string();
+            under_t(
+                &["g", "p", "c"],
+                vec![
+                    done("g"),
+                    after(in_review("p"), "g", true),
+                    edge(c, EdgeKind::StackedOn, "p", "review", true),
+                ],
+            )
+        };
+        let inputs = |graph: &PickGraph| match pick(graph, &state, &table, &lane(1), &opts) {
+            PickOutcome::Assign(assignment) => assignment.inputs,
+            other => panic!("expected an assignment, got {other:?}"),
+        };
+        assert_eq!(
+            inputs(&tree("review")),
+            vec![("work_ahead.changed".to_string(), "a.rs\nb.rs".to_string())]
+        );
+        assert!(inputs(&tree("implement")).is_empty());
+    }
+
     // An opted-out or hand-started stacked child is picked as without pipelining.
     #[test]
     fn opted_out_and_hand_started_stacked_children_are_picked_as_today() {

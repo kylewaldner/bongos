@@ -28,8 +28,8 @@ pub use group_jobs::{
 pub use picker::{
     AreaExemption, AssignedWork, Assignment, DryRun, ExtensionTree, HOSTED_ENGINE_PREFIX,
     HostedPick, InstanceUse, LaneHold, OwnerChange, PickBound, PickOptions, PickOutcome, Refresh,
-    Waiting, area_conflict, claim_candidates, explain, lane_in_table, parallel, pick, pick_planned,
-    prefer_first, table_lanes,
+    WORK_AHEAD_CHANGED_INPUT, Waiting, area_conflict, claim_candidates, explain, lane_in_table,
+    parallel, pick, pick_planned, prefer_first, table_lanes,
 };
 pub use problem::Problem;
 pub use rank::{Chains, RankKey, RankLevel, critical_path};
