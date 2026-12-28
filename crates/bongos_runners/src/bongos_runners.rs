@@ -17,11 +17,13 @@ mod navigation_tests;
 #[cfg(test)]
 mod row_actions_tests;
 #[cfg(test)]
+mod tick_tests;
+#[cfg(test)]
 mod view_tests;
 
 pub use buffers::{RunnersBuffers, buffer_name, not_open_message, open_runners, set_clock};
 pub use clock::Clock;
-pub use model::{DEFAULT_WIDTH, RunnersModel};
+pub use model::{DEFAULT_WIDTH, RemoteFacts, RunnersModel, TICK};
 pub use navigation::{
     Bury, CycleGroups, FirstRow, FollowNow, LastRow, NextGroup, NextRow, PreviousGroup,
     PreviousRow, ScrollBack, ScrollForward, ToggleGroup, ZoomIn, ZoomOut,
@@ -108,10 +110,12 @@ fn row_action_types() -> Vec<TypeId> {
 }
 
 /// Registers `runners-mode`, the prefix argument meaning of `runners: show` and its handler in
-/// every workspace, and the run-at-point and task-at-point providers of the row actions.
+/// every workspace, the run-at-point and task-at-point providers of the row actions, and the
+/// hook that reads a project's remote ledgers after its refresh.
 pub fn init(cx: &mut App) {
     register_mode(cx);
     row_actions::init(cx);
+    model::init_remote(cx);
     prefix_arg::declare(cx, Show::name_for_type(), Meaning::Reads);
     #[cfg(debug_assertions)]
     prefix_arg::declare(cx, Dump::name_for_type(), Meaning::Ignored);

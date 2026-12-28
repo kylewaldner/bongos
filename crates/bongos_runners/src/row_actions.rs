@@ -348,8 +348,14 @@ impl RunnersView {
             });
         }
         // The model tells every view the old page, this one included: after this update. The
-        // sync's published hosted view redraws again when it lands.
-        cx.defer(move |cx| model.update(cx, |model, cx| model.redraw(cx)));
+        // sync's published hosted view redraws again when it lands, and so does the read of the
+        // remote ledgers (a project that keeps none reads nothing).
+        cx.defer(move |cx| {
+            model.update(cx, |model, cx| {
+                model.redraw(cx);
+                model.read_remote(cx);
+            })
+        });
     }
 }
 
