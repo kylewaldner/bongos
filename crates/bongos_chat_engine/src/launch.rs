@@ -246,6 +246,8 @@ pub enum LaunchError {
     NoLocalProject,
     /// The chat is already running (or starting).
     AlreadyRunning,
+    /// The chat's project is being removed.
+    ProjectBeingRemoved,
     /// The record names an agent this version does not know.
     UnknownAgent(String),
     /// The chat id cannot name a directory.
@@ -270,6 +272,9 @@ impl fmt::Display for LaunchError {
                 write!(f, "Chats run locally; open a local project first")
             }
             LaunchError::AlreadyRunning => write!(f, "This chat is already running"),
+            LaunchError::ProjectBeingRemoved => {
+                write!(f, "This project is being removed; try again in a moment")
+            }
             LaunchError::UnknownAgent(agent) => write!(f, "Unknown agent `{agent}`"),
             LaunchError::InvalidId(id) => write!(f, "`{id}` is not a usable chat id"),
             LaunchError::NotFound(fix) | LaunchError::NotProbed(fix) => write!(f, "{fix}"),
