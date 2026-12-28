@@ -302,7 +302,7 @@ fn cluster_rows<'a>(rows: &[&'a ChartRun], now: i64) -> Vec<Slot<'a>> {
     slots
 }
 
-fn truncate(text: &str, columns: usize) -> String {
+pub(crate) fn truncate(text: &str, columns: usize) -> String {
     if text.chars().count() <= columns {
         return text.to_string();
     }
@@ -476,7 +476,7 @@ fn render_axis(geometry: &Geometry, view: &ViewState) -> Line {
     line
 }
 
-fn format_age(milliseconds: i64) -> String {
+pub(crate) fn format_age(milliseconds: i64) -> String {
     let minutes = milliseconds.max(0) / MS_PER_MINUTE;
     match minutes {
         0..60 => format!("{minutes}m"),
