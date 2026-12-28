@@ -452,3 +452,54 @@ async fn a_remote_lane_holds_the_work_ahead_record_and_no_task_ref(cx: &mut Test
         "the release is one swap"
     );
 }
+
+// Another engine works b ahead of a on the remote, and a merged since. This engine, with
+// `lanes.pipelining` off, still reads the record and starts no job on b: the switch only
+// restricts what lanes here work ahead. With no record it starts b as before.
+#[gpui::test]
+async fn with_pipelining_off_a_leaf_another_engine_works_ahead_is_not_started(
+    cx: &mut TestAppContext,
+) {
+    use crate::remote_claims::{WorkAheadClaim, work_ahead_key};
+    use crate::remote_claims_tests::{FakeRemote, remote_harness_for};
+    use bongos_project_repo_model::authority::EngineId;
+    use std::sync::Arc;
+
+    let mut tasks = vec![in_review("a"), after(leaf("b"), "a")];
+    finish(&mut tasks, "a");
+    let laptop = EngineId::new("laptop").unwrap();
+
+    for held in [true, false] {
+        let remote = Arc::new(FakeRemote::default());
+        if held {
+            let elsewhere = WorkAheadClaim {
+                parent: id("a"),
+                edge: "after".to_string(),
+                engine: Some(EngineId::new("desktop").unwrap()),
+                lane: Some(build(1)),
+                runs_on: None,
+                run: None,
+            };
+            remote.put(
+                work_ahead_key(&id("b")).unwrap(),
+                toml::to_string(&elsewhere).unwrap(),
+            );
+        }
+        let graph = under_t(&["a", "b"], tasks.clone(), &[]);
+        let harness =
+            remote_harness_for(&remote, harness(&pipelined(1), graph, &[]), laptop.clone());
+
+        let _started = start(&harness, start_request(), cx).await;
+
+        if held {
+            assert!(harness.engine.job_tasks().is_empty(), "b is held elsewhere");
+            assert_eq!(
+                harness.lane("build", 1).reason,
+                Some(WaitReason::WorkedAheadBy { child: id("b") })
+            );
+        } else {
+            assert_eq!(harness.engine.job_tasks(), ["b"]);
+        }
+        assert!(records(&harness).is_empty(), "no local record is written");
+    }
+}

@@ -3202,13 +3202,10 @@ impl Dispatcher {
     }
 
     /// Reads again which work-ahead records another engine holds on the remote, for the picks
-    /// after the read answers. With pipelining off nothing is worked ahead and nothing is read; a
-    /// read that fails keeps what was known.
+    /// after the read answers. They are read with pipelining off too: the switch only restricts
+    /// what lanes here work ahead, and a leaf another engine works ahead is still not started
+    /// here. A read that fails keeps what was known.
     fn refresh_ahead_elsewhere(&self, cx: &mut App) {
-        if !self.0.pipelining.get() {
-            self.0.ahead_elsewhere.borrow_mut().clear();
-            return;
-        }
         let Some(remote) = self.remote_claims() else {
             return;
         };

@@ -1308,7 +1308,8 @@ fn results_do_not_depend_on_input_order() {
 
 /// `case` with random step-pipelining facts: tasks in review, `stacked_on` edges unblocked at
 /// review, branches and opt-outs, and work-ahead records. The states and edges are graph facts the
-/// picker reads anyway; the branches, opt-outs and records are read only with pipelining on.
+/// picker reads anyway; the branches, opt-outs and this engine's records are read only with
+/// pipelining on.
 fn work_ahead_case(
     rng: &mut Rng,
     case: &Case,
@@ -1366,7 +1367,10 @@ fn pipelining_off_reads_no_work_ahead_input() {
     let mut rng = Rng(0x0ff5_717c_4e55_2026);
     for _ in 0..300 {
         let case = random_case(&mut rng);
-        let (facts, with, records) = work_ahead_case(&mut rng, &case);
+        let (facts, with, mut records) = work_ahead_case(&mut rng, &case);
+        // A record another engine holds is read whatever the switch: it only restricts what
+        // lanes here work ahead (`a_leaf_another_engine_works_ahead_is_refused_with_pipelining_off`).
+        records.retain(|_, record| record.engine.is_none());
         let reference = results(&case, facts, &case.table);
         let (enabled, machine) = *rng.pick(&[(true, false), (false, true), (false, false)]);
         let mut table = case.table.clone();
