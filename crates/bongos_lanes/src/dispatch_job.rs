@@ -947,11 +947,29 @@ impl Dispatcher {
         let AssignedWork::Leaf { task, .. } = work else {
             return None;
         };
-        let records = self.parts().writer.read(read_work_ahead).ok()?;
+        let records = match self.parts().writer.read(read_work_ahead) {
+            Ok(records) => records,
+            Err(error) => {
+                log::warn!(
+                    "lanes: reading the work-ahead records for the hook of {}: {error:#}",
+                    task.0
+                );
+                return None;
+            }
+        };
         records
             .get(task)
             .filter(|record| record.state == WorkAheadState::Active)?;
-        let program = std::env::current_exe().ok()?;
+        let program = match std::env::current_exe() {
+            Ok(program) => program,
+            Err(error) => {
+                log::warn!(
+                    "lanes: finding this program for the work-ahead hook of {}: {error}",
+                    task.0
+                );
+                return None;
+            }
+        };
         Some(bongos_workflow::runner_claude::WorkAheadHook { program })
     }
 
