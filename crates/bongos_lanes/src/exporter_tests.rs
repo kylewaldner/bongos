@@ -140,6 +140,7 @@ fn work_ahead(child: &str, run: Option<&str>) -> bongos_lanes_model::WorkAheadRe
         lane: run.map(|_| bongos_lanes_model::LaneId::new("build", 1)),
         run_id: run.map(str::to_string),
         pending_merge: None,
+        merged_tip: None,
         engine: None,
     }
 }

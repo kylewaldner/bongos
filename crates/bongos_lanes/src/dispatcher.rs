@@ -483,6 +483,27 @@ pub trait JobEngine {
     /// Stops the processes of the run and records the nodes in flight interrupted (recovery
     /// closes a dead host's dispatcher run with this before it cancels it).
     fn interrupt_run(&self, run: &str, cx: &mut App);
+    /// The record directories (absolute) of the run's node tries in flight now, in key order. By
+    /// default the engine knows of none.
+    fn running_tries(&self, _run: &str) -> Vec<std::path::PathBuf> {
+        Vec::new()
+    }
+    /// The record directory of the run's current attempt. By default the engine knows of none.
+    fn attempt_dir(&self, _run: &str) -> Option<std::path::PathBuf> {
+        None
+    }
+    /// Halts the run: its processes stop and it waits for a person. By default refused.
+    fn halt_run(&self, run: &str, _cx: &mut App) -> Result<(), String> {
+        Err(format!("this engine cannot halt run {run}"))
+    }
+    /// Gives the run its work-ahead hook when it has none (the hooks live in engine memory, so a
+    /// run resumed after a restart lost it). By default nothing.
+    fn restore_work_ahead_hook(
+        &self,
+        _run: &str,
+        _hook: bongos_workflow::runner_claude::WorkAheadHook,
+    ) {
+    }
 }
 
 impl JobEngine for WorkflowEngine {
@@ -640,6 +661,36 @@ impl JobEngine for WorkflowEngine {
 
     fn interrupt_run(&self, run: &str, cx: &mut App) {
         self.interrupt_runs(&[run.to_string()], cx);
+    }
+
+    fn running_tries(&self, run: &str) -> Vec<std::path::PathBuf> {
+        let lifecycle = self.lifecycle();
+        let (Some(attempt), Some(state)) =
+            (lifecycle.current_attempt_dir(run), lifecycle.state(run))
+        else {
+            return Vec::new();
+        };
+        state
+            .running
+            .iter()
+            .map(|(key, node)| bongos_workflow::run_view::try_dir(&attempt, key, node.try_number))
+            .collect()
+    }
+
+    fn attempt_dir(&self, run: &str) -> Option<std::path::PathBuf> {
+        self.lifecycle().current_attempt_dir(run)
+    }
+
+    fn halt_run(&self, run: &str, cx: &mut App) -> Result<(), String> {
+        WorkflowEngine::halt(self, &run.to_string(), cx).map_err(|refusal| refusal.to_string())
+    }
+
+    fn restore_work_ahead_hook(
+        &self,
+        run: &str,
+        hook: bongos_workflow::runner_claude::WorkAheadHook,
+    ) {
+        WorkflowEngine::restore_work_ahead_hook(self, &run.to_string(), hook);
     }
 }
 
@@ -1361,6 +1412,8 @@ pub(crate) struct Inner {
     /// picker's [`PickOptions::work_ahead_held`]: read again at each full pass, and added to when
     /// a claim finds one.
     ahead_elsewhere: RefCell<BTreeMap<TaskId, WorkAheadRecord>>,
+    /// The project's work-ahead watcher, made at the first pass that finds a work-ahead record.
+    work_ahead_watch: RefCell<Option<Rc<crate::work_ahead_watch::WorkAheadWatch>>>,
 }
 
 /// The key of `extension` in [`Inner::refreshing`].
@@ -1514,6 +1567,7 @@ impl Dispatcher {
             claimed_ahead: RefCell::new(BTreeMap::new()),
             releasing_ahead: RefCell::new(BTreeSet::new()),
             ahead_elsewhere: RefCell::new(BTreeMap::new()),
+            work_ahead_watch: RefCell::new(None),
         }))
     }
 
@@ -1845,12 +1899,37 @@ impl Dispatcher {
             }
         }
         inner.passing.set(false);
+        self.refresh_work_ahead(cx);
         if self.end_if_at_rest(cx) {
             inner.ended.set(true);
         } else if self.run_ended() {
             inner.ended.set(true);
             self.forget_pick_reasons(cx);
         }
+    }
+
+    /// Lets the work-ahead watcher look at the records again. No watcher is made until a record
+    /// exists, so a project that does not pipeline gets none.
+    fn refresh_work_ahead(&self, cx: &mut App) {
+        let existing = self.0.work_ahead_watch.borrow().clone();
+        let watch = match existing {
+            Some(watch) => watch,
+            None => {
+                let any = self
+                    .parts()
+                    .writer
+                    .read(crate::store::read_work_ahead)
+                    .is_ok_and(|records| records.values().any(|record| record.engine.is_none()));
+                if !any {
+                    return;
+                }
+                let watch =
+                    crate::work_ahead_watch::WorkAheadWatch::for_dispatcher(self.parts(), cx);
+                *self.0.work_ahead_watch.borrow_mut() = Some(watch.clone());
+                watch
+            }
+        };
+        watch.refresh(cx);
     }
 
     /// Drops this project's picker reasons, as its dispatcher's run ended.
@@ -3328,6 +3407,7 @@ impl Dispatcher {
                         lane: None,
                         run_id: None,
                         pending_merge: None,
+                        merged_tip: None,
                         engine: Some(holder.to_string()),
                     };
                     self.0
@@ -3674,6 +3754,9 @@ fn assign_job(
                 .map_or(WorkAheadState::Active, |record| record.state),
             lane: Some(lane.clone()),
             run_id: Some(job.run_id.clone()),
+            merged_tip: existing
+                .as_ref()
+                .and_then(|record| record.merged_tip.clone()),
             pending_merge: existing.and_then(|record| record.pending_merge),
             engine: None,
         };

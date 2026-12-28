@@ -100,13 +100,26 @@ pub enum WorkAheadState {
     Parked,
 }
 
-/// A merge of the parent's commit into the child that has started and not finished.
+/// A merge of the parent's commit into the child that has started and not finished. It is kept
+/// in the record, so it survives a restart and the next job on the child applies it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PendingMerge {
     /// The parent commit being merged.
     pub parent_sha: String,
     /// When the merge started: a marker the caller passes in, never read from a clock here.
     pub started_at: String,
+    /// The paths the merge conflicted on; empty when it waits for another reason (a dirty tree,
+    /// a merge a running node makes at its next stop).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub conflicts: Vec<String>,
+    /// Whether the conflict was left in the child's run worktree for its run to resolve; `false`
+    /// when nothing was written (a merge with no checkout).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub in_tree: bool,
+    /// The record directory of the node try the merge was handed to (its `merge-pending` marker
+    /// is there), while that try's hook has not made it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub try_dir: Option<std::path::PathBuf>,
 }
 
 /// A leaf being worked ahead of its parent.
@@ -128,6 +141,10 @@ pub struct WorkAheadRecord {
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_merge: Option<PendingMerge>,
+    /// The last parent commit the child's branch was seen to hold. The branch itself is the
+    /// truth: this catches up with it at the next evaluation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_tip: Option<String>,
     /// The other engine that holds the record, by engine id; `None` for a record of this
     /// engine. A record another engine holds refuses the leaf to every lane here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
