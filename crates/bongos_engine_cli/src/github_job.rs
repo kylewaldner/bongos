@@ -119,7 +119,7 @@ impl JobHost for CliJobHost<'_> {
         };
         writer
             .map(|_| ())
-            .map_err(|failure| start_failed(&failure).stderr)
+            .map_err(|failure| start_failed(&failure, self.env).stderr)
     }
 
     fn hosted_status(&mut self) -> Result<Value, String> {
