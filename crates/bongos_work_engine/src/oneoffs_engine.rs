@@ -265,7 +265,9 @@ pub struct Closed {
 /// Stops serving the project `id` in this process, in memory only (a restart opens it again from
 /// the record). In order: its source and writer leave the seams, so the Work view and every write
 /// lose it; its registration is dropped, which ends its refresh, its watch of master and its
-/// backups; it leaves the open repositories; only then is its state writer released, so nothing
+/// backups; it leaves the open repositories; the closed hook of [`ProjectOpening`] takes down
+/// what serving set up; a backup beat already running finishes; only then is its state writer
+/// released, so nothing
 /// of this process still writes when `host.lock` is unlocked. A landing or a write still in
 /// flight is refused by the released writer. A project that is not open is left alone.
 pub fn close_project(id: &str, cx: &mut App) -> Task<anyhow::Result<Closed>> {
@@ -280,9 +282,16 @@ pub fn close_project(id: &str, cx: &mut App) -> Task<anyhow::Result<Closed>> {
     DefinitionWriters::remove(&name, cx);
     drop(cx.default_global::<OpenedOneoffs>().0.remove(id));
     forget_open_repo(id, cx);
+    // What serving set up (an engine host announcing this process, the checks' access) goes
+    // before the writer is released, so nothing here still claims the project after.
+    ProjectOpening::closed(id, cx);
     let repo = loaded.repo().clone();
     drop(loaded);
+    // Stopped here too, as the registration's own stop may only run once its task is dropped.
+    repo.stop_backups();
     cx.background_spawn(async move {
+        // A beat of the backup timer already running finishes before the writer goes.
+        repo.backup_tick_finished().await;
         if let Some(writer) = repo.state().and_then(|state| state.writer()) {
             writer.release();
         }

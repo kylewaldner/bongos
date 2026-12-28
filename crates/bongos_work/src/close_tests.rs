@@ -18,7 +18,10 @@ use crate::command_tests::{Harness, dispatch, harness, wait_until};
 use crate::projects_tests::{enable_repositories, projects_folder, quick};
 use crate::recent_records::RecentWorkspaces;
 use crate::store_tests::canonical;
-use crate::{Focus, OpenProjectRepos, close_paths, close_project, reopen_project};
+use crate::{
+    Focus, OpenProjectRepos, OpenedProject, ProjectOpening, close_paths, close_project,
+    reopen_project,
+};
 
 /// The location of the open project repository whose folder holds `inside`.
 fn location_of(inside: &Path, cx: &mut VisualTestContext) -> Location {
@@ -104,6 +107,36 @@ async fn the_host_lock_is_free_after_a_close(cx: &mut gpui::TestAppContext) {
         next.is_ok(),
         "another writer takes the lock after the close"
     );
+}
+
+#[gpui::test]
+async fn the_closed_hook_runs_while_the_writer_is_still_held(cx: &mut gpui::TestAppContext) {
+    let (_harness, cx, location) = two_projects(cx).await;
+    let seen: Rc<RefCell<Vec<(String, bool)>>> = Rc::default();
+    let record = seen.clone();
+    let hook_location = location.clone();
+    cx.update(|_, cx| {
+        let opener = |location: &Location| -> anyhow::Result<OpenedProject> {
+            Ok(OpenedProject::Writer(Arc::new(StateStore::open_writer(
+                location,
+            )?)))
+        };
+        ProjectOpening::install(Arc::new(opener), None, cx);
+        ProjectOpening::install_closed(
+            Rc::new(move |id: &str, _cx: &mut gpui::App| {
+                let held = matches!(
+                    StateStore::open_writer(&hook_location),
+                    Err(OpenError::HeldBy { .. })
+                );
+                record.borrow_mut().push((id.to_string(), held));
+            }),
+            cx,
+        );
+    });
+
+    close(&location.id, cx).await.expect("billing was open");
+    assert_eq!(*seen.borrow(), [(location.id.clone(), true)]);
+    assert!(StateStore::open_writer(&location).is_ok());
 }
 
 #[gpui::test]

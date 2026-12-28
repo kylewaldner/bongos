@@ -98,8 +98,8 @@ pub use oneoffs::{
     Closed, close_project, ensure_oneoffs_project_headless, oneoffs_project_top, reopen_project,
 };
 pub use opening::{
-    OpenCheck, OpenedProject, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener, ProjectOpening,
-    ProjectServed,
+    OpenCheck, OpenedProject, ProjectClosed, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener,
+    ProjectOpening, ProjectServed,
 };
 pub use overview::{
     OldRootTask, RepositoryRow, RootLayer, RootLayerSource, RootLayers, RootProblem, RootSource,
