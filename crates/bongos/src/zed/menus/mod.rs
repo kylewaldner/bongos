@@ -17,6 +17,8 @@ mod parity_tests;
 mod view;
 mod window;
 mod work;
+#[cfg(test)]
+mod work_tests;
 
 use gpui::{Action, App, Menu, MenuItem, OsAction, SystemMenuType};
 
