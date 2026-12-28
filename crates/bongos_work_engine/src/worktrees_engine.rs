@@ -142,6 +142,16 @@ impl Request {
         }
     }
 
+    /// The base the new branch is cut from, when the request names one besides the default.
+    #[cfg(any(test, feature = "test-support"))]
+    #[doc(hidden)]
+    pub fn new_branch_base(&self) -> Option<&str> {
+        match &self.branch {
+            Branch::New { base, .. } => base.as_deref(),
+            Branch::PullRequest { .. } => None,
+        }
+    }
+
     /// The path the worktree is planned at.
     #[cfg(any(test, feature = "test-support"))]
     #[doc(hidden)]
@@ -489,6 +499,33 @@ fn gone_worktree(slug: &str, worktree: &str, branch: Option<&str>) -> String {
              Remove the `worktree` line from its task.toml and start it again"
         ),
     }
+}
+
+/// `request` for a leaf worked ahead of `parent`: a leaf not stacked on anything is based on the
+/// parent's branch, as a stacked one is. A stacked leaf keeps its base; without a parent the
+/// request is unchanged.
+#[doc(hidden)]
+pub fn based_on_work_ahead_parent(
+    mut request: Request,
+    tree: &WorkTree,
+    parent: Option<bongos_work_model::TaskId>,
+) -> Result<Request, String> {
+    let Some(parent) = parent else {
+        return Ok(request);
+    };
+    if let Branch::New { base, .. } = &mut request.branch
+        && base.is_none()
+    {
+        let branch = tree.task_by_id(&parent).and_then(parent_branch);
+        *base = Some(branch.ok_or_else(|| {
+            format!(
+                "{} is worked ahead of {parent}, which has no branch yet",
+                request.id
+            )
+        })?);
+    }
+    request.work_ahead_parent = Some(parent);
+    Ok(request)
 }
 
 fn parent_branch(parent: &Task) -> Option<String> {
@@ -1039,10 +1076,12 @@ pub fn start_task_headless<T: 'static>(
         })
     };
     let request = match planned {
-        Ok(Plan::Ready(request)) => Request {
-            work_ahead_parent,
-            ..request
-        },
+        Ok(Plan::Ready(request)) => {
+            match based_on_work_ahead_parent(request, &tree, work_ahead_parent) {
+                Ok(request) => request,
+                Err(message) => return refuse(message),
+            }
+        }
         Ok(Plan::ChoosePullRequest { request, .. }) => {
             return refuse(format!(
                 "{} is a babysit task, which starts on a PR's head; pass a branch or a base to \
@@ -1169,6 +1208,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
             base_sha,
             worktree: worktree.to_string_lossy().into_owned(),
             fallback,
+            work_ahead_parent: request.work_ahead_parent.clone(),
         });
     }
     let synced = synced_cut(repository.as_ref(), request, &branch).await?;
@@ -1259,6 +1299,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
                 base_sha,
                 worktree: worktree.to_string_lossy().into_owned(),
                 fallback,
+                work_ahead_parent: request.work_ahead_parent.clone(),
             })
         }
         Branch::PullRequest { github, number, .. } => {
@@ -1301,6 +1342,7 @@ async fn make_worktree(fs: Arc<dyn Fs>, request: &Request) -> Result<StartedWork
                 base_sha: None,
                 worktree: worktree.to_string_lossy().into_owned(),
                 fallback,
+                work_ahead_parent: None,
             })
         }
     }
