@@ -122,6 +122,22 @@ pub trait MachineRecordSource: Send + Sync + 'static {
     fn forget(&self, project_id: &str) -> Result<()>;
 }
 
+/// Deletes `paths` one by one, in order. A file already gone is fine; any other failure is
+/// returned at once and leaves the files after it, so a rerun deletes the rest.
+pub fn remove_files(paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(anyhow::Error::new(error)
+                    .context(format!("cannot delete {}", path.display())));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct MachineRecordSources {
     sources: Mutex<Vec<Arc<dyn MachineRecordSource>>>,
 }
