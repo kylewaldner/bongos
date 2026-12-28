@@ -330,9 +330,12 @@ impl RunnersView {
             bongos_minibuffer::message(window, cx, crate::not_open_message(&slug));
             return;
         };
-        let selected = github_run_id(&run);
+        let Some(selected) = github_run_id(&run) else {
+            bongos_minibuffer::message(window, cx, NO_HOSTED_RUN);
+            return;
+        };
         on_workspace(window, cx, move |workspace, window, cx| {
-            bongos_hosted_ui::actions::cancel_run_for(repo, selected, workspace, window, cx)
+            bongos_hosted_ui::actions::cancel_run_for(repo, Some(selected), workspace, window, cx)
         });
     }
 

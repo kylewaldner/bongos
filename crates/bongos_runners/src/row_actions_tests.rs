@@ -15,7 +15,7 @@ use bongos_runners_model::{RowKey, RunKey};
 use bongos_unattended_model::ledger::JobRow;
 use bongos_workflow_ui::workflow;
 use editor::Editor;
-use gpui::{Entity, TestAppContext};
+use gpui::{Action as _, Entity, TestAppContext};
 use language::Point;
 
 use crate::row_actions::{run_at_point, set_focus_task_hook, task_at_point};
@@ -409,8 +409,26 @@ async fn run_actions_off_a_run_say_no_run_at_point_and_do_nothing(cx: &mut TestA
     assert!(world.active_view().is_some());
 }
 
+/// Presses `k` without letting anything run after it, and redraws with `swap` applied as the
+/// first thing after the key press is handled: before any work the handler deferred, and before
+/// the command's background reads.
+fn cancel_then_redraw(
+    world: &mut World,
+    view: &Entity<RunnersView>,
+    swap: impl FnOnce() + 'static,
+) {
+    let model = world.model(view);
+    world.cx.update(|window, cx| {
+        window.dispatch_action(CancelRun.boxed_clone(), cx);
+        cx.defer(move |cx| {
+            swap();
+            model.update(cx, |model, cx| model.redraw(cx));
+        });
+    });
+}
+
 #[gpui::test]
-async fn the_run_captured_at_the_key_press_survives_a_redraw(cx: &mut TestAppContext) {
+async fn the_hosted_run_captured_at_the_key_press_survives_a_redraw(cx: &mut TestAppContext) {
     let temp = tempfile::TempDir::new().unwrap();
     let mut world = setup(true, cx).await;
     let (seam, _forge) = cancel_seam();
@@ -419,24 +437,24 @@ async fn the_run_captured_at_the_key_press_survives_a_redraw(cx: &mut TestAppCon
     world.add("alpha", source.clone());
     let view = world.open("alpha");
     let key = hosted_key("usage", RUN_URL);
+    let other = hosted_key("usage", OTHER_URL);
+    let line = world.line_of(&view, &key).expect("run 7 is drawn");
     put_on(&mut world, &view, &key);
-    // The key is pressed; the cancel reads the live runs in the background.
-    world.cx.dispatch_action(CancelRun);
-    // Meanwhile run 7 leaves the chart and run 9 takes its line.
-    {
+    // Run 7 leaves the chart and run 9 takes its line.
+    cancel_then_redraw(&mut world, &view, move || {
         let mut jobs = source.jobs.borrow_mut();
         jobs.retain(|row| row.run_url != RUN_URL);
         jobs.push(hosted_row("usage", OTHER_URL, 5));
-    }
-    let model = world.model(&view);
-    world
-        .cx
-        .update(|_, cx| model.update(cx, |model, cx| model.redraw(cx)));
+    });
     assert_eq!(world.line_of(&view, &key), None, "run 7 is gone");
+    assert_eq!(
+        world.line_of(&view, &other),
+        Some(line),
+        "run 9 is on its line"
+    );
     assert!(
-        world
-            .line_of(&view, &hosted_key("usage", OTHER_URL))
-            .is_some()
+        world.cx.pending_prompt().is_none(),
+        "the live runs are not read yet"
     );
     world.cx.run_until_parked();
     let (question, _) = world
@@ -447,11 +465,47 @@ async fn the_run_captured_at_the_key_press_survives_a_redraw(cx: &mut TestAppCon
 }
 
 #[gpui::test]
+async fn the_local_run_captured_at_the_key_press_survives_a_redraw(cx: &mut TestAppContext) {
+    let mut world = setup(true, cx).await;
+    let seen = record_workflow_commands(&mut world);
+    let source = fixture("build", "usage");
+    world.add("alpha", source.clone());
+    let view = world.open("alpha");
+    let key = running_key("build", "usage");
+    let other = RowKey::run("usage", RunKey::Local("build-later".to_string()));
+    let line = world.line_of(&view, &key).expect("the run is drawn");
+    put_on(&mut world, &view, &key);
+    // The lane's run ends and its next run takes the line.
+    cancel_then_redraw(&mut world, &view, move || {
+        let mut status = source.lanes.status.borrow_mut();
+        let status = status.as_mut().expect("the status reads");
+        status.lanes[0].job = Some(job("build-later", "usage", 10));
+    });
+    assert_eq!(world.line_of(&view, &key), None, "the run is gone");
+    assert_eq!(
+        world.line_of(&view, &other),
+        Some(line),
+        "the next run is on its line"
+    );
+    world.cx.run_until_parked();
+    assert_eq!(*seen.borrow(), [("cancel", Some("build-run".to_string()))]);
+}
+
+#[gpui::test]
 async fn while_off_the_row_actions_do_nothing(cx: &mut TestAppContext) {
     let mut world = setup(true, cx).await;
     let seen = record_workflow_commands(&mut world);
+    let focused = Rc::new(RefCell::new(Vec::<String>::new()));
+    let recording = focused.clone();
+    world.cx.update(|_, cx| {
+        set_focus_task_hook(
+            move |task, _, _, _| recording.borrow_mut().push(task.to_string()),
+            cx,
+        )
+    });
     world.add("alpha", fixture("build", "usage"));
     let view = world.open("alpha");
+    let model = world.model(&view);
     put_on(&mut world, &view, &running_key("build", "usage"));
     world.cx.update(|_, cx| {
         use gpui::BorrowAppContext as _;
@@ -462,10 +516,20 @@ async fn while_off_the_row_actions_do_nothing(cx: &mut TestAppContext) {
         });
     });
     world.cx.run_until_parked();
+    let redraws = world.cx.update(|_, cx| model.read(cx).redraws());
     world.run(OpenRun);
     world.run(CancelRun);
     world.run(OpenInBrowser);
+    world.run(JumpToTask);
+    world.run(Refresh);
     assert!(seen.borrow().is_empty());
+    assert!(focused.borrow().is_empty(), "no task is focused");
+    assert_eq!(
+        world.cx.update(|_, cx| model.read(cx).redraws()),
+        redraws,
+        "nothing redraws"
+    );
+    assert_eq!(world.cx.opened_url(), None);
     assert!(messages(&world).is_empty());
     let workspace = world.workspace.clone();
     let provided = world
