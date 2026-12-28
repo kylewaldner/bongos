@@ -6,9 +6,9 @@
 # settings.json with the whole removed `agent` block, agent_servers, context_servers and the agent font
 # sizes, and a keymap.json with rows for agent::ToggleFocus, assistant::InlineAssist and the agents
 # sidebar. The third fixture, the window state with an open agent panel and sidebar, is a row of the
-# window database; a shell scenario cannot seed that database (its schema is private to the app), so
-# the restore of that state is covered by the unit tests, and this scenario covers the settings file and
-# the keymap file.
+# window database; the harness has no way to seed that database from a shell scenario, so the restore
+# of that state is covered by the unit tests, and this scenario covers the settings file and the keymap
+# file.
 # The scenario checks that:
 #   - the app starts on the old profile and the log shows no settings error;
 #   - at window widths of 800 and 1600 the old profile draws the same window as a clean profile with the
@@ -25,13 +25,15 @@
 #     "assistant" fuzzy-match unrelated rows, so they cannot be used): a filter with no match shows
 #     the counter "0/0" like a nonsense filter (the crop of the counter is compared with ImageMagick);
 #   - a plan chat starts on a task with C-c c n (a fake Codex records its start, the chat record is written);
-#   - the settings editor opens on the old profile (captured for a reader).
-# The harness has no way to read text off the screen: the text of the keymap notice, and the rows of the
-# settings editor (LLM providers and edit prediction present, no agent row) are captured as frames for a
-# reader and not asserted.
-# Left out, because the app has no hook that fakes a provider: a staged file's commit message generation
-# and an edit prediction shown from a provider. Both need a model endpoint; the harness only blocks the
-# network.
+#   - the settings editor opens on the old profile (captured for a reader);
+#   - the language model providers that stayed work, against a fake Ollama server on 127.0.0.1 (the
+#     app reaches it through `language_models.ollama.api_url` and `edit_predictions.ollama.api_url`
+#     with NO_PROXY=127.0.0.1): with a file staged in a git project, the Git panel's generate commit
+#     message action sends a chat request to the fake and the commit box changes, and typing in the
+#     editor makes the edit prediction path send a generate request to the fake (the frames are saved).
+# The harness has no way to read text off the screen: the text of the keymap notice, the commit message
+# and the predicted text, and the rows of the settings editor (LLM providers and edit prediction
+# present, no agent row) are captured as frames for a reader and not asserted.
 # The scenario leaves the app quit, restores settings.json and keymap.json, and never writes final.png.
 
 if [ -n "${stock:-}" ]; then
@@ -81,6 +83,8 @@ scenario_exit() {
   else
     rm -f "$KEYMAP_FILE"
   fi
+  [ -z "${OLLAMA_PID:-}" ] || { kill "$OLLAMA_PID" 2>/dev/null; wait "$OLLAMA_PID" 2>/dev/null; }
+  unset NO_PROXY
   (exit "$rc")
   cleanup
 }
@@ -106,7 +110,7 @@ write_clean_settings() {
 JSON
 }
 
-first_line_twice() { [ "$(grep -c '^fun main() {$' "$PROJ/Main.kt" 2>/dev/null || echo 0)" -eq 2 ]; }
+first_line_twice() { [ "$(grep -c '^fun main() {$' "$PROJ/Main.kt" 2>/dev/null || true)" = 2 ]; }
 
 # --- Input and pixels -------------------------------------------------------------------------
 
@@ -137,11 +141,19 @@ palette_frame() {
   act keys ctrl+g
 }
 
-counter_diff() {
-  local out
-  out=$(compare -metric AE -extract 60x24+860+94 "$RUN/$1.png" "$RUN/$2.png" null: 2>&1 || true)
-  printf '%s' "$out" | awk '{ print int($1) }'
+# pixel_diff <frame a> <frame b> <geometry>: the number of pixels that differ in the crop. ImageMagick's
+# compare exits 0 for equal crops, 1 for different ones and 2 on an error; an error, or an answer that is
+# not a number, fails the scenario instead of reading as 0.
+pixel_diff() {
+  local out rc=0 n
+  out=$(compare -metric AE -extract "$3" "$RUN/$1.png" "$RUN/$2.png" null: 2>&1) || rc=$?
+  [ "$rc" -le 1 ] || fail "compare failed (status $rc) on $1 and $2 at $3: $out"
+  n=$(printf '%s' "$out" | awk '{ print $1 }')
+  [[ "$n" =~ ^[0-9]+$ ]] || fail "compare printed no pixel count for $1 and $2 at $3: $out"
+  echo "$n"
 }
+
+counter_diff() { pixel_diff "$1" "$2" 60x24+860+94; }
 
 # crop_diff <frame a> <frame b> <width> <height>: the pixels that differ outside the bottom right corner
 # above the status bar (where the keymap notice shows): the part above that corner, the part left of it
@@ -149,8 +161,8 @@ counter_diff() {
 crop_diff() {
   local a=$1 b=$2 w=$3 h=$4 total=0 n geometry
   for geometry in "${w}x$((h - 470))+0+0" "$((w - 520))x440+0+$((h - 470))" "${w}x30+0+$((h - 30))"; do
-    n=$(compare -metric AE -extract "$geometry" "$RUN/$a.png" "$RUN/$b.png" null: 2>&1 || true)
-    total=$((total + $(printf '%s' "$n" | awk '{ print int($1) }')))
+    n=$(pixel_diff "$a" "$b" "$geometry")
+    total=$((total + n))
   done
   echo "$total"
 }
@@ -218,7 +230,7 @@ act keys ctrl+y
 keys ctrl+x ctrl+s
 wait_for_settled
 poll 30 "Main.kt with the first line twice" first_line_twice
-say "smoke: ctrl-alt-shift-c (editor::Copy) and a yank duplicated the line: the row after the agent rows binds"
+say "smoke: F9 (editor::Copy) and a yank duplicated the line: the row after the agent rows binds"
 
 # ---------------------------------------------------------------------------------------------
 step "Remove the agent UI: M-x lists no agent command"
@@ -255,6 +267,8 @@ rm -f "$KEYMAP_FILE"
 cp "$BONGOS_ROOT/script/bongos/fixtures/hello/Main.kt" "$PROJ/Main.kt"
 launch_project
 profile_frames clean
+# A frame of the clean profile at 1600 with the palette open, for the positive control below.
+palette_frame agent-clean-palette-1600 "task f"
 quit_app
 cp "$BONGOS_ROOT/script/bongos/fixtures/hello/Main.kt" "$PROJ/Main.kt"
 for width in 800 1600; do
@@ -262,9 +276,14 @@ for width in 800 1600; do
   say "smoke: window $width wide: $d pixels differ between the old profile and a clean profile"
   [ "$d" -eq 0 ] || fail "at $width wide the old profile draws differently from a clean profile ($d pixels): an agent panel, button or sidebar is drawn"
 done
+# Positive control: the crops see something drawn in the window (the palette, open in the area the crops
+# cover), so a 0 above is a match and not a comparison that cannot see.
+d=$(crop_diff agent-clean-1600 agent-clean-palette-1600 1600 "$OLD_H")
+say "smoke: crop control: $d pixels differ between the clean window and the clean window with the palette open"
+[ "$d" -gt 0 ] || fail "crop control: an open palette changes no pixel of the compared crops; the comparison cannot see a drawn panel"
 
 # ---------------------------------------------------------------------------------------------
-step "Remove the agent UI: a chat starts from the Chats panel"
+step "Remove the agent UI: a chat starts"
 mkdir -p "$CHAT_BIN" /tmp/agent-src
 : >"$FAKE_CLI_LOG"
 cat >"$CHAT_BIN/codex" <<SH
@@ -314,10 +333,86 @@ act keys Return
 act type_text "plan:"
 act keys Return
 assert_file "$FAKE_CLI_LOG" '^codex start$'
-assert_file "$PROJECT_DIR/tasks/prorate-invoices/chats/"*.toml '^agent = "codex"'
+chat_record_written() {
+  local f
+  for f in "$PROJECT_DIR"/tasks/prorate-invoices/chats/*.toml; do
+    [ -f "$f" ] && grep -q '^agent = "codex"' "$f" && return 0
+  done
+  return 1
+}
+poll 30 "a chat record for codex" chat_record_written
 capture agent-chat-started
 errs=$(settings_errors)
-[ -z "$errs" ] || fail "the log reports a settings error with the Chats panel: $errs"
+[ -z "$errs" ] || fail "the log reports a settings error with chats on: $errs"
 quit_app
 
-say "smoke: remove the agent UI: the old profile starts clean, no agent panel, button, sidebar or command, a chat starts"
+# ---------------------------------------------------------------------------------------------
+step "Remove the agent UI: commit message generation and edit prediction through a fake Ollama"
+OLLAMA_LOG="$RUN/fake-ollama.log"
+OLLAMA_PORT_FILE="$RUN/fake-ollama.port"
+GIT_PROJ="$RUN/remove-agent-git"
+rm -f "$OLLAMA_LOG" "$OLLAMA_PORT_FILE"
+python3 -I -u "$BONGOS_ROOT/script/bongos/fixtures/fake_ollama.py" "$OLLAMA_PORT_FILE" "$OLLAMA_LOG" >>"$RUN/fake-ollama.out" 2>&1 &
+OLLAMA_PID=$!
+poll 15 "the fake Ollama server" test -s "$OLLAMA_PORT_FILE"
+OLLAMA_URL="http://127.0.0.1:$(cat "$OLLAMA_PORT_FILE")"
+export NO_PROXY=127.0.0.1
+# The old settings, with the models of the agent block pointed at the fake and the providers configured.
+python3 -I -c 'import json, re, sys
+src, dest, url = sys.argv[1:4]
+text = "".join(line for line in open(src) if not line.lstrip().startswith("//"))
+s = json.loads(text)
+s["base_keymap"] = "Emacs"
+s["cursor_blink"] = False
+model = {"provider": "ollama", "model": "fake-chat"}
+s["agent"]["default_model"] = model
+s["agent"]["commit_message_model"] = model
+s["language_models"] = {"ollama": {"api_url": url, "auto_discover": True}}
+s["edit_predictions"] = {"provider": "ollama", "ollama": {"api_url": url, "model": "qwen2.5-coder:7b-base"}}
+json.dump(s, open(dest, "w"), indent=2)' "$OLD_PROFILE/settings.json" "$SETTINGS_FILE" "$OLLAMA_URL"
+cp -r "$BONGOS_ROOT/script/bongos/fixtures/hello" "$GIT_PROJ"
+git init -q -b main "$GIT_PROJ"
+git -C "$GIT_PROJ" add Main.kt
+git -C "$GIT_PROJ" "${GIT_ID[@]}" commit -qm "first commit"
+printf '\n// greet the user\n' >>"$GIT_PROJ/Main.kt"
+git -C "$GIT_PROJ" add Main.kt
+log_before=$(wc -l <"$LOG_FILE" 2>/dev/null || echo 0)
+launch "$GIT_PROJ" "$GIT_PROJ/Main.kt"
+wait_for_window
+wait_for_title 'Main\.kt'
+poll 60 "a rendered frame" ui_rendered
+wait_for_settled
+poll 30 "the model list request" file_has "$OLLAMA_LOG" '^GET /api/tags '
+errs=$(settings_errors)
+[ -z "$errs" ] || fail "the log reports a settings error with the fake Ollama: $errs"
+# The Git panel, with the staged file, and the commit message box.
+act keys alt+x
+act type_text "git panel: toggle"
+act keys Return
+capture agent-commit-before
+act keys alt+x
+act type_text "git: generate commit message"
+act keys Return
+poll 30 "the chat request of the commit message" file_has "$OLLAMA_LOG" '^POST /api/chat .*"model":"fake-chat"'
+grep -q 'greet the user' "$OLLAMA_LOG" || fail "the chat request of the commit message does not carry the staged change"
+wait_for_settled
+capture agent-commit-after
+changed=$(pixel_diff agent-commit-before agent-commit-after "$(identify -format '%wx%h+0+0' "$RUN/agent-commit-before.png")")
+say "smoke: the commit message box changed: $changed pixels differ before and after generating"
+[ "$changed" -gt 0 ] || fail "generating a commit message changed no pixel of the window"
+# The edit prediction: typing in the editor makes the app ask the fake for a completion.
+xdo mousemove 400 199 click 1
+wait_for_settled
+act type_text "val x = "
+poll 30 "the generate request of the edit prediction" file_has "$OLLAMA_LOG" '^POST /api/generate .*"model":"qwen2.5-coder:7b-base"'
+wait_for_settled
+capture agent-edit-prediction
+errs=$(settings_errors)
+[ -z "$errs" ] || fail "the log reports a settings error after the fake Ollama requests: $errs"
+quit_app
+kill "$OLLAMA_PID" 2>/dev/null || true
+wait "$OLLAMA_PID" 2>/dev/null || true
+OLLAMA_PID=""
+unset NO_PROXY
+
+say "smoke: remove the agent UI: the old profile starts clean, no agent panel, button, sidebar or command, a chat starts, a commit message and an edit prediction come from a fake Ollama"
