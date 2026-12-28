@@ -283,6 +283,12 @@ pub fn merge_in_tree_blocking(
     futures::executor::block_on(merge_in_tree(git, request, worktree))
 }
 
+/// The git directory of the tree `worktree` of the repository checkout `repository`, resolved as
+/// [`merge_in_tree`] does: trusted only where git records it.
+pub fn tree_git_dir(repository: &Path, worktree: &Path) -> Result<PathBuf, ForwardError> {
+    Repo::new(&SafeGit::without_work_tree(PathBuf::new()), repository)?.tree_dir(worktree)
+}
+
 /// The repository's common git directory, and git on it with no work tree.
 struct Repo {
     common: PathBuf,

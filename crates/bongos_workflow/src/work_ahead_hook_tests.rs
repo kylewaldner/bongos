@@ -502,10 +502,9 @@ fn a_leftover_index_lock_delays_the_merge_and_keeps_the_marker() {
     assert!(reason.contains("waits"), "{reason}");
     let record = read_record(&fixture.try_dir, 1);
     assert!(
-        record
-            .delayed
-            .as_deref()
-            .is_some_and(|delay| delay.contains("index.lock")),
+        record.delayed.as_deref().is_some_and(|delay| {
+            delay.contains("index.lock") && delay.contains("may be stale after an interrupted")
+        }),
         "{record:?}"
     );
     assert_eq!(record.commits, 0);
@@ -579,5 +578,149 @@ fn the_prompt_prefix_tells_what_the_hook_did_not_and_marks_nothing() {
     assert_eq!(
         std::fs::read_to_string(try_dir.join(MERGED_DIR).join("1.told")).unwrap(),
         "1004"
+    );
+}
+
+#[test]
+fn a_merge_not_told_before_a_crash_is_told_at_the_next_stop() {
+    let fixture = Fixture::new();
+    let tip = fixture.commit_on_parent("p.txt", "p\n");
+    let marker = fixture.marker(TRY_ID, &tip, 1_000);
+    write_marker(&fixture.try_dir, &marker);
+
+    // The hook merged and recorded, then stopped before its answer was out and before the
+    // marker was removed.
+    let (_lost, _) = fixture.answer(STOP, 1_010);
+    let merged = read_record(&fixture.try_dir, 1);
+    assert_eq!(merged.commits, 1);
+    write_marker(&fixture.try_dir, &marker);
+    let head = fixture.head();
+
+    let reason = stop_reason(&fixture.hook(STOP, 1_020));
+    assert!(reason.contains("merged into your branch"), "{reason}");
+    assert_eq!(read_record(&fixture.try_dir, 1), merged);
+    assert!(!fixture.try_dir.join(MARKER_FILE).exists());
+    assert_eq!(fixture.head(), head);
+
+    assert_eq!(fixture.hook(STOP, 1_030), HookOutput::default());
+    assert_eq!(read_record(&fixture.try_dir, 1), merged);
+}
+
+#[test]
+fn an_unfinished_merge_in_the_tree_delays_a_new_marker() {
+    let fixture = Fixture::new();
+    fixture.commit_file(&fixture.tree, "a.txt", "child\n", "child: a.txt");
+    let tip = fixture.commit_on_parent("a.txt", "parent\n");
+    write_marker(&fixture.try_dir, &fixture.marker(TRY_ID, &tip, 1_000));
+    let reason = stop_reason(&fixture.hook(STOP, 1_010));
+    assert!(reason.contains("conflicted on: a.txt"), "{reason}");
+    assert!(fixture.tree_git_dir().join("MERGE_HEAD").is_file());
+
+    let newer = fixture.commit_on_parent("q.txt", "q\n");
+    let second = Marker {
+        n: 2,
+        ..fixture.marker(TRY_ID, &newer, 1_020)
+    };
+    write_marker(&fixture.try_dir, &second);
+    let reason = stop_reason(&fixture.hook(STOP, 1_030));
+    assert!(reason.contains("a merge is in progress"), "{reason}");
+    let record = read_record(&fixture.try_dir, 2);
+    assert_eq!(
+        record.delayed.as_deref(),
+        Some("a merge is in progress in the tree; resolve and commit it first")
+    );
+    assert!(record.conflicts.is_empty());
+    assert_eq!(read_marker(&fixture.try_dir), Some(second));
+    assert!(fixture.tree_git_dir().join("MERGE_HEAD").is_file());
+    assert!(!fixture.tree.join("q.txt").exists());
+
+    // Once the agent concludes the merge, the next stop merges the new tip.
+    std::fs::write(fixture.tree.join("a.txt"), "parent\n").unwrap();
+    fixture.git(&fixture.tree, &["add", "a.txt"]);
+    fixture.git(&fixture.tree, &["commit", "--quiet", "--no-edit"]);
+    let reason = stop_reason(&fixture.hook(STOP, 1_040));
+    assert!(reason.contains("merged into your branch"), "{reason}");
+    assert!(fixture.tree.join("q.txt").is_file());
+    assert!(!fixture.try_dir.join(MARKER_FILE).exists());
+}
+
+#[test]
+fn an_uncommitted_edit_to_a_file_the_merge_changes_delays_it() {
+    let fixture = Fixture::new();
+    let tip = fixture.commit_on_parent("a.txt", "parent\n");
+    let head = fixture.head();
+    write_marker(&fixture.try_dir, &fixture.marker(TRY_ID, &tip, 1_000));
+    std::fs::write(fixture.tree.join("a.txt"), "dirty\n").unwrap();
+
+    let reason = stop_reason(&fixture.hook(STOP, 1_010));
+    assert!(reason.contains("uncommitted edits to a.txt"), "{reason}");
+    assert_eq!(
+        read_record(&fixture.try_dir, 1).delayed.as_deref(),
+        Some("uncommitted edits to a.txt")
+    );
+    assert!(fixture.try_dir.join(MARKER_FILE).is_file());
+    assert_eq!(fixture.head(), head);
+    assert_eq!(
+        std::fs::read_to_string(fixture.tree.join("a.txt")).unwrap(),
+        "dirty\n"
+    );
+}
+
+#[test]
+fn a_marker_changed_meanwhile_is_kept() {
+    let (_temp, try_dir) = Fixture::bare();
+    let first = Marker {
+        try_id: TRY_ID.to_string(),
+        n: 1,
+        parent_tip: "abc123".to_string(),
+        ..Marker::default()
+    };
+    let second = Marker {
+        n: 2,
+        parent_tip: "def456".to_string(),
+        ..first.clone()
+    };
+    write_marker(&try_dir, &second);
+    remove_marker_if_unchanged(&try_dir, &first);
+    assert_eq!(read_marker(&try_dir), Some(second.clone()));
+    remove_marker_if_unchanged(&try_dir, &second);
+    assert!(!try_dir.join(MARKER_FILE).exists());
+}
+
+#[test]
+fn a_failing_git_call_delays_the_merge_and_keeps_the_marker() {
+    let fixture = Fixture::new();
+    let tip = fixture.commit_on_parent("p.txt", "p\n");
+    fixture.git(&fixture.tree, &["switch", "--quiet", "-c", "elsewhere"]);
+    write_marker(&fixture.try_dir, &fixture.marker(TRY_ID, &tip, 1_000));
+
+    let reason = stop_reason(&fixture.hook(STOP, 1_010));
+    assert!(reason.contains("waits"), "{reason}");
+    let delayed = read_record(&fixture.try_dir, 1).delayed.unwrap();
+    assert!(delayed.contains("not the child branch child"), "{delayed}");
+    assert!(fixture.try_dir.join(MARKER_FILE).is_file());
+    assert!(!fixture.tree.join("p.txt").exists());
+
+    // A worktree that is gone is the same.
+    let missing = Marker {
+        worktree: fixture.temp.path().join("gone"),
+        ..fixture.marker(TRY_ID, &tip, 1_000)
+    };
+    write_marker(&fixture.try_dir, &missing);
+    stop_reason(&fixture.hook(STOP, 1_020));
+    let record = read_record(&fixture.try_dir, 1);
+    assert!(record.delayed.is_some(), "{record:?}");
+    assert_eq!(record.commits, 0);
+    assert_eq!(read_marker(&fixture.try_dir), Some(missing));
+}
+
+#[test]
+fn a_missing_or_relative_try_dir_argument_is_refused() {
+    assert_eq!(try_dir_argument(None), None);
+    assert_eq!(try_dir_argument(Some(OsString::new())), None);
+    assert_eq!(try_dir_argument(Some(OsString::from("tries/try-7"))), None);
+    assert_eq!(
+        try_dir_argument(Some(OsString::from("/work/tries/try-7"))),
+        Some(PathBuf::from("/work/tries/try-7"))
     );
 }

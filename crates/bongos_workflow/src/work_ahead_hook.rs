@@ -18,25 +18,30 @@
 //!   makes the merge with [`bongos_work::forward_merge::merge_in_tree_blocking`], one per stop.
 //! - `merged/<n>.json` ([`MergedRecord`]): what the merge of marker `n` did, written (to a
 //!   temporary file, then renamed) before the marker is removed, so a lost write repeats a merge
-//!   check and never drops one. A delayed merge keeps its marker and is tried again at the next
-//!   stop. `merged/<n>.told` is written once the agent was told of the record.
+//!   check and never drops one; a merge record not told yet is never replaced by an up-to-date
+//!   one. A delayed merge (also one waiting for a merge, rebase or cherry-pick left unfinished in
+//!   the tree) keeps its marker and is tried again at the next stop. `merged/<n>.told` is
+//!   written once the agent was told of the record.
 //!
 //! A `Stop` with something to tell blocks the stop (`{"decision":"block"}`), so the agent goes
 //! on; a stop the CLI already blocked once this turn (`stop_hook_active`) is allowed when all
 //! there is to tell is a merge that still waits. An event the hook does not know, or input it
 //! cannot read, is answered with nothing (exit 0), and a try with no notice and no marker is
-//! answered with nothing and left unchanged.
+//! answered with nothing and left unchanged. A try directory argument that is missing or not
+//! absolute is answered with nothing, and no file is read or written.
 //!
 //! A CLI started with no settings file, and a program node, get no hook calls: the engine
 //! prepends [`prompt_prefix`] to the next agent node's prompt instead and calls
 //! [`mark_prompt_told`] with its numbers once that prompt is handed over.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use bongos_confine::safe_git::SafeGit;
-use bongos_work::forward_merge::{ForwardOutcome, ForwardRequest, merge_in_tree_blocking};
+use bongos_work::forward_merge::{
+    ForwardOutcome, ForwardRequest, merge_in_tree_blocking, tree_git_dir,
+};
 use serde::{Deserialize, Serialize};
 
 pub use bongos_unattended_model::enforcement::WORK_AHEAD_HOOK_FLAG as HOOK_FLAG;
@@ -268,19 +273,11 @@ pub fn mark_prompt_told(try_dir: &Path, numbers: &[u32], now: u64) {
     mark_delivered(try_dir, numbers, now);
 }
 
-/// What the hook answers to `input` for the try `try_dir` now, with git on the `PATH`; what it
-/// told is marked after.
-pub fn run(try_dir: &Path, input: &str) -> HookOutput {
-    let now = unix_now();
-    let (output, told) = answer(
-        try_dir,
-        input,
-        now,
-        DEFAULT_SAFE_POINT_WAIT_SECONDS,
-        &hook_git(),
-    );
-    mark_delivered(try_dir, &told, now);
-    output
+/// The try directory of the hook mode's argument: `None` when it is missing or not absolute, and
+/// the hook then answers nothing and touches no file.
+fn try_dir_argument(argument: Option<OsString>) -> Option<PathBuf> {
+    let try_dir = PathBuf::from(argument?);
+    try_dir.is_absolute().then_some(try_dir)
 }
 
 /// Runs the hook mode and exits when this process was started as
@@ -293,8 +290,10 @@ pub fn run_if_invoked() {
     let mut input = String::new();
     // An unreadable event stays empty; the hook answers nothing either way.
     let _ = std::io::stdin().read_to_string(&mut input);
-    let try_dir = args.next().unwrap_or_default();
-    let try_dir = Path::new(&try_dir);
+    let Some(try_dir) = try_dir_argument(args.next()) else {
+        std::process::exit(0);
+    };
+    let try_dir = try_dir.as_path();
     let now = unix_now();
     let (output, told) = answer(
         try_dir,
@@ -413,22 +412,40 @@ fn forward_merge(try_dir: &Path, marker: &Marker, now: u64, git: &SafeGit) {
         merged_at: now,
         ..MergedRecord::default()
     };
-    match merge_in_tree_blocking(git, &request, &marker.worktree) {
-        Ok(merge) => match merge.outcome {
-            ForwardOutcome::Merged { commits, files } => {
-                record.commits = commits;
-                record.files = files;
-            }
-            ForwardOutcome::Conflicted { paths } => record.conflicts = paths,
-            ForwardOutcome::Delayed { files } => record.delayed = Some(delay_reason(&files)),
-            ForwardOutcome::Deferred => {
-                record.delayed = Some("the tree has uncommitted changes".to_string());
-            }
-            ForwardOutcome::UpToDate => {}
-        },
-        Err(error) => record.delayed = Some(error.to_string()),
-    }
+    let unfinished = unfinished_operation(marker);
     let merged_dir = try_dir.join(MERGED_DIR);
+    // A merge the agent was not told of yet (the hook stopped before its answer was out) is
+    // kept: an up-to-date check of the same marker, or a tree that still holds its conflict,
+    // would hide it.
+    let untold = read_untold_finished(&merged_dir, marker.n);
+    if let Some(operation) = unfinished {
+        if untold {
+            return;
+        }
+        record.delayed = Some(format!(
+            "a {operation} is in progress in the tree; resolve and commit it first"
+        ));
+    } else {
+        match merge_in_tree_blocking(git, &request, &marker.worktree) {
+            Ok(merge) => match merge.outcome {
+                ForwardOutcome::Merged { commits, files } => {
+                    record.commits = commits;
+                    record.files = files;
+                }
+                ForwardOutcome::Conflicted { paths } => record.conflicts = paths,
+                ForwardOutcome::Delayed { files } => record.delayed = Some(delay_reason(&files)),
+                ForwardOutcome::Deferred => {
+                    record.delayed = Some("the tree has uncommitted changes".to_string());
+                }
+                ForwardOutcome::UpToDate => {}
+            },
+            Err(error) => record.delayed = Some(error.to_string()),
+        }
+    }
+    if untold && !record.is_news() {
+        remove_marker_if_unchanged(try_dir, marker);
+        return;
+    }
     let json = serde_json::to_vec_pretty(&record).unwrap_or_default();
     if let Err(error) = write_atomically(&merged_dir, &format!("{}.json", record.n), &json) {
         // The marker stays: the next stop checks the merge again.
@@ -440,17 +457,56 @@ fn forward_merge(try_dir: &Path, marker: &Marker, now: u64, git: &SafeGit) {
     }
     // A record written again is news again.
     let _ = std::fs::remove_file(merged_dir.join(format!("{}.{TOLD_SUFFIX}", record.n)));
-    // A marker the watcher wrote meanwhile is a new merge to make, not this one.
-    if record.delayed.is_none() && read_marker(try_dir).as_ref() == Some(marker) {
+    if record.delayed.is_none() {
+        remove_marker_if_unchanged(try_dir, marker);
+    }
+}
+
+/// Removes the marker when it is still `marker`: one the watcher wrote meanwhile is a new merge
+/// to make, not this one.
+fn remove_marker_if_unchanged(try_dir: &Path, marker: &Marker) {
+    if read_marker(try_dir).as_ref() == Some(marker) {
         if let Err(error) = std::fs::remove_file(try_dir.join(MARKER_FILE)) {
             log::warn!("work-ahead hook: removing the merge marker: {error}");
         }
     }
 }
 
+/// Whether `merged/<n>.json` is a finished merge (commits came in, or it conflicted) the agent
+/// was not told of yet.
+fn read_untold_finished(merged_dir: &Path, n: u32) -> bool {
+    if merged_dir.join(format!("{n}.{TOLD_SUFFIX}")).exists() {
+        return false;
+    }
+    std::fs::read_to_string(merged_dir.join(format!("{n}.json")))
+        .ok()
+        .and_then(|contents| serde_json::from_str::<MergedRecord>(&contents).ok())
+        .is_some_and(|record| record.commits > 0 || !record.conflicts.is_empty())
+}
+
+/// The git operation left unfinished in the marker's tree, if any: a merge, rebase or
+/// cherry-pick there makes a new merge fail, so it waits until the agent concludes it. A tree
+/// whose git directory cannot be found has none here; the merge reports it.
+fn unfinished_operation(marker: &Marker) -> Option<&'static str> {
+    let git_dir = tree_git_dir(&marker.repository, &marker.worktree).ok()?;
+    [
+        ("MERGE_HEAD", "merge"),
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+    ]
+    .into_iter()
+    .find(|(name, _)| std::fs::symlink_metadata(git_dir.join(name)).is_ok())
+    .map(|(_, operation)| operation)
+}
+
 fn delay_reason(files: &[String]) -> String {
     match files {
-        [lock] if lock.ends_with("index.lock") => format!("a leftover git lock file {lock}"),
+        [lock] if lock.ends_with("index.lock") => format!(
+            "a leftover git lock file {lock}, which may be stale after an interrupted git \
+             command; remove it if no git command is running"
+        ),
         files => format!("uncommitted edits to {}", files.join(", ")),
     }
 }
