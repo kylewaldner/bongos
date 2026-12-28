@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use bongos_forge::{
-    CallOptions, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo,
+    CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo,
     RepoRef, RunInfo, SecretScope, WorkflowInfo,
 };
 use bongos_hosted_model::generate::{
@@ -42,6 +42,8 @@ struct State {
     /// `pr_find` answers "none" this many times although a pull request exists.
     blind_finds: u32,
     next_pr: u64,
+    /// What `environment_view` answers; `None` keeps it unsupported.
+    environment: Option<EnvironmentInfo>,
 }
 
 /// An in-memory forge and git host in one: files by (repository, ref, path), pull requests,
@@ -308,6 +310,19 @@ impl Forge for World {
             .calls
             .push(format!("environment {repo} {environment}"));
         Ok(())
+    }
+
+    fn environment_view(
+        &self,
+        _: &CallOptions,
+        _: &RepoRef,
+        _: &str,
+    ) -> Result<EnvironmentInfo, ForgeError> {
+        self.enter("environment_view")?;
+        self.state()
+            .environment
+            .clone()
+            .ok_or(ForgeError::Unsupported)
     }
 
     fn repo_view(&self, _: &CallOptions, repo: &RepoRef) -> Result<RepoInfo, ForgeError> {
@@ -677,6 +692,56 @@ fn a_denied_environment_call_is_reported_and_set_up_goes_on() {
         report.lines()
     );
     assert_eq!(world.open_prs().len(), 1, "the pull request was opened");
+}
+
+#[test]
+fn an_existing_timer_environment_is_left_alone_without_admin_rights() {
+    let world = World::new();
+    all_secrets(&world);
+    world.state().environment = Some(EnvironmentInfo {
+        exists: true,
+        wait_timer: Some(5),
+    });
+    world.fail("environment_put", ForgeError::Forbidden);
+    let report = apply_to(&world, &proposal_of(&separate()));
+    assert!(failed_steps(&report).is_empty(), "{:?}", report.lines());
+    let line = report
+        .lines()
+        .into_iter()
+        .find(|line| line.starts_with("timer environment"))
+        .unwrap();
+    assert!(line.contains("left as is"), "{line}");
+    assert_eq!(world.count("environment_put"), 0);
+}
+
+#[test]
+fn a_forbidden_environment_put_names_the_admin_action() {
+    let world = World::new();
+    all_secrets(&world);
+    world.state().environment = Some(EnvironmentInfo {
+        exists: false,
+        wait_timer: None,
+    });
+    world.fail("environment_put", ForgeError::Forbidden);
+    let report = apply_to(&world, &proposal_of(&separate()));
+    assert_eq!(failed_steps(&report), ["timer environment"]);
+    let line = report
+        .lines()
+        .into_iter()
+        .find(|line| line.starts_with("timer environment"))
+        .unwrap();
+    assert!(
+        line.contains("admin") && line.contains("bongos-timer") && line.contains("wait timer"),
+        "{line}"
+    );
+    assert!(
+        report
+            .lines()
+            .iter()
+            .any(|line| line.starts_with("disable bongos-timer.yml")),
+        "the disables were still tried: {:?}",
+        report.lines()
+    );
 }
 
 #[test]

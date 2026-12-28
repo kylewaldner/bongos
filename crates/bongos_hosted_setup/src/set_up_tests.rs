@@ -380,6 +380,20 @@ fn no_wait_dispatches_and_returns() {
 }
 
 #[test]
+fn a_forbidden_environment_put_does_not_stop_the_verify_when_the_environment_exists() {
+    let world = green(false);
+    world
+        .hub
+        .fail("environment_put", bongos_forge::ForgeError::Forbidden);
+    let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
+    let (output, _) = verifying(&world, true, "n-admin", &mut read);
+    assert!(!has_line(&output, "verify: NOT STARTED"), "{output:?}");
+    assert!(!has_line(&output, "timer environment: FAILED"), "{output:?}");
+    assert_eq!(dispatched(&world), ["n-admin"]);
+    assert_eq!(world.hub.count("environment_put"), 0);
+}
+
+#[test]
 fn a_requirement_that_fails_after_writing_exits_1_after_the_whole_report() {
     let world = green(false);
     ready(&world);
