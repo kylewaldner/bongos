@@ -45,6 +45,7 @@ mod registries;
 mod release;
 mod remove;
 mod remove_checks;
+mod remove_exec;
 mod remove_paths;
 mod restore;
 pub mod router;
@@ -183,10 +184,11 @@ pub use registries::{
     StateExporters,
 };
 pub use remove::{
-    LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovePlan, RemoveReport,
-    RemoveRequest, fingerprint, human_size, render_listing, render_report,
+    LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovalInProgress, RemovePlan,
+    RemoveReport, RemoveRequest, fingerprint, human_size, render_listing, render_report,
 };
 pub use remove_checks::{LiveWriter, PlanError, RemoveFacts, plan_removal};
+pub use remove_exec::{CHANGED_SINCE_LISTING, execute_removal};
 pub use restore::{
     FORMAT_KIND, FORMAT_VERSION, MissingRunRecord, MissingWorktree, NamespaceChange,
     REMOTE_STATE_REF, REPLACED_DIR, RUN_RECORD_MISSING, RestoreCandidate, RestoreCandidates,
@@ -288,6 +290,8 @@ mod record_checks_tests;
 mod release_tests;
 #[cfg(test)]
 mod remove_checks_tests;
+#[cfg(test)]
+mod remove_exec_tests;
 #[cfg(test)]
 mod remove_paths_tests;
 #[cfg(test)]

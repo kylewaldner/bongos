@@ -6,6 +6,8 @@ use std::fmt::Write as _;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
+pub use bongos_project_repo_model::removal::RemovalInProgress;
+
 use crate::locations::{LOCATIONS_FILE, Location};
 
 /// What the person asked a remove to do.
@@ -185,8 +187,14 @@ pub struct RemoveReport {
     pub error: Option<String>,
 }
 
-/// A stable string of the parts, refusals and lost items: equal inputs give equal strings.
+/// A stable string of the parts, refusals and lost items: equal inputs give equal strings. The
+/// sizes of the parts are left out: they change as the project is used (the remove itself writes
+/// its pid into the state folder's lock file) and say nothing about what a remove deletes.
 pub fn fingerprint(parts: &[Part], refusals: &[Refusal], lost: &[LostItem]) -> String {
+    let parts: Vec<(&PartKind, &PathBuf, bool, PartAction)> = parts
+        .iter()
+        .map(|part| (&part.kind, &part.path, part.present, part.action))
+        .collect();
     let mut hasher = DefaultHasher::new();
     (parts, refusals, lost).hash(&mut hasher);
     format!("{:016x}", hasher.finish())
