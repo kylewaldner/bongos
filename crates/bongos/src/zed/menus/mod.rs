@@ -10,6 +10,8 @@ mod file;
 mod go;
 mod help;
 mod notes;
+#[cfg(test)]
+mod parity_tests;
 mod view;
 mod window;
 mod work;
@@ -91,7 +93,6 @@ pub fn build(platform: MenuPlatform, cx: &mut App) -> Vec<Menu> {
         edit::selection_menu(platform, cx),
         view::menu(platform, cx),
         go::menu(platform, cx),
-        go::run_menu(platform, cx),
         work::menu(platform, cx),
         chat::menu(platform, cx),
         notes::menu(platform, cx),

@@ -13,7 +13,6 @@ use crate::zed::bongos_tests::{
 const REMOVED_LABEL_WORDS: &[&str] = &["Agent", "Assistant", "Collab", "Zed", "Documentation"];
 
 /// The names of the actions available in `window`'s focus chain, for `unhandled`.
-#[expect(dead_code, reason = "the checks of later steps call it")]
 pub fn available_action_names(window: &Window, cx: &App) -> HashSet<String> {
     window
         .available_actions(cx)
