@@ -115,10 +115,8 @@ fn init(cx: &mut TestAppContext) -> Arc<AppState> {
         bongos_emacs::init(cx);
         bongos_isearch::init(cx);
         bongos_query_replace::init(cx);
-        cx.default_global::<MinibufferRouting>().set_routes(vec![
-            "isearch".to_string(),
-            "query_replace".to_string(),
-        ]);
+        cx.default_global::<MinibufferRouting>()
+            .set_routes(vec!["isearch".to_string(), "query_replace".to_string()]);
         let bindings =
             KeymapFile::load_asset_allow_partial_failure("keymaps/specific-overrides.json", cx)
                 .expect("the overrides keymap loads");
@@ -159,8 +157,7 @@ async fn window(
                 project.create_local_buffer("abcdefgh\nabcdefgh\n", None, false, cx)
             });
             buffer.update(cx, |buffer, _| buffer.set_group_interval(Duration::ZERO));
-            let editor =
-                cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
+            let editor = cx.new(|cx| Editor::for_buffer(buffer, Some(project.clone()), window, cx));
             workspace.add_item_to_active_pane(Box::new(editor.clone()), None, true, window, cx);
             editor.update(cx, |editor, cx| {
                 editor.change_selections(Default::default(), window, cx, |selections| {
