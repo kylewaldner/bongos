@@ -72,9 +72,9 @@ use workspace::{
     WorkspaceSettings, WorkspaceStore, notifications::NotificationId, restore_multiworkspace,
 };
 use zed::{
-    OpenListener, OpenRequest, RawOpenRequest, app_menus, build_window_options,
-    derive_paths_with_position, edit_prediction_registry, handle_cli_connection,
-    handle_keymap_file_changes, initialize_workspace, open_paths_with_positions,
+    OpenListener, OpenRequest, RawOpenRequest, build_window_options, derive_paths_with_position,
+    edit_prediction_registry, handle_cli_connection, handle_keymap_file_changes,
+    initialize_workspace, open_paths_with_positions,
 };
 
 use crate::zed::{OpenRequestKind, eager_load_active_theme};
@@ -1168,8 +1168,8 @@ fn main() {
         #[cfg(debug_assertions)]
         watch_languages(fs.clone(), app_state.languages.clone(), cx);
 
-        let menus = app_menus(cx);
-        cx.set_menus(menus);
+        zed::menus::set_menus(cx);
+        zed::menus::init(cx);
 
         initialize_workspace(app_state.clone(), cx);
         cx.on_action({

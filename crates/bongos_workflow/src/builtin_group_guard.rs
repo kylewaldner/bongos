@@ -16,25 +16,30 @@
 //!   unreachable service or remote;
 //! - a group whose run record does not have its finish running as this run.
 //!
-//! Under a remote authority "fresh" means the group's run record read from the remote itself
-//! ([`bongos_project_repo::ProjectRepo::read_fresh`]) and the definitions at the remote main as a
-//! fresh fetch finds it, never this machine's copy; see [`read_group`].
+//! Under a remote authority "fresh" means the group's run record and its steps' task records read
+//! from the remote itself ([`bongos_project_repo::ProjectRepo::read_fresh`]) and the definitions at
+//! the remote main as a fresh fetch finds it, never this machine's copy; see [`read_group`]. A step
+//! whose pull request merged in another job has its `landed` commit only on its task record.
 //!
 //! Its output is `result = "passed"` with the fetched group head as `head`.
 //!
 //! `with` keys, all optional and all expanded first, as `group-update` takes them:
 //! `group_branch` and `remote` ([`crate::builtin_group_update`]).
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use bongos_project_repo::{CommitId, Git, LandingRoute, ProjectRepo, SharedWrites, TreeRef};
-use bongos_project_repo_model::authority::LOCAL;
+use bongos_forge::PrState;
+use bongos_project_repo::{CommitId, Fresh, Git, LandingRoute, ProjectRepo, SharedWrites, TreeRef};
+use bongos_project_repo_model::authority::{LOCAL, RecordKey};
 use bongos_work::group_branch::{GroupBranchError, GroupRepo};
 use bongos_work::group_store::{GroupStore, group_record_key, parse_record};
+use bongos_work::pr_watch::{Provider, parse_pr_url};
 use bongos_work_model::derive::{self, State};
 use bongos_work_model::groups::{GroupRecord, GroupRunId, Phase};
 use bongos_work_model::store::WorkTree;
+use bongos_work_model::{Landed, ResultState, TaskResult, now};
 use bongos_workflow_model::{Failure, FailureReason, NodeKey};
 use serde_json::{Value, json};
 
@@ -54,6 +59,12 @@ pub fn not_in_branch(step: &str, group_branch: &str) -> String {
     format!("{step} is not in {group_branch}")
 }
 
+/// The text of the guard of a step whose remote record says it merged with no landed commit, and
+/// whose merge commit cannot be found: `reason` says why.
+pub fn unresolved_landing(step: &str, reason: &str) -> String {
+    format!("{step} merged but its landed commit is unknown: {reason}")
+}
+
 /// One step of a group as the guard reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardStep {
@@ -62,6 +73,54 @@ pub struct GuardStep {
     pub cancelled: bool,
     /// The commit its landing recorded, if it landed.
     pub landed: Option<String>,
+    /// Why the step's landed commit cannot be known (a merge on its remote record with no landed
+    /// commit and no merge commit to be found); refused naming the step.
+    pub unresolved: Option<String>,
+}
+
+/// The task results the task records of a fresh read carry, by task id: how the guard reads the
+/// steps' remote records, installed by the lanes, which own their format
+/// ([`install_step_results`]).
+pub type StepResults = Arc<dyn Fn(&Fresh) -> BTreeMap<String, TaskResult> + Send + Sync>;
+
+/// The merge commit of the pull request at a url, or why it cannot be found. Called from the try's
+/// own thread, so it may block.
+pub type MergeCommitOf = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+/// The step results reader the app installed, read when a try reads its group.
+static INSTALLED_STEP_RESULTS: RwLock<Option<StepResults>> = RwLock::new(None);
+
+/// Makes the registered guard read its steps' remote records through `results`.
+pub fn install_step_results(results: StepResults) {
+    *INSTALLED_STEP_RESULTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(results);
+}
+
+fn installed_step_results() -> Option<StepResults> {
+    INSTALLED_STEP_RESULTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The production merge commit lookup: the pull request read through `gh`.
+pub fn gh_merge_commit() -> MergeCommitOf {
+    Arc::new(|url: &str| {
+        let (repo, number) =
+            parse_pr_url(url).ok_or_else(|| format!("{url} is not a pull request address"))?;
+        let provider = Provider::gh();
+        let info = provider
+            .forge
+            .pr_view(&provider.call, &repo, number)
+            .map_err(|error| format!("reading {url}: {error}"))?;
+        match info.state {
+            PrState::Merged => info
+                .merge_commit
+                .ok_or_else(|| format!("{url} names no merge commit")),
+            _ => Err(format!("{url} is not merged")),
+        }
+    })
 }
 
 /// What the guard reads of a group, fresh: its finish as the group's run record has it, and its
@@ -113,13 +172,48 @@ pub fn project_steps(find: FindRepo) -> GroupSteps {
     })
 }
 
+/// [`project_steps`] with the steps' remote records read through `results` and the merge commits
+/// of pre-landed merges looked up through `merge_commit`, never through what is installed.
+pub fn project_steps_with(
+    find: FindRepo,
+    results: StepResults,
+    merge_commit: MergeCommitOf,
+) -> GroupSteps {
+    Arc::new(move |binding: &RunBinding| {
+        let repo = find(binding)?;
+        futures::executor::block_on(read_group_with(
+            &repo,
+            &binding.task_id,
+            Some(&results),
+            &merge_commit,
+        ))
+        .map_err(|error| format!("{error:#}"))
+    })
+}
+
 /// Reads the group `group` of `repo` by its authority. Under a remote authority (shared state on
-/// a remote) the group's run record is read through [`ProjectRepo::read_fresh`], which never falls
-/// back to a cache, and master's head is the remote main as a fresh fetch finds it (the verified
-/// commit when changes land through this engine's queue); either failing fails the read. Under the
-/// local authority both are the project's own: the record in its state store, master's head its
-/// verified commit. A project whose remote authority is not open is refused.
+/// a remote) the group's run record and its steps' task records are read through
+/// [`ProjectRepo::read_fresh`], which never falls back to a cache, and master's head is the remote
+/// main as a fresh fetch finds it (the verified commit when changes land through this engine's
+/// queue); either failing fails the read. Each step's result on its task record (with where it
+/// landed, which a step merged through another machine has only there) is laid over this
+/// machine's ([`overlay_results`]). Under the local authority all are the project's own: the
+/// record in its state store, master's head its verified commit. A project whose remote authority
+/// is not open is refused.
 pub async fn read_group(repo: &ProjectRepo, group: &str) -> Result<GroupRead> {
+    let results = installed_step_results();
+    read_group_with(repo, group, results.as_ref(), &gh_merge_commit()).await
+}
+
+/// [`read_group`] with the steps' remote records read through `results` (`None`: no reader, which
+/// fails a read under a remote authority) and the merge commits of merges recorded with no landed
+/// commit looked up through `merge_commit`.
+pub async fn read_group_with(
+    repo: &ProjectRepo,
+    group: &str,
+    results: Option<&StepResults>,
+    merge_commit: &MergeCommitOf,
+) -> Result<GroupRead> {
     let system = repo.opened_authority();
     let remote = match system.as_ref().map(|system| system.shared()) {
         Some(SharedWrites::Remote(_)) => true,
@@ -136,43 +230,140 @@ pub async fn read_group(repo: &ProjectRepo, group: &str) -> Result<GroupRead> {
             false
         }
     };
-    let (record, head) = if remote {
-        let key = group_record_key(group)?;
-        let fresh = repo.read_fresh(std::slice::from_ref(&key)).await?;
-        let record = match fresh.get(&key) {
-            Some(found) => parse_record(&found.body)?,
-            None => GroupRecord::default(),
-        };
-        let route = system.as_ref().map(|system| system.landing());
-        let head = match route.as_ref().map(|route| (route, route.remote_main())) {
-            Some((LandingRoute::Remote(landing), Some(token))) => {
-                let fetched = landing
-                    .fetch(&token)
-                    .await
-                    .context("fetching the remote main")?;
-                CommitId(fetched.main.context("the remote has no main")?)
-            }
-            _ => repo.shown_commit().await?,
-        };
-        (record, head)
-    } else {
+    if !remote {
         let writer = repo
             .state()
             .and_then(|state| state.writer())
             .cloned()
             .context("this project is open in another bongos process")?;
         let record = GroupStore::local(writer).read(group).await?;
-        (record, repo.shown_commit().await?)
+        let tree = repo
+            .load_work_tree_at(&TreeRef::Commit(repo.shown_commit().await?))
+            .await?;
+        return Ok(GroupRead {
+            finish: record.finish,
+            steps: group_steps(&tree, group).map_err(|error| anyhow!(error))?,
+        });
+    }
+    let results = results.context(
+        "no reader of the steps' task records is installed, so the steps cannot be read fresh",
+    )?;
+    let route = system.as_ref().map(|system| system.landing());
+    let head = match route.as_ref().map(|route| (route, route.remote_main())) {
+        Some((LandingRoute::Remote(landing), Some(token))) => {
+            let fetched = landing
+                .fetch(&token)
+                .await
+                .context("fetching the remote main")?;
+            CommitId(fetched.main.context("the remote has no main")?)
+        }
+        _ => repo.shown_commit().await?,
     };
-    let tree = repo.load_work_tree_at(&TreeRef::Commit(head)).await?;
+    let mut tree = repo.load_work_tree_at(&TreeRef::Commit(head)).await?;
+    let key = group_record_key(group)?;
+    let mut keys = vec![key.clone()];
+    keys.extend(child_ids(&tree, group).into_iter().map(RecordKey::Task));
+    let fresh = repo.read_fresh(&keys).await?;
+    let record = match fresh.get(&key) {
+        Some(found) => parse_record(&found.body)?,
+        None => GroupRecord::default(),
+    };
+    let unresolved = overlay_results(&mut tree, group, &results(&fresh), merge_commit);
     Ok(GroupRead {
         finish: record.finish,
-        steps: group_steps(&tree, group).map_err(|error| anyhow!(error))?,
+        steps: steps_of(&tree, group, &unresolved).map_err(|error| anyhow!(error))?,
     })
+}
+
+/// The task ids of the steps of group `group` in `tree`; none when the group is not there.
+fn child_ids(tree: &WorkTree, group: &str) -> Vec<String> {
+    tree.task_by_id(group)
+        .map(|task| {
+            derive::child_order(task)
+                .into_iter()
+                .filter_map(|child| child.file.as_ref().map(|file| file.id.clone()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Lays `results` (the steps' results on their remote records, by task id) over the steps of group
+/// `group` in `tree`, and returns why the landed commit of each step that cannot be known is
+/// unknown, by task id. A remote result with no landed commit keeps the one this machine recorded
+/// for the same result; one that merged with no landed commit anywhere (written before records
+/// carried it) lands at its pull request's merge commit as `merge_commit` finds it.
+pub fn overlay_results(
+    tree: &mut WorkTree,
+    group: &str,
+    results: &BTreeMap<String, TaskResult>,
+    merge_commit: &MergeCommitOf,
+) -> BTreeMap<String, String> {
+    let ids = child_ids(tree, group);
+    let branch = tree
+        .task_by_id(group)
+        .and_then(|task| task.file.as_ref())
+        .and_then(|file| file.group_branch.as_ref())
+        .map(|branch| branch.name.clone())
+        .unwrap_or_default();
+    let mut unresolved = BTreeMap::new();
+    let mut visit = |task: &mut bongos_work_model::store::Task| {
+        let Some(file) = task.file.as_mut() else {
+            return;
+        };
+        if !ids.contains(&file.id) {
+            return;
+        }
+        let Some(fresh) = results.get(&file.id) else {
+            return;
+        };
+        let mut fresh = fresh.clone();
+        if fresh.landed().is_none() {
+            let here = file
+                .result
+                .as_ref()
+                .filter(|here| here.kind == fresh.kind && here.url == fresh.url)
+                .and_then(|here| here.landed());
+            if here.is_some() {
+                fresh.set_landed(here);
+            } else if fresh.state == Some(ResultState::Merged) {
+                match fresh.url.as_deref().map(|url| merge_commit(url)) {
+                    Some(Ok(commit)) => fresh.set_landed(Some(Landed {
+                        into: branch.clone(),
+                        commit,
+                        at: now(),
+                    })),
+                    Some(Err(reason)) => {
+                        unresolved.insert(file.id.clone(), reason);
+                    }
+                    None => {
+                        unresolved.insert(
+                            file.id.clone(),
+                            "its record names no pull request".to_string(),
+                        );
+                    }
+                }
+            }
+        }
+        file.result = Some(fresh);
+    };
+    for project in &mut tree.projects {
+        project.task.walk_mut(&mut visit);
+    }
+    unresolved
 }
 
 /// The steps of group `group` (its id) in `tree`, in order.
 pub fn group_steps(tree: &WorkTree, group: &str) -> Result<Vec<GuardStep>, String> {
+    steps_of(tree, group, &BTreeMap::new())
+}
+
+/// [`group_steps`], with each step of `unresolved` (by task id) carrying why its landed commit is
+/// unknown.
+fn steps_of(
+    tree: &WorkTree,
+    group: &str,
+    unresolved: &BTreeMap<String, String>,
+) -> Result<Vec<GuardStep>, String> {
     let task = tree
         .task_by_id(group)
         .ok_or_else(|| format!("the group {group} is not in the project"))?;
@@ -187,6 +378,11 @@ pub fn group_steps(tree: &WorkTree, group: &str) -> Result<Vec<GuardStep>, Strin
                 .and_then(|file| file.result.as_ref())
                 .and_then(|result| result.landed())
                 .map(|landed| landed.commit),
+            unresolved: child
+                .file
+                .as_ref()
+                .and_then(|file| unresolved.get(&file.id))
+                .cloned(),
         })
         .collect())
 }
@@ -204,7 +400,10 @@ pub fn refusal(
     }
     live.into_iter()
         .find(|step| !step.landed.as_deref().is_some_and(&contains))
-        .map(|step| not_in_branch(&step.name, group_branch))
+        .map(|step| match &step.unresolved {
+            Some(reason) => unresolved_landing(&step.name, reason),
+            None => not_in_branch(&step.name, group_branch),
+        })
 }
 
 /// Why run `run` may not ship the group whose finish is `finish`: `None` only while the group's

@@ -4609,6 +4609,8 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         seams.stale_changed = queues.stale_changed.clone();
         seams.fix_waits = queues.waits.clone();
         let fix_lines = queues.lines.clone();
+        // Where each merge found lands, read from the tree before the plan takes it.
+        let landing_tree = merged_enabled.then(|| tree.clone());
         let explain = hosted_explain(
             lanes,
             tree,
@@ -4710,6 +4712,9 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                     kind: bongos_work_model::ResultKind::Pr,
                     url: Some(verdict.url.clone()),
                     state: Some(verdict.state),
+                    landed: landing_tree.as_ref().and_then(|tree| {
+                        pr_watch::landed_of(verdict, tree, bongos_work_model::now())
+                    }),
                 };
                 let task = bongos_lanes_model::TaskId::new(verdict.task.clone());
                 if let Err(error) = crate::remote_claims::publish_result(

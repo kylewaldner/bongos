@@ -17464,6 +17464,7 @@ dependencies = [
  "fs",
  "git_ui",
  "gpui",
+ "menu",
  "notifications",
  "platform_title_bar",
  "project",

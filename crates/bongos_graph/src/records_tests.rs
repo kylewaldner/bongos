@@ -1320,30 +1320,58 @@ async fn a_hosted_refusal_names_the_log_and_shows_no_field_value(cx: &mut TestAp
 // compare-and-swap on the log), with records far over the default size.
 #[gpui::test]
 async fn five_concurrent_30_kib_appends_land_in_seq_order(cx: &mut TestAppContext) {
-    let world = World::new(cx, false, &[]);
+    let root = TempDir::new().unwrap();
+    let repo = project_in(&root, "project", PROJECT_ID, PROJECT_TITLE, &[]);
+    let gate = Arc::new(Gate::default());
+    repo.add_approval_hook(gate.clone());
+    let world = World::over(cx, root, repo, Arc::new(AtomicBool::new(false)));
     record_limit(cx, 65536);
     let before = world.commits();
     let mut events = world.repo.landing_events();
+    let mut all_events = world.repo.landing_events();
 
-    // All five read the empty log and wait for approval at once: each wrote seq 1.
-    let appends: Vec<_> = (1..=5)
-        .map(|n| {
-            let fields = json!({ "writer": n, "pad": "x".repeat(30 * 1024) });
-            world.append(append(LOG, &format!("w{n}"), fields), cx)
-        })
-        .collect();
-    until_waiting(&mut events, 5).await;
+    // All five read the empty log and wait for approval together: each wrote seq 1. They are
+    // staged one after another, so no two make their working copies at once.
+    let mut appends = Vec::new();
+    for n in 1..=5 {
+        let fields = json!({ "writer": n, "pad": "x".repeat(30 * 1024) });
+        let task = world.append(append(LOG, &format!("w{n}"), fields), cx);
+        appends.push(task.map(move |result| (n, result)));
+        while gate.held.lock().unwrap().len() < n {
+            until_waiting(&mut events, 1).await;
+        }
+    }
+    let held = gate.seal();
+    assert_eq!(held.len(), 5, "{held:?}");
 
-    // Approvals open; an append to another log lands and wakes the five held ones.
-    world.approving.store(true, Ordering::SeqCst);
+    // An append to another log is not held, and lands while the five wait.
     world
         .append(append("wake", "wake-1", json!({})), cx)
         .await
-        .unwrap();
-    let mut receipts = Vec::new();
-    for append in appends {
-        receipts.push(append.await.unwrap());
+        .unwrap_or_else(|refusal| panic!("{refusal:?}; heard {:?}", heard(&mut all_events)));
+
+    // Releases are serialized: letting all five (and their retries) run git work on one
+    // repository at once is too slow under load. Each is let go only after the one before
+    // ended; abandoning an unknown change wakes the waiting landings without any git work.
+    let mut receipts = vec![None; 5];
+    for change_id in &held {
+        gate.release(change_id);
+        let nudge = world.repo.abandon_now("not-a-change", now()).await;
+        assert!(
+            matches!(nudge, Err(bongos_project_repo::AbandonRefused::Unknown(_))),
+            "{nudge:?}"
+        );
+        let ((n, result), _, rest) = futures::future::select_all(appends).await;
+        appends = rest;
+        let receipt = result.unwrap_or_else(|refusal| {
+            panic!(
+                "w{n} ({change_id}): {refusal:?}; heard {:?}",
+                heard(&mut all_events)
+            )
+        });
+        receipts[n - 1] = Some(receipt);
     }
+    let receipts: Vec<RecordReceipt> = receipts.into_iter().map(Option::unwrap).collect();
 
     let mut seqs: Vec<u64> = receipts.iter().map(|receipt| receipt.seq).collect();
     seqs.sort();
