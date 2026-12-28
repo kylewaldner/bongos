@@ -540,7 +540,9 @@ hosted_lists_both() {
 poll 180 "Hosted Demo's chart to list its hosted and local runs under the task" hosted_lists_both || fail "Hosted Demo's chart: $(cat "$HOSTED_TXT")"
 cp "$HOSTED_TXT" "$RUN/runners-66-hosted.txt"
 [ "$(rows "$HOSTED_TXT" local)" = 1 ] || fail "Hosted Demo lists not one local run: $(cat "$HOSTED_TXT")"
-act keys ctrl+c f shift+a
+# The chart stays as it is, so the screen need not change.
+keys ctrl+c f shift+a
+wait_for_settled
 [ "$(runners_buffers "$HOSTED_SLUG")" = 1 ] || fail "a second C-c f A opened another chart: $(cat "$BUFFERS_TXT")"
 say "smoke: Hosted Demo's chart ($HOSTED_SLUG) lists $(rows "$HOSTED_TXT" gh) hosted and 1 local run under its task; a second C-c f A opened no new buffer"
 
@@ -557,7 +559,9 @@ cp "$LOCAL_TXT" "$RUN/runners-66-local.txt"
 [ "$(rows "$LOCAL_TXT" gh)" = 0 ] || fail "Local Only lists a hosted run: $(cat "$LOCAL_TXT")"
 [ "$(rows "$LOCAL_TXT" local)" = 1 ] || fail "Local Only lists not one local run: $(cat "$LOCAL_TXT")"
 [ "$(row_line "$LOCAL_TXT" local)" -gt "$(heading_line "$LOCAL_TXT" "$LOCAL_GOAL")" ] || fail "the run is not under the task's heading: $(cat "$LOCAL_TXT")"
-act keys ctrl+c f shift+a
+# The chart stays as it is, so the screen need not change.
+keys ctrl+c f shift+a
+wait_for_settled
 [ "$(runners_buffers "$LOCAL_SLUG")" = 1 ] || fail "a second C-c f A opened another chart for Local Only: $(cat "$BUFFERS_TXT")"
 [ "$(runners_buffers "$HOSTED_SLUG")" = 1 ] || fail "Hosted Demo lost its chart: $(cat "$BUFFERS_TXT")"
 say "smoke: Local Only has its own chart ($LOCAL_SLUG) with its one local run and no hosted run"
@@ -581,6 +585,8 @@ is_stale_chart() {
   chart_dump "$HOSTED_SLUG"
   grep -q '(stale)' "$HOSTED_TXT" && grep -qE '^[^[:alnum:]]{0,4}gh( |$).*~' "$HOSTED_TXT"
 }
+# No refresh runs at open with this interval: the first g reads the remote.
+keys g
 poll 120 "Hosted Demo's chart to be fresh" fresh_chart || fail "the chart is stale with the remote in place: $(cat "$HOSTED_TXT")"
 grep -qE 'remote read [^ ]+ ago' "$HOSTED_TXT" || fail "the header has no remote age: $(cat "$HOSTED_TXT")"
 mv "$HOSTED_BARE" "$GONE_BARE"
