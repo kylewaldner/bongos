@@ -27,6 +27,9 @@ bongos_work_model = { workspace = true, features = ["gpui"] }
 bongos_workflow_ui.workspace = true
 command_palette_hooks.workspace = true
 gpui.workspace = true
+picker.workspace = true
+schemars.workspace = true
+serde.workspace = true
 settings.workspace = true
 smol.workspace = true
 tempfile.workspace = true
@@ -36,10 +39,13 @@ workspace.workspace = true
 
 [dev-dependencies]
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
+editor = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 release_channel.workspace = true
 semver.workspace = true
 serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+theme.workspace = true
+theme_settings.workspace = true
 workspace = { workspace = true, features = ["test-support"] }
