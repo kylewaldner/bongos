@@ -8,6 +8,8 @@
 //! - `project check [<checkout>] [--json] [--machine]`, the definitions check of a checkout, in a
 //!   home and data directory of its own (see [`project_check`]); the other `project` words are
 //!   the lanes';
+//! - `project remove <project id or folder> [flags]`, the removal of a registered project (see
+//!   [`project_remove`]);
 //! - `--person-proof <plan document>`, the proof of a person the `github` words acquire;
 //! - `--version`;
 //! - `--git-credential <NAME> <operation>`, the git credential helper a hosted checkout
@@ -21,6 +23,7 @@
 //! executable hosts starts it again in those modes. Anything else prints the usage and exits 2.
 
 mod project_check;
+mod project_remove;
 
 use std::io::Write as _;
 use std::path::PathBuf;
@@ -170,6 +173,11 @@ fn main() -> ExitCode {
     // `project check` makes its own home and data directory, so it runs before anything below
     // reads either; the other `project` words are the lanes'.
     if let Some(code) = project_check::run_if_invoked(&args) {
+        return code;
+    }
+    // `project remove` reads the machine's own record, so it also runs before the lanes' words;
+    // `project hand-over` and the others still reach them.
+    if let Some(code) = project_remove::run_if_invoked(&args) {
         return code;
     }
 

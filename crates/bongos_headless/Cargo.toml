@@ -23,6 +23,7 @@ bongos_definitions_check.workspace = true
 bongos_definitions_check_model.workspace = true
 bongos_engine_cli.workspace = true
 bongos_engine_start.workspace = true
+bongos_inbox_engine.workspace = true
 bongos_project_profile.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
@@ -33,9 +34,11 @@ bongos_version.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_model.workspace = true
 dirs.workspace = true
+futures.workspace = true
 paths.workspace = true
 sandbox.workspace = true
 tempfile.workspace = true
 
 [dev-dependencies]
+anyhow.workspace = true
 serde_json.workspace = true
