@@ -15,8 +15,10 @@
 //!   written) or a dirty checkout keeps the merge `pending` on the record, which the next job on C
 //!   applies; the record survives a restart.
 //! - C's run is between nodes: [`forward_merge::merge_in_tree`] in its run worktree, and a notice
-//!   for the next agent node's prompt ([`work_ahead_hook::prompt_prefix`]). A conflict stays in the
-//!   tree for the next node to resolve.
+//!   in the attempt's [`BOUNDARY_DIR`], copied into the `notices/` of the next node try once it
+//!   runs, so its hook tells the agent. A conflict stays in the tree for the next node to resolve.
+//!   The phase is read again just before the merge; a node that starts during the merge itself is
+//!   not caught.
 //! - C's run is in a node: a `notices/<n>.json` and the `merge-pending` marker in the node try's
 //!   record directory, which the try's hook merges at its next stop; the watcher then reads the
 //!   hook's `merged/<n>.json` and records it.
@@ -63,9 +65,8 @@ pub(crate) type Sha = String;
 /// The clock of the watcher, in unix seconds. Injected, so tests never read the wall clock.
 pub(crate) type UnixClock = Rc<dyn Fn() -> u64>;
 
-/// The directory, inside a run's attempt directory, that holds the notices for the next agent
-/// node's prompt (a merge made between nodes): its `notices/` is read by
-/// [`work_ahead_hook::prompt_prefix`].
+/// The directory, inside a run's attempt directory, that holds the notices of merges made between
+/// nodes: its `notices/` is copied into the next node try's.
 pub(crate) const BOUNDARY_DIR: &str = "work-ahead";
 /// The suffix of the file that marks a notice or merge record as recorded on the run.
 const LOGGED_SUFFIX: &str = "logged";
@@ -191,8 +192,25 @@ struct WatchState {
     again: BTreeSet<TaskId>,
     /// For a child with a conflict in its tree, the node try that resolves it, once seen.
     resolving: BTreeMap<TaskId, PathBuf>,
-    /// The runs halted for an unresolved conflict, so each is halted once.
-    halted: BTreeSet<String>,
+    /// The halts made for an unresolved conflict, so each check halts its run once.
+    halted: BTreeSet<HaltKey>,
+    /// The halts that failed and were recorded, so a retry records the failure once.
+    halt_failures: BTreeSet<HaltKey>,
+}
+
+/// One check of an unresolved conflict: the run, the parent's tip merged, and the node try
+/// that was to resolve it. A run resumed after a halt whose next node drops the lines again is a
+/// new check, and halts again.
+type HaltKey = (String, Sha, Option<PathBuf>);
+
+/// A run to halt for an unresolved conflict.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Halt {
+    pub(crate) run: String,
+    pub(crate) reason: String,
+    pub(crate) parent_sha: Sha,
+    /// The node try whose end was checked.
+    pub(crate) resolver: Option<PathBuf>,
 }
 
 impl WorkAheadWatch {
@@ -353,6 +371,13 @@ impl WorkAheadWatch {
             return;
         };
         let tip = tip.await.map_err(|error| format!("{error:#}"));
+        // A node may have started (or ended) while the tip was read: a merge made for the phase
+        // read before would land in the tree of a running node. Evaluated again at once instead.
+        let current = cx.update(|cx| self.places.phase(&input.record, cx));
+        if current != input.phase {
+            self.state.borrow_mut().again.insert(child.clone());
+            return;
+        }
         let git = self.git.clone();
         let output = cx
             .background_executor()
@@ -412,15 +437,38 @@ impl WorkAheadWatch {
         let now = rfc3339((self.clock)());
         let mut history = output.history;
         let mut halt = None;
-        if let Some((run, reason)) = output.halt
-            && self.state.borrow_mut().halted.insert(run.clone())
+        if let Some(Halt {
+            run,
+            reason,
+            parent_sha,
+            resolver,
+        }) = output.halt
         {
-            match self.places.halt(&run, &reason, cx) {
-                Ok(()) => history.push(format!("run {run} halted: {reason}")),
-                Err(error) => {
-                    log::warn!("lanes: halting run {run} ({reason}): {error}");
-                    history.push(format!("{reason}; halting run {run} failed: {error}"));
-                }
+            let key: HaltKey = (run.clone(), parent_sha, resolver);
+            let done = self.state.borrow().halted.contains(&key);
+            let halted = done
+                || match self.places.halt(&run, &reason, cx) {
+                    Ok(()) => {
+                        history.push(format!("run {run} halted: {reason}"));
+                        let mut state = self.state.borrow_mut();
+                        state.halt_failures.remove(&key);
+                        state.halted.insert(key);
+                        true
+                    }
+                    Err(error) => {
+                        // The resolving try is kept: the check, and the halt, run again at the
+                        // next wake.
+                        log::warn!("lanes: halting run {run} ({reason}): {error}");
+                        if self.state.borrow_mut().halt_failures.insert(key) {
+                            history.push(format!("{reason}; halting run {run} failed: {error}"));
+                        }
+                        false
+                    }
+                };
+            if halted {
+                // The node that runs once a person resumes the run resolves the conflict anew,
+                // and its end is checked again.
+                self.state.borrow_mut().resolving.remove(child);
             }
             halt = Some(run);
         }
@@ -510,7 +558,7 @@ pub(crate) struct StepOutput {
     pub(crate) update: Option<RecordUpdate>,
     pub(crate) history: Vec<String>,
     /// The run to halt, and why.
-    pub(crate) halt: Option<(String, String)>,
+    pub(crate) halt: Option<Halt>,
     pub(crate) resolving: Option<PathBuf>,
     /// The run whose next agent node's prompt gets the notices of the directory.
     pub(crate) tell: Option<(String, PathBuf)>,
@@ -550,14 +598,15 @@ pub(crate) fn step(git: &SafeGit, input: StepInput) -> StepOutput {
     };
     let mut pending = record.pending_merge.clone();
 
+    // A merge made between nodes is told to the node that runs next.
+    forward_boundary_notices(&phase, now);
+
     // A merge handed to a node try: record what its hook did.
     if let Some(handed) = pending.clone()
         && let Some(try_dir) = handed.try_dir.clone()
     {
-        let attempt = phase
-            .attempt_dir()
-            .map(Path::to_path_buf)
-            .or_else(|| attempt_of(&try_dir));
+        // The try may be of an older run or attempt than the phase's: its own attempt first.
+        let attempt = attempt_of(&try_dir).or_else(|| phase.attempt_dir().map(Path::to_path_buf));
         let mut history = Vec::new();
         let events = logged_events(&try_dir, &record.parent.0, &mut history);
         if let Some(attempt) = &attempt {
@@ -650,7 +699,14 @@ pub(crate) fn step(git: &SafeGit, input: StepInput) -> StepOutput {
             }
             Ok(files) => {
                 let reason = format!("{UNRESOLVED}: {}", files.join(", "));
-                out.halt = Some((run, reason));
+                // Kept until the halt is made, so a failed halt is tried again.
+                out.resolving = seen.clone();
+                out.halt = Some(Halt {
+                    run,
+                    reason,
+                    parent_sha: open.parent_sha.clone(),
+                    resolver: seen,
+                });
             }
             Err(error) => {
                 log::warn!(
@@ -880,6 +936,63 @@ fn finish_step(
             out
         }
     }
+}
+
+/// Hands the notices of merges made between nodes ([`BOUNDARY_DIR`] of the attempt) that were not
+/// told yet to the node try now running: each is copied into the try's `notices/`, which its hook
+/// tells the agent, and marked told where it was written. A lost mark repeats a notice; none is
+/// dropped.
+fn forward_boundary_notices(phase: &RunPhase, now: u64) {
+    let RunPhase::MidNode {
+        try_dir,
+        attempt_dir,
+        ..
+    } = phase
+    else {
+        return;
+    };
+    if !try_dir.is_absolute() {
+        return;
+    }
+    let Some(attempt) = attempt_dir.clone().or_else(|| attempt_of(try_dir)) else {
+        return;
+    };
+    let dir = attempt.join(BOUNDARY_DIR);
+    let Some(prefix) = work_ahead_hook::prompt_prefix(&dir, now) else {
+        return;
+    };
+    let mut forwarded = Vec::new();
+    for n in prefix.numbers {
+        let path = dir.join(NOTICES_DIR).join(format!("{n}.json"));
+        let Some(notice) = std::fs::read_to_string(&path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Notice>(&text).ok())
+        else {
+            continue;
+        };
+        match write_notice(try_dir, notice) {
+            Ok(copy) => {
+                // Recorded on the run once, as the notice of the boundary directory.
+                let logged = try_dir
+                    .join(NOTICES_DIR)
+                    .join(format!("{copy}.{LOGGED_SUFFIX}"));
+                let _ = std::fs::write(logged, "");
+                forwarded.push(n);
+            }
+            Err(error) => {
+                log::warn!(
+                    "lanes: handing work-ahead notice {n} to {}: {error}",
+                    try_dir.display()
+                );
+                break;
+            }
+        }
+    }
+    if forwarded.is_empty() {
+        return;
+    }
+    work_ahead_hook::mark_prompt_told(&dir, &forwarded, now);
+    append_events(&attempt, &logged_events(&dir, "", &mut Vec::new()));
 }
 
 /// The history line of a merge, if it did anything worth telling.
