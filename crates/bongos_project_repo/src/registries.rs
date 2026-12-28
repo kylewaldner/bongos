@@ -130,8 +130,9 @@ pub fn remove_files(paths: &[PathBuf]) -> Result<()> {
             Ok(()) => {}
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
             Err(error) => {
-                return Err(anyhow::Error::new(error)
-                    .context(format!("cannot delete {}", path.display())));
+                return Err(
+                    anyhow::Error::new(error).context(format!("cannot delete {}", path.display()))
+                );
             }
         }
     }
