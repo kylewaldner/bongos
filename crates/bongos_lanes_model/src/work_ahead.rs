@@ -291,17 +291,18 @@ impl Picker<'_> {
                     judgement
                         .lines
                         .push(WorkAheadLine::taken(ranked.task.clone()));
-                    let todo_index = self
-                        .graph
-                        .task(&ranked.task)
-                        .and_then(|leaf| leaf.open_todo.as_ref().map(|todo| todo.index));
+                    let leaf = self.graph.task(&ranked.task);
+                    let todo_index =
+                        leaf.and_then(|leaf| leaf.open_todo.as_ref().map(|todo| todo.index));
+                    let mut inputs = choice.inputs;
+                    inputs.extend(self.work_ahead_changed_input(&ranked.task, leaf));
                     judgement.assignment = Some(Assignment {
                         work: AssignedWork::Leaf {
                             task: ranked.task,
                             todo_index,
                         },
                         workflow: choice.workflow,
-                        inputs: choice.inputs,
+                        inputs,
                         reason: ranked.rank.reason(),
                         rank: ranked.rank,
                         owner_change: choice.owner_change.into_iter().collect(),

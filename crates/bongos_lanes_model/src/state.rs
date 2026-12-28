@@ -209,7 +209,7 @@ pub enum WaitReason {
     WorkedAheadBy {
         child: TaskId,
     },
-    /// The leaf is worked ahead and waits for its parent to land.
+    /// The leaf is worked ahead and its ships todo waits for its parent.
     WaitsForParent {
         parent: TaskId,
     },
@@ -277,7 +277,9 @@ impl fmt::Display for WaitReason {
             WaitReason::Pool { name, detail } => write!(f, "waiting for `{name}` ({detail})"),
             WaitReason::WorkAhead(reason) => write!(f, "not worked ahead: {reason}"),
             WaitReason::WorkedAheadBy { child } => write!(f, "{child} is worked ahead of it"),
-            WaitReason::WaitsForParent { parent } => write!(f, "waits for {parent} to land"),
+            WaitReason::WaitsForParent { parent } => {
+                write!(f, "waits for {parent} before it can ship")
+            }
             WaitReason::ParentChanged { parent } => write!(f, "{parent} changed after it started"),
             WaitReason::Environment(text) | WaitReason::Failed(text) | WaitReason::Other(text) => {
                 f.write_str(text)

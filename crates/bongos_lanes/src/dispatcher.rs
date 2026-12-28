@@ -3758,14 +3758,25 @@ fn assign_job(
             merged_tip: existing
                 .as_ref()
                 .and_then(|record| record.merged_tip.clone()),
+            // The run takes the changed files as its `work_ahead.changed` input: they mean the
+            // files merged since the review last ran.
             changed: existing
                 .as_ref()
+                .filter(|_| !hands_over_changed(&assignment.inputs))
                 .map(|record| record.changed.clone())
                 .unwrap_or_default(),
             pending_merge: existing.and_then(|record| record.pending_merge),
             engine: None,
         };
         put_work_ahead(tx, &record)?;
+    } else if let AssignedWork::Leaf { task, .. } = &assignment.work
+        && hands_over_changed(&assignment.inputs)
+    {
+        // A review run of a leaf that is no longer worked ahead takes the files all the same.
+        if let Some(mut record) = read_work_ahead_in(tx)?.remove(task) {
+            record.changed.clear();
+            put_work_ahead(tx, &record)?;
+        }
     }
     Ok(LaneStep::Start(PendingJob {
         lane: lane.clone(),
@@ -3775,6 +3786,13 @@ fn assign_job(
         refresh,
         unattended: assignment.unattended,
     }))
+}
+
+/// Whether `inputs` give the run the files forward merges changed.
+fn hands_over_changed(inputs: &[(String, String)]) -> bool {
+    inputs
+        .iter()
+        .any(|(name, _)| name == bongos_lanes_model::WORK_AHEAD_CHANGED_INPUT)
 }
 
 fn job_subject(work: &AssignedWork) -> RunSubject {

@@ -152,6 +152,12 @@ pub struct PickOptions {
     pub work_ahead_held: BTreeMap<TaskId, WorkAheadRecord>,
 }
 
+/// The name of the input a review run reads the files forward merges changed from.
+pub const WORK_AHEAD_CHANGED_INPUT: &str = "work_ahead.changed";
+
+/// The name of the review todo of a task.
+const WORK_AHEAD_REVIEW_TODO: &str = "review";
+
 /// The engine id prefix of a hosted engine.
 pub const HOSTED_ENGINE_PREFIX: &str = "hosted-";
 
@@ -866,13 +872,15 @@ impl<'a> Picker<'a> {
                 let leaf = self.graph.task(&best.task);
                 let mut owner_change = released;
                 owner_change.extend(best.value.owner_change);
+                let mut inputs = best.value.inputs;
+                inputs.extend(self.work_ahead_changed_input(&best.task, leaf));
                 PickOutcome::Assign(Assignment {
                     work: AssignedWork::Leaf {
                         todo_index: leaf.and_then(|leaf| leaf.open_todo.as_ref().map(|t| t.index)),
                         task: best.task,
                     },
                     workflow: best.value.workflow,
-                    inputs: best.value.inputs,
+                    inputs,
                     reason: best.rank.reason(),
                     rank: best.rank,
                     owner_change,
@@ -1193,6 +1201,27 @@ impl<'a> Picker<'a> {
             .filter(|leaf| !leaf.parked)
             .find_map(|leaf| leaf.active_run.as_ref())
             .map(|run| (None, format!("run {} is active", short_run(run))))
+    }
+
+    /// The input a review run reads as `work_ahead.changed`: the files forward merges changed in
+    /// the leaf's tree since its review last ran, one per line. Nothing for any other todo, or
+    /// when no merge changed a file.
+    pub(crate) fn work_ahead_changed_input(
+        &self,
+        task: &crate::state::TaskId,
+        leaf: Option<&PickTask>,
+    ) -> Option<(String, String)> {
+        let is_review = leaf?
+            .open_todo
+            .as_ref()
+            .is_some_and(|todo| todo.name.eq_ignore_ascii_case(WORK_AHEAD_REVIEW_TODO));
+        let record = self.opts.work_ahead_held.get(task).filter(|_| is_review)?;
+        (!record.changed.is_empty()).then(|| {
+            (
+                WORK_AHEAD_CHANGED_INPUT.to_string(),
+                record.changed.join("\n"),
+            )
+        })
     }
 
     /// A worked-ahead leaf whose next todo is its ships todo waits while its parent is not Done.

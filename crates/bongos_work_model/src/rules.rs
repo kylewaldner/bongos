@@ -706,8 +706,12 @@ pub fn ship_waits_on<'a>(
     if todo.role != Some(TodoRole::Ships) {
         return None;
     }
-    let parent = match &file.stacked_on {
-        Some(edge) => place.sibling(&edge.task)?,
+    let stacked = file
+        .stacked_on
+        .as_ref()
+        .and_then(|edge| place.sibling(&edge.task));
+    let parent = match stacked {
+        Some(parent) => parent,
         None => tree.task_by_id(file.work_ahead_parent.as_ref()?)?,
     };
     let state = derive::state(parent, tree);
