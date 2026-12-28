@@ -49,16 +49,32 @@ pub struct ApplicationMenu {
 
 impl ApplicationMenu {
     pub fn new(_: &mut Window, cx: &mut Context<Self>) -> Self {
-        let menus = cx.get_menus().unwrap_or_default();
         Self {
-            entries: menus
-                .into_iter()
-                .map(|menu| MenuEntry {
-                    menu,
-                    handle: PopoverMenuHandle::default(),
-                })
-                .collect(),
+            entries: Self::entries_for(cx.get_menus().unwrap_or_default(), &[]),
             pending_menu_open: None,
+        }
+    }
+
+    /// The entries of `menus`, keeping the handle of the entry of the same name in `previous`.
+    fn entries_for(menus: Vec<OwnedMenu>, previous: &[MenuEntry]) -> SmallVec<[MenuEntry; 8]> {
+        menus
+            .into_iter()
+            .map(|menu| {
+                let handle = previous
+                    .iter()
+                    .find(|entry| entry.menu.name == menu.name)
+                    .map(|entry| entry.handle.clone())
+                    .unwrap_or_default();
+                MenuEntry { menu, handle }
+            })
+            .collect()
+    }
+
+    /// Takes the menus the platform holds now. Linux notifies no window when the menus are set
+    /// again (the command palette filter or the keymap changed), so every render reads them.
+    fn refresh_entries(&mut self, cx: &App) {
+        if let Some(menus) = cx.get_menus() {
+            self.entries = Self::entries_for(menus, &self.entries);
         }
     }
 
@@ -108,7 +124,7 @@ impl ApplicationMenu {
             Some(focused) => window.is_action_available_in(action, focused),
             None => window.is_action_available(action, cx),
         };
-        in_focus_path || cx.is_action_available(action)
+        in_focus_path || cx.is_global_action_available(action)
     }
 
     /// An action entry, greyed out when its own flag says so or when nothing handles the action.
@@ -169,6 +185,13 @@ impl ApplicationMenu {
         })
     }
 
+    /// `entry`'s menu as the platform holds it when the popup opens.
+    fn current_menu(entry: &MenuEntry, cx: &App) -> OwnedMenu {
+        cx.get_menus()
+            .and_then(|menus| menus.into_iter().find(|menu| menu.name == entry.menu.name))
+            .unwrap_or_else(|| entry.menu.clone())
+    }
+
     fn render_application_menu(&self, entry: &MenuEntry) -> impl IntoElement {
         let handle = entry.handle.clone();
 
@@ -182,7 +205,8 @@ impl ApplicationMenu {
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
                     .menu(move |window, cx| {
-                        Self::build_menu_from_items(entry.menu.clone(), window, cx).into()
+                        Self::build_menu_from_items(Self::current_menu(&entry, cx), window, cx)
+                            .into()
                     })
                     .trigger_with_tooltip(
                         IconButton::new(
@@ -216,7 +240,8 @@ impl ApplicationMenu {
             .child(
                 PopoverMenu::new(format!("{}-menu-popover", menu_name))
                     .menu(move |window, cx| {
-                        Self::build_menu_from_items(entry.menu.clone(), window, cx).into()
+                        Self::build_menu_from_items(Self::current_menu(&entry, cx), window, cx)
+                            .into()
                     })
                     .trigger(
                         Button::new(
@@ -302,6 +327,7 @@ pub(crate) fn show_menus(cx: &mut App) -> bool {
 
 impl Render for ApplicationMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.refresh_entries(cx);
         let all_menus_shown = self.all_menus_shown(cx);
 
         if let Some(pending_menu_open) = self.pending_menu_open.take()
@@ -454,5 +480,95 @@ mod tests {
             entry_state(cx, &bare, Box::new(Unhandled), false),
             (true, true)
         );
+    }
+
+    /// The settings and theme a render of the bar reads.
+    fn init_render(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let settings_store = settings::SettingsStore::test(cx);
+            cx.set_global(settings_store);
+            theme_settings::init(theme::LoadThemes::JustBase, cx);
+        });
+    }
+
+    fn bar(entries: &[(&'static str, &[&'static str])]) -> Vec<gpui::Menu> {
+        entries
+            .iter()
+            .map(|(name, labels)| gpui::Menu {
+                name: (*name).into(),
+                items: labels
+                    .iter()
+                    .map(|label| gpui::MenuItem::action(*label, Handled))
+                    .collect(),
+                disabled: false,
+            })
+            .collect()
+    }
+
+    fn entry_names(menu: &Entity<ApplicationMenu>, cx: &mut VisualTestContext) -> Vec<String> {
+        menu.read_with(cx, |menu, _| {
+            menu.entries
+                .iter()
+                .map(|entry| entry.menu.name.to_string())
+                .collect()
+        })
+    }
+
+    fn popup_labels(
+        menu: &Entity<ApplicationMenu>,
+        name: &str,
+        cx: &mut VisualTestContext,
+    ) -> Vec<String> {
+        let entry = menu.read_with(cx, |menu, _| {
+            menu.entries
+                .iter()
+                .find(|entry| entry.menu.name == name)
+                .cloned()
+                .expect("the menu is in the bar")
+        });
+        let popup = cx.update(|window, cx| {
+            let menu = ApplicationMenu::current_menu(&entry, cx);
+            ApplicationMenu::build_menu_from_items(menu, window, cx)
+        });
+        popup.read_with(cx, |popup, _| {
+            popup
+                .entry_labels()
+                .into_iter()
+                .map(|label| label.to_string())
+                .collect()
+        })
+    }
+
+    #[gpui::test]
+    fn a_window_opened_before_the_menus_changed_lists_the_new_menus(cx: &mut TestAppContext) {
+        init_render(cx);
+        cx.update(|cx| cx.set_menus(bar(&[("File", &["Open", "Save"]), ("Edit", &["Undo"])])));
+        let (menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        assert_eq!(entry_names(&menu, cx), ["File", "Edit"]);
+        assert_eq!(popup_labels(&menu, "File", cx), ["Open", "Save"]);
+
+        // A namespace is hidden: Edit is gone and File lost an entry.
+        cx.update(|_, cx| cx.set_menus(bar(&[("File", &["Open"])])));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(entry_names(&menu, cx), ["File"]);
+        assert_eq!(popup_labels(&menu, "File", cx), ["Open"]);
+
+        // Shown again: both menus are back.
+        cx.update(|_, cx| cx.set_menus(bar(&[("File", &["Open", "Save"]), ("Edit", &["Undo"])])));
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        assert_eq!(entry_names(&menu, cx), ["File", "Edit"]);
+        assert_eq!(popup_labels(&menu, "File", cx), ["Open", "Save"]);
+    }
+
+    #[gpui::test]
+    fn a_popup_built_from_a_stale_entry_reads_the_current_menu(cx: &mut TestAppContext) {
+        init_render(cx);
+        cx.update(|cx| cx.set_menus(bar(&[("File", &["Open", "Save"])])));
+        let (menu, cx) = cx.add_window_view(|window, cx| ApplicationMenu::new(window, cx));
+        // The entries are not refreshed: only the popup reads the menus again.
+        cx.update(|_, cx| cx.set_menus(bar(&[("File", &["Save"])])));
+        assert_eq!(popup_labels(&menu, "File", cx), ["Save"]);
     }
 }

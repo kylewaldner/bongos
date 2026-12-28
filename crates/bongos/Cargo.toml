@@ -288,7 +288,6 @@ bongos_settings_model.workspace = true
 bongos_shell_env = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui"] }
 command_palette = { workspace = true, features = ["test-support"] }
-command_palette_hooks.workspace = true
 dap = { workspace = true, features = ["test-support"] }
 dap_adapters = { workspace = true, features = ["test-support"] }
 editor = { workspace = true, features = ["test-support"] }

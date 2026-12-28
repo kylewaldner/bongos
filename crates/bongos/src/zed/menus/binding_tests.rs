@@ -9,16 +9,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action, App, Global, Keymap, Menu, MenuItem, TestAppContext, actions};
+use gpui::{Action, App, Global, Keymap, Menu, MenuItem, TestAppContext};
 use settings::BaseKeymap;
 use workspace::AppState;
 
 use super::{Entry, MenuSpec, build_filtered};
 use crate::zed::keybinding_profile_tests::{keys_of, load_profile};
 use crate::zed::tests::init_keymap_test;
-
-actions!(menu_binding_hidden, [HiddenOne, HiddenTwo]);
-actions!(menu_binding_kept, [Kept]);
 
 /// One action entry of a bar that was set.
 #[derive(Clone, Debug, PartialEq)]
@@ -303,27 +300,27 @@ fn a_menu_emptied_by_the_filter_is_dropped_with_its_stray_separators() {
         MenuSpec::new(
             "Gone",
             vec![
-                Entry::action("One", HiddenOne),
+                Entry::action("One", bongos_isearch::actions::Forward),
                 Entry::Separator,
                 Entry::Submenu(MenuSpec::new(
                     "Inner",
-                    vec![Entry::action("Two", HiddenTwo)],
+                    vec![Entry::action("Two", bongos_isearch::actions::Backward)],
                 )),
             ],
         ),
         MenuSpec::new(
             "Stays",
             vec![
-                Entry::action("One", HiddenOne),
+                Entry::action("One", bongos_isearch::actions::Forward),
                 Entry::Separator,
-                Entry::action("Three", Kept),
+                Entry::action("Three", editor::actions::Undo),
                 Entry::Separator,
-                Entry::action("Two", HiddenTwo),
+                Entry::action("Two", bongos_isearch::actions::Backward),
             ],
         ),
     ];
     let mut filter = CommandPaletteFilter::default();
-    filter.hide_namespace("menu_binding_hidden");
+    filter.hide_namespace("isearch");
     let menus = build_filtered(specs, Some(&filter));
     assert_eq!(menus.len(), 1);
     assert_eq!(menus[0].name.as_ref(), "Stays");
