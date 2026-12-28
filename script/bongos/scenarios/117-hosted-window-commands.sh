@@ -119,7 +119,6 @@ sys.stdout.write(body if isinstance(body, str) else "")
 ' <<<"$text"
 }
 
-# task_facts <id>: the task's record as one line: owner (owned or released), kept state, the note's
 # --- The project ---------------------------------------------------------------------------------
 
 build_seed() {
@@ -323,17 +322,6 @@ JSON
 
 # --- The runners ---------------------------------------------------------------------------------
 
-# runner <home> <run id> <command...>: runs a bongos-headless command as a hosted runner would, with
-# a home of its own and the secrets the job holds in its environment.
-runner() {
-  local home=$1 run_id=$2
-  shift 2
-  env -u DISPLAY -u WAYLAND_DISPLAY -u XDG_RUNTIME_DIR HOME="$home" \
-    BONGOS_ENGINE_ID="$ENGINE_ID" BONGOS_RUNNER_LABEL="$LABEL" \
-    BONGOS_HOSTED_RUN_ID="$run_id" BONGOS_HOSTED_RUN_ATTEMPT=1 BONGOS_HOSTED_RUN_URL="https://example.invalid/runs/$run_id" \
-    CODE_TOKEN="$CODE_TOKEN_VALUE" HOST_TOKEN="$HOST_TOKEN_VALUE" PROJECT_TOKEN="$PROJECT_TOKEN_VALUE" "$@"
-}
-
 # hosts_gone <checkout>: no engine host runs for that checkout.
 hosts_gone() {
   local real pid
@@ -346,8 +334,6 @@ hosts_gone() {
   return 0
 }
 
-# job <home> <run id> <checkout>: one `github job` on a fresh clone; the log goes to
-# $RUN/job-117-<run id>.out and .err. The job must give back at its end and its host must be gone.
 # ---------------------------------------------------------------------------------------------
 step "setup: a project with one hosted kind, handed over to github by keys"
 mkdir -p "$RUN/config-backup"
@@ -461,11 +447,12 @@ tree = "abc"
 cancels = 0'
 # A clone has no state of its own to read: an engine host of it (which a hosted kind's lanes do not
 # make work for) answers `status`, and the words that write go through it.
-# The host starts before the dispatcher run does, which a restoring project refuses: the exit is not
-# the point, the host is.
+# A read word of a checkout reads its running engine, and a fresh clone has none: `lanes start`
+# starts one (its lanes may still be restoring, which it reports with exit 1, as in scenarios 105
+# and 107); the host it leaves is what `github status` reads, so status is polled until it answers.
 cli lanes start
-say "smoke: lanes start exited $CODE_117: $(story)"
-status
+status_answers() { cli github status; [ "$CODE_117" = 0 ]; }
+poll 90 "github status to answer from the checkout's engine host" status_answers || fail "github status never answered: $(story)"
 expect_line "held"
 expect_line "    $TASK_ONE: class runner-lost, attempts 3"
 expect_line "may be released"
@@ -537,19 +524,20 @@ say "smoke: status --json keeps its old keys and has held, released, pause and p
 stop_hosts
 
 # ---------------------------------------------------------------------------------------------
-step "keys: the Emacs keymaps bind release, clear pause and the status buffer's enter"
+step "keys: the keymaps bind release, clear pause and the status buffer's enter"
 for platform in linux macos; do
   KEYMAP="$BONGOS_ROOT/assets/keymaps/$platform/emacs.json"
   [ -f "$KEYMAP" ] || fail "no keymap at $KEYMAP"
-  python3 -I - "$KEYMAP" <<'PY' || fail "$platform keymap does not bind the github window commands"
+  python3 -I - "$KEYMAP" "$BONGOS_ROOT/assets/keymaps/specific-overrides$([ "$platform" = macos ] && echo -macos).json" <<'PY' || fail "$platform keymaps do not bind the github window commands"
 import re, sys
 text = open(sys.argv[1]).read()
+overrides = open(sys.argv[2]).read()
 rows = dict(re.findall(r'"ctrl-c f G ([a-z])": "(github::[A-Za-z]+)"', text))
 assert rows.get("l") == "github::ReleaseTask", rows
 assert rows.get("p") == "github::ClearPause", rows
-assert '"enter": "github::ActOnStatusLine"' in text
+assert '"enter": "github::ActOnStatusLine"' in overrides
 assert "github::ShowEvidence" not in text
 PY
 done
-say "smoke: both Emacs keymaps bind C-c f G l and p and enter in the status buffer"
+say "smoke: both platforms bind C-c f G l and p (Emacs) and enter in the status buffer (every profile)"
 cp "$RUN/config-backup/settings-117.json" "$SETTINGS_FILE"
