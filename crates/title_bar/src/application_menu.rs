@@ -562,6 +562,90 @@ mod tests {
         assert_eq!(popup_labels(&menu, "File", cx), ["Open", "Save"]);
     }
 
+    /// Hosts the bar the way the title bar does: the navigation actions reach it from above.
+    struct Bar {
+        menu: Entity<ApplicationMenu>,
+    }
+
+    impl Render for Bar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let menu = self.menu.clone();
+            let left = self.menu.clone();
+            div()
+                .on_action(move |_: &ActivateMenuRight, window, cx| {
+                    menu.update(cx, |menu, cx| {
+                        menu.navigate_menus_in_direction(ActivateDirection::Right, window, cx)
+                    });
+                })
+                .on_action(move |_: &ActivateMenuLeft, window, cx| {
+                    left.update(cx, |menu, cx| {
+                        menu.navigate_menus_in_direction(ActivateDirection::Left, window, cx)
+                    });
+                })
+                .child(self.menu.clone())
+        }
+    }
+
+    /// Runs the frames a popup needs to be drawn and to take focus.
+    fn settle(cx: &mut VisualTestContext) {
+        let window = cx.windows()[0];
+        for _ in 0..3 {
+            cx.update(|window, _| window.refresh());
+            cx.test_window(window).simulate_frame();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn right_and_left_in_an_open_popup_move_to_the_adjacent_menu(cx: &mut TestAppContext) {
+        init_render(cx);
+        cx.update(|cx| {
+            cx.set_menus(bar(&[
+                ("File", &["Open"]),
+                ("Edit", &["Undo"]),
+                ("View", &["Zoom"]),
+            ]));
+            // The default keymap: the popup's own arrows rank above the bar's.
+            cx.bind_keys([
+                gpui::KeyBinding::new("right", menu::SelectChild, Some("menu")),
+                gpui::KeyBinding::new("left", menu::SelectParent, Some("menu")),
+                gpui::KeyBinding::new("right", ActivateMenuRight, Some("ApplicationMenu")),
+                gpui::KeyBinding::new("left", ActivateMenuLeft, Some("ApplicationMenu")),
+            ]);
+        });
+        let (bar_view, cx) = cx.add_window_view(|window, cx| {
+            let menu = cx.new(|cx| ApplicationMenu::new(window, cx));
+            Bar { menu }
+        });
+        let menu = bar_view.read_with(cx, |bar, _| bar.menu.clone());
+        let deployed = |cx: &mut VisualTestContext| -> Vec<bool> {
+            menu.read_with(cx, |menu, _| {
+                menu.entries
+                    .iter()
+                    .map(|entry| entry.handle.is_deployed())
+                    .collect()
+            })
+        };
+
+        cx.update(|window, _| window.activate_window());
+        let file = menu.read_with(cx, |menu, _| menu.entries[0].handle.clone());
+        cx.update(|window, cx| file.show(window, cx));
+        settle(cx);
+        assert_eq!(deployed(cx), [true, false, false]);
+
+        cx.simulate_keystrokes("right");
+        settle(cx);
+        assert_eq!(deployed(cx), [false, true, false]);
+
+        cx.simulate_keystrokes("left");
+        settle(cx);
+        assert_eq!(deployed(cx), [true, false, false]);
+
+        cx.simulate_keystrokes("left");
+        settle(cx);
+        assert_eq!(deployed(cx), [false, false, true]);
+    }
+
     #[gpui::test]
     fn a_popup_built_from_a_stale_entry_reads_the_current_menu(cx: &mut TestAppContext) {
         init_render(cx);
