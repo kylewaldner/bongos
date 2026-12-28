@@ -180,6 +180,49 @@ fn a_change_only_waiting_in_the_queue_can_be_abandoned() {
 }
 
 #[test]
+fn an_abandon_that_removes_the_working_copy_mid_step_ends_the_landing_abandoned() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let author = person();
+    let copy = new_copy(&repo, "amber-otter-0001", &author);
+    add_task(&copy, "alpha", "a1");
+    let old = main_commit(&repo);
+    let change_id = copy.change_id.clone();
+    let abandoned = Arc::new(Mutex::new(None));
+    {
+        let repo_in_probe = repo.clone();
+        let abandoned = abandoned.clone();
+        repo.set_probe(Arc::new(move |point, change| {
+            let repo = repo_in_probe.clone();
+            let abandoned = abandoned.clone();
+            let abandons = point == ProbePoint::BeforeCommit && change == change_id;
+            async move {
+                if abandons {
+                    // The abandon removes the working copy the landing's next git step runs in.
+                    *abandoned.lock() = Some(repo.abandon_now(&change, start()).await);
+                }
+                false
+            }
+            .boxed()
+        }));
+    }
+    let result = block_on(land_as(
+        &repo,
+        &copy.change_id,
+        request("alpha", &author),
+        start(),
+    ));
+    assert!(
+        matches!(*abandoned.lock(), Some(Ok(()))),
+        "{:?}",
+        abandoned.lock()
+    );
+    assert_eq!(result.unwrap(), LandingResult::Abandoned);
+    assert!(!copy.path.exists());
+    assert_eq!(main_commit(&repo), old);
+}
+
+#[test]
 fn edits_typed_while_the_checks_run_do_not_land_and_are_kept() {
     let root = TempDir::new().unwrap();
     let repo = fixture_project(&root);
