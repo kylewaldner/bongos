@@ -17,11 +17,13 @@ use super::build;
 use super::checks::{available_action_names, removed, unhandled};
 use crate::zed::tests::init_test;
 
-const WORK: [&str; 10] = [
+const WORK: [&str; 12] = [
     "Work=work::Show",
     "New Task=task::New",
     "Start Work=task::Start",
     "Task Details=task::ShowDetails",
+    "Projects=project::List",
+    "Open Project…=project::Open",
     "-",
     "Lanes=lanes::Show",
     "Start Lanes=lanes::Start",
@@ -53,6 +55,7 @@ async fn start(cx: &mut TestAppContext) -> (Arc<workspace::AppState>, Entity<Inb
     cx.update(|cx| {
         crate::zed::init(cx);
         bongos_emacs::init(cx);
+        bongos_project_view::init(cx);
         let fs: Arc<dyn fs::Fs> = Arc::new(fs::RealFs::new(None, cx.background_executor().clone()));
         bongos_inbox::init(InboxDirs::at(root), fs, cx);
     });

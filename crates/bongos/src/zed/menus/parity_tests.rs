@@ -288,7 +288,7 @@ fn the_linux_application_menu_has_neither_about_nor_quit(cx: &mut TestAppContext
 
 /// Registers what the app starts in `main` and the test app state does not, so that every entry
 /// of the six menus has a handler wherever one can be built.
-fn init_handlers(cx: &mut TestAppContext) {
+pub(super) fn init_handlers(cx: &mut TestAppContext) {
     cx.update(|cx| {
         crate::zed::init(cx);
         command_palette_hooks::init(cx);
@@ -314,6 +314,14 @@ fn init_handlers(cx: &mut TestAppContext) {
 async fn available_in_both_windows(cx: &mut TestAppContext) -> HashSet<String> {
     let app_state = init_test(cx);
     init_handlers(cx);
+    available_in_windows(&app_state, cx).await
+}
+
+/// `available_in_both_windows` for an app whose handlers are already registered.
+pub(super) async fn available_in_windows(
+    app_state: &std::sync::Arc<workspace::AppState>,
+    cx: &mut TestAppContext,
+) -> HashSet<String> {
     app_state
         .fs
         .as_fake()
