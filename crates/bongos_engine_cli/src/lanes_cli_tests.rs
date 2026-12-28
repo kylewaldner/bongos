@@ -759,6 +759,30 @@ fn a_host_log_of_one_huge_line_is_cut_on_a_char_boundary() {
 }
 
 #[test]
+fn a_secret_split_by_the_byte_cut_of_the_host_log_tail_is_still_masked() {
+    let directory = tempfile::tempdir().unwrap();
+    let log = directory.path().join("engine-host-abc.log");
+    let secret = "s3cr3t-value-77";
+    // The secret starts a few bytes before the cut, so a cut made first would keep its suffix.
+    let line = format!("{}{secret}{}", "a".repeat(10), "b".repeat(4090));
+    std::fs::write(&log, format!("{line}\n")).unwrap();
+    let mut fake = Fake::new();
+    fake.vars = Some(std::collections::BTreeMap::from([(
+        "GH_TOKEN".to_string(),
+        secret.to_string(),
+    )]));
+    fake.start = Err(StartFailure {
+        message: "the engine host exited (exit status: 1)".to_string(),
+        log,
+    });
+    let outcome = fake.run("lanes start");
+    assert_eq!(outcome.code, EXIT_HOST_START);
+    for fragment in ["s3cr3t", "value-77", "-77"] {
+        assert!(!outcome.stderr.contains(fragment), "{outcome:?}");
+    }
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn a_real_host_that_exits_at_start_has_its_reason_in_the_error() {
     use std::os::unix::fs::PermissionsExt as _;

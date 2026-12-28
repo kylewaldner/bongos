@@ -2188,18 +2188,19 @@ fn log_tail(log: &Path, env: &dyn Env) -> String {
     };
     let text = String::from_utf8_lossy(&bytes);
     let lines: Vec<&str> = text.lines().collect();
-    let tail = lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n");
-    let mut start = tail.len().saturating_sub(LOG_TAIL_BYTES);
-    while !tail.is_char_boundary(start) {
-        start += 1;
-    }
     let secrets: Vec<String> = hosted_setup_cli::SECRET_VARIABLES
         .iter()
         .filter_map(|name| env.var(name))
         .filter(|value| !value.is_empty())
         .collect();
     let scrub = bongos_hosted::scrub::Scrub::new(secrets, Vec::<String>::new(), None);
-    scrub.text(tail[start..].trim())
+    // Scrub before cutting, so a secret the byte cut would split is masked whole.
+    let tail = scrub.text(&lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n"));
+    let mut start = tail.len().saturating_sub(LOG_TAIL_BYTES);
+    while !tail.is_char_boundary(start) {
+        start += 1;
+    }
+    tail[start..].trim().to_string()
 }
 
 fn start_failed(failure: &StartFailure, env: &dyn Env) -> Outcome {
