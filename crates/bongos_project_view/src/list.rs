@@ -496,7 +496,7 @@ pub fn projects_list_of(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Projec
 
 /// What a pick in the `project: open` picker does with the slug picked, in the workspace that
 /// opened the picker.
-pub(crate) type OnPick = Rc<dyn Fn(&str, &Entity<Workspace>, &mut Window, &mut App)>;
+pub type OnPick = Rc<dyn Fn(&str, &Entity<Workspace>, &mut Window, &mut App)>;
 
 /// `project: open` and `project: focus`: a picker over the open projects by name.
 pub(crate) fn open_picker(
@@ -514,7 +514,7 @@ pub(crate) fn open_picker(
 }
 
 /// The `project: open` picker with `prompt`, running `on_pick` on the project picked.
-pub(crate) fn open_picker_then(
+pub fn open_picker_then(
     prompt: &'static str,
     on_pick: OnPick,
     workspace: &mut Workspace,
