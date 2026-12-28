@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::anyhow;
 use bongos_confine::safe_git::SafeGit;
@@ -23,7 +24,7 @@ use tempfile::TempDir;
 use crate::store::{put_work_ahead, read_work_ahead};
 use crate::test_support::writer;
 use crate::work_ahead_watch::{
-    ChildPlaces, ParentRef, ParentSource, Place, RunPhase, Sha, WorkAheadWatch,
+    ChildPlaces, LocalRefs, ParentRef, ParentSource, Place, RunPhase, Sha, WorkAheadWatch,
 };
 
 /// The injected clock: a pinned instant, in unix seconds.
@@ -97,11 +98,13 @@ impl ParentSource for Rc<FakeSource> {
     }
 }
 
-/// The child's place and the run on it, as the test sets them; the halts it was asked for.
+/// The child's place and the run on it, as the test sets them; the halts it was asked for, of
+/// which the first `refuse` fail.
 struct FakePlaces {
     place: Place,
     phase: RefCell<RunPhase>,
     halts: RefCell<Vec<(String, String)>>,
+    refuse: Cell<usize>,
 }
 
 impl ChildPlaces for Rc<FakePlaces> {
@@ -117,6 +120,10 @@ impl ChildPlaces for Rc<FakePlaces> {
         self.halts
             .borrow_mut()
             .push((run.to_string(), reason.to_string()));
+        if self.refuse.get() > 0 {
+            self.refuse.set(self.refuse.get() - 1);
+            return Err("the run is busy".to_string());
+        }
         Ok(())
     }
 }
@@ -293,6 +300,7 @@ fn harness(fixture: &Fixture, writer: Arc<StateWriter>, phase: RunPhase) -> Harn
         place: fixture.place(),
         phase: RefCell::new(phase),
         halts: RefCell::new(Vec::new()),
+        refuse: Cell::new(0),
     });
     let watch = WorkAheadWatch::new(
         writer,
@@ -439,6 +447,7 @@ fn resolve(fixture: &Fixture, tree: &Path, contents: &str) {
 /// A conflicted merge at a node boundary, then a node that resolves it with `contents` and ends.
 async fn conflict_then_node(
     contents: &str,
+    refuse: usize,
     cx: &mut TestAppContext,
 ) -> (Fixture, Harness, Arc<StateWriter>, TempDir, String) {
     let fixture = Fixture::new();
@@ -448,6 +457,7 @@ async fn conflict_then_node(
     let tip = conflicting(&fixture);
     let tree = fixture.run_tree("run-1");
     let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-1"));
+    harness.places.refuse.set(refuse);
 
     harness.source.answer(Ok(Some(tip.clone())));
     wake(&harness, cx).await;
@@ -476,7 +486,7 @@ async fn conflict_then_node(
 #[gpui::test]
 async fn conflict_resolved_keeping_parent_lines_lets_the_run_continue(cx: &mut TestAppContext) {
     let (fixture, harness, writer, _root, tip) =
-        conflict_then_node("a\nchild work\nparent fix\n", cx).await;
+        conflict_then_node("a\nchild work\nparent fix\n", 0, cx).await;
 
     assert!(harness.places.halts.borrow().is_empty());
     let after = stored(&writer);
@@ -487,7 +497,8 @@ async fn conflict_resolved_keeping_parent_lines_lets_the_run_continue(cx: &mut T
 
 #[gpui::test]
 async fn conflict_resolved_dropping_parent_lines_halts_the_run(cx: &mut TestAppContext) {
-    let (_fixture, harness, writer, _root, _tip) = conflict_then_node("a\nchild work\n", cx).await;
+    let (_fixture, harness, writer, _root, _tip) =
+        conflict_then_node("a\nchild work\n", 0, cx).await;
 
     assert_eq!(
         *harness.places.halts.borrow(),
@@ -505,6 +516,156 @@ async fn conflict_resolved_dropping_parent_lines_halts_the_run(cx: &mut TestAppC
     harness.source.answer(Ok(None));
     wake(&harness, cx).await;
     assert_eq!(harness.places.halts.borrow().len(), 1);
+}
+
+#[gpui::test]
+async fn conflict_dropped_again_after_resume_halts_again(cx: &mut TestAppContext) {
+    let (fixture, harness, _writer, _root, tip) =
+        conflict_then_node("a\nchild work\n", 0, cx).await;
+    assert_eq!(harness.places.halts.borrow().len(), 1);
+    let tree = fixture.root().join("tree-run-1");
+
+    // A person resumes the run; its next node ends with the parent's lines still dropped.
+    *harness.places.phase.borrow_mut() = RunPhase::MidNode {
+        run: "run-1".to_string(),
+        worktree: tree.clone(),
+        branch: "run-1".to_string(),
+        attempt_dir: None,
+        try_dir: fixture.root().join("try-3"),
+    };
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.halts.borrow().len(), 1);
+    *harness.places.phase.borrow_mut() = boundary(&tree, "run-1");
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+
+    let reason = "forward merge conflict unresolved: a.txt".to_string();
+    assert_eq!(
+        *harness.places.halts.borrow(),
+        vec![
+            ("run-1".to_string(), reason.clone()),
+            ("run-1".to_string(), reason)
+        ]
+    );
+}
+
+#[gpui::test]
+async fn failed_halt_is_tried_again_at_the_next_wake(cx: &mut TestAppContext) {
+    let (_fixture, harness, _writer, _root, tip) =
+        conflict_then_node("a\nchild work\n", 1, cx).await;
+    // The first halt was refused.
+    assert_eq!(harness.places.halts.borrow().len(), 1);
+
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.halts.borrow().len(), 2);
+
+    // Made: a later wake halts nothing more.
+    harness.source.answer(Ok(Some(tip)));
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.halts.borrow().len(), 2);
+}
+
+#[gpui::test]
+async fn boundary_conflict_notice_reaches_the_next_node(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(Some("run-1")));
+    let tip = conflicting(&fixture);
+    let tree = fixture.run_tree("run-1");
+    let attempt = fixture.root().join("run").join("attempts").join("1");
+    std::fs::create_dir_all(&attempt).unwrap();
+    std::fs::write(attempt.join("events.jsonl"), "").unwrap();
+    let harness = harness(
+        &fixture,
+        writer.clone(),
+        RunPhase::Boundary {
+            run: "run-1".to_string(),
+            worktree: tree.clone(),
+            branch: "run-1".to_string(),
+            attempt_dir: Some(attempt.clone()),
+        },
+    );
+
+    // Merged between nodes: the conflict stays in the tree, its notice in the attempt.
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+    let boundary_notices = attempt.join("work-ahead").join("notices");
+    assert!(boundary_notices.join("1.json").is_file());
+
+    // The next node starts: its try gets the notice, which its hook tells the agent.
+    let try_dir = attempt.join("nodes").join("build").join("2-1");
+    std::fs::create_dir_all(&try_dir).unwrap();
+    *harness.places.phase.borrow_mut() = RunPhase::MidNode {
+        run: "run-1".to_string(),
+        worktree: tree.clone(),
+        branch: "run-1".to_string(),
+        attempt_dir: Some(attempt.clone()),
+        try_dir: try_dir.clone(),
+    };
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+    assert!(try_dir.join("notices").join("1.json").is_file());
+    assert!(boundary_notices.join("1.delivered").is_file());
+    let (output, told) = work_ahead_hook::answer(
+        &try_dir,
+        r#"{"hook_event_name":"PreToolUse"}"#,
+        NOW + 1,
+        30,
+        &fixture.safe_git(),
+    );
+    assert!(
+        output.stdout.contains("Conflicted paths: a.txt"),
+        "{}",
+        output.stdout
+    );
+    assert_eq!(told, vec![1]);
+
+    // Handed over once.
+    harness.source.answer(Ok(Some(tip)));
+    wake(&harness, cx).await;
+    assert!(!try_dir.join("notices").join("2.json").exists());
+    let events: Vec<Event> = std::fs::read_to_string(attempt.join("events.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert!(
+        matches!(
+            &events[..],
+            [
+                Event::ForwardMerged { conflicts, .. },
+                Event::WorkAheadNotice { n: 1, .. },
+            ] if conflicts == &["a.txt".to_string()]
+        ),
+        "{events:?}"
+    );
+}
+
+#[gpui::test]
+async fn local_refs_read_a_branch_tip(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = Fixture::new();
+    let source = LocalRefs::new(fixture.safe_git(), None, Duration::from_secs(60));
+    let parent = |repository: PathBuf, branch: &str| ParentRef {
+        task: TaskId::new("P"),
+        repository,
+        branch: branch.to_string(),
+    };
+    let expected = fixture.git(&fixture.repo, &["rev-parse", "parent"]);
+
+    let present = cx.update(|cx| source.tip(&parent(fixture.repo.clone(), "parent"), cx));
+    assert_eq!(present.await.unwrap(), Some(expected));
+
+    let missing = cx.update(|cx| source.tip(&parent(fixture.repo.clone(), "gone"), cx));
+    assert_eq!(missing.await.unwrap(), None);
+
+    let elsewhere = TempDir::new().unwrap();
+    let not_a_checkout =
+        cx.update(|cx| source.tip(&parent(elsewhere.path().to_path_buf(), "parent"), cx));
+    assert!(not_a_checkout.await.is_err());
 }
 
 #[gpui::test]
