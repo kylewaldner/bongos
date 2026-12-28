@@ -462,6 +462,8 @@ pub(crate) fn pull_request_key(change_id: &str) -> String {
 /// Where a test stops or interferes with a landing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ProbePoint {
+    /// Step 1, before what is uncommitted in the working copy is committed.
+    BeforeCommit,
     InQueue,
     BeforeStateTransaction,
     AfterStateTransaction,
@@ -826,6 +828,15 @@ impl ProjectRepo {
         let result =
             Box::pin(self.land_steps(change_id, &request, grant, now, &mut running_elsewhere))
                 .await;
+        // An abandon that came while a step ran in the working copy removed it under that step
+        // (only the lock's holder cannot be abandoned): the git call's failure is the abandon.
+        let result = match result {
+            Err(error) if !running_elsewhere && self.is_abandoned(change_id).unwrap_or(false) => {
+                log::info!("landing {change_id} ended by its abandon: {error:#}");
+                Ok(LandingResult::Abandoned)
+            }
+            result => result,
+        };
         // A call that found the change already landing reports nothing, not even its own error:
         // the running landing reports its end.
         if !running_elsewhere && let Some(event) = event_for(&result) {
@@ -968,6 +979,9 @@ impl ProjectRepo {
         } else {
             subject
         };
+        if self.probe(ProbePoint::BeforeCommit, change_id).await {
+            bail!(SIMULATED_CRASH);
+        }
         self.git.commit_if_dirty(&path, &subject, &identity).await?;
         if request.mode == LandMode::Land
             && let Some(grant) = grant.take()
