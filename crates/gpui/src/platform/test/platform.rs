@@ -37,6 +37,7 @@ pub(crate) struct TestPlatform {
     pub text_system: Arc<dyn PlatformTextSystem>,
     pub expect_restart: RefCell<Option<oneshot::Sender<Option<PathBuf>>>>,
     headless_renderer_factory: Option<Box<dyn Fn() -> Option<Box<dyn PlatformHeadlessRenderer>>>>,
+    menus: RefCell<Vec<crate::OwnedMenu>>,
     weak: Weak<Self>,
 }
 
@@ -145,6 +146,7 @@ impl TestPlatform {
             opened_url: Default::default(),
             text_system,
             headless_renderer_factory,
+            menus: RefCell::new(Vec::new()),
         })
     }
 
@@ -423,7 +425,13 @@ impl Platform for TestPlatform {
         unimplemented!()
     }
 
-    fn set_menus(&self, _menus: Vec<crate::Menu>, _keymap: &Keymap) {}
+    fn set_menus(&self, menus: Vec<crate::Menu>, _keymap: &Keymap) {
+        *self.menus.borrow_mut() = menus.into_iter().map(|menu| menu.owned()).collect();
+    }
+
+    fn get_menus(&self) -> Option<Vec<crate::OwnedMenu>> {
+        Some(self.menus.borrow().clone())
+    }
     fn set_dock_menu(&self, _menu: Vec<crate::MenuItem>, _keymap: &Keymap) {}
 
     fn add_recent_document(&self, _paths: &Path) {}
