@@ -9,7 +9,7 @@ use std::rc::Rc;
 
 use anyhow::Result;
 use bongos_buffers_core::live::{self, LiveBuffers};
-use bongos_project_repo::is_within;
+use bongos_project_repo::resolve_path;
 use gpui::{App, Entity, EntityId, Global, Task, WindowHandle};
 use project::Project;
 use util::ResultExt as _;
@@ -31,9 +31,10 @@ pub fn set_project_closed(cx: &mut App, hook: ProjectClosedHook) {
     cx.set_global(GlobalProjectClosed(hook));
 }
 
-/// Whether `path` is one of `roots` or inside one.
+/// Whether `path` is one of `roots` or inside one, compared in canonical form as
+/// `bongos_project_repo::is_within` does; `roots` are resolved already ([`close_paths`]).
 fn under(path: &Path, roots: &[PathBuf]) -> bool {
-    roots.iter().any(|root| is_within(path, root))
+    resolve_path(path).is_ok_and(|path| roots.iter().any(|root| path.starts_with(root)))
 }
 
 /// Takes the project `id`, whose folders are `paths`, out of this window ([`close_paths`]), then
@@ -51,7 +52,11 @@ pub fn close_project_here(id: String, paths: Vec<PathBuf>, cx: &mut App) -> Task
 /// item whose file is under one and every buffer that holds such a file, and every worktree
 /// rooted under one. Another project's focus and items stay as they are.
 pub fn close_paths(paths: Vec<PathBuf>, cx: &mut App) -> Task<Result<()>> {
-    let paths: Rc<[PathBuf]> = paths.into();
+    // Resolved once here; a root that cannot be resolved holds nothing.
+    let paths: Rc<[PathBuf]> = paths
+        .iter()
+        .filter_map(|path| resolve_path(path).ok())
+        .collect();
     clear_focus_under(&paths, cx);
     close_project_views_under(&paths, cx);
     let mut closing = Vec::new();

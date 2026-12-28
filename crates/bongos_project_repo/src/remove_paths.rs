@@ -151,9 +151,10 @@ pub fn is_within(path: &Path, root: &Path) -> bool {
 }
 
 /// The canonical form of `path`: when it does not exist, the canonical form of its deepest
-/// existing ancestor with the rest appended.
+/// existing ancestor with the rest appended. [`is_within`] compares these, so a caller judging
+/// many paths against the same roots can resolve the roots once.
 /// An error other than a missing path is returned, since the path then cannot be judged.
-fn resolve(path: &Path) -> io::Result<PathBuf> {
+pub fn resolve(path: &Path) -> io::Result<PathBuf> {
     let mut rest = Vec::new();
     let mut current = path;
     loop {
