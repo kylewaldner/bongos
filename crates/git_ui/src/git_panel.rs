@@ -10,7 +10,7 @@ use crate::{branch_picker, picker_prompt, render_remote_button};
 use crate::{
     git_panel_settings::GitPanelSettings, git_status_icon, repository_selector::RepositorySelector,
 };
-use agent_settings::{AgentSettings, UserAgentsMd};
+use ai_settings::{AiSettings, UserAgentsMd};
 use anyhow::Context as _;
 use askpass::AskPassDelegate;
 use collections::{BTreeMap, HashMap, HashSet};
@@ -58,7 +58,6 @@ use project::{
     },
     project_settings::{GitPathStyle, ProjectSettings},
 };
-use prompt_store::RULES_FILE_NAMES;
 use proto::RpcError;
 use serde::{Deserialize, Serialize};
 use settings::{
@@ -315,6 +314,19 @@ fn git_panel_view_options_menu(
             })
     })
 }
+
+/// Project rules files the commit message prompt looks for, in lookup order.
+const RULES_FILE_NAMES: &[&str] = &[
+    ".rules",
+    ".cursorrules",
+    ".windsurfrules",
+    ".clinerules",
+    ".github/copilot-instructions.md",
+    "AGENT.md",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+];
 
 const GIT_PANEL_KEY: &str = "GitPanel";
 
@@ -910,9 +922,9 @@ impl GitPanel {
 
             let scroll_handle = UniformListScrollHandle::new();
 
-            let mut was_ai_enabled = AgentSettings::get_global(cx).enabled(cx);
+            let mut was_ai_enabled = AiSettings::get_global(cx).enabled(cx);
             let _settings_subscription = cx.observe_global::<SettingsStore>(move |_, cx| {
-                let is_ai_enabled = AgentSettings::get_global(cx).enabled(cx);
+                let is_ai_enabled = AiSettings::get_global(cx).enabled(cx);
                 if was_ai_enabled != is_ai_enabled {
                     was_ai_enabled = is_ai_enabled;
                     cx.notify();
@@ -929,7 +941,6 @@ impl GitPanel {
                 | LanguageModelEvent::ProvidersChanged => {
                     cx.notify();
                 }
-                _ => {}
             })
             .detach();
 
@@ -2849,6 +2860,18 @@ impl GitPanel {
         }
     }
 
+    /// The commit message instructions from the settings.
+    fn commit_message_instructions(cx: &App) -> Option<String> {
+        AiSettings::get_global(cx)
+            .commit_message_instructions
+            .clone()
+    }
+
+    /// The trimmed text of the user-global `AGENTS.md`, if it was loaded.
+    fn user_agents_md_content(cx: &App) -> Option<SharedString> {
+        UserAgentsMd::global(cx).and_then(|user_agents_md| user_agents_md.content().cloned())
+    }
+
     fn build_commit_message_prompt(
         prompt: &str,
         user_agents_md: Option<&str>,
@@ -2894,7 +2917,7 @@ impl GitPanel {
 
     /// Generates a commit message using an LLM.
     pub fn generate_commit_message(&mut self, cx: &mut Context<Self>) {
-        if !self.can_commit() || !AgentSettings::get_global(cx).enabled(cx) {
+        if !self.can_commit() || !AiSettings::get_global(cx).enabled(cx) {
             return;
         }
 
@@ -2918,10 +2941,8 @@ impl GitPanel {
             }
         });
 
-        let temperature = AgentSettings::temperature_for_model(&model, cx);
-        let instructions = AgentSettings::get_global(cx)
-            .commit_message_instructions
-            .clone();
+        let temperature = AiSettings::temperature_for_model(&model, cx);
+        let instructions = Self::commit_message_instructions(cx);
         let project = self.project.clone();
         let repo_work_dir = repo.read(cx).work_directory_abs_path.clone();
 
@@ -2960,10 +2981,7 @@ impl GitPanel {
 
                 let rules_content =
                     Self::load_project_rules(&project, &repo_work_dir, &mut cx).await;
-                let user_agents_md = cx.update(|cx| {
-                    UserAgentsMd::global(cx)
-                        .and_then(|user_agents_md| user_agents_md.content().cloned())
-                });
+                let user_agents_md = cx.update(|cx| Self::user_agents_md_content(cx));
 
                 let prompt = include_str!("../src/commit_message_prompt.txt");
 
@@ -4448,7 +4466,7 @@ impl GitPanel {
         &self,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
-        if !agent_settings::AgentSettings::get_global(cx).enabled(cx) {
+        if !ai_settings::AiSettings::get_global(cx).enabled(cx) {
             return None;
         }
 
@@ -7663,6 +7681,24 @@ pub(crate) fn commit_title_exceeds_limit(title: &str, max_length: usize) -> bool
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn rules_file_names_keep_their_order() {
+        assert_eq!(
+            super::RULES_FILE_NAMES,
+            &[
+                ".rules",
+                ".cursorrules",
+                ".windsurfrules",
+                ".clinerules",
+                ".github/copilot-instructions.md",
+                "AGENT.md",
+                "AGENTS.md",
+                "CLAUDE.md",
+                "GEMINI.md",
+            ]
+        );
+    }
+
     use git::{
         repository::repo_path,
         status::{StatusCode, UnmergedStatus, UnmergedStatusCode},
@@ -9385,6 +9421,57 @@ mod tests {
         );
 
         assert!(!prompt.contains("<commit_message_instructions>"));
+    }
+
+    #[gpui::test]
+    async fn test_commit_message_request_uses_instructions_and_user_agents_md(
+        cx: &mut TestAppContext,
+    ) {
+        init_test(cx);
+
+        let fs = FakeFs::new(cx.background_executor.clone());
+        fs.create_dir(paths::agents_file().parent().unwrap())
+            .await
+            .unwrap();
+        fs.insert_file(
+            paths::agents_file(),
+            b"  Sign off with a haiku.  \n".to_vec(),
+        )
+        .await;
+        cx.update(|cx| {
+            ai_settings::init_user_agents_md(fs.clone(), cx, |_, _| {});
+            SettingsStore::update_global(cx, |store, cx| {
+                store
+                    .set_user_settings(
+                        r#"{ "agent": { "commit_message_instructions": "Use the imperative mood." } }"#,
+                        cx,
+                    )
+                    .unwrap();
+            });
+        });
+        cx.run_until_parked();
+
+        let (instructions, user_agents_md) = cx.update(|cx| {
+            (
+                GitPanel::commit_message_instructions(cx),
+                GitPanel::user_agents_md_content(cx),
+            )
+        });
+        assert_eq!(instructions.as_deref(), Some("Use the imperative mood."));
+        assert_eq!(user_agents_md.as_deref(), Some("Sign off with a haiku."));
+
+        let prompt = GitPanel::build_commit_message_prompt(
+            "Write a commit message.",
+            user_agents_md.as_deref(),
+            None,
+            instructions.as_deref(),
+            "",
+            "diff --git a/file b/file",
+        );
+        assert!(prompt.contains("<rules>\nSign off with a haiku.\n</rules>"));
+        assert!(prompt.contains(
+            "<commit_message_instructions>\nUse the imperative mood.\n</commit_message_instructions>"
+        ));
     }
 
     #[gpui::test]

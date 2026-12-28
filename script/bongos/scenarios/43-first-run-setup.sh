@@ -8,8 +8,7 @@
 #      records the repository and opens the Work panel. Screenshots are taken only while no text
 #      field has focus (a blinking cursor would make them differ): setup-keymap.png,
 #      setup-prompt.png, setup-repos.png, setup-summary.png and work-panel.png.
-#   2. The start-up requests go only to the agent registry CDN (cdn.agentclientprotocol.com) and
-#      127.0.0.1/localhost; the flow itself, from a settled start to Finish, adds no proxy line, and
+#   2. The start-up requests go only to 127.0.0.1/localhost; the flow itself, from a settled start to Finish, adds no proxy line, and
 #      the app log has no `bongos_net: blocked` line. No manifest is fetched without a .kt file.
 #   3. settings.json names the fixture repository by its canonical path.
 #   4. A second start with the seeded settings logs that no flow opened (and the first start's one
@@ -158,14 +157,14 @@ shot work-panel
 frame_has_ui work-panel || fail "work-panel.png is blank"
 
 # The flow itself makes no request: no proxy line appeared between the settled start and Finish. The
-# start-up requests before that go only to the agent registry CDN and the local host, and no
+# start-up requests before that go only to the local host, and no
 # manifest is fetched, since no .kt file was opened.
 wait_proxy_quiet
 [ "$(proxy_lines)" = "$proxy_settled" ] || fail "the first-run flow made a request: $(tail -n +$((proxy_settled + 1)) "$RUN/proxy.log")"
 startup_hosts=$(head -n "$proxy_settled" "$RUN/proxy.log" | tail -n +$((proxy_before + 1)) | awk '{print $2}' | sort -u)
 for host in $startup_hosts; do
   case "$host" in
-    cdn.agentclientprotocol.com | 127.0.0.1 | localhost | 127.0.0.1:* | localhost:*) ;;
+    127.0.0.1 | localhost | 127.0.0.1:* | localhost:*) ;;
     *) fail "the first start reached the host $host" ;;
   esac
 done

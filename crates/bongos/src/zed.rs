@@ -87,6 +87,8 @@ pub(crate) mod move_to_applications;
 mod navigation_keymap_tests;
 #[cfg(test)]
 mod notes_keymap_tests;
+#[cfg(test)]
+mod old_profile_tests;
 mod open_listener;
 #[cfg(test)]
 mod project_profile_keymap_tests;
@@ -151,7 +153,7 @@ mod workflow_keymap_tests;
 #[cfg(test)]
 mod workflow_tests;
 
-use agent_settings::{UserAgentsMdState, init_user_agents_md};
+use ai_settings::{UserAgentsMdState, init_user_agents_md};
 use anyhow::Context as _;
 pub use app_menus::*;
 use assets::Assets;
@@ -1232,14 +1234,10 @@ fn register_actions(
                     update_settings_file(fs.clone(), cx, move |settings, _| {
                         settings.theme.ui_font_size = None;
                         settings.theme.buffer_font_size = None;
-                        settings.theme.agent_ui_font_size = None;
-                        settings.theme.agent_buffer_font_size = None;
                     });
                 } else {
                     theme_settings::reset_ui_font_size(cx);
                     theme_settings::reset_buffer_font_size(cx);
-                    theme_settings::reset_agent_ui_font_size(cx);
-                    theme_settings::reset_agent_buffer_font_size(cx);
                 }
             }
         })
@@ -2164,7 +2162,7 @@ fn init_cursor_hide_mode(cx: &mut App) {
 /// Starts watching `~/.config/zed/AGENTS.md` (or the platform equivalent) and
 /// surfaces any read errors using the same notification UI as settings errors.
 ///
-/// The file itself is loaded into [`agent_settings::UserAgentsMd`] for inclusion
+/// The file itself is loaded into [`ai_settings::UserAgentsMd`] for inclusion
 /// in prompts.
 pub fn watch_user_agents_md(fs: Arc<dyn fs::Fs>, cx: &mut App) {
     struct UserAgentsMdParseError;
@@ -3775,6 +3773,14 @@ pub(crate) mod tests {
                 );
                 let placed = status_bar.placed_slots();
                 assert!(placed.windows(2).all(|pair| pair[0] <= pair[1]));
+                // A slot holds one item, so the bar holding exactly the listed slots means it holds
+                // exactly the listed item types: no agent, thread or sidebar item is left.
+                #[cfg_attr(not(unix), allow(unused_mut))]
+                let mut listed: Vec<StatusSlot> = expected.iter().map(|(_, slot)| *slot).collect();
+                #[cfg(unix)]
+                listed.push(StatusSlot::Mcp);
+                listed.sort();
+                assert_eq!(placed, listed);
             })
             .unwrap();
     }
@@ -5838,12 +5844,8 @@ pub(crate) mod tests {
             let expected_namespaces = vec![
                 "action",
                 "activity_indicator",
-                "agent",
-                "agents_sidebar",
                 "app_menu",
                 "artifact",
-                "assistant",
-                "assistant2",
                 "attach",
                 "avy",
                 "branch_picker",
@@ -5859,7 +5861,6 @@ pub(crate) mod tests {
                 "cli",
                 "command_palette",
                 "console",
-                "context_server",
                 "copilot",
                 "csv",
                 "cursor",
@@ -5948,7 +5949,6 @@ pub(crate) mod tests {
                 "settings_profile_selector",
                 "setup",
                 "shell_environment",
-                "skill_creator",
                 "slack",
                 "snippets",
                 "stash_picker",
@@ -6269,18 +6269,6 @@ pub(crate) mod tests {
             image_viewer::init(cx);
             language_model::init(cx);
             language_models::init(app_state.client.clone(), cx);
-            project::AgentRegistryStore::init_global(
-                cx,
-                app_state.fs.clone(),
-                app_state.client.http_client(),
-            );
-            agent_ui::init(
-                app_state.fs.clone(),
-                app_state.languages.clone(),
-                true,
-                false,
-                cx,
-            );
 
             tasks_ui::init(cx);
             project::debugger::breakpoint_store::BreakpointStore::init(

@@ -37,10 +37,7 @@ visual-tests = [
     "terminal_view/test-support",
     "image_viewer/test-support",
     "clock/test-support",
-    "acp_thread/test-support",
-    "agent_ui/test-support",
     "db/test-support",
-    "agent/test-support",
     "language_model/test-support",
     "fs/test-support",
     "recent_projects/test-support",
@@ -58,11 +55,7 @@ required-features = ["visual-tests"]
 
 [dependencies]
 activity_indicator.workspace = true
-agent.workspace = true
-agent-client-protocol.workspace = true
-agent_settings.workspace = true
-agent_skills.workspace = true
-agent_ui = { workspace = true, features = ["audio"] }
+ai_settings.workspace = true
 anyhow.workspace = true
 askpass.workspace = true
 assets.workspace = true
@@ -106,13 +99,11 @@ go_to_line.workspace = true
 system_specs.workspace = true
 gpui = { workspace = true, features = ["input-latency-histogram"] }
 gpui_platform = {workspace = true, features=["font-kit", "wayland", "x11", "keyring"]}
-hdrhistogram.workspace = true
 image = { workspace = true, optional = true }
 itertools.workspace = true
 semver.workspace = true
 tempfile = { workspace = true, optional = true }
 clock = { workspace = true, optional = true }
-acp_thread.workspace = true
 gpui_tokio.workspace = true
 rayon.workspace = true
 
@@ -150,8 +141,6 @@ profiling.workspace = true
 project.workspace = true
 project_panel.workspace = true
 project_symbols.workspace = true
-prompt_store.workspace = true
-proto.workspace = true
 recent_projects.workspace = true
 bongos_app.workspace = true
 bongos_avy.workspace = true
@@ -225,7 +214,6 @@ bongos_work.workspace = true
 bongos_workflow.workspace = true
 bongos_workflow_ui.workspace = true
 release_channel.workspace = true
-reqwest.workspace = true
 rope.workspace = true
 sandbox.workspace = true
 search.workspace = true
@@ -243,14 +231,12 @@ svg_preview.workspace = true
 task.workspace = true
 tasks_ui.workspace = true
 telemetry.workspace = true
-telemetry_events.workspace = true
 terminal_view.workspace = true
 theme.workspace = true
 theme_settings.workspace = true
 theme_extension.workspace = true
 theme_selector.workspace = true
 time.workspace = true
-time_format.workspace = true
 title_bar.workspace = true
 ztracing.workspace = true
 tracing.workspace = true
@@ -297,6 +283,7 @@ image.workspace = true
 [dev-dependencies]
 bongos_buffers = { workspace = true, features = ["test-support"] }
 bongos_server = { workspace = true, features = ["test-support"] }
+bongos_settings_model.workspace = true
 bongos_shell_env = { workspace = true, features = ["test-support"] }
 bongos_work_model = { workspace = true, features = ["gpui"] }
 command_palette = { workspace = true, features = ["test-support"] }
@@ -316,7 +303,6 @@ terminal_view = { workspace = true, features = ["test-support"] }
 title_bar = { workspace = true, features = ["test-support"] }
 workspace = { workspace = true, features = ["test-support"] }
 image.workspace = true
-agent_ui = { workspace = true, features = ["test-support"] }
 search = { workspace = true, features = ["test-support"] }
 bongos_inbox_model.workspace = true
 tempfile.workspace = true

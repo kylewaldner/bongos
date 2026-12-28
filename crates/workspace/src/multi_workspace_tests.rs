@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use super::*;
 use crate::item::test::TestItem;
-use agent_settings::AgentSettings;
+use ai_settings::AiSettings;
 use client::proto;
 use fs::{FakeFs, Fs};
 use gpui::{TestAppContext, VisualTestContext};
@@ -81,9 +81,9 @@ async fn test_multi_workspace_collapses_when_agent_is_disabled(cx: &mut TestAppC
     });
 
     cx.update(|_window, cx| {
-        let mut settings = AgentSettings::get_global(cx).clone();
+        let mut settings = AiSettings::get_global(cx).clone();
         settings.enabled = false;
-        AgentSettings::override_global(settings, cx);
+        AiSettings::override_global(settings, cx);
     });
     cx.run_until_parked();
 
