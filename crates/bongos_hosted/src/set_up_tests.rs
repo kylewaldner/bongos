@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use bongos_forge::{
-    CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest, PrState, RepoInfo,
-    RepoRef, RunInfo, SecretScope, WorkflowInfo,
+    CallOptions, EnvironmentInfo, FileContent, Forge, ForgeError, JobInfo, PrInfo, PrRequest,
+    PrState, RepoInfo, RepoRef, RunInfo, SecretScope, WorkflowInfo,
 };
 use bongos_hosted_model::generate::{
     DISPATCH_FILE, FileTarget, GenerateOptions, GeneratedFile, HASH_MARKER, TIMER_FILE, WAKE_FILE,

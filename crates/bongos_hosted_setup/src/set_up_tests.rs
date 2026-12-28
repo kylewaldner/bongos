@@ -388,7 +388,10 @@ fn a_forbidden_environment_put_does_not_stop_the_verify_when_the_environment_exi
     let mut read = || -> Result<Option<String>, String> { panic!("no record is read") };
     let (output, _) = verifying(&world, true, "n-admin", &mut read);
     assert!(!has_line(&output, "verify: NOT STARTED"), "{output:?}");
-    assert!(!has_line(&output, "timer environment: FAILED"), "{output:?}");
+    assert!(
+        !has_line(&output, "timer environment: FAILED"),
+        "{output:?}"
+    );
     assert_eq!(dispatched(&world), ["n-admin"]);
     assert_eq!(world.hub.count("environment_put"), 0);
 }
