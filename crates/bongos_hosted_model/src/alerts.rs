@@ -86,6 +86,9 @@ pub struct Need {
     pub evidence: Vec<String>,
     /// The one command that clears the need.
     pub clear: String,
+    /// The window command that clears the need, as text (its name and keys), when there is one.
+    /// It is told before `clear` and changes neither the key, the title nor the marker.
+    pub window: Option<String>,
 }
 
 impl Need {
@@ -103,7 +106,14 @@ impl Need {
             reason: reason.into(),
             evidence: bound_evidence(&evidence),
             clear: clear.into(),
+            window: None,
         }
+    }
+
+    /// The need with `route`, the window command that clears it, told before the command.
+    pub fn with_window(mut self, route: impl Into<String>) -> Need {
+        self.window = Some(route.into());
+        self
     }
 
     /// `<kind word>/<subject>`: the need's identity across passes.
@@ -290,7 +300,8 @@ pub fn render_title(need: &Need, scrub: Scrub<'_>) -> String {
 }
 
 /// The issue body: the reason, the status line ("Seen on N passes, last at <UTC time>"), the
-/// evidence and the clearing command, scrubbed, then the marker of the need in `project_id`.
+/// evidence and the clearing command (after the window command, when the need has one),
+/// scrubbed, then the marker of the need in `project_id`.
 /// The body is checked to end with its marker before it is returned.
 pub fn render_body(
     project_id: &str,
@@ -300,8 +311,15 @@ pub fn render_body(
     scrub: Scrub<'_>,
 ) -> Result<String, RenderError> {
     let passes = if seen == 1 { "pass" } else { "passes" };
+    let lead = match &need.window {
+        Some(route) => format!(
+            "To clear it, in the window run {}, or run:",
+            one_line(route)
+        ),
+        None => "To clear it, run:".to_string(),
+    };
     let text = format!(
-        "{reason}\n\nSeen on {seen} {passes}, last at {time}.\n\n{evidence}\nTo clear it, run:\n\n```text\n{clear}\n```\n",
+        "{reason}\n\nSeen on {seen} {passes}, last at {time}.\n\n{evidence}\n{lead}\n\n```text\n{clear}\n```\n",
         reason = one_line(&need.reason),
         time = format_utc(last_seen),
         evidence = evidence_block(&need.evidence),
