@@ -4745,7 +4745,14 @@ mod person_releases {
         let HaltedRelease::Refused(why) = release_on(&remote, "t1").await.unwrap() else {
             panic!("released a claimed task");
         };
-        assert!(why.starts_with("task t1 is claimed by lane"), "{why}");
+        assert_eq!(
+            why,
+            format!(
+                "task t1 is claimed by lane {} of engine {}",
+                build(1),
+                engine()
+            )
+        );
         assert_eq!(remote.swap_count(), 0, "nothing is written");
         assert_eq!(task_claim(&remote, "t1"), Some(owned));
     }
