@@ -74,7 +74,9 @@ pub(crate) fn parse(args: &[String]) -> Option<Result<Request, String>> {
         }
     }
     if !named {
-        return Some(Err("name the project to remove, by id or folder".to_string()));
+        return Some(Err(
+            "name the project to remove, by id or folder".to_string()
+        ));
     }
     Some(Ok(request))
 }
@@ -210,16 +212,14 @@ pub(crate) fn run(
 
 /// The project `named` is the id or folder of, by the rules of the lanes' project selection
 /// (without names).
-fn resolve<'a>(
-    named: &str,
-    locations: &'a [Location],
-    cwd: &Path,
-) -> Result<&'a Location, String> {
+fn resolve<'a>(named: &str, locations: &'a [Location], cwd: &Path) -> Result<&'a Location, String> {
     let as_path = cwd.join(named);
     let matches: Vec<&Location> = locations
         .iter()
         .filter(|location| {
-            location.id == named || location.folder == as_path || location.folder == Path::new(named)
+            location.id == named
+                || location.folder == as_path
+                || location.folder == Path::new(named)
         })
         .collect();
     let list = |locations: &[&Location]| {
@@ -302,9 +302,7 @@ pub(crate) fn run_if_invoked(args: &[String]) -> Option<ExitCode> {
 
 /// Whether a task belongs to a project, read from the project's state store without a window:
 /// the task has a state row there.
-fn task_of_project(
-    record: PathBuf,
-) -> bongos_inbox_engine::project_sources::TaskOfProject {
+fn task_of_project(record: PathBuf) -> bongos_inbox_engine::project_sources::TaskOfProject {
     Arc::new(move |project_id: &str, task_id: &str| {
         let Ok(locations) = RepositoryLocations::load(&record) else {
             return false;
@@ -396,7 +394,9 @@ mod tests {
                 std::fs::write(definitions.join("project.toml"), PROJECT_TOML).unwrap();
                 let git = git();
                 block_on(async {
-                    git.init_repo(&location.repository, MAIN_BRANCH).await.unwrap();
+                    git.init_repo(&location.repository, MAIN_BRANCH)
+                        .await
+                        .unwrap();
                     git.commit_all(&location.repository, "create", &Identity::default())
                         .await
                         .unwrap();
@@ -415,10 +415,8 @@ mod tests {
         }
 
         fn facts(&self) -> RemoveFacts {
-            let mut facts = RemoveFacts::machine(
-                RepositoryLocations::load(&self.record).unwrap(),
-                git(),
-            );
+            let mut facts =
+                RemoveFacts::machine(RepositoryLocations::load(&self.record).unwrap(), git());
             facts.activity = Vec::new();
             facts.records = Vec::new();
             facts.protected = Vec::new();
@@ -438,7 +436,11 @@ mod tests {
     }
 
     fn request(target: &str, flags: &[&str]) -> Request {
-        let mut args = vec!["project".to_string(), "remove".to_string(), target.to_string()];
+        let mut args = vec![
+            "project".to_string(),
+            "remove".to_string(),
+            target.to_string(),
+        ];
         args.extend(flags.iter().map(|flag| flag.to_string()));
         parse(&args).unwrap().unwrap()
     }
@@ -483,7 +485,11 @@ mod tests {
         let locations = RepositoryLocations::load(&world.record).unwrap();
         let cwd = world.location.folder.parent().unwrap().to_path_buf();
         // The id, the folder's full path and a path relative to the current directory.
-        for target in ["project-1", "project", world.location.folder.to_str().unwrap()] {
+        for target in [
+            "project-1",
+            "project",
+            world.location.folder.to_str().unwrap(),
+        ] {
             let found = resolve(target, locations.locations(), &cwd);
             assert_eq!(found.unwrap().id, "project-1");
         }
@@ -529,7 +535,11 @@ mod tests {
             None,
         );
         assert_eq!(ran.code, 1, "{}", ran.err);
-        assert!(ran.err.contains("no terminal to confirm on; add --yes"), "{}", ran.err);
+        assert!(
+            ran.err.contains("no terminal to confirm on; add --yes"),
+            "{}",
+            ran.err
+        );
         assert!(world.registered());
         assert!(world.location.state.is_dir());
         assert!(world.location.files.join("notes.md").is_file());
@@ -626,7 +636,11 @@ mod tests {
         );
         assert_eq!(discarded.code, 0, "{}{}", discarded.out, discarded.err);
         assert!(discarded.out.contains("Lost:"), "{}", discarded.out);
-        assert!(discarded.out.contains("working copy fix"), "{}", discarded.out);
+        assert!(
+            discarded.out.contains("working copy fix"),
+            "{}",
+            discarded.out
+        );
         assert!(!world.registered());
         assert!(!copy.exists());
     }
