@@ -15,6 +15,7 @@ use workspace::Workspace;
 use crate::actions::LastToast;
 use crate::commands::VALIDATE_TITLE;
 use bongos_workflow::actions::OFF_MESSAGE;
+use bongos_workflow::commands::NO_RUN;
 use bongos_workflow::engine::{EngineRoots, WorkflowEngine};
 use bongos_workflow::remote::{
     InstalledWorkflowRemote, WorkflowPayload, WorkflowRemote, WorkflowVerb,
@@ -870,4 +871,36 @@ async fn a_press_on_a_view_behind_another_answers_its_own_run(cx: &mut TestAppCo
             (WorkflowVerb::RefuseUnsandboxed, Some("run-a".to_string())),
         ]
     );
+}
+
+#[gpui::test]
+async fn a_provided_run_is_the_run_show_run_and_cancel_act_on(cx: &mut TestAppContext) {
+    let (env, cx) = env(cx, true).await;
+    // With no provider and no active run, today's answer holds.
+    dispatch("workflow::ShowRun", cx);
+    cx.update(|_, cx| assert_eq!(cx.global::<LastToast>().0, NO_RUN));
+
+    cx.update(|_, cx| {
+        crate::set_run_at_point_provider(|_, _, _| Some("row-run".to_string()), cx)
+    });
+    dispatch("workflow::ShowRun", cx);
+    let shown = env
+        .workspace
+        .read_with(cx, |workspace, cx| crate::run_view::active_run(workspace, cx));
+    assert_eq!(shown.as_deref(), Some("row-run"));
+
+    cx.update(|_, cx| cx.set_global(LastToast(String::new())));
+    dispatch("workflow::Cancel", cx);
+    cx.update(|_, cx| {
+        let toast = &cx.global::<LastToast>().0;
+        assert!(!toast.is_empty() && toast != NO_RUN, "cancel acted on the run: {toast}");
+    });
+
+    // A provider that answers none leaves today's order: the run view in front is the run.
+    cx.update(|_, cx| crate::set_run_at_point_provider(|_, _, _| None, cx));
+    dispatch("workflow::ShowRun", cx);
+    let shown = env
+        .workspace
+        .read_with(cx, |workspace, cx| crate::run_view::active_run(workspace, cx));
+    assert_eq!(shown.as_deref(), Some("row-run"));
 }
