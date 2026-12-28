@@ -145,6 +145,10 @@ pub struct WorkAheadRecord {
     /// truth: this catches up with it at the next evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_tip: Option<String>,
+    /// The files forward merges changed since the child's review last ran: what a review run
+    /// reads as `work_ahead.changed`. Added to by each merge that changed the tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
     /// The other engine that holds the record, by engine id; `None` for a record of this
     /// engine. A record another engine holds refuses the leaf to every lane here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -438,6 +442,9 @@ impl Picker<'_> {
         }
         if let Some(run) = &leaf.active_run {
             return Err(WaitReason::ActiveRun { run: run.clone() });
+        }
+        if let Some(reason) = self.waits_for_parent(leaf) {
+            return Err(reason);
         }
         for step in path.iter().rev() {
             if let Some(reason) = self.graph.task(step).and_then(|task| task.held.clone()) {

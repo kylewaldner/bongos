@@ -557,6 +557,7 @@ pub fn explain(
                                 run_id: None,
                                 pending_merge: None,
                                 merged_tip: None,
+                                changed: Vec::new(),
                                 engine: None,
                             },
                         );
@@ -1194,6 +1195,18 @@ impl<'a> Picker<'a> {
             .map(|run| (None, format!("run {} is active", short_run(run))))
     }
 
+    /// A worked-ahead leaf whose next todo is its ships todo waits while its parent is not Done.
+    pub(crate) fn waits_for_parent(&self, leaf: &PickTask) -> Option<WaitReason> {
+        if !leaf.ships_next {
+            return None;
+        }
+        let record = self.opts.work_ahead_held.get(&leaf.id)?;
+        let parent = self.graph.task(&record.parent)?;
+        (parent.state != crate::TaskState::Done).then(|| WaitReason::WaitsForParent {
+            parent: record.parent.clone(),
+        })
+    }
+
     /// Rule 4, with rule 3's owner check first for a free lane, rule 5 for an ahead kind, rule 6
     /// and rule 8.
     fn check(
@@ -1275,6 +1288,9 @@ impl<'a> Picker<'a> {
         }
         if let Some(run) = &leaf.active_run {
             return Err(WaitReason::ActiveRun { run: run.clone() });
+        }
+        if let Some(reason) = self.waits_for_parent(leaf) {
+            return Err(reason);
         }
         for step in path.iter().rev() {
             if let Some(reason) = self.graph.task(step).and_then(|task| task.held.clone()) {

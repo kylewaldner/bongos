@@ -74,3 +74,76 @@ fn work_ahead_parent_round_trips_and_is_absent_by_default() {
         parent
     );
 }
+
+mod late_merge {
+    use crate::commands::{advance, todo_reopen_review};
+    use crate::derive::State;
+    use crate::fixtures::*;
+    use crate::rules::{self, Place};
+    use crate::store::{Task, WorkTree};
+    use crate::*;
+
+    #[test]
+    fn a_done_review_opens_again_with_the_reason_in_its_history() {
+        let t = tree(vec![done(pr_ship("c"), &[0, 1])]);
+        let id = id_of(&t, "c");
+        let change = todo_reopen_review(&t, &ctx(), &id, "forward merge of p changed a.rs, b.rs")
+            .expect("the review reopens");
+        let file = change.file().unwrap();
+        assert_eq!(file.todos[1].state, TodoState::Open);
+        assert_eq!(file.todos[0].state, TodoState::Done);
+        assert_eq!(change.entry.event, "reopened");
+        assert_eq!(
+            change.entry.detail.as_deref(),
+            Some("forward merge of p changed a.rs, b.rs")
+        );
+    }
+
+    #[test]
+    fn a_review_that_has_not_started_is_left_alone() {
+        let t = tree(vec![done(pr_ship("c"), &[0])]);
+        let id = id_of(&t, "c");
+        assert!(todo_reopen_review(&t, &ctx(), &id, "x").is_err());
+    }
+
+    #[test]
+    fn a_started_review_stays_open_and_the_history_says_why() {
+        let mut c = done(pr_ship("c"), &[0]);
+        file_mut(&mut c).todos[1].started = Some(at("2026-11-08T11:00:00Z"));
+        let t = tree(vec![c]);
+        let id = id_of(&t, "c");
+        let change = todo_reopen_review(&t, &ctx(), &id, "why").expect("recorded");
+        assert_eq!(change.file().unwrap().todos[1].state, TodoState::Open);
+        assert_eq!(change.entry.detail.as_deref(), Some("why"));
+    }
+
+    /// A parent `p` and a child `c` worked ahead of it.
+    fn pair(parent: Task) -> WorkTree {
+        let mut c = done(pr_ship("c"), &[0, 1]);
+        file_mut(&mut c).work_ahead_parent = parent.id().map(str::to_string);
+        tree(vec![parent, c])
+    }
+
+    #[test]
+    fn the_ships_todo_of_a_worked_ahead_child_waits_for_its_parent() {
+        let t = pair(done(pr_ship("p"), &[0, 1]));
+        let child = id_of(&t, "c");
+        let place = Place::locate(&t, &child).unwrap();
+        let file = find(&t, "c").file.clone().unwrap();
+        let (waits, state) = rules::ship_waits_on(&place, &t, &file, 2).expect("waits");
+        assert_eq!(waits.slug, "p");
+        assert_eq!(state, State::Review);
+        assert!(advance(&t, &ctx(), &child, false).is_err());
+        // The review todo does not wait.
+        assert!(rules::ship_waits_on(&place, &t, &file, 1).is_none());
+    }
+
+    #[test]
+    fn the_ships_todo_does_not_wait_once_the_parent_is_done() {
+        let t = pair(leaf("p", Status::Done));
+        let child = id_of(&t, "c");
+        let place = Place::locate(&t, &child).unwrap();
+        let file = find(&t, "c").file.clone().unwrap();
+        assert!(rules::ship_waits_on(&place, &t, &file, 2).is_none());
+    }
+}

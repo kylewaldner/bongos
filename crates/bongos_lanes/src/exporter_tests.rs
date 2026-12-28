@@ -141,6 +141,7 @@ fn work_ahead(child: &str, run: Option<&str>) -> bongos_lanes_model::WorkAheadRe
         run_id: run.map(str::to_string),
         pending_merge: None,
         merged_tip: None,
+        changed: Vec::new(),
         engine: None,
     }
 }

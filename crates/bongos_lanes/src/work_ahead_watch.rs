@@ -168,6 +168,10 @@ pub(crate) trait ChildPlaces {
     }
     /// Gives `run` its work-ahead hook again when the engine lost it (a restart).
     fn restore_hook(&self, _run: &str, _cx: &mut App) {}
+    /// A forward merge changed the tree of `child`: its checks are judged on the new tree, and a
+    /// review that ran is reopened with `reason` in its history. Never called for a merge that
+    /// left the tree as it was.
+    fn rerun_after_merge(&self, _child: &TaskId, _reason: &str, _cx: &mut App) {}
 }
 
 /// The watcher of one project.
@@ -472,13 +476,20 @@ impl WorkAheadWatch {
             }
             halt = Some(run);
         }
-        if output.update.is_some() || !history.is_empty() {
+        if output.update.is_some() || !history.is_empty() || !output.changed.is_empty() {
             let written = self.writer.transact(|tx| {
-                if let Some(update) = &output.update {
+                if output.update.is_some() || !output.changed.is_empty() {
                     let mut records = read_work_ahead_in(tx)?;
                     if let Some(record) = records.get_mut(child) {
                         let mut next = record.clone();
-                        update.apply_to(&mut next);
+                        if let Some(update) = &output.update {
+                            update.apply_to(&mut next);
+                        }
+                        for file in &output.changed {
+                            if !next.changed.contains(file) {
+                                next.changed.push(file.clone());
+                            }
+                        }
                         if next != *record {
                             put_work_ahead(tx, &next)?;
                         }
@@ -493,10 +504,28 @@ impl WorkAheadWatch {
                 log::warn!("lanes: recording the forward merge of {child}: {error:#}");
             }
         }
+        if !output.changed.is_empty() {
+            let reason = format!(
+                "forward merge of {} changed {}",
+                self.parent_of(child),
+                files_text(&output.changed)
+            );
+            self.places.rerun_after_merge(child, &reason, cx);
+        }
         if halt.is_none()
             && let Some((run, dir)) = output.tell
         {
             self.tell_next_prompt(&run, &dir, cx);
+        }
+    }
+
+    /// The parent of `child`'s record, for the history text.
+    fn parent_of(&self, child: &TaskId) -> TaskId {
+        match self.writer.read(read_work_ahead) {
+            Ok(records) => records
+                .get(child)
+                .map_or_else(|| child.clone(), |record| record.parent.clone()),
+            Err(_) => child.clone(),
         }
     }
 
@@ -513,6 +542,18 @@ impl WorkAheadWatch {
                 append_events(attempt, &logged_events(dir, "", &mut Vec::new()));
             }
         }
+    }
+}
+
+/// The most files a history line names.
+const FILES_NAMED: usize = 8;
+
+/// `files` for a history line: the first few, then how many more.
+fn files_text(files: &[String]) -> String {
+    let named = files.iter().take(FILES_NAMED).cloned().collect::<Vec<_>>();
+    match files.len().checked_sub(FILES_NAMED) {
+        Some(more) if more > 0 => format!("{} and {more} more", named.join(", ")),
+        _ => named.join(", "),
     }
 }
 
@@ -562,6 +603,8 @@ pub(crate) struct StepOutput {
     pub(crate) resolving: Option<PathBuf>,
     /// The run whose next agent node's prompt gets the notices of the directory.
     pub(crate) tell: Option<(String, PathBuf)>,
+    /// The files a merge made here changed in the child's tree; empty when it changed none.
+    pub(crate) changed: Vec<String>,
 }
 
 impl StepOutput {
@@ -814,7 +857,11 @@ fn finish_step(
                 Ok(merge) => {
                     let line = merge_line(&record.parent, &merge);
                     match merge.outcome {
-                        ForwardOutcome::Merged { .. } | ForwardOutcome::UpToDate => {
+                        ForwardOutcome::Merged { files, .. } => {
+                            out.changed = files;
+                            out.set(record, Some(target), None);
+                        }
+                        ForwardOutcome::UpToDate => {
                             out.set(record, Some(target), None);
                         }
                         ForwardOutcome::Conflicted { paths } => {
@@ -846,7 +893,11 @@ fn finish_step(
                     out.history.extend(merge_line(&record.parent, &merge));
                     let mut conflicts = Vec::new();
                     match &merge.outcome {
-                        ForwardOutcome::Merged { .. } | ForwardOutcome::UpToDate => {
+                        ForwardOutcome::Merged { files, .. } => {
+                            out.changed = files.clone();
+                            out.set(record, Some(target.clone()), None);
+                        }
+                        ForwardOutcome::UpToDate => {
                             out.set(record, Some(target.clone()), None);
                         }
                         ForwardOutcome::Conflicted { paths } => {
@@ -1544,6 +1595,39 @@ impl ChildPlaces for EnginePlaces {
     fn halt(&self, run: &str, reason: &str, cx: &mut App) -> Result<(), String> {
         log::warn!("lanes: halting run {run}: {reason}");
         self.parts.engine.halt_run(run, cx)
+    }
+
+    fn rerun_after_merge(&self, child: &TaskId, reason: &str, cx: &mut App) {
+        if let Some(engine) = bongos_checks::ChecksEngine::global(cx) {
+            engine.update(cx, |engine, cx| {
+                engine.refresh_current(&child.0, cx).detach()
+            });
+        }
+        let Some(store) = bongos_work_engine::WorkStore::global(cx) else {
+            return;
+        };
+        let id = child.0.clone();
+        let reason = reason.to_string();
+        let ctx = bongos_work_model::commands::Context::new(
+            crate::dispatch_job::HISTORY_BY,
+            bongos_work_model::now(),
+        );
+        let write = store.update(cx, |store, cx| {
+            store.write(
+                ctx,
+                move |tree, ctx| {
+                    bongos_work_model::commands::todo_reopen_review(tree, ctx, &id, &reason)
+                },
+                cx,
+            )
+        });
+        cx.background_spawn(async move {
+            // A task with no review that ran refuses: nothing to reopen.
+            if let Err(error) = write.await {
+                log::debug!("lanes: not reopening the review after a forward merge: {error:#}");
+            }
+        })
+        .detach();
     }
 
     fn restore_hook(&self, run: &str, _cx: &mut App) {

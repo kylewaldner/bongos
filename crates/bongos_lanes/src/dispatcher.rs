@@ -3408,6 +3408,7 @@ impl Dispatcher {
                         run_id: None,
                         pending_merge: None,
                         merged_tip: None,
+                        changed: Vec::new(),
                         engine: Some(holder.to_string()),
                     };
                     self.0
@@ -3757,6 +3758,10 @@ fn assign_job(
             merged_tip: existing
                 .as_ref()
                 .and_then(|record| record.merged_tip.clone()),
+            changed: existing
+                .as_ref()
+                .map(|record| record.changed.clone())
+                .unwrap_or_default(),
             pending_merge: existing.and_then(|record| record.pending_merge),
             engine: None,
         };

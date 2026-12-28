@@ -116,6 +116,7 @@ fn work_ahead_record_round_trips() {
             try_dir: Some("/runs/r/attempts/1/nodes/build/1-1".into()),
         }),
         merged_tip: Some("abc000".to_string()),
+        changed: Vec::new(),
         engine: Some("hosted-2".to_string()),
     };
     let json = serde_json::to_string(&record).unwrap();
@@ -129,6 +130,7 @@ fn work_ahead_record_round_trips() {
         run_id: None,
         pending_merge: None,
         merged_tip: None,
+        changed: Vec::new(),
         engine: None,
         state: WorkAheadState::Active,
         ..record
@@ -295,6 +297,7 @@ mod eligibility {
             run_id: None,
             pending_merge: None,
             merged_tip: None,
+            changed: Vec::new(),
             engine: None,
         }
     }
@@ -673,6 +676,38 @@ mod eligibility {
         assert_eq!(
             picked(&pick(&finished, &state, &table, &lane(1), &on())),
             ("c".to_string(), worked_ahead("p", "stacked_on"))
+        );
+    }
+
+    // The ships todo of a worked-ahead child waits while its parent is not Done.
+    #[test]
+    fn the_ships_todo_of_a_worked_ahead_child_waits_for_a_parent_not_done() {
+        let table = table(1, true);
+        let state = LanesState::default();
+        let mut opts = on();
+        opts.work_ahead_held.insert(id("c"), record("c", "p", None));
+        let shipping = || {
+            let mut c = ready("c");
+            c.branch = true;
+            c.ships_next = true;
+            edge(c, EdgeKind::StackedOn, "p", "review", true)
+        };
+        let waiting = under_t(
+            &["g", "p", "c"],
+            vec![done("g"), after(in_review("p"), "g", true), shipping()],
+        );
+        assert_eq!(
+            reason_of(&pick(&waiting, &state, &table, &lane(1), &opts), "c"),
+            WaitReason::WaitsForParent { parent: id("p") }
+        );
+
+        let landed = under_t(
+            &["g", "p", "c"],
+            vec![done("g"), after(done("p"), "g", true), shipping()],
+        );
+        assert_eq!(
+            picked(&pick(&landed, &state, &table, &lane(1), &opts)).0,
+            "c"
         );
     }
 
