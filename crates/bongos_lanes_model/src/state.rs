@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::stamp::StampDiff;
 use crate::table::Pin;
+use crate::work_ahead::WorkAheadReason;
 
 /// A lane instance such as `build-2`. Indexes are 1-based.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -202,6 +203,20 @@ pub enum WaitReason {
         #[serde(default)]
         exhausted: bool,
     },
+    /// The leaf is not worked ahead of its parent, for the reason given.
+    WorkAhead(WorkAheadReason),
+    /// A leaf is being worked ahead of this task: `child` is that leaf.
+    WorkedAheadBy {
+        child: TaskId,
+    },
+    /// The leaf is worked ahead and waits for its parent to land.
+    WaitsForParent {
+        parent: TaskId,
+    },
+    /// The parent changed after the leaf started working ahead of it.
+    ParentChanged {
+        parent: TaskId,
+    },
     Failed(String),
     Other(String),
 }
@@ -260,6 +275,10 @@ impl fmt::Display for WaitReason {
                 write!(f, "waits for pool {name}")
             }
             WaitReason::Pool { name, detail } => write!(f, "waiting for `{name}` ({detail})"),
+            WaitReason::WorkAhead(reason) => write!(f, "not worked ahead: {reason}"),
+            WaitReason::WorkedAheadBy { child } => write!(f, "{child} is worked ahead of it"),
+            WaitReason::WaitsForParent { parent } => write!(f, "waits for {parent} to land"),
+            WaitReason::ParentChanged { parent } => write!(f, "{parent} changed after it started"),
             WaitReason::Environment(text) | WaitReason::Failed(text) | WaitReason::Other(text) => {
                 f.write_str(text)
             }

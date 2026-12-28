@@ -193,6 +193,12 @@ pub use wait_graph_source::{LanesEdgeSource, sync_wait_graph_source};
 pub use wait_text::{WaitTextFn, WaitTextFormatters};
 pub use window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
 
+/// Hands the user setting `lanes.pipelining` to the definition validators.
+fn sync_pipelining(cx: &mut App) {
+    use ::settings::Settings as _;
+    definitions::set_pipelining(LanesSettings::get_global(cx).pipelining);
+}
+
 /// Registers the settings, the `lanes` definition folder and the prompt check, the `lanes` state
 /// exporter, the live and activity sources, and the `lane-run-scope` approval hook, all over one
 /// [`LaneRuns`] kept as a global, the lanes' [`LaneTaskTrees`] as the checks' tree provider, and
@@ -202,6 +208,9 @@ pub use window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_messa
 pub fn init(cx: &mut App) {
     use ::settings::Settings as _;
     LanesSettings::register(cx);
+    sync_pipelining(cx);
+    cx.observe_global::<::settings::SettingsStore>(sync_pipelining)
+        .detach();
     definitions::register(cx);
     LanesExporter::register();
     let runs = LaneRuns::default();
