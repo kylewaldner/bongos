@@ -265,6 +265,7 @@
       "n": "project_view::NewNote",
       "a": "project_view::AddRepository",
       "d": "project_view::RemoveRepository",
+      "shift-d": "project_view::RemoveProject",
     },
   },
   {

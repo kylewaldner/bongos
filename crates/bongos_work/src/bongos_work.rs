@@ -131,6 +131,7 @@ pub use registry::{
     NeedsYouRegistry, NeedsYouSource, RowChipsRegistry, RowChipsSource, RunStart,
     observe_view_opened, register_project_repo, register_project_repo_following,
 };
+pub use remove_commands::start as remove_project;
 pub use repositories::{
     add_repository_then, default_kind, find_repository, merge_is_ship, resolve_repository,
 };

@@ -52,6 +52,9 @@ actions!(
         AddRepository,
         /// Removes the selected repository from the project.
         RemoveRepository,
+        /// Removes the project the view shows, asking what to delete first; the view closes when
+        /// the project is gone.
+        RemoveProject,
     ]
 );
 
