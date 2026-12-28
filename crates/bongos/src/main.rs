@@ -296,6 +296,8 @@ fn main() {
     // `bongos --policy-hook <policy.json>` is a workflow's tool-call hook: it decides one call and
     // exits, before any settings, store or UI, because the agent CLI starts it for every call.
     bongos_unattended_model::hook::run_if_invoked();
+    // `bongos --work-ahead-hook <try dir>` is the same for a leaf a lane works ahead of its parent.
+    bongos_workflow::work_ahead_hook::run_if_invoked();
 
     // If this process was re-executed as a Linux sandbox helper, run that mode
     // without returning. Must run before argument parsing: the wrapped command's
