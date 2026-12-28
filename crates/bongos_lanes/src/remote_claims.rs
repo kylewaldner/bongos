@@ -55,6 +55,14 @@
 //! - A lane that takes a task deletes, in the same swap, the ref of the task its lane ref still
 //!   named ([`ClaimRequest::replaces_previous`]), so no task ref names a lane holding another.
 //!
+//! - A leaf worked ahead of its parent is claimed by its own work-ahead ref
+//!   (`workahead/<leaf id>`, [`WorkAheadClaim`]) swapped with the lane's ref naming the leaf
+//!   (`work_ahead = true`), taking no task ref: the top-level task's ref and owner stay as they
+//!   are ([`claim_work_ahead`], [`decide_work_ahead`]). A record another lane holds is refused,
+//!   whatever its age; one this lane holds is adopted only for its own run. Its release
+//!   ([`release_work_ahead`]) rewrites the record with no lane or run and deletes the lane's ref
+//!   in one swap; the record stays, free, so the leaf is still known as worked ahead.
+//!
 //! A task whose owner names a lane whose ref is gone (or no longer names the task) is a
 //! retained claim: it is reported ([`Skip::Retained`]) and never taken again by a lane; whether
 //! to break it is a person's call.
@@ -72,14 +80,14 @@ use std::time::Duration;
 use bongos_hosted_model::note::{HostedNote, HostedRun, RunEnd};
 use bongos_lanes_model::{
     Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, Progress, RunSubject, TaskId,
-    WaitReason,
+    WaitReason, WorkAheadRecord, WorkAheadState,
 };
 use bongos_project_repo::{
     AuthoritySystem, Decision, Fresh, RecordWrite, RetryWaiter, SharedState, SharedWrites,
     StateError, SwapOutcome, swap_with_retry,
 };
 use bongos_project_repo_model::authority::{
-    EngineId, RecordKey, RetryPolicy, UnixSeconds, age_ago,
+    EngineId, RecordKey, RecordKind, RetryPolicy, UnixSeconds, age_ago,
 };
 use bongos_work_model::{Landed, ResultKind, ResultState, TaskResult};
 use gpui::{BackgroundExecutor, Task};
@@ -677,16 +685,27 @@ impl Drop for ClaimNotesScope {
 /// hosted run it works in) adopts `claim`, which it owns, as its own: always, but on a hosted
 /// engine with a run identity only when that run took it.
 fn adopts(runner: Option<&str>, run: Option<&HostedRun>, claim: &TaskClaim) -> bool {
+    adopts_run(runner, run, claim.run.as_ref())
+}
+
+/// [`adopts`], for a record taken by the hosted run `taken_by` (`None`: outside a hosted run).
+fn adopts_run(runner: Option<&str>, run: Option<&HostedRun>, taken_by: Option<&HostedRun>) -> bool {
     match run {
-        Some(run) if runner.is_some() => claim.run.as_ref() == Some(run),
+        Some(run) if runner.is_some() => taken_by == Some(run),
         _ => true,
     }
 }
 
-/// The body of a lane ref: the task the lane holds.
+/// The body of a lane ref: the task the lane holds, or, with `work_ahead`, the leaf it works
+/// ahead of its parent.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaneClaim {
     pub task: TaskId,
+    /// The lane works the leaf `task` ahead of its parent: it holds the leaf's work-ahead record
+    /// ([`RecordKey::WorkAhead`]), not a task record. `false` in a record written before it
+    /// existed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub work_ahead: bool,
     /// Where the lane's jobs run (its engine id or a runner label).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_on: Option<String>,
@@ -694,6 +713,19 @@ pub struct LaneClaim {
     /// `progress_seconds` while it works; absent in a record written before it existed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<Progress>,
+}
+
+impl LaneClaim {
+    /// Whether the ref holds the task record of `task` (a lane working `task` ahead of its
+    /// parent holds no task record).
+    pub fn holds_task(&self, task: &TaskId) -> bool {
+        !self.work_ahead && &self.task == task
+    }
+
+    /// Whether the ref holds the work-ahead record of the leaf `child`.
+    pub fn holds_work_ahead(&self, child: &TaskId) -> bool {
+        self.work_ahead && &self.task == child
+    }
 }
 
 /// What one lane asks to claim.
@@ -784,6 +816,20 @@ impl ClaimRequest {
         fresh
             .get(&self.lane_key())
             .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
+            .filter(|claim| !claim.work_ahead)
+            .map(|claim| claim.task)
+    }
+
+    /// The leaf the lane's ref names in `fresh` as worked ahead, when the request replaces the
+    /// lane's previous claim: the swap that takes a task frees that leaf's work-ahead record.
+    fn previous_work_ahead(&self, fresh: &Fresh) -> Option<TaskId> {
+        if !self.replaces_previous {
+            return None;
+        }
+        fresh
+            .get(&self.lane_key())
+            .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
+            .filter(|claim| claim.work_ahead)
             .map(|claim| claim.task)
     }
 }
@@ -1029,7 +1075,7 @@ fn decide_passing(
         fresh
             .get(&own)
             .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
-            .is_some_and(|claim| &claim.task == task)
+            .is_some_and(|claim| claim.holds_task(task))
     };
     let mut skipped = Vec::new();
     for task in &request.candidates {
@@ -1119,7 +1165,7 @@ fn decide_passing(
         let owner_holds = fresh
             .get(&owner_key)
             .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
-            .is_some_and(|lane| &lane.task == task);
+            .is_some_and(|lane| lane.holds_task(task));
         let skip = if owner_holds || !keys.contains(&owner_key.ref_name()) {
             Skip::Owned {
                 engine: Some(engine),
@@ -1171,6 +1217,24 @@ fn claim_writes(
             body,
         });
     }
+    // A leaf the lane's ref still names as worked ahead is freed in the same swap, so no
+    // work-ahead record names a lane that holds a task.
+    if let Some(child) = request.previous_work_ahead(fresh)
+        && let Ok(key) = work_ahead_key(&child)
+        && keys.contains(&key.ref_name())
+        && let Some(record) = fresh.get(&key)
+        && let Ok(claim) = toml::from_str::<WorkAheadClaim>(&record.body)
+        && claim.owned_by(&request.engine, &request.lane)
+    {
+        let body = toml::to_string(&claim.released()).map_err(|error| {
+            format!("its previous work-ahead record cannot be written: {error}")
+        })?;
+        writes.push(RecordWrite {
+            key,
+            expected: Some(record.version.clone()),
+            body: Some(body),
+        });
+    }
     Ok(writes)
 }
 
@@ -1208,6 +1272,7 @@ fn take_writes(
     };
     let lane_body = LaneClaim {
         task: task.clone(),
+        work_ahead: false,
         runs_on: request.runs_on.clone(),
         progress: None,
     };
@@ -1287,7 +1352,10 @@ pub async fn claim_passing(
     let previous = request
         .previous(&first)
         .and_then(|previous| task_key(&previous).ok());
-    for key in owners.into_iter().chain(previous) {
+    let previous_ahead = request
+        .previous_work_ahead(&first)
+        .and_then(|child| work_ahead_key(&child).ok());
+    for key in owners.into_iter().chain(previous).chain(previous_ahead) {
         if !keys.contains(&key) {
             keys.push(key);
         }
@@ -1439,6 +1507,7 @@ pub async fn recover_record(
     let Some(held) = read
         .get(&own)
         .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
+        .filter(|held| !held.work_ahead)
     else {
         return Ok(None);
     };
@@ -1501,6 +1570,7 @@ pub async fn lane_holding(
     let Some(held) = read
         .get(&own)
         .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
+        .filter(|held| !held.work_ahead)
     else {
         return Ok(None);
     };
@@ -1781,7 +1851,7 @@ pub async fn release(
                 toml::from_str::<TaskClaim>(body).is_ok_and(|claim| claim.owned_by(engine, lane))
             };
             let names_task = |body: &str| {
-                toml::from_str::<LaneClaim>(body).is_ok_and(|claim| &claim.task == task)
+                toml::from_str::<LaneClaim>(body).is_ok_and(|claim| claim.holds_task(task))
             };
             if let Some(record) = fresh.get(&task_ref)
                 && names_lane(&record.body)
@@ -2157,6 +2227,423 @@ pub fn follow_results(remote: RemoteAuthority, cx: &mut gpui::App) {
             .detach();
     })
     .detach();
+}
+
+/// The body of a work-ahead ref (`workahead/<leaf id>`, [`RecordKey::WorkAhead`]): the record
+/// of a leaf worked ahead of its parent. A lane takes it in place of the leaf's task record, in
+/// one swap with its own lane ref naming the leaf (`work_ahead = true`); the top-level task's
+/// record and owner are never touched. Owned by a lane of an engine (`engine` and `lane`); with
+/// no lane it is free, kept so the leaf is still known as worked ahead, and any lane may take it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkAheadClaim {
+    /// The parent the leaf is worked ahead of.
+    pub parent: TaskId,
+    /// The dependency edge worked ahead of, as the graph names it.
+    #[serde(default)]
+    pub edge: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<EngineId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lane: Option<LaneId>,
+    /// Where the owning lane's jobs run (its engine id or a runner label).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_on: Option<String>,
+    /// The hosted run whose lane took the record; `None` outside a hosted run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<HostedRun>,
+}
+
+impl WorkAheadClaim {
+    /// Who holds the record; `None` when it names no lane.
+    pub fn owner(&self) -> Option<ClaimOwner> {
+        Some(ClaimOwner {
+            engine: self.engine.clone(),
+            lane: self.lane.clone()?,
+        })
+    }
+
+    /// Whether `lane` of `engine` holds the record.
+    pub fn owned_by(&self, engine: &EngineId, lane: &LaneId) -> bool {
+        self.engine.as_ref() == Some(engine) && self.lane.as_ref() == Some(lane)
+    }
+
+    /// The record its release leaves: the same leaf, parent and edge, with no lane, run or
+    /// engine, so any lane may take the leaf again.
+    pub fn released(&self) -> Self {
+        Self {
+            engine: None,
+            lane: None,
+            runs_on: None,
+            run: None,
+            ..self.clone()
+        }
+    }
+
+    /// The local record a picker of another engine reads for this one, held by `engine`.
+    pub fn held_elsewhere(&self, child: &TaskId, engine: &EngineId) -> WorkAheadRecord {
+        WorkAheadRecord {
+            child: child.clone(),
+            parent: self.parent.clone(),
+            edge: self.edge.clone(),
+            state: WorkAheadState::Active,
+            lane: None,
+            run_id: None,
+            pending_merge: None,
+            engine: Some(engine.to_string()),
+        }
+    }
+}
+
+/// The work-ahead ref of the leaf `child`, or why it cannot have one.
+pub fn work_ahead_key(child: &TaskId) -> Result<RecordKey, String> {
+    RecordKey::WorkAhead(child.0.clone())
+        .validated()
+        .map_err(|error| error.to_string())
+}
+
+/// What one lane asks to work a leaf ahead of its parent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkAheadRequest {
+    /// This machine's engine.
+    pub engine: EngineId,
+    pub lane: LaneId,
+    /// The leaf worked ahead.
+    pub child: TaskId,
+    /// The parent it is worked ahead of, and the edge, as the graph names it.
+    pub parent: TaskId,
+    pub edge: String,
+    /// Where the lane's jobs run, written into both refs.
+    pub runs_on: Option<String>,
+    /// This engine's runner label; `None` on a person's PC. A hosted engine adopts a record it
+    /// holds only when its own run took it, as for a task claim.
+    pub runner: Option<String>,
+    /// The hosted run this claim is asked from, written into the record.
+    pub run: Option<HostedRun>,
+}
+
+impl WorkAheadRequest {
+    /// The ref of the requesting lane.
+    pub fn lane_key(&self) -> RecordKey {
+        lane_key(&self.engine, &self.lane)
+    }
+}
+
+/// Chooses from `fresh` (a read of the leaf's work-ahead ref and the lane's ref) what
+/// `request`'s lane writes. A record that is absent or free is taken: the record and the lane's
+/// ref, each at the version read, in one swap. A record this lane holds is adopted only for its
+/// own run (as a task claim is): when the lane's ref names the leaf too nothing is written, else
+/// both are written again. A record another lane holds (of another engine, or another lane of
+/// this one) is refused, however old: no record is ever taken for its age. A lane whose ref
+/// still holds another claim takes nothing until that claim is released.
+pub fn decide_work_ahead(request: &WorkAheadRequest, fresh: &Fresh) -> (Decision, Decided) {
+    let child = &request.child;
+    let nothing = |skip: Skip| {
+        (
+            Decision::GiveUp,
+            Decided::Nothing(vec![Skipped::new(child, skip)]),
+        )
+    };
+    let key = match work_ahead_key(child) {
+        Ok(key) => key,
+        Err(why) => return nothing(Skip::Unreadable(why)),
+    };
+    let own = request.lane_key();
+    let own_claim = fresh
+        .get(&own)
+        .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok());
+    if let Some(held) = &own_claim
+        && !held.holds_work_ahead(child)
+    {
+        return nothing(Skip::Unreadable(format!(
+            "{} still holds the claim on {}",
+            request.lane, held.task
+        )));
+    }
+    let take = || match work_ahead_writes(request, &key, fresh) {
+        Ok(writes) => (Decision::Writes(writes), Decided::Take(child.clone())),
+        Err(why) => nothing(Skip::Unreadable(why)),
+    };
+    let Some(record) = fresh.get(&key) else {
+        return take();
+    };
+    let claim = match toml::from_str::<WorkAheadClaim>(&record.body) {
+        Ok(claim) => claim,
+        Err(error) => {
+            return nothing(Skip::Unreadable(format!(
+                "its work-ahead record cannot be read: {error}"
+            )));
+        }
+    };
+    let Some(owner) = claim.owner() else {
+        return take();
+    };
+    if claim.owned_by(&request.engine, &request.lane) {
+        if !adopts_run(
+            request.runner.as_deref(),
+            request.run.as_ref(),
+            claim.run.as_ref(),
+        ) {
+            return nothing(Skip::Owned {
+                engine: Some(request.engine.clone()),
+                lane: owner.lane,
+            });
+        }
+        if own_claim.is_some_and(|held| held.holds_work_ahead(child)) {
+            return (Decision::GiveUp, Decided::Adopt(child.clone()));
+        }
+        return take();
+    }
+    nothing(Skip::Owned {
+        engine: owner.engine,
+        lane: owner.lane,
+    })
+}
+
+/// The two writes that give the leaf's work-ahead record (at `key`) to the request's lane, each
+/// at the version read.
+fn work_ahead_writes(
+    request: &WorkAheadRequest,
+    key: &RecordKey,
+    fresh: &Fresh,
+) -> Result<Vec<RecordWrite>, String> {
+    let own = request.lane_key();
+    let record = WorkAheadClaim {
+        parent: request.parent.clone(),
+        edge: request.edge.clone(),
+        engine: Some(request.engine.clone()),
+        lane: Some(request.lane.clone()),
+        runs_on: request.runs_on.clone(),
+        run: request.run.clone(),
+    };
+    let lane_body = LaneClaim {
+        task: request.child.clone(),
+        work_ahead: true,
+        runs_on: request.runs_on.clone(),
+        progress: None,
+    };
+    let written =
+        |what: &str, error: toml::ser::Error| format!("its {what} cannot be written: {error}");
+    let record_text =
+        toml::to_string(&record).map_err(|error| written("work-ahead record", error))?;
+    let lane_text = toml::to_string(&lane_body).map_err(|error| written("lane record", error))?;
+    Ok(vec![
+        RecordWrite {
+            key: key.clone(),
+            expected: fresh.version(key),
+            body: Some(record_text),
+        },
+        RecordWrite {
+            key: own.clone(),
+            expected: fresh.version(&own),
+            body: Some(lane_text),
+        },
+    ])
+}
+
+/// Claims the leaf of `request` to work it ahead of its parent on `state`: reads the leaf's
+/// work-ahead ref and the lane's ref and swaps both through [`swap_with_retry`] by
+/// [`decide_work_ahead`]; a swap lost to another writer reads again and decides again. No task
+/// ref is read or written. A failed swap claims nothing: contention leaves the lane idle with
+/// the error as its reason, and any other error (the remote cannot be reached) makes it wait.
+/// A record another lane holds leaves it idle, saying who holds it and when that engine last
+/// wrote its ledger.
+pub async fn claim_work_ahead(
+    state: &dyn SharedState,
+    request: &WorkAheadRequest,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+    at: Option<UnixSeconds>,
+) -> ClaimOutcome {
+    let key = match work_ahead_key(&request.child) {
+        Ok(key) => key,
+        Err(why) => {
+            let skipped = vec![Skipped::new(&request.child, Skip::Unreadable(why))];
+            return ClaimOutcome::Idle {
+                reason: idle_reason(&skipped),
+                skipped,
+            };
+        }
+    };
+    let keys = [key, request.lane_key()];
+    let mut last = None;
+    let swapped = swap_with_retry(
+        state,
+        &keys,
+        |fresh| {
+            let (decision, decided) = decide_work_ahead(request, fresh);
+            last = Some(decided);
+            decision
+        },
+        policy,
+        waiter,
+    )
+    .await;
+    match (swapped, last) {
+        (Ok(SwapOutcome::Written(_)), Some(Decided::Take(child))) => ClaimOutcome::Claimed {
+            task: child,
+            adopted: false,
+            taken_over: None,
+        },
+        (Ok(_), Some(Decided::Adopt(child))) => ClaimOutcome::Claimed {
+            task: child,
+            adopted: true,
+            taken_over: None,
+        },
+        (Ok(_), Some(Decided::Nothing(mut skipped))) => {
+            if skipped.iter().any(|skipped| skipped.holder().is_some()) {
+                let writes = state.ledger_writes().await;
+                for skipped in &mut skipped {
+                    if let Some(holder) = skipped.holder() {
+                        let written = holder_written(holder, &request.engine, &writes, at);
+                        skipped.written = Some(written);
+                    }
+                }
+            }
+            ClaimOutcome::Idle {
+                reason: idle_reason(&skipped),
+                skipped,
+            }
+        }
+        (Ok(_), _) => ClaimOutcome::Idle {
+            reason: WaitReason::Other(NOTHING_READY.to_string()),
+            skipped: Vec::new(),
+        },
+        (Err(error @ StateError::Contention { .. }), _) => ClaimOutcome::Idle {
+            reason: WaitReason::Other(error.to_string()),
+            skipped: Vec::new(),
+        },
+        (Err(error), _) => ClaimOutcome::Wait { error },
+    }
+}
+
+/// Releases the work-ahead record `lane` of `engine` holds on the leaf `child`, once its job
+/// ended (or the lane did not use it): one swap, each write at the version read, rewrites the
+/// record with no lane, run or engine when it still names the lane ([`WorkAheadClaim::released`])
+/// and deletes the lane's ref when it still names the leaf as worked ahead. A ref that names
+/// someone else is left alone; no task ref is touched. A lost swap reads again
+/// ([`swap_with_retry`]). Answers whether a ref was written; an error leaves both as they were.
+pub async fn release_work_ahead(
+    state: &dyn SharedState,
+    engine: &EngineId,
+    lane: &LaneId,
+    child: &TaskId,
+    policy: RetryPolicy,
+    waiter: &dyn RetryWaiter,
+) -> Result<bool, StateError> {
+    let Ok(key) = work_ahead_key(child) else {
+        return Ok(false);
+    };
+    let own = lane_key(engine, lane);
+    let keys = [key.clone(), own.clone()];
+    let outcome = swap_with_retry(
+        state,
+        &keys,
+        |fresh| {
+            let mut writes = Vec::new();
+            if let Some(record) = fresh.get(&key)
+                && let Ok(claim) = toml::from_str::<WorkAheadClaim>(&record.body)
+                && claim.owned_by(engine, lane)
+            {
+                // Never written empty: a record that cannot be written stays for the next try.
+                let Ok(body) = toml::to_string(&claim.released()) else {
+                    return Decision::GiveUp;
+                };
+                writes.push(RecordWrite {
+                    key: key.clone(),
+                    expected: Some(record.version.clone()),
+                    body: Some(body),
+                });
+            }
+            if let Some(record) = fresh.get(&own)
+                && toml::from_str::<LaneClaim>(&record.body)
+                    .is_ok_and(|held| held.holds_work_ahead(child))
+            {
+                writes.push(RecordWrite {
+                    key: own.clone(),
+                    expected: Some(record.version.clone()),
+                    body: None,
+                });
+            }
+            if writes.is_empty() {
+                Decision::GiveUp
+            } else {
+                Decision::Writes(writes)
+            }
+        },
+        policy,
+        waiter,
+    )
+    .await?;
+    Ok(matches!(outcome, SwapOutcome::Written(_)))
+}
+
+/// The leaf the remote says `lane` of `engine` works ahead of its parent: its lane ref names the
+/// leaf as worked ahead and the leaf's work-ahead record names the lane. `None` when it holds no
+/// such record (or the two disagree). A hosted engine with a run identity recovers only a record
+/// its own run took.
+pub async fn recover_work_ahead(
+    state: &dyn SharedState,
+    engine: &EngineId,
+    lane: &LaneId,
+    runner: Option<&str>,
+    run: Option<&HostedRun>,
+) -> Result<Option<TaskId>, StateError> {
+    let own = lane_key(engine, lane);
+    let read = state
+        .read_fresh(std::slice::from_ref(&own))
+        .await
+        .map_err(state_error)?;
+    let Some(held) = read
+        .get(&own)
+        .and_then(|record| toml::from_str::<LaneClaim>(&record.body).ok())
+        .filter(|held| held.work_ahead)
+    else {
+        return Ok(None);
+    };
+    let Ok(key) = work_ahead_key(&held.task) else {
+        return Ok(None);
+    };
+    let read = state
+        .read_fresh(std::slice::from_ref(&key))
+        .await
+        .map_err(state_error)?;
+    Ok(read
+        .get(&key)
+        .and_then(|record| toml::from_str::<WorkAheadClaim>(&record.body).ok())
+        .filter(|claim| claim.owned_by(engine, lane) && adopts_run(runner, run, claim.run.as_ref()))
+        .map(|_| held.task))
+}
+
+/// The work-ahead records of `state` another engine holds, by leaf, as the picker of `engine`
+/// reads them ([`bongos_lanes_model::PickOptions::work_ahead_held`]): every record the last
+/// fetch listed, read fresh, whose owner is a lane of an engine other than `engine`. A free
+/// record, or one of this engine (its own store has those), is left out.
+pub async fn work_ahead_elsewhere(
+    state: &dyn SharedState,
+    engine: &EngineId,
+) -> Result<BTreeMap<TaskId, WorkAheadRecord>, StateError> {
+    let keys = state
+        .list(RecordKind::WorkAhead)
+        .await
+        .map_err(state_error)?;
+    if keys.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let read = state.read_fresh(&keys).await.map_err(state_error)?;
+    Ok(keys
+        .iter()
+        .filter_map(|key| {
+            let RecordKey::WorkAhead(child) = key else {
+                return None;
+            };
+            let claim = toml::from_str::<WorkAheadClaim>(&read.get(key)?.body).ok()?;
+            claim.lane.as_ref()?;
+            let holder = claim.engine.as_ref().filter(|holder| *holder != engine)?;
+            let child = TaskId::new(child.clone());
+            let record = claim.held_elsewhere(&child, holder);
+            Some((child, record))
+        })
+        .collect())
 }
 
 /// A read error as a [`StateError`]; any error that is not one is an unreachable remote.
