@@ -1353,6 +1353,7 @@ fn work_ahead_case(
                     run_id: None,
                     pending_merge: None,
                     merged_tip: None,
+                    changed: Vec::new(),
                     engine: rng.chance(20).then(|| "hosted-2".to_string()),
                 },
             );

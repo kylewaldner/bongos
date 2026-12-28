@@ -12,7 +12,7 @@ use bongos_work_model::deps::{DepGraph, DepNode};
 use bongos_work_model::derive::{self, Shape as WorkShape, State as WorkState};
 use bongos_work_model::store::{Task, WorkTree};
 use bongos_work_model::work_ahead;
-use bongos_work_model::{TodoState, UnblockPoint};
+use bongos_work_model::{TodoRole, TodoState, UnblockPoint};
 
 use crate::state::TaskId;
 
@@ -142,6 +142,8 @@ pub struct PickTask {
     /// Whether the task, or a group above it, opted out of being worked ahead
     /// (`pipeline = false`).
     pub opted_out: bool,
+    /// Whether the first open todo is the ships todo.
+    pub ships_next: bool,
 }
 
 impl PickTask {
@@ -167,6 +169,7 @@ impl PickTask {
             parked: false,
             branch: false,
             opted_out: false,
+            ships_next: false,
         }
     }
 
@@ -554,6 +557,11 @@ fn collect(
             name: todo.name.clone(),
             workflow: todo.workflow.clone(),
         });
+    let ships_next = file
+        .todos
+        .iter()
+        .find(|todo| todo.state == TodoState::Open)
+        .is_some_and(|todo| todo.role == Some(TodoRole::Ships));
     out.push(PickTask {
         name: task.named_goal(),
         children,
@@ -579,6 +587,7 @@ fn collect(
             .as_ref()
             .is_some_and(|branch| !branch.is_empty()),
         opted_out,
+        ships_next,
         id: id.clone(),
     });
     Some(id)

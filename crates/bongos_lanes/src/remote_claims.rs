@@ -2290,6 +2290,7 @@ impl WorkAheadClaim {
             run_id: None,
             pending_merge: None,
             merged_tip: None,
+            changed: Vec::new(),
             engine: Some(engine.to_string()),
         }
     }

@@ -116,6 +116,7 @@ fn work_ahead_record_round_trips() {
             try_dir: Some("/runs/r/attempts/1/nodes/build/1-1".into()),
         }),
         merged_tip: Some("abc000".to_string()),
+        changed: Vec::new(),
         engine: Some("hosted-2".to_string()),
     };
     let json = serde_json::to_string(&record).unwrap();
@@ -129,6 +130,7 @@ fn work_ahead_record_round_trips() {
         run_id: None,
         pending_merge: None,
         merged_tip: None,
+        changed: Vec::new(),
         engine: None,
         state: WorkAheadState::Active,
         ..record
@@ -295,6 +297,7 @@ mod eligibility {
             run_id: None,
             pending_merge: None,
             merged_tip: None,
+            changed: Vec::new(),
             engine: None,
         }
     }
@@ -674,6 +677,70 @@ mod eligibility {
             picked(&pick(&finished, &state, &table, &lane(1), &on())),
             ("c".to_string(), worked_ahead("p", "stacked_on"))
         );
+    }
+
+    // The ships todo of a worked-ahead child waits while its parent is not Done.
+    #[test]
+    fn the_ships_todo_of_a_worked_ahead_child_waits_for_a_parent_not_done() {
+        let table = table(1, true);
+        let state = LanesState::default();
+        let mut opts = on();
+        opts.work_ahead_held.insert(id("c"), record("c", "p", None));
+        let shipping = || {
+            let mut c = ready("c");
+            c.branch = true;
+            c.ships_next = true;
+            edge(c, EdgeKind::StackedOn, "p", "review", true)
+        };
+        let waiting = under_t(
+            &["g", "p", "c"],
+            vec![done("g"), after(in_review("p"), "g", true), shipping()],
+        );
+        assert_eq!(
+            reason_of(&pick(&waiting, &state, &table, &lane(1), &opts), "c"),
+            WaitReason::WaitsForParent { parent: id("p") }
+        );
+
+        let landed = under_t(
+            &["g", "p", "c"],
+            vec![done("g"), after(done("p"), "g", true), shipping()],
+        );
+        assert_eq!(
+            picked(&pick(&landed, &state, &table, &lane(1), &opts)).0,
+            "c"
+        );
+    }
+
+    // A review run of a worked-ahead child gets the files merged since its review last ran.
+    #[test]
+    fn a_review_run_gets_the_files_forward_merges_changed() {
+        let table = table(1, true);
+        let state = LanesState::default();
+        let mut opts = on();
+        let mut held = record("c", "p", None);
+        held.changed = vec!["a.rs".to_string(), "b.rs".to_string()];
+        opts.work_ahead_held.insert(id("c"), held);
+        let tree = |todo: &str| {
+            let mut c = ready("c");
+            c.open_todo.as_mut().unwrap().name = todo.to_string();
+            under_t(
+                &["g", "p", "c"],
+                vec![
+                    done("g"),
+                    after(in_review("p"), "g", true),
+                    edge(c, EdgeKind::StackedOn, "p", "review", true),
+                ],
+            )
+        };
+        let inputs = |graph: &PickGraph| match pick(graph, &state, &table, &lane(1), &opts) {
+            PickOutcome::Assign(assignment) => assignment.inputs,
+            other => panic!("expected an assignment, got {other:?}"),
+        };
+        assert_eq!(
+            inputs(&tree("review")),
+            vec![("work_ahead.changed".to_string(), "a.rs\nb.rs".to_string())]
+        );
+        assert!(inputs(&tree("implement")).is_empty());
     }
 
     // An opted-out or hand-started stacked child is picked as without pipelining.

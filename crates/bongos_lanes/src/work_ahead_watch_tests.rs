@@ -105,6 +105,8 @@ struct FakePlaces {
     phase: RefCell<RunPhase>,
     halts: RefCell<Vec<(String, String)>>,
     refuse: Cell<usize>,
+    /// The children and reasons `rerun_after_merge` was called with.
+    reruns: RefCell<Vec<(TaskId, String)>>,
 }
 
 impl ChildPlaces for Rc<FakePlaces> {
@@ -125,6 +127,12 @@ impl ChildPlaces for Rc<FakePlaces> {
             return Err("the run is busy".to_string());
         }
         Ok(())
+    }
+
+    fn rerun_after_merge(&self, child: &TaskId, reason: &str, _cx: &mut App) {
+        self.reruns
+            .borrow_mut()
+            .push((child.clone(), reason.to_string()));
     }
 }
 
@@ -218,6 +226,26 @@ impl Fixture {
         tip
     }
 
+    /// Commits nothing but a message on `branch`, which changes no file.
+    fn empty_commit_on(&self, branch: &str) -> String {
+        let scratch = self.root().join(format!("scratch-{branch}"));
+        let path = scratch.to_str().unwrap();
+        self.git(&self.repo, &["worktree", "add", "--quiet", path, branch]);
+        self.git(
+            &scratch,
+            &[
+                "commit",
+                "--quiet",
+                "--allow-empty",
+                "-m",
+                "nothing changed",
+            ],
+        );
+        let tip = self.git(&scratch, &["rev-parse", "HEAD"]);
+        self.git(&self.repo, &["worktree", "remove", "--force", path]);
+        tip
+    }
+
     /// A run worktree on the new branch `branch`, cut from `child`.
     fn run_tree(&self, branch: &str) -> PathBuf {
         let tree = self.root().join(format!("tree-{branch}"));
@@ -272,6 +300,7 @@ fn record(run: Option<&str>) -> WorkAheadRecord {
         run_id: run.map(str::to_string),
         pending_merge: None,
         merged_tip: None,
+        changed: Vec::new(),
         engine: None,
     }
 }
@@ -301,6 +330,7 @@ fn harness(fixture: &Fixture, writer: Arc<StateWriter>, phase: RunPhase) -> Harn
         phase: RefCell::new(phase),
         halts: RefCell::new(Vec::new()),
         refuse: Cell::new(0),
+        reruns: RefCell::default(),
     });
     let watch = WorkAheadWatch::new(
         writer,
@@ -414,6 +444,15 @@ async fn review_fix_reaches_running_node_through_its_hook(cx: &mut TestAppContex
     let after = stored(&writer);
     assert_eq!(after.pending_merge, None);
     assert_eq!(after.merged_tip.as_deref(), Some(fix.as_str()));
+    // The merge the hook made changed the child's tree: checks and review run again.
+    assert_eq!(after.changed, vec!["fix.txt".to_string()]);
+    assert_eq!(
+        *harness.places.reruns.borrow(),
+        vec![(
+            TaskId::new("C"),
+            "forward merge of P changed fix.txt".to_string()
+        )]
+    );
     let events: Vec<Event> = std::fs::read_to_string(attempt.join("events.jsonl"))
         .unwrap()
         .lines()
@@ -806,4 +845,43 @@ async fn one_merge_per_child_at_a_time(cx: &mut TestAppContext) {
     let merges = fixture.git(&fixture.repo, &["rev-list", "--merges", "--count", "child"]);
     assert_eq!(merges, "1");
     assert_eq!(stored(&writer).merged_tip.as_deref(), Some(tip.as_str()));
+}
+
+#[gpui::test]
+async fn a_forward_merge_that_changes_files_reruns_checks_and_review(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+
+    let fix = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(fix)));
+    wake(&harness, cx).await;
+
+    assert_eq!(
+        *harness.places.reruns.borrow(),
+        vec![(
+            TaskId::new("C"),
+            "forward merge of P changed fix.txt".to_string()
+        )]
+    );
+    assert_eq!(stored(&writer).changed, vec!["fix.txt".to_string()]);
+}
+
+#[gpui::test]
+async fn a_forward_merge_that_leaves_the_tree_equal_reruns_nothing(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+
+    let tip = fixture.empty_commit_on("parent");
+    harness.source.answer(Ok(Some(tip.clone())));
+    wake(&harness, cx).await;
+
+    assert!(fixture.holds("child", &tip), "the merge was made");
+    assert!(harness.places.reruns.borrow().is_empty());
+    assert!(stored(&writer).changed.is_empty());
 }

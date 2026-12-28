@@ -145,6 +145,10 @@ pub struct WorkAheadRecord {
     /// truth: this catches up with it at the next evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub merged_tip: Option<String>,
+    /// The files forward merges changed since the child's review last ran: what a review run
+    /// reads as `work_ahead.changed`. Added to by each merge that changed the tree.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed: Vec<String>,
     /// The other engine that holds the record, by engine id; `None` for a record of this
     /// engine. A record another engine holds refuses the leaf to every lane here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,17 +291,18 @@ impl Picker<'_> {
                     judgement
                         .lines
                         .push(WorkAheadLine::taken(ranked.task.clone()));
-                    let todo_index = self
-                        .graph
-                        .task(&ranked.task)
-                        .and_then(|leaf| leaf.open_todo.as_ref().map(|todo| todo.index));
+                    let leaf = self.graph.task(&ranked.task);
+                    let todo_index =
+                        leaf.and_then(|leaf| leaf.open_todo.as_ref().map(|todo| todo.index));
+                    let mut inputs = choice.inputs;
+                    inputs.extend(self.work_ahead_changed_input(&ranked.task, leaf));
                     judgement.assignment = Some(Assignment {
                         work: AssignedWork::Leaf {
                             task: ranked.task,
                             todo_index,
                         },
                         workflow: choice.workflow,
-                        inputs: choice.inputs,
+                        inputs,
                         reason: ranked.rank.reason(),
                         rank: ranked.rank,
                         owner_change: choice.owner_change.into_iter().collect(),
@@ -438,6 +443,9 @@ impl Picker<'_> {
         }
         if let Some(run) = &leaf.active_run {
             return Err(WaitReason::ActiveRun { run: run.clone() });
+        }
+        if let Some(reason) = self.waits_for_parent(leaf) {
+            return Err(reason);
         }
         for step in path.iter().rev() {
             if let Some(reason) = self.graph.task(step).and_then(|task| task.held.clone()) {

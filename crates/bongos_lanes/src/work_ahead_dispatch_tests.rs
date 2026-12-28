@@ -79,6 +79,7 @@ fn record(child: &str, parent: &str, held: Option<(u32, &str)>) -> WorkAheadReco
         run_id: held.map(|(_, run)| run.to_string()),
         pending_merge: None,
         merged_tip: None,
+        changed: Vec::new(),
         engine: None,
     }
 }
@@ -503,4 +504,25 @@ async fn with_pipelining_off_a_leaf_another_engine_works_ahead_is_not_started(
         }
         assert!(records(&harness).is_empty(), "no local record is written");
     }
+}
+
+// A review run takes the files forward merges changed: the record starts the next stretch empty.
+#[gpui::test]
+async fn a_review_run_takes_the_changed_files_off_the_record(cx: &mut TestAppContext) {
+    use_pipelining(cx);
+    let mut review = leaf("b");
+    review.open_todo.as_mut().unwrap().name = "review".to_string();
+    let graph = under_t(&["a", "b"], vec![in_review("a"), after(review, "a")], &[]);
+    let harness = harness(&pipelined(1), graph, &[]);
+    let mut seeded = record("b", "a", None);
+    seeded.changed = vec!["x.rs".to_string()];
+    harness
+        .writer
+        .transact(|tx| put_work_ahead(tx, &seeded))
+        .unwrap();
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    assert_eq!(harness.engine.job_tasks(), ["b"]);
+    assert!(records(&harness)[&id("b")].changed.is_empty());
 }
