@@ -24,7 +24,7 @@ use crate::remove::{
     LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovePlan, RemoveRequest, fingerprint,
 };
 use crate::remove_paths::{Guards, check_target};
-use crate::state::{LockWait, OpenError, StateStore, take_host_lock};
+use crate::state::{OpenError, StateStore, probe_host_lock};
 
 /// The process holding a project's writer, as this process knows it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,7 +289,7 @@ fn check_running(location: &Location, facts: &RemoveFacts, draft: &mut Draft) {
 }
 
 /// A writer this process knows refuses; otherwise a non-blocking probe of each `host.lock`
-/// there is, released at once.
+/// there is, read-only and released at once. Off unix the probe cannot detect a holder.
 fn check_live_host(location: &Location, facts: &RemoveFacts, draft: &mut Draft) {
     if let Some(writer) = facts.writer {
         draft.refusals.push(Refusal::LiveHost {
@@ -304,8 +304,8 @@ fn check_live_host(location: &Location, facts: &RemoveFacts, draft: &mut Draft) 
         if !lock.is_file() {
             continue;
         }
-        match take_host_lock(&lock, LockWait::No) {
-            Ok(file) => drop(file),
+        match probe_host_lock(&lock) {
+            Ok(()) => {}
             Err(OpenError::HeldBy { pid: Some(pid) }) => {
                 draft
                     .refusals
@@ -448,7 +448,7 @@ async fn unlanded_commits(
         }
     };
     let repository = &location.repository;
-    if !git.branch_exists(repository, &branch).await {
+    if !git.has_branch(repository, &branch).await? {
         return Ok(0);
     }
     let commits = git
@@ -457,8 +457,32 @@ async fn unlanded_commits(
     Ok(commits.len())
 }
 
+/// The local branches with commits no remote-tracking ref of `remote` holds. A remote given as
+/// an address (a URL or a path) is read through the configured remote with that address: a push
+/// straight to an address updates no remote-tracking ref, so without one the check is skipped.
 async fn check_unpushed(location: &Location, git: &Git, remote: Option<&str>, draft: &mut Draft) {
-    match git.unpushed_counts(&location.repository, remote).await {
+    let remote = match remote {
+        Some(address) if address.contains('/') || address.contains(':') => {
+            match git.remote_with_url(&location.repository, address).await {
+                Ok(Some(name)) => Some(name),
+                Ok(None) => {
+                    draft.skipped.push(format!(
+                        "no configured remote has the address {address}: unpushed commits not checked"
+                    ));
+                    return;
+                }
+                Err(error) => {
+                    draft.failed("unpushed commits", error);
+                    return;
+                }
+            }
+        }
+        other => other.map(str::to_string),
+    };
+    match git
+        .unpushed_counts(&location.repository, remote.as_deref())
+        .await
+    {
         Ok(counts) => {
             for (branch, count) in counts.into_iter().filter(|(_, count)| *count > 0) {
                 draft.refusals.push(Refusal::Unpushed {

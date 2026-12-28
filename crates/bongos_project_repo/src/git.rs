@@ -694,6 +694,52 @@ impl Git {
             .is_ok()
     }
 
+    /// Whether the local branch `branch` exists, telling an absent branch (`show-ref` exits 1)
+    /// from a git that failed, which is an error.
+    pub async fn has_branch(&self, repository: &Path, branch: &str) -> Result<bool, GitError> {
+        let reference = format!("refs/heads/{branch}");
+        let args = ["show-ref", "--verify", "--quiet", reference.as_str()];
+        let shown = args.join(" ");
+        refuse_job_written_repository(repository, &self.job_roots)?;
+        let output = self
+            .command(repository, None, args.iter().map(OsString::from).collect())
+            .output()
+            .await
+            .map_err(|error| GitError::Spawn {
+                args: shown.clone(),
+                message: error.to_string(),
+            })?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GitError::Failed {
+                args: shown,
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            }),
+        }
+    }
+
+    /// The configured remote of `repository` whose `remote.<name>.url` is `url`, read from the
+    /// repository's own configuration only; `None` when no remote has that address.
+    pub async fn remote_with_url(
+        &self,
+        repository: &Path,
+        url: &str,
+    ) -> Result<Option<String>, GitError> {
+        let args = ["config", "--local", "--get-regexp", r"^remote\..*\.url$"];
+        let listing = match self.run(repository, &args).await {
+            Ok(listing) => listing,
+            // `git config --get-regexp` exits 1 with nothing on stderr when nothing matches.
+            Err(GitError::Failed { stderr, .. }) if stderr.is_empty() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(listing.lines().find_map(|line| {
+            let (key, value) = line.split_once(' ')?;
+            let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+            (value == url).then(|| name.to_string())
+        }))
+    }
+
     /// Deletes the local branch `branch`, merged or not.
     pub async fn branch_delete(&self, repository: &Path, branch: &str) -> Result<(), GitError> {
         self.run(repository, &["branch", "-D", branch]).await?;

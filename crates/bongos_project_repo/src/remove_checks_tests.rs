@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use bongos_project_repo_model::Author;
-use bongos_project_repo_model::layout::HOST_LOCK_FILE;
+use bongos_project_repo_model::layout::{HOST_LOCK_FILE, STATE_DB_FILE};
 use tempfile::TempDir;
 
 use crate::remove_checks::tombstone_of;
@@ -422,10 +422,129 @@ fn a_held_host_lock_refuses_with_its_pid_and_the_probe_lets_go() {
     );
     drop(held);
 
+    // The probe of a free lock writes nothing into it.
+    std::fs::write(&lock, "4242\n").unwrap();
     let plan = world.plan(world.request());
     assert_eq!(plan.refusals, Vec::new());
+    assert_eq!(std::fs::read_to_string(&lock).unwrap(), "4242\n");
     // The probe released the lock it took.
     drop(take_host_lock(&lock, LockWait::No).unwrap());
+
+    // Nor does it make one that is not there.
+    std::fs::remove_file(&lock).unwrap();
+    let plan = world.plan(world.request());
+    assert_eq!(plan.refusals, Vec::new());
+    assert!(!lock.exists());
+}
+
+#[test]
+fn a_remote_given_as_an_address_is_read_through_the_remote_configured_with_it() {
+    let mut world = world();
+    let repository = world.repository().to_path_buf();
+    let address = "https://example.com/me/notes.git";
+    world.git(&repository, &["remote", "add", "upstream", address]);
+    world.git(
+        &repository,
+        &["update-ref", "refs/remotes/upstream/main", "main"],
+    );
+    world.commit(&repository, "one.txt");
+    world.rerecord(|location| location.remote = Some(address.to_string()));
+
+    let plan = world.plan(RemoveRequest {
+        delete_repository: true,
+        ..world.request()
+    });
+    assert_eq!(
+        plan.refusals,
+        vec![Refusal::Unpushed {
+            branch: "main".to_string(),
+            count: 1,
+        }]
+    );
+    assert_eq!(plan.skipped_checks, Vec::<String>::new());
+}
+
+#[test]
+fn an_address_no_remote_is_configured_with_skips_the_unpushed_check() {
+    let mut world = world();
+    let repository = world.repository().to_path_buf();
+    let address = world.root.join("bare.git").display().to_string();
+    world.git(
+        &repository,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://example.com/me/other.git",
+        ],
+    );
+    world.rerecord(|location| location.remote = Some(address.clone()));
+
+    let plan = world.plan(RemoveRequest {
+        delete_repository: true,
+        ..world.request()
+    });
+    assert_eq!(plan.refusals, Vec::new());
+    assert_eq!(
+        plan.skipped_checks,
+        vec![format!(
+            "no configured remote has the address {address}: unpushed commits not checked"
+        )]
+    );
+}
+
+#[test]
+fn a_git_error_reading_a_change_branch_refuses_as_a_failed_check() {
+    let world = world();
+    let hooks = StateApplyHooks::new();
+    let writer = StateStore::open_writer_with_hooks(&world.location, &hooks).unwrap();
+    writer
+        .transact(|tx| {
+            tx.set_change(&ChangeRow {
+                change_id: "c-gone".to_string(),
+                name: "gone".to_string(),
+                branch: "work/gone".to_string(),
+                author: Author::agent("bot"),
+                created: test_support::start(),
+                updated: test_support::start(),
+                state: ChangeState::Open,
+                commit: None,
+                amend_commits: Vec::new(),
+            })
+        })
+        .unwrap();
+    drop(writer);
+    // A corrupt repository: git no longer reads it as one.
+    std::fs::write(world.repository().join(".git/HEAD"), "garbage\n").unwrap();
+
+    let plan = world.plan(world.request());
+    assert_eq!(plan.refusals.len(), 1, "{:?}", plan.refusals);
+    match &plan.refusals[0] {
+        Refusal::CheckFailed { check, error } => {
+            assert_eq!(check, "the working copy gone");
+            assert!(error.contains("show-ref"), "{error}");
+        }
+        other => panic!("expected a failed check, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_project_with_no_state_store_and_no_working_copies_plans_the_default_parts() {
+    let world = world();
+    std::fs::remove_dir_all(&world.location.working_copies).unwrap();
+    assert!(!world.location.state.join(STATE_DB_FILE).exists());
+    let plan = world.plan(world.request());
+    assert_eq!(plan.refusals, Vec::new());
+    assert_eq!(plan.skipped_checks, Vec::<String>::new());
+    assert_eq!(
+        kinds(&plan),
+        vec![
+            (PartKind::State, PartAction::Delete, true),
+            (PartKind::WorkingCopies, PartAction::Delete, false),
+            (PartKind::Repository, PartAction::Keep, true),
+            (PartKind::Files, PartAction::Keep, true),
+        ]
+    );
 }
 
 #[test]
