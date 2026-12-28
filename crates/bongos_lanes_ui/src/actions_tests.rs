@@ -77,6 +77,7 @@ fn lanes_settings_are_on_by_default(cx: &mut TestAppContext) {
                 dry_run_limit: 12,
                 staleness_timeout: Duration::from_secs(60),
                 save_max_file_bytes: 10_485_760,
+                pipelining: false,
                 host: LanesHostSettings {
                     idle_exit: Duration::from_secs(300),
                     start_timeout: Duration::from_secs(15),

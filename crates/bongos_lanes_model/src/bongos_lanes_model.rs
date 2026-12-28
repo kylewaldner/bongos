@@ -13,6 +13,7 @@ pub mod rank;
 pub mod stamp;
 pub mod state;
 pub mod table;
+pub mod work_ahead;
 
 pub use binding::{TokenError, TokenValues, check_tokens, expand_tokens};
 pub use bongos_workflow_model::EnvEdit;
@@ -44,7 +45,12 @@ pub use state::{
 pub use table::{
     Binding, Diagnostic, DispatchRule, Exemption, LaneKind, LaneTable, Locations, ParseError, Pin,
     RawFields, TreeMode, TreeSpec, ValidationContext, is_runner_label, lane_table_warnings,
-    names_lane_instance, parse, parse_accepting, prompt_lane_problems, validate_lane_table,
+    lane_table_warnings_in, names_lane_instance, parse, parse_accepting, prompt_lane_problems,
+    validate_lane_table,
+};
+pub use work_ahead::{
+    Counters, PendingMerge, PipelineSettings, WorkAheadLine, WorkAheadReason, WorkAheadRecord,
+    WorkAheadState, WorkAheadVerdict,
 };
 
 #[cfg(test)]
@@ -65,3 +71,5 @@ mod stamp_tests;
 mod state_tests;
 #[cfg(test)]
 mod table_tests;
+#[cfg(test)]
+mod work_ahead_tests;

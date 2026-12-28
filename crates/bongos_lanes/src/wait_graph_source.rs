@@ -159,6 +159,11 @@ pub(crate) fn reason_edges(task: &TaskId, reason: &WaitReason, ctx: &WaitContext
             person(format!("close or requeue fix {fix}")),
             EdgeKind::Prerequisite,
         ),
+        // Step pipelining adds no edges yet.
+        WaitReason::WorkAhead(_)
+        | WaitReason::WorkedAheadBy { .. }
+        | WaitReason::WaitsForParent { .. }
+        | WaitReason::ParentChanged { .. } => Vec::new(),
         WaitReason::Failed(_) => one(person(why.clone()), EdgeKind::Owner),
         WaitReason::Environment(_) => one(running("environment"), EdgeKind::Environment),
         WaitReason::Other(_) => one(person(why.clone()), EdgeKind::Gate),

@@ -1867,6 +1867,10 @@ fn reason_kind(reason: &WaitReason) -> &'static str {
         WaitReason::Environment(_) => "environment",
         WaitReason::Hook { .. } => "hook",
         WaitReason::Pool { .. } => "pool",
+        WaitReason::WorkAhead(_) => "work ahead",
+        WaitReason::WorkedAheadBy { .. } => "worked ahead by",
+        WaitReason::WaitsForParent { .. } => "waits for parent",
+        WaitReason::ParentChanged { .. } => "parent changed",
         WaitReason::Failed(_) => "failed",
         WaitReason::Other(_) => "other",
     }
