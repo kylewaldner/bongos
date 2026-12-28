@@ -213,6 +213,16 @@ pub fn init(cx: &mut App) {
         .detach();
     definitions::register(cx);
     LanesExporter::register();
+    // A group's finish guard reads its steps' results (and where they landed) from their task
+    // records under a remote authority.
+    bongos_workflow::builtin_group_guard::install_step_results(Arc::new(|fresh| {
+        remote_claims::record_results(
+            fresh
+                .records
+                .iter()
+                .map(|(key, record)| (key, record.body.as_str())),
+        )
+    }));
     let runs = LaneRuns::default();
     LiveSources::register(Arc::new(LaneLiveSource { runs: runs.clone() }), cx);
     ActivitySources::global().register(Arc::new(LaneActivity { runs: runs.clone() }));
