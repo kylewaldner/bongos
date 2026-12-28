@@ -7,7 +7,7 @@ use std::any::TypeId;
 
 use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_lanes::github_host::GITHUB_OFF;
-use bongos_lanes_ui::open_text_buffer;
+use bongos_lanes_ui::{open_text_buffer, open_text_buffer_with};
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, AppContext as _, Context, Task, Window};
@@ -50,6 +50,9 @@ pub mod github {
             ClearPause,
             /// Shows the evidence record of a run, picked from the tasks kept halted.
             ShowEvidence,
+            /// Acts on the line under the cursor of the status buffer: releases a held task or
+            /// clears the pause, after confirmation.
+            ActOnStatusLine,
         ]
     );
 
@@ -103,6 +106,7 @@ pub fn unfinished_types() -> Vec<TypeId> {
         TypeId::of::<github::ReleaseTaskFor>(),
         TypeId::of::<github::ClearPause>(),
         TypeId::of::<github::ShowEvidence>(),
+        TypeId::of::<github::ActOnStatusLine>(),
     ]
 }
 
@@ -304,7 +308,18 @@ fn run(
                     }
                     None => {}
                 }
-                open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
+                if command == Command::Status {
+                    open_text_buffer_with(
+                        buffer.title,
+                        buffer.text,
+                        crate::status_line::attach,
+                        workspace,
+                        window,
+                        cx,
+                    )
+                } else {
+                    open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
+                }
             })
             .ok();
     })
@@ -794,6 +809,14 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(
         |workspace, _: &github::ShowEvidence, window: &mut Window, cx: &mut Context<Workspace>| {
             crate::evidence::show_evidence(None, workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         _: &github::ActOnStatusLine,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            crate::status_line::act_on_status_line(workspace, window, cx);
         },
     );
     workspace.register_action(

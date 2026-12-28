@@ -989,6 +989,7 @@ fn main() {
         bongos_checks_ui::init_palette(cx);
         bongos_lanes_ui::init_palette(cx);
         bongos_hosted_ui::init_palette(cx);
+        bongos_hosted_ui::register_openers(cx);
         bongos_scratch::init_palette(cx);
         bongos_notes::init_palette(cx);
         bongos_pools_ui::init_palette(cx);

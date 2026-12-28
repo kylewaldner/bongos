@@ -20,13 +20,16 @@ bongos_hosted_model.workspace = true
 bongos_hosted_setup.workspace = true
 bongos_lanes.workspace = true
 bongos_lanes_ui.workspace = true
+bongos_notify.workspace = true
 bongos_project_repo.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_work.workspace = true
 bongos_work_model = { workspace = true, features = ["gpui"] }
 bongos_workflow_ui.workspace = true
 command_palette_hooks.workspace = true
+editor.workspace = true
 gpui.workspace = true
+multi_buffer.workspace = true
 picker.workspace = true
 schemars.workspace = true
 serde.workspace = true

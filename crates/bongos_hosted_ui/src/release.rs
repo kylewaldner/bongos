@@ -23,6 +23,9 @@ pub const NONE_HALTED: &str = "no task is kept halted";
 pub const RELEASE_SENTENCE: &str =
     "A lane takes it again as any released task. Its halted note is removed.";
 
+/// The third choice of the confirmation: read the task's evidence instead of deciding.
+pub const SHOW_EVIDENCE: &str = "Show evidence";
+
 /// The title of the line that asks for a reason.
 pub const REASON_TITLE: &str = "Reason for the release (optional)";
 
@@ -89,6 +92,24 @@ pub fn release_task(
             .map(|repo| Arc::new(RepoRelease { repo }) as Source)
     });
     release_for(target, given, window, cx);
+}
+
+/// The confirmation of releasing `task` over the open projects, no list first.
+pub fn release_confirming(
+    task: String,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let Some(target) = crate::actions::hosted_target(workspace, window, cx) else {
+        return;
+    };
+    let target = cx.spawn(async move |_, _| {
+        target
+            .await
+            .map(|repo| Arc::new(RepoRelease { repo }) as Source)
+    });
+    release_confirming_for(target, task, window, cx);
 }
 
 /// The actor of the person at the keyboard of `window`, as `github: switch` takes its author.
@@ -169,6 +190,29 @@ pub fn release_for(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    // With no task given, the one selected in the task views is offered first (when halted).
+    let given = given.or_else(|| bongos_work_model::SelectedTask::get(cx));
+    release_flow(target, given, false, window, cx);
+}
+
+/// [`release_for`] for `task` alone: no list, the confirmation of that task at once (a task not
+/// kept halted is said so). Nothing is written without the confirmation.
+pub fn release_confirming_for(
+    target: Task<Option<Source>>,
+    task: String,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    release_flow(target, Some(task), true, window, cx);
+}
+
+fn release_flow(
+    target: Task<Option<Source>>,
+    given: Option<String>,
+    direct: bool,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
             workspace
@@ -203,14 +247,34 @@ pub fn release_for(
             open(text, cx);
             return;
         }
-        let rows = crate::held_picker::rows(&view, given.as_deref());
-        let (tx, rx) = smol::channel::bounded(1);
-        workspace
-            .update_in(cx, |workspace, window, cx| {
-                crate::held_picker::open(rows, tx, workspace, window, cx)
-            })
-            .ok();
-        let Ok(task) = rx.recv().await else { return };
+        let task = if direct {
+            let held = given
+                .clone()
+                .filter(|task| view.held.tasks.iter().any(|held| &held.task == task));
+            match held {
+                Some(task) => task,
+                None => {
+                    open(
+                        format!(
+                            "task {} is not kept halted",
+                            given.as_deref().unwrap_or_default()
+                        ),
+                        cx,
+                    );
+                    return;
+                }
+            }
+        } else {
+            let rows = crate::held_picker::rows(&view, given.as_deref());
+            let (tx, rx) = smol::channel::bounded(1);
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    crate::held_picker::open(rows, tx, workspace, window, cx)
+                })
+                .ok();
+            let Ok(task) = rx.recv().await else { return };
+            task
+        };
         let question = format!("Release task {task}?");
         let detail = confirmation_detail(&view, &task);
         let answer = workspace.update_in(cx, |_, window, cx| {
@@ -220,13 +284,42 @@ pub fn release_for(
                 gpui::PromptLevel::Info,
                 &question,
                 Some(&detail),
-                &[PromptButton::cancel("Keep"), PromptButton::new("Release")],
+                &[
+                    PromptButton::cancel("Keep"),
+                    PromptButton::new("Release"),
+                    PromptButton::new(SHOW_EVIDENCE),
+                ],
                 cx,
             )
         });
         let Ok(answer) = answer else { return };
-        if answer.await != Ok(1) {
-            return;
+        match answer.await {
+            Ok(1) => {}
+            Ok(2) => {
+                let run = view
+                    .held
+                    .tasks
+                    .iter()
+                    .find(|held| held.task == task)
+                    .and_then(|held| held.run.as_ref())
+                    .map(|run| run.run_id.clone());
+                workspace
+                    .update_in(cx, |workspace, window, cx| match run {
+                        Some(run) => {
+                            crate::evidence::show_evidence(Some(run), workspace, window, cx)
+                        }
+                        None => open_result(
+                            crate::evidence::EVIDENCE_TITLE.to_string(),
+                            with_newline(crate::evidence::no_run_text(&task)),
+                            workspace,
+                            window,
+                            cx,
+                        ),
+                    })
+                    .ok();
+                return;
+            }
+            _ => return,
         }
         let asked = workspace.update_in(cx, |workspace, window, cx| {
             (

@@ -24,7 +24,7 @@ use crate::render::REFUSAL_TITLE;
 /// The fixed clock of the fake source.
 const NOW: u64 = 1_800_000_000;
 
-struct Fake {
+pub(crate) struct Fake {
     local: bool,
     read: Result<HeldView, String>,
     answer: Result<String, String>,
@@ -33,7 +33,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(read: Result<HeldView, String>) -> Arc<Self> {
+    pub(crate) fn new(read: Result<HeldView, String>) -> Arc<Self> {
         Arc::new(Self {
             local: false,
             read,
@@ -47,7 +47,7 @@ impl Fake {
         self.reads.load(Ordering::SeqCst)
     }
 
-    fn released(&self) -> Vec<(String, ActedBy)> {
+    pub(crate) fn released(&self) -> Vec<(String, ActedBy)> {
         self.releases.lock().unwrap().clone()
     }
 }
@@ -94,7 +94,7 @@ fn held(task: &str, held_by: Option<&str>) -> HeldTask {
 }
 
 /// Tasks `t-a` and `t-c` a person may release, `t-b` held by fix `fix-1`.
-fn three_held() -> HeldView {
+pub(crate) fn three_held() -> HeldView {
     let mut view = HeldView::default();
     view.held.tasks = vec![
         held("t-a", None),
@@ -115,7 +115,7 @@ fn three_held() -> HeldView {
     view
 }
 
-async fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+pub(crate) async fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let app_state = cx.update(AppState::test);
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());
@@ -172,7 +172,7 @@ fn start(
     cx.run_until_parked();
 }
 
-fn opened(cx: &mut VisualTestContext) -> Vec<(String, String)> {
+pub(crate) fn opened(cx: &mut VisualTestContext) -> Vec<(String, String)> {
     cx.update(|_, cx| {
         cx.try_global::<OpenedResults>()
             .map(|results| results.0.clone())
@@ -419,4 +419,46 @@ async fn release_after_a_failed_read_shows_its_error_and_writes_nothing(cx: &mut
     assert!(rows_shown(&workspace, cx).is_none());
     assert!(!cx.has_pending_prompt());
     assert!(fake.released().is_empty());
+}
+
+#[gpui::test]
+async fn release_offers_the_selected_halted_task_first(cx: &mut TestAppContext) {
+    let (workspace, cx) = window(cx).await;
+    cx.update(|_, cx| bongos_work_model::SelectedTask::set(Some("t-c".to_string()), cx));
+    let fake = Fake::new(Ok(three_held()));
+    start(vec![("alpha", fake)], None, &workspace, cx);
+    assert_eq!(
+        rows_shown(&workspace, cx).as_deref(),
+        Some(&["t-c".to_string(), "t-a".to_string(), "t-b".to_string()][..])
+    );
+}
+
+#[gpui::test]
+async fn release_does_not_offer_a_selected_task_that_is_not_halted_first(cx: &mut TestAppContext) {
+    let (workspace, cx) = window(cx).await;
+    cx.update(|_, cx| bongos_work_model::SelectedTask::set(Some("t-zz".to_string()), cx));
+    let fake = Fake::new(Ok(three_held()));
+    start(vec![("alpha", fake)], None, &workspace, cx);
+    assert_eq!(
+        rows_shown(&workspace, cx).as_deref(),
+        Some(&["t-a".to_string(), "t-c".to_string(), "t-b".to_string()][..])
+    );
+}
+
+#[gpui::test]
+async fn release_confirmation_offers_to_show_the_evidence(cx: &mut TestAppContext) {
+    let fake = Fake::new(Ok(three_held()));
+    let (_workspace, cx) = picked_t_a(fake.clone(), cx).await;
+    assert!(cx.pending_prompt().is_some(), "the confirmation");
+    cx.simulate_prompt_answer(crate::release::SHOW_EVIDENCE);
+    cx.run_until_parked();
+    assert!(reason_sender(cx).is_none(), "no reason asked");
+    assert!(fake.released().is_empty(), "nothing released");
+    assert_eq!(
+        opened(cx),
+        [(
+            crate::evidence::EVIDENCE_TITLE.to_string(),
+            format!("{}\n", crate::evidence::no_run_text("t-a"))
+        )]
+    );
 }

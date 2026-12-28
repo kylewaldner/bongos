@@ -150,6 +150,18 @@ impl RunsPanel {
         }
     }
 
+    /// Asks to show the evidence of the selected hosted run (`e`): dispatches the action built by
+    /// name, when the run is a hosted one and the action is shown.
+    pub fn show_evidence(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(run) = self.selected(cx) else {
+            return;
+        };
+        let row = self.rows(cx).into_iter().find(|row| row.run == run);
+        if let Some(action) = row.and_then(|row| evidence_action(&row, cx)) {
+            window.defer(cx, move |window, cx| window.dispatch_action(action, cx));
+        }
+    }
+
     pub fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(run) = self.selected(cx) else {
             return;
@@ -167,7 +179,7 @@ impl RunsPanel {
         });
     }
 
-    fn on_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if event.keystroke.modifiers.modified() {
             return;
         }
@@ -177,6 +189,7 @@ impl RunsPanel {
             "s" => self.cycle_state(cx),
             "c" => self.clear_filters(cx),
             "o" => self.open_run_url(cx),
+            "e" => self.show_evidence(window, cx),
             _ => {}
         }
     }
@@ -321,6 +334,17 @@ impl Focusable for RunsPanel {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+/// The action that shows the evidence of a hosted `row`, built by name (this crate does not depend
+/// on the crate that defines it). `None` for a run that is not hosted, when the action is not
+/// registered, or while the command palette hides it.
+pub fn evidence_action(row: &RunRow, cx: &App) -> Option<Box<dyn gpui::Action>> {
+    row.system.as_ref()?;
+    let action = cx.build_action("github::ShowEvidence", None).ok()?;
+    let hidden = command_palette_hooks::CommandPaletteFilter::try_global(cx)
+        .is_some_and(|filter| filter.is_hidden(action.as_ref()));
+    (!hidden).then_some(action)
 }
 
 /// Makes the Runs view a surface buffer (hidden) in `workspace` while `workflows.enabled` is true,
