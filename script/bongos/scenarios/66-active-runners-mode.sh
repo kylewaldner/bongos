@@ -51,7 +51,7 @@ HOSTED_SEED="$RUN/seed-66-hosted"
 LOCAL_SEED="$RUN/seed-66-local"
 HOSTED_BARE="$RUN/remote-66/hosted-demo.git"
 LOCAL_BARE="$RUN/remote-66/local-only.git"
-HOSTED_VIEW="$RUN/remote-66/hosted-demo-view.git"
+HOSTED_VIEW="$RUN/remote-66-view/hosted-demo.git"
 GONE_BARE="$RUN/remote-66-gone"
 CODE_BARE="$RUN/remote-66/demo.git"
 CODE="$RUN/code-66/demo"
@@ -476,6 +476,7 @@ focus_center
 wkeys g a
 # The app reads the remote through a link, so that stage 2 can take the remote away from the app by
 # moving the link, while the hosted job keeps pushing to the real repository.
+mkdir -p "$(dirname "$HOSTED_VIEW")"
 ln -s "$HOSTED_BARE" "$HOSTED_VIEW"
 choose "$HOSTED_VIEW"
 project_cloned() { compgen -G "$DATA_DIR/projects/*/repository/.git" >/dev/null; }
