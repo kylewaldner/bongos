@@ -6,7 +6,7 @@ use tempfile::TempDir;
 use util::rel_path::{RelPath, RelPathBuf};
 
 use crate::exporter::{EXPORT_NAMESPACE, LanesExporter, STATE_FILE};
-use crate::store::{LANES_NAMESPACE, read_state, write_state};
+use crate::store::{LANES_NAMESPACE, put_work_ahead, read_state, read_work_ahead, write_state};
 use crate::test_support::{lanes_state, writer};
 
 fn file(name: &str, text: &str) -> (RelPathBuf, String) {
@@ -128,4 +128,73 @@ fn lanes_a_malformed_snapshot_is_refused_and_leaves_the_state_alone() {
         );
         assert_eq!(target.read(|read| Ok(rows(read))).unwrap(), before);
     }
+}
+
+/// A work-ahead record of `child`, held by `build-1` with run `run` when given.
+fn work_ahead(child: &str, run: Option<&str>) -> bongos_lanes_model::WorkAheadRecord {
+    bongos_lanes_model::WorkAheadRecord {
+        child: bongos_lanes_model::TaskId::new(child),
+        parent: bongos_lanes_model::TaskId::new("parent"),
+        edge: "after".to_string(),
+        state: bongos_lanes_model::WorkAheadState::Active,
+        lane: run.map(|_| bongos_lanes_model::LaneId::new("build", 1)),
+        run_id: run.map(str::to_string),
+        pending_merge: None,
+        engine: None,
+    }
+}
+
+#[test]
+fn lanes_work_ahead_records_round_trip_through_the_exporter() {
+    let root = TempDir::new().unwrap();
+    let source = writer(&root);
+    let state = lanes_state();
+    let held = work_ahead("child-1", Some("run-1"));
+    let free = work_ahead("child-2", None);
+    source
+        .transact(|tx| {
+            write_state(tx, &state)?;
+            put_work_ahead(tx, &held)?;
+            put_work_ahead(tx, &free)
+        })
+        .unwrap();
+    let records = source.read(|read| Ok(rows(read))).unwrap();
+
+    let files = source.read(|read| LanesExporter.export(read)).unwrap();
+    assert!(
+        files[0].1.contains("[work_ahead.child-1]"),
+        "{}",
+        files[0].1
+    );
+
+    let other_root = TempDir::new().unwrap();
+    let target = writer(&other_root);
+    target
+        .transact(|tx| put_work_ahead(tx, &work_ahead("stale", Some("run-0"))))
+        .unwrap();
+    target
+        .transact(|tx| LanesExporter.import(tx, &files))
+        .unwrap();
+
+    assert_eq!(target.read(read_state).unwrap(), state);
+    let restored = target.read(read_work_ahead).unwrap();
+    assert_eq!(
+        restored.into_values().collect::<Vec<_>>(),
+        vec![held, free],
+        "the stale record is replaced"
+    );
+    assert_eq!(target.read(|read| Ok(rows(read))).unwrap(), records);
+
+    // A record filed under another leaf is refused, and the state is left alone.
+    let bad = file(
+        STATE_FILE,
+        "[work_ahead.other]\nchild = \"child-1\"\nparent = \"p\"\nedge = \"after\"\nstate = \"active\"\n",
+    );
+    let before = target.read(|read| Ok(rows(read))).unwrap();
+    assert!(
+        target
+            .transact(|tx| LanesExporter.import(tx, std::slice::from_ref(&bad)))
+            .is_err()
+    );
+    assert_eq!(target.read(|read| Ok(rows(read))).unwrap(), before);
 }
