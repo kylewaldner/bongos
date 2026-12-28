@@ -247,11 +247,14 @@ pub struct CancelRead {
 
 /// Lists the live runs of the lane workflows. Blocks; use it off the main thread. `Err` is the
 /// text to show.
-pub fn read_live(repo: &ProjectRepo, settings: PlanSettings) -> Result<CancelRead, String> {
-    use bongos_forge::GhForge;
+pub fn read_live(
+    repo: &ProjectRepo,
+    settings: PlanSettings,
+    seam: &crate::seam::Seam,
+) -> Result<CancelRead, String> {
     use bongos_lanes::github_host::actions_call;
 
-    let proposal = crate::set_up::proposal_for(repo, settings)?;
+    let proposal = (seam.proposal)(repo, settings)?;
     let call = actions_call();
     let kinds: Vec<(String, u32)> = proposal
         .plan
@@ -259,7 +262,7 @@ pub fn read_live(repo: &ProjectRepo, settings: PlanSettings) -> Result<CancelRea
         .iter()
         .map(|kind| (kind.name.clone(), kind.cap))
         .collect();
-    let live = live_runs(&GhForge::new(), &call, &proposal.host, &kinds)?;
+    let live = live_runs(&*seam.forge, &call, &proposal.host, &kinds)?;
     Ok(CancelRead {
         live,
         host: proposal.host.clone(),

@@ -19,6 +19,7 @@ mod surface;
 pub use actions::{
     WorkflowToast, action_types, init_palette, register, unattended_action_types, workflow,
 };
+pub use commands::set_run_at_point_provider;
 pub use gates::{Announced, GateToast, Notice, run_notices};
 pub use run_view::{RunView, active_run, focus_run, show};
 pub use runs_panel::{RunsPanel, init_surface};

@@ -18,14 +18,16 @@ use std::time::Duration;
 
 use anyhow::Result;
 use bongos_project_repo::{
-    FORMAT_FILE, FORMAT_LINE, Fresh, Git, Identity, LedgerAppend, PushFailure, RecordWrite,
-    RefSwap, RetryWaiter, SharedState, StateError, Swapped, Versioned,
+    FORMAT_FILE, FORMAT_LINE, Fresh, Git, Identity, LedgerAppend, LedgerRead, PushFailure,
+    RecordWrite, RefSwap, RetryWaiter, SharedState, StateError, Swapped, Versioned,
 };
 use bongos_project_repo_model::authority::{
     EngineId, RecordKey, RecordKind, RetryPolicy, STATE_SCHEMA, UnixSeconds, refs,
 };
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
+
+use crate::cache::{CacheClock, SystemCacheClock};
 
 /// The file of a record's tree that holds the record.
 pub const RECORD_FILE: &str = "record.toml";
@@ -174,6 +176,8 @@ pub(crate) struct Inner {
     pub(crate) waiter: Arc<dyn RetryWaiter>,
     pub(crate) executor: BackgroundExecutor,
     network_timeout: Duration,
+    /// The clock that says when the remote was read.
+    clock: Arc<dyn CacheClock>,
 }
 
 /// The refs of the remote as last fetched: full ref name to commit.
@@ -194,6 +198,22 @@ impl RemoteStore {
                 waiter,
                 executor,
                 network_timeout: DEFAULT_NETWORK_TIMEOUT,
+                clock: Arc::new(SystemCacheClock),
+            }),
+        }
+    }
+
+    /// The store, saying when the remote was read by `clock` instead of the wall clock.
+    pub fn with_clock(self, clock: Arc<dyn CacheClock>) -> Self {
+        let inner = &self.inner;
+        RemoteStore {
+            inner: Arc::new(Inner {
+                config: inner.config.clone(),
+                identity: inner.identity.clone(),
+                waiter: inner.waiter.clone(),
+                executor: inner.executor.clone(),
+                network_timeout: inner.network_timeout,
+                clock,
             }),
         }
     }
@@ -229,6 +249,15 @@ impl RemoteStore {
         self.inner
             .executor
             .spawn(async move { inner.ledger_writes().await })
+    }
+
+    /// The entries of every engine's ledger committed at or after `since`, from one fetch
+    /// ([`SharedState::read_ledgers`]).
+    pub fn read_ledgers(&self, since: UnixSeconds) -> Task<Result<LedgerRead, StateError>> {
+        let inner = self.inner.clone();
+        self.inner
+            .executor
+            .spawn(async move { inner.read_ledgers(since).await })
     }
 }
 
@@ -267,6 +296,10 @@ impl SharedState for RemoteStore {
         self.inner
             .executor
             .spawn(async move { inner.append(append).await })
+    }
+
+    fn read_ledgers(&self, since: UnixSeconds) -> Task<Result<LedgerRead, StateError>> {
+        RemoteStore::read_ledgers(self, since)
     }
 }
 
@@ -782,6 +815,59 @@ impl Inner {
             .filter(|record| record.handoff == self.config.handoff)
             .map(|record| record.body)
             .collect())
+    }
+
+    /// One fetch, then for each `ledger/` ref the entries from its tip back along first parents
+    /// up to the first commit older than `since`, put oldest first. Entries of another handoff
+    /// are left out. Nothing is written or kept but the fetched copies of the refs.
+    async fn read_ledgers(&self, since: UnixSeconds) -> Result<LedgerRead, StateError> {
+        let remote = self.fetch().await?;
+        let at = self.clock.now();
+        let mut tips: Vec<(EngineId, String)> = remote
+            .into_iter()
+            .filter_map(|(name, commit)| match RecordKey::parse_ref(&name)? {
+                RecordKey::Ledger(engine) => Some((engine, commit)),
+                _ => None,
+            })
+            .collect();
+        tips.sort_by_key(|tip| tip.0.to_string());
+        let mut read = LedgerRead {
+            engines: Vec::new(),
+            at: Some(at),
+            newest_commit: None,
+        };
+        for (engine, tip) in tips {
+            let chain = self
+                .config
+                .git
+                .rev_list_first_parent(self.directory(), &tip)
+                .await
+                .map_err(|error| StateError::RemoteUnreachable(error.to_string()))?;
+            if let Some(newest) = chain
+                .first()
+                .and_then(|commit| UnixSeconds::try_from(commit.committed_at).ok())
+            {
+                read.newest_commit = read.newest_commit.max(Some(newest));
+            }
+            let mut commits: Vec<String> = chain
+                .into_iter()
+                .take_while(|commit| {
+                    UnixSeconds::try_from(commit.committed_at).is_ok_and(|time| time >= since)
+                })
+                .map(|commit| commit.id)
+                .collect();
+            commits.reverse();
+            let entries = self
+                .load(&commits)
+                .await?
+                .into_iter()
+                .flatten()
+                .filter(|record| record.handoff == self.config.handoff)
+                .map(|record| record.body)
+                .collect();
+            read.engines.push((engine, entries));
+        }
+        Ok(read)
     }
 }
 

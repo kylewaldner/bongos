@@ -997,6 +997,7 @@ fn main() {
         bongos_checks_ui::init_palette(cx);
         bongos_lanes_ui::init_palette(cx);
         bongos_hosted_ui::init_palette(cx);
+        bongos_runners::init_palette(cx);
         bongos_scratch::init_palette(cx);
         bongos_notes::init_palette(cx);
         bongos_pools_ui::init_palette(cx);
@@ -1094,6 +1095,7 @@ fn main() {
         bongos_buffer_list::init(cx);
         bongos_modes::init(cx);
         bongos_project_view::init(cx);
+        bongos_runners::init(cx);
         bongos_save_flow::init(cx);
         bongos_avy::init(cx);
         bongos_undo_tree::init(cx);

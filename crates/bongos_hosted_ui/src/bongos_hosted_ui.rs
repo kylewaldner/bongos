@@ -18,6 +18,7 @@ pub mod graph_mark;
 pub mod regenerate;
 pub mod render;
 pub mod repo_source;
+pub mod seam;
 pub mod set_up;
 pub mod source;
 

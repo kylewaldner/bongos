@@ -307,6 +307,37 @@
     },
   },
   {
+    "context": "RunnersView > Editor",
+    "bindings": {
+      "n": "runners::NextRow",
+      "p": "runners::PreviousRow",
+      "N": "runners::NextGroup",
+      "P": "runners::PreviousGroup",
+      "alt-n": "runners::NextGroup",
+      "alt-p": "runners::PreviousGroup",
+      "<": "runners::FirstRow",
+      ">": "runners::LastRow",
+      "tab": "runners::ToggleGroup",
+      "shift-tab": "runners::CycleGroups",
+      "+": "runners::ZoomIn",
+      "-": "runners::ZoomOut",
+      "[": "runners::ScrollBack",
+      "]": "runners::ScrollForward",
+      ".": "runners::FollowNow",
+      "q": "runners::Bury",
+    },
+  },
+  {
+    "context": "RunnersView > Editor",
+    "bindings": {
+      "enter": "runners::OpenRun",
+      "t": "runners::JumpToTask",
+      "b": "runners::OpenInBrowser",
+      "k": "runners::CancelRun",
+      "g": "runners::Refresh",
+    },
+  },
+  {
     "context": "major_mode == work-mode",
     "bindings": {
       "tab": "work::ToggleRow",

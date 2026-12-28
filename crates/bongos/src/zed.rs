@@ -107,6 +107,8 @@ mod rectangle_keymap_tests;
 #[cfg(test)]
 mod review_keymap_tests;
 #[cfg(test)]
+mod runners_keymap_tests;
+#[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
@@ -5940,6 +5942,7 @@ pub(crate) mod tests {
                 "review",
                 "roll",
                 "routing",
+                "runners",
                 "scratch",
                 "scratch_list",
                 "search",

@@ -177,6 +177,7 @@ bongos_markdown.workspace = true
 bongos_minibuffer.workspace = true
 bongos_modes.workspace = true
 bongos_project_view.workspace = true
+bongos_runners.workspace = true
 bongos_scratch.workspace = true
 bongos_settings_editor.workspace = true
 bongos_setup.workspace = true

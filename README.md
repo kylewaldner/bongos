@@ -2889,6 +2889,18 @@ An issue closed by a person while its need stands is opened again by the next pa
   alerts on: an older engine does not read the table, so the pass it runs opens no issue and closes
   none, and two engines on different releases would disagree about the alerts.
 
+## Active runners
+
+`runners: show` (`C-c f A`) opens a chart buffer of the runs of the project's lanes and hosted
+jobs, grouped under their tasks. It is on by default; set `runners.enabled` to false to turn it
+off. A second `C-c f A` goes to the project's open chart. `g` refreshes it, and the header says
+when the remote data is stale. `runners: dump` writes the chart's model as text.
+
+- `runners.window_minutes`: how much history the chart shows.
+- `runners.keep_finished_minutes`: how long a finished run stays on it.
+- `runners.skew_tolerance_seconds`: the clock difference to the remote that is ignored.
+- `runners.fold_finished_groups`: fold a group whose runs have all finished into one row.
+
 ## Headless binary
 
 `bongos-headless` runs a project's lanes with no display and no display libraries: the same engine as

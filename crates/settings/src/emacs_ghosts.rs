@@ -50,6 +50,7 @@ pub const SHIPPED_CONTEXT_STACKS: &[&[&str]] = &[
     &["Workspace", "Pane", "Diagnostics"],
     &["Workspace", "Pane", "UndoTree"],
     &["Workspace", "Pane", "InboxView"],
+    &["Workspace", "Pane", "RunnersView", "Editor mode=full"],
     &["Workspace", "Pane", "GitGraph"],
     &[
         "Workspace",
