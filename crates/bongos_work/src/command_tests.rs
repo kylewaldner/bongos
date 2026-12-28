@@ -843,3 +843,26 @@ async fn repository_actions_stay_hidden_while_project_repositories_are_off(
     assert!(!hidden(cx, "project::Land"));
     assert!(!hidden(cx, "project::BackupNow"));
 }
+
+#[gpui::test]
+async fn project_remove_is_in_the_palette_and_the_headless_usage(cx: &mut TestAppContext) {
+    let (_harness, cx) = harness(cx, true, true).await;
+    let hidden = cx.update(|_, cx| {
+        CommandPaletteFilter::try_global(cx)
+            .unwrap()
+            .is_hidden(&*cx.build_action("project::Remove", None).unwrap())
+    });
+    assert!(!hidden, "`project: remove` is shown in the palette");
+
+    // The headless usage text, read from its source so no subprocess is needed.
+    let headless = include_str!("../../bongos_headless/src/main.rs");
+    for text in [
+        "project remove <project id or folder>",
+        "--delete-repository",
+        "--delete-files",
+        "--discard",
+        "--yes",
+    ] {
+        assert!(headless.contains(text), "the headless usage lacks {text}");
+    }
+}

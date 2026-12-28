@@ -139,6 +139,8 @@ fn usage(problem: &str) -> String {
          \x20      {PROGRAM} --engine-host <project id> [--probe | --read <mode> [arguments...]]\n\
          \x20      {PROGRAM} --engine-host --checkout <path>\n\
          \x20      {PROGRAM} project check [<checkout>] [--json] [--machine]\n\
+         \x20      {PROGRAM} project remove <project id or folder> [--delete-repository] \
+         [--delete-files] [--discard] [--yes]\n\
          \x20      {PROGRAM} --version\n\
          words: {}\n\
          `{PROGRAM} <word> --help` describes a word.\n",
