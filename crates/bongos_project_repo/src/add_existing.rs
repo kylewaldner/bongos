@@ -9,6 +9,7 @@ use std::sync::Arc;
 
 use anyhow::{Context as _, Result, anyhow, bail};
 use bongos_project_repo_model::layout;
+use bongos_project_repo_model::removal::refuse_unfinished_removal;
 use bongos_work_model::parse_project;
 
 use crate::backup::{PushTimeout, real_push_timeout, remote_problem, shown_remote};
@@ -167,6 +168,7 @@ impl ProjectRepo {
                 if let Some(problem) = remote_problem(address) {
                     bail!("the address {problem}");
                 }
+                refuse_unfinished_removal(&resolve(&templates.state, folder))?;
                 if folder.exists() {
                     bail!("{} already exists; pick a new folder", folder.display());
                 }
@@ -214,6 +216,7 @@ impl ProjectRepo {
                         path.display()
                     );
                 };
+                refuse_unfinished_removal(&resolve(&templates.state, &folder))?;
                 if let Some(remote) = &request.remote {
                     if let Some(problem) = remote_problem(remote) {
                         bail!("the remote {problem}");

@@ -159,6 +159,15 @@ pub fn note_open_repo(loaded: &Arc<LoadedProject>, cx: &mut App) {
     list.push(loaded.clone());
 }
 
+/// Takes the repository `id` out of the open repositories, with its master warning.
+pub(crate) fn forget_open_repo(id: &str, cx: &mut App) {
+    OpenProjectRepos::global(cx)
+        .0
+        .lock()
+        .retain(|known| known.repo().location().id != id);
+    note_master_warning(id, None, cx);
+}
+
 /// `project: approve` of the change `change_id` in whichever open repository holds it, by the
 /// person whose context `ctx` is (refused unless it still holds the attestation of a person at
 /// a window). Resolves with the approved branch tip.
@@ -348,7 +357,7 @@ impl LandingWatch {
 const NOT_THE_WRITER: &str =
     "this project is open in another bongos process; work there or close it";
 
-fn seam_name(loaded: &LoadedProject) -> String {
+pub(crate) fn seam_name(loaded: &LoadedProject) -> String {
     format!("project-repository:{}", loaded.repo().location().id)
 }
 
@@ -613,7 +622,8 @@ pub fn register_project_repo_following(
 }
 
 /// Stops the backups of a repository when the task that runs its timer is dropped: when the
-/// host shuts down, before its state writer (and with it `host.lock`) is dropped.
+/// host shuts down or the project is closed, before its state writer (and with it `host.lock`)
+/// is dropped or released.
 struct StopBackups(ProjectRepo);
 
 impl Drop for StopBackups {

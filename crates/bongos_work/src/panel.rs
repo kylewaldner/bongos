@@ -11,10 +11,11 @@
 use std::collections::{BTreeMap, HashSet};
 use std::rc::Rc;
 
+use bongos_project_repo::RepositoryLocations;
 use chrono::TimeDelta;
 use gpui::{
     AnyElement, App, ClickEvent, Context, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollStrategy, Styled as _, Subscription,
+    IntoElement, ParentElement as _, Render, ScrollStrategy, Styled as _, Subscription, Task,
     UniformListScrollHandle, WeakEntity, Window, div, uniform_list,
 };
 use settings::{Settings as _, SettingsStore};
@@ -58,6 +59,10 @@ pub struct WorkPanel {
     level: Level,
     /// Whether the store has a snapshot to show.
     loaded: bool,
+    /// The projects of the record that are not open, as of the last read of the record.
+    not_opened: Vec<view::NotOpened>,
+    /// The read of the record in flight; replacing it drops a stale one.
+    not_opened_read: Task<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -74,7 +79,10 @@ impl WorkPanel {
         let mut subscriptions = Vec::new();
         let focus_handle = cx.focus_handle();
         if let Some(store) = WorkStore::global(cx) {
-            subscriptions.push(cx.subscribe(&store, |this, _, _, cx| this.rebuild(cx)));
+            subscriptions.push(cx.subscribe(&store, |this, _, _, cx| {
+                this.rebuild(cx);
+                this.read_not_opened(cx);
+            }));
         }
         // Read once; the path and the expanded rows are checked against the tree when it loads.
         let saved = Saved::read(cx);
@@ -91,15 +99,56 @@ impl WorkPanel {
             clock_skew: TimeDelta::zero(),
             level: Level::default(),
             loaded: false,
+            not_opened: Vec::new(),
+            not_opened_read: Task::ready(()),
             _subscriptions: subscriptions,
         };
         this.rebuild(cx);
+        this.read_not_opened(cx);
         this
+    }
+
+    /// Reads the record of projects on the background executor and shows the ones that are not
+    /// open here in the Not opened group.
+    fn read_not_opened(&mut self, cx: &mut Context<Self>) {
+        let Some(store) = WorkStore::global(cx) else {
+            return;
+        };
+        let (tree, enabled) = {
+            let store = store.read(cx);
+            (store.snapshot(), store.is_enabled())
+        };
+        let path = crate::projects_engine::locations_path(cx);
+        let open_ids = crate::remove_commands::open_ids_of(tree.as_deref().filter(|_| enabled));
+        let removing = crate::remove_commands::being_removed(cx);
+        let have_tree = tree.is_some() && enabled;
+        self.not_opened_read = cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move {
+                    if !have_tree {
+                        return Vec::new();
+                    }
+                    RepositoryLocations::load(path)
+                        .map(|locations| {
+                            crate::remove_commands::not_opened_of(&locations, &open_ids, &removing)
+                        })
+                        .unwrap_or_default()
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.not_opened != found {
+                    this.not_opened = found;
+                    this.rebuild(cx);
+                }
+            })
+            .ok();
+        });
     }
 
     /// What the view does when it is shown.
     pub(crate) fn shown(&mut self, cx: &mut Context<Self>) {
         self.rebuild(cx);
+        self.read_not_opened(cx);
         self.refresh_changes(cx);
         cx.defer(crate::registry::view_opened);
     }
@@ -164,6 +213,9 @@ impl WorkPanel {
         };
         self.loaded = level.is_some();
         self.level = level.unwrap_or_default();
+        if self.loaded && self.level.path.is_empty() {
+            view::add_not_opened(&mut self.level, &self.not_opened);
+        }
         if self.loaded {
             // What no longer exists is dropped without a word.
             self.path = self.level.path.clone();
@@ -483,6 +535,17 @@ impl WorkPanel {
         }
         if self.level.is_group(&key) {
             self.drill(key, cx);
+            return;
+        }
+        if let Key::NotOpened(id) = key {
+            let Some(workspace) = self.workspace.upgrade() else {
+                return;
+            };
+            cx.defer_in(window, move |_, window, cx| {
+                workspace.update(cx, |workspace, cx| {
+                    crate::remove_commands::start(id, workspace, window, cx)
+                });
+            });
             return;
         }
         let Key::Task(id) = key else {

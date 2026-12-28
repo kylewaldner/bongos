@@ -22,6 +22,7 @@ mod layout;
 mod lifecycle;
 mod list_view;
 mod live_modes;
+mod project_sources;
 mod register;
 mod runtime;
 mod scope;
@@ -156,6 +157,7 @@ pub fn init_in(
         runtime::deliver_reports(&server, &runtime, cx);
     }
     end_chats_on_quit(&runtime, cx);
+    project_sources::init(&runtime, cx);
     ChatRuntime::set_global(runtime, cx);
 }
 
@@ -222,6 +224,9 @@ mod lifecycle_tests;
 
 #[cfg(test)]
 mod list_tests;
+
+#[cfg(all(test, unix))]
+mod project_sources_tests;
 
 #[cfg(test)]
 mod quit_tests;

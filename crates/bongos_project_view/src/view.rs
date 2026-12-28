@@ -36,8 +36,8 @@ use workspace::item::{Item, ItemBufferKind, ItemHandle};
 use crate::Dump;
 use crate::model::ProjectViewModel;
 use crate::{
-    Activate, AddRepository, NewNote, Next, NextView, Previous, PreviousView, RemoveRepository,
-    ShowGraph, ShowNotes, ShowRepositories,
+    Activate, AddRepository, NewNote, Next, NextView, Previous, PreviousView, RemoveProject,
+    RemoveRepository, ShowGraph, ShowNotes, ShowRepositories,
 };
 
 /// The major mode of a project view buffer.
@@ -134,6 +134,42 @@ fn project_buffer(slug: &str, cx: &mut App) -> Option<(BufferId, Entity<ProjectV
         .0
         .insert(slug.to_string(), (id, model.clone()));
     Some((id, model))
+}
+
+/// Drops the buffer of the project `slug`, when it has one, and closes every view of it panes
+/// show: the project left this process.
+pub fn close_project_view(slug: &str, cx: &mut App) {
+    let Some((id, _)) = cx
+        .try_global::<ProjectViews>()
+        .and_then(|views| views.0.get(slug).cloned())
+    else {
+        return;
+    };
+    cx.global_mut::<ProjectViews>().0.remove(slug);
+    for (window, workspace, item) in live::views_of(id, cx) {
+        let Some(workspace) = workspace.upgrade() else {
+            continue;
+        };
+        window
+            .update(cx, |_, window, cx| {
+                let panes = workspace.read(cx).panes().to_vec();
+                for pane in panes {
+                    if pane.read(cx).index_for_item(item.as_ref()).is_some() {
+                        pane.update(cx, |pane, cx| {
+                            pane.close_item_by_id(
+                                item.item_id(),
+                                workspace::SaveIntent::Skip,
+                                window,
+                                cx,
+                            )
+                        })
+                        .detach_and_log_err(cx);
+                    }
+                }
+            })
+            .ok();
+    }
+    live::remove(id, cx);
 }
 
 /// Shows the view of the project `slug` in the active pane of `workspace`, making its buffer on
@@ -319,6 +355,30 @@ impl ProjectView {
         window.defer(cx, move |window, cx| {
             workspace.update(cx, |workspace, cx| {
                 detach_repository(workspace, slug, name, window, cx)
+            });
+        });
+    }
+
+    /// Starts the removal of the project shown, as `project: remove` does for it.
+    pub(crate) fn remove_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let slug = self.model.read(cx).slug().to_string();
+        let id = WorkStore::global(cx)
+            .and_then(|store| store.read(cx).snapshot())
+            .and_then(|tree| {
+                tree.projects
+                    .iter()
+                    .find(|project| project.slug == slug)
+                    .and_then(|project| project.file.as_ref()?.id.clone())
+            });
+        let Some(id) = id else {
+            return;
+        };
+        window.defer(cx, move |window, cx| {
+            workspace.update(cx, |workspace, cx| {
+                bongos_work::remove_project(id, workspace, window, cx)
             });
         });
     }
@@ -958,6 +1018,9 @@ impl Render for ProjectView {
             .on_action(cx.listener(|this, _: &RemoveRepository, window, cx| {
                 this.remove_repository(window, cx)
             }))
+            .on_action(
+                cx.listener(|this, _: &RemoveProject, window, cx| this.remove_project(window, cx)),
+            )
             .child(self.heading(cx))
             .child(gpui::div().flex_1().min_h_0().child(content));
         #[cfg(debug_assertions)]

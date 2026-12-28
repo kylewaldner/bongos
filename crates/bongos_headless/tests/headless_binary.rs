@@ -499,6 +499,21 @@ fn project_hand_over_still_reaches_the_lanes_words() {
     assert!(ran.stderr.contains(HAND_OVER_REFUSAL), "{}", ran.stderr);
 }
 
+#[test]
+fn project_remove_with_no_record_says_none_and_exits_one() {
+    let home = tempfile::tempdir().expect("a temporary home");
+    let ran = run(&["project", "remove", "project-1", "--yes"], home.path());
+    assert_eq!(ran.status.code(), Some(1), "{}", ran.stderr);
+    assert!(
+        ran.stderr
+            .contains("no project project-1; projects on this machine: none"),
+        "{}",
+        ran.stderr
+    );
+    let usage = run(&["project", "remove"], home.path());
+    assert_eq!(usage.status.code(), Some(2), "{}", usage.stderr);
+}
+
 /// What the lanes' words say in a home with no project set up.
 const HAND_OVER_REFUSAL: &str = "no project is set up on this machine";
 

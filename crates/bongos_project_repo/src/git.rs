@@ -647,12 +647,97 @@ impl Git {
         }
     }
 
+    /// Forgets the worktrees of `repository` whose folder is gone.
+    pub async fn worktree_prune(&self, repository: &Path) -> Result<(), GitError> {
+        self.run(repository, &["worktree", "prune"]).await?;
+        Ok(())
+    }
+
+    /// Each local branch of `repository` with the number of its commits that no
+    /// remote-tracking ref of `remote` holds, read from the refs on disk: nothing is fetched,
+    /// so a branch counts as pushed only as far as the last fetch or push saw it. With no
+    /// remote, each branch's whole count.
+    pub async fn unpushed_counts(
+        &self,
+        repository: &Path,
+        remote: Option<&str>,
+    ) -> Result<Vec<(String, usize)>, GitError> {
+        let references = self
+            .run(
+                repository,
+                &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+            )
+            .await?;
+        let remotes = remote.map(|remote| format!("--remotes={remote}"));
+        let mut counts = Vec::new();
+        for reference in references.lines().filter(|line| !line.is_empty()) {
+            let mut args = vec!["rev-list", "--count", reference];
+            if let Some(remotes) = &remotes {
+                args.extend(["--not", remotes.as_str()]);
+            }
+            let output = self.run(repository, &args).await?;
+            let count = output.parse().map_err(|_| GitError::Failed {
+                args: args.join(" "),
+                stderr: format!("printed {output:?}, not a count"),
+            })?;
+            let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+            counts.push((branch.to_string(), count));
+        }
+        Ok(counts)
+    }
+
     /// Whether the local branch `branch` exists.
     pub async fn branch_exists(&self, repository: &Path, branch: &str) -> bool {
         let reference = format!("refs/heads/{branch}");
         self.run(repository, &["show-ref", "--verify", "--quiet", &reference])
             .await
             .is_ok()
+    }
+
+    /// Whether the local branch `branch` exists, telling an absent branch (`show-ref` exits 1)
+    /// from a git that failed, which is an error.
+    pub async fn has_branch(&self, repository: &Path, branch: &str) -> Result<bool, GitError> {
+        let reference = format!("refs/heads/{branch}");
+        let args = ["show-ref", "--verify", "--quiet", reference.as_str()];
+        let shown = args.join(" ");
+        refuse_job_written_repository(repository, &self.job_roots)?;
+        let output = self
+            .command(repository, None, args.iter().map(OsString::from).collect())
+            .output()
+            .await
+            .map_err(|error| GitError::Spawn {
+                args: shown.clone(),
+                message: error.to_string(),
+            })?;
+        match output.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(GitError::Failed {
+                args: shown,
+                stderr: String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            }),
+        }
+    }
+
+    /// The configured remote of `repository` whose `remote.<name>.url` is `url`, read from the
+    /// repository's own configuration only; `None` when no remote has that address.
+    pub async fn remote_with_url(
+        &self,
+        repository: &Path,
+        url: &str,
+    ) -> Result<Option<String>, GitError> {
+        let args = ["config", "--local", "--get-regexp", r"^remote\..*\.url$"];
+        let listing = match self.run(repository, &args).await {
+            Ok(listing) => listing,
+            // `git config --get-regexp` exits 1 with nothing on stderr when nothing matches.
+            Err(GitError::Failed { stderr, .. }) if stderr.is_empty() => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        Ok(listing.lines().find_map(|line| {
+            let (key, value) = line.split_once(' ')?;
+            let name = key.strip_prefix("remote.")?.strip_suffix(".url")?;
+            (value == url).then(|| name.to_string())
+        }))
     }
 
     /// Deletes the local branch `branch`, merged or not.

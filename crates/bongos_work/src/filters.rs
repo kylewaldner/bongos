@@ -131,7 +131,7 @@ fn key_text(key: &Key) -> Option<String> {
     match key {
         Key::Task(id) => Some(id.clone()),
         Key::Activity(slug) => Some(format!("{ACTIVITY_PREFIX}{slug}")),
-        Key::Section(_) => None,
+        Key::Section(_) | Key::NotOpened(_) => None,
     }
 }
 

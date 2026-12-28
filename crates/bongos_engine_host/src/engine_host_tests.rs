@@ -1439,3 +1439,61 @@ fn the_engine_host_log_is_named_for_the_project() {
         PathBuf::from(format!("/hosts/{hex}.sock"))
     );
 }
+
+// Closing a served project takes down what serving it set up: this process stops announcing
+// itself as its writer and forgets its access, and serving it again leaves exactly one host.
+#[gpui::test]
+async fn a_closed_project_is_no_longer_hosted_and_a_reopen_hosts_it_once(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let fixture = fixture();
+    let hosting = crate::WindowHosting {
+        bongos_version: VERSION.to_string(),
+        log: fixture.log(),
+        hosts_dir: fixture.hosts_dir(),
+        lanes_enabled: Rc::new(|_: &App| true),
+        handover_times: Rc::new(|_: &App| crate::HandoverTimes {
+            start_timeout: Duration::from_secs(5),
+            handover_timeout: Duration::from_secs(5),
+        }),
+    };
+    let clients = parking_lot::Mutex::new(std::collections::HashMap::new());
+    let id = fixture.location().id.clone();
+    let hosts_of = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            cx.try_global::<WriterHosts>().map_or(0, |hosts| {
+                hosts
+                    .hosts()
+                    .iter()
+                    .filter(|host| host.repo().location().id == id)
+                    .count()
+            })
+        })
+    };
+
+    cx.update(|cx| crate::window::serve(&hosting, &clients, &fixture.repo, cx));
+    assert_eq!(hosts_of(cx), 1);
+    assert!(
+        cx.update(|cx| crate::EngineAccesses::get(&id, cx))
+            .is_some()
+    );
+    let socket = read_host_file(fixture.location())
+        .and_then(|info| info.socket)
+        .expect("a served socket");
+    assert!(socket.exists());
+
+    cx.update(|cx| crate::window::unserve(&clients, &id, cx));
+    assert_eq!(hosts_of(cx), 0);
+    assert!(
+        cx.update(|cx| crate::EngineAccesses::get(&id, cx))
+            .is_none()
+    );
+    assert!(
+        read_host_file(fixture.location()).is_none(),
+        "host.json no longer names this process"
+    );
+    assert!(!socket.exists(), "the socket is closed");
+
+    cx.update(|cx| crate::window::serve(&hosting, &clients, &fixture.repo, cx));
+    assert_eq!(hosts_of(cx), 1, "a reopen hosts the project once");
+    cx.update(|cx| crate::window::unserve(&clients, &id, cx));
+}

@@ -40,27 +40,27 @@ const LIST_WIDTH: f32 = 320.;
 /// The hang guard of a wait on the Work store's watcher: far longer than it ever takes.
 const HANG_GUARD: Duration = Duration::from_secs(60);
 
-struct World {
+pub(super) struct World {
     _temp: TempDir,
-    scope: PathBuf,
+    pub(super) scope: PathBuf,
     cwd: PathBuf,
-    store: Entity<ChatStore>,
-    runtime: Entity<ChatRuntime>,
+    pub(super) store: Entity<ChatStore>,
+    pub(super) runtime: Entity<ChatRuntime>,
     workspace: Entity<Workspace>,
     messages: Rc<RefCell<Vec<String>>>,
-    cx: VisualTestContext,
+    pub(super) cx: VisualTestContext,
 }
 
 /// A chat the test runs: its record and its fake terminal.
-struct FakeChat {
-    record: ChatRecord,
+pub(super) struct FakeChat {
+    pub(super) record: ChatRecord,
     terminal: Entity<Terminal>,
     token: Option<Token>,
 }
 
 /// A window on a work tree with one task, chats on, and buffers on when `buffers` is true. The
 /// runtime is the global one and runs no chat yet.
-async fn setup(cx: &mut TestAppContext) -> World {
+pub(super) async fn setup(cx: &mut TestAppContext) -> World {
     cx.executor().allow_parking();
     let temp = TempDir::new().unwrap();
     let base = std::fs::canonicalize(temp.path()).unwrap();
@@ -175,7 +175,7 @@ fn record_file(scope: &Path, id: &str) -> PathBuf {
 
 impl World {
     /// Writes the record of a prompted chat named `name` and waits for the index to list it.
-    async fn record(&mut self, name: &str) -> ChatRecord {
+    pub(super) async fn record(&mut self, name: &str) -> ChatRecord {
         self.record_in_layout(name, Layout::ChatOnly).await
     }
 
@@ -200,7 +200,7 @@ impl World {
 
     /// Starts `record` in the runtime over a new display-only terminal, as a launch (or a resume)
     /// would; with `channel`, the chat reports over a channel.
-    fn run(&mut self, record: &ChatRecord, channel: bool) -> FakeChat {
+    pub(super) fn run(&mut self, record: &ChatRecord, channel: bool) -> FakeChat {
         let terminal = self.cx.update(|_, cx| {
             cx.new(|cx| {
                 TerminalBuilder::new_display_only(

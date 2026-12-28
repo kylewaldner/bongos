@@ -10,6 +10,7 @@ use anyhow::{Context as _, Result};
 use bongos_project_repo_model::layout::PINS_DIR;
 
 use crate::create::ProjectRepo;
+use crate::remove_paths::remove_tree;
 
 /// A materialized tree, removed on drop.
 #[derive(Debug)]
@@ -71,7 +72,7 @@ impl ProjectRepo {
             std::fs::write(&file, bytes).with_context(|| format!("writing {}", file.display()))?;
             set_read_only(&file, entry.mode == "100755")?;
         }
-        set_folders(&guard.path, FolderMode::ReadOnly)?;
+        set_folders_read_only(&guard.path)?;
         Ok(guard)
     }
 
@@ -86,56 +87,35 @@ impl ProjectRepo {
     }
 }
 
-/// Removes a tree whose folders [`set_folders`] made read-only. When some folder cannot be made
-/// writable, the rest of the tree is still removed.
+/// Removes a tree whose folders [`set_folders_read_only`] made read-only.
 fn remove_read_only_tree(path: &Path) -> Result<()> {
-    if let Err(error) = set_folders(path, FolderMode::Writable) {
-        log::warn!("making {} writable: {error:#}", path.display());
-    }
-    std::fs::remove_dir_all(path).with_context(|| format!("removing {}", path.display()))
+    remove_tree(path)
+        .map(|_| ())
+        .with_context(|| format!("removing {}", path.display()))
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum FolderMode {
-    ReadOnly,
-    Writable,
-}
-
-/// Sets the mode of every folder under `root` (itself included). Symbolic links are not
-/// followed. A writable folder is made so before its contents are visited, a read-only one after.
+/// Makes every folder under `root` (itself included) read-only, after its contents are visited.
+/// Symbolic links are not followed.
 #[cfg(unix)]
-fn set_folders(root: &Path, mode: FolderMode) -> Result<()> {
+fn set_folders_read_only(root: &Path) -> Result<()> {
     use std::os::unix::fs::PermissionsExt as _;
-    let bits = match mode {
-        FolderMode::ReadOnly => 0o555,
-        FolderMode::Writable => 0o755,
-    };
-    let set = |path: &Path| {
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits))
-            .with_context(|| format!("setting the mode of {}", path.display()))
-    };
     let metadata =
         std::fs::symlink_metadata(root).with_context(|| format!("reading {}", root.display()))?;
     if !metadata.is_dir() {
         return Ok(());
     }
-    if mode == FolderMode::Writable {
-        set(root)?;
-    }
     for entry in std::fs::read_dir(root).with_context(|| format!("reading {}", root.display()))? {
         let entry = entry.with_context(|| format!("reading {}", root.display()))?;
         if entry.file_type()?.is_dir() {
-            set_folders(&entry.path(), mode)?;
+            set_folders_read_only(&entry.path())?;
         }
     }
-    if mode == FolderMode::ReadOnly {
-        set(root)?;
-    }
-    Ok(())
+    std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o555))
+        .with_context(|| format!("setting the mode of {}", root.display()))
 }
 
 #[cfg(not(unix))]
-fn set_folders(_root: &Path, _mode: FolderMode) -> Result<()> {
+fn set_folders_read_only(_root: &Path) -> Result<()> {
     Ok(())
 }
 
