@@ -624,6 +624,8 @@ impl LanesView {
             return;
         }
         self.point = index.min(rows.len() - 1);
+        let task = self.lane_at_point().and_then(|(_, task, _)| task);
+        bongos_work_model::SelectedTask::set(task.map(|task| task.0), cx);
         let handle = match rows[self.point] {
             PointRow::Section(section, _) => self.sections[section].handle.clone(),
             _ => self.focus_handle.clone(),
@@ -631,6 +633,11 @@ impl LanesView {
         self.tell_sections_the_point();
         window.focus(&handle, cx);
         cx.notify();
+    }
+
+    /// Selects a halted row: its task becomes the selected task.
+    pub fn select_halted(&mut self, task: &str, cx: &mut Context<Self>) {
+        bongos_work_model::SelectedTask::set(Some(task.to_string()), cx);
     }
 
     /// The lane row at point, with its task and run; `None` on any other row. A row of what
@@ -837,9 +844,13 @@ impl Render for LanesView {
                 );
             }
             for (halted_index, halted) in rows.halted.iter().enumerate() {
+                let halted_task = halted.task.clone();
                 let row = div()
                     .id(("lanes-view-halted", halted_index))
                     .px_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_halted(&halted_task, cx);
+                    }))
                     .child(Label::new(halted.text()).color(Color::Muted));
                 lines.push(match release_action(halted, cx) {
                     Some(action) => right_click_menu(("lanes-view-halted-menu", halted_index))

@@ -22,6 +22,8 @@ pub mod layout;
 pub mod mentions;
 pub mod notes;
 pub mod rollup;
+#[cfg(feature = "gpui")]
+mod selected_task;
 pub mod rules;
 pub mod slug;
 pub mod store;
@@ -41,6 +43,8 @@ pub use io::{
     read_artifacts, read_history, read_link, read_project, read_task, serialize_artifacts,
     serialize_history, serialize_link, serialize_project, serialize_task,
 };
+#[cfg(feature = "gpui")]
+pub use selected_task::SelectedTask;
 pub use rules::{DocsHomeKind, effective_docs_home};
 pub use types::*;
 

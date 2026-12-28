@@ -380,7 +380,7 @@ impl ProjectView {
         );
     }
 
-    fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
+    pub(crate) fn step(&mut self, forward: bool, cx: &mut Context<Self>) {
         if self.model.read(cx).active() == ViewKind::Repositories {
             let last = self
                 .repo_rows
@@ -424,6 +424,7 @@ impl ProjectView {
             .lines
             .iter()
             .position(|line| line.key == Some(Key::Task(target.clone())));
+        bongos_work_model::SelectedTask::set(Some(target.clone()), cx);
         self.selected = Some(target);
         if let Some(line) = line {
             self.scroll.scroll_to_item(line, ScrollStrategy::Nearest);
@@ -593,6 +594,7 @@ impl ProjectView {
                         let view = view.clone();
                         Box::new(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
                             view.update(cx, |this, cx| {
+                                bongos_work_model::SelectedTask::set(Some(id.clone()), cx);
                                 this.selected = Some(id.clone());
                                 cx.notify();
                             })
