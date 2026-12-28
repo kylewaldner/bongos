@@ -4,6 +4,8 @@
 mod app;
 mod chat;
 #[cfg(test)]
+mod chat_tests;
+#[cfg(test)]
 pub(crate) mod checks;
 mod edit;
 #[cfg(test)]
