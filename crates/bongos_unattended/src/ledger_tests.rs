@@ -968,7 +968,7 @@ async fn remote_jobs_keeps_the_newest_line_of_each_row_key(cx: &mut TestAppConte
     newer.cost_usd = 9.5;
     newer.ended = Some("2026-12-01T11:00:00Z".to_string());
     lines.push(job_line(&newer));
-    let mut other = mirrored.clone();
+    let mut other = mirrored;
     other.run = "run-other".to_string();
     other.started = "2026-12-01T12:00:00Z".to_string();
     lines.push(job_line(&other));
