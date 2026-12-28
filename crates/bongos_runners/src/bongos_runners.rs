@@ -6,16 +6,23 @@
 mod buffers;
 mod clock;
 mod model;
+mod navigation;
 mod runners_settings;
 mod source;
 mod view;
 
+#[cfg(test)]
+mod navigation_tests;
 #[cfg(test)]
 mod view_tests;
 
 pub use buffers::{RunnersBuffers, buffer_name, not_open_message, open_runners, set_clock};
 pub use clock::Clock;
 pub use model::{DEFAULT_WIDTH, RunnersModel};
+pub use navigation::{
+    Bury, CycleGroups, FirstRow, FollowNow, LastRow, NextGroup, NextRow, PreviousGroup,
+    PreviousRow, ScrollBack, ScrollForward, ToggleGroup, ZoomIn, ZoomOut,
+};
 pub use runners_settings::RunnersSettings;
 pub use source::{RunnersSource, StoreRunners, set_source_resolver};
 pub use view::{RunnersView, runners_view_of};
@@ -57,9 +64,29 @@ actions!(
 /// Every `runners` action.
 pub fn action_types() -> Vec<TypeId> {
     let mut types = vec![TypeId::of::<Show>()];
+    types.extend(navigation_types());
     #[cfg(debug_assertions)]
     types.push(TypeId::of::<Dump>());
     types
+}
+
+fn navigation_types() -> Vec<TypeId> {
+    vec![
+        TypeId::of::<NextRow>(),
+        TypeId::of::<PreviousRow>(),
+        TypeId::of::<NextGroup>(),
+        TypeId::of::<PreviousGroup>(),
+        TypeId::of::<FirstRow>(),
+        TypeId::of::<LastRow>(),
+        TypeId::of::<ToggleGroup>(),
+        TypeId::of::<CycleGroups>(),
+        TypeId::of::<ZoomIn>(),
+        TypeId::of::<ZoomOut>(),
+        TypeId::of::<ScrollBack>(),
+        TypeId::of::<ScrollForward>(),
+        TypeId::of::<FollowNow>(),
+        TypeId::of::<Bury>(),
+    ]
 }
 
 /// Registers `runners-mode`, the prefix argument meaning of `runners: show` and its handler in
@@ -69,8 +96,27 @@ pub fn init(cx: &mut App) {
     prefix_arg::declare(cx, Show::name_for_type(), Meaning::Reads);
     #[cfg(debug_assertions)]
     prefix_arg::declare(cx, Dump::name_for_type(), Meaning::Ignored);
+    for name in [
+        NextRow::name_for_type(),
+        PreviousRow::name_for_type(),
+        NextGroup::name_for_type(),
+        PreviousGroup::name_for_type(),
+        FirstRow::name_for_type(),
+        LastRow::name_for_type(),
+        ToggleGroup::name_for_type(),
+        CycleGroups::name_for_type(),
+        ZoomIn::name_for_type(),
+        ZoomOut::name_for_type(),
+        ScrollBack::name_for_type(),
+        ScrollForward::name_for_type(),
+        FollowNow::name_for_type(),
+        Bury::name_for_type(),
+    ] {
+        prefix_arg::declare(cx, name, Meaning::Ignored);
+    }
     cx.observe_new(|workspace: &mut Workspace, _, _| {
         workspace.register_action(show);
+        workspace.register_action(navigation::bury);
     })
     .detach();
 }

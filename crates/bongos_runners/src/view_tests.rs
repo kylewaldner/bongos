@@ -41,8 +41,8 @@ use crate::{
 };
 
 /// 2026-01-01 12:00:00 UTC, in Unix milliseconds.
-const NOW: i64 = 1_767_268_800_000;
-const MINUTE: i64 = 60_000;
+pub(crate) const NOW: i64 = 1_767_268_800_000;
+pub(crate) const MINUTE: i64 = 60_000;
 
 fn rfc3339(ms: i64) -> String {
     DateTime::<Utc>::from_timestamp_millis(ms)
@@ -50,8 +50,8 @@ fn rfc3339(ms: i64) -> String {
         .to_rfc3339()
 }
 
-struct FakeLanes {
-    status: RefCell<Result<LanesStatus, String>>,
+pub(crate) struct FakeLanes {
+    pub(crate) status: RefCell<Result<LanesStatus, String>>,
     dry: DryRun,
     caps: Vec<CapUsage>,
     senders: RefCell<Vec<mpsc::UnboundedSender<StateEvent>>>,
@@ -96,8 +96,8 @@ impl FakeLanes {
     }
 }
 
-struct FakeRunners {
-    lanes: Rc<FakeLanes>,
+pub(crate) struct FakeRunners {
+    pub(crate) lanes: Rc<FakeLanes>,
     jobs: RefCell<Vec<JobRow>>,
 }
 
@@ -115,7 +115,7 @@ impl RunnersSource for FakeRunners {
     }
 }
 
-fn lane(kind: &str, index: u32, state: LaneState, task: Option<&str>) -> LaneStatus {
+pub(crate) fn lane(kind: &str, index: u32, state: LaneState, task: Option<&str>) -> LaneStatus {
     LaneStatus {
         id: LaneId::new(kind, index),
         state,
@@ -133,7 +133,7 @@ fn lane(kind: &str, index: u32, state: LaneState, task: Option<&str>) -> LaneSta
     }
 }
 
-fn job(run: &str, task: &str, started_ago: i64) -> JobRecord {
+pub(crate) fn job(run: &str, task: &str, started_ago: i64) -> JobRecord {
     JobRecord {
         run_id: run.to_string(),
         subject: RunSubject::Task(TaskId::new(task)),
@@ -170,7 +170,7 @@ fn ledger_row(run: &str, lane: &str, task: &str, started_ago: i64, ended_ago: i6
 /// `kind-1` runs `task` (run `<kind>-run`), `kind-2` waits for a pool slot on `<task>-next`,
 /// `kind-3` is idle; the ledger holds a finished earlier run of `task`. Two tasks are ready and
 /// one waits; one hosted job of a cap of four is live.
-fn fixture(kind: &str, task: &str) -> Rc<FakeRunners> {
+pub(crate) fn fixture(kind: &str, task: &str) -> Rc<FakeRunners> {
     let mut running = lane(kind, 1, LaneState::Running, Some(task));
     running.job = Some(job(&format!("{kind}-run"), task, 10));
     let next = format!("{task}-next");
@@ -231,15 +231,15 @@ fn empty_fixture() -> Rc<FakeRunners> {
 
 type Sources = Rc<RefCell<HashMap<String, Rc<FakeRunners>>>>;
 
-struct World {
-    workspace: Entity<Workspace>,
-    cx: VisualTestContext,
-    messages: Rc<RefCell<Vec<String>>>,
-    sources: Sources,
-    store: Entity<WorkStore>,
+pub(crate) struct World {
+    pub(crate) workspace: Entity<Workspace>,
+    pub(crate) cx: VisualTestContext,
+    pub(crate) messages: Rc<RefCell<Vec<String>>>,
+    pub(crate) sources: Sources,
+    pub(crate) store: Entity<WorkStore>,
 }
 
-async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
+pub(crate) async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
     let sources: Sources = Rc::default();
     let app_state = cx.update(|cx| {
         let app_state = AppState::test(cx);
@@ -321,11 +321,11 @@ async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
 }
 
 impl World {
-    fn add(&self, slug: &str, source: Rc<FakeRunners>) {
+    pub(crate) fn add(&self, slug: &str, source: Rc<FakeRunners>) {
         self.sources.borrow_mut().insert(slug.to_string(), source);
     }
 
-    fn publish(&mut self, slugs: &[&str]) {
+    pub(crate) fn publish(&mut self, slugs: &[&str]) {
         let projects = slugs
             .iter()
             .map(|slug| {
@@ -345,7 +345,7 @@ impl World {
         self.cx.run_until_parked();
     }
 
-    fn active_view(&mut self) -> Option<Entity<RunnersView>> {
+    pub(crate) fn active_view(&mut self) -> Option<Entity<RunnersView>> {
         let workspace = self.workspace.clone();
         self.cx.update(|_, cx| {
             let item = workspace.read(cx).active_item(cx)?;
@@ -354,7 +354,7 @@ impl World {
     }
 
     /// Shows the runners buffer of `slug` and returns its view, focused.
-    fn open(&mut self, slug: &str) -> Entity<RunnersView> {
+    pub(crate) fn open(&mut self, slug: &str) -> Entity<RunnersView> {
         let workspace = self.workspace.clone();
         self.cx
             .update(|window, cx| open_runners(slug, &workspace, window, cx));
@@ -364,37 +364,37 @@ impl World {
         view
     }
 
-    fn focus(&mut self, view: &Entity<RunnersView>) {
+    pub(crate) fn focus(&mut self, view: &Entity<RunnersView>) {
         let view = view.clone();
         self.cx
             .update(|window, cx| window.focus(&view.focus_handle(cx), cx));
         self.cx.run_until_parked();
     }
 
-    fn run(&mut self, action: impl gpui::Action) {
+    pub(crate) fn run(&mut self, action: impl gpui::Action) {
         self.cx.dispatch_action(action);
         self.cx.run_until_parked();
     }
 
-    fn keys(&mut self, keys: &str) {
+    pub(crate) fn keys(&mut self, keys: &str) {
         self.cx.simulate_keystrokes(keys);
         self.cx.run_until_parked();
     }
 
-    fn text(&mut self, view: &Entity<RunnersView>) -> String {
+    pub(crate) fn text(&mut self, view: &Entity<RunnersView>) -> String {
         self.cx.update(|_, cx| view.read(cx).text(cx))
     }
 
-    fn model(&mut self, view: &Entity<RunnersView>) -> Entity<RunnersModel> {
+    pub(crate) fn model(&mut self, view: &Entity<RunnersView>) -> Entity<RunnersModel> {
         self.cx.update(|_, cx| view.read(cx).model().clone())
     }
 
-    fn editor(&mut self, view: &Entity<RunnersView>) -> Entity<Editor> {
+    pub(crate) fn editor(&mut self, view: &Entity<RunnersView>) -> Entity<Editor> {
         self.cx.update(|_, cx| view.read(cx).editor().clone())
     }
 
     /// Every selection as `tail..head`.
-    fn selections(&mut self, view: &Entity<RunnersView>) -> Vec<(Point, Point)> {
+    pub(crate) fn selections(&mut self, view: &Entity<RunnersView>) -> Vec<(Point, Point)> {
         let editor = self.editor(view);
         editor.update(&mut self.cx, |editor, cx| {
             let snapshot = editor.display_snapshot(cx);
@@ -407,7 +407,7 @@ impl World {
         })
     }
 
-    fn put_cursor(&mut self, view: &Entity<RunnersView>, at: Point) {
+    pub(crate) fn put_cursor(&mut self, view: &Entity<RunnersView>, at: Point) {
         let editor = self.editor(view);
         editor.update_in(&mut self.cx, |editor, window, cx| {
             editor.change_selections(Default::default(), window, cx, |s| {
@@ -417,7 +417,7 @@ impl World {
         self.cx.run_until_parked();
     }
 
-    fn line_of(&mut self, view: &Entity<RunnersView>, key: &RowKey) -> Option<usize> {
+    pub(crate) fn line_of(&mut self, view: &Entity<RunnersView>, key: &RowKey) -> Option<usize> {
         let model = self.model(view);
         self.cx.update(|_, cx| {
             model
@@ -429,13 +429,13 @@ impl World {
         })
     }
 
-    fn key_at(&mut self, view: &Entity<RunnersView>, line: usize) -> Option<RowKey> {
+    pub(crate) fn key_at(&mut self, view: &Entity<RunnersView>, line: usize) -> Option<RowKey> {
         let model = self.model(view);
         self.cx
             .update(|_, cx| model.read(cx).page().keys.get(line).cloned().flatten())
     }
 
-    fn buffer_rows(&mut self, slug: &str) -> usize {
+    pub(crate) fn buffer_rows(&mut self, slug: &str) -> usize {
         let name = crate::buffer_name(slug);
         self.cx.update(|_, cx| {
             live::list(cx)
@@ -445,7 +445,7 @@ impl World {
         })
     }
 
-    fn picker_open(&mut self) -> bool {
+    pub(crate) fn picker_open(&mut self) -> bool {
         let workspace = self.workspace.clone();
         self.cx.update(|_, cx| {
             workspace
@@ -456,7 +456,7 @@ impl World {
     }
 }
 
-fn running_key(kind: &str, task: &str) -> RowKey {
+pub(crate) fn running_key(kind: &str, task: &str) -> RowKey {
     RowKey::run(task, RunKey::Local(format!("{kind}-run")))
 }
 

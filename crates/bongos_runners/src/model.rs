@@ -33,6 +33,8 @@ pub struct RunnersModel {
     folded: HashSet<String>,
     /// How far the window ends before now, in minutes; 0 follows now.
     offset_minutes: u32,
+    /// The span the user zoomed to; `None` shows the span of the settings.
+    span_minutes: Option<u32>,
     width: usize,
     last: LastGood,
     header: Header,
@@ -95,6 +97,7 @@ impl RunnersModel {
             problems: Vec::new(),
             folded: HashSet::new(),
             offset_minutes: 0,
+            span_minutes: None,
             width: DEFAULT_WIDTH,
             last: LastGood::default(),
             header: Header::default(),
@@ -151,6 +154,90 @@ impl RunnersModel {
     /// Tells `view` the old page before each replace of the text, so it keeps its places.
     pub(crate) fn add_view(&mut self, view: WeakEntity<RunnersView>) {
         self.views.push(view);
+    }
+
+    /// How many minutes the window spans.
+    pub fn span_minutes(&self) -> u32 {
+        self.window().span_minutes
+    }
+
+    /// How far the window ends before now, in minutes; 0 follows now.
+    pub fn offset_minutes(&self) -> u32 {
+        self.offset_minutes
+    }
+
+    /// Whether the window follows now.
+    pub fn following(&self) -> bool {
+        self.offset_minutes == 0
+    }
+
+    /// The task ids of the folded groups.
+    pub fn folded(&self) -> &HashSet<String> {
+        &self.folded
+    }
+
+    /// The window as a view state with no folds.
+    fn window(&self) -> ViewState {
+        ViewState {
+            offset_minutes: self.offset_minutes,
+            ..ViewState::new(self.span_minutes.unwrap_or(self.settings.window_minutes))
+        }
+    }
+
+    fn set_window(&mut self, window: ViewState, cx: &mut Context<Self>) {
+        self.span_minutes = Some(window.span_minutes);
+        self.offset_minutes = window.offset_minutes;
+        self.redraw(cx);
+    }
+
+    /// Halves the span, down to 5 minutes.
+    pub fn zoom_in(&mut self, cx: &mut Context<Self>) {
+        self.set_window(self.window().zoom_in(), cx);
+    }
+
+    /// Doubles the span, up to 7 days.
+    pub fn zoom_out(&mut self, cx: &mut Context<Self>) {
+        self.set_window(self.window().zoom_out(), cx);
+    }
+
+    /// Moves the window back in time by half a span.
+    pub fn scroll_back(&mut self, cx: &mut Context<Self>) {
+        self.set_window(self.window().scroll_back(), cx);
+    }
+
+    /// Moves the window forward by half a span; it stops at following now.
+    pub fn scroll_forward(&mut self, cx: &mut Context<Self>) {
+        self.set_window(self.window().scroll_forward(), cx);
+    }
+
+    /// Returns the window to now and follows it.
+    pub fn follow_now(&mut self, cx: &mut Context<Self>) {
+        self.set_window(self.window().follow(), cx);
+    }
+
+    /// Folds the group of `task` when open, opens it when folded.
+    pub fn toggle_fold(&mut self, task: &str, cx: &mut Context<Self>) {
+        if !self.folded.remove(task) {
+            self.folded.insert(task.to_string());
+        }
+        self.redraw(cx);
+    }
+
+    /// Folds every group, or opens every group when all are folded.
+    pub fn cycle_groups(&mut self, cx: &mut Context<Self>) {
+        let tasks: HashSet<String> = self
+            .page
+            .keys
+            .iter()
+            .flatten()
+            .map(|key| key.task.clone())
+            .collect();
+        if tasks.iter().all(|task| self.folded.contains(task)) {
+            self.folded.clear();
+        } else {
+            self.folded.extend(tasks);
+        }
+        self.redraw(cx);
     }
 
     /// Lays the page out at `width` columns from now on.
@@ -211,7 +298,7 @@ impl RunnersModel {
         let now = self.clock.now_ms();
         let settings = self.settings;
         let since = now
-            - i64::from(settings.window_minutes) * MINUTE_MS
+            - (i64::from(self.span_minutes()) + i64::from(self.offset_minutes)) * MINUTE_MS
             - i64::from(settings.keep_finished_minutes) * MINUTE_MS
             - HOUR_MS;
         let read = source::read(&self.slug, &*self.source, &mut self.last, since, now, cx);
@@ -226,6 +313,10 @@ impl RunnersModel {
                 None => refused,
             });
         }
+        header.not_following_until = (self.offset_minutes > 0).then(|| {
+            let end = now - i64::from(self.offset_minutes) * MINUTE_MS;
+            clock_time(end, self.clock.utc_offset_minutes(end))
+        });
         let runs = collect(&read.inputs, &settings, now);
         if settings.fold_finished_groups {
             // Groups whose runs all ended start folded, once.
@@ -243,7 +334,6 @@ impl RunnersModel {
             }
         }
         let view = ViewState {
-            offset_minutes: self.offset_minutes,
             folded: self.folded.clone(),
             titles: read
                 .inputs
@@ -252,7 +342,7 @@ impl RunnersModel {
                 .map(|(task, title)| (task.clone(), title.clone()))
                 .collect::<HashMap<_, _>>(),
             utc_offset_minutes: self.clock.utc_offset_minutes(now),
-            ..ViewState::new(settings.window_minutes)
+            ..self.window()
         };
         let page = page(&runs, &header, &view, self.width, now);
         self.header = header;
@@ -269,4 +359,10 @@ impl RunnersModel {
             cx.notify();
         }
     }
+}
+
+/// `HH:MM` of the Unix milliseconds `at_ms` in a time zone `utc_offset_minutes` from UTC.
+fn clock_time(at_ms: i64, utc_offset_minutes: i32) -> String {
+    let minutes = (at_ms.div_euclid(MINUTE_MS) + i64::from(utc_offset_minutes)).rem_euclid(1440);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
 }
