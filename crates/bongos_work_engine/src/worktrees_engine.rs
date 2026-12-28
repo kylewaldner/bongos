@@ -105,6 +105,9 @@ pub struct Request {
     /// ([`branch_sync::BaseSource::RemoteOnly`]) and records it as its base. `None` cuts it as
     /// before.
     group_branch: Option<String>,
+    /// The parent task the leaf is worked ahead of, when a lane works it ahead; `None` for every
+    /// other start. Carried along, not read yet.
+    work_ahead_parent: Option<bongos_work_model::TaskId>,
 }
 
 /// Where the worktrees of `task: start` go besides the repository's own settings: the default
@@ -416,6 +419,7 @@ pub fn plan_with(
         layout: layout.clone(),
         sync: None,
         group_branch: None,
+        work_ahead_parent: None,
     };
     if file.kind == Kind::Review {
         let url = pull_request_urls(file).into_iter().next().ok_or_else(|| {
@@ -998,9 +1002,11 @@ pub fn start_planned<T: 'static>(
 /// head chosen. Under a runner label the repository's setup command runs once in the new
 /// worktree, and a failure of it is added to `after_start`; elsewhere the record says the setup
 /// command was not run when the repository has one. A refusal of the branch sync carries its
-/// failure reason ([`StartRefused`]).
+/// failure reason ([`StartRefused`]). `work_ahead_parent` names the parent a lane works the leaf
+/// ahead of, `None` for any other start.
 pub fn start_task_headless<T: 'static>(
     id: &str,
+    work_ahead_parent: Option<bongos_work_model::TaskId>,
     ctx: model::Context,
     cx: &mut Context<T>,
 ) -> gpui::Task<Result<StartRecord, StartRefused>> {
@@ -1033,7 +1039,10 @@ pub fn start_task_headless<T: 'static>(
         })
     };
     let request = match planned {
-        Ok(Plan::Ready(request)) => request,
+        Ok(Plan::Ready(request)) => Request {
+            work_ahead_parent,
+            ..request
+        },
         Ok(Plan::ChoosePullRequest { request, .. }) => {
             return refuse(format!(
                 "{} is a babysit task, which starts on a PR's head; pass a branch or a base to \
@@ -1390,6 +1399,17 @@ impl BranchStart {
     /// The start with `hooks` to run once the branch is cut.
     pub fn with_hooks(mut self, hooks: TaskStartHooks) -> Self {
         self.hooks = hooks;
+        self
+    }
+
+    /// The parent task the leaf is worked ahead of, when a lane works it ahead.
+    pub fn work_ahead_parent(&self) -> Option<&str> {
+        self.request.work_ahead_parent.as_deref()
+    }
+
+    /// The start of a leaf worked ahead of `parent` (`None` for any other start).
+    pub fn with_work_ahead_parent(mut self, parent: Option<bongos_work_model::TaskId>) -> Self {
+        self.request.work_ahead_parent = parent;
         self
     }
 }

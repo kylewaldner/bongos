@@ -186,7 +186,7 @@ async fn the_engine_alone_loads_a_project_and_starts_a_task_with_no_window(
 
     let probe = cx.new(|_| Probe);
     let record = probe
-        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .update(cx, |_, cx| start_task_headless("l1", None, ctx(), cx))
         .await
         .unwrap();
 
@@ -237,7 +237,7 @@ async fn under_a_runner_label_the_setup_command_runs_once(cx: &mut TestAppContex
 
     let probe = cx.new(|_| Probe);
     let record = probe
-        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .update(cx, |_, cx| start_task_headless("l1", None, ctx(), cx))
         .await
         .unwrap();
     assert!(record.skipped.is_empty(), "{:?}", record.skipped);
@@ -261,7 +261,7 @@ async fn under_a_runner_label_the_setup_command_runs_once(cx: &mut TestAppContex
     })
     .await;
     let again = probe
-        .update(cx, |_, cx| start_task_headless("l1", ctx(), cx))
+        .update(cx, |_, cx| start_task_headless("l1", None, ctx(), cx))
         .await
         .unwrap();
     assert_eq!(again.started.worktree, record.started.worktree);

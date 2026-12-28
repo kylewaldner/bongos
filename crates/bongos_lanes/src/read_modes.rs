@@ -166,6 +166,8 @@ pub struct PickRead {
     pub record: Option<DispatcherRecord>,
     /// What the pick extensions hold; [`read_pick_state`] leaves it empty.
     pub holds: Holds,
+    /// Every work-ahead record, by leaf.
+    pub work_ahead: std::collections::BTreeMap<bongos_lanes_model::TaskId, bongos_lanes_model::WorkAheadRecord>,
 }
 
 /// Reads a [`PickRead`] in one read of the store, with no extension's holds.
@@ -174,6 +176,7 @@ pub fn read_pick_state(read: &StateRead) -> Result<PickRead> {
         state: read_state(read)?,
         record: read_dispatcher_record(read)?,
         holds: Holds::default(),
+        work_ahead: crate::store::read_work_ahead(read)?,
     })
 }
 
@@ -277,6 +280,8 @@ pub(crate) fn current_options(
         ),
     };
     options.waiting_limit = loaded.options.waiting_limit;
+    options.work_ahead_held =
+        crate::dispatcher::live_work_ahead(read.work_ahead.clone(), &loaded.graph);
     if let Holds::Ready(holds) = &read.holds {
         merge_holds(&mut options, holds);
     }
