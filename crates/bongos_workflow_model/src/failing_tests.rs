@@ -7,8 +7,8 @@ use crate::record::RunState;
 /// The failing tests a run's checks nodes reported: the `failing_tests` lines of every key whose
 /// last try gave the verdict `fail`, in log order and without duplicates, then one line `and N
 /// more` when those tries left tests out (`failing_tests_more`, summed). Only the last try of the
-/// newest pass of a node and branch counts (the highest try number, the later in the log on a tie), so a failed try that a
-/// retry passed shows nothing.
+/// newest pass of a node and branch counts (the highest try number, the later in the log on a
+/// tie), so a failed try that a retry or a later pass passed shows nothing.
 pub fn of(state: &RunState) -> Vec<String> {
     // For each (node, branch) only the highest pass counts, and within it the last try.
     let mut last: BTreeMap<(&str, &[(String, u32)]), usize> = BTreeMap::new();
@@ -16,8 +16,10 @@ pub fn of(state: &RunState) -> Vec<String> {
         let key = (finished.key.node.as_str(), finished.key.branch.as_slice());
         match last.get(&key) {
             Some(&kept)
-                if (state.finished[kept].key.pass, state.finished[kept].try_number)
-                    > (finished.key.pass, finished.try_number) => {}
+                if (
+                    state.finished[kept].key.pass,
+                    state.finished[kept].try_number,
+                ) > (finished.key.pass, finished.try_number) => {}
             _ => {
                 last.insert(key, at);
             }
