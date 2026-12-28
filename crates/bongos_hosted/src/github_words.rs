@@ -20,6 +20,7 @@ use bongos_hosted_model::requirements::{Kind, Presence, Requirement, mark_gate_r
 use bongos_hosted_model::{Alerts, HostedSettings, KindShare, WaitPolicy};
 use bongos_project_repo_model::authority::RecordKey;
 
+use crate::alert_needs::HeldView;
 use crate::dispatch::{PASS_RECORD, PassRecord, Records, VERIFY_RECORD, high_water, lane_key};
 use crate::fan_pass::{listed_fans, live as fan_live};
 use crate::requirements::PresenceOptions;
@@ -129,6 +130,9 @@ pub struct Loaded {
     pub now: u64,
     /// The alert repository's cached state; `None` when none was read.
     pub alerts: Option<AlertsView>,
+    /// The held tasks and the pause, from the one fresh read of `status`; `None` when none was
+    /// read.
+    pub held: Option<HeldView>,
 }
 
 /// The name prefix of a released-hold decision record (`hosted/released-...`).
@@ -630,6 +634,15 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
                 .into();
         }
         doc["alerts"] = alerts_json(loaded);
+        if let Some(held) = &loaded.held
+            && let Some(extra) = held
+                .json(hosted.timing.max_pause_minutes, loaded.now)
+                .as_object()
+        {
+            for (key, value) in extra {
+                doc[key] = value.clone();
+            }
+        }
         return serde_json::to_string_pretty(&doc).unwrap_or_default();
     }
     let on = |value: bool| if value { "on" } else { "off" };
@@ -712,6 +725,12 @@ pub fn status_text(loaded: &Loaded, json: bool) -> String {
         out.push_str(&format!("fix {wait}\n"));
     }
     out.push_str(&alerts_text(loaded));
+    if let Some(held) = &loaded.held {
+        for line in held.lines(hosted.timing.max_pause_minutes, loaded.now) {
+            out.push_str(&line);
+            out.push('\n');
+        }
+    }
     out
 }
 

@@ -1,6 +1,7 @@
 //! The text of the three buffers, as pure functions of plain data. Nothing here reads a project,
 //! the forge or the clock: the caller passes what was read and the time it was read at.
 
+use bongos_hosted::alert_needs::HeldView;
 use bongos_hosted::dispatch::{PassRecord, StartEntry, VerifyRecord};
 use bongos_hosted_model::HostedSettings;
 use bongos_hosted_model::budget::derive;
@@ -38,6 +39,9 @@ pub struct StatusData {
     pub provenance: Provenance,
     /// `github_lanes.job_budget`: the caps shown are the derived ones.
     pub job_budget: bool,
+    /// The held tasks and the pause, from the same fresh read as the counts; `None` when none
+    /// was read.
+    pub held: Option<HeldView>,
 }
 
 /// One workflow's runs as the forge listed them.
@@ -181,6 +185,12 @@ pub fn status_text(data: &StatusData, now: UnixSeconds) -> String {
             for (path, hash) in &verify.hashes {
                 out.push_str(&format!("    {path}: {hash}\n"));
             }
+        }
+    }
+    if let Some(held) = &data.held {
+        for line in held.lines(data.settings.timing.max_pause_minutes, now) {
+            out.push_str(&line);
+            out.push('\n');
         }
     }
     out
