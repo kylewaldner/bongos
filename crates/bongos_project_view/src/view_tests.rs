@@ -1399,3 +1399,34 @@ async fn the_view_closes_after_the_project_is_removed(cx: &mut TestAppContext) {
     }));
     let _ = &shown.store;
 }
+
+#[test]
+fn no_default_keymap_binds_remove_project() {
+    for (name, text) in [
+        (
+            "specific-overrides.json",
+            include_str!("../../../assets/keymaps/specific-overrides.json"),
+        ),
+        (
+            "specific-overrides-macos.json",
+            include_str!("../../../assets/keymaps/specific-overrides-macos.json"),
+        ),
+        (
+            "default-linux.json",
+            include_str!("../../../assets/keymaps/default-linux.json"),
+        ),
+        (
+            "default-macos.json",
+            include_str!("../../../assets/keymaps/default-macos.json"),
+        ),
+        (
+            "default-windows.json",
+            include_str!("../../../assets/keymaps/default-windows.json"),
+        ),
+    ] {
+        assert!(
+            !text.contains("project_view::RemoveProject"),
+            "{name} binds project_view::RemoveProject"
+        );
+    }
+}

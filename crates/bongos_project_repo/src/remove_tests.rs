@@ -133,9 +133,10 @@ fn the_listing_with_github_one_offs_refusals_and_lost_work() {
          \x20 /data/projects/notes/repository\n\
          \x20 /data/projects/notes/files\n\
          Forget: the registration of notes in project-repositories.toml\n\
-         Remote: GitHub me/notes; nothing is pushed or fetched.\n\
+         The project on GitHub (`me/notes`) and its state refs are not touched; this \
+         machine's copy and registration are.\n\
          Hosted jobs keep running on GitHub.\n\
-         This is the one-offs project.\n\
+         This is the one-offs project; the next one-off makes a new, empty one-offs project.\n\
          To hide the project and keep everything, use project: archive.\n\
          Refused: The branch main has 1 commit not pushed. Push the branch. (discard goes ahead \
          anyway)\n\
@@ -210,7 +211,7 @@ fn the_report_of_a_partial_failure() {
         error: None,
     };
     assert_eq!(
-        render_report(&report),
+        render_report("Notes", &report),
         "Remove did not finish.\n\
          Deleted: /p/state\n\
          Already missing: /p/working-copies\n\
@@ -227,8 +228,8 @@ fn the_report_of_a_partial_failure() {
         ..RemoveReport::default()
     };
     assert_eq!(
-        render_report(&done),
-        "Removed.\nDeleted: /p/state\nKept: /p/repository\n"
+        render_report("Notes", &done),
+        "Removed project Notes\nDeleted: /p/state\nKept: /p/repository\n"
     );
 }
 

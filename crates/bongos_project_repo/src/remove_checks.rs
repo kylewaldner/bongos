@@ -148,10 +148,34 @@ pub async fn plan_removal(
         skipped_checks: draft.skipped,
         counts,
         authority_note,
-        hosted_lanes: hosted,
+        hosted_lanes: hosted && has_hosted_lanes(&location),
         oneoffs: facts.oneoffs,
         fingerprint,
     })
+}
+
+/// The project's lane table names a lane kind with a hosted runner (a `runner` key).
+fn has_hosted_lanes(location: &Location) -> bool {
+    let path = location
+        .repository
+        .join(DEFINITIONS_DIR)
+        .join(bongos_project_repo_model::layout::LANES_TABLE_FILE);
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return false;
+    };
+    let Ok(table) = text.parse::<toml::Table>() else {
+        return false;
+    };
+    table
+        .get("kind")
+        .and_then(|kinds| kinds.as_array())
+        .is_some_and(|kinds| {
+            kinds.iter().any(|kind| {
+                kind.get("runner")
+                    .and_then(|runner| runner.as_str())
+                    .is_some_and(|runner| !runner.is_empty())
+            })
+        })
 }
 
 #[derive(Default)]
@@ -471,7 +495,8 @@ async fn check_unpushed(location: &Location, git: &Git, remote: Option<&str>, dr
                 Ok(Some(name)) => Some(name),
                 Ok(None) => {
                     draft.skipped.push(format!(
-                        "no configured remote has the address {address}: unpushed commits not checked"
+                        "no configured remote has the address {}: unpushed commits not checked",
+                        crate::backup::shown_remote(&address)
                     ));
                     return;
                 }
@@ -587,7 +612,9 @@ async fn github_repository(
         Some(repo) => Some(repo.to_string()),
         None => {
             draft.skipped.push(format!(
-                "the remote {remote} ({url}) does not name a GitHub repository"
+                "the remote {} ({}) does not name a GitHub repository",
+                crate::backup::shown_remote(&remote),
+                crate::backup::shown_remote(&url)
             ));
             None
         }

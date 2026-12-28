@@ -334,7 +334,7 @@ fn a_default_remove_deletes_the_state_and_copies_keeps_the_rest_and_forgets_last
         report.kept,
         vec![location.repository.clone(), location.files.clone()]
     );
-    assert!(crate::render_report(&report).starts_with("Removed.\n"));
+    assert!(crate::render_report("Notes", &report).starts_with("Removed project Notes\n"));
 }
 
 #[test]
@@ -387,7 +387,7 @@ fn a_failure_at_any_phase_keeps_the_registration_and_a_second_remove_finishes() 
         );
         assert!(world.registered(), "{phase:?}");
         assert!(
-            crate::render_report(&report).contains("The registration was kept.\nRun remove again"),
+            crate::render_report("Notes", &report).contains("The registration was kept.\nRun remove again"),
             "{phase:?}"
         );
         if phase != Phase::HoldNewWork {

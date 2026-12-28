@@ -660,7 +660,7 @@ fn run(removal: Removal, window: &mut Window, cx: &mut Context<Workspace>) {
             .await;
         workspace
             .update(cx, |workspace, cx| {
-                set_listing(&listing, render_report(&outcome.report), cx);
+                set_listing(&listing, render_report(&title, &outcome.report), cx);
                 let finished = outcome.report.removed && outcome.report.error.is_none();
                 if finished {
                     show_toast(workspace, removed_message(&title, &outcome.report), cx);

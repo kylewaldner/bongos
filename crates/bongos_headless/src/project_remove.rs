@@ -201,7 +201,7 @@ pub(crate) fn run(
         }
     }
     let report = block_on(execute_removal(&remove, &plan, &mut facts));
-    let _ = write!(out, "{}", render_report(&report));
+    let _ = write!(out, "{}", render_report(&plan.title, &report));
     let _ = out.flush();
     if report.removed && report.not_deleted.is_empty() && report.error.is_none() {
         0
@@ -589,7 +589,7 @@ mod tests {
             None,
         );
         assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
-        assert!(ran.out.contains("Removed."), "{}", ran.out);
+        assert!(ran.out.contains("Removed project "), "{}", ran.out);
         assert!(
             ran.out
                 .contains(&format!("Kept: {}", world.location.files.display())),

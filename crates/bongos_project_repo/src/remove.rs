@@ -275,14 +275,15 @@ pub fn render_listing(plan: &RemovePlan) -> String {
     }
     if let Some(repo) = &plan.authority_note {
         line(&format!(
-            "Remote: GitHub {repo}; nothing is pushed or fetched."
+            "The project on GitHub (`{repo}`) and its state refs are not touched; this \
+             machine's copy and registration are."
         ));
         if plan.hosted_lanes {
             line("Hosted jobs keep running on GitHub.");
         }
     }
     if plan.oneoffs {
-        line("This is the one-offs project.");
+        line("This is the one-offs project; the next one-off makes a new, empty one-offs project.");
     }
     line("To hide the project and keep everything, use project: archive.");
 
@@ -324,11 +325,11 @@ pub fn render_listing(plan: &RemovePlan) -> String {
 
 /// The text of what a remove did: a short success, or a partial failure that says what is left
 /// and that running remove again finishes it.
-pub fn render_report(report: &RemoveReport) -> String {
+pub fn render_report(title: &str, report: &RemoveReport) -> String {
     let mut out = String::new();
     let finished = report.removed && report.not_deleted.is_empty() && report.error.is_none();
     if finished {
-        out.push_str("Removed.\n");
+        let _ = writeln!(out, "Removed project {title}");
     } else {
         out.push_str("Remove did not finish.\n");
     }

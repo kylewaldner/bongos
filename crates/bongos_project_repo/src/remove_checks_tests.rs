@@ -613,10 +613,22 @@ fn a_github_authority_shows_its_repository() {
     );
     let plan = world.plan(world.request());
     assert_eq!(plan.authority_note.as_deref(), Some("me/notes"));
+    assert!(!plan.hosted_lanes);
+    assert!(!render_listing(&plan).contains("Hosted jobs"));
+    std::fs::create_dir_all(repository.join("definitions/lanes")).unwrap();
+    std::fs::write(
+        repository.join("definitions/lanes/lanes.toml"),
+        "schema = 1\n[[kind]]\nname = \"implement\"\nrunner = \"ubuntu-24.04\"\n",
+    )
+    .unwrap();
+    let plan = world.plan(world.request());
     assert!(plan.hosted_lanes);
     let listing = render_listing(&plan);
     assert!(
-        listing.contains("Remote: GitHub me/notes; nothing is pushed or fetched.\n"),
+        listing.contains(
+            "The project on GitHub (`me/notes`) and its state refs are not touched; this \
+             machine's copy and registration are.\n"
+        ),
         "{listing}"
     );
     assert!(
