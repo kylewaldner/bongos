@@ -493,6 +493,8 @@ pub struct StartedWorktree {
     /// The parent the worktree was meant for, when it was not writable and the worktree went to
     /// the central directory instead.
     pub fallback: Option<String>,
+    /// The parent the leaf is worked ahead of, when its base is that parent's branch.
+    pub work_ahead_parent: Option<TaskId>,
 }
 
 /// What a branch-only start made: the branch and what it was cut from, with no worktree.
@@ -625,6 +627,9 @@ pub fn record_worktree(
         file.base = started.base.clone();
         file.base_sha = started.base_sha.clone();
         file.worktree = Some(started.worktree.clone());
+        if started.work_ahead_parent.is_some() {
+            file.work_ahead_parent = started.work_ahead_parent.clone();
+        }
         if let Some(todo) = file
             .todos
             .iter_mut()
