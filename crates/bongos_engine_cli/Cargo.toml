@@ -20,6 +20,7 @@ bongos_hosted_model.workspace = true
 bongos_project_profile_model.workspace = true
 bongos_project_repo_model.workspace = true
 bongos_version.workspace = true
+bongos_workflow.workspace = true
 chrono.workspace = true
 clap.workspace = true
 libc.workspace = true

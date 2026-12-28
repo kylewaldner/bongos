@@ -2764,19 +2764,11 @@ pub(crate) mod real {
             .map_or(DEFAULT_START_TIMEOUT, Duration::from_secs_f64)
     }
 
-    #[cfg(target_os = "linux")]
-    fn start_time(pid: u32) -> Option<u64> {
-        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
-        let after = stat.rsplit_once(')')?.1;
-        after.split_whitespace().nth(19)?.parse().ok()
+    pub(crate) fn start_time(pid: u32) -> Option<u64> {
+        bongos_workflow::process::start_time(pid)
     }
 
-    #[cfg(not(target_os = "linux"))]
-    fn start_time(_pid: u32) -> Option<u64> {
-        None
-    }
-
-    fn process_is(pid: u32, recorded: Option<u64>) -> bool {
+    pub(crate) fn process_is(pid: u32, recorded: Option<u64>) -> bool {
         if pid == 0 {
             return false;
         }

@@ -2426,6 +2426,7 @@ dependencies = [
  "bongos_project_profile_model",
  "bongos_project_repo_model",
  "bongos_version",
+ "bongos_workflow",
  "chrono",
  "clap",
  "futures 0.3.32",
