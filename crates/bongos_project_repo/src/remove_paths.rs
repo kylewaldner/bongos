@@ -37,8 +37,6 @@ pub(crate) struct Guards {
 
 impl Guards {
     /// The guards of this machine: the home folder and bongos' data and state folders.
-    // Used by the remove itself, which is the next step.
-    #[allow(dead_code)]
     pub fn machine(record_file: PathBuf, kept: Vec<PathBuf>) -> Self {
         Self {
             protected: vec![
@@ -55,8 +53,6 @@ impl Guards {
 /// Checks that a remove may delete `path`, the part `kind` of the project. `others` are the
 /// parts and folders of the other projects in the record. The check is on paths: a missing path
 /// that passes it is fine.
-// Used by the remove itself, which is the next step.
-#[allow(dead_code)]
 pub(crate) fn check_target(
     path: &Path,
     kind: &PartKind,

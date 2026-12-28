@@ -69,6 +69,8 @@ pub enum Refusal {
     UnsavedBuffer(PathBuf),
     /// A path the remove will not delete, such as one outside the project's parts.
     Unsafe { path: PathBuf, reason: String },
+    /// A check that could not tell whether the remove is safe, such as one whose git failed.
+    CheckFailed { check: String, error: String },
 }
 
 impl Refusal {
@@ -111,6 +113,9 @@ impl Refusal {
             Self::Unsafe { path, reason } => {
                 format!("{} cannot be deleted safely: {reason}.", path.display())
             }
+            Self::CheckFailed { check, error } => {
+                format!("The check of {check} failed: {error}.")
+            }
         }
     }
 
@@ -125,6 +130,7 @@ impl Refusal {
             Self::Unpushed { .. } => "Push the branch.".to_string(),
             Self::UnsavedBuffer(_) => "Save or close the buffer.".to_string(),
             Self::Unsafe { .. } => "Fix the record entry for the project.".to_string(),
+            Self::CheckFailed { .. } => "Fix the error and plan the remove again.".to_string(),
         }
     }
 }
