@@ -5910,12 +5910,13 @@ async fn run(
         && let Some(loaded) = loaded.as_mut()
     {
         // Blocking, so `loaded` is not held across an await.
+        let fix_queue = loaded.hosted.self_healing.queue.clone();
         let records = smol::block_on(read_status_records(
             repo,
             &planned_kinds(loaded),
             fan_cap(loaded),
-            loaded.hosted.self_healing.enabled,
             budget,
+            fix_queue.as_deref(),
         ))
         .map_err(|error| Refusal {
             code: 1,
@@ -5923,6 +5924,7 @@ async fn run(
             report: false,
         })?;
         loaded.live = Some(live_counts(loaded, &records));
+        loaded.held = Some(held_view_of(&records, fix_queue.as_deref()));
         loaded.budget = bongos_hosted::github_words::BudgetStatus::read(
             budget,
             now,
@@ -6253,6 +6255,7 @@ pub async fn load_at(
         },
         now,
         alerts,
+        held: None,
     })
 }
 
@@ -6260,26 +6263,121 @@ pub async fn load_at(
 /// `planned` (kind and cap) and, with a `fan_cap` above 0, the fan requests with their results.
 /// The word and the window both count from it, so they agree.
 ///
-/// With `with_endings` (self-healing is on) it also reads the plan's task records, whose notes
-/// carry the endings `status` shows; with it off the read set is what it always was.
+/// It also reads every task record of the plan (their notes carry the endings and the holds),
+/// `hosted/pause`, `hosted/pause-cleared`, the fix queue's record when `fix_queue` names it and
+/// the evidence record of each halted task's run, so [`held_view_of`] can show the held tasks and
+/// the pause from the same read.
 pub async fn read_status_records(
     repo: &ProjectRepo,
     planned: &[(String, u32)],
     fan_cap: u32,
-    with_endings: bool,
     budget: bool,
+    fix_queue: Option<&str>,
 ) -> Result<Records> {
-    // Under the job budget the task records are read too: a claim's lane names a job above a
-    // lowered cap, which the counts must still see.
-    let keys = if with_endings || budget {
-        let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
-            .await
-            .context("reading the plan's tasks")?;
-        status_task_keys(true, lanes.graph.walk().map(|task| task.id.clone()))
-    } else {
-        Vec::new()
+    let keys = held_keys(repo, fix_queue).await?;
+    let mut records = read_records_with_status(repo, keys, planned, fan_cap, budget).await?;
+    read_held_evidence(repo, &mut records, fix_queue).await?;
+    Ok(records)
+}
+
+/// The records the held view reads besides the pass record: every task record of the plan,
+/// `hosted/pause`, `hosted/pause-cleared` and the fix queue's record.
+async fn held_keys(repo: &ProjectRepo, fix_queue: Option<&str>) -> Result<Vec<RecordKey>> {
+    let (lanes, _tree) = crate::read_modes::load_with_tree(repo.location(), usize::MAX)
+        .await
+        .context("reading the plan's tasks")?;
+    let mut keys = status_task_keys(true, lanes.graph.walk().map(|task| task.id.clone()));
+    keys.extend(
+        [
+            bongos_hosted::dispatch::PAUSE_RECORD,
+            bongos_hosted::dispatch::PAUSE_CLEARED_RECORD,
+        ]
+        .map(|name| RecordKey::Hosted(name.to_string())),
+    );
+    keys.extend(fix_queue.map(|queue| RecordKey::Queue(queue.to_string())));
+    Ok(keys)
+}
+
+/// Reads `keys` fresh, from the remote when the project has one.
+async fn read_fresh_records(repo: &ProjectRepo, keys: &[RecordKey]) -> Result<Records> {
+    let remote = repo
+        .opened_authority()
+        .and_then(|system| match system.shared() {
+            SharedWrites::Remote(state) => Some(state),
+            SharedWrites::InTransaction => None,
+        });
+    let fresh = match remote {
+        Some(state) => state.read_fresh(keys).await,
+        None => repo.read_fresh(keys).await,
     };
-    read_records_with_status(repo, keys, planned, fan_cap, budget).await
+    Ok(records_of(fresh.context("reading the shared state")?))
+}
+
+/// The items of the fix queue `queue` names in `records`; `None` with no queue named, no record
+/// of it or one that does not parse.
+fn fix_items_in(
+    records: &Records,
+    queue: Option<&str>,
+) -> Option<Vec<bongos_hosted::alert_needs::FixItem>> {
+    let stored = records.get(&RecordKey::Queue(queue?.to_string()))?;
+    fix_items_of(&stored.body).ok()
+}
+
+/// The held tasks and the pause of `records` (a read of [`read_status_records`] or of
+/// [`held_read`]), judged against the fix queue `fix_queue` names.
+pub fn held_view_of(
+    records: &Records,
+    fix_queue: Option<&str>,
+) -> bongos_hosted::alert_needs::HeldView {
+    let items = fix_items_in(records, fix_queue);
+    bongos_hosted::alert_needs::HeldView::from_records(records, items.as_deref())
+}
+
+/// Adds to `records` the `hosted/evidence-<run>` record of each halted task's run.
+async fn read_held_evidence(
+    repo: &ProjectRepo,
+    records: &mut Records,
+    fix_queue: Option<&str>,
+) -> Result<()> {
+    let items = fix_items_in(records, fix_queue);
+    let held = bongos_hosted::alert_needs::held_tasks(records, items.as_deref());
+    let keys: Vec<RecordKey> = held
+        .tasks
+        .iter()
+        .filter_map(|task| task.run.as_ref())
+        .map(|run| RecordKey::Hosted(bongos_hosted::evidence::evidence_name(&run.run_id)))
+        .filter(|key| !records.contains_key(key))
+        .collect();
+    if !keys.is_empty() {
+        records.extend(read_fresh_records(repo, &keys).await?);
+    }
+    Ok(())
+}
+
+/// The name of the fix queue the hosted settings of `repo` name, when they name one.
+async fn fix_queue_of(repo: &ProjectRepo) -> Result<Option<String>> {
+    let commit = repo.shown_commit().await?.0;
+    let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
+    let settings = file_at(repo, &commit, &hosted_path)
+        .await?
+        .and_then(|text| HostedSettings::parse(&text).ok())
+        .unwrap_or_default();
+    Ok(settings.self_healing.queue)
+}
+
+/// The held tasks and the pause of `repo`, from one fresh read of the shared state (never the
+/// pass's cache). It reads the same records as [`read_status_records`]. The write that follows is
+/// still at the version read and may lose; the caller shows that as the refusal. Its reads block
+/// on the forge, so a window command runs it with `background_spawn`.
+pub async fn held_read(repo: &ProjectRepo) -> Result<bongos_hosted::alert_needs::HeldView> {
+    let queue = fix_queue_of(repo).await?;
+    let mut keys = held_keys(repo, queue.as_deref()).await?;
+    keys.push(RecordKey::Hosted(
+        bongos_hosted::dispatch::PASS_RECORD.to_string(),
+    ));
+    let mut records = read_fresh_records(repo, &keys).await?;
+    read_held_evidence(repo, &mut records, queue.as_deref()).await?;
+    Ok(held_view_of(&records, queue.as_deref()))
 }
 
 /// The task record keys `status` reads for the endings: those of `ids` with self-healing on, none
