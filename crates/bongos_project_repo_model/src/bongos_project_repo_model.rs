@@ -16,6 +16,7 @@ pub mod moves;
 pub mod records;
 pub mod release;
 mod remote;
+pub mod removal;
 mod split;
 mod summary;
 

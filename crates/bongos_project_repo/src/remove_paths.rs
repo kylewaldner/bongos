@@ -183,8 +183,6 @@ fn ends_in_separator(path: &Path) -> bool {
 
 /// Removes the folder `path` when it is empty, never what is in it. True when it was removed,
 /// false when it is missing or not empty.
-// Used by the remove itself, which is the next step.
-#[allow(dead_code)]
 pub(crate) fn remove_empty_dir(path: &Path) -> io::Result<bool> {
     match std::fs::remove_dir(path) {
         Ok(()) => Ok(true),

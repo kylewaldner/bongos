@@ -73,13 +73,7 @@ pub enum PlanError {
     UnknownProject(String),
 }
 
-/// The folder a remove renames the state folder to before deleting it; one left behind by a
-/// remove that stopped is deleted by the next.
-pub(crate) fn tombstone_of(state: &Path) -> PathBuf {
-    let mut name = state.as_os_str().to_owned();
-    name.push(".removing");
-    PathBuf::from(name)
-}
+pub(crate) use bongos_project_repo_model::removal::tombstone_of;
 
 /// The plan of `request`: its parts, what refuses it, and what a discarding remove loses.
 pub async fn plan_removal(
@@ -503,6 +497,24 @@ async fn check_unpushed(location: &Location, git: &Git, remote: Option<&str>, dr
 /// Every part the plan deletes must pass [`check_target`] against the other projects' parts,
 /// the protected folders, the record file and the kept parts.
 fn check_paths(location: &Location, parts: &[Part], facts: &RemoveFacts, draft: &mut Draft) {
+    let (others, guards) = path_guards(location, parts, facts);
+    for part in parts
+        .iter()
+        .filter(|part| part.action == PartAction::Delete)
+    {
+        if let Err(refusal) = check_target(&part.path, &part.kind, &others, &guards) {
+            draft.refusals.push(refusal.into());
+        }
+    }
+}
+
+/// What [`check_target`] checks the parts of `location` against: the other projects' parts, and
+/// the protected folders, the record file and the parts the remove keeps.
+pub(crate) fn path_guards(
+    location: &Location,
+    parts: &[Part],
+    facts: &RemoveFacts,
+) -> (Vec<PathBuf>, Guards) {
     let others: Vec<PathBuf> = facts
         .locations
         .locations()
@@ -527,14 +539,7 @@ fn check_paths(location: &Location, parts: &[Part], facts: &RemoveFacts, draft: 
             .map(|part| part.path.clone())
             .collect(),
     };
-    for part in parts
-        .iter()
-        .filter(|part| part.action == PartAction::Delete)
-    {
-        if let Err(refusal) = check_target(&part.path, &part.kind, &others, &guards) {
-            draft.refusals.push(refusal.into());
-        }
-    }
+    (others, guards)
 }
 
 /// The `owner/repo` of a GitHub authority's remote, read from the repository's configuration.
