@@ -140,9 +140,14 @@ pub struct PickOptions {
     /// The machine's `lanes.pipelining` setting: with it and the table's `[pipeline].enabled`
     /// on, leaves may be worked ahead of their parent. Off, the work-ahead inputs are not read.
     pub pipelining: bool,
-    /// The live work-ahead records, keyed by the worked-ahead leaf. A record whose `lane` is
-    /// `None` is held by another engine (or by no lane). With pipelining on, a leaf here is not
-    /// started by any lane but the one holding it ([`WaitReason::WorkedAheadBy`]).
+    /// Every live work-ahead record, keyed by the worked-ahead leaf, held or free: the caller
+    /// leaves out only a free record whose leaf or parent is finished. Being here marks the leaf
+    /// as worked ahead (a parent here gets no leaf worked ahead of it, and a leaf here with a
+    /// branch is not taken as started by hand). Who holds it is the record's own: a lane here
+    /// (`lane`), another engine (`engine`), or nobody (both `None`, its job ended). With
+    /// pipelining on, a held leaf is started by no lane but the holding one, whether or not a
+    /// lane owns its top-level task ([`WaitReason::WorkedAheadBy`],
+    /// [`WorkAheadRecord::held_by_other_than`]); a free one by any lane.
     pub work_ahead_held: BTreeMap<TaskId, WorkAheadRecord>,
 }
 
@@ -550,6 +555,7 @@ pub fn explain(
                                 lane: Some(lane.clone()),
                                 run_id: None,
                                 pending_merge: None,
+                                engine: None,
                             },
                         );
                         taken.push(WorkAheadLine::taken(task.clone()));
@@ -1252,7 +1258,7 @@ impl<'a> Picker<'a> {
                     .opts
                     .work_ahead_held
                     .get(&leaf.id)
-                    .is_some_and(|record| record.lane.as_ref() != Some(lane))
+                    .is_some_and(|record| record.held_by_other_than(lane))
             {
                 return Err(WaitReason::WorkedAheadBy {
                     child: leaf.id.clone(),
