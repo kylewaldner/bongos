@@ -14,9 +14,9 @@ use tempfile::TempDir;
 use crate::snapshot_tests::{project, writer};
 use crate::{
     AUTHORITY_NAMESPACE, AuthorityOpen, AuthoritySettings, AuthoritySystem, AuthoritySystems,
-    Decision, EngineEnvironment, Fresh, LandingRoute, LedgerAppend, LocalAuthority, ProjectRepo,
-    RecordWrite, RetryWaiter, SharedState, SharedWrites, StateError, SwapOutcome, Swapped,
-    Versioned, local_record_key, swap_with_retry,
+    Decision, EngineEnvironment, Fresh, LandingRoute, LedgerAppend, LedgerRead, LocalAuthority,
+    ProjectRepo, RecordWrite, RetryWaiter, SharedState, SharedWrites, StateError, SwapOutcome,
+    Swapped, Versioned, local_record_key, swap_with_retry,
 };
 
 fn engine() -> EngineId {
@@ -228,6 +228,16 @@ impl SharedState for FakeState {
     fn append(&self, _append: LedgerAppend) -> Task<Result<(), StateError>> {
         Task::ready(Ok(()))
     }
+}
+
+#[test]
+fn a_state_that_keeps_no_ledgers_reads_them_empty() {
+    let state = FakeState::losing(0);
+    let read = futures::executor::block_on(state.read_ledgers(0)).unwrap();
+    assert_eq!(read, LedgerRead::default());
+    assert!(read.engines.is_empty());
+    assert_eq!(read.at, None);
+    assert_eq!(read.newest_commit, None);
 }
 
 /// Records each delay and never sleeps.

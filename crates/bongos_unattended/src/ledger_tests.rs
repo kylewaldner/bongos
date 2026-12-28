@@ -13,7 +13,9 @@ use bongos_project_repo::{
     StateExporter as _, StateStore, StateWriter,
 };
 use bongos_project_repo_model::authority::EngineId;
-use bongos_unattended_model::ledger::{DispatcherEvent, JobOutcome, StepKind, WaitKind, job_key};
+use bongos_unattended_model::ledger::{
+    DispatcherEvent, JobOutcome, Row, StepKind, WaitKind, job_key,
+};
 use bongos_unattended_model::secrets::SecretPatterns;
 use bongos_workflow_model::failure::{Failure, FailureReason};
 use bongos_workflow_model::record::{
@@ -929,4 +931,75 @@ fn a_lane_jobs_row_names_where_its_lane_runs() {
     assert_eq!(rebuild_with_lane(&id.to_string()), "ubuntu-latest");
     // A lane the state does not hold runs nowhere the ledger knows.
     assert_eq!(rebuild_with_lane("build-9"), "");
+}
+
+/// A job row as one line of a remote ledger, the way the ledger mirrors it.
+fn job_line(job: &bongos_unattended_model::ledger::JobRow) -> String {
+    let value = Row::Job(job.clone()).to_value().unwrap();
+    format!("{} {value}", job_key(&job.run))
+}
+
+#[gpui::test]
+async fn remote_jobs_keeps_the_newest_line_of_each_row_key(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let stamp = crate::ledger::RowStamp::new("github", "1.2.3".to_string(), |_| None);
+    let ledger = remote_ledger(&temp, &remote, cx).with_stamp(stamp);
+    assert!(rebuild(
+        &ledger,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+    cx.run_until_parked();
+    let mut lines: Vec<String> = remote
+        .appended
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, entry)| entry.clone())
+        .collect();
+    assert!(lines.iter().any(|line| !line.starts_with("job/")));
+    let mirrored = ledger.jobs(None).unwrap().remove(0);
+    // The lines the ledger mirrored read back as its own job row.
+    assert_eq!(crate::ledger::remote_jobs(&lines), vec![mirrored.clone()]);
+
+    let mut newer = mirrored.clone();
+    newer.cost_usd = 9.5;
+    newer.ended = Some("2026-12-01T11:00:00Z".to_string());
+    lines.push(job_line(&newer));
+    let mut other = mirrored.clone();
+    other.run = "run-other".to_string();
+    other.started = "2026-12-01T12:00:00Z".to_string();
+    lines.push(job_line(&other));
+    lines.push("not a row".to_string());
+    assert_eq!(crate::ledger::remote_jobs(&lines), vec![other, newer]);
+}
+
+#[gpui::test]
+async fn a_remote_job_row_an_older_bongos_wrote_without_system_parses(cx: &mut TestAppContext) {
+    let temp = TempDir::new().unwrap();
+    let remote = Arc::new(FakeRemote::default());
+    let ledger = remote_ledger(&temp, &remote, cx);
+    assert!(rebuild(
+        &ledger,
+        RUN,
+        "2026-12-01T10:00:00Z",
+        &limited_run()
+    ));
+    cx.run_until_parked();
+    let job = ledger.jobs(None).unwrap().remove(0);
+    let mut value = Row::Job(job.clone()).to_value().unwrap();
+    let table = value.as_table_mut().unwrap();
+    for field in ["system", "runs_on", "bongos_version", "run_url"] {
+        table.remove(field);
+    }
+    let line = format!("{} {value}", job_key(&job.run));
+    assert!(!line.contains("system"), "{line}");
+    let jobs = crate::ledger::remote_jobs(&[line]);
+    assert_eq!(jobs.len(), 1);
+    assert_eq!(jobs[0].run, job.run);
+    assert_eq!(jobs[0].system, "");
+    assert_eq!(jobs[0].bongos_version, "");
+    assert_eq!(jobs[0].outcome, job.outcome);
 }
