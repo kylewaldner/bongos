@@ -6,7 +6,7 @@ use std::{any::TypeId, rc::Rc};
 
 use collections::{HashSet, TypeIdHashSet};
 use derive_more::{Deref, DerefMut};
-use gpui::{Action, App, BorrowAppContext, Global, Task, WeakEntity};
+use gpui::{Action, App, BorrowAppContext, Global, Subscription, Task, WeakEntity};
 use workspace::Workspace;
 
 /// Initializes the command palette hooks.
@@ -49,6 +49,12 @@ impl CommandPaletteFilter {
         if cx.has_global::<GlobalCommandPaletteFilter>() {
             cx.update_global(|this: &mut GlobalCommandPaletteFilter, cx| update(&mut this.0, cx))
         }
+    }
+
+    /// Calls `on_change` each time the global [`CommandPaletteFilter`] is updated. The
+    /// subscription lasts until it is dropped or detached.
+    pub fn observe(cx: &mut App, on_change: impl FnMut(&mut App) + 'static) -> Subscription {
+        cx.observe_global::<GlobalCommandPaletteFilter>(on_change)
     }
 
     /// Returns whether the given [`Action`] is hidden by the filter.

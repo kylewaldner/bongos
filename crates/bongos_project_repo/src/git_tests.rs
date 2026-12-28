@@ -955,6 +955,7 @@ mod remote_swap {
             "fatal: unable to access 'https://h/r.git/': The requested URL returned error: 403",
             "remote: error: access denied\n ! [remote rejected] x -> y (pre-receive hook declined)",
             "remote: not authorized",
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled",
         ] {
             assert_eq!(classify_push_failure(false, "", text), PushFailure::Denied);
         }

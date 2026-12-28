@@ -1639,6 +1639,9 @@ pub fn classify_push_failure(exit_ok: bool, stdout: &str, stderr: &str) -> PushF
         "requested url returned error: 401",
         "protected branch hook declined",
         "insufficient permission",
+        "could not read username",
+        "could not read password",
+        "terminal prompts disabled",
     ]) {
         return PushFailure::Denied;
     }
