@@ -3736,6 +3736,7 @@ dependencies = [
 name = "bongos_project_repo_model"
 version = "0.1.0"
 dependencies = [
+ "bongos_forge",
  "bongos_work_model",
  "chrono",
  "proptest",

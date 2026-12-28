@@ -33,15 +33,7 @@ pub fn with_presence(plan: &HostedPlan, forge: &dyn Forge) -> Vec<Requirement> {
     with_presence_options(plan, forge, &PresenceOptions::default())
 }
 
-/// The `owner/name` of a clone URL (`https://host/owner/name.git` or `git@host:owner/name.git`).
-pub fn repo_ref_of_url(url: &str) -> Option<RepoRef> {
-    let trimmed = url.trim().trim_end_matches('/');
-    let trimmed = trimmed.strip_suffix(".git").unwrap_or(trimmed);
-    let mut parts = trimmed.rsplit(['/', ':']);
-    let name = parts.next()?;
-    let owner = parts.next()?;
-    RepoRef::parse(&format!("{owner}/{name}"))
-}
+pub use bongos_project_repo_model::repo_ref_of_url;
 
 struct Checker<'a> {
     plan: &'a HostedPlan,
