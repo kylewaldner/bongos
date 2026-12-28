@@ -11,6 +11,11 @@ use picker::{Picker, PickerDelegate};
 use ui::{Label, ListItem, ListItemSpacing, prelude::*};
 use workspace::Workspace;
 
+const RELEASE_PLACEHOLDER: &str = "Release which halted task?";
+
+/// What the list asks when it is for reading evidence.
+pub const EVIDENCE_PLACEHOLDER: &str = "Show the evidence of which halted task?";
+
 /// One row of the list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HeldRow {
@@ -72,6 +77,27 @@ fn row_label(view: &HeldView, task: &HeldTask) -> String {
     )
 }
 
+/// The rows of `view` for reading evidence: every held task may be picked, the ones a fix item
+/// holds too, since reading changes nothing. The given `first` task is on top.
+pub fn evidence_rows(view: &HeldView, first: Option<&str>) -> Vec<HeldRow> {
+    let mut rows: Vec<HeldRow> = rows(view, first)
+        .into_iter()
+        .map(|mut row| {
+            if !row.pickable {
+                if let Some(task) = view.held.tasks.iter().find(|task| task.task == row.task) {
+                    if let Some(item) = &task.held_by {
+                        row.label = format!("{}: held by fix {item}", task.task);
+                    }
+                }
+                row.pickable = true;
+            }
+            row
+        })
+        .collect();
+    rows.sort_by_key(|row| Some(row.task.as_str()) != first);
+    rows
+}
+
 /// The picker's delegate. A pick sends the task on `picked` and closes the list; closing it
 /// otherwise drops `picked`, which ends the command.
 pub struct HeldPicker {
@@ -80,11 +106,13 @@ pub struct HeldPicker {
     matches: Vec<usize>,
     selected_index: usize,
     picked: Option<smol::channel::Sender<String>>,
+    placeholder: &'static str,
 }
 
 impl HeldPicker {
     pub fn new(rows: Vec<HeldRow>, picked: smol::channel::Sender<String>) -> Self {
         Self {
+            placeholder: RELEASE_PLACEHOLDER,
             matches: (0..rows.len()).collect(),
             rows,
             selected_index: 0,
@@ -101,9 +129,23 @@ pub fn open(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
+    open_asking(rows, RELEASE_PLACEHOLDER, picked, workspace, window, cx);
+}
+
+/// [`open`], the search field asking `placeholder`.
+pub fn open_asking(
+    rows: Vec<HeldRow>,
+    placeholder: &'static str,
+    picked: smol::channel::Sender<String>,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     workspace.hide_modal(window, cx);
     workspace.toggle_modal(window, cx, |window, cx| {
-        Picker::uniform_list(HeldPicker::new(rows, picked), window, cx).initial_width(rems(40.))
+        let mut delegate = HeldPicker::new(rows, picked);
+        delegate.placeholder = placeholder;
+        Picker::uniform_list(delegate, window, cx).initial_width(rems(40.))
     });
 }
 
@@ -141,7 +183,7 @@ impl PickerDelegate for HeldPicker {
     }
 
     fn placeholder_text(&self, _: &mut Window, _: &mut App) -> Arc<str> {
-        "Release which halted task?".into()
+        self.placeholder.into()
     }
 
     fn match_count(&self) -> usize {

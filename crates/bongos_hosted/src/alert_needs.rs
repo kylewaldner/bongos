@@ -344,6 +344,61 @@ impl HeldView {
         })
     }
 
+    /// The lines of the "pause" section, indented four spaces: when it ends and the minutes
+    /// left, its age against `max_pause_minutes`, its reason; or that none is recorded.
+    pub fn pause_lines(&self, max_pause_minutes: u32, now: u64) -> Vec<String> {
+        let mut lines = Vec::new();
+        match &self.pause {
+            Some(pause) => {
+                let left = pause.until.saturating_sub(now).div_ceil(60);
+                if pause.until > now {
+                    lines.push(format!(
+                        "    ends {}, {left} minutes left",
+                        format_utc(pause.until)
+                    ));
+                } else {
+                    lines.push(format!("    ended {}", format_utc(pause.until)));
+                }
+                let age = pause
+                    .since
+                    .map(|at| (at, "since it was set"))
+                    .or(self
+                        .pause_seen_at
+                        .map(|at| (at, "since a pass first saw it")))
+                    .map(|(at, from)| (now.saturating_sub(at) / 60, from));
+                match age {
+                    Some((minutes, from)) => lines.push(format!(
+                        "    age {minutes} minutes {from}, {} the limit of {max_pause_minutes} minutes",
+                        if minutes > u64::from(max_pause_minutes) {
+                            "past"
+                        } else {
+                            "within"
+                        }
+                    )),
+                    None => lines.push(format!(
+                        "    age not known, limit {max_pause_minutes} minutes"
+                    )),
+                }
+                lines.push(format!(
+                    "    reason: {}",
+                    pause.reason.as_deref().unwrap_or("no reason recorded")
+                ));
+            }
+            None => {
+                lines.push("    no pause recorded".to_string());
+                if let Some(cleared) = &self.pause_cleared {
+                    lines.push(format!(
+                        "    last cleared: the pause until {} ({}), cleared {}",
+                        format_utc(cleared.until),
+                        cleared.reason.as_deref().unwrap_or("no reason recorded"),
+                        cleared.cleared_by.line()
+                    ));
+                }
+            }
+        }
+        lines
+    }
+
     /// The sections "held", "released" (only with released records) and "pause", each line
     /// indented four spaces under its heading; `max_pause_minutes` is `timing.max_pause_minutes`
     /// and `now` the caller's clock.
@@ -385,54 +440,7 @@ impl HeldView {
             }
         }
         out.push("pause".to_string());
-        match &self.pause {
-            Some(pause) => {
-                let left = pause.until.saturating_sub(now).div_ceil(60);
-                if pause.until > now {
-                    out.push(format!(
-                        "    ends {}, {left} minutes left",
-                        format_utc(pause.until)
-                    ));
-                } else {
-                    out.push(format!("    ended {}", format_utc(pause.until)));
-                }
-                let age = pause
-                    .since
-                    .map(|at| (at, "since it was set"))
-                    .or(self
-                        .pause_seen_at
-                        .map(|at| (at, "since a pass first saw it")))
-                    .map(|(at, from)| (now.saturating_sub(at) / 60, from));
-                match age {
-                    Some((minutes, from)) => out.push(format!(
-                        "    age {minutes} minutes {from}, {} the limit of {max_pause_minutes} minutes",
-                        if minutes > u64::from(max_pause_minutes) {
-                            "past"
-                        } else {
-                            "within"
-                        }
-                    )),
-                    None => out.push(format!(
-                        "    age not known, limit {max_pause_minutes} minutes"
-                    )),
-                }
-                out.push(format!(
-                    "    reason: {}",
-                    pause.reason.as_deref().unwrap_or("no reason recorded")
-                ));
-            }
-            None => {
-                out.push("    no pause recorded".to_string());
-                if let Some(cleared) = &self.pause_cleared {
-                    out.push(format!(
-                        "    last cleared: the pause until {} ({}), cleared {}",
-                        format_utc(cleared.until),
-                        cleared.reason.as_deref().unwrap_or("no reason recorded"),
-                        cleared.cleared_by.line()
-                    ));
-                }
-            }
-        }
+        out.extend(self.pause_lines(max_pause_minutes, now));
         out
     }
 
