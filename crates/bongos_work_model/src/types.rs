@@ -291,7 +291,7 @@ pub struct GroupBranch {
 const LANDED_KEY: &str = "landed";
 
 /// Where a leaf's work landed on a group branch: the branch, the commit and the time.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Landed {
     pub into: String,
     pub commit: String,

@@ -255,24 +255,30 @@ pub fn record(verdict: Verdict) -> impl Fn(&WorkTree, &Context) -> Outcome + Sen
             urls: Vec::new(),
             extra: Extra::new(),
         };
-        // A leaf of a branch group whose pull request merged landed on the group's branch.
-        if verdict.state == ResultState::Merged
-            && let Some(commit) = &verdict.merge_commit
-            && let Some(task) = tree.task_by_id(&verdict.task)
-            && let Some(group) = branch_group_of(task, tree)
-            && let Some(branch) = group
-                .file
-                .as_ref()
-                .and_then(|file| file.group_branch.as_ref())
-        {
-            result.set_landed(Some(Landed {
-                into: branch.name.clone(),
-                commit: commit.clone(),
-                at: ctx.at,
-            }));
-        }
+        result.set_landed(landed_of(&verdict, tree, ctx.at));
         set_result(tree, ctx, &verdict.task, result)
     }
+}
+
+/// Where `verdict`'s task landed, at `at`: a leaf of a branch group whose pull request merged
+/// landed on the group's branch at its merge commit; `None` otherwise.
+pub fn landed_of(
+    verdict: &Verdict,
+    tree: &WorkTree,
+    at: bongos_work_model::Timestamp,
+) -> Option<Landed> {
+    if verdict.state != ResultState::Merged {
+        return None;
+    }
+    let commit = verdict.merge_commit.as_ref()?;
+    let task = tree.task_by_id(&verdict.task)?;
+    let group = branch_group_of(task, tree)?;
+    let branch = group.file.as_ref()?.group_branch.as_ref()?;
+    Some(Landed {
+        into: branch.name.clone(),
+        commit: commit.clone(),
+        at,
+    })
 }
 
 /// Lays `verdicts` over `tree` in memory, as [`record`] would write them: each task whose result

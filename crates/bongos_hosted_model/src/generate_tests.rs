@@ -352,6 +352,9 @@ fn generate_lane_steps_come_in_order() {
     );
     assert!(lane.contains("        id: bongos-finish\n        if: always()\n"));
     assert!(lane.contains("--git-credential PROJECT_TOKEN"));
+    // The helper options come after `clone`, so git stores them in the checkout's config.
+    assert!(lane.contains("git clone -c credential.helper= -c \"credential.helper=!"));
+    assert!(!lane.contains("git -c credential.helper="));
     assert!(lane.contains("github job --project '/tmp/bongos-hosted/project' --kind 'implement'"));
     // A cache that is never saved has no save step.
     let (_, files) = private();
@@ -2789,6 +2792,52 @@ impl Drop for ScratchDir {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+// A real `git clone` shows whether the generated helper options land in the checkout's config.
+#[allow(clippy::disallowed_methods)]
+#[test]
+fn generate_clone_step_stores_the_credential_helper_in_the_checkout_config() {
+    let (_, files) = private();
+    let lane = &get(&files, &lane_file("implement")).content;
+    let line = lane
+        .lines()
+        .find(|line| line.trim_start().starts_with("git clone "))
+        .unwrap_or_else(|| panic!("no clone line in {lane}"))
+        .trim();
+    let options = line
+        .strip_prefix("git clone")
+        .and_then(|rest| rest.split(" --quiet").next())
+        .unwrap();
+    let scratch = ScratchDir::new("bongos-clone-helper-test");
+    let source = scratch.text("source.git");
+    let checkout = scratch.text("checkout");
+    let git = |script: String| {
+        let output = std::process::Command::new("sh")
+            .arg("-c")
+            .arg(&script)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_SYSTEM", "/dev/null")
+            .env("GIT_TERMINAL_PROMPT", "0")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{script}\n{output:?}");
+        String::from_utf8(output.stdout).unwrap()
+    };
+    git(format!("git init --quiet --bare '{source}'"));
+    git(format!(
+        "git clone{options} --quiet -- '{source}' '{checkout}'"
+    ));
+    let helpers = git(format!(
+        "git -C '{checkout}' config --local --get-all credential.helper"
+    ));
+    let helpers: Vec<&str> = helpers.lines().collect();
+    assert_eq!(helpers.len(), 2, "{helpers:?}");
+    assert_eq!(helpers[0], "");
+    assert!(
+        helpers[1].starts_with('!') && helpers[1].ends_with("--git-credential PROJECT_TOKEN"),
+        "{helpers:?}"
+    );
 }
 
 // The clean script runs in a real `sh`, which only a spawned process gives.
