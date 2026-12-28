@@ -906,11 +906,12 @@ impl ChatRuntime {
         }
     }
 
-    /// The store of the chat records this runtime runs.
+    /// The projects a remove holds new chat agents back in.
     pub(crate) fn holds(&self) -> crate::project_sources::ProjectHolds {
         self.holds.clone()
     }
 
+    /// The store of the chat records this runtime runs.
     pub fn store(&self) -> &Entity<ChatStore> {
         &self.store
     }
@@ -1181,12 +1182,14 @@ impl ChatRuntime {
             }
             .await;
             drop(guard);
-            this.update(cx, |this, _| {
+            this.update(cx, |this, cx| {
                 if let Some(generation) = capture_generation
                     && result.is_err()
                 {
                     this.release_capture_slot(generation);
                 }
+                // The launching guard dropped: observers (the project sources) look again.
+                cx.notify();
             })
             .ok();
             result
@@ -1197,7 +1200,7 @@ impl ChatRuntime {
         self.launching.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn is_launching(&self, chat_id: &str) -> bool {
+    pub(crate) fn is_launching(&self, chat_id: &str) -> bool {
         self.launching_set().contains(chat_id)
     }
 

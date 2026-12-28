@@ -86,15 +86,16 @@ fn rows(runtime: &Entity<ChatRuntime>, resolver: &Resolver, cx: &App) -> Vec<Row
         .values()
         .filter_map(|indexed| {
             let project_id = resolver(indexed.task_id.as_deref()?, cx)?;
-            let chat_id = indexed.entry.id().to_string();
+            let chat_id = indexed.entry.id();
             let label = indexed
                 .entry
                 .record()
                 .map(|record| record.name.clone())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| chat_id.clone());
-            let running =
-                runtime.live_ids().any(|id| id == chat_id) && !runtime.state(&chat_id).is_final();
+            let live = runtime.live_ids().any(|id| id == chat_id.as_str())
+                && !runtime.state(&chat_id).is_final();
+            let running = live || runtime.is_launching(&chat_id);
             Some(Row {
                 chat_id,
                 label,
@@ -167,7 +168,8 @@ impl MachineRecordSource for ChatRecords {
     }
 }
 
-/// Closes the chats of `project_id` (their records stay) and drops their buffers.
+/// Drops the open buffers of the chats of `project_id`. The chats themselves stay as they are:
+/// nothing is killed and no record is written.
 fn close_project_chats(
     runtime: &WeakEntity<ChatRuntime>,
     resolver: &Resolver,
@@ -181,9 +183,6 @@ fn close_project_chats(
         .into_iter()
         .filter(|row| row.project_id == project_id)
     {
-        runtime.update(cx, |runtime, cx| {
-            runtime.close_keeping_record(&row.chat_id, cx)
-        });
         crate::buffer::drop_chat_buffer(&row.chat_id, cx);
     }
 }

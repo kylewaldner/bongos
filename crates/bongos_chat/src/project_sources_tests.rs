@@ -133,6 +133,9 @@ async fn test_forget_closes_the_open_chat_buffer(cx: &mut TestAppContext) {
         )
     });
     assert!(buffers.0.is_some() && buffers.1.is_some());
+    f.world.run(&mine, false);
+    f.world.cx.run_until_parked();
+    let before = std::fs::read(record_path(&f.world.scope, &mine.id)).unwrap();
 
     f.records.forget("project-a").unwrap();
     f.world.cx.run_until_parked();
@@ -144,15 +147,29 @@ async fn test_forget_closes_the_open_chat_buffer(cx: &mut TestAppContext) {
     // Nothing was deleted.
     let path = record_path(&f.world.scope, &mine.id);
     assert!(path.exists());
+    assert_eq!(std::fs::read(&path).unwrap(), before);
     assert_eq!(f.records.count("project-a"), vec![("chats".to_string(), 1)]);
+    // The running chat was not closed.
+    assert_eq!(f.activity.activity("project-a").len(), 1);
 }
 
 #[gpui::test]
 async fn test_a_chat_with_no_task_is_not_counted(cx: &mut TestAppContext) {
     let mut f = fixture(cx).await;
     assert_eq!(f.records.count("project-a"), vec![("chats".to_string(), 0)]);
-    f.record_in("orphan", "this is not a task {{").await;
-    f.world.record("with a task").await;
+    let orphan = f.record_in("orphan", "this is not a task {{").await;
+    let tasked = f.world.record("with a task").await;
+
+    // The index itself gives the orphan no task, so the sources skip it.
+    f.world.cx.update(|_, cx| {
+        let store = f.world.store.read(cx);
+        let task_of = |id: &str| {
+            let indexed = store.index().values().find(|i| i.entry.id() == id);
+            indexed.expect("indexed").task_id.clone()
+        };
+        assert_eq!(task_of(&orphan.id), None);
+        assert_eq!(task_of(&tasked.id).as_deref(), Some("t1"));
+    });
 
     for project in ["project-a", "project-b"] {
         let counted = f.records.count(project)[0].1;
