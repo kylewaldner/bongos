@@ -6,6 +6,8 @@ use futures::channel::oneshot;
 use futures::executor::block_on;
 use tempfile::TempDir;
 
+use crate::LandingCheck as _;
+
 use crate::builtin_checks::{schema_check, schema_check_files};
 use crate::check_fakes::FakeCheck;
 use crate::test_support::{
@@ -1011,4 +1013,39 @@ fn a_no_verdict_is_never_carried_over_a_rebase() {
     let again = result_of(&run.checks, "judging");
     assert!(matches!(again.outcome, CheckOutcome::Pass), "{again:?}");
     assert_eq!(again.ran_on, None);
+}
+
+#[test]
+fn a_declared_check_reports_whether_its_inner_check_survives() {
+    let surviving = crate::DeclaredCheck::wrapping(watched("judging", true));
+    let plain = crate::DeclaredCheck::wrapping(watched("strict", false));
+    assert!(surviving.survives_unrelated());
+    assert!(!plain.survives_unrelated());
+}
+
+#[test]
+fn a_declared_workflow_judgment_stands_after_a_rebase_over_unrelated_files() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let judging = watched("judging", true);
+    repo.add_landing_check(Arc::new(crate::DeclaredCheck::wrapping(judging.clone())));
+    let run = check_across_a_landing(&repo, &judging, nothing, add_beta, nothing);
+    assert_eq!(
+        run.calls_after, run.calls_before,
+        "ran again after the rebase"
+    );
+    let carried = result_of(&run.checks, "judging");
+    assert_eq!(carried.ran_on.as_deref(), Some(run.first.as_str()));
+    assert!(matches!(carried.outcome, CheckOutcome::Pass));
+}
+
+#[test]
+fn a_declared_check_that_does_not_survive_runs_again_after_a_rebase() {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    let strict = watched("strict", false);
+    repo.add_landing_check(Arc::new(crate::DeclaredCheck::wrapping(strict.clone())));
+    let run = check_across_a_landing(&repo, &strict, nothing, add_beta, nothing);
+    assert_eq!(run.calls_after, run.calls_before + 1);
+    assert_eq!(result_of(&run.checks, "strict").ran_on, None);
 }
