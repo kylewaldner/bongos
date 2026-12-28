@@ -168,3 +168,31 @@ impl MachineRecordSources {
             .collect()
     }
 }
+
+#[cfg(test)]
+mod remove_files_tests {
+    use super::remove_files;
+
+    #[test]
+    fn failure_stops_and_rerun_deletes_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let missing = dir.path().join("missing");
+        let blocked = dir.path().join("blocked");
+        let last = dir.path().join("last");
+        std::fs::write(&first, "a").unwrap();
+        std::fs::write(&last, "b").unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("inner"), "c").unwrap();
+
+        let paths = vec![first.clone(), missing, blocked.clone(), last.clone()];
+        let error = remove_files(&paths).unwrap_err();
+        assert!(error.to_string().contains("cannot delete"));
+        assert!(!first.exists());
+        assert!(last.exists());
+
+        std::fs::remove_dir_all(&blocked).unwrap();
+        remove_files(&paths).unwrap();
+        assert!(!last.exists());
+    }
+}
