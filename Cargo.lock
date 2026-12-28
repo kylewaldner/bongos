@@ -171,7 +171,6 @@ dependencies = [
  "language_model",
  "paths",
  "project",
- "serde_json",
  "settings",
 ]
 
