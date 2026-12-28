@@ -1395,10 +1395,10 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 
 ## Overview of licenses:
 
-* Apache License 2.0 (866)
-* MIT License (324)
+* Apache License 2.0 (859)
+* MIT License (312)
 * Mozilla Public License 2.0 (24)
-* BSD 3-Clause "New" or "Revised" License (20)
+* BSD 3-Clause "New" or "Revised" License (19)
 * Unicode License v3 (19)
 * ISC License (11)
 * zlib License (6)
@@ -6473,7 +6473,6 @@ Software.
 * [serde_spanned 0.6.9]( https://github.com/toml-rs/toml )
 * [serde_spanned 1.0.3]( https://github.com/toml-rs/toml )
 * [streaming-iterator 0.1.9]( https://github.com/sfackler/streaming-iterator )
-* [synchronoise 1.0.1]( https://github.com/QuietMisdreavus/synchronoise )
 * [terminal_size 0.4.3]( https://github.com/eminence/terminal-size )
 * [toml 0.8.23]( https://github.com/toml-rs/toml )
 * [toml 0.9.8]( https://github.com/toml-rs/toml )
@@ -12803,7 +12802,6 @@ limitations under the License.
 
 * [async-recursion 1.1.1]( https://github.com/dcchut/async-recursion )
 * [gif 0.14.2]( https://github.com/image-rs/image-gif )
-* [page_size 0.6.0]( https://github.com/Elzair/page_size_rs )
 * [rsa 0.9.10]( https://github.com/RustCrypto/RSA )
 * [weezl 0.1.10]( https://github.com/image-rs/weezl )
 
@@ -13234,8 +13232,6 @@ limitations under the License.
 * [security-framework-sys 2.15.0]( https://github.com/kornelski/rust-security-framework )
 * [security-framework 3.5.1]( https://github.com/kornelski/rust-security-framework )
 * [serde_fmt 1.0.3]( https://github.com/KodrAus/serde_fmt.git )
-* [serde_with 3.20.0]( https://github.com/jonasbb/serde_with/ )
-* [serde_with_macros 3.20.0]( https://github.com/jonasbb/serde_with/ )
 * [servo_arc 0.4.3]( https://github.com/servo/stylo )
 * [shellexpand 3.1.1]( https://gitlab.com/ijackson/rust-shellexpand )
 * [signal-hook-registry 1.4.6]( https://github.com/vorner/signal-hook )
@@ -13508,7 +13504,6 @@ limitations under the License.
 ##### Used by:
 
 * [hashlink 0.8.4]( https://github.com/kyren/hashlink )
-* [shared_library 0.1.9]( https://github.com/tomaka/shared_library/ )
 
                               Apache License
                         Version 2.0, January 2004
@@ -18443,7 +18438,6 @@ limitations under the License.
 * [libc 0.2.186]( https://github.com/rust-lang/libc )
 * [linebender_resource_handle 0.1.1]( https://github.com/linebender/raw_resource_handle )
 * [litrs 1.0.0]( https://github.com/LukasKalbertodt/litrs )
-* [lmdb-master-sys 0.2.5]( https://github.com/meilisearch/heed/tree/main/lmdb-master-sys )
 * [lyon 1.0.16]( https://github.com/nical/lyon )
 * [lyon_algorithms 1.0.16]( https://github.com/nical/lyon )
 * [lyon_extra 1.0.3]( https://github.com/nical/lyon )
@@ -18518,7 +18512,6 @@ limitations under the License.
 * [serde_repr 0.1.20]( https://github.com/dtolnay/serde-repr )
 * [serde_urlencoded 0.7.1]( https://github.com/nox/serde_urlencoded )
 * [serde_yaml 0.9.34+deprecated]( https://github.com/dtolnay/serde-yaml )
-* [serial2 0.2.33]( https://github.com/de-vri-es/serial2-rs )
 * [shlex 1.3.0]( https://github.com/comex/rust-shlex )
 * [siphasher 0.3.11]( https://github.com/jedisct1/rust-siphash )
 * [siphasher 1.0.1]( https://github.com/jedisct1/rust-siphash )
@@ -19478,45 +19471,6 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 ##### Used by:
 
-* [doxygen-rs 0.4.2]( https://github.com/Techie-Pi/doxygen-rs/ )
-
-BSD 3-Clause License
-
-Copyright (c) 2022, TechiePi
-All rights reserved.
-
-Redistribution and use in source and binary forms, with or without
-modification, are permitted provided that the following conditions are met:
-
-1. Redistributions of source code must retain the above copyright notice, this
-   list of conditions and the following disclaimer.
-
-2. Redistributions in binary form must reproduce the above copyright notice,
-   this list of conditions and the following disclaimer in the documentation
-   and/or other materials provided with the distribution.
-
-3. Neither the name of the copyright holder nor the names of its
-   contributors may be used to endorse or promote products derived from
-   this software without specific prior written permission.
-
-THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
-AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
-IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
-DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
-FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
-DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
-SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
-CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
-OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
-OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-
-
---------------------------------------------------------------------------------
-
-#### BSD 3-Clause "New" or "Revised" License
-
-##### Used by:
-
 * [lol_html 2.8.1]( https://github.com/cloudflare/lol-html )
 
 Copyright (C) 2019, Cloudflare, Inc.
@@ -20235,38 +20189,6 @@ THE SOFTWARE IS PROVIDED "AS IS" AND ISC DISCLAIMS ALL WARRANTIES WITH REGARD TO
 
 ##### Used by:
 
-* [serde_yaml_ng 0.10.0]( https://github.com/acatton/serde-yaml-ng )
-
-                                  MIT License
-
-Copyright 2024 Antoine Catton
-Copyright 2016-2024 David Tolnay
-
-Permission is hereby granted, free of charge, to any person obtaining a copy of
-this software and associated documentation files (the “Software”), to deal in
-the Software without restriction, including without limitation the rights to
-use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
-of the Software, and to permit persons to whom the Software is furnished to do
-so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-
---------------------------------------------------------------------------------
-
-#### MIT License
-
-##### Used by:
-
 * [harfrust 0.5.0]( https://github.com/harfbuzz/harfrust )
 * [rustybuzz 0.20.1]( https://github.com/harfbuzz/rustybuzz )
 
@@ -20703,7 +20625,6 @@ THE SOFTWARE.
 
 ##### Used by:
 
-* [winreg 0.10.1]( https://github.com/gentoo90/winreg-rs )
 * [winreg 0.55.0]( https://github.com/gentoo90/winreg-rs )
 
 Copyright (c) 2015 Igor Shaula
@@ -21862,36 +21783,6 @@ THE SOFTWARE IS PROVIDED “AS IS”, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR I
 
 ##### Used by:
 
-* [lru 0.16.4]( https://github.com/jeromefroe/lru-rs.git )
-
-MIT License
-
-Copyright (c) 2016 Jerome Froelich
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
---------------------------------------------------------------------------------
-
-#### MIT License
-
-##### Used by:
-
 * [fs_extra 1.3.0]( https://github.com/webdesus/fs_extra )
 
 MIT License
@@ -22152,7 +22043,6 @@ SOFTWARE.
 ##### Used by:
 
 * [filedescriptor 0.8.3]( https://github.com/wezterm/wezterm )
-* [portable-pty 0.9.0]( https://github.com/wezterm/wezterm )
 
 MIT License
 
@@ -22371,9 +22261,7 @@ SOFTWARE.
 ##### Used by:
 
 * [strum 0.27.2]( https://github.com/Peternator7/strum )
-* [strum 0.28.0]( https://github.com/Peternator7/strum )
 * [strum_macros 0.27.2]( https://github.com/Peternator7/strum )
-* [strum_macros 0.28.0]( https://github.com/Peternator7/strum )
 
 MIT License
 
@@ -22467,7 +22355,6 @@ SOFTWARE.
 
 ##### Used by:
 
-* [cfg_aliases 0.1.1]( https://github.com/katharostech/cfg_aliases )
 * [cfg_aliases 0.2.1]( https://github.com/katharostech/cfg_aliases )
 
 MIT License
@@ -23242,9 +23129,6 @@ SOFTWARE.
 * [documented 0.9.2]( https://github.com/cyqsimon/documented )
 * [fax 0.2.6]( https://github.com/pdf-rs/fax )
 * [fax_derive 0.2.0]( https://github.com/pdf-rs/fax )
-* [heed-traits 0.20.0]( https://github.com/Kerollmops/heed )
-* [heed-types 0.21.0]( https://github.com/Kerollmops/heed )
-* [heed 0.21.0]( https://github.com/Kerollmops/heed )
 * [json_dotpath 1.1.0]( https://git.ondrovo.com/packages/json_dotpath )
 * [libm 0.2.15]( https://github.com/rust-lang/compiler-builtins )
 * [malloc_buf 0.0.6]( https://github.com/SSheldon/malloc_buf )
@@ -23737,38 +23621,6 @@ SOFTWARE.
 
 ##### Used by:
 
-* [handlebars 4.5.0]( https://github.com/sunng87/handlebars-rust )
-
-The MIT License (MIT)
-
-Copyright (c) 2014 Ning Sun
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
-
-
---------------------------------------------------------------------------------
-
-#### MIT License
-
-##### Used by:
-
 * [freetype-sys 0.20.1]( https://github.com/PistonDevelopers/freetype-sys.git )
 
 The MIT License (MIT)
@@ -23914,7 +23766,6 @@ THE SOFTWARE.
 
 ##### Used by:
 
-* [nix 0.28.0]( https://github.com/nix-rust/nix )
 * [nix 0.29.0]( https://github.com/nix-rust/nix )
 * [nix 0.30.1]( https://github.com/nix-rust/nix )
 
