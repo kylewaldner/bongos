@@ -85,6 +85,7 @@ fn three_of_five_busy() -> (LanesStatus, DryRun) {
         ready: 4,
         critical_path: 3,
         parallel: 3,
+        work_ahead: Vec::new(),
     };
     (status, dry)
 }

@@ -183,3 +183,565 @@ fn new_wait_reasons_have_wait_text() {
         assert_eq!(serde_json::from_str::<WaitReason>(&json).unwrap(), reason);
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Eligibility: which leaf a lane works ahead of its parent
+// ---------------------------------------------------------------------------------------------
+
+mod eligibility {
+    use crate::graph::{EdgeKind, OpenTodo, PickEdge, PickGraph, PickTask, Shape, TaskState};
+    use crate::picker::{AssignedWork, PickOptions, PickOutcome, explain, pick};
+    use crate::state::{Author, LaneId, LanesState, OwnerRecord, OwnerState, TaskId, WaitReason};
+    use crate::table::{LaneTable, parse};
+    use crate::work_ahead::{
+        WorkAheadLine, WorkAheadReason, WorkAheadRecord, WorkAheadState, WorkAheadVerdict, judge,
+    };
+
+    fn id(text: &str) -> TaskId {
+        TaskId::new(text)
+    }
+
+    fn lane(index: u32) -> LaneId {
+        LaneId::new("build", index)
+    }
+
+    /// A ready leaf whose open todo runs `w`.
+    fn ready(name: &str) -> PickTask {
+        let mut task = PickTask::leaf(name);
+        task.open_todo = Some(OpenTodo {
+            index: 0,
+            name: "implement".to_string(),
+            workflow: Some("w".to_string()),
+        });
+        task
+    }
+
+    /// A leaf in review with a branch and no open todo: nothing for a lane to do on it.
+    fn in_review(name: &str) -> PickTask {
+        let mut task = PickTask::leaf(name);
+        task.state = TaskState::Review;
+        task.branch = true;
+        task
+    }
+
+    fn done(name: &str) -> PickTask {
+        let mut task = PickTask::leaf(name);
+        task.state = TaskState::Done;
+        task
+    }
+
+    fn edge(
+        mut task: PickTask,
+        kind: EdgeKind,
+        target: &str,
+        unblock: &str,
+        reached: bool,
+    ) -> PickTask {
+        task.edges.push(PickEdge {
+            kind,
+            target: id(target),
+            unblock: unblock.to_string(),
+            reached,
+            progress: String::new(),
+        });
+        task
+    }
+
+    fn after(task: PickTask, target: &str, reached: bool) -> PickTask {
+        edge(task, EdgeKind::After, target, "merged", reached)
+    }
+
+    fn graph(top: &[&str], tasks: Vec<PickTask>) -> PickGraph {
+        PickGraph::new(top.iter().map(|t| id(t)).collect(), tasks)
+    }
+
+    /// `T` holding `children`, in order, with the other tasks given.
+    fn under_t(children: &[&str], tasks: Vec<PickTask>) -> PickGraph {
+        let mut all = vec![PickTask::group("T", children)];
+        all.extend(tasks);
+        graph(&["T"], all)
+    }
+
+    fn table(count: u32, enabled: bool) -> LaneTable {
+        parse(&format!(
+            "schema = 1\n[[kind]]\nname = \"build\"\ncount = {count}\n\n[pipeline]\nenabled = {enabled}\n"
+        ))
+        .unwrap()
+    }
+
+    fn on() -> PickOptions {
+        PickOptions {
+            pipelining: true,
+            ..PickOptions::default()
+        }
+    }
+
+    fn record(child: &str, parent: &str, on: Option<LaneId>) -> WorkAheadRecord {
+        WorkAheadRecord {
+            child: id(child),
+            parent: id(parent),
+            edge: "after".to_string(),
+            state: WorkAheadState::Active,
+            lane: on,
+            run_id: None,
+            pending_merge: None,
+        }
+    }
+
+    fn owned(task: &str, on: LaneId) -> LanesState {
+        let mut state = LanesState::default();
+        state.owners.insert(
+            id(task),
+            OwnerRecord {
+                lane: Some(on),
+                state: OwnerState::Active,
+                since: "t0".to_string(),
+                by: Author::System,
+                reason: None,
+                prepared_commit: None,
+                refreshed: false,
+            },
+        );
+        state
+    }
+
+    /// The leaf picked and what it is worked ahead of.
+    #[track_caller]
+    fn picked(outcome: &PickOutcome) -> (String, Option<(TaskId, String)>) {
+        match outcome {
+            PickOutcome::Assign(assignment) => match &assignment.work {
+                AssignedWork::Leaf { task, .. } => (task.0.clone(), assignment.work_ahead.clone()),
+                other => panic!("expected a leaf, got {other:?}"),
+            },
+            other => panic!("expected an assignment, got {other:?}"),
+        }
+    }
+
+    #[track_caller]
+    fn reason_of(outcome: &PickOutcome, task: &str) -> WaitReason {
+        match outcome {
+            PickOutcome::Nothing { reasons, .. } => reasons
+                .iter()
+                .find(|waiting| waiting.task.0 == task)
+                .map(|waiting| waiting.reason.clone())
+                .unwrap_or_else(|| panic!("{task} is not waiting: {reasons:?}")),
+            other => panic!("expected nothing, got {other:?}"),
+        }
+    }
+
+    /// What `judge` says of `leaf` for build-1: taken, a work-ahead reason, or a picker reason.
+    #[track_caller]
+    fn verdict(
+        graph: &PickGraph,
+        state: &LanesState,
+        table: &LaneTable,
+        opts: &PickOptions,
+        leaf: &str,
+    ) -> Result<WorkAheadVerdict, WaitReason> {
+        let judgement = judge(graph, state, table, &lane(1), opts);
+        if let Some(line) = judgement.lines.iter().find(|line| line.leaf.0 == leaf) {
+            return Ok(line.verdict);
+        }
+        match judgement
+            .waiting
+            .iter()
+            .find(|waiting| waiting.task.0 == leaf)
+        {
+            Some(waiting) => Err(waiting.reason.clone()),
+            None => panic!("{leaf} was not judged: {judgement:?}"),
+        }
+    }
+
+    fn refused(reason: WorkAheadReason) -> Result<WorkAheadVerdict, WaitReason> {
+        Ok(WorkAheadVerdict::Refused(reason))
+    }
+
+    fn worked_ahead(parent: &str, edge: &str) -> Option<(TaskId, String)> {
+        Some((id(parent), edge.to_string()))
+    }
+
+    // a -> b -> c: b while a is in review, c only once a is done and b is in review.
+    #[test]
+    fn a_chain_works_one_step_ahead() {
+        let table = table(1, true);
+        let state = LanesState::default();
+
+        let a_in_review = under_t(
+            &["a", "b", "c"],
+            vec![
+                in_review("a"),
+                after(ready("b"), "a", false),
+                after(ready("c"), "b", false),
+            ],
+        );
+        let outcome = pick(&a_in_review, &state, &table, &lane(1), &on());
+        assert_eq!(
+            picked(&outcome),
+            ("b".to_string(), worked_ahead("a", "after"))
+        );
+        let PickOutcome::Assign(assignment) = &outcome else {
+            unreachable!()
+        };
+        assert!(assignment.owner_change.is_empty());
+        assert_eq!(
+            verdict(&a_in_review, &state, &table, &on(), "c"),
+            refused(WorkAheadReason::ParentNotInReview)
+        );
+
+        let a_done = under_t(
+            &["a", "b", "c"],
+            vec![
+                done("a"),
+                after(in_review("b"), "a", true),
+                after(ready("c"), "b", false),
+            ],
+        );
+        assert_eq!(
+            picked(&pick(&a_done, &state, &table, &lane(1), &on())),
+            ("c".to_string(), worked_ahead("b", "after"))
+        );
+    }
+
+    // b is in review ahead of a with no record of it: c still waits for a to be done.
+    #[test]
+    fn a_missing_record_on_the_parent_still_refuses() {
+        let table = table(1, true);
+        let state = LanesState::default();
+        let graph = under_t(
+            &["a", "b", "c"],
+            vec![
+                in_review("a"),
+                after(in_review("b"), "a", false),
+                after(ready("c"), "b", false),
+            ],
+        );
+        assert_eq!(
+            verdict(&graph, &state, &table, &on(), "c"),
+            refused(WorkAheadReason::GrandparentNotComplete)
+        );
+        assert!(matches!(
+            pick(&graph, &state, &table, &lane(1), &on()),
+            PickOutcome::Nothing { .. }
+        ));
+
+        // With b's record, the parent being worked ahead refuses it too.
+        let mut opts = on();
+        opts.work_ahead_held
+            .insert(id("b"), record("b", "a", Some(lane(2))));
+        assert_eq!(
+            verdict(&graph, &state, &table, &opts, "c"),
+            refused(WorkAheadReason::WorkAheadUsed)
+        );
+    }
+
+    // Each reason, in the order the rules are checked.
+    #[test]
+    fn each_reason_in_rule_order() {
+        let state = LanesState::default();
+        let base = || vec![in_review("a"), after(ready("b"), "a", false)];
+        let ab = under_t(&["a", "b"], base());
+
+        // Rule 1: either switch off.
+        assert_eq!(
+            verdict(&ab, &state, &table(1, false), &on(), "b"),
+            refused(WorkAheadReason::SwitchOff)
+        );
+        assert_eq!(
+            verdict(&ab, &state, &table(1, true), &PickOptions::default(), "b"),
+            refused(WorkAheadReason::SwitchOff)
+        );
+        let table = table(1, true);
+        assert_eq!(
+            verdict(&ab, &state, &table, &on(), "b"),
+            Ok(WorkAheadVerdict::Taken)
+        );
+        for opted in ["T", "b"] {
+            let mut tasks = base();
+            let mut group = PickTask::group("T", &["a", "b"]);
+            if opted == "T" {
+                group.opted_out = true;
+            } else {
+                tasks[1].opted_out = true;
+            }
+            tasks.push(group);
+            let graph = graph(&["T"], tasks);
+            assert_eq!(
+                verdict(&graph, &state, &table, &on(), "b"),
+                refused(WorkAheadReason::OptedOut),
+                "{opted}"
+            );
+        }
+
+        // Rule 2: the picker's own reasons.
+        let mut held = base();
+        held[1].held = Some("moving".to_string());
+        assert_eq!(
+            verdict(&under_t(&["a", "b"], held), &state, &table, &on(), "b"),
+            Err(WaitReason::Held {
+                reason: "moving".to_string()
+            })
+        );
+        let mut no_todo = base();
+        no_todo[1].open_todo = None;
+        assert_eq!(
+            verdict(&under_t(&["a", "b"], no_todo), &state, &table, &on(), "b"),
+            Err(WaitReason::NoWorkflow)
+        );
+
+        // Rule 3: an edge on a group, or two parents.
+        let on_group = graph(
+            &["T"],
+            vec![
+                PickTask::group("T", &["a", "G"]),
+                in_review("a"),
+                after(PickTask::group("G", &["x"]), "a", false),
+                ready("x"),
+            ],
+        );
+        assert_eq!(
+            verdict(&on_group, &state, &table, &on(), "x"),
+            refused(WorkAheadReason::EdgeOnGroup)
+        );
+        let two = under_t(
+            &["a", "b", "c"],
+            vec![
+                in_review("a"),
+                in_review("b"),
+                after(after(ready("c"), "a", false), "b", false),
+            ],
+        );
+        assert_eq!(
+            verdict(&two, &state, &table, &on(), "c"),
+            refused(WorkAheadReason::TwoParents)
+        );
+
+        // Rule 4: the parent in review with a branch.
+        let mut no_branch = base();
+        no_branch[0].branch = false;
+        assert_eq!(
+            verdict(&under_t(&["a", "b"], no_branch), &state, &table, &on(), "b"),
+            refused(WorkAheadReason::ParentNotInReview)
+        );
+
+        // Rule 5: covered with the chain above; rule 6: another lane holds the leaf's record.
+        let mut opts = on();
+        opts.work_ahead_held
+            .insert(id("b"), record("b", "a", Some(lane(2))));
+        assert_eq!(
+            verdict(&ab, &state, &table, &opts, "b"),
+            refused(WorkAheadReason::WorkAheadUsed)
+        );
+        opts.work_ahead_held.insert(id("b"), record("b", "a", None));
+        assert_eq!(
+            verdict(&ab, &state, &table, &opts, "b"),
+            refused(WorkAheadReason::WorkAheadUsed)
+        );
+        // Its own record does not refuse the holding lane.
+        opts.work_ahead_held
+            .insert(id("b"), record("b", "a", Some(lane(1))));
+        assert_eq!(
+            verdict(&ab, &state, &table, &opts, "b"),
+            Ok(WorkAheadVerdict::Taken)
+        );
+
+        // Rule 7: an earlier unit in flight on another lane shares an area.
+        let mut tagged = base();
+        tagged[1].areas = vec!["ui".to_string()];
+        let mut u = ready("U");
+        u.areas = vec!["ui".to_string()];
+        tagged.push(u);
+        tagged.push(PickTask::group("T", &["a", "b"]));
+        let area = graph(&["U", "T"], tagged);
+        assert_eq!(
+            verdict(&area, &owned("U", lane(2)), &table, &on(), "b"),
+            refused(WorkAheadReason::Area)
+        );
+    }
+
+    // A ready leaf elsewhere wins over working ahead.
+    #[test]
+    fn normal_work_wins_over_work_ahead() {
+        let graph = graph(
+            &["T", "n"],
+            vec![
+                PickTask::group("T", &["a", "b"]),
+                in_review("a"),
+                after(ready("b"), "a", false),
+                ready("n"),
+            ],
+        );
+        let outcome = pick(
+            &graph,
+            &LanesState::default(),
+            &table(1, true),
+            &lane(1),
+            &on(),
+        );
+        assert_eq!(picked(&outcome), ("n".to_string(), None));
+    }
+
+    // Three children of one parent go to three lanes; a fourth child finds no free lane.
+    #[test]
+    fn three_children_go_to_three_lanes() {
+        let graph = under_t(
+            &["a", "b1", "b2", "b3", "b4"],
+            vec![
+                in_review("a"),
+                after(ready("b1"), "a", false),
+                after(ready("b2"), "a", false),
+                after(ready("b3"), "a", false),
+                after(ready("b4"), "a", false),
+            ],
+        );
+        let dry = explain(&graph, &LanesState::default(), &table(3, true), &on());
+        let taken: Vec<(String, Option<(TaskId, String)>)> = dry
+            .per_lane
+            .iter()
+            .map(|(_, outcome)| picked(outcome))
+            .collect();
+        assert_eq!(
+            taken,
+            vec![
+                ("b1".to_string(), worked_ahead("a", "after")),
+                ("b2".to_string(), worked_ahead("a", "after")),
+                ("b3".to_string(), worked_ahead("a", "after")),
+            ]
+        );
+        assert_eq!(
+            dry.work_ahead,
+            vec![
+                WorkAheadLine::taken(id("b1")),
+                WorkAheadLine::taken(id("b2")),
+                WorkAheadLine::taken(id("b3")),
+                WorkAheadLine::refused(id("b4"), WorkAheadReason::NoFreeLane),
+            ]
+        );
+    }
+
+    /// g in review, p in review ahead of it, c stacked on p (reached at review).
+    fn stacked(g: PickTask, c: PickTask) -> PickGraph {
+        under_t(
+            &["g", "p", "c"],
+            vec![
+                g,
+                after(in_review("p"), "g", false),
+                edge(c, EdgeKind::StackedOn, "p", "review", true),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_reached_stacked_on_child_is_worked_ahead() {
+        let table = table(1, true);
+        let state = LanesState::default();
+        let graph = stacked(in_review("g"), ready("c"));
+        assert_eq!(
+            reason_of(&pick(&graph, &state, &table, &lane(1), &on()), "c"),
+            WaitReason::WorkAhead(WorkAheadReason::GrandparentNotComplete)
+        );
+
+        let mut p = in_review("p");
+        p = after(p, "g", true);
+        let finished = under_t(
+            &["g", "p", "c"],
+            vec![
+                done("g"),
+                p,
+                edge(ready("c"), EdgeKind::StackedOn, "p", "review", true),
+            ],
+        );
+        assert_eq!(
+            picked(&pick(&finished, &state, &table, &lane(1), &on())),
+            ("c".to_string(), worked_ahead("p", "stacked_on"))
+        );
+    }
+
+    // An opted-out or hand-started stacked child is picked as without pipelining.
+    #[test]
+    fn opted_out_and_hand_started_stacked_children_are_picked_as_today() {
+        let state = LanesState::default();
+        let mut opted = ready("c");
+        opted.opted_out = true;
+        let mut by_hand = ready("c");
+        by_hand.branch = true;
+        for c in [opted, by_hand] {
+            let graph = stacked(in_review("g"), c);
+            let with = pick(&graph, &state, &table(1, true), &lane(1), &on());
+            let without = pick(
+                &graph,
+                &state,
+                &table(1, false),
+                &lane(1),
+                &PickOptions::default(),
+            );
+            assert_eq!(with, without);
+            assert_eq!(picked(&with), ("c".to_string(), None));
+        }
+    }
+
+    // The owner lane of the top-level task waits on a child another lane works ahead; the
+    // holding lane does not.
+    #[test]
+    fn the_owner_lane_waits_on_a_child_worked_ahead_by_another_lane() {
+        let table = table(3, true);
+        let graph = under_t(&["a", "c"], vec![done("a"), after(ready("c"), "a", true)]);
+        let mut opts = on();
+        opts.work_ahead_held
+            .insert(id("c"), record("c", "a", Some(lane(2))));
+        let held = WaitReason::WorkedAheadBy { child: id("c") };
+
+        let state = owned("T", lane(1));
+        assert_eq!(
+            reason_of(&pick(&graph, &state, &table, &lane(1), &opts), "c"),
+            held
+        );
+        let holder = pick(&graph, &state, &table, &lane(2), &opts);
+        assert_ne!(reason_of(&holder, "c"), held);
+
+        // Unowned, the holding lane takes it and any other lane waits.
+        let free = LanesState::default();
+        assert_eq!(picked(&pick(&graph, &free, &table, &lane(2), &opts)).0, "c");
+        assert_eq!(
+            reason_of(&pick(&graph, &free, &table, &lane(3), &opts), "c"),
+            held
+        );
+        // With pipelining off the record is not read.
+        let off = pick(
+            &graph,
+            &state,
+            &table,
+            &lane(1),
+            &PickOptions {
+                pipelining: false,
+                ..opts.clone()
+            },
+        );
+        assert_eq!(picked(&off).0, "c");
+    }
+
+    // A group target is a dependency on a group.
+    #[test]
+    fn a_group_parent_is_an_edge_on_a_group() {
+        let graph = graph(
+            &["T"],
+            vec![
+                PickTask {
+                    state: TaskState::Review,
+                    branch: true,
+                    ..PickTask::group("P", &["p1"])
+                },
+                in_review("p1"),
+                PickTask::group("T", &["P", "c"]),
+                after(ready("c"), "P", false),
+            ],
+        );
+        assert_eq!(
+            graph.task(&id("P")).map(|task| task.shape),
+            Some(Shape::Group)
+        );
+        assert_eq!(
+            verdict(&graph, &LanesState::default(), &table(1, true), &on(), "c"),
+            refused(WorkAheadReason::EdgeOnGroup)
+        );
+    }
+}

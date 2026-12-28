@@ -3673,6 +3673,7 @@ fn an_assignment_whose_leaves_are_all_finished_is_a_finish_item() {
         run_id: None,
         unattended: None,
         exemptions: Vec::new(),
+        work_ahead: None,
     };
     let (open, open_tree) = links_project(true);
     let finished_tree = tree(vec![bongos_work_model::fixtures::leaf(
