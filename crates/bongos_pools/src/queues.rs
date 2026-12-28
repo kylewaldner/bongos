@@ -3672,6 +3672,7 @@ impl QueuePulls {
             refresh: None,
             run_id: Some(run),
             exemptions: Vec::new(),
+            work_ahead: None,
             unattended: item_unattended(&claimed_item, entry, queue),
         };
         put_item(tx, &claimed_item)?;
