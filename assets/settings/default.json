@@ -2658,7 +2658,7 @@
   // clock difference to the remote that is ignored, and `fold_finished_groups` whether a group
   // whose runs have all finished is folded into one row. A project may override the numbers.
   "runners": {
-    "enabled": false,
+    "enabled": true,
     "window_minutes": 120,
     "keep_finished_minutes": 30,
     "skew_tolerance_seconds": 5,

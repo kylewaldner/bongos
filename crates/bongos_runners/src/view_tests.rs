@@ -275,7 +275,6 @@ pub(crate) async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
         ProjectRepositorySettings::register(cx);
         TaskGroupsSettings::register(cx);
         crate::init(cx);
-        crate::init_palette(cx);
         cx.bind_keys([
             KeyBinding::new("ctrl-u", UniversalArgument, Some("Editor")),
             KeyBinding::new("f9", Show, None),
@@ -286,6 +285,8 @@ pub(crate) async fn setup(enabled: bool, cx: &mut TestAppContext) -> World {
                 content.work.get_or_insert_default().enabled = Some(false);
             });
         });
+        // After the settings, so the palette starts from them (the default is on).
+        crate::init_palette(cx);
         set_clock(
             |cx| Clock::with_base(NOW, Some(0), cx.background_executor().clone()),
             cx,

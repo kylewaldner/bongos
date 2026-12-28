@@ -177,6 +177,11 @@ fn collect_hosted(inputs: &Inputs, now: i64, rows: &mut BTreeMap<RunKey, ChartRu
             Some(lane) if job.ended.is_none() => lane.state,
             _ => job.state,
         };
+        // A hosted run's job writes a row for the whole run (no task) beside the row of each
+        // task's workflow run; all carry the run's link. The row of a task is the one charted.
+        if run.task.is_none() && rows.get(&key).is_some_and(|row| row.task.is_some()) {
+            continue;
+        }
         rows.insert(key, run);
     }
     for lane in &inputs.lanes {
@@ -344,6 +349,26 @@ mod tests {
         assert_eq!(runs[0].key, RunKey::Url(url.to_string()));
         assert_eq!(runs[0].end, Some(minutes_ago(2)));
         assert_eq!(runs[0].state, RunState::Finished);
+    }
+
+    #[test]
+    fn a_hosted_runs_row_with_a_task_wins_over_its_taskless_row_in_any_order() {
+        let url = "https://example.test/run/3";
+        let mut whole = hosted_job("whole", Some(url), "hosted-x", minutes_ago(10), None);
+        whole.lane = String::new();
+        let mut of_task = hosted_job("task", Some(url), "hosted-x", minutes_ago(10), None);
+        of_task.task = Some("task-1".to_string());
+        for jobs in [vec![whole.clone(), of_task.clone()], vec![of_task, whole]] {
+            let inputs = Inputs {
+                remote_jobs: jobs,
+                remote_read_at: Some(NOW),
+                ..Inputs::default()
+            };
+            let runs = collect(&inputs, &settings(), NOW);
+            assert_eq!(runs.len(), 1);
+            assert_eq!(runs[0].task.as_deref(), Some("task-1"));
+            assert_eq!(runs[0].run_id.as_deref(), Some("task"));
+        }
     }
 
     #[test]
