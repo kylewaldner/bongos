@@ -90,6 +90,26 @@ async fn test_a_running_chat_agent_of_the_project_is_an_activity_line(cx: &mut T
 }
 
 #[gpui::test]
+async fn test_a_launching_chat_is_an_activity_line_before_the_launch_finishes(
+    cx: &mut TestAppContext,
+) {
+    let mut f = fixture(cx).await;
+    let record = f.world.record("launching chat").await;
+    f.world.cx.run_until_parked();
+    assert!(f.activity.activity("project-a").is_empty());
+
+    let guard = f.world.runtime.update(&mut f.world.cx, |runtime, cx| {
+        runtime.mark_launching_for_test(&record.id, cx)
+    });
+    f.world.cx.run_until_parked();
+
+    let lines = f.activity.activity("project-a");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].contains("launching chat"), "{lines:?}");
+    drop(guard);
+}
+
+#[gpui::test]
 async fn test_a_finished_chat_is_not_an_activity_line(cx: &mut TestAppContext) {
     let mut f = fixture(cx).await;
     let record = f.world.record("done chat").await;

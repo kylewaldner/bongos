@@ -1104,11 +1104,7 @@ impl ChatRuntime {
             None => (None, None, None),
         };
 
-        self.launching_set().insert(chat_id.clone());
-        let guard = LaunchGuard {
-            launching: self.launching.clone(),
-            chat_id: chat_id,
-        };
+        let guard = self.mark_launching(chat_id, cx);
         let label = format!("{}: {}", agent.as_str(), prepared.record.name);
         let store = self.store.clone();
         let record_path = request.record_path;
@@ -1194,6 +1190,26 @@ impl ChatRuntime {
             .ok();
             result
         }))
+    }
+
+    /// Marks the chat as launching and tells observers (the project sources count a launching chat
+    /// as running) at once, instead of at the next event.
+    fn mark_launching(&mut self, chat_id: String, cx: &mut Context<Self>) -> LaunchGuard {
+        self.launching_set().insert(chat_id.clone());
+        cx.notify();
+        LaunchGuard {
+            launching: self.launching.clone(),
+            chat_id,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_launching_for_test(
+        &mut self,
+        chat_id: &str,
+        cx: &mut Context<Self>,
+    ) -> impl Sized + use<> {
+        self.mark_launching(chat_id.to_string(), cx)
     }
 
     fn launching_set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
