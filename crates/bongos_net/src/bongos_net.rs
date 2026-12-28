@@ -46,9 +46,7 @@ impl Settings for ProxySettings {
 
 /// Hosts that are refused, along with every subdomain of them.
 ///
-/// `cdn.agentclientprotocol.com` is deliberately absent: the ACP registry is fetched from it, and
-/// it is allowed by one documented line in `script/bongos/hosts-allow.txt`. Blocking it is one
-/// more entry here.
+/// Any other host is allowed by this guard. Blocking one more host is one more entry here.
 const BLOCKED_HOSTS: &[&str] = &["zed.dev", "zed.industries"];
 
 /// Whether `host` is a blocked host or a subdomain of one. The comparison ignores case.
@@ -130,7 +128,7 @@ mod tests {
         }
         for allowed in [
             "https://zed.dev.example.com/",
-            "https://cdn.agentclientprotocol.com/registry.json",
+            "https://example.com/registry.json",
             "https://github.com/",
             "https://notzed.dev/",
         ] {

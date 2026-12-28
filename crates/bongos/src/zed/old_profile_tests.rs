@@ -19,8 +19,8 @@ const OLD_SETTINGS: &str = include_str!("../../test_data/old_profile/settings.js
 const OLD_KEYMAP: &str = include_str!("../../test_data/old_profile/keymap.json");
 const OLD_WORKSPACE_STATE: &str = include_str!("../../test_data/old_profile/workspace_state.json");
 
-/// The agent actions the keymap fixture binds. Later steps stop registering them, so the
-/// keymap loader reports a problem for each; no other row may be reported.
+/// The agent actions the keymap fixture binds. They no longer exist, so the keymap loader
+/// reports a problem for each; no other row may be reported.
 const AGENT_ROWS: &[&str] = &[
     "agent::ToggleFocus",
     "assistant::InlineAssist",
@@ -101,8 +101,8 @@ async fn old_settings_file_loads_with_no_problem_and_keeps_its_ai_settings(
 }
 
 /// The live row of an old keymap binds. Every problem the loader reports names one of the agent
-/// rows and none names the live row. The agent actions are still registered at this step, so
-/// nothing is reported yet; once they are gone, each agent row is reported and the live row binds.
+/// rows and none names the live row. The agent actions no longer exist, so each agent row is
+/// reported, none binds, and the live row binds.
 #[gpui::test]
 async fn old_keymap_binds_the_live_row_and_reports_only_agent_rows(cx: &mut TestAppContext) {
     init_keymap_test(cx);
@@ -123,14 +123,14 @@ async fn old_keymap_binds_the_live_row_and_reports_only_agent_rows(cx: &mut Test
                 .any(|binding| binding.action().name() == "editor::Copy"),
             "the live row does not bind"
         );
-        // Each agent row binds or is reported, at every step.
+        // Each agent row is reported as a problem and does not bind.
         for row in AGENT_ROWS {
+            assert!(problems.contains(row), "the agent row {row} is not reported");
             assert!(
-                key_bindings
+                !key_bindings
                     .iter()
-                    .any(|binding| binding.action().name() == *row)
-                    || problems.contains(row),
-                "the agent row {row} neither binds nor is reported"
+                    .any(|binding| binding.action().name() == *row),
+                "the agent row {row} binds"
             );
         }
         for problem in problems.lines().filter(|line| line.starts_with("- In ")) {

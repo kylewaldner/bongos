@@ -94,16 +94,10 @@ fn update_command_palette_filter(cx: &mut App) {
         ];
 
         if disable_ai {
-            filter.hide_namespace("agent");
-            filter.hide_namespace("agents");
-            filter.hide_namespace("assistant");
             filter.hide_namespace("copilot");
             filter.hide_namespace("edit_prediction");
             filter.hide_action_types(&edit_prediction_actions);
         } else {
-            filter.show_namespace("agent");
-            filter.show_namespace("agents");
-            filter.show_namespace("assistant");
             match edit_prediction_provider {
                 EditPredictionProvider::None => {
                     filter.hide_namespace("edit_prediction");
