@@ -36,6 +36,7 @@ workspace.workspace = true
 
 [dev-dependencies]
 bongos_hosted_model = { workspace = true, features = ["test-support"] }
+bongos_work = { workspace = true, features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 project = { workspace = true, features = ["test-support"] }
 release_channel.workspace = true

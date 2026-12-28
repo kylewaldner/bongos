@@ -9,7 +9,7 @@ use workspace::notifications::NotificationId;
 use workspace::{AppState, MultiWorkspace, Workspace};
 
 use crate::action_types;
-use crate::actions::{HostedToast, LastToast, OFF_MESSAGE};
+use crate::actions::{HostedToast, LastToast, OFF_MESSAGE, ONE_PROJECT_MESSAGE};
 
 const NAMES: &[&str] = &[
     "github::Requirements",
@@ -126,4 +126,40 @@ async fn dispatching_an_action_while_the_setting_is_off_shows_the_off_toast(
         assert!(shown, "{name} shows the off toast");
         cx.update(|_, cx| assert_eq!(cx.global::<LastToast>().0, OFF_MESSAGE, "{name}"));
     }
+}
+
+/// Lists a project repository with no state as open, under `id`.
+fn open_project(id: &str, cx: &mut TestAppContext) -> tempfile::TempDir {
+    use bongos_project_repo::{Git, LoadedProject, Location, ProjectRepo};
+    let temp = tempfile::TempDir::new().unwrap();
+    let folder = std::fs::canonicalize(temp.path()).unwrap().join(id);
+    let location = Location {
+        id: id.to_string(),
+        folder: folder.clone(),
+        repository: folder.join("repository"),
+        working_copies: folder.join("working-copies"),
+        state: folder.join("state"),
+        files: folder.join("files"),
+        remote: None,
+        converted_from: None,
+    };
+    let git = Git::locate().expect("git is installed").isolated();
+    let repo = ProjectRepo::new(location, git);
+    cx.update(|cx| bongos_work::OpenProjectRepos::list_for_test(LoadedProject::new(repo), cx));
+    temp
+}
+
+#[gpui::test]
+async fn the_actions_refuse_with_two_projects_open(cx: &mut TestAppContext) {
+    let (workspace, cx) = workspace_with_actions(cx).await;
+    let _first = open_project("project-1", cx);
+    let _second = open_project("project-2", cx);
+    for name in ["github::Sync", "github::CancelRun"] {
+        cx.update(|_, cx| cx.set_global(LastToast(String::new())));
+        let action = cx.update(|_, cx| cx.build_action(name, None).unwrap());
+        cx.update(|window, cx| window.dispatch_action(action, cx));
+        cx.run_until_parked();
+        cx.update(|_, cx| assert_eq!(cx.global::<LastToast>().0, ONE_PROJECT_MESSAGE, "{name}"));
+    }
+    drop(workspace);
 }

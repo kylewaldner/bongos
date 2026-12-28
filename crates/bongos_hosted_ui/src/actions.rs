@@ -7,7 +7,7 @@ use std::any::TypeId;
 
 use bongos_lanes::github_host::GITHUB_OFF;
 use bongos_lanes_ui::open_text_buffer;
-use bongos_project_repo::GithubLanesSettings;
+use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use command_palette_hooks::CommandPaletteFilter;
 use gpui::{App, AppContext as _, Context, Window};
 use settings::{Settings as _, SettingsStore};
@@ -131,7 +131,26 @@ fn run(
         show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
         return;
     };
-    let repo = project.repo().clone();
+    run_for(command, project.repo().clone(), workspace, window, cx);
+}
+
+/// `github: sync` for `repo`, whichever other projects are open: reads only that repository.
+pub fn sync_for(
+    repo: ProjectRepo,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    run_for(Command::Sync, repo, workspace, window, cx);
+}
+
+fn run_for(
+    command: Command,
+    repo: ProjectRepo,
+    _workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
     let project_id = repo.location().id.clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
     cx.spawn_in(window, async move |workspace, cx| {
@@ -472,11 +491,22 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
         return;
     };
-    let repo = project.repo().clone();
-    let settings = bongos_lanes::github_host::plan_settings(cx);
     // The run selected in the Runs view, when the view shows one.
     let selected = workspace::buffers::surface::<bongos_workflow_ui::RunsPanel>(workspace, cx)
         .and_then(|panel| panel.read(cx).selected(cx));
+    cancel_run_for(project.repo().clone(), selected, workspace, window, cx);
+}
+
+/// `github: cancel run` for `repo`. A live run `selected` skips the pick; the confirmation is
+/// asked as ever.
+pub fn cancel_run_for(
+    repo: ProjectRepo,
+    selected: Option<String>,
+    _workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let settings = bongos_lanes::github_host::plan_settings(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
             workspace

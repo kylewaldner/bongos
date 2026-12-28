@@ -695,12 +695,37 @@ fn show_answer(
     .detach();
 }
 
-/// [`on`] for a command on a run: the active run of the task at point, or the only active run.
+/// Answers which run the cursor row of a view names, for the commands on a run.
+type RunAtPoint = std::rc::Rc<dyn Fn(&Workspace, &Window, &App) -> Option<RunId>>;
+
+struct RunAtPointProvider(RunAtPoint);
+
+impl gpui::Global for RunAtPointProvider {}
+
+/// Installs the provider the commands on a run ask first: when it answers a run, they act on it;
+/// when it answers none, the run in view, the task at point and the only active run decide.
+pub fn set_run_at_point_provider(
+    provider: impl Fn(&Workspace, &Window, &App) -> Option<RunId> + 'static,
+    cx: &mut App,
+) {
+    cx.set_global(RunAtPointProvider(std::rc::Rc::new(provider)));
+}
+
+/// [`on`] for a command on a run: the run the provider names, else the run in view, else the
+/// active run of the task at point, or the only active run.
 pub(crate) fn on_run<A: Action>(
     workspace: &mut Workspace,
     then: impl Fn(WorkflowEngine, RunId, &mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
 ) {
     on::<A>(workspace, move |engine, workspace, window, cx| {
+        let provided = cx
+            .try_global::<RunAtPointProvider>()
+            .map(|provider| provider.0.clone())
+            .and_then(|provider| provider(workspace, window, cx));
+        if let Some(run) = provided {
+            then(engine, run, workspace, window, cx);
+            return;
+        }
         // A run view in front is the run asked about; else the task at point.
         let in_view = crate::run_view::active_run(workspace, cx);
         let at_point = bongos_work::task_at_point(workspace, window, cx);
