@@ -33,7 +33,8 @@ use bongos_lanes_model::{
     AssignedWork, Assignment, Author, JobRecord, LaneId, LaneRecord, LaneState, LaneTable,
     LanesState, OwnerChange, OwnerRecord, OwnerState, PickBound, PickGraph, PickOptions,
     PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, WaitReason,
-    claim_candidates, owner_after_stop, pick, pick_planned, reconcile_counts, stop_at_job_boundary,
+    WorkAheadRecord, WorkAheadState, claim_candidates, owner_after_stop, pick, pick_planned,
+    reconcile_counts, stop_at_job_boundary,
 };
 use bongos_project_repo::{
     CommitId, RepoEvent, RetryWaiter, SharedState, SharedWrites, StateRead, StateTx, StateWriter,
@@ -67,7 +68,10 @@ use crate::profile::LaneProfiles;
 use crate::remote_claims::{ClaimOutcome, ClaimRequest, ExecutorWaiter, LanesAuthority, Skipped};
 use crate::runs::LaneRuns;
 use crate::staleness::{PinnedTree, Staleness, StalenessCheck};
-use crate::store::{LANES_NAMESPACE, delete_lane, put_lane, put_owner, read_state, read_state_in};
+use crate::store::{
+    LANES_NAMESPACE, delete_lane, put_lane, put_owner, put_work_ahead, read_state, read_state_in,
+    read_work_ahead, read_work_ahead_in,
+};
 use crate::task_trees::LaneTreeSetup;
 
 /// The key of the dispatcher record in the lanes namespace.
@@ -953,6 +957,9 @@ fn start_verified(
         parts.writer.transact(|tx| {
             put_dispatcher(tx, &record)?;
             clear_unstarted(tx, &*parts.engine, &extensions, &now, app)?;
+            crate::store::release_ended_work_ahead(tx, &|run| {
+                crate::recovery::run_over(&*parts.engine, run)
+            })?;
             reconcile(tx, &counts)
         })
     })
@@ -1339,6 +1346,9 @@ pub(crate) struct Inner {
     /// The unit a hosted job was planned for ([`crate::pick_extension::PlannedPick`]): a lane's
     /// remote claim asks for its task first. Read at each pass.
     planned: RefCell<Option<String>>,
+    /// The user setting `lanes.pipelining`, read at each pass: with the table's
+    /// `[pipeline].enabled` the picker may work leaves ahead of their parent.
+    pipelining: Cell<bool>,
 }
 
 /// The key of `extension` in [`Inner::refreshing`].
@@ -1480,6 +1490,7 @@ impl Dispatcher {
             taken_finished: RefCell::new(BTreeMap::new()),
             refreshing: RefCell::new(BTreeSet::new()),
             planned: RefCell::new(None),
+            pipelining: Cell::new(false),
         }))
     }
 
@@ -1845,9 +1856,10 @@ impl Dispatcher {
         };
         let extensions = PickExtensions::extensions(cx);
         let project = &self.0.config.project;
-        let Ok((state, holds)) = parts.writer.read(|read| {
+        let Ok((state, work_ahead, holds)) = parts.writer.read(|read| {
             Ok((
                 read_state(read)?,
+                read_work_ahead(read)?,
                 extension_holds(&extensions, read, project, &graph),
             ))
         }) else {
@@ -1865,6 +1877,7 @@ impl Dispatcher {
         }
         let table = self.0.table.borrow();
         let mut options = self.pick_options(&state, &graph, &table);
+        options.work_ahead_held = live_work_ahead(work_ahead, &graph);
         merge_holds(&mut options, &holds);
         let left_nothing = |reasons: &[bongos_lanes_model::Waiting]| {
             reasons
@@ -1927,6 +1940,7 @@ impl Dispatcher {
         self.0.pick_reasons.borrow_mut().clear();
         // The unit a hosted job was planned for, as the host last set it.
         *self.0.planned.borrow_mut() = crate::pick_extension::PlannedPick::current(cx);
+        self.0.pipelining.set(pipelining_setting(cx));
         // A full pass asks the remote again who holds a task.
         if full {
             self.0.claimed_elsewhere.borrow_mut().clear();
@@ -2185,6 +2199,8 @@ impl Dispatcher {
         };
         let table = self.0.table.borrow();
         let mut options = self.pick_options(state, graph, &table);
+        // Read in this transaction, so two lanes freeing at once never take one leaf ahead.
+        options.work_ahead_held = live_work_ahead(read_work_ahead_in(tx)?, graph);
         merge_holds(&mut options, &holds);
         if let Some(passed) = self.0.passed_over.borrow().get(lane) {
             for (task, reason) in passed {
@@ -2429,6 +2445,7 @@ impl Dispatcher {
             self.0.stamp.borrow().clone(),
         );
         options.claimed_elsewhere = self.0.claimed_elsewhere.borrow().clone();
+        options.pipelining = self.0.pipelining.get();
         options
     }
 
@@ -3302,6 +3319,27 @@ fn assign_job(
     updated.reason = None;
     updated.job = Some(job.clone());
     put_lane(tx, &updated)?;
+    // A leaf worked ahead of its parent: its record is written with the lane's job and run id, in
+    // this transaction. No owner record changes: the lane works the leaf without taking its
+    // top-level task.
+    if let (Some((parent, edge)), AssignedWork::Leaf { task, .. }) =
+        (&assignment.work_ahead, &assignment.work)
+    {
+        let existing = read_work_ahead_in(tx)?.remove(task);
+        let record = WorkAheadRecord {
+            child: task.clone(),
+            parent: parent.clone(),
+            edge: edge.clone(),
+            state: existing
+                .as_ref()
+                .map_or(WorkAheadState::Active, |record| record.state),
+            lane: Some(lane.clone()),
+            run_id: Some(job.run_id.clone()),
+            pending_merge: existing.and_then(|record| record.pending_merge),
+            engine: None,
+        };
+        put_work_ahead(tx, &record)?;
+    }
     Ok(LaneStep::Start(PendingJob {
         lane: lane.clone(),
         job,
@@ -3322,6 +3360,26 @@ fn job_subject(work: &AssignedWork) -> RunSubject {
             kind, task: None, ..
         } => RunSubject::Other(kind.clone()),
     }
+}
+
+/// The user setting `lanes.pipelining`; off where the settings are not registered.
+fn pipelining_setting(cx: &App) -> bool {
+    use ::settings::Settings as _;
+    crate::LanesSettings::try_get(cx).is_some_and(|settings| settings.pipelining)
+}
+
+/// The work-ahead records the picker reads ([`PickOptions::work_ahead_held`]): every record but a
+/// free one (no lane or engine holds it) whose leaf or parent `graph` shows finished, which no
+/// longer marks anything as worked ahead. A held record always stays.
+pub(crate) fn live_work_ahead(
+    mut records: BTreeMap<TaskId, WorkAheadRecord>,
+    graph: &PickGraph,
+) -> BTreeMap<TaskId, WorkAheadRecord> {
+    let finished = |task: &TaskId| graph.task(task).is_some_and(|task| task.is_finished());
+    records.retain(|_, record| {
+        record.is_held() || !(finished(&record.child) || finished(&record.parent))
+    });
+    records
 }
 
 /// Whether a start refusal is the machine's (the lane waits) rather than the job's (the lane

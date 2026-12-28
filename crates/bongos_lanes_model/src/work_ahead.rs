@@ -110,6 +110,10 @@ pub struct PendingMerge {
 }
 
 /// A leaf being worked ahead of its parent.
+///
+/// A record is held while a job works the leaf: by a lane of this engine (`lane` and `run_id`
+/// set), or by another engine (`engine` set). A record with neither is free: its last job
+/// ended, and the record stays so the leaf is still known as worked ahead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WorkAheadRecord {
     pub child: TaskId,
@@ -117,12 +121,30 @@ pub struct WorkAheadRecord {
     /// The dependency edge that was worked ahead of, as the graph names it.
     pub edge: String,
     pub state: WorkAheadState,
+    /// The lane of this engine whose job works the leaf now; `None` when no local job does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lane: Option<LaneId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_merge: Option<PendingMerge>,
+    /// The other engine that holds the record, by engine id; `None` for a record of this
+    /// engine. A record another engine holds refuses the leaf to every lane here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub engine: Option<String>,
+}
+
+impl WorkAheadRecord {
+    /// Whether a job works the leaf now: on a lane here, or on another engine.
+    pub fn is_held(&self) -> bool {
+        self.lane.is_some() || self.engine.is_some()
+    }
+
+    /// Whether the record is held by another engine or by a lane here other than `lane`, so
+    /// `lane` may not start the leaf.
+    pub fn held_by_other_than(&self, lane: &LaneId) -> bool {
+        self.engine.is_some() || self.lane.as_ref().is_some_and(|holder| holder != lane)
+    }
 }
 
 /// Why a leaf is not worked ahead.
@@ -444,7 +466,7 @@ impl Picker<'_> {
             .opts
             .work_ahead_held
             .get(&leaf.id)
-            .is_some_and(|record| record.lane.as_ref() != Some(lane))
+            .is_some_and(|record| record.held_by_other_than(lane))
         {
             return refuse(WorkAheadReason::WorkAheadUsed);
         }

@@ -112,6 +112,7 @@ fn work_ahead_record_round_trips() {
             parent_sha: "abc123".to_string(),
             started_at: "stamp-1".to_string(),
         }),
+        engine: Some("hosted-2".to_string()),
     };
     let json = serde_json::to_string(&record).unwrap();
     assert_eq!(
@@ -123,11 +124,13 @@ fn work_ahead_record_round_trips() {
         lane: None,
         run_id: None,
         pending_merge: None,
+        engine: None,
         state: WorkAheadState::Active,
         ..record
     };
     let json = serde_json::to_string(&bare).unwrap();
     assert!(!json.contains("pending_merge"));
+    assert!(!json.contains("engine"));
     assert_eq!(
         serde_json::from_str::<WorkAheadRecord>(&json).unwrap(),
         bare
@@ -285,6 +288,7 @@ mod eligibility {
             lane: on,
             run_id: None,
             pending_merge: None,
+            engine: None,
         }
     }
 
@@ -531,10 +535,19 @@ mod eligibility {
             verdict(&ab, &state, &table, &opts, "b"),
             refused(WorkAheadReason::WorkAheadUsed)
         );
-        opts.work_ahead_held.insert(id("b"), record("b", "a", None));
+        // Another engine's record refuses every lane here.
+        let mut elsewhere = record("b", "a", None);
+        elsewhere.engine = Some("hosted-2".to_string());
+        opts.work_ahead_held.insert(id("b"), elsewhere);
         assert_eq!(
             verdict(&ab, &state, &table, &opts, "b"),
             refused(WorkAheadReason::WorkAheadUsed)
+        );
+        // A free record (its job ended) refuses no lane.
+        opts.work_ahead_held.insert(id("b"), record("b", "a", None));
+        assert_eq!(
+            verdict(&ab, &state, &table, &opts, "b"),
+            Ok(WorkAheadVerdict::Taken)
         );
         // Its own record does not refuse the holding lane.
         opts.work_ahead_held

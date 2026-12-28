@@ -1351,6 +1351,7 @@ fn work_ahead_case(
                     lane: rng.pick(&lanes).clone(),
                     run_id: None,
                     pending_merge: None,
+                    engine: rng.chance(20).then(|| "hosted-2".to_string()),
                 },
             );
         }
