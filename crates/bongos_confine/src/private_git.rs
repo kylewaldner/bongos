@@ -9,9 +9,11 @@
 //! the shared object directory, so nothing is copied and no object is written. It is not a linked
 //! worktree of the shared repository (no `commondir`), so neither the shared configuration nor
 //! its hooks are read by the job's git; only the repository format (`core.repositoryformatversion`,
-//! `extensions.objectFormat`) and the booleans `git init` probes from the file system
-//! (`core.filemode`, `core.symlinks`, `core.ignorecase`, `core.precomposeunicode`) are carried
-//! over. The shared `info/exclude` and `shallow` files are copied too, since git in the tree would
+//! `extensions.objectFormat`), the booleans `git init` probes from the file system
+//! (`core.filemode`, `core.symlinks`, `core.ignorecase`, `core.precomposeunicode`) and the
+//! partial clone settings (`extensions.partialClone`, `remote.origin.promisor`,
+//! `remote.origin.partialCloneFilter`, without a URL, so git in a blob-less clone can fetch the
+//! blobs it lacks) are carried over. The shared `info/exclude` and `shallow` files are copied too, since git in the tree would
 //! otherwise list excluded files as untracked or walk past a shallow boundary into missing
 //! commits. [`PrivateGit::import`] brings the job's commits and branches into the shared
 //! repository and switches the tree back; [`PrivateGit::abandon`] switches it back without
@@ -492,10 +494,16 @@ struct SharedConfig {
     format_version: u32,
     object_format: Option<String>,
     booleans: Vec<(&'static str, bool)>,
+    /// `extensions.partialclone`: the promisor remote of a partial clone.
+    partial_clone: Option<String>,
+    /// `remote.origin.promisor`.
+    origin_promisor: bool,
+    /// `remote.origin.partialclonefilter`.
+    origin_filter: Option<String>,
 }
 
-/// Reads the repository format and the file system booleans from the shared repository's own
-/// configuration (`--local`).
+/// Reads the repository format, the file system booleans and the partial clone settings from the
+/// shared repository's own configuration (`--local`).
 async fn shared_config(git: &SafeGit) -> Result<SharedConfig> {
     let output = run_git(
         git,
@@ -504,7 +512,7 @@ async fn shared_config(git: &SafeGit) -> Result<SharedConfig> {
             "--local",
             "--null",
             "--get-regexp",
-            r"^(core\.(repositoryformatversion|filemode|symlinks|ignorecase|precomposeunicode)|extensions\.objectformat)$",
+            r"^(core\.(repositoryformatversion|filemode|symlinks|ignorecase|precomposeunicode)|extensions\.(objectformat|partialclone)|remote\.origin\.(promisor|partialclonefilter))$",
         ],
         &[1],
     )
@@ -531,6 +539,33 @@ async fn shared_config(git: &SafeGit) -> Result<SharedConfig> {
                 }
                 config.object_format = Some(value);
             }
+            "extensions.partialclone" => {
+                if value.is_empty()
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+                {
+                    bail!("unexpected partial clone remote {value:?}");
+                }
+                config.partial_clone = Some(value.to_string());
+            }
+            "remote.origin.promisor" => {
+                config.origin_promisor = match value.to_ascii_lowercase().as_str() {
+                    "true" | "yes" | "on" | "1" => true,
+                    "false" | "no" | "off" | "0" => false,
+                    _ => bail!("unexpected remote.origin.promisor {value:?}"),
+                };
+            }
+            "remote.origin.partialclonefilter" => {
+                if value.is_empty()
+                    || !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b":=+%-_./".contains(&b))
+                {
+                    bail!("unexpected partial clone filter {value:?}");
+                }
+                config.origin_filter = Some(value.to_string());
+            }
             key => {
                 let Some(name) = FILE_SYSTEM_BOOLEANS.iter().find(|name| **name == key) else {
                     continue;
@@ -549,6 +584,7 @@ async fn shared_config(git: &SafeGit) -> Result<SharedConfig> {
         .object_format
         .as_deref()
         .is_some_and(|format| format != "sha1")
+        || config.partial_clone.is_some()
     {
         config.format_version = config.format_version.max(1);
     }
@@ -591,8 +627,24 @@ fn write_private_dir(
         let name = key.trim_start_matches("core.");
         text.push_str(&format!("\t{name} = {value}\n"));
     }
+    if config.object_format.is_some() || config.partial_clone.is_some() {
+        text.push_str("[extensions]\n");
+    }
     if let Some(format) = &config.object_format {
-        text.push_str(&format!("[extensions]\n\tobjectformat = {format}\n"));
+        text.push_str(&format!("\tobjectformat = {format}\n"));
+    }
+    if let Some(remote) = &config.partial_clone {
+        text.push_str(&format!("\tpartialclone = {remote}\n"));
+    }
+    // No URL: the job's git gets it from the environment.
+    if config.origin_promisor || config.origin_filter.is_some() {
+        text.push_str("[remote \"origin\"]\n");
+    }
+    if config.origin_promisor {
+        text.push_str("\tpromisor = true\n");
+    }
+    if let Some(filter) = &config.origin_filter {
+        text.push_str(&format!("\tpartialclonefilter = {filter}\n"));
     }
     // An automatic gc would write a commit graph, reverse indexes and cruft packs, which the
     // import refuses; the job may still run one by hand.
