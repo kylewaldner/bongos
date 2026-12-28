@@ -131,7 +131,7 @@ fn run(
         show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
         return;
     };
-    run_for(command, project.repo().clone(), workspace, window, cx);
+    run_for(command, project.repo().clone(), true, workspace, window, cx);
 }
 
 /// `github: sync` for `repo`, whichever other projects are open: reads only that repository.
@@ -141,12 +141,24 @@ pub fn sync_for(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    run_for(Command::Sync, repo, workspace, window, cx);
+    run_for(Command::Sync, repo, true, workspace, window, cx);
+}
+
+/// `github: sync` for `repo` that publishes the hosted view and opens no buffer, so the view
+/// that asked for it stays on screen.
+pub fn refresh_for(
+    repo: ProjectRepo,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    run_for(Command::Sync, repo, false, workspace, window, cx);
 }
 
 fn run_for(
     command: Command,
     repo: ProjectRepo,
+    open_buffer: bool,
     _workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
@@ -175,7 +187,9 @@ fn run_for(
                     }
                     None => {}
                 }
-                open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
+                if open_buffer {
+                    open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
+                }
             })
             .ok();
     })

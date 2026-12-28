@@ -225,6 +225,11 @@ impl RunnersView {
         if let Err(error) = std::fs::write(&path, model.text()) {
             log::error!("could not write {}: {error}", path.display());
         }
+        // The width the page is laid out at, beside the text, for the scenarios.
+        let width_path = path.with_extension("width");
+        if let Err(error) = std::fs::write(&width_path, format!("{}\n", model.width())) {
+            log::error!("could not write {}: {error}", width_path.display());
+        }
     }
 }
 

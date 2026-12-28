@@ -15,12 +15,13 @@
 #   1. `C-c f A` in each project opens its own buffer (`*runners: <project>*`); a second `C-c f A`
 #      opens no new one. Hosted Demo lists its hosted run and its local run under the task; Local Only
 #      lists only its local run.
-#   2. With the remote moved away the header of Hosted Demo says stale and the hosted bar has the stale
-#      fill (`~`); with the remote back, `g` clears both. (`g` opens the sync result as a text buffer in
-#      front of the chart, so the chart is shown again with C-x b before it is read.)
+#   2. The app restarts with a refresh interval of 3600 seconds, so nothing but `g` reads the remote.
+#      With the remote moved away `g` makes the header of Hosted Demo say stale and the hosted bar have
+#      the stale fill (`~`); with the remote back the chart is still stale, and `g` clears both.
 #   3. Killing Local Only's buffer leaves Hosted Demo's updating: a new local run of its task and the
 #      end of its hosted job show on it.
-#   4. At 60 columns no line of the chart is longer than 60.
+#   4. With the window resized until the chart is laid out at exactly 60 columns (the dump's .width
+#      file), no line of the chart is longer than 60.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -372,10 +373,14 @@ dump_file() { echo "$LOGS_DIR/runners-$1.txt"; }
 
 # chart_dump <slug>: the text of the chart in front, in its dump file.
 chart_dump() {
-  rm -f "$(dump_file "$1")"
+  rm -f "$(dump_file "$1")" "$(width_file "$1")"
   palette "runners: dump"
   assert_file "$(dump_file "$1")"
+  assert_file "$(width_file "$1")"
 }
+
+# The width the chart is laid out at, beside its dump.
+width_file() { echo "$LOGS_DIR/runners-$1.width"; }
 
 # learn_slug: dumps the chart in front and prints the slug of its project.
 learn_slug() {
@@ -559,30 +564,44 @@ say "smoke: Local Only has its own chart ($LOCAL_SLUG) with its one local run an
 
 # ---------------------------------------------------------------------------------------------
 step "2: the remote moved away: the header says stale and the hosted bar ends open; g clears both"
-to_chart "$HOSTED_SLUG"
+# The refresh interval of the automatic refresh is fixed when a project opens, so for this stage the
+# app restarts with a long one: nothing but g reads the remote again (the header's own age check
+# would pass too).
+quit_app
+sed -i 's/"refresh_interval_seconds": 2/"refresh_interval_seconds": 3600/' "$SETTINGS_FILE"
+grep -q '"refresh_interval_seconds": 3600' "$SETTINGS_FILE" || fail "the long refresh interval is not in $SETTINGS_FILE"
+launch_drawn "$NOTE"
+focus_center
+show_chart "$HOSTED_NAME"
 fresh_chart() {
   chart_dump "$HOSTED_SLUG"
   ! grep -q '(stale)' "$HOSTED_TXT" && ! grep -qE '^[^[:alnum:]]{0,4}gh( |$).*~' "$HOSTED_TXT"
 }
+is_stale_chart() {
+  chart_dump "$HOSTED_SLUG"
+  grep -q '(stale)' "$HOSTED_TXT" && grep -qE '^[^[:alnum:]]{0,4}gh( |$).*~' "$HOSTED_TXT"
+}
 poll 120 "Hosted Demo's chart to be fresh" fresh_chart || fail "the chart is stale with the remote in place: $(cat "$HOSTED_TXT")"
 grep -qE 'remote read [^ ]+ ago' "$HOSTED_TXT" || fail "the header has no remote age: $(cat "$HOSTED_TXT")"
 mv "$HOSTED_BARE" "$GONE_BARE"
+# g refreshes without taking the chart off screen: no switch back is needed to read it.
 stale_chart() {
-  chart_dump "$HOSTED_SLUG"
-  grep -q '(stale)' "$HOSTED_TXT" && grep -qE '^[^[:alnum:]]{0,4}gh( |$).*~' "$HOSTED_TXT"
+  keys g
+  is_stale_chart
 }
 poll 180 "the header to say stale and the hosted bar to end open" stale_chart || fail "the chart did not go stale: $(cat "$HOSTED_TXT")"
 cp "$HOSTED_TXT" "$RUN/runners-66-stale.txt"
 say "smoke: with the remote gone the header says stale and the hosted bar ends in ~"
 mv "$GONE_BARE" "$HOSTED_BARE"
-act keys g
-to_chart "$HOSTED_SLUG"
+# With the remote back and no g yet, nothing reads it again: the chart is still stale.
+is_stale_chart || fail "the chart cleared its stale marks before g: $(cat "$HOSTED_TXT")"
+keys g
 poll 180 "g to clear the stale header and the open bar" fresh_chart || fail "g did not clear the stale marks: $(cat "$HOSTED_TXT")"
-say "smoke: with the remote back, g cleared the stale header and the open bar"
+say "smoke: with the remote back, g alone cleared the stale header and the open bar"
 
 # ---------------------------------------------------------------------------------------------
 step "3: killing Local Only's buffer leaves Hosted Demo's chart updating"
-to_chart "$LOCAL_SLUG"
+show_chart "$LOCAL_NAME"
 act keys ctrl+x k
 [ "$(runners_buffers "$LOCAL_SLUG")" = 0 ] || fail "Local Only's chart is still listed after C-x k: $(cat "$BUFFERS_TXT")"
 [ "$(runners_buffers "$HOSTED_SLUG")" = 1 ] || fail "Hosted Demo's chart went with it: $(cat "$BUFFERS_TXT")"
@@ -592,6 +611,7 @@ cli_ok run "local job" --task "$HOSTED_TASK_ID" --project hosted-demo
 grep -q '^Started the run ' "$CLI_OUT" || fail "the second bongos run said: $(cat "$CLI_OUT")"
 : >"$FINISH_JOB"
 chart_updated() {
+  keys g
   chart_dump "$HOSTED_SLUG"
   [ "$(rows "$HOSTED_TXT" local)" -ge 2 ] && ! grep -qE '^[^[:alnum:]]{0,4}gh( |$).*[>~]' "$HOSTED_TXT"
 }
@@ -603,24 +623,43 @@ say "smoke: Hosted Demo's chart shows the new local run and the ended hosted run
 step "4: at 60 columns no line of the chart is longer than 60"
 chart_dump "$HOSTED_SLUG"
 WIDE=$(longest "$HOSTED_TXT")
-[ "$WIDE" -gt 60 ] || fail "the chart is $WIDE columns wide before the resize; the scenario needs a wider window"
+COLUMNS_START=$(cat "$(width_file "$HOSTED_SLUG")")
+[ "$COLUMNS_START" -gt 60 ] || fail "the chart is laid out at $COLUMNS_START columns before the resize; the scenario needs a wider window"
 {
   WINDOW=""
   eval "$(xdo getwindowgeometry --shell "$WIN")"
   START_WIDTH=$WIDTH
   START_HEIGHT=$HEIGHT
 }
-NARROW=$((START_WIDTH * 57 / WIDE))
-act xdo windowsize "$WIN" "$NARROW" "$START_HEIGHT"
+PX_PER_COLUMN=$((START_WIDTH / COLUMNS_START))
+[ "$PX_PER_COLUMN" -ge 2 ] || PX_PER_COLUMN=2
+# Resizes toward exactly 60 columns, one step per call: the width the view reports follows the
+# window, so each call dumps it, and moves the window by the missing columns (half a column
+# when one is missing, so a step cannot jump past 60).
+LAST_COLUMNS=0
+NOW_WIDTH=$START_WIDTH
 narrow_chart() {
   chart_dump "$HOSTED_SLUG"
-  local width
-  width=$(longest "$HOSTED_TXT")
-  [ "$width" -le 60 ] && [ "$width" -ge 40 ]
+  local columns step
+  columns=$(cat "$(width_file "$HOSTED_SLUG")")
+  [ "$columns" = 60 ] && return 0
+  [ "$columns" = "$LAST_COLUMNS" ] && return 1
+  LAST_COLUMNS=$columns
+  step=$(((60 - columns) * PX_PER_COLUMN))
+  if [ "$step" = "$PX_PER_COLUMN" ] || [ "$step" = "-$PX_PER_COLUMN" ]; then
+    step=$((step / 2))
+  fi
+  NOW_WIDTH=$((NOW_WIDTH + step))
+  xdo windowsize "$WIN" "$NOW_WIDTH" "$START_HEIGHT"
+  return 1
 }
-poll 120 "the chart to fit 60 columns" narrow_chart || fail "the chart is $(longest "$HOSTED_TXT") columns wide at ${NARROW}px (was $WIDE at ${START_WIDTH}px): $(cat "$HOSTED_TXT")"
+poll 240 "the chart to be laid out at 60 columns" narrow_chart || fail "the chart is laid out at $(cat "$(width_file "$HOSTED_SLUG")") columns at ${NOW_WIDTH}px (was $COLUMNS_START at ${START_WIDTH}px): $(cat "$HOSTED_TXT")"
+[ "$(cat "$(width_file "$HOSTED_SLUG")")" = 60 ] || fail "the chart is not laid out at 60 columns"
+NARROW_LONGEST=$(longest "$HOSTED_TXT")
+[ "$NARROW_LONGEST" -le 60 ] || fail "at 60 columns the chart has a line of $NARROW_LONGEST (was $WIDE at $COLUMNS_START columns): $(cat "$HOSTED_TXT")"
+[ "$NARROW_LONGEST" -ge 40 ] || fail "at 60 columns the chart is only $NARROW_LONGEST wide: $(cat "$HOSTED_TXT")"
 cp "$HOSTED_TXT" "$RUN/runners-66-narrow.txt"
-say "smoke: at ${NARROW}px the longest line of the chart is $(longest "$HOSTED_TXT") columns"
+say "smoke: at 60 columns (${NOW_WIDTH}px) the longest line of the chart is $NARROW_LONGEST columns"
 act xdo windowsize "$WIN" "$START_WIDTH" "$START_HEIGHT"
 
 job_done() { ! job_running; }
