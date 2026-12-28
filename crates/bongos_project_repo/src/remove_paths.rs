@@ -257,10 +257,21 @@ impl std::error::Error for TreeError {
 /// left half removed is removed by the next one.
 pub(crate) fn remove_tree(path: &Path) -> Result<TreeRemoval, TreeError> {
     let mut removal = TreeRemoval::default();
-    if ends_in_separator(path) {
+    let unsafe_shape = if ends_in_separator(path) {
+        Some("the path ends in a separator")
+    } else if has_dot_component(path) {
+        Some("the path has a `.` or `..` part")
+    } else if path.file_name().is_none() {
+        Some("the path has no final name")
+    } else if !path.is_absolute() {
+        Some("the path is not absolute")
+    } else {
+        None
+    };
+    if let Some(reason) = unsafe_shape {
         return Err(TreeError {
             path: path.to_path_buf(),
-            source: io::Error::new(io::ErrorKind::InvalidInput, "the path ends in a separator"),
+            source: io::Error::new(io::ErrorKind::InvalidInput, reason),
             removed: removal,
         });
     }

@@ -80,6 +80,25 @@ fn a_trailing_separator_does_not_get_past_the_symlink_refusal() {
 
 #[cfg(unix)]
 #[test]
+fn a_dot_or_dotdot_tail_does_not_empty_a_symlink_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("keep.txt"), b"keep").unwrap();
+    let link = root.join("link");
+    std::os::unix::fs::symlink(&elsewhere, &link).unwrap();
+    for tail in [".", ".."] {
+        let path = PathBuf::from(format!("{}/{tail}", link.display()));
+        assert!(remove_tree(&path).is_err(), "{tail}");
+    }
+    assert!(remove_tree(Path::new("relative/dir")).is_err());
+    assert_eq!(std::fs::read(elsewhere.join("keep.txt")).unwrap(), b"keep");
+    assert!(link.symlink_metadata().unwrap().file_type().is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_symlink_inside_a_part_is_unlinked_and_its_target_is_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
