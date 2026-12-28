@@ -14,6 +14,7 @@ mod authority_commands;
 mod backup_commands;
 mod blockers;
 mod changes;
+pub mod close;
 mod commands;
 mod convert_commands;
 mod detail;
@@ -33,6 +34,7 @@ mod open;
 mod panel;
 mod projects;
 mod rebase;
+pub mod recent_records;
 mod registry;
 mod repositories;
 mod restore_commands;
@@ -91,7 +93,10 @@ pub use master_files::{MASTER_SUFFIX, MasterFile, master_file, master_file_at};
 pub use modals::{Check, MINIBUFFER_NAME, Then, ask, ask_checked, pick};
 #[cfg(feature = "test-support")]
 pub use modals::{answer_pick, open_pick};
-pub use oneoffs::{ensure_oneoffs_project_headless, oneoffs_project_top};
+pub use close::{ProjectClosedHook, close_paths, close_project_here, set_project_closed};
+pub use oneoffs::{
+    Closed, close_project, ensure_oneoffs_project_headless, oneoffs_project_top, reopen_project,
+};
 pub use opening::{
     OpenCheck, OpenedProject, ProjectOpenCheck, ProjectOpenCheckFn, ProjectOpener, ProjectOpening,
     ProjectServed,
@@ -190,6 +195,8 @@ mod blockers_tests;
 mod branch_start_tests;
 #[cfg(test)]
 mod code_root_tests;
+#[cfg(test)]
+mod close_tests;
 #[cfg(test)]
 mod command_tests;
 #[cfg(test)]

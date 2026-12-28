@@ -136,6 +136,42 @@ fn project_buffer(slug: &str, cx: &mut App) -> Option<(BufferId, Entity<ProjectV
     Some((id, model))
 }
 
+/// Drops the buffer of the project `slug`, when it has one, and closes every view of it panes
+/// show: the project left this process.
+pub fn close_project_view(slug: &str, cx: &mut App) {
+    let Some((id, _)) = cx
+        .try_global::<ProjectViews>()
+        .and_then(|views| views.0.get(slug).cloned())
+    else {
+        return;
+    };
+    cx.global_mut::<ProjectViews>().0.remove(slug);
+    for (window, workspace, item) in live::views_of(id, cx) {
+        let Some(workspace) = workspace.upgrade() else {
+            continue;
+        };
+        window
+            .update(cx, |_, window, cx| {
+                let panes = workspace.read(cx).panes().to_vec();
+                for pane in panes {
+                    if pane.read(cx).index_for_item(item.as_ref()).is_some() {
+                        pane.update(cx, |pane, cx| {
+                            pane.close_item_by_id(
+                                item.item_id(),
+                                workspace::SaveIntent::Skip,
+                                window,
+                                cx,
+                            )
+                        })
+                        .detach_and_log_err(cx);
+                    }
+                }
+            })
+            .ok();
+    }
+    live::remove(id, cx);
+}
+
 /// Shows the view of the project `slug` in the active pane of `workspace`, making its buffer on
 /// first use.
 pub fn open_project_view(

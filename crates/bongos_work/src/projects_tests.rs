@@ -18,7 +18,7 @@ use crate::projects::{
     ProjectRef, create_quick, detach_confirm_text, repository_task_counts, wait_for_project,
 };
 
-fn quick(
+pub(crate) fn quick(
     harness: &Harness,
     cx: &mut VisualTestContext,
     title: &str,
@@ -57,7 +57,7 @@ fn last_toast(cx: &mut VisualTestContext) -> Option<String> {
 
 /// Turns project repositories on, with project folders going under `projects` and, when given,
 /// the state part of each at `state`.
-fn enable_repositories(cx: &mut VisualTestContext, projects: &Path, state: Option<String>) {
+pub(crate) fn enable_repositories(cx: &mut VisualTestContext, projects: &Path, state: Option<String>) {
     let projects = projects.to_string_lossy().to_string();
     cx.update(|_, cx| {
         SettingsStore::update_global(cx, |store, cx| {
@@ -74,7 +74,7 @@ fn enable_repositories(cx: &mut VisualTestContext, projects: &Path, state: Optio
     cx.run_until_parked();
 }
 
-fn projects_folder(harness: &Harness) -> PathBuf {
+pub(crate) fn projects_folder(harness: &Harness) -> PathBuf {
     harness.root.with_file_name("central-projects")
 }
 

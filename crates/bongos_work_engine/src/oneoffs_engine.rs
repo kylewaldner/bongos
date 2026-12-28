@@ -6,6 +6,7 @@
 //! A project opened here is registered with [`register_project_repo_following`], which registers
 //! the built-in row chips through the hook `init` installs.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
@@ -23,8 +24,11 @@ use util::ResultExt as _;
 use crate::opening::{
     OpenCheck, OpenedProject, ProjectOpenCheck, ProjectOpener, ProjectOpening, open_as_writer,
 };
-use crate::project_repos::{open_repos, register_project_repo_following, serve_now};
+use crate::project_repos::{
+    forget_open_repo, open_repos, register_project_repo_following, seam_name, serve_now,
+};
 use crate::projects_engine::{create_request, locations_path};
+use crate::seams::{DefinitionWriters, ProjectSources};
 
 /// Held while the one-offs project is looked up or made, so two one-offs asked for at once make
 /// one project.
@@ -130,9 +134,10 @@ pub fn ensure_oneoffs_project_headless(
     })
 }
 
-/// The one-offs projects this process opened, served until it ends.
+/// The registration of every project repository this process serves, by project id: dropping
+/// one ends its refresh, its watch of master and its backups.
 #[derive(Default)]
-struct OpenedOneoffs(Vec<Task<()>>);
+struct OpenedOneoffs(HashMap<String, Task<()>>);
 
 impl Global for OpenedOneoffs {}
 
@@ -243,6 +248,61 @@ pub fn serve(opened: Opened, cx: &mut App) {
     let Opened { loaded, changes } = opened;
     serve_now(&loaded, cx);
     ProjectOpening::served(&loaded, cx);
+    let id = loaded.repo().location().id.clone();
     let registration = register_project_repo_following(loaded, changes, cx);
-    cx.default_global::<OpenedOneoffs>().0.push(registration);
+    cx.default_global::<OpenedOneoffs>()
+        .0
+        .insert(id, registration);
+}
+
+/// What [`close_project`] did: the location of the project it stopped serving, to reopen it with
+/// [`reopen_project`]; `None` when the project was not open here, and nothing changed.
+#[derive(Clone, Debug)]
+pub struct Closed {
+    pub location: Option<Location>,
+}
+
+/// Stops serving the project `id` in this process, in memory only (a restart opens it again from
+/// the record). In order: its source and writer leave the seams, so the Work view and every write
+/// lose it; its registration is dropped, which ends its refresh, its watch of master and its
+/// backups; it leaves the open repositories; only then is its state writer released, so nothing
+/// of this process still writes when `host.lock` is unlocked. A landing or a write still in
+/// flight is refused by the released writer. A project that is not open is left alone.
+pub fn close_project(id: &str, cx: &mut App) -> Task<anyhow::Result<Closed>> {
+    let Some(loaded) = open_repos(cx)
+        .into_iter()
+        .find(|loaded| loaded.repo().location().id == id)
+    else {
+        return Task::ready(Ok(Closed { location: None }));
+    };
+    let name = seam_name(&loaded);
+    ProjectSources::remove(&name, cx);
+    DefinitionWriters::remove(&name, cx);
+    drop(cx.default_global::<OpenedOneoffs>().0.remove(id));
+    forget_open_repo(id, cx);
+    let repo = loaded.repo().clone();
+    drop(loaded);
+    cx.background_spawn(async move {
+        if let Some(writer) = repo.state().and_then(|state| state.writer()) {
+            writer.release();
+        }
+        Ok(Closed {
+            location: Some(repo.location().clone()),
+        })
+    })
+}
+
+/// Serves the project at `location` again after [`close_project`], through [`open_location`]. A
+/// failure is logged and returned; the project stays in the record, not opened.
+pub fn reopen_project(location: Location, cx: &mut App) -> Task<anyhow::Result<()>> {
+    cx.spawn(async move |cx| {
+        let id = location.id.clone();
+        let opened = open_location(location, cx)
+            .await
+            .with_context(|| format!("reopening the project {id}"));
+        if let Err(error) = &opened {
+            log::error!("{error:#}");
+        }
+        opened
+    })
 }
