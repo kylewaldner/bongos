@@ -203,7 +203,8 @@ pub fn put_work_ahead(tx: &mut StateTx, record: &WorkAheadRecord) -> Result<()> 
         .put(&format!("{WORK_AHEAD_PREFIX}{}", record.child.0), value)
 }
 
-/// Removes the work-ahead record of `child`: it is no longer worked ahead.
+/// Removes the work-ahead record of the leaf `child`: it is no longer worked
+/// ahead.
 pub fn delete_work_ahead(tx: &mut StateTx, child: &TaskId) -> Result<()> {
     tx.kv(LANES_NAMESPACE)
         .delete(&format!("{WORK_AHEAD_PREFIX}{}", child.0))

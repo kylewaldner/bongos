@@ -90,14 +90,72 @@ impl PipelineSettings {
     }
 }
 
+/// How the parent of a worked-ahead leaf changed after the leaf started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ParentChange {
+    /// The parent's owner or its run halted.
+    Halted,
+    /// The parent was cancelled.
+    Cancelled,
+    /// The parent was split: it gained subtasks.
+    Split,
+    /// The parent's branch was rewritten: its tip no longer holds what the leaf merged.
+    Rewritten,
+}
+
+impl fmt::Display for ParentChange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            ParentChange::Halted => "halted",
+            ParentChange::Cancelled => "was cancelled",
+            ParentChange::Split => "was split",
+            ParentChange::Rewritten => "was rewritten",
+        })
+    }
+}
+
 /// Where a worked-ahead leaf stands.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `Active` is stored as the string `"active"`; the other two are tables (`{ parent_changed = {
+/// why, since } }`), so a record written before they carried their fields, which only ever held
+/// `"active"`, still reads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkAheadState {
     Active,
-    /// The parent changed after the leaf started.
-    ParentChanged,
-    Parked,
+    /// The parent changed after the leaf started: no forward merge runs and no new job of the
+    /// leaf starts until a person resolves it. `since` is an RFC 3339 time the caller passes in.
+    ParentChanged {
+        why: ParentChange,
+        since: String,
+    },
+    /// A person parked the leaf after its parent changed: it waits until a person resumes it.
+    Parked {
+        by: String,
+        since: String,
+    },
+}
+
+impl WorkAheadState {
+    pub fn is_active(&self) -> bool {
+        matches!(self, WorkAheadState::Active)
+    }
+
+    /// Why a leaf in this state waits, worked ahead of `parent`; `None` while it is active.
+    pub fn wait_reason(&self, parent: &TaskId) -> Option<WaitReason> {
+        match self {
+            WorkAheadState::Active => None,
+            WorkAheadState::ParentChanged { why, .. } => Some(WaitReason::ParentChanged {
+                parent: parent.clone(),
+                why: Some(*why),
+            }),
+            WorkAheadState::Parked { by, .. } => Some(WaitReason::Parked {
+                parent: parent.clone(),
+                by: by.clone(),
+            }),
+        }
+    }
 }
 
 /// A merge of the parent's commit into the child that has started and not finished. It is kept
@@ -153,6 +211,11 @@ pub struct WorkAheadRecord {
     /// engine. A record another engine holds refuses the leaf to every lane here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub engine: Option<String>,
+    /// A change of the parent a person chose to continue through: the watcher does not raise it
+    /// again while it lasts, and forgets it once the parent no longer shows it (a halted parent
+    /// that resumed), so a second halt is raised again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted: Option<ParentChange>,
 }
 
 impl WorkAheadRecord {
