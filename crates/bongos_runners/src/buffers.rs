@@ -29,6 +29,22 @@ impl RunnersBuffers {
         Some((id, model))
     }
 
+    /// The models of every project with a live buffer.
+    pub(crate) fn live_models(cx: &App) -> Vec<Entity<RunnersModel>> {
+        let Some(buffers) = cx.try_global::<Self>() else {
+            return Vec::new();
+        };
+        let Some(registry) = LiveBuffers::global(cx) else {
+            return Vec::new();
+        };
+        buffers
+            .0
+            .values()
+            .filter(|(id, _)| registry.read(cx).kind(*id).is_some())
+            .map(|(_, model)| model.clone())
+            .collect()
+    }
+
     /// How many projects have an entry, live or stale.
     pub fn len(cx: &App) -> usize {
         cx.try_global::<Self>().map_or(0, |buffers| buffers.0.len())
