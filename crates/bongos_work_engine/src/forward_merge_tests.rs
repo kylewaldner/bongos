@@ -392,3 +392,34 @@ fn a_parent_tip_already_in_the_child_is_up_to_date() {
     assert_eq!(fixture.tip("child"), child);
     assert_eq!(fixture.commit_objects(), commits);
 }
+
+#[test]
+fn the_diff_against_the_merged_tip_lists_only_the_childs_files() {
+    let fixture = Fixture::new();
+    fixture.commit_on("child", "c.txt", "c\n");
+    let tip = fixture.commit_on("parent", "p.txt", "p\n");
+    let git = fixture.safe_git();
+    let merge = merge_idle_blocking(&git, &request(&fixture, &tip)).unwrap();
+    let merged_tip = merge.base_sha.unwrap();
+    fixture.commit_on("child", "d.txt", "d\n");
+
+    let own = own_files_blocking(&git, &fixture.repo, "child", &merged_tip).unwrap();
+
+    assert_eq!(own, vec!["c.txt".to_string(), "d.txt".to_string()]);
+    let all = fixture.git(
+        &fixture.repo,
+        &["diff", "--name-only", "main", "refs/heads/child"],
+    );
+    assert!(
+        all.contains("p.txt"),
+        "the plain diff shows the parent's file: {all}"
+    );
+}
+
+#[test]
+fn a_child_without_the_merged_tip_has_no_own_diff() {
+    let fixture = Fixture::new();
+    let tip = fixture.commit_on("parent", "p.txt", "p\n");
+    let git = fixture.safe_git();
+    assert!(own_files_blocking(&git, &fixture.repo, "child", &tip).is_err());
+}

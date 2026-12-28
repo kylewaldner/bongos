@@ -261,6 +261,47 @@ pub async fn merge_in_tree(
     merge_in(&repo, worktree, request).await
 }
 
+/// The files the child's branch changed on its own: its tree against `merged_tip`, the last parent
+/// commit it holds (a forward merge makes that the diff base), so what the parent brought in is
+/// not listed. The child must hold `merged_tip`; this is what its diff and pull request show.
+pub async fn own_files(
+    git: &SafeGit,
+    repository: &Path,
+    child_branch: &str,
+    merged_tip: &str,
+) -> Result<Vec<String>, ForwardError> {
+    let repo = Repo::new(git, repository)?;
+    let child = commit_of(&repo.git, &head_ref(child_branch)).await?;
+    if !is_ancestor(&repo.git, merged_tip, &child).await? {
+        return Err(ForwardError {
+            args: format!("merge-base --is-ancestor {merged_tip} {child_branch}"),
+            message: "the child does not hold the parent commit".to_string(),
+        });
+    }
+    names(
+        &repo.git,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            merged_tip,
+            &child,
+        ],
+    )
+    .await
+}
+
+/// [`own_files`], blocking.
+pub fn own_files_blocking(
+    git: &SafeGit,
+    repository: &Path,
+    child_branch: &str,
+    merged_tip: &str,
+) -> Result<Vec<String>, ForwardError> {
+    futures::executor::block_on(own_files(git, repository, child_branch, merged_tip))
+}
+
 /// [`need`], blocking.
 pub fn need_blocking(git: &SafeGit, request: &ForwardRequest<'_>) -> Result<bool, ForwardError> {
     futures::executor::block_on(need(git, request))

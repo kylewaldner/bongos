@@ -5,6 +5,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, VecDeque};
+use std::ops::Not as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::Rc;
@@ -13,6 +14,7 @@ use std::time::Duration;
 
 use anyhow::anyhow;
 use bongos_confine::safe_git::SafeGit;
+use bongos_forge::{CallOptions, FakeForge, Forge as _, RepoRef};
 use bongos_lanes_model::{LaneId, TaskId, WorkAheadRecord, WorkAheadState};
 use bongos_project_repo::StateWriter;
 use bongos_workflow::work_ahead_hook::{self, MARKER_FILE, Marker};
@@ -108,6 +110,12 @@ struct FakePlaces {
     refuse: Cell<usize>,
     /// The children and reasons `rerun_after_merge` was called with.
     reruns: RefCell<Vec<(TaskId, String)>>,
+    /// Where the child merges its landed parent's branch, once the parent is Done.
+    landing: RefCell<Option<Place>>,
+    /// The children and bases `land` was called with.
+    landed: RefCell<Vec<(TaskId, String)>>,
+    /// The forge `land` retargets the child's pull request (number 7) on.
+    forge: FakeForge,
 }
 
 impl ChildPlaces for Rc<FakePlaces> {
@@ -134,6 +142,20 @@ impl ChildPlaces for Rc<FakePlaces> {
         self.reruns
             .borrow_mut()
             .push((child.clone(), reason.to_string()));
+    }
+
+    fn landing_place(&self, _record: &WorkAheadRecord, _cx: &App) -> Option<Place> {
+        self.landing.borrow().clone()
+    }
+
+    fn land(&self, child: &TaskId, base: &str, _cx: &mut App) -> Result<(), String> {
+        self.landed
+            .borrow_mut()
+            .push((child.clone(), base.to_string()));
+        let repo = RepoRef::parse("acme/widgets").unwrap();
+        self.forge
+            .pr_set_base(&CallOptions::default(), &repo, 7, base)
+            .map_err(|error| error.to_string())
     }
 }
 
@@ -277,6 +299,13 @@ impl Fixture {
             .success()
     }
 
+    /// The place of the child's last merge once its parent landed on `branch`.
+    fn landing_on(&self, branch: &str) -> Place {
+        let mut place = self.place();
+        place.parent.branch = branch.to_string();
+        place
+    }
+
     fn place(&self) -> Place {
         Place {
             repository: self.repo.clone(),
@@ -332,6 +361,9 @@ fn harness(fixture: &Fixture, writer: Arc<StateWriter>, phase: RunPhase) -> Harn
         halts: RefCell::new(Vec::new()),
         refuse: Cell::new(0),
         reruns: RefCell::default(),
+        landing: RefCell::default(),
+        landed: RefCell::default(),
+        forge: FakeForge::default(),
     });
     let watch = WorkAheadWatch::new(
         writer,
@@ -731,6 +763,9 @@ fn pushed(
         halts: RefCell::new(Vec::new()),
         refuse: Cell::new(0),
         reruns: RefCell::default(),
+        landing: RefCell::default(),
+        landed: RefCell::default(),
+        forge: FakeForge::default(),
     });
     WorkAheadWatch::new(
         writer,
@@ -962,4 +997,89 @@ async fn a_forward_merge_that_leaves_the_tree_equal_reruns_nothing(cx: &mut Test
     assert!(fixture.holds("child", &tip), "the merge was made");
     assert!(harness.places.reruns.borrow().is_empty());
     assert!(stored(&writer).changed.is_empty());
+}
+
+// The parent is Done: the child merges the branch it landed on one last time, its pull request is
+// retargeted to that branch and its record is gone, so nothing holds its ship back.
+#[gpui::test]
+async fn a_landed_parent_retargets_the_pull_request_and_ends_the_record(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    fixture.commit_on("child", "c.txt", "c\n");
+    let landed = fixture.commit_file(&fixture.repo, "p.txt", "p\n", "landed");
+    *harness.places.landing.borrow_mut() = Some(fixture.landing_on("main"));
+    harness.source.answer(Ok(Some(landed.clone())));
+
+    wake(&harness, cx).await;
+
+    assert!(fixture.holds("child", &landed));
+    assert_eq!(
+        *harness.places.landed.borrow(),
+        vec![(TaskId::new("C"), "main".to_string())]
+    );
+    assert_eq!(harness.places.forge.pr_base(7).as_deref(), Some("main"));
+    assert!(
+        writer
+            .read(read_work_ahead)
+            .unwrap()
+            .contains_key(&TaskId::new("C"))
+            .not(),
+        "the record is deleted"
+    );
+}
+
+// A leaf of a branch-owning group lands on the group's branch: that branch is merged, not the
+// default branch.
+#[gpui::test]
+async fn a_group_leaf_merges_the_group_branch_when_its_parent_lands(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    fixture.git(&fixture.repo, &["branch", "group"]);
+    let group = fixture.commit_on("group", "g.txt", "g\n");
+    let default_tip = fixture.commit_file(&fixture.repo, "m.txt", "m\n", "default moved");
+    *harness.places.landing.borrow_mut() = Some(fixture.landing_on("group"));
+    harness.source.answer(Ok(Some(group.clone())));
+
+    wake(&harness, cx).await;
+
+    assert!(fixture.holds("child", &group));
+    assert!(!fixture.holds("child", &default_tip));
+    assert_eq!(
+        *harness.places.landed.borrow(),
+        vec![(TaskId::new("C"), "group".to_string())]
+    );
+    assert_eq!(harness.places.forge.pr_base(7).as_deref(), Some("group"));
+    assert!(writer.read(read_work_ahead).unwrap().is_empty());
+}
+
+// The last merge conflicts: the conflict is handled as any forward merge's (kept pending on the
+// record for the next job), and nothing is retargeted or deleted.
+#[gpui::test]
+async fn a_conflicting_landing_merge_keeps_the_record_and_the_base(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    let child = fixture.commit_on("child", "a.txt", "child\n");
+    let landed = fixture.commit_file(&fixture.repo, "a.txt", "main\n", "landed");
+    *harness.places.landing.borrow_mut() = Some(fixture.landing_on("main"));
+    harness.source.answer(Ok(Some(landed.clone())));
+
+    wake(&harness, cx).await;
+
+    assert_eq!(fixture.git(&fixture.repo, &["rev-parse", "child"]), child);
+    let after = stored(&writer);
+    assert_eq!(
+        after.pending_merge.map(|pending| pending.conflicts),
+        Some(vec!["a.txt".to_string()])
+    );
+    assert!(harness.places.landed.borrow().is_empty());
+    assert_eq!(harness.places.forge.pr_base(7), None);
 }

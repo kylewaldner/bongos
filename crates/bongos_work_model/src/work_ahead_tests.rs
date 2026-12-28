@@ -76,7 +76,7 @@ fn work_ahead_parent_round_trips_and_is_absent_by_default() {
 }
 
 mod late_merge {
-    use crate::commands::{advance, todo_reopen_review};
+    use crate::commands::{advance, todo_reopen_review, work_ahead_landed};
     use crate::derive::State;
     use crate::fixtures::*;
     use crate::rules::{self, Place};
@@ -145,5 +145,14 @@ mod late_merge {
         let place = Place::locate(&t, &child).unwrap();
         let file = find(&t, "c").file.clone().unwrap();
         assert!(rules::ship_waits_on(&place, &t, &file, 2).is_none());
+    }
+    #[test]
+    fn landing_the_parent_clears_work_ahead_parent_and_sets_the_base() {
+        let t = pair(done(pr_ship("p"), &[0, 1]));
+        let child = id_of(&t, "c");
+        let change = work_ahead_landed(&t, &ctx(), &child, "main").expect("recorded");
+        let file = change.file().unwrap();
+        assert_eq!(file.work_ahead_parent, None);
+        assert_eq!(file.base.as_deref(), Some("main"));
     }
 }
