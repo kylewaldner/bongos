@@ -375,7 +375,7 @@ pub(super) fn attach_host(
             let hand_over = writer.is_some();
             match env.start_host(project, label, hand_over) {
                 Ok(_) => Ok(true),
-                Err(failure) => Err(start_failed(&failure)),
+                Err(failure) => Err(start_failed(&failure, env)),
             }
         }
     }
