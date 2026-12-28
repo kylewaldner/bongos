@@ -17,7 +17,10 @@ pub enum Source {
 pub enum Target {
     InboxItem(String),
     Inbox,
-    Gate { run: String, node: String },
+    Gate {
+        run: String,
+        node: String,
+    },
     Lanes,
     Run(String),
     /// A hosted-window need, by its need key.

@@ -841,14 +841,20 @@ async fn the_point_and_halted_rows_set_the_selected_task(cx: &mut TestAppContext
     cx.run_until_parked();
 
     view.update_in(cx, |view, window, cx| view.set_point(0, window, cx));
-    assert_eq!(cx.update(|_, cx| SelectedTask::get(cx)), Some("leaf".to_string()));
+    assert_eq!(
+        cx.update(|_, cx| SelectedTask::get(cx)),
+        Some("leaf".to_string())
+    );
 
     // The idle lane has no task.
     view.update_in(cx, |view, window, cx| view.set_point(1, window, cx));
     assert_eq!(cx.update(|_, cx| SelectedTask::get(cx)), None);
 
     view.update(cx, |view, cx| view.select_halted("task-9", cx));
-    assert_eq!(cx.update(|_, cx| SelectedTask::get(cx)), Some("task-9".to_string()));
+    assert_eq!(
+        cx.update(|_, cx| SelectedTask::get(cx)),
+        Some("task-9".to_string())
+    );
 }
 
 #[gpui::test]
