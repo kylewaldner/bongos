@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use super::keybinding_profile_tests::{
     EDITOR, PROMPTS_EDITOR, WORKSPACE, context_of, first, keys_of, resolve, stack,
 };
+use super::keymap_test_helpers::{load, mac_emacs, normalize_keys, row, rows};
 use super::tests::init_keymap_test;
 
 const PICKER: [&str; 3] = ["Workspace", "Picker", "Editor mode=single_line"];
@@ -32,27 +33,6 @@ const TEXT_FINDER_FIELD: [&str; 4] = [
 
 const MAC_EMACS: &str = "keymaps/macos/emacs.json";
 const MAC_OVERRIDES: &str = "keymaps/specific-overrides-macos.json";
-
-fn load(base: BaseKeymap, macos: bool, meta: MetaModifier, cx: &TestAppContext) -> Vec<KeyBinding> {
-    cx.update(|cx| super::profile_key_bindings(base, false, macos, meta, cx))
-}
-
-pub(super) fn mac_emacs(meta: MetaModifier, cx: &TestAppContext) -> Vec<KeyBinding> {
-    load(BaseKeymap::Emacs, true, meta, cx)
-}
-
-/// A binding as `(context, keys, action)`.
-fn row(binding: &KeyBinding) -> (String, String, String) {
-    (
-        context_of(binding),
-        keys_of(binding).join(" "),
-        binding.action().name().to_string(),
-    )
-}
-
-pub(super) fn rows(bindings: &[KeyBinding]) -> Vec<(String, String, String)> {
-    bindings.iter().map(row).collect()
-}
 
 /// The `(context, keys, action name)` of every bound row of an asset.
 fn asset_rows(path: &str) -> Vec<(String, String, String)> {
@@ -93,13 +73,6 @@ pub(super) fn lands_on_kept(translated: &str) -> bool {
     settings::MACOS_KEPT_COMMAND_CHORDS
         .iter()
         .any(|kept| normalize_keys(kept) == normalize_keys(first))
-}
-
-pub(super) fn normalize_keys(keys: &str) -> String {
-    keys.split(' ')
-        .map(|keystroke| gpui::Keystroke::parse(keystroke).unwrap().unparse())
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 #[gpui::test]

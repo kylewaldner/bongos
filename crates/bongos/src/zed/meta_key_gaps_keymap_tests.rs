@@ -9,7 +9,7 @@ use serde_json::json;
 use settings::{BaseKeymap, MetaModifier, alt_to_cmd};
 
 use super::keybinding_profile_tests::{EDITOR, TERMINAL, WORKSPACE, first, resolve, stack};
-use super::meta_key_keymap_tests::mac_emacs;
+use super::keymap_test_helpers::mac_emacs;
 use super::tests::init_keymap_test;
 
 const MARK_MODE_EDITOR: [&str; 3] = ["Workspace", "Pane", "Editor mode=full selection_mode"];

@@ -45,6 +45,8 @@ pub mod keybindings;
 #[cfg(test)]
 mod keybindings_tests;
 #[cfg(test)]
+mod keymap_test_helpers;
+#[cfg(test)]
 mod kill_ring_keymap_tests;
 #[cfg(test)]
 mod lanes_keymap_tests;
@@ -2597,36 +2599,7 @@ fn effective_meta_modifier(cx: &App) -> settings::MetaModifier {
     )
 }
 
-/// The bindings of every part of a base keymap's profile, in load order, with their sources. A
-/// derived leader part parses its Emacs keymap once here.
-pub(crate) fn profile_key_bindings(
-    base_keymap: BaseKeymap,
-    vim_enabled: bool,
-    macos: bool,
-    meta: settings::MetaModifier,
-    cx: &App,
-) -> Vec<KeyBinding> {
-    let parts = settings::profile_keymap_for_platform(base_keymap, vim_enabled, macos, meta);
-    // Under Command as Meta, the rows the Emacs and overrides parts translate take their first
-    // keystroke away from the default part and from the overrides' own other rows.
-    let mut taken = std::collections::HashSet::new();
-    if meta == settings::MetaModifier::Command {
-        for part in &parts {
-            taken.extend(
-                part.translated_first_keystrokes()
-                    .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
-            );
-        }
-    }
-    let mut bindings = Vec::new();
-    for part in parts {
-        bindings.extend(
-            part.load_with_taken(&taken, cx)
-                .unwrap_or_else(|error| panic!("built-in keymap part {part:?}: {error}")),
-        );
-    }
-    bindings
-}
+pub(crate) use settings::profile_key_bindings;
 
 fn open_project_settings_file(
     workspace: &mut Workspace,
