@@ -53,6 +53,7 @@ mod lanes_rows;
 mod locations;
 pub mod notify;
 mod pick_extension;
+pub mod pipeline_counters;
 mod prepare;
 mod profile;
 pub mod read_modes;
@@ -105,9 +106,10 @@ pub use dispatcher::{
 };
 pub use done_owners::CLEARED_NO_CHECKS;
 pub use dry_run::{
-    Arrivals, DryRunInputs, HostedWait, HostedWaits, dry_run_buffer, dry_run_buffer_in,
-    dry_run_buffer_with, dry_run_text, dry_run_text_with, idle_reasons, idle_reasons_with,
-    no_arrivals, nothing_reason, nothing_reason_with,
+    Arrivals, DryRunInputs, HostedWait, HostedWaits, PipelineCounters, dry_run_buffer,
+    dry_run_buffer_counted, dry_run_buffer_in, dry_run_buffer_with, dry_run_text,
+    dry_run_text_with, idle_reasons, idle_reasons_with, no_arrivals, nothing_reason,
+    nothing_reason_with, work_ahead_text,
 };
 pub use engine_scope::{EngineScope, RUNNER_LABEL_ENV, runs_on_label};
 pub use env::{apply_env, second_tree_env, tip_env};
@@ -142,9 +144,10 @@ pub use lane_waits::{
 };
 pub use lanes_rows::{
     BranchRow, CapUsage, HOSTED_PLACE, HostedCapUsage, HostedLaneFacts, HostedReadProvenance,
-    HostedRow, LaneRow, LanesViewRows, NeedsYouRow, RowFacts, branch_link, branch_state_text,
-    caps_line, hosted_rows, hosted_rows_of_status, lanes_view_rows, lanes_view_rows_with,
-    run_lifecycle_text, runs_on_text, time_in_job,
+    HostedRow, LaneRow, LanesViewRows, NeedsYouRow, RowFacts, WorkAheadFact, WorkAheadNote,
+    apply_work_ahead, branch_link, branch_state_text, caps_line, hosted_rows,
+    hosted_rows_of_status, lanes_view_rows, lanes_view_rows_with, run_lifecycle_text, runs_on_text,
+    time_in_job,
 };
 pub use locations::{
     Fallback, LaneLocation, LaneLocations, Layer, LocationInputs, Place, RepositoryPlace,
@@ -310,6 +313,8 @@ mod lane_tree_tests;
 #[cfg(any(test, feature = "test-support"))]
 #[cfg_attr(not(test), allow(unused))]
 mod locations_tests;
+#[cfg(test)]
+mod pipeline_counters_tests;
 #[cfg(test)]
 mod prepare_tests;
 #[cfg(test)]

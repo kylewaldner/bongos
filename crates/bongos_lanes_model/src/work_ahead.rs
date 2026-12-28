@@ -302,14 +302,65 @@ impl WorkAheadLine {
     }
 }
 
+impl WorkAheadLine {
+    /// Whether the leaf may be worked ahead.
+    pub fn possible(&self) -> bool {
+        matches!(self.verdict, WorkAheadVerdict::Taken)
+    }
+
+    /// Why the leaf may not be worked ahead; `None` when it may.
+    pub fn reason(&self) -> Option<WorkAheadReason> {
+        match self.verdict {
+            WorkAheadVerdict::Taken => None,
+            WorkAheadVerdict::Refused(reason) => Some(reason),
+        }
+    }
+}
+
+impl WorkAheadReason {
+    /// The reason's name as counters and records key it.
+    pub fn key(self) -> &'static str {
+        match self {
+            WorkAheadReason::SwitchOff => "switch_off",
+            WorkAheadReason::OptedOut => "opted_out",
+            WorkAheadReason::EdgeOnGroup => "edge_on_group",
+            WorkAheadReason::TwoParents => "two_parents",
+            WorkAheadReason::ParentNotInReview => "parent_not_in_review",
+            WorkAheadReason::GrandparentNotComplete => "grandparent_not_complete",
+            WorkAheadReason::WorkAheadUsed => "work_ahead_used",
+            WorkAheadReason::NoFreeLane => "no_free_lane",
+            WorkAheadReason::Area => "area",
+        }
+    }
+}
+
 /// Counts of what pipelining did.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Counters {
+    /// Children whose judgement changed to "may be worked ahead".
+    pub possible: u64,
     pub taken: u64,
     pub parked: u64,
     pub parent_changed: u64,
     pub merged: u64,
-    pub refused: u64,
+    /// Children whose judgement changed to "may not", by [`WorkAheadReason::key`].
+    pub not_possible: std::collections::BTreeMap<String, u64>,
+}
+
+impl Counters {
+    /// Counts one child's judgement that changed to `refused` (`None`: it may be worked ahead).
+    pub fn note_judgement(&mut self, refused: Option<WorkAheadReason>) {
+        match refused {
+            None => self.possible += 1,
+            Some(reason) => {
+                *self
+                    .not_possible
+                    .entry(reason.key().to_string())
+                    .or_insert(0) += 1
+            }
+        }
+    }
 }
 
 /// What [`judge`] decided for one lane.

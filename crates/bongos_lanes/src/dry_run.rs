@@ -8,11 +8,13 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use bongos_lanes_model::{
-    AssignedWork, DryRun, LaneId, LaneTable, LanesState, PickGraph, PickOptions, PickOutcome,
-    TaskId, WaitReason, Waiting, explain,
+    AssignedWork, Counters, DryRun, LaneId, LaneTable, LanesState, PickGraph, PickOptions,
+    PickOutcome, TaskId, WaitReason, Waiting, WorkAheadLine, explain,
 };
 use bongos_work_engine::wait_arrival::ItemArrival;
 use gpui::App;
+
+use crate::pipeline_counters::counters_text;
 
 use crate::pick_extension::{PickExtension, PickExtensions};
 use crate::wait_text::WaitTextFormatters;
@@ -54,11 +56,24 @@ pub fn dry_run_buffer_with(
     arrivals: Arrivals,
     hosted: &[HostedWait],
 ) -> String {
+    dry_run_buffer_counted(inputs, extensions, wait_text, arrivals, hosted, None)
+}
+
+/// [`dry_run_buffer_with`] with a line of the work-ahead `counters`, when given.
+pub fn dry_run_buffer_counted(
+    inputs: &DryRunInputs,
+    extensions: &[Arc<dyn PickExtension>],
+    wait_text: &WaitTextFormatters,
+    arrivals: Arrivals,
+    hosted: &[HostedWait],
+    counters: Option<&Counters>,
+) -> String {
     let dry = explain(inputs.graph, inputs.state, inputs.table, inputs.options);
     let extension_lines: Vec<String> = extensions
         .iter()
         .flat_map(|extension| extension.explain(inputs.project, inputs.state, inputs.table))
         .chain(hosted.iter().map(|wait| format!("hosted: {}", wait.text())))
+        .chain(counters.map(counters_text))
         .collect();
     dry_run_text_with(inputs.graph, &dry, &extension_lines, wait_text, arrivals)
 }
@@ -66,12 +81,13 @@ pub fn dry_run_buffer_with(
 /// [`dry_run_buffer`] with the extensions and formatters registered in `cx`.
 /// With the graph on, each waiting task carries what the wait graph says of it.
 pub fn dry_run_buffer_in(inputs: &DryRunInputs, cx: &App) -> String {
-    dry_run_buffer_with(
+    dry_run_buffer_counted(
         inputs,
         &PickExtensions::extensions(cx),
         &WaitTextFormatters::global(cx),
         &|task| bongos_work_engine::wait_arrival::task_arrival(inputs.project, &task.0, cx),
         &HostedWaits::get(cx),
+        PipelineCounters::get(cx).as_ref(),
     )
 }
 
@@ -142,6 +158,9 @@ pub fn dry_run_text_with(
                 for exemption in &assignment.exemptions {
                     writeln!(out, "  {}", exemption.text(graph)).ok();
                 }
+                if assignment.work_ahead.is_some() {
+                    writeln!(out, "  work ahead: yes on {lane}").ok();
+                }
             }
             PickOutcome::Nothing { .. } => {
                 writeln!(out, "{lane} would pick: nothing").ok();
@@ -167,6 +186,9 @@ pub fn dry_run_text_with(
             None => reason,
         };
         writeln!(out, "  {}   {reason}", name_of(graph, &waiting.task)).ok();
+        if let Some(line) = dry.work_ahead.iter().find(|line| line.leaf == waiting.task) {
+            writeln!(out, "    {}", work_ahead_text(dry, line)).ok();
+        }
     }
     for line in extension_lines {
         writeln!(out, "{line}").ok();
@@ -178,6 +200,52 @@ pub fn dry_run_text_with(
     )
     .ok();
     out
+}
+
+/// What the dry run says of a leaf's work ahead: "work ahead: yes on build-1" or "work ahead: no
+/// (the parent is not in review)".
+pub fn work_ahead_text(dry: &DryRun, line: &WorkAheadLine) -> String {
+    match line.reason() {
+        None => {
+            let lane = dry
+                .per_lane
+                .iter()
+                .find_map(|(lane, outcome)| match outcome {
+                    PickOutcome::Assign(assignment)
+                        if assignment.work_ahead.is_some()
+                            && matches!(&assignment.work,
+                            AssignedWork::Leaf { task, .. } if *task == line.leaf) =>
+                    {
+                        Some(lane.to_string())
+                    }
+                    _ => None,
+                });
+            match lane {
+                Some(lane) => format!("work ahead: yes on {lane}"),
+                None => "work ahead: yes on a free lane".to_string(),
+            }
+        }
+        Some(reason) => format!("work ahead: no ({reason})"),
+    }
+}
+
+/// The counters of work ahead of the newest dispatcher run, set by the dispatcher; the dry run
+/// buffer shows them in a line.
+#[derive(Default, Clone)]
+pub struct PipelineCounters(pub Counters);
+
+impl gpui::Global for PipelineCounters {}
+
+impl PipelineCounters {
+    /// Records `counters` as the current ones.
+    pub fn set(counters: Counters, cx: &mut App) {
+        cx.set_global(Self(counters));
+    }
+
+    /// The recorded counters, when any were set.
+    pub fn get(cx: &App) -> Option<Counters> {
+        cx.try_global::<Self>().map(|counters| counters.0.clone())
+    }
 }
 
 /// Why a lane finds nothing, in one phrase: "nothing eligible: 4 tasks wait for dependencies, 2
@@ -300,3 +368,5 @@ pub fn idle_reasons_with(
 
 #[cfg(test)]
 mod hosted_tests;
+#[cfg(test)]
+mod work_ahead_tests;

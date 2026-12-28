@@ -1326,6 +1326,8 @@ pub(crate) struct Inner {
     stamp: RefCell<Option<StampFile>>,
     /// Lanes held waiting because their locations overlap another lane's, with the reason.
     overlapping: RefCell<BTreeMap<LaneId, String>>,
+    /// The work-ahead counters the last pick transaction wrote, for the dry run to show.
+    pipeline_counters: RefCell<Option<bongos_lanes_model::Counters>>,
     /// A pass is running.
     passing: Cell<bool>,
     /// A pass was asked for while one ran: `Some(full)`.
@@ -1545,6 +1547,7 @@ impl Dispatcher {
             counts: RefCell::new(config.counts.clone()),
             stamp: RefCell::new(config.stamp.clone()),
             overlapping: RefCell::new(BTreeMap::new()),
+            pipeline_counters: RefCell::new(None),
             config,
             passing: Cell::new(false),
             again: Cell::new(None),
@@ -2131,6 +2134,8 @@ impl Dispatcher {
             let transact = || {
                 with_parts(&parts, || {
                     parts.writer.transact(|tx| {
+                        // A retried attempt starts from none, so it leaves no stale counters.
+                        *self.0.pipeline_counters.borrow_mut() = None;
                         self.lane_transaction(
                             tx,
                             lane,
@@ -2169,6 +2174,9 @@ impl Dispatcher {
                     Err(error) => return Err(error),
                 },
             };
+            if let Some(counters) = self.0.pipeline_counters.borrow_mut().take() {
+                crate::dry_run::PipelineCounters::set(counters, cx);
+            }
             match step {
                 LaneStep::Restart => self.0.restarts.set(self.0.restarts.get() + 1),
                 LaneStep::Nothing => {
@@ -2342,6 +2350,35 @@ impl Dispatcher {
         }
         let planned = self.0.planned.borrow().clone();
         let outcome = pick_planned(graph, state, &table, lane, &options, planned.as_deref());
+        if table.pipeline.enabled && options.pipelining {
+            // A child's judgement is counted only when it differs from the last recorded one, so
+            // a pass that finds everything as it was writes nothing.
+            let lines = bongos_lanes_model::judge(graph, state, &table, lane, &options).lines;
+            let every_other_lane_busy = state
+                .lanes
+                .iter()
+                .all(|(id, record)| id == lane || record.job.is_some());
+            // Only a leaf this lane is assigned ahead of its parent counts as possible.
+            let taking = match &outcome {
+                PickOutcome::Assign(assignment) if assignment.work_ahead.is_some() => {
+                    match &assignment.work {
+                        AssignedWork::Leaf { task, .. } => Some(task.clone()),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            if let Some(counters) = crate::pipeline_counters::record_judgements(
+                tx,
+                &self.0.config.run_id,
+                lane,
+                &lines,
+                every_other_lane_busy,
+                taking.as_ref(),
+            )? {
+                *self.0.pipeline_counters.borrow_mut() = Some(counters);
+            }
+        }
         match &outcome {
             PickOutcome::Nothing { reasons, .. } => {
                 self.0
@@ -2426,6 +2463,17 @@ impl Dispatcher {
                         return Ok(LaneStep::Claim(candidates));
                     }
                     updated.runs_on = Some(runs_on.to_string());
+                }
+                if let (Some(_), AssignedWork::Leaf { task, .. }) =
+                    (&assignment.work_ahead, &assignment.work)
+                {
+                    let counters = crate::pipeline_counters::record_taken(
+                        tx,
+                        &self.0.config.run_id,
+                        lane,
+                        task,
+                    )?;
+                    *self.0.pipeline_counters.borrow_mut() = Some(counters);
                 }
                 assign_job(tx, state, lane, updated, assignment, commit, now)
             }

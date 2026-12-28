@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use bongos_hosted_model::note::HostedRun;
 use bongos_lanes_model::{
     AreaExemption, BranchState, DryRun, GROUP_JOB_KIND, GroupJob, LaneId, LaneState, PickOutcome,
-    Progress, TaskId,
+    Progress, TaskId, WorkAheadMark, WorkAheadState,
 };
 use bongos_project_repo_model::authority::{Provenance, UnixSeconds};
 use bongos_work_model::groups::{GroupRecord, Phase};
@@ -91,6 +91,8 @@ pub struct LaneRow {
     pub allowed: Vec<String>,
     /// Where the lane's jobs run, when not on this engine.
     pub runs_on: Option<String>,
+    /// Set when the lane's task is a leaf worked ahead of its parent ([`apply_work_ahead`]).
+    pub work_ahead: Option<WorkAheadNote>,
 }
 
 /// A lane waiting on a person.
@@ -220,6 +222,7 @@ pub fn lanes_view_rows_with(
                     .map(|exemptions| exemptions.iter().map(|e| (facts.exemption)(e)).collect())
                     .unwrap_or_default(),
                 runs_on: lane.runs_on.clone(),
+                work_ahead: None,
             }
         })
         .collect();
@@ -300,6 +303,9 @@ pub struct HostedRow {
     pub provenance: String,
     /// One row per branch of the run's fan-outs placed in hosted jobs.
     pub branches: Vec<BranchRow>,
+    /// Set while the lane works a leaf ahead of its parent, from the claim's published progress;
+    /// `None` when no leaf is worked ahead.
+    pub work_ahead: Option<WorkAheadNote>,
 }
 
 /// How many characters of a branch's item its row shows.
@@ -413,6 +419,95 @@ fn branch_rows(
         .collect()
 }
 
+/// A leaf worked ahead of its parent, as the Lanes view is told of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAheadFact {
+    pub child: TaskId,
+    pub mark: WorkAheadMark,
+    /// How many parent commits the child's branch has not merged yet, when the source knows (the
+    /// watcher's last parent tip). `None`: one while a merge is pending, else none. Every source
+    /// passes `None` for now; step 14 wires the unmerged count from the watcher tip (it takes a
+    /// git count of the commits between the child's merged tip and the parent's tip).
+    pub unmerged: Option<u32>,
+}
+
+/// What a row shows of a leaf worked ahead of its parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkAheadNote {
+    pub child: TaskId,
+    /// "working ahead: <child> on <parent>, up to date" or "..., 2 parent commits not merged yet";
+    /// for a record the parent changed under, "parent changed: <why>", and for a parked one,
+    /// "parked by <who>".
+    pub marker: String,
+    /// "waits for <parent> before it can ship".
+    pub waits: String,
+    /// Whether a person has to resolve it (`lanes: resolve parent change`): the row shows a
+    /// button for it.
+    pub needs_resolution: bool,
+}
+
+impl WorkAheadNote {
+    /// The note of `fact`; `name` gives a task's goal, its id when it has none.
+    pub fn of(fact: &WorkAheadFact, name: &dyn Fn(&TaskId) -> Option<String>) -> Self {
+        let label = |task: &TaskId| name(task).unwrap_or_else(|| task.0.clone());
+        let mark = &fact.mark;
+        let (marker, needs_resolution) = match &mark.state {
+            WorkAheadState::Active => {
+                let unmerged = fact.unmerged.unwrap_or(u32::from(mark.merge_pending));
+                let state = match unmerged {
+                    0 => "up to date".to_string(),
+                    1 => "1 parent commit not merged yet".to_string(),
+                    n => format!("{n} parent commits not merged yet"),
+                };
+                (
+                    format!(
+                        "working ahead: {} on {}, {state}",
+                        label(&fact.child),
+                        label(&mark.parent)
+                    ),
+                    false,
+                )
+            }
+            WorkAheadState::ParentChanged { why, .. } => (format!("parent changed: {why}"), true),
+            WorkAheadState::Parked { by, .. } => (format!("parked by {by}"), true),
+        };
+        Self {
+            child: fact.child.clone(),
+            marker,
+            waits: format!("waits for {} before it can ship", label(&mark.parent)),
+            needs_resolution,
+        }
+    }
+}
+
+/// Puts the work-ahead marker on the lane row of each leaf in `facts` and the counts in the
+/// header ("2 working ahead, 1 parent changed"). Nothing changes when `facts` is empty.
+pub fn apply_work_ahead(
+    rows: &mut LanesViewRows,
+    facts: &[WorkAheadFact],
+    name: &dyn Fn(&TaskId) -> Option<String>,
+) {
+    if facts.is_empty() {
+        return;
+    }
+    for row in &mut rows.rows {
+        if let Some(fact) = facts
+            .iter()
+            .find(|fact| row.task.as_ref() == Some(&fact.child))
+        {
+            row.work_ahead = Some(WorkAheadNote::of(fact, name));
+        }
+    }
+    let changed = facts
+        .iter()
+        .filter(|fact| !fact.mark.state.is_active())
+        .count();
+    rows.header.push_str(&format!(
+        ", {} working ahead, {changed} parent changed",
+        facts.len() - changed
+    ));
+}
+
 impl LaneRow {
     /// The job of the row as the Lanes view shows it: the workflow, led by the group job's name
     /// ("design · group-design") when the lane runs one.
@@ -461,6 +556,9 @@ impl HostedRow {
         if let Some(url) = &self.run_url {
             parts.push(url.clone());
         }
+        if let Some(note) = &self.work_ahead {
+            parts.push(note.marker.clone());
+        }
         let mut text = parts.join("  ");
         if !self.provenance.is_empty() {
             text.push_str(&format!("  ({})", self.provenance));
@@ -501,6 +599,21 @@ pub fn hosted_rows(
                 now,
                 &lane.provenance.label(now_secs),
             ),
+            work_ahead: lane
+                .claim
+                .progress
+                .as_ref()
+                .and_then(|progress| progress.work_ahead.clone())
+                .map(|mark| {
+                    WorkAheadNote::of(
+                        &WorkAheadFact {
+                            child: lane.claim.task.clone(),
+                            mark,
+                            unmerged: None,
+                        },
+                        &|_| None,
+                    )
+                }),
         })
         .collect()
 }
@@ -623,3 +736,5 @@ pub fn caps_line(caps: &[CapUsage]) -> Option<String> {
 
 #[cfg(test)]
 mod hosted_tests;
+#[cfg(test)]
+mod work_ahead_tests;
