@@ -68,7 +68,9 @@ impl RunnersView {
         let this = cx.weak_entity();
         model.update(cx, |model, _| model.add_view(this));
         let subscriptions = vec![
-            cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| cx.emit(event.clone())),
+            cx.subscribe(&editor, |_, _, event: &EditorEvent, cx| {
+                cx.emit(event.clone())
+            }),
             cx.observe_in(&model, window, |this, _, window, cx| {
                 this.model_changed(window, cx)
             }),
@@ -107,7 +109,12 @@ impl RunnersView {
         });
         let selections = selections
             .iter()
-            .map(|selection| (place_of(old, selection.tail()), place_of(old, selection.head())))
+            .map(|selection| {
+                (
+                    place_of(old, selection.tail()),
+                    place_of(old, selection.head()),
+                )
+            })
             .collect();
         let mark = bongos_emacs::mark::mark_for(&self.editor, cx).map(|anchor| {
             let snapshot = self.editor.read(cx).buffer().read(cx).snapshot(cx);
@@ -176,7 +183,9 @@ impl RunnersView {
             for ((slot, ranges), (_, style)) in by_slot.into_iter().zip(styles) {
                 let anchors = ranges
                     .into_iter()
-                    .map(|range| snapshot.anchor_before(range.start)..snapshot.anchor_after(range.end))
+                    .map(|range| {
+                        snapshot.anchor_before(range.start)..snapshot.anchor_after(range.end)
+                    })
                     .collect();
                 editor.highlight_text(HighlightKey::Runners(slot), anchors, style, cx);
             }
@@ -250,7 +259,11 @@ fn place_of(page: &Page, point: Point) -> Place {
 /// Where `place` is on `page`: its row, else the nearest following row of its group that is
 /// still drawn, else its group's heading, else the same line number; the column clamped.
 fn point_of(page: &Page, place: &Place) -> Point {
-    let find = |key: &RowKey| page.keys.iter().position(|other| other.as_ref() == Some(key));
+    let find = |key: &RowKey| {
+        page.keys
+            .iter()
+            .position(|other| other.as_ref() == Some(key))
+    };
     let line = place
         .key
         .as_ref()

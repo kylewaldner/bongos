@@ -13,8 +13,8 @@ use settings::{Settings as _, SettingsStore};
 
 use crate::clock::Clock;
 use crate::runners_settings::RunnersSettings;
-use crate::view::RunnersView;
 use crate::source::{self, LastGood, RunnersSource};
+use crate::view::RunnersView;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -264,7 +264,8 @@ impl RunnersModel {
             for view in self.views.clone() {
                 view.update(cx, |view, cx| view.remember(&old, cx)).ok();
             }
-            self.buffer.update(cx, |buffer, cx| buffer.set_text(text, cx));
+            self.buffer
+                .update(cx, |buffer, cx| buffer.set_text(text, cx));
             cx.notify();
         }
     }

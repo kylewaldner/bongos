@@ -20,7 +20,9 @@ impl Clock {
     pub fn system(executor: BackgroundExecutor) -> Self {
         let base_ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map_or(0, |since| i64::try_from(since.as_millis()).unwrap_or(i64::MAX));
+            .map_or(0, |since| {
+                i64::try_from(since.as_millis()).unwrap_or(i64::MAX)
+            });
         Self::with_base(base_ms, None, executor)
     }
 

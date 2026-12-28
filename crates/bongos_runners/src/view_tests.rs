@@ -494,8 +494,16 @@ async fn two_projects_get_two_buffers_with_only_their_own_runs(cx: &mut TestAppC
         assert!(beta_text.contains(part), "{beta_text}");
         assert!(!alpha_text.contains(part), "{alpha_text}");
     }
-    assert!(world.line_of(&alpha, &running_key("build", "usage")).is_some());
-    assert!(world.line_of(&alpha, &running_key("check", "billing")).is_none());
+    assert!(
+        world
+            .line_of(&alpha, &running_key("build", "usage"))
+            .is_some()
+    );
+    assert!(
+        world
+            .line_of(&alpha, &running_key("check", "billing"))
+            .is_none()
+    );
     assert_eq!(world.cx.update(|_, cx| RunnersBuffers::len(cx)), 2);
 }
 
@@ -541,7 +549,10 @@ async fn kill_then_show_rebuilds_the_same_text_and_drops_the_model(cx: &mut Test
     drop(workspace);
     world.cx.run_until_parked();
     assert_eq!(world.cx.update(|_, cx| RunnersBuffers::len(cx)), 0);
-    assert!(model.upgrade().is_none(), "the killed buffer's model is gone");
+    assert!(
+        model.upgrade().is_none(),
+        "the killed buffer's model is gone"
+    );
     let view = world.open("alpha");
     assert_eq!(world.text(&view), before);
     let (new_id, _) = world
@@ -562,7 +573,12 @@ async fn a_stale_entry_whose_buffer_is_gone_is_replaced(cx: &mut TestAppContext)
         .expect("the buffer is live");
     // The buffer goes without a kill: the map still names it.
     assert!(world.cx.update(|_, cx| live::remove(id, cx)));
-    assert!(world.cx.update(|_, cx| RunnersBuffers::get("alpha", cx)).is_none());
+    assert!(
+        world
+            .cx
+            .update(|_, cx| RunnersBuffers::get("alpha", cx))
+            .is_none()
+    );
     world.open("alpha");
     let (new_id, _) = world
         .cx
@@ -634,7 +650,9 @@ async fn the_header_figures_equal_the_lanes_views(cx: &mut TestAppContext) {
     world.add("alpha", source.clone());
     let view = world.open("alpha");
     let lanes: Rc<dyn LanesSource> = source.lanes.clone();
-    let lanes_view = world.cx.update(|_, cx| cx.new(|cx| LanesView::new(lanes, cx)));
+    let lanes_view = world
+        .cx
+        .update(|_, cx| cx.new(|cx| LanesView::new(lanes, cx)));
     world.cx.run_until_parked();
     let (lanes_header, lanes_caps) = world.cx.update(|_, cx| {
         let rows = lanes_view.read(cx).rows().expect("the lanes are read");
@@ -665,7 +683,9 @@ async fn a_local_state_change_redraws_with_point_on_the_same_row(cx: &mut TestAp
     world.add("alpha", source.clone());
     let view = world.open("alpha");
     let key = running_key("build", "usage");
-    let line = world.line_of(&view, &key).expect("the running row is drawn");
+    let line = world
+        .line_of(&view, &key)
+        .expect("the running row is drawn");
     world.put_cursor(&view, Point::new(line as u32, 3));
     // The mark is on the same row, two columns in.
     let editor = world.editor(&view);
@@ -693,7 +713,9 @@ async fn a_local_state_change_redraws_with_point_on_the_same_row(cx: &mut TestAp
     assert!(world.cx.update(|_, cx| model.read(cx).redraws()) > redraws);
     let text = world.text(&view);
     assert!(text.contains("aardvark"), "{text}");
-    let moved = world.line_of(&view, &key).expect("the running row is drawn");
+    let moved = world
+        .line_of(&view, &key)
+        .expect("the running row is drawn");
     assert!(moved > line, "the row moved down: {text}");
     let (tail, head) = world.selections(&view)[0];
     assert_eq!(tail, head);
@@ -758,11 +780,16 @@ async fn states_are_highlighted_by_slot(cx: &mut TestAppContext) {
     let mut world = setup(true, cx).await;
     world.add("alpha", fixture("build", "usage"));
     let view = world.open("alpha");
-    let running = world
-        .cx
-        .update(|_, cx| view.read(cx).highlighted(SpanSlot::State(RunState::Running), cx));
+    let running = world.cx.update(|_, cx| {
+        view.read(cx)
+            .highlighted(SpanSlot::State(RunState::Running), cx)
+    });
     assert!(!running.is_empty());
-    assert!(running.iter().any(|text| text.contains('=') || text.contains("run")));
+    assert!(
+        running
+            .iter()
+            .any(|text| text.contains('=') || text.contains("run"))
+    );
 }
 
 #[gpui::test]
