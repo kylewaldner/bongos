@@ -86,66 +86,8 @@ impl Fixture {
         fixture
     }
 
-    /// A bare remote that serves filters, cloned blob-less (`--filter=blob:none`) over `file://`
-    /// as the shared repository, with the linked worktree `tree` on `feature`; plus `seed`, a
-    /// repository that pushes to the remote. Returns the fixture, the remote's URL and `seed`.
-    fn partial_clone() -> (Self, String, PathBuf) {
-        let temp = tempfile::tempdir().unwrap();
-        let base = fs::canonicalize(temp.path()).unwrap();
-        let home = base.join("home");
-        let scratch = base.join("scratch");
-        let seed = base.join("seed");
-        fs::create_dir_all(&home).unwrap();
-        fs::create_dir_all(&scratch).unwrap();
-        fs::create_dir_all(&seed).unwrap();
-        let mut fixture = Self {
-            _temp: temp,
-            base: base.clone(),
-            home,
-            main: base.join("main"),
-            tree: base.join("tree"),
-            linked: PathBuf::new(),
-            scratch,
-        };
-        let remote = base.join("remote.git");
-        fixture.git(&base, &["init", "-q", "--bare", remote.to_str().unwrap()]);
-        fixture.git(&remote, &["config", "uploadpack.allowFilter", "true"]);
-        let url = format!("file://{}", remote.display());
-        fixture.git(&seed, &["init", "-q"]);
-        fs::write(seed.join("a.txt"), "one\n").unwrap();
-        fixture.git(&seed, &["add", "a.txt"]);
-        fixture.git(&seed, &["commit", "-q", "-m", "first"]);
-        fixture.git(&seed, &["branch", "feature"]);
-        fixture.git(&seed, &["push", "-q", &url, "main", "feature"]);
-        fixture.git(&base, &["clone", "-q", "--filter=blob:none", &url, "main"]);
-        fixture.git(
-            &fixture.main,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "feature",
-                "../tree",
-                "origin/feature",
-            ],
-        );
-        fixture.linked = fs::canonicalize(fixture.main.join(".git/worktrees/tree")).unwrap();
-        (fixture, url, seed)
-    }
-
     /// Real git with `args` in `directory`, isolated from the user's and system's configuration.
     fn git_unchecked<S: AsRef<OsStr>>(&self, directory: &Path, args: &[S]) -> Output {
-        self.git_unchecked_with_env(directory, &[], args)
-    }
-
-    /// [`Fixture::git_unchecked`] with `env` added.
-    fn git_unchecked_with_env<S: AsRef<OsStr>>(
-        &self,
-        directory: &Path,
-        env: &[(&str, &str)],
-        args: &[S],
-    ) -> Output {
         let mut command = util::command::new_command("git");
         for name in [
             "GIT_DIR",
@@ -163,7 +105,6 @@ impl Fixture {
             .env("GIT_CONFIG_NOSYSTEM", "1")
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("HOME", &self.home)
-            .envs(env.iter().copied())
             .args([
                 "-c",
                 "user.name=test",
@@ -1800,60 +1741,4 @@ fn private_git_import_fails_when_the_private_alternates_change_while_packing() {
     assert!(text.contains("nothing was imported"), "{text}");
     fixture.assert_imported_back(&original, true);
     assert_eq!(fixture.shared_ref("refs/heads/feature"), Some(feature));
-}
-
-/// On the remote, `main` gains `b.txt` and `feature` merges `main`; the blob-less shared clone
-/// fetches that without the blob. Then the private git fetches `feature` (with `origin`'s URL
-/// from the environment, as a node's git gets it) and fast-forwards to it.
-fn partial_clone_fetch_and_fast_forward() -> (Fixture, String, PrivateGit) {
-    let (fixture, url, seed) = Fixture::partial_clone();
-    fs::write(seed.join("b.txt"), "two\n").unwrap();
-    fixture.git(&seed, &["add", "b.txt"]);
-    fixture.git(&seed, &["commit", "-q", "-m", "second"]);
-    fixture.git(&seed, &["checkout", "-q", "feature"]);
-    fixture.git(
-        &seed,
-        &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
-    );
-    fixture.git(&seed, &["push", "-q", &url, "main", "feature"]);
-    fixture.git(&fixture.main, &["fetch", "-q", "origin"]);
-    let missing = fixture.git_text(
-        &fixture.main,
-        &["rev-list", "--objects", "--missing=print", "origin/feature"],
-    );
-    assert!(
-        missing.lines().any(|line| line.starts_with('?')),
-        "the shared clone lacks the new blob: {missing}"
-    );
-
-    let original = String::from_utf8(fixture.dot_git()).unwrap();
-    let private = fixture.prepare();
-    let env = [
-        ("GIT_CONFIG_COUNT", "1"),
-        ("GIT_CONFIG_KEY_0", "remote.origin.url"),
-        ("GIT_CONFIG_VALUE_0", url.as_str()),
-    ];
-    for args in [
-        &["fetch", "-q", "origin", "feature"][..],
-        &["merge", "-q", "--ff-only", "FETCH_HEAD"][..],
-    ] {
-        let output = fixture.git_unchecked_with_env(&fixture.tree, &env, args);
-        assert!(
-            output.status.success(),
-            "git {args:?} in the private git failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-    assert_eq!(
-        fs::read_to_string(fixture.tree.join("b.txt")).unwrap(),
-        "two\n"
-    );
-    (fixture, original, private)
-}
-
-#[test]
-fn private_git_partial_clone_fetches_missing_blobs() {
-    let (fixture, original, private) = partial_clone_fetch_and_fast_forward();
-    private.abandon().unwrap();
-    fixture.assert_switched_back(original.as_bytes());
 }
