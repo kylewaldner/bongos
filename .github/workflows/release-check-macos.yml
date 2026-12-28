@@ -47,6 +47,9 @@ on:
       index_tag:
         description: "Release tag of the code search index (not used by this job; checked with the others)"
         default: colgrep-index
+      for_release:
+        description: "'true' when the release check starts this run for the commit it may publish (never replaced by a push)"
+        default: ''
 
 run-name: release check macos ${{ inputs.sha || github.sha }}
 
@@ -54,9 +57,11 @@ permissions:
   contents: read
 
 # One run at a time, never cancelled; without queue: max a newer pending run replaces an older pending one, so the
-# check moves to the newest main. Its own group: it never waits for the Linux release check, nor that one for it.
+# check moves to the newest main. Its own group: it never waits for the Linux release check, nor that one for it. A run
+# the release check starts for the commit it may publish (for_release) has a group of its own commit, so no newer push
+# replaces it while the release check's macos-gate job waits for its row.
 concurrency:
-  group: release-check-macos-${{ github.ref }}-${{ inputs.state_prefix || 'production' }}
+  group: release-check-macos-${{ github.ref }}-${{ inputs.state_prefix || 'production' }}${{ inputs.for_release == 'true' && format('-release-{0}', inputs.sha) || '' }}
   cancel-in-progress: false
 
 env:
@@ -263,11 +268,13 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+      # A run with no verdict starts track-pipeline-issue (not one cancelled on purpose: JOB_STATUS).
       - name: Final step
         if: always() && github.run_attempt == '1'
         env:
           GH_TOKEN: ${{ secrets.COORD_TOKEN }}
           COORD_REPO: ${{ secrets.COORD_REPO }}
+          JOB_STATUS: ${{ job.status }}
         run: |
           set -uo pipefail
           if [ -n "${MACOS_STATE:-}" ] && [ -f "${AUTOPILOT_PRIVATE:-}/autopilot/runner/macos_job.py" ]; then
