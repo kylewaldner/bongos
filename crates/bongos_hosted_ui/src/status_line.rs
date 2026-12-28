@@ -127,7 +127,11 @@ fn show_hint(editor: &mut Editor, cx: &mut Context<Editor>) {
         format!("  {}", hint.as_deref().unwrap_or_default()),
     );
     let stale = [inlay.id];
-    let inlays = if hint.is_some() { vec![inlay] } else { Vec::new() };
+    let inlays = if hint.is_some() {
+        vec![inlay]
+    } else {
+        Vec::new()
+    };
     editor.splice_inlays(&stale, inlays, cx);
 }
 

@@ -171,7 +171,8 @@ async fn the_status_buffer_shows_the_hint_after_the_cursor_line(cx: &mut TestApp
     let move_to = |row: u32, cx: &mut gpui::VisualTestContext| {
         editor.update_in(cx, |editor, window, cx| {
             editor.change_selections(editor::SelectionEffects::no_scroll(), window, cx, |s| {
-                s.select_ranges([multi_buffer::MultiBufferPoint::new(row, 0)..multi_buffer::MultiBufferPoint::new(row, 0)])
+                s.select_ranges([multi_buffer::MultiBufferPoint::new(row, 0)
+                    ..multi_buffer::MultiBufferPoint::new(row, 0)])
             })
         });
         cx.run_until_parked();
@@ -198,5 +199,8 @@ async fn the_status_buffer_shows_the_hint_after_the_cursor_line(cx: &mut TestApp
     );
     assert_eq!(display.matches("enter:").count(), 1, "{display}");
     move_to(0, cx);
-    assert!(!shown(&editor, cx).contains("enter:"), "the hint moved away");
+    assert!(
+        !shown(&editor, cx).contains("enter:"),
+        "the hint moved away"
+    );
 }
