@@ -4699,7 +4699,10 @@ mod person_releases {
 
         let outcome = claim_on(&remote, &request(1, &["t1"])).await;
 
-        assert!(matches!(outcome, ClaimOutcome::Claimed { .. }), "{outcome:?}");
+        assert!(
+            matches!(outcome, ClaimOutcome::Claimed { .. }),
+            "{outcome:?}"
+        );
         let record = task_claim(&remote, "t1").unwrap();
         assert!(record.owned_by(&engine(), &build(1)));
         assert_eq!(record.released, Some(acted("run-9", "the fix landed")));

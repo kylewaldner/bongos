@@ -27,8 +27,8 @@ pub enum Actor {
 }
 
 impl Actor {
-    /// The actor of a process whose environment `var` looks up: a job when the hosted run
-    /// agent variable is set, else a job when the hosted run variables are, else the command
+    /// The actor of a process whose environment `var` looks up: an agent when the agent
+    /// variable is set, else a job when the hosted run variables are, else the command
     /// line.
     pub fn from_vars(var: &dyn Fn(&str) -> Option<String>) -> Self {
         let agent = var(AGENT_VARIABLE)
