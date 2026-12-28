@@ -75,7 +75,7 @@ fn target(keys: &[Option<RowKey>], from: usize, motion: Motion) -> Option<usize>
 
 impl RunnersView {
     /// The line point is on.
-    fn point_line(&self, cx: &mut Context<Self>) -> usize {
+    pub(crate) fn point_line(&self, cx: &mut Context<Self>) -> usize {
         self.editor().update(cx, |editor, cx| {
             let snapshot = editor.display_snapshot(cx);
             editor
@@ -100,7 +100,7 @@ impl RunnersView {
         });
     }
 
-    fn toggle_group(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn toggle_group(&mut self, cx: &mut Context<Self>) {
         let line = self.point_line(cx);
         let model = self.model().clone();
         let task = model
@@ -172,7 +172,7 @@ pub(crate) fn bind(root: Div, cx: &mut Context<RunnersView>) -> Div {
 }
 
 /// Runs `f` when runners are on.
-fn guarded<C: std::ops::DerefMut<Target = App>>(cx: &mut C, f: impl FnOnce(&mut C)) {
+pub(crate) fn guarded<C: std::ops::DerefMut<Target = App>>(cx: &mut C, f: impl FnOnce(&mut C)) {
     if RunnersSettings::enabled(cx) {
         f(cx);
     }

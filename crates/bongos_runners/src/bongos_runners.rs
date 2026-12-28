@@ -7,12 +7,15 @@ mod buffers;
 mod clock;
 mod model;
 mod navigation;
+mod row_actions;
 mod runners_settings;
 mod source;
 mod view;
 
 #[cfg(test)]
 mod navigation_tests;
+#[cfg(test)]
+mod row_actions_tests;
 #[cfg(test)]
 mod view_tests;
 
@@ -22,6 +25,10 @@ pub use model::{DEFAULT_WIDTH, RunnersModel};
 pub use navigation::{
     Bury, CycleGroups, FirstRow, FollowNow, LastRow, NextGroup, NextRow, PreviousGroup,
     PreviousRow, ScrollBack, ScrollForward, ToggleGroup, ZoomIn, ZoomOut,
+};
+pub use row_actions::{
+    CancelRun, JumpToTask, LOG_ON_GITHUB, NO_HOSTED_RUN, NO_RUN_AT_POINT, NO_TASK_AT_POINT,
+    OpenInBrowser, OpenRun, Refresh,
 };
 pub use runners_settings::RunnersSettings;
 pub use source::{RunnersSource, StoreRunners, set_source_resolver};
@@ -65,6 +72,7 @@ actions!(
 pub fn action_types() -> Vec<TypeId> {
     let mut types = vec![TypeId::of::<Show>()];
     types.extend(navigation_types());
+    types.extend(row_action_types());
     #[cfg(debug_assertions)]
     types.push(TypeId::of::<Dump>());
     types
@@ -89,10 +97,21 @@ fn navigation_types() -> Vec<TypeId> {
     ]
 }
 
+fn row_action_types() -> Vec<TypeId> {
+    vec![
+        TypeId::of::<OpenRun>(),
+        TypeId::of::<JumpToTask>(),
+        TypeId::of::<OpenInBrowser>(),
+        TypeId::of::<CancelRun>(),
+        TypeId::of::<Refresh>(),
+    ]
+}
+
 /// Registers `runners-mode`, the prefix argument meaning of `runners: show` and its handler in
-/// every workspace.
+/// every workspace, and the run-at-point and task-at-point providers of the row actions.
 pub fn init(cx: &mut App) {
     register_mode(cx);
+    row_actions::init(cx);
     prefix_arg::declare(cx, Show::name_for_type(), Meaning::Reads);
     #[cfg(debug_assertions)]
     prefix_arg::declare(cx, Dump::name_for_type(), Meaning::Ignored);
@@ -111,6 +130,11 @@ pub fn init(cx: &mut App) {
         ScrollForward::name_for_type(),
         FollowNow::name_for_type(),
         Bury::name_for_type(),
+        OpenRun::name_for_type(),
+        JumpToTask::name_for_type(),
+        OpenInBrowser::name_for_type(),
+        CancelRun::name_for_type(),
+        Refresh::name_for_type(),
     ] {
         prefix_arg::declare(cx, name, Meaning::Ignored);
     }

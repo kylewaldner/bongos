@@ -380,6 +380,7 @@ impl Render for RunnersView {
             .size_full()
             .child(self.editor.clone());
         let root = crate::navigation::bind(root, cx);
+        let root = crate::row_actions::bind(root, cx);
         #[cfg(debug_assertions)]
         let root = root.on_action(cx.listener(|this, _: &Dump, _, cx| this.dump(cx)));
         root

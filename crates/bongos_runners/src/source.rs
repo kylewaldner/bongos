@@ -8,6 +8,7 @@ use anyhow::{Context as _, Result};
 use bongos_lanes::{HOSTED_PLACE, LanesStatus};
 use bongos_lanes_model::{DryRun, LaneState, TaskId, WaitReason};
 use bongos_lanes_ui::{LanesSource, StoreLanes};
+use bongos_project_repo::ProjectRepo;
 use bongos_runners_model::{
     Header, Inputs, JobFact, LaneFact, LaneStateFact, OutcomeFact, ProjectTable, ProjectValue,
     RunState, RunStatusFact, RunSystem,
@@ -31,6 +32,11 @@ pub trait RunnersSource {
         let engine = cx.try_global::<bongos_workflow::WorkflowEngine>()?;
         engine.lifecycle().status(run)
     }
+
+    /// The project's repository, which the hosted commands act on; `None` when it has none here.
+    fn repo(&self) -> Option<ProjectRepo> {
+        None
+    }
 }
 
 /// The records of a project open in this process: its store's lanes and ledger.
@@ -49,6 +55,10 @@ impl RunnersSource for StoreRunners {
             .state()
             .context("the project's state is not open")?
             .read(|read| bongos_unattended::ledger::jobs_in(read, Some(since)))
+    }
+
+    fn repo(&self) -> Option<ProjectRepo> {
+        Some(self.lanes.repo.clone())
     }
 }
 
