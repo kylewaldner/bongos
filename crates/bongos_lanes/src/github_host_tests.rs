@@ -1282,7 +1282,9 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
     )
     .unwrap();
 
-    cx.update(|cx| publish_hosted_view(hosted_view(&report, &[], &settings, &kinds, false), cx));
+    cx.update(|cx| {
+        publish_hosted_view("p", hosted_view(&report, &[], &settings, &kinds, false), cx)
+    });
 
     cx.update(|cx| {
         use crate::dry_run::{HostedWait, HostedWaits};
@@ -1293,10 +1295,10 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
             cap,
         };
         assert_eq!(
-            HostedCapUsage::get(cx),
+            HostedCapUsage::get("p", cx),
             vec![usage("total", 1, 4), usage("build", 1, 1)]
         );
-        let waits = HostedWaits::get(cx);
+        let waits = HostedWaits::get("p", cx);
         assert!(waits.contains(&HostedWait::CapFull {
             name: "build".into()
         }));
@@ -1304,9 +1306,9 @@ fn a_hosted_pass_sets_the_views_of_the_hosted_lanes(cx: &mut TestAppContext) {
         assert!(waits.contains(&HostedWait::RemoteClaim {
             engine: "hosted-build-1".into()
         }));
-        let held = cx.global::<crate::remote_claims::HeldTasks>();
-        assert_eq!(held.0.len(), 1);
-        assert_eq!(held.0[0].0, "t1");
+        let held = crate::remote_claims::HeldTasks::get("p", cx);
+        assert_eq!(held.len(), 1);
+        assert_eq!(held[0].0, "t1");
         let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
         assert_eq!(
             infos.0.get("77"),
@@ -1511,7 +1513,7 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
         Provenance::Remote { at: read_at },
     );
 
-    cx.update(|cx| publish_hosted_view(view, cx));
+    cx.update(|cx| publish_hosted_view("p", view, cx));
 
     cx.update(|cx| {
         use crate::lanes_rows::{CapUsage, HostedCapUsage, HostedReadProvenance};
@@ -1522,10 +1524,10 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
         };
         // The caps line, the worked-on marks and the Runs panel's link, as a pass sets them.
         assert_eq!(
-            HostedCapUsage::get(cx),
+            HostedCapUsage::get("p", cx),
             vec![usage("total", 1, 4), usage("build", 1, 2)]
         );
-        let held = cx.global::<crate::remote_claims::HeldTasks>().0.clone();
+        let held = crate::remote_claims::HeldTasks::get("p", cx);
         assert_eq!(held.len(), 1);
         assert_eq!(held[0].0, "t1");
         let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
@@ -1537,7 +1539,7 @@ fn a_desktop_read_sets_the_views_and_the_hosted_rows_carry_run_and_age(cx: &mut 
             ))
         );
         assert_eq!(infos.0.get("70"), None, "a completed run has no live link");
-        let provenance = HostedReadProvenance::get(cx);
+        let provenance = HostedReadProvenance::get("p", cx);
         assert_eq!(provenance, Provenance::Remote { at: read_at });
 
         let lane = |index, task: &str| LaneStatus {
@@ -1941,10 +1943,10 @@ fn a_desktop_read_carries_the_lane_progress_and_the_branch_links(cx: &mut TestAp
         "the fan record is read: {:?}",
         view.caps
     );
-    cx.update(|cx| publish_hosted_view(view, cx));
+    cx.update(|cx| publish_hosted_view("p", view, cx));
 
     cx.update(|cx| {
-        let lanes = crate::remote_claims::HostedLaneProgress::get(cx);
+        let lanes = crate::remote_claims::HostedLaneProgress::get("p", cx);
         assert_eq!(lanes.len(), 1);
         assert_eq!(lanes[0].0, LaneId::new("build", 1));
         assert_eq!(lanes[0].1.fans[0].indexes.len(), 2);
@@ -6140,4 +6142,106 @@ mod warm_setup_reaches_the_plan {
         assert!(!warm.contains(WARM_INSTALL_STEP), "{warm}");
         assert!(!warm.contains("Warm install"), "{warm}");
     }
+}
+
+fn view_of(
+    task: &str,
+    run: &str,
+    cap: u32,
+    lane: &str,
+    at: Option<u64>,
+) -> crate::github_host::HostedView {
+    crate::github_host::HostedView {
+        caps: vec![crate::lanes_rows::CapUsage {
+            name: "total".into(),
+            live: 1,
+            cap,
+        }],
+        held: vec![(task.into(), crate::remote_claims::TaskClaim::default())],
+        runs: [(
+            run.to_string(),
+            (
+                "github".to_string(),
+                Some(format!("https://example.invalid/runs/{run}")),
+            ),
+        )]
+        .into(),
+        progress: vec![(
+            bongos_lanes_model::LaneId::new(lane, 1),
+            bongos_lanes_model::Progress::default(),
+        )],
+        provenance: at.map(|at| bongos_project_repo_model::authority::Provenance::Remote { at }),
+        ..crate::github_host::HostedView::default()
+    }
+}
+
+#[gpui::test]
+fn two_projects_published_in_turn_each_read_their_own_view(cx: &mut TestAppContext) {
+    use crate::lanes_rows::{HostedCapUsage, HostedReadProvenance};
+    use crate::remote_claims::{HeldTasks, HostedLaneProgress};
+    cx.update(|cx| {
+        crate::github_host::publish_hosted_view(
+            "a",
+            view_of("a-task", "1", 4, "build", Some(5)),
+            cx,
+        );
+        crate::github_host::publish_hosted_view("b", view_of("b-task", "2", 8, "fix", None), cx);
+
+        assert_eq!(HostedCapUsage::get("a", cx)[0].cap, 4);
+        assert_eq!(HostedCapUsage::get("b", cx)[0].cap, 8);
+        assert_eq!(
+            HostedReadProvenance::get("a", cx),
+            bongos_project_repo_model::authority::Provenance::Remote { at: 5 }
+        );
+        assert_eq!(
+            HostedReadProvenance::get("b", cx),
+            bongos_project_repo_model::authority::Provenance::Live
+        );
+        assert_eq!(HeldTasks::get("a", cx)[0].0, "a-task");
+        assert_eq!(HeldTasks::get("b", cx)[0].0, "b-task");
+        assert_eq!(
+            HostedLaneProgress::get("a", cx)[0].0,
+            bongos_lanes_model::LaneId::new("build", 1)
+        );
+        assert_eq!(
+            HostedLaneProgress::get("b", cx)[0].0,
+            bongos_lanes_model::LaneId::new("fix", 1)
+        );
+        let all: Vec<String> = HeldTasks::held_all(cx)
+            .into_iter()
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(all, ["a-task", "b-task"]);
+
+        // The Runs panel lists both projects' runs.
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert!(infos.0.contains_key("1") && infos.0.contains_key("2"));
+
+        // One publish replaces one project's entry only.
+        crate::github_host::publish_hosted_view("a", crate::github_host::HostedView::default(), cx);
+        assert!(HostedCapUsage::get("a", cx).is_empty());
+        assert_eq!(HostedCapUsage::get("b", cx)[0].cap, 8);
+        let infos = cx.global::<bongos_workflow::runs_panel::HostedRunInfos>();
+        assert!(!infos.0.contains_key("1") && infos.0.contains_key("2"));
+    });
+}
+
+#[gpui::test]
+fn a_project_never_published_reads_empty_and_live(cx: &mut TestAppContext) {
+    use crate::lanes_rows::{HostedCapUsage, HostedReadProvenance};
+    cx.update(|cx| {
+        assert!(HostedCapUsage::get("none", cx).is_empty());
+        assert_eq!(
+            HostedReadProvenance::get("none", cx),
+            bongos_project_repo_model::authority::Provenance::Live
+        );
+        crate::github_host::publish_hosted_view("a", view_of("t", "1", 4, "build", Some(5)), cx);
+        assert!(HostedCapUsage::get("none", cx).is_empty());
+        assert_eq!(
+            HostedReadProvenance::get("none", cx),
+            bongos_project_repo_model::authority::Provenance::Live
+        );
+        assert!(crate::remote_claims::HeldTasks::get("none", cx).is_empty());
+        assert!(crate::dry_run::HostedWaits::get("none", cx).is_empty());
+    });
 }

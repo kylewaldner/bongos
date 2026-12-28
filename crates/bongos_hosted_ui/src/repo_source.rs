@@ -2,7 +2,9 @@
 //! uses it on a background thread. It is the thin, untested layer: every choice of what to show
 //! is in [`crate::source`] and [`crate::render`].
 
-use bongos_forge::{Forge as _, GhForge};
+use std::sync::Arc;
+
+use bongos_forge::Forge;
 use bongos_hosted::dispatch::{
     PASS_RECORD, PassRecord, TIMER_WORKFLOW, VERIFY_RECORD, VerifyRecord,
 };
@@ -32,11 +34,16 @@ pub struct RepoSource {
     /// `github_lanes.job_budget`, `github_lanes.warm_setup` and `github_lanes.cache_limits`,
     /// read once by the caller.
     settings: PlanSettings,
+    forge: Arc<dyn Forge>,
 }
 
 impl RepoSource {
-    pub fn new(repo: ProjectRepo, settings: PlanSettings) -> Self {
-        Self { repo, settings }
+    pub fn new(repo: ProjectRepo, settings: PlanSettings, forge: Arc<dyn Forge>) -> Self {
+        Self {
+            repo,
+            settings,
+            forge,
+        }
     }
 
     fn provenance(&self) -> Provenance {
@@ -54,7 +61,7 @@ impl HostedSource for RepoSource {
     fn requirements(&self) -> Result<RequirementsData, String> {
         let loaded = smol::block_on(load(&self.repo, true, self.settings))
             .map_err(|error| format!("{error:#}"))?;
-        let list = requirements_list(&loaded, &GhForge::new());
+        let list = requirements_list(&loaded, &*self.forge);
         Ok(RequirementsData {
             list,
             provenance: self.provenance(),
@@ -119,7 +126,7 @@ impl HostedSource for RepoSource {
             .collect();
         workflows.push(TIMER_WORKFLOW.to_string());
         drop(loaded);
-        let forge = GhForge::new();
+        let forge = &self.forge;
         let call = actions_call();
         let runs = workflows
             .into_iter()

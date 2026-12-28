@@ -330,6 +330,12 @@ Each cell reads `Linux / macOS`. Every command is also in the command palette an
 | `roll::Apply` (`f shift-s shift-u`) | `ctrl-c f shift-s shift-u` / `ctrl-c f shift-s shift-u` | `ctrl-k b f shift-s shift-u`, `space f shift-s shift-u` / `cmd-k b f shift-s shift-u`, `space f shift-s shift-u` | `ctrl-k b f shift-s shift-u` / `cmd-k b f shift-s shift-u` |
 | `roll::MarkSafe` (`f shift-s shift-m`) | `ctrl-c f shift-s shift-m` / `ctrl-c f shift-s shift-m` | `ctrl-k b f shift-s shift-m`, `space f shift-s shift-m` / `cmd-k b f shift-s shift-m`, `space f shift-s shift-m` | `ctrl-k b f shift-s shift-m` / `cmd-k b f shift-s shift-m` |
 
+## runners
+
+| Command | Emacs | Vim | VS Code |
+| --- | --- | --- | --- |
+| `runners::Show` (`f shift-a`) | `ctrl-c f shift-a` / `ctrl-c f shift-a` | `ctrl-k b f shift-a`, `space f shift-a` / `cmd-k b f shift-a`, `space f shift-a` | `ctrl-k b f shift-a` / `cmd-k b f shift-a` |
+
 ## scratch
 
 | Command | Emacs | Vim | VS Code |

@@ -483,6 +483,8 @@
       "ctrl-c f G c": "github::CancelRun",
       "ctrl-c f G l": "github::ReleaseTask",
       "ctrl-c f G p": "github::ClearPause",
+      // Active runners chart (C-c f A): `C-c r` is review's, so the chart sits under `C-c f`.
+      "ctrl-c f A": "runners::Show",
       // Rich markdown (C-c M): the commands act on the active markdown editor.
       "ctrl-c M v": "markdown::ToggleLiveView", // toggle the live view
       "ctrl-c M i": "markdown::InsertBlock", // insert a block

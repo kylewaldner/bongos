@@ -16,7 +16,7 @@ use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
 use crate::render::REFUSAL_TITLE;
-use crate::repo_source::RepoSource;
+use crate::seam::Seam;
 use crate::source::{Command, produce_with_view};
 
 /// The actions, in the `github` namespace.
@@ -291,37 +291,75 @@ fn run(
         show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
         return;
     };
-    let repo = project.repo().clone();
+    run_for(command, project.repo().clone(), true, workspace, window, cx);
+}
+
+/// `github: sync` for `repo`, whichever other projects are open: reads only that repository.
+pub fn sync_for(
+    repo: ProjectRepo,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    run_for(Command::Sync, repo, true, workspace, window, cx);
+}
+
+/// `github: sync` for `repo` that publishes the hosted view and opens no buffer, so the view
+/// that asked for it stays on screen.
+pub fn refresh_for(
+    repo: ProjectRepo,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    run_for(Command::Sync, repo, false, workspace, window, cx);
+}
+
+fn run_for(
+    command: Command,
+    repo: ProjectRepo,
+    open_buffer: bool,
+    _workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let project_id = repo.location().id.clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let (buffer, view) = cx
             .background_spawn(async move {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs());
-                produce_with_view(command, &RepoSource::new(repo, settings), now)
+                let source = (seam.source)(repo, settings, seam.forge.clone());
+                produce_with_view(command, &*source, now)
             })
             .await;
         workspace
             .update_in(cx, |workspace, window, cx| {
                 match view {
-                    Some(Ok(view)) => bongos_lanes::github_host::publish_hosted_view(view, cx),
+                    Some(Ok(view)) => {
+                        bongos_lanes::github_host::publish_hosted_view(&project_id, view, cx)
+                    }
                     Some(Err(error)) => {
                         show_toast(workspace, &format!("the hosted lanes: {error}"), cx)
                     }
                     None => {}
                 }
-                if command == Command::Status {
-                    open_text_buffer_with(
-                        buffer.title,
-                        buffer.text,
-                        crate::status_line::attach,
-                        workspace,
-                        window,
-                        cx,
-                    )
-                } else {
-                    open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
+                if open_buffer {
+                    if command == Command::Status {
+                        open_text_buffer_with(
+                            buffer.title,
+                            buffer.text,
+                            crate::status_line::attach,
+                            workspace,
+                            window,
+                            cx,
+                        )
+                    } else {
+                        open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
+                    }
                 }
             })
             .ok();
@@ -341,10 +379,12 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
     };
     let repo = project.repo().clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let for_proposal = repo.clone();
+        let reader = seam.proposal.clone();
         let proposal = cx
-            .background_spawn(async move { crate::set_up::proposal_for(&for_proposal, settings) })
+            .background_spawn(async move { reader(&for_proposal, settings) })
             .await;
         let proposal = match proposal {
             Ok(proposal) => proposal,
@@ -369,8 +409,11 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
             }
         };
         let for_detail = proposal.clone();
+        let forge = seam.forge.clone();
         let detail = cx
-            .background_spawn(async move { crate::set_up::confirmation_detail(&for_detail) })
+            .background_spawn(
+                async move { crate::set_up::confirmation_detail(&for_detail, &*forge) },
+            )
             .await;
         let answer = workspace.update_in(cx, |_, window, cx| {
             window.prompt(
@@ -386,10 +429,11 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
             return;
         }
         let for_apply = proposal.clone();
+        let forge = seam.forge.clone();
         let text = cx
             .background_spawn(async move {
                 crate::set_up::report_text(
-                    &crate::set_up::apply_confirmed(&for_apply),
+                    &crate::set_up::apply_confirmed(&for_apply, &*forge),
                     &crate::set_up::scrub_for(&for_apply),
                 )
             })
@@ -410,9 +454,11 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         let times = cx
             .update(|_, cx| crate::set_up::verify_times(cx))
             .unwrap_or_default();
-        let text =
-            smol::unblock(move || crate::set_up::verify_after_set_up(&proposal, &repo, &times))
-                .await;
+        let forge = seam.forge.clone();
+        let text = smol::unblock(move || {
+            crate::set_up::verify_after_set_up(&proposal, &repo, &times, &*forge)
+        })
+        .await;
         workspace
             .update_in(cx, |workspace, window, cx| {
                 open_text_buffer(
@@ -640,11 +686,23 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
         return;
     };
-    let repo = project.repo().clone();
-    let settings = bongos_lanes::github_host::plan_settings(cx);
     // The run selected in the Runs view, when the view shows one.
     let selected = workspace::buffers::surface::<bongos_workflow_ui::RunsPanel>(workspace, cx)
         .and_then(|panel| panel.read(cx).selected(cx));
+    cancel_run_for(project.repo().clone(), selected, workspace, window, cx);
+}
+
+/// `github: cancel run` for `repo`. A live run `selected` skips the pick; the confirmation is
+/// asked as ever.
+pub fn cancel_run_for(
+    repo: ProjectRepo,
+    selected: Option<String>,
+    _workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
             workspace
@@ -660,8 +718,11 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
                 .ok();
         };
         let for_live = repo.clone();
+        let for_seam = seam.clone();
         let read = cx
-            .background_spawn(async move { crate::cancel::read_live(&for_live, settings) })
+            .background_spawn(
+                async move { crate::cancel::read_live(&for_live, settings, &for_seam) },
+            )
             .await;
         let read = match read {
             Ok(read) => read,
@@ -701,8 +762,9 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
             }
         };
         let for_target = repo.clone();
+        let read_target = seam.target.clone();
         let target = cx
-            .background_spawn(async move { crate::cancel::read_target(&for_target, &read, &run) })
+            .background_spawn(async move { read_target(&for_target, &read, &run) })
             .await;
         let target = match target {
             Ok(target) => target,
@@ -774,10 +836,11 @@ fn cancel_run(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<W
         if answer.await != Ok(0) {
             return;
         }
+        let forge = seam.forge.clone();
         let line = cx
             .background_spawn(async move {
                 crate::cancel::cancel_through_forge(
-                    &bongos_forge::GhForge::new(),
+                    &*forge,
                     &target.call,
                     &target.host,
                     target.run_id,

@@ -1058,7 +1058,7 @@ pub fn project_view_of(item: &dyn ItemHandle, cx: &App) -> Option<Entity<Project
 
 pub(crate) fn register(workspace: &mut Workspace) {
     workspace.register_action(|workspace, _: &project::View, window, cx| {
-        let Some(slug) = crate::code::resolve_project(workspace, window, cx) else {
+        let Some(slug) = crate::code::current_project(workspace, window, cx) else {
             crate::list::open_picker(workspace, window, cx);
             return;
         };

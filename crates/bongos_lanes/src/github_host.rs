@@ -4757,6 +4757,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
         let alert_plan = loaded.plan.clone();
         let alert_origin = loaded.options.project_repository.clone();
         let alert_project = project.clone();
+        let publish_project = project.clone();
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
             let mut options = options;
@@ -4843,7 +4844,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
             log::info!("github dispatch: {written} pull request result(s) written");
         }
         let view = hosted_view(&report, &warm_runs, &view_settings, &view_kinds, budget);
-        cx.update(|cx| publish_hosted_view(view, cx));
+        cx.update(|cx| publish_hosted_view(&publish_project, view, cx));
         let fix_lines = std::mem::take(
             &mut *fix_lines
                 .lock()
@@ -5557,17 +5558,60 @@ pub(crate) fn branch_retries(
         .collect()
 }
 
-/// Sets the globals the Lanes view, the dry run, the worked-on section and the Runs panel read.
-pub fn publish_hosted_view(view: HostedView, cx: &mut App) {
-    crate::lanes_rows::HostedReadProvenance::set(view.provenance.unwrap_or(Provenance::Live), cx);
-    crate::lanes_rows::HostedCapUsage::set(view.caps, cx);
-    crate::dry_run::HostedWaits::set(view.waits, cx);
-    crate::remote_claims::HeldTasks::set(view.held, cx);
-    crate::lanes_rows::HostedHalted::set(view.halted, cx);
-    bongos_workflow::runs_panel::HostedBranchLinks::set(branch_links(&view.progress), cx);
-    bongos_workflow::runs_panel::HostedBranchRetries::set(branch_retries(&view.progress), cx);
-    crate::remote_claims::HostedLaneProgress::set(view.progress, cx);
-    bongos_workflow::runs_panel::HostedRunInfos::set(view.runs, cx);
+/// The hosted view of each project, by project id: what the Lanes view, the dry run and the
+/// worked-on section read for a project. Set by [`publish_hosted_view`].
+#[derive(Default, Clone)]
+pub struct HostedViews(pub BTreeMap<String, HostedView>);
+
+impl gpui::Global for HostedViews {}
+
+impl HostedViews {
+    /// The view last published for `project`; `None` when it never was.
+    pub fn of<'a>(project: &str, cx: &'a App) -> Option<&'a HostedView> {
+        cx.try_global::<Self>()?.0.get(project)
+    }
+}
+
+impl HostedView {
+    /// The live jobs per cap.
+    pub fn caps(&self) -> &[crate::lanes_rows::CapUsage] {
+        &self.caps
+    }
+
+    /// Where the records were read; live when the view does not say.
+    pub fn read_provenance(&self) -> Provenance {
+        self.provenance.unwrap_or(Provenance::Live)
+    }
+
+    /// The held tasks, each with the claim on its ref.
+    pub fn held(&self) -> &[(String, crate::remote_claims::TaskClaim)] {
+        &self.held
+    }
+
+    /// The progress of the lanes, by lane.
+    pub fn progress(&self) -> &[(bongos_lanes_model::LaneId, Progress)] {
+        &self.progress
+    }
+}
+
+/// Replaces `project`'s hosted view in one update. The Runs panel's globals hold the union over
+/// every project's view.
+pub fn publish_hosted_view(project: &str, view: HostedView, cx: &mut App) {
+    crate::lanes_rows::HostedHalted::set(view.halted.clone(), cx);
+    let mut views = cx.try_global::<HostedViews>().cloned().unwrap_or_default();
+    views.0.insert(project.to_string(), view);
+    let mut infos = BTreeMap::new();
+    let mut links = BTreeMap::new();
+    let mut retries = BTreeMap::new();
+    for view in views.0.values() {
+        infos.extend(view.runs.clone());
+        links.extend(branch_links(&view.progress));
+        retries.extend(branch_retries(&view.progress));
+    }
+    bongos_workflow::runs_panel::HostedBranchLinks::set(links, cx);
+    bongos_workflow::runs_panel::HostedBranchRetries::set(retries, cx);
+    bongos_workflow::runs_panel::HostedRunInfos::set(infos, cx);
+    cx.set_global(views);
 }
 
 /// How long the verify job waits for the agent's health to be read.

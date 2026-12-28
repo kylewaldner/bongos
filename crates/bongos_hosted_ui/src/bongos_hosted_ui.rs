@@ -26,6 +26,7 @@ pub mod regenerate;
 pub mod release;
 pub mod render;
 pub mod repo_source;
+pub mod seam;
 pub mod set_up;
 pub mod source;
 pub mod status_line;
