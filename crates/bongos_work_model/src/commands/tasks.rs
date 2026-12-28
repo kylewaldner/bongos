@@ -605,6 +605,22 @@ pub fn record_branch(tree: &WorkTree, ctx: &Context, id: &str, started: StartedB
     })
 }
 
+/// The parent of a worked-ahead task landed: the task is based on `base` (the default branch, or
+/// its group's) and works ahead of nothing. A task that already works ahead of nothing is left as
+/// it is, so a landing that stopped half way is made again.
+pub fn work_ahead_landed(tree: &WorkTree, ctx: &Context, id: &str, base: &str) -> Outcome {
+    edit_task(tree, ctx, id, |_place, file| {
+        let Some(parent) = file.work_ahead_parent.take() else {
+            return Ok(("parent already landed", None));
+        };
+        file.base = Some(base.to_string());
+        Ok((
+            "parent landed",
+            Some(format!("{parent} is Done; now based on {base}")),
+        ))
+    })
+}
+
 /// `task: start`: record the worktree just created for an open leaf and mark its current todo
 /// started. Refused when the task already records a worktree, so a second one is never written
 /// over the first.

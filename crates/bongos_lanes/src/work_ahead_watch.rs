@@ -80,7 +80,7 @@ use gpui::{App, AppContext as _, AsyncApp, Subscription, Task};
 
 use crate::dispatch_job::append_history;
 use crate::dispatcher::LanesParts;
-use crate::store::{put_work_ahead, read_work_ahead, read_work_ahead_in};
+use crate::store::{delete_work_ahead, put_work_ahead, read_work_ahead, read_work_ahead_in};
 
 /// A commit id.
 pub(crate) type Sha = String;
@@ -205,6 +205,17 @@ pub(crate) trait ChildPlaces {
     /// review that ran is reopened with `reason` in its history. Never called for a merge that
     /// left the tree as it was.
     fn rerun_after_merge(&self, _child: &TaskId, _reason: &str, _cx: &mut App) {}
+    /// Once the parent of `record` is Done: the place of the child's last forward merge, whose
+    /// `parent` is the branch the parent landed on (the default branch, or the group branch of a
+    /// group leaf). `None` while the parent is not Done.
+    fn landing_place(&self, _record: &WorkAheadRecord, _cx: &App) -> Option<Place> {
+        None
+    }
+    /// The child holds the branch its parent landed on: the child is now based on `base`, its open
+    /// pull request is retargeted to it and it works ahead of nothing. Made again after an error.
+    fn land(&self, _child: &TaskId, _base: &str, _cx: &mut App) -> Result<(), String> {
+        Ok(())
+    }
     /// How the parent of `record` changed since the child started, as the task graph and the run
     /// state show it: halted (its owner or its run), cancelled, or split into subtasks. A rewrite
     /// of its branch is found by the watcher itself. `None` when it did not change.
@@ -243,6 +254,9 @@ struct WatchState {
     halted: BTreeSet<HaltKey>,
     /// The halts that failed and were recorded, so a retry records the failure once.
     halt_failures: BTreeSet<HaltKey>,
+    /// The children whose parent landing was seen: woken once, and again only after a failed
+    /// landing.
+    landing_seen: BTreeSet<TaskId>,
     /// The children whose parent changed while a run was live on them and whose pause failed:
     /// the pause is tried again at every evaluation while the record is ParentChanged and a run
     /// is live. Kept in memory only.
@@ -338,6 +352,7 @@ impl WorkAheadWatch {
             state.subscription = None;
             state.seen.clear();
             state.resolving.clear();
+            state.landing_seen.clear();
             state.pausing.clear();
             return;
         }
@@ -380,8 +395,21 @@ impl WorkAheadWatch {
                 )
             })
             .collect();
+        let landing: BTreeSet<TaskId> = records
+            .values()
+            .filter(|record| self.places.landing_place(record, cx).is_some())
+            .map(|record| record.child.clone())
+            .collect();
+        let landing_due = {
+            let mut state = self.state.borrow_mut();
+            let due = landing
+                .iter()
+                .any(|child| !state.landing_seen.contains(child));
+            state.landing_seen = landing;
+            due
+        };
         let changed = self.state.borrow().seen != seen;
-        if changed {
+        if changed || landing_due {
             self.state.borrow_mut().seen = seen;
             self.wake(cx).detach();
         }
@@ -489,7 +517,7 @@ impl WorkAheadWatch {
 
     async fn evaluate_once(self: &Rc<Self>, child: &TaskId, cx: &mut AsyncApp) {
         let prepared = cx.update(|cx| self.prepare(child, cx));
-        let Some((input, tip)) = prepared else {
+        let Some((input, tip, landing)) = prepared else {
             return;
         };
         let tip = tip.await.map_err(|error| format!("{error:#}"));
@@ -501,12 +529,58 @@ impl WorkAheadWatch {
             return;
         }
         let git = self.git.clone();
+        let landing_base = input.place.parent.branch.clone();
         let read = input.record.clone();
-        let output = cx
+        let (output, landed) = cx
             .background_executor()
-            .spawn(async move { step(&git, StepInput { tip, ..input }) })
+            .spawn(async move {
+                let check = landing.then(|| {
+                    (
+                        input.record.clone(),
+                        input.place.clone(),
+                        input.phase.clone(),
+                    )
+                });
+                let target = tip.clone();
+                let output = step(&git, StepInput { tip, ..input });
+                let landed = check.is_some_and(|(record, place, phase)| {
+                    holds_landing(&git, &record, &place, &phase, &target, &output)
+                });
+                (output, landed)
+            })
             .await;
-        cx.update(|cx| self.apply(child, &read, output, cx));
+        let base = landed.then_some(landing_base);
+        cx.update(|cx| {
+            // A record changed meanwhile is evaluated again, landing included.
+            if self.apply(child, &read, output, cx)
+                && let Some(base) = base
+            {
+                self.land(child, &base, cx);
+            }
+        });
+    }
+
+    /// The child holds what its parent landed: it is based on `base` now, its pull request
+    /// retargeted, and its record deleted. A failure leaves the record and is made again.
+    fn land(&self, child: &TaskId, base: &str, cx: &mut App) {
+        let landed = self.places.land(child, base, cx).and_then(|()| {
+            let now = rfc3339((self.clock)());
+            self.writer
+                .transact(|tx| {
+                    delete_work_ahead(tx, child)?;
+                    append_history(
+                        tx,
+                        child,
+                        &format!("its parent landed: now based on {base}"),
+                        &now,
+                    )
+                })
+                .map_err(|error| format!("{error:#}"))
+        });
+        if let Err(error) = landed {
+            log::warn!("lanes: landing the work-ahead of {child} on {base}: {error}");
+            self.state.borrow_mut().landing_seen.remove(child);
+        }
     }
 
     /// The input of a step for `child` and the read of its parent's tip; `None` when the record
@@ -515,7 +589,7 @@ impl WorkAheadWatch {
         &self,
         child: &TaskId,
         cx: &mut App,
-    ) -> Option<(StepInput, Task<Result<Option<Sha>>>)> {
+    ) -> Option<(StepInput, Task<Result<Option<Sha>>>, bool)> {
         let record = match self.writer.read(read_work_ahead) {
             Ok(mut records) => records.remove(child)?,
             Err(error) => {
@@ -523,13 +597,20 @@ impl WorkAheadWatch {
                 return None;
             }
         };
-        let Some(place) = self.places.place(&record, cx) else {
+        // Once the parent is Done the last merge is of the branch it landed on.
+        let landing = self.places.landing_place(&record, cx);
+        let is_landing = landing.is_some();
+        let Some(place) = landing.or_else(|| self.places.place(&record, cx)) else {
             log::debug!("lanes: the branches of work-ahead {child} are not known yet");
             return None;
         };
         let phase = self.places.phase(&record, cx);
         let findings = self.places.findings(&record.parent, cx);
-        let parent_change = self.places.parent_change(&record, cx);
+        // A parent that landed (Done) did not change under the child: it is merged, not halted,
+        // cancelled or split.
+        let parent_change = (!is_landing)
+            .then(|| self.places.parent_change(&record, cx))
+            .flatten();
         let tip = self.source.tip(&place.parent, cx);
         let resolving = self.state.borrow().resolving.get(child).cloned();
         let input = StepInput {
@@ -541,8 +622,9 @@ impl WorkAheadWatch {
             findings,
             resolving,
             parent_change,
+            landing: is_landing,
         };
-        Some((input, tip))
+        Some((input, tip, is_landing))
     }
 
     /// Applies what a step decided over `read`, the record as the step read it: the record and
@@ -552,7 +634,14 @@ impl WorkAheadWatch {
     /// and accepted change the step read; otherwise a person (or another writer) changed it
     /// meanwhile, so the step's change of the record is dropped, with its parent change and pause,
     /// and the child is evaluated again. A continue is never undone by an evaluation older than it.
-    fn apply(&self, child: &TaskId, read: &WorkAheadRecord, output: StepOutput, cx: &mut App) {
+    /// Whether the step was applied: `false` when the record was stale.
+    fn apply(
+        &self,
+        child: &TaskId,
+        read: &WorkAheadRecord,
+        output: StepOutput,
+        cx: &mut App,
+    ) -> bool {
         {
             let mut state = self.state.borrow_mut();
             match &output.resolving {
@@ -670,7 +759,7 @@ impl WorkAheadWatch {
                 "lanes: work-ahead {child} changed while it was evaluated; evaluating again"
             );
             self.state.borrow_mut().again.insert(child.clone());
-            return;
+            return false;
         }
         if parent_changed.is_some()
             && let Some(run) = &output.pause
@@ -700,6 +789,7 @@ impl WorkAheadWatch {
         {
             self.tell_next_prompt(&run, &dir, cx);
         }
+        true
     }
 
     /// The parent of `child`'s record, for the history text; `None` when the record is gone.
@@ -722,6 +812,18 @@ impl WorkAheadWatch {
             }
         }
     }
+}
+
+/// The default branch of the checkout `repository`: what `origin/HEAD` names, else `main`.
+fn default_branch(repository: &Path) -> String {
+    std::fs::read_to_string(repository.join(".git/refs/remotes/origin/HEAD"))
+        .ok()
+        .and_then(|text| {
+            text.trim()
+                .strip_prefix("ref: refs/remotes/origin/")
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "main".to_string())
 }
 
 /// The most files a history line names.
@@ -753,6 +855,41 @@ fn watched(records: BTreeMap<TaskId, WorkAheadRecord>) -> BTreeMap<TaskId, WorkA
         .collect()
 }
 
+/// Whether the child holds the tip of the branch its parent landed on after `output`: nothing
+/// waits on the record, and the branch the merge went into (the run's while one runs) has it.
+fn holds_landing(
+    git: &SafeGit,
+    record: &WorkAheadRecord,
+    place: &Place,
+    phase: &RunPhase,
+    tip: &Result<Option<Sha>, String>,
+    output: &StepOutput,
+) -> bool {
+    let Ok(Some(tip)) = tip else {
+        return false;
+    };
+    let pending = match &output.update {
+        Some(update) => &update.pending,
+        None => &record.pending_merge,
+    };
+    let branch = match phase {
+        RunPhase::Starting => return false,
+        RunPhase::Idle => &place.child_branch,
+        RunPhase::Boundary { branch, .. } | RunPhase::MidNode { branch, .. } => branch,
+    };
+    pending.is_none()
+        && output.halt.is_none()
+        && forward_merge::need_blocking(
+            git,
+            &ForwardRequest {
+                repository: &place.repository,
+                child_branch: branch,
+                parent_branch: &place.parent.branch,
+                parent_tip: tip,
+            },
+        ) == Ok(false)
+}
+
 /// What a step of one child reads.
 pub(crate) struct StepInput {
     pub(crate) record: WorkAheadRecord,
@@ -765,6 +902,9 @@ pub(crate) struct StepInput {
     pub(crate) resolving: Option<PathBuf>,
     /// How the parent changed, as [`ChildPlaces::parent_change`] read it.
     pub(crate) parent_change: Option<ParentChange>,
+    /// The parent is Done and `place.parent` is the branch it landed on: its tip need not descend
+    /// from the parent commit the child last held (a squash merge), so it is no rewrite.
+    pub(crate) landing: bool,
 }
 
 /// A change to a work-ahead record.
@@ -831,6 +971,7 @@ pub(crate) fn step(git: &SafeGit, input: StepInput) -> StepOutput {
         findings,
         resolving,
         parent_change,
+        landing,
     } = input;
     let mut out = StepOutput {
         resolving,
@@ -845,7 +986,14 @@ pub(crate) fn step(git: &SafeGit, input: StepInput) -> StepOutput {
         && record
             .accepted
             .is_some_and(|accepted| accepted != ParentChange::Rewritten);
-    if let Some(why) = raised.or_else(|| rewritten(git, &record, &place, &tip)) {
+    let rewrite = || {
+        if landing {
+            None
+        } else {
+            rewritten(git, &record, &place, &tip)
+        }
+    };
+    if let Some(why) = raised.or_else(rewrite) {
         return parent_changed(&record, &phase, why, out);
     }
     let mut pending = record.pending_merge.clone();
@@ -2089,6 +2237,105 @@ impl ChildPlaces for EnginePlaces {
             }
         })
         .detach();
+    }
+
+    fn landing_place(&self, record: &WorkAheadRecord, cx: &App) -> Option<Place> {
+        let tree = bongos_work_engine::WorkStore::global(cx)?
+            .read(cx)
+            .snapshot()?;
+        let parent = tree.task_by_id(&record.parent.0)?;
+        if bongos_work_model::derive::state(parent, &tree) != bongos_work_model::derive::State::Done
+        {
+            return None;
+        }
+        let child_task = tree.task_by_id(&record.child.0)?;
+        let child = child_task.file.clone()?;
+        let name = child
+            .repositories
+            .first()
+            .cloned()
+            .or(child.repository.clone());
+        let repository = self.parts.host.project_repository(name.as_deref(), cx)?;
+        // A leaf of a branch-owning group lands on the group's branch, else on the default branch.
+        let group = <bongos_work_engine::group_settings::TaskGroupsSettings as settings::Settings>::try_get(cx)
+            .is_some_and(|groups| groups.branches)
+            .then(|| bongos_work_model::groups::branch_group_of(child_task, &tree))
+            .flatten()
+            .and_then(|group| group.file.as_ref()?.group_branch.as_ref())
+            .filter(|declared| {
+                declared
+                    .repository
+                    .as_deref()
+                    .is_none_or(|named| Some(named) == name.as_deref())
+            })
+            .map(|declared| declared.name.clone());
+        let branch = group.unwrap_or_else(|| default_branch(&repository));
+        Some(Place {
+            child_branch: child.branch?,
+            parent: ParentRef {
+                task: record.parent.clone(),
+                repository: repository.clone(),
+                branch,
+            },
+            repository,
+        })
+    }
+
+    fn land(&self, child: &TaskId, base: &str, cx: &mut App) -> Result<(), String> {
+        let store = bongos_work_engine::WorkStore::global(cx).ok_or("no work store")?;
+        let pull_request = store
+            .read(cx)
+            .snapshot()
+            .and_then(|tree| tree.task_by_id(&child.0)?.file.clone())
+            .and_then(|file| {
+                let result = file.result?;
+                matches!(
+                    result.state,
+                    Some(
+                        bongos_work_model::ResultState::Open
+                            | bongos_work_model::ResultState::Approved
+                    )
+                )
+                .then_some(result.url)
+                .flatten()
+            })
+            .and_then(|url| bongos_work_engine::worktrees_engine::pull_request(&url));
+        let id = child.0.clone();
+        let target = base.to_string();
+        let ctx = bongos_work_model::commands::Context::new(
+            crate::dispatch_job::HISTORY_BY,
+            bongos_work_model::now(),
+        );
+        let write = store.update(cx, |store, cx| {
+            store.write(
+                ctx,
+                move |tree, ctx| {
+                    bongos_work_model::commands::work_ahead_landed(tree, ctx, &id, &target)
+                },
+                cx,
+            )
+        });
+        let target = base.to_string();
+        cx.background_spawn(async move {
+            if let Err(error) = write.await {
+                log::warn!(
+                    "lanes: recording that the parent of a work-ahead leaf landed: {error:#}"
+                );
+            }
+            if let Some((github, number)) = pull_request
+                && let Some(repo) = bongos_forge::RepoRef::parse(&github)
+            {
+                let forge = bongos_forge::GhForge::new();
+                let options = bongos_forge::CallOptions::default();
+                if let Err(error) =
+                    bongos_forge::Forge::pr_set_base(&forge, &options, &repo, number, &target)
+                {
+                    log::warn!("lanes: retargeting pull request {number} to {target}: {error}");
+                }
+            }
+        })
+        .detach();
+        Ok(())
     }
 
     fn restore_hook(&self, run: &str, _cx: &mut App) {
