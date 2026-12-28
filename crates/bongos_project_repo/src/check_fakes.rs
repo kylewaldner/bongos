@@ -32,6 +32,8 @@ pub(crate) struct FakeCheck {
     pub(crate) gate: Mutex<Option<(oneshot::Sender<()>, oneshot::Receiver<()>)>>,
     /// A file written into the working copy while the first call runs, as a person typing.
     pub(crate) typed: Mutex<Option<PathBuf>>,
+    /// Whether it is a judgment check.
+    pub(crate) judgment: bool,
 }
 
 impl FakeCheck {
@@ -43,7 +45,14 @@ impl FakeCheck {
             seen: Mutex::new(Vec::new()),
             gate: Mutex::new(None),
             typed: Mutex::new(None),
+            judgment: false,
         }
+    }
+
+    /// Makes it a judgment check.
+    pub(crate) fn judging(mut self) -> Self {
+        self.judgment = true;
+        self
     }
 
     /// Answers the next calls with `outcomes`, in order.
@@ -64,6 +73,10 @@ impl LandingCheck for FakeCheck {
 
     fn phase(&self) -> CheckPhase {
         self.phase
+    }
+
+    fn judgment(&self) -> bool {
+        self.judgment
     }
 
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {

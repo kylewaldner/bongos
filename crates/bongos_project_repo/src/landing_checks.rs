@@ -61,6 +61,12 @@ pub trait LandingCheck: Send + Sync + 'static {
         Stamp::tree(input.tree.0.clone())
     }
 
+    /// Whether this is a judgment check (a workflow run by an agent), whose Pass or Fail may
+    /// stand after a rebase over files unrelated to the change.
+    fn judgment(&self) -> bool {
+        false
+    }
+
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome>;
 }
 

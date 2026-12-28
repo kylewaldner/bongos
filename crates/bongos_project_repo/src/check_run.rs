@@ -1,7 +1,10 @@
 //! Running the checks of one change on one tree: the facts are read once, the tree and master
 //! are materialized while a registered check may read them, and every result is stored under
 //! `(change, check, tree, stamp)`. A stored pass or fail with the same tree and stamp is reused;
-//! a result for another tree or stamp is never counted, and a no verdict is always tried again.
+//! a result for another tree or stamp is not counted, and a no verdict is always tried again.
+//! The one exception is a judgment check's pass or fail when `judgment_survives_unrelated` is
+//! on: it stands on a rebased tree whose change is the same patch, when the files master changed
+//! since the master the result read are none of the change's (see [`ProjectRepo::carried_result`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -20,7 +23,7 @@ use crate::declared_checks::{CheckPlan, plan};
 use crate::document_checks::{DocumentWrite, checks as document_checks, read_write};
 use crate::git::{CommitId, Git, TreeId};
 use crate::landing::LandingResult;
-use crate::landing_checks::{CheckInput, CheckRegistry};
+use crate::landing_checks::{CheckInput, CheckRegistry, LandingCheck};
 use crate::pins::PinGuard;
 use crate::record_checks::{RecordAppend, checks as record_checks, read_append, touches_records};
 use crate::state::StateWriter;
@@ -32,6 +35,13 @@ pub struct CheckResult {
     pub tree: String,
     pub stamp: String,
     pub outcome: CheckOutcome,
+    /// The master commit the check read, when it was recorded.
+    pub master: Option<String>,
+    /// The change's patch id against `master`, when it was recorded.
+    pub patch: Option<String>,
+    /// The tree the check actually ran on, when the result was kept from it after a rebase over
+    /// unrelated files.
+    pub ran_on: Option<String>,
 }
 
 /// How a result is stored.
@@ -45,6 +55,12 @@ struct StoredResult {
     text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     output: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    master: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    patch: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    ran_on: Option<String>,
 }
 
 impl CheckResult {
@@ -61,6 +77,9 @@ impl CheckResult {
             outcome: self.outcome.word().to_string(),
             text,
             output,
+            master: self.master.clone(),
+            patch: self.patch.clone(),
+            ran_on: self.ran_on.clone(),
         })
         .context("serializing a check result")
     }
@@ -84,6 +103,9 @@ impl CheckResult {
             tree: stored.tree,
             stamp: stored.stamp,
             outcome,
+            master: stored.master,
+            patch: stored.patch,
+            ran_on: stored.ran_on,
         })
     }
 }
@@ -360,6 +382,9 @@ impl ProjectRepo {
                 tree: run.tree().to_string(),
                 stamp: builtin_stamp(name, &input).0,
                 outcome: run_builtin(name, &input),
+                master: None,
+                patch: None,
+                ran_on: None,
             };
             self.store_result(writer, &run.change_id, &result)?;
             results.push(result);
@@ -367,8 +392,82 @@ impl ProjectRepo {
         Ok(results)
     }
 
+    /// The patch id of the run's change against its master, `None` when git cannot tell.
+    async fn run_patch(&self, run: &CheckRun) -> Option<String> {
+        self.git
+            .patch_id(
+                &self.location.repository,
+                &run.facts.master_commit,
+                run.tree(),
+            )
+            .await
+            .ok()
+    }
+
+    /// The stored result of the judgment check `check` kept for the run's tree under `stamp`,
+    /// when `judgment_survives_unrelated` is on and the newest result of the check for the change
+    /// is a pass or fail on another tree, of the same patch, and no file master changed since the
+    /// master that result read is one the change changes (then or now). Never a no verdict.
+    pub(crate) async fn carried_result(
+        &self,
+        run: &CheckRun,
+        check: &dyn LandingCheck,
+        stamp: &Stamp,
+    ) -> Result<Option<CheckResult>> {
+        if !check.judgment() || !self.land_options().judgment_survives_unrelated {
+            return Ok(None);
+        }
+        let tree = run.tree();
+        let Some(old) = self
+            .check_results(&run.change_id)?
+            .into_iter()
+            .filter(|result| result.check == check.name())
+            .last()
+        else {
+            return Ok(None);
+        };
+        if old.tree == tree || matches!(old.outcome, CheckOutcome::NoVerdict { .. }) {
+            return Ok(None);
+        }
+        let (Some(master), Some(patch)) = (old.master.as_deref(), old.patch.as_deref()) else {
+            return Ok(None);
+        };
+        if self.run_patch(run).await.as_deref() != Some(patch) {
+            return Ok(None);
+        }
+        let ran_on = old.ran_on.clone().unwrap_or_else(|| old.tree.clone());
+        let repository = &self.location.repository;
+        let names = |from: String, to: String| async move {
+            self.git.diff_names(repository, &from, &to).await.ok()
+        };
+        let master_now = run.facts.master_commit.clone();
+        let (Some(moved), Some(changed_then), Some(changed_now)) = (
+            names(master.to_string(), master_now.clone()).await,
+            names(master.to_string(), ran_on.clone()).await,
+            names(master_now, tree.to_string()).await,
+        ) else {
+            return Ok(None);
+        };
+        if moved
+            .iter()
+            .any(|path| changed_then.contains(path) || changed_now.contains(path))
+        {
+            return Ok(None);
+        }
+        Ok(Some(CheckResult {
+            check: old.check,
+            tree: tree.to_string(),
+            stamp: stamp.0.clone(),
+            outcome: old.outcome,
+            master: old.master,
+            patch: old.patch,
+            ran_on: Some(ran_on),
+        }))
+    }
+
     /// The registered and declared checks of `phase` that apply, at once; a stored pass or fail
-    /// for the same tree and stamp is reused. Returns the results and the stamp of each.
+    /// for the same tree and stamp is reused, and a judgment check's result carried over a rebase
+    /// (see [`Self::carried_result`]). Returns the results and the stamp of each.
     pub(crate) async fn run_registered(
         &self,
         writer: &StateWriter,
@@ -399,6 +498,16 @@ impl ProjectRepo {
                 .map(|record| CheckResult::from_record(&record))
                 .transpose()?
                 .filter(|result| !matches!(result.outcome, CheckOutcome::NoVerdict { .. }));
+            let stored = match stored {
+                Some(stored) => Some(stored),
+                None => {
+                    let carried = self.carried_result(run, check.as_ref(), &stamp).await?;
+                    if let Some(carried) = &carried {
+                        self.store_result(writer, &run.change_id, carried)?;
+                    }
+                    carried
+                }
+            };
             if stored.is_none() {
                 pending.push((index, stamp, check.run(run.input())));
             }
@@ -410,12 +519,24 @@ impl ProjectRepo {
             .map(|(index, stamp, future)| ((index, stamp), future))
             .unzip();
         let outcomes = futures::future::join_all(futures).await;
+        // A judgment check's result records the master it read and the change's patch, so a
+        // later rebase can tell whether it still stands.
+        let judged = indexes.iter().any(|(index, _)| checks[*index].judgment());
+        let patch = if judged {
+            self.run_patch(run).await
+        } else {
+            None
+        };
         for ((index, stamp), outcome) in indexes.into_iter().zip(outcomes) {
+            let judgment = checks[index].judgment();
             let result = CheckResult {
                 check: checks[index].name().to_string(),
                 tree: tree.clone(),
                 stamp: stamp.0,
                 outcome,
+                master: judgment.then(|| run.facts.master_commit.clone()),
+                patch: patch.clone().filter(|_| judgment),
+                ran_on: None,
             };
             self.store_result(writer, &run.change_id, &result)?;
             results[index] = Some(result);
@@ -424,9 +545,12 @@ impl ProjectRepo {
     }
 
     /// The stamps the checks of `run` would store now for the checks named in `seen`; the names
-    /// whose stamp differs from the one they saw (or that no longer apply).
+    /// whose stamp differs from the one they saw (or that no longer apply). A judgment check
+    /// whose result carries over to the run's tree (see [`Self::carried_result`]) has not moved;
+    /// the carried result is stored.
     pub(crate) async fn moved_stamps(
         &self,
+        writer: &StateWriter,
         run: &mut CheckRun,
         seen: &BTreeMap<String, Stamp>,
     ) -> Result<BTreeSet<String>> {
@@ -445,11 +569,30 @@ impl ProjectRepo {
                 now.insert(check.name().to_string(), check.stamp(&run.input()));
             }
         }
-        Ok(seen
-            .iter()
-            .filter(|(name, stamp)| now.get(*name) != Some(*stamp))
-            .map(|(name, _)| name.clone())
-            .collect())
+        let mut moved = BTreeSet::new();
+        for (name, stamp) in seen {
+            let Some(stamp_now) = now.get(name) else {
+                moved.insert(name.clone());
+                continue;
+            };
+            if stamp_now == stamp {
+                continue;
+            }
+            let judgment = run
+                .plan
+                .checks
+                .iter()
+                .find(|check| check.name() == name && check.judgment())
+                .cloned();
+            if let Some(check) = judgment
+                && let Some(carried) = self.carried_result(run, check.as_ref(), stamp_now).await?
+            {
+                self.store_result(writer, &run.change_id, &carried)?;
+                continue;
+            }
+            moved.insert(name.clone());
+        }
+        Ok(moved)
     }
 
     /// The stored check results of `change_id`, every tree.

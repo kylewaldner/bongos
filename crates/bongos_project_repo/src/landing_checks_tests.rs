@@ -119,6 +119,146 @@ fn a_slow_check_on_one_change_does_not_hold_up_another_landing() {
     );
 }
 
+/// What a rebase scenario left: the repository, the two fake checks and the first change's
+/// landing result.
+struct Rebased {
+    _root: TempDir,
+    repo: crate::ProjectRepo,
+    judge: Arc<FakeCheck>,
+    plain: Arc<FakeCheck>,
+    first: crate::WorkingCopy,
+    first_result: LandingResult,
+}
+
+/// Lands a second change while a judgment check of the first change is running, so the first
+/// change is rebased onto the second's commit. With `overlap` both change the same file (on
+/// different lines, so the rebase is clean); otherwise they add different tasks.
+fn rebased_over_another_change(
+    survives: bool,
+    overlap: bool,
+    judge_answers: Vec<CheckOutcome>,
+) -> Rebased {
+    let root = TempDir::new().unwrap();
+    let repo = fixture_project(&root);
+    repo.set_land_options(crate::LandOptions {
+        judgment_survives_unrelated: survives,
+        ..repo.land_options()
+    });
+    let judge = Arc::new(
+        FakeCheck::new("judge", CheckPhase::BeforeQueue)
+            .judging()
+            .answering(judge_answers),
+    );
+    let plain = Arc::new(FakeCheck::new("plain", CheckPhase::BeforeQueue));
+    let (started_tx, started_rx) = oneshot::channel();
+    let (release_tx, release_rx) = oneshot::channel();
+    *judge.gate.lock() = Some((started_tx, release_rx));
+    repo.add_landing_check(judge.clone());
+    repo.add_landing_check(plain.clone());
+    let author = copy_author();
+    let first = new_copy(&repo, "amber-otter-0001", &author);
+    let second = new_copy(&repo, "calm-heron-0002", &author);
+    if overlap {
+        // The first line of the file in one change, its last todo in the other.
+        let shared = "tasks/backfill/task.toml";
+        let text = std::fs::read_to_string(first.path.join("definitions").join(shared)).unwrap();
+        write_definition(
+            &first,
+            shared,
+            &text.replacen("goal = \"", "goal = \"First ", 1),
+        );
+        let at = text.rfind("name = \"").unwrap() + "name = \"".len();
+        write_definition(
+            &second,
+            shared,
+            &format!("{}Second {}", &text[..at], &text[at..]),
+        );
+    } else {
+        add_task(&first, "alpha", "a1");
+        add_task(&second, "beta", "b1");
+    }
+
+    let land_first = land_as(&repo, &first.change_id, request("first", &author), start());
+    let land_second = async {
+        started_rx.await.unwrap();
+        let result = land_as(
+            &repo,
+            &second.change_id,
+            request("second", &author),
+            start(),
+        )
+        .await;
+        release_tx.send(()).unwrap();
+        result
+    };
+    let (first_result, second_result) = block_on(async { futures::join!(land_first, land_second) });
+    landed(second_result.unwrap());
+    Rebased {
+        _root: root,
+        repo,
+        judge,
+        plain,
+        first,
+        first_result: first_result.unwrap(),
+    }
+}
+
+#[test]
+fn a_judgment_check_result_survives_a_rebase_over_unrelated_files() {
+    let done = rebased_over_another_change(true, false, Vec::new());
+    let commit = landed(done.first_result.clone());
+    assert_eq!(main_commit(&done.repo), commit);
+    // The judgment check ran once for each change; the strict check ran again on the rebased tree.
+    assert_eq!(done.judge.calls(), 2, "{:?}", done.judge.seen.lock());
+    assert_eq!(done.plain.calls(), 3, "{:?}", done.plain.seen.lock());
+    // The landed tree still shows the judgment result.
+    let tree = run_git(&done.repo, &["rev-parse", "main^{tree}"]);
+    let results = done
+        .repo
+        .check_results_on(&done.first.change_id, &tree)
+        .unwrap();
+    assert!(
+        results
+            .iter()
+            .any(|result| result.check == "judge" && matches!(result.outcome, CheckOutcome::Pass)),
+        "{results:?}"
+    );
+}
+
+#[test]
+fn a_judgment_check_runs_again_after_a_rebase_when_the_setting_is_off() {
+    let done = rebased_over_another_change(false, false, Vec::new());
+    landed(done.first_result.clone());
+    assert_eq!(done.judge.calls(), 3, "{:?}", done.judge.seen.lock());
+    assert_eq!(done.plain.calls(), 3);
+}
+
+#[test]
+fn a_judgment_check_runs_again_after_a_rebase_over_files_the_change_edits() {
+    let done = rebased_over_another_change(true, true, Vec::new());
+    landed(done.first_result.clone());
+    assert_eq!(done.judge.calls(), 3, "{:?}", done.judge.seen.lock());
+    assert_eq!(done.plain.calls(), 3);
+}
+
+#[test]
+fn a_judgment_no_verdict_is_never_carried_over_a_rebase() {
+    let done = rebased_over_another_change(true, false, vec![CheckOutcome::no_verdict("unsure")]);
+    waiting(done.first_result.clone());
+    assert_eq!(done.judge.calls(), 2);
+    let author = copy_author();
+    let result = block_on(land_as(
+        &done.repo,
+        &done.first.change_id,
+        request("first again", &author),
+        start(),
+    ))
+    .unwrap();
+    landed(result);
+    // The no verdict was not reused: the check asked again.
+    assert_eq!(done.judge.calls(), 3, "{:?}", done.judge.seen.lock());
+}
+
 #[test]
 fn a_land_asked_while_a_check_of_the_change_runs_waits_for_it_and_lands() {
     let root = TempDir::new().unwrap();

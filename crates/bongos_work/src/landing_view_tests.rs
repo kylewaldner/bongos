@@ -154,12 +154,18 @@ fn a_waiting_row_shows_its_state_its_checks_and_its_move_note() {
             tree: "t".to_string(),
             stamp: "s".to_string(),
             outcome: CheckOutcome::Pass,
+            master: None,
+            patch: None,
+            ran_on: None,
         },
         CheckResult {
             check: "tests".to_string(),
             tree: "t".to_string(),
             stamp: "s".to_string(),
             outcome: CheckOutcome::fail("2 broke"),
+            master: None,
+            patch: None,
+            ran_on: None,
         },
     ];
     change.move_note = Some("move m1 needs you".to_string());
@@ -184,6 +190,9 @@ fn a_check_result_with_an_output_file_shows_its_path_in_place() {
                 message: "2 broke".to_string(),
                 output: Some("/files/landing/checks/r1/part-1.log".into()),
             },
+            master: None,
+            patch: None,
+            ran_on: None,
         },
         CheckResult {
             check: "slow".to_string(),
@@ -193,6 +202,9 @@ fn a_check_result_with_an_output_file_shows_its_path_in_place() {
                 reason: "time budget reached".to_string(),
                 output: Some("/files/landing/checks/r2/part-1.log".into()),
             },
+            master: None,
+            patch: None,
+            ran_on: None,
         },
     ];
     let line = LandingView::build(&listing(vec![change]), start(), 14).lines()[1].clone();
@@ -200,6 +212,28 @@ fn a_check_result_with_an_output_file_shows_its_path_in_place() {
         line.ends_with(
             "(checks: validate failed: 2 broke, output /files/landing/checks/r1/part-1.log; \
              slow no verdict: time budget reached, output /files/landing/checks/r2/part-1.log)"
+        ),
+        "{line}"
+    );
+}
+
+#[test]
+fn a_judgment_result_kept_after_a_rebase_shows_the_tree_it_ran_on() {
+    let mut change = listed(row("c1", "fresh", ChangeState::Open, 1), "adds 1 task");
+    change.checks = vec![CheckResult {
+        check: "workflow review".to_string(),
+        tree: "newtree".to_string(),
+        stamp: "s".to_string(),
+        outcome: CheckOutcome::Pass,
+        master: Some("m".to_string()),
+        patch: Some("p".to_string()),
+        ran_on: Some("abc1234def5678".to_string()),
+    }];
+    let line = LandingView::build(&listing(vec![change]), start(), 14).lines()[1].clone();
+    assert!(
+        line.ends_with(
+            "(checks: workflow review passed on tree abc1234 \
+             (kept after a rebase over unrelated files))"
         ),
         "{line}"
     );

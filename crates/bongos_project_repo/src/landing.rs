@@ -149,6 +149,9 @@ pub struct LandOptions {
     /// Whether project authority is on (`project_authority.enabled`); the `protected-changes`
     /// check guards the `[release]` table only then.
     pub authority_enabled: bool,
+    /// Whether a judgment check's stored result stands after a rebase over files unrelated to
+    /// the change (`project_repository.judgment_survives_unrelated`).
+    pub judgment_survives_unrelated: bool,
 }
 
 impl Default for LandOptions {
@@ -161,6 +164,7 @@ impl Default for LandOptions {
             size_limits: SizeLimits::default(),
             secret_patterns: DEFAULT_SECRET_PATTERNS.map(str::to_string).to_vec(),
             authority_enabled: false,
+            judgment_survives_unrelated: true,
         }
     }
 }
@@ -1216,7 +1220,11 @@ impl ProjectRepo {
             }
             // A before-queue or amending check whose stamp moved runs again: back to step 3,
             // and in at the back of the queue.
-            if !self.moved_stamps(&mut run, &seen).await?.is_empty() {
+            if !self
+                .moved_stamps(&writer, &mut run, &seen)
+                .await?
+                .is_empty()
+            {
                 drop(run);
                 drop(slot);
                 continue;
@@ -1555,7 +1563,7 @@ impl ProjectRepo {
             ) {
                 return Ok(RemoteStep::Ended(refused));
             }
-            if !self.moved_stamps(&mut run, seen).await?.is_empty() {
+            if !self.moved_stamps(writer, &mut run, seen).await?.is_empty() {
                 return Ok(again);
             }
             // The started tasks are read from the remote's task refs here, which step 3 did not

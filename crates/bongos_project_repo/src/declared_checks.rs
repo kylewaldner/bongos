@@ -117,6 +117,10 @@ impl LandingCheck for DeclaredCheck {
         self.inner.stamp(input)
     }
 
+    fn judgment(&self) -> bool {
+        self.inner.judgment()
+    }
+
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         self.inner.run(input)
     }

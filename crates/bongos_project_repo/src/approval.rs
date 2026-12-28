@@ -1727,6 +1727,9 @@ impl ProjectRepo {
                 .trim()
                 .to_string(),
             outcome,
+            master: None,
+            patch: None,
+            ran_on: None,
         };
         self.store_result(writer, &row.change_id, &result)?;
         let landed = match (&verdict, granted) {

@@ -403,6 +403,10 @@ impl LandingCheck for WorkflowCheck {
         CheckPhase::BeforeQueue
     }
 
+    fn judgment(&self) -> bool {
+        true
+    }
+
     fn run(&self, input: CheckInput) -> BoxFuture<'static, CheckOutcome> {
         let workflow = self.workflow.clone();
         let task = run_task(input.summary).map(str::to_string);
@@ -440,5 +444,11 @@ mod tests {
         assert!(!set.workflow_resolves("mine"));
         assert!(set.has_check(WORKFLOW_VALID_CHECK));
         assert!(set.kind(WORKFLOW_KIND).is_some());
+    }
+
+    #[test]
+    fn a_workflow_check_is_a_judgment_check() {
+        let check = parse_workflow(&toml::Value::String("review".to_string())).unwrap();
+        assert!(check.judgment());
     }
 }

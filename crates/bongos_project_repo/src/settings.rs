@@ -51,6 +51,9 @@ pub struct ProjectRepositorySettings {
     pub oneoffs_project: String,
     /// Whether `task: new` and `task: edit` ask for the task's work kind label.
     pub ask_work_kind: bool,
+    /// Whether a judgment check's pass or fail stands after a rebase over files unrelated to the
+    /// change.
+    pub judgment_survives_unrelated: bool,
 }
 
 impl ProjectRepositorySettings {
@@ -135,6 +138,7 @@ impl Settings for ProjectRepositorySettings {
                 .run_record_copy_interval_minutes
                 .unwrap_or(crate::backup::DEFAULT_RUN_RECORD_COPY_INTERVAL_MINUTES),
             ask_work_kind: settings.ask_work_kind.unwrap_or(false),
+            judgment_survives_unrelated: settings.judgment_survives_unrelated.unwrap_or(true),
             oneoffs_project: settings
                 .oneoffs_project
                 .map(|title| title.trim().to_string())

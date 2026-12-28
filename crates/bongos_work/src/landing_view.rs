@@ -189,16 +189,24 @@ fn state_text(listed: &ListedChange) -> Option<String> {
         .or_else(|| (row.state == ChangeState::Requested).then(|| "landing".to_string()))
 }
 
-/// A check's result, with the file it wrote when it has one.
+/// A check's result, with the file it wrote when it has one, and the tree it ran on when the
+/// result was kept from another tree after a rebase over unrelated files.
 fn check_text(result: &CheckResult) -> String {
     let (text, output) = match &result.outcome {
-        CheckOutcome::Pass => return format!("{} passed", result.check),
+        CheckOutcome::Pass => (format!("{} passed", result.check), &None),
         CheckOutcome::Fail { message, output } => {
             (format!("{} failed: {message}", result.check), output)
         }
         CheckOutcome::NoVerdict { reason, output } => {
             (format!("{} no verdict: {reason}", result.check), output)
         }
+    };
+    let text = match &result.ran_on {
+        Some(tree) => format!(
+            "{text} on tree {} (kept after a rebase over unrelated files)",
+            tree.chars().take(7).collect::<String>()
+        ),
+        None => text,
     };
     match output {
         Some(output) => format!("{text}, output {}", output.display()),

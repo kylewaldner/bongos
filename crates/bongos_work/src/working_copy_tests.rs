@@ -387,6 +387,22 @@ fn the_settings_for_working_copies_have_their_defaults(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
+fn the_judgment_survives_unrelated_setting_reaches_the_land_options(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        AppState::test(cx);
+        ProjectRepositorySettings::register(cx);
+        let settings = ProjectRepositorySettings::get_global(cx);
+        assert!(settings.judgment_survives_unrelated);
+        assert!(land_options(settings).judgment_survives_unrelated);
+        let off = ProjectRepositorySettings {
+            judgment_survives_unrelated: false,
+            ..settings.clone()
+        };
+        assert!(!land_options(&off).judgment_survives_unrelated);
+    });
+}
+
+#[gpui::test]
 async fn project_land_lands_the_working_copy_of_the_current_buffer(cx: &mut TestAppContext) {
     let (fixture, cx) = fixture(cx).await;
     let before = fixture.master_bytes();
@@ -632,6 +648,9 @@ fn a_landing_message_says_how_the_landing_ended() {
             tree: "t".to_string(),
             stamp: "t".to_string(),
             outcome: CheckOutcome::fail("junk.txt"),
+            master: None,
+            patch: None,
+            ran_on: None,
         }],
     };
     assert_eq!(
