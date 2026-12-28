@@ -318,13 +318,26 @@ pub(crate) fn drop_buffers_of_deleted_chats(store: &Entity<ChatStore>, cx: &mut 
             .collect()
     };
     for (chat_id, id) in gone {
-        for (window, _, item) in live::views_of(id, cx) {
-            window
-                .update(cx, |_, window, cx| live::hide(item.as_ref(), window, cx))
-                .log_err();
-        }
-        live::remove(id, cx);
-        cx.default_global::<ChatBuffers>().ids.remove(&chat_id);
+        drop_buffer(&chat_id, id, cx);
+    }
+}
+
+/// Hides the views of the chat buffer `id` and drops it from the registry. The chat's record is
+/// not touched.
+fn drop_buffer(chat_id: &str, id: BufferId, cx: &mut App) {
+    for (window, _, item) in live::views_of(id, cx) {
+        window
+            .update(cx, |_, window, cx| live::hide(item.as_ref(), window, cx))
+            .log_err();
+    }
+    live::remove(id, cx);
+    cx.default_global::<ChatBuffers>().ids.remove(chat_id);
+}
+
+/// Drops the buffer of `chat_id` when it has one, leaving the record on disk.
+pub(crate) fn drop_chat_buffer(chat_id: &str, cx: &mut App) {
+    if let Some(id) = existing_chat_buffer(chat_id, cx) {
+        drop_buffer(chat_id, id, cx);
     }
 }
 
