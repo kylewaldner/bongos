@@ -421,6 +421,38 @@ of the project's repositories in a workspace of its own (a repository with a pro
 - **First run.** First-run setup still ends by focusing the Work panel; it does not open the projects
   list.
 
+### Removing a project
+
+Archiving and removing differ. `project: archive` keeps everything and only hides the project;
+`project: unarchive` brings it back. `project: remove` forgets the project on this machine and deletes
+its parts. It first shows what it deletes (the state folder, the working copies, the project's
+approval and inbox records), what it keeps and what a discard would lose, and asks before it acts. It
+has no key binding. By default it keeps the project's repository and its files folder. The same
+remove runs without a window as `bongos-headless project remove <project id or folder>`:
+
+- `--delete-repository` also deletes the repository, and `--delete-files` also deletes the files
+  folder. With both, the project's folder is removed too, but only when nothing is left in it;
+  otherwise it is kept.
+- `--discard` goes ahead over working copies that are not landed, branches with commits not pushed
+  (only checked with `--delete-repository`) and unsaved buffers, losing that work; the remove lists
+  what is lost.
+- `--yes` skips the `Remove? [y/N]` question; without a terminal and without `--yes` the command
+  changes nothing.
+
+A remove is refused, and nothing changes, while work is running in the project, while a bongos window
+or an engine host holds the project open, when a path to delete is not safe to delete, or when a check
+could not tell (for example a failed git command). Unlanded working copies, unpushed branches and
+unsaved buffers also refuse unless `--discard` is given. A project that is already partly gone (a
+working copy folder deleted by hand, say) is removed all the same: the missing parts are listed as
+already missing, and when the repository is kept, its stale `git worktree` entries are pruned.
+
+Exit codes: 0 removed, 1 refused or cancelled (also an unknown project, an unreadable record or
+missing git), 2 usage, 3 a partial failure (the registration is
+kept until everything else is deleted; run the remove again to finish).
+
+Removing a project never touches its repository on GitHub: only folders on this machine are deleted,
+and a project that has a GitHub remote can be added again from it.
+
 ## Chat sessions
 
 Chats run Claude Code and Codex in terminals bound to a task. They are on by default and need the
@@ -3260,6 +3292,27 @@ keybindings` from the command palette and pick a profile.
 - **Your keymap.** `keymap.json` loads last, so a binding of yours wins under every profile.
 
 The keys of every command under each profile are in [docs/keybindings.md](docs/keybindings.md).
+
+## Menus
+
+The menu bar has ten menus: the application menu (named bongos, and on macOS the first menu of the
+system bar), File, Edit, View, Go, Work, Chat, Notes, Window and Help. On Linux and Windows they
+show in the title bar when `title_bar.show_menus` is on; with it off, the title bar has one
+application menu button, and F10 opens it.
+
+- **Find and Replace.** The Edit menu's Find and Replace entries run the Emacs commands: Search
+  Forward and Backward (also as regexp searches) are incremental search, and Query Replace, Query
+  Replace Regexp, Replace String and Replace Regexp are query replace. They open the echo-area
+  prompt of those commands, not a search bar.
+- **Keymap profiles.** The key shown next to an entry is the key of the active profile
+  (`base_keymap`), and it changes when you switch profile.
+- **Settings.** An entry whose command the palette hides is left out of the bar. With `chats.enabled`
+  off the Chat menu has no chat commands, and with `lanes.enabled` or `inbox.enabled` off the Work
+  menu has no Lanes or Inbox entries; a menu left empty disappears. On Linux the bar shows such a
+  change when the window next redraws, not at the instant the setting changes.
+- **macOS.** The menus are the same as on Linux, and the application menu also holds Services and
+  Hide. About is in both the application menu and Help, and Quit is in both the application menu
+  and File.
 
 ## Incremental search
 

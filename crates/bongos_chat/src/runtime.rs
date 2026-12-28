@@ -409,6 +409,8 @@ pub struct ChatRuntime {
     stats: RuntimeStats,
     clock: Clock,
     early_exit: Duration,
+    /// The projects being removed, in which no chat agent starts.
+    holds: crate::project_sources::ProjectHolds,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -482,6 +484,7 @@ impl ChatRuntime {
             stats: RuntimeStats::default(),
             clock: Clock::new(),
             early_exit: EARLY_EXIT,
+            holds: Default::default(),
             _subscriptions: vec![
                 cx.observe_global::<SettingsStore>(|this, cx| {
                     this.end_when_disabled(cx);
@@ -903,6 +906,11 @@ impl ChatRuntime {
         }
     }
 
+    /// The projects a remove holds new chat agents back in.
+    pub(crate) fn holds(&self) -> crate::project_sources::ProjectHolds {
+        self.holds.clone()
+    }
+
     /// The store of the chat records this runtime runs.
     pub fn store(&self) -> &Entity<ChatStore> {
         &self.store
@@ -979,6 +987,15 @@ impl ChatRuntime {
         let chat_id = request.record.id.clone();
         if self.live.contains_key(&chat_id) || self.is_launching(&chat_id) {
             return Err(LaunchError::AlreadyRunning);
+        }
+        if let Some(project_id) = request
+            .task_id
+            .as_deref()
+            .filter(|_| !self.holds.is_empty())
+            .and_then(|task_id| crate::project_sources::project_of_task(task_id, cx))
+            && self.holds.is_held(&project_id)
+        {
+            return Err(LaunchError::ProjectBeingRemoved);
         }
         let project = projects
             .iter()
@@ -1087,11 +1104,7 @@ impl ChatRuntime {
             None => (None, None, None),
         };
 
-        self.launching_set().insert(chat_id.clone());
-        let guard = LaunchGuard {
-            launching: self.launching.clone(),
-            chat_id: chat_id,
-        };
+        let guard = self.mark_launching(chat_id, cx);
         let label = format!("{}: {}", agent.as_str(), prepared.record.name);
         let store = self.store.clone();
         let record_path = request.record_path;
@@ -1165,23 +1178,45 @@ impl ChatRuntime {
             }
             .await;
             drop(guard);
-            this.update(cx, |this, _| {
+            this.update(cx, |this, cx| {
                 if let Some(generation) = capture_generation
                     && result.is_err()
                 {
                     this.release_capture_slot(generation);
                 }
+                // The launching guard dropped: observers (the project sources) look again.
+                cx.notify();
             })
             .ok();
             result
         }))
     }
 
+    /// Marks the chat as launching and tells observers (the project sources count a launching chat
+    /// as running) at once, instead of at the next event.
+    fn mark_launching(&mut self, chat_id: String, cx: &mut Context<Self>) -> LaunchGuard {
+        self.launching_set().insert(chat_id.clone());
+        cx.notify();
+        LaunchGuard {
+            launching: self.launching.clone(),
+            chat_id,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn mark_launching_for_test(
+        &mut self,
+        chat_id: &str,
+        cx: &mut Context<Self>,
+    ) -> impl Sized + use<> {
+        self.mark_launching(chat_id.to_string(), cx)
+    }
+
     fn launching_set(&self) -> std::sync::MutexGuard<'_, HashSet<String>> {
         self.launching.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn is_launching(&self, chat_id: &str) -> bool {
+    pub(crate) fn is_launching(&self, chat_id: &str) -> bool {
         self.launching_set().contains(chat_id)
     }
 

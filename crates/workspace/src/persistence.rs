@@ -1970,6 +1970,16 @@ impl WorkspaceDb {
         }
     }
 
+    /// Every local workspace of the recent history with its paths, whether they exist or not.
+    pub fn local_recent_workspace_paths(&self) -> Result<Vec<(WorkspaceId, PathList)>> {
+        Ok(self
+            .recent_workspaces()?
+            .into_iter()
+            .filter(|(_, _, _, remote_connection_id, _, _)| remote_connection_id.is_none())
+            .map(|(id, paths, ..)| (id, paths))
+            .collect())
+    }
+
     async fn all_paths_exist_with_a_directory(paths: &[PathBuf], fs: &dyn Fs) -> bool {
         let mut any_dir = false;
         for path in paths {

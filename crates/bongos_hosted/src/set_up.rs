@@ -410,18 +410,40 @@ pub fn apply(
         }
     }
 
-    match forge.environment_put(
-        call,
-        &proposal.host,
-        TIMER_ENVIRONMENT,
-        TIMER_MARKER_SECRET,
-        "1",
-    ) {
-        Ok(()) => report.push(
+    let existing_timer = match forge.environment_view(call, &proposal.host, TIMER_ENVIRONMENT) {
+        Ok(info) if info.exists => info.wait_timer.filter(|minutes| *minutes > 0),
+        _ => None,
+    };
+    if let Some(minutes) = existing_timer {
+        report.push(
             "timer environment",
-            Outcome::Done(format!("{TIMER_ENVIRONMENT} exists")),
-        ),
-        Err(error) => report.failed("timer environment", error),
+            Outcome::Done(format!(
+                "{TIMER_ENVIRONMENT} exists with a wait timer of {minutes} minutes; left as is"
+            )),
+        );
+    } else {
+        match forge.environment_put(
+            call,
+            &proposal.host,
+            TIMER_ENVIRONMENT,
+            TIMER_MARKER_SECRET,
+            "1",
+        ) {
+            Ok(()) => report.push(
+                "timer environment",
+                Outcome::Done(format!("{TIMER_ENVIRONMENT} exists")),
+            ),
+            Err(ForgeError::Forbidden) => report.failed(
+                "timer environment",
+                format!(
+                    "forbidden; an admin of {} must create the environment {TIMER_ENVIRONMENT} \
+                     with a wait timer of {} minutes (any value above 0 passes the \
+                     requirements), then run set up again",
+                    proposal.host, proposal.plan.timing.timer_minutes
+                ),
+            ),
+            Err(error) => report.failed("timer environment", error),
+        }
     }
 
     for file in [DISPATCH_FILE, TIMER_FILE] {

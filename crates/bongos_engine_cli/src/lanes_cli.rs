@@ -1995,7 +1995,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
             };
             let writer = match attach {
                 Ok(writer) => writer,
-                Err(failure) => return start_failed(&failure),
+                Err(failure) => return start_failed(&failure, env),
             };
             send(
                 env,
@@ -2009,7 +2009,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 Some(writer) => writer,
                 None => match env.start_host(project, "bongos run", false) {
                     Ok(writer) => writer,
-                    Err(failure) => return start_failed(&failure),
+                    Err(failure) => return start_failed(&failure, env),
                 },
             };
             send(
@@ -2034,7 +2034,7 @@ fn run_command(project: &ProjectRef, command: Command, env: &dyn Env) -> Outcome
                 (None, NoWriter::StartHost) => {
                     match env.start_host(project, &format!("bongos {namespace} {verb}"), false) {
                         Ok(writer) => writer,
-                        Err(failure) => return start_failed(&failure),
+                        Err(failure) => return start_failed(&failure, env),
                     }
                 }
                 (None, NoWriter::Read(args)) => {
@@ -2196,14 +2196,46 @@ fn newer_schema_refusal(log: &Path) -> Option<String> {
     .then(|| message.to_string())
 }
 
-fn start_failed(failure: &StartFailure) -> Outcome {
+/// How many of the last lines of a host's log a failed start shows.
+const LOG_TAIL_LINES: usize = 20;
+
+/// The most bytes of a host's log a failed start shows.
+const LOG_TAIL_BYTES: usize = 4096;
+
+/// The last lines of `log`, at most [`LOG_TAIL_LINES`] and [`LOG_TAIL_BYTES`], cut on a char
+/// boundary, with the secrets of `env` scrubbed; empty when the log cannot be read or is blank.
+fn log_tail(log: &Path, env: &dyn Env) -> String {
+    let Ok(bytes) = std::fs::read(log) else {
+        return String::new();
+    };
+    let text = String::from_utf8_lossy(&bytes);
+    let lines: Vec<&str> = text.lines().collect();
+    let secrets: Vec<String> = hosted_setup_cli::SECRET_VARIABLES
+        .iter()
+        .filter_map(|name| env.var(name))
+        .filter(|value| !value.is_empty())
+        .collect();
+    let scrub = bongos_hosted::scrub::Scrub::new(secrets, Vec::<String>::new(), None);
+    // Scrub before cutting, so a secret the byte cut would split is masked whole.
+    let tail = scrub.text(&lines[lines.len().saturating_sub(LOG_TAIL_LINES)..].join("\n"));
+    let mut start = tail.len().saturating_sub(LOG_TAIL_BYTES);
+    while !tail.is_char_boundary(start) {
+        start += 1;
+    }
+    tail[start..].trim().to_string()
+}
+
+fn start_failed(failure: &StartFailure, env: &dyn Env) -> Outcome {
     if let Some(message) = newer_schema_refusal(&failure.log) {
         return Outcome::fail(EXIT_REFUSED, message);
     }
-    Outcome::fail(
-        EXIT_HOST_START,
-        format!("{}; see {}", failure.message, failure.log.display()),
-    )
+    let mut text = format!("{}; see {}", failure.message, failure.log.display());
+    let tail = log_tail(&failure.log, env);
+    if !tail.is_empty() {
+        text.push('\n');
+        text.push_str(&tail);
+    }
+    Outcome::fail(EXIT_HOST_START, text)
 }
 
 /// `{ "<kind>": { "verb": ..., "payload": ... } }` as the wire's `HostCommand`.

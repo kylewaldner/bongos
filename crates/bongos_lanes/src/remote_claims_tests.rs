@@ -36,12 +36,12 @@ use crate::remote_claims::{
     release_held, task_ended, task_key, write_progress,
 };
 use crate::remote_claims::{
-    ClaimResult, halted_unheld, hold_halted, publish_result, result_changes,
+    ClaimResult, halted_unheld, hold_halted, publish_result, record_results, result_changes,
 };
 use crate::store::put_owner;
 use crate::task_trees_tests::owner;
 use crate::test_support::InstantWaiter;
-use bongos_work_model::{ResultKind, ResultState};
+use bongos_work_model::{Landed, ResultKind, ResultState, TaskResult};
 
 pub(crate) type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
 
@@ -4316,7 +4316,36 @@ fn open_pr(url: &str) -> ClaimResult {
         kind: ResultKind::Pr,
         url: Some(url.to_string()),
         state: Some(ResultState::Open),
+        landed: None,
     }
+}
+
+#[test]
+fn a_landed_result_survives_the_remote_record_and_its_reading() {
+    let mut result = TaskResult {
+        kind: ResultKind::Pr,
+        url: Some("https://github.com/acme/widgets/pull/3".to_string()),
+        state: Some(ResultState::Merged),
+        urls: Vec::new(),
+        extra: Default::default(),
+    };
+    let landed = Landed {
+        into: "group/feature".to_string(),
+        commit: "0123456789abcdef0123456789abcdef01234567".to_string(),
+        at: "2026-01-01T10:00:00Z".parse().unwrap(),
+    };
+    result.set_landed(Some(landed.clone()));
+    let record = ClaimResult::of(&result);
+    assert_eq!(record.landed, Some(landed.clone()));
+    let claim = TaskClaim {
+        result: Some(record),
+        ..TaskClaim::owned(&engine(), &build(1))
+    };
+    let text = toml::to_string(&claim).unwrap();
+    let key = task_key(&TaskId::new("t1".to_string())).unwrap();
+    let read = record_results([(&key, text.as_str())]);
+    assert_eq!(read["t1"].landed(), Some(landed));
+    assert_eq!(read["t1"], result);
 }
 
 #[test]

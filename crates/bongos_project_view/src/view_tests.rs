@@ -27,8 +27,9 @@ use theme::LoadThemes;
 use workspace::{AppState, MinibufferRouting, Workspace};
 
 use crate::{
-    Activate, AddRepository, NewNote, Next, ProjectView, ProjectsList, RemoveRepository,
-    open_project_view, open_projects_list, project_view_of, projects_list, projects_list_of,
+    Activate, AddRepository, NewNote, Next, ProjectView, ProjectsList, RemoveProject,
+    RemoveRepository, open_project_view, open_projects_list, project_view_of, projects_list,
+    projects_list_of,
 };
 
 const UUID: &str = "0193e5a0-7b1c-7cc2-9d4e-5f6a7b8c9d0e";
@@ -42,6 +43,15 @@ fn init_with(cx: &mut TestAppContext, enabled: bool) -> Entity<WorkStore> {
 }
 
 fn init_on(cx: &mut TestAppContext, enabled: bool, fs: Arc<FakeFs>) -> Entity<WorkStore> {
+    init_dirs(cx, enabled, fs, WorkDirs::for_test("/w"))
+}
+
+fn init_dirs(
+    cx: &mut TestAppContext,
+    enabled: bool,
+    fs: Arc<FakeFs>,
+    dirs: WorkDirs,
+) -> Entity<WorkStore> {
     cx.executor().allow_parking();
     cx.update(|cx| {
         AppState::test(cx);
@@ -59,7 +69,7 @@ fn init_on(cx: &mut TestAppContext, enabled: bool, fs: Arc<FakeFs>) -> Entity<Wo
             });
         });
     });
-    let store = cx.new(|cx| WorkStore::new(fs, WorkDirs::for_test("/w"), cx));
+    let store = cx.new(|cx| WorkStore::new(fs, dirs, cx));
     cx.update(|cx| cx.set_global(GlobalWorkStore(store.clone())));
     store
 }
@@ -1221,4 +1231,223 @@ async fn project_focus_without_a_loaded_tree_says_why(cx: &mut TestAppContext) {
     );
     assert!(has_work_toast(&workspace, cx));
     assert_eq!(workspace_count(multi, cx), 1);
+}
+
+/// A project "alpha" shown in a store whose record of locations is in a temporary folder, with its
+/// folders made there.
+struct Recorded {
+    store: Entity<WorkStore>,
+    location: bongos_project_repo::Location,
+    record: std::path::PathBuf,
+    _temp: TempDir,
+}
+
+impl Recorded {
+    /// Writes the project to the record of locations.
+    fn record(&self) {
+        bongos_project_repo::RepositoryLocations::load(&self.record)
+            .unwrap()
+            .record(self.location.clone())
+            .unwrap();
+    }
+
+    /// Shows the project in the store's tree, once the store has made its first load (which would
+    /// replace the tree).
+    async fn publish(&self, cx: &mut TestAppContext) {
+        let store = self.store.clone();
+        wait_for(cx, "the first load of the store", |cx| {
+            cx.update(|cx| store.read(cx).stats().loads) > 0
+        })
+        .await;
+        let mut project = named_project("alpha", "Alpha", &["one"]);
+        project.task.dir = self.location.folder.clone();
+        let tree = Arc::new(WorkTree {
+            root: "/w".into(),
+            projects: vec![project],
+            ..Default::default()
+        });
+        cx.update(|cx| {
+            self.store
+                .update(cx, |store, cx| store.publish_for_test(tree, cx))
+        });
+        cx.run_until_parked();
+    }
+}
+
+// Blocking is fine here: the fixture is made before the test starts its steps.
+#[allow(clippy::disallowed_methods)]
+fn init_git(dir: &Path) {
+    let status = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .arg(dir)
+        .status()
+        .expect("git runs");
+    assert!(status.success());
+}
+
+fn init_recorded(cx: &mut TestAppContext) -> Recorded {
+    let temp = TempDir::new().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let dirs = WorkDirs {
+        locations: Some(base.join("record.toml")),
+        ..WorkDirs::for_test("/w")
+    };
+    let record = dirs.locations.clone().expect("a record path");
+    let store = init_dirs(cx, true, FakeFs::new(cx.executor()), dirs);
+    let folder = base.join("alpha");
+    let part = |name: &str| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(&path).unwrap();
+        path
+    };
+    let repository = part("repository");
+    // The removal prunes the working copies out of the repository, which needs a real one.
+    init_git(&repository);
+    let location = bongos_project_repo::Location {
+        id: UUID.to_string(),
+        repository,
+        working_copies: part("working-copies"),
+        state: part("state"),
+        files: part("files"),
+        folder,
+        remote: None,
+        converted_from: None,
+    };
+    Recorded {
+        store,
+        location,
+        record,
+        _temp: temp,
+    }
+}
+
+async fn wait_for(cx: &mut TestAppContext, what: &str, done: impl Fn(&mut TestAppContext) -> bool) {
+    for _ in 0..200 {
+        cx.run_until_parked();
+        if done(cx) {
+            return;
+        }
+        cx.executor()
+            .timer(std::time::Duration::from_millis(50))
+            .await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+fn recorded(record: &Path, cx: &mut TestAppContext) -> bool {
+    let _ = cx;
+    bongos_project_repo::RepositoryLocations::load(record)
+        .unwrap()
+        .location(UUID)
+        .is_some()
+}
+
+/// Dispatches `RemoveProject` on the view of alpha, waits for the list of the removal, and picks
+/// Remove.
+async fn remove_shown(
+    view: &Entity<ProjectView>,
+    workspace: &Entity<Workspace>,
+    window: AnyWindowHandle,
+    cx: &mut TestAppContext,
+) -> String {
+    dispatch_in(view, &RemoveProject, window, cx);
+    wait_for(cx, "the list of the removal", |cx| {
+        open_pick(workspace, cx)
+            .is_some_and(|(_, choices)| choices.first().is_some_and(|c| c == "Cancel"))
+    })
+    .await;
+    let (question, choices) = open_pick(workspace, cx).expect("the list is open");
+    let remove = choices
+        .iter()
+        .position(|choice| choice == "Remove")
+        .unwrap();
+    cx.update_window(window, |_, window, cx| {
+        assert!(bongos_work::answer_pick(workspace, remove, window, cx));
+    })
+    .expect("the window is open");
+    question
+}
+
+#[gpui::test]
+async fn the_remove_action_removes_the_project_the_view_shows(cx: &mut TestAppContext) {
+    let shown = init_recorded(cx);
+    let (window, workspace) = open_window(cx).await;
+    shown.publish(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    shown.record();
+    let question = remove_shown(&view, &workspace, window, cx).await;
+    assert!(question.starts_with("Remove "), "{question}");
+    assert!(question.contains(UUID), "{question}");
+    wait_for(cx, "the record to forget the project", |cx| {
+        !recorded(&shown.record, cx)
+    })
+    .await;
+    assert!(!shown.location.state.exists());
+}
+
+fn active_is_project_view(workspace: &Entity<Workspace>, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| {
+        workspace
+            .read(cx)
+            .active_item(cx)
+            .is_some_and(|item| project_view_of(&*item, cx).is_some())
+    })
+}
+
+#[gpui::test]
+async fn the_view_closes_after_the_project_is_removed(cx: &mut TestAppContext) {
+    let shown = init_recorded(cx);
+    let (window, workspace) = open_window(cx).await;
+    shown.publish(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    assert!(active_is_project_view(&workspace, cx));
+    shown.record();
+    remove_shown(&view, &workspace, window, cx).await;
+    wait_for(cx, "the view to close", |cx| {
+        !cx.update(|cx| {
+            live::list(cx)
+                .iter()
+                .any(|row| row.name.starts_with("alpha"))
+        })
+    })
+    .await;
+    assert!(!cx.update(|cx| {
+        workspace.read(cx).panes().iter().any(|pane| {
+            pane.read(cx)
+                .items()
+                .any(|item| project_view_of(&**item, cx).is_some())
+        })
+    }));
+    let _ = &shown.store;
+}
+
+#[test]
+fn no_default_keymap_binds_remove_project() {
+    for (name, text) in [
+        (
+            "specific-overrides.json",
+            include_str!("../../../assets/keymaps/specific-overrides.json"),
+        ),
+        (
+            "specific-overrides-macos.json",
+            include_str!("../../../assets/keymaps/specific-overrides-macos.json"),
+        ),
+        (
+            "default-linux.json",
+            include_str!("../../../assets/keymaps/default-linux.json"),
+        ),
+        (
+            "default-macos.json",
+            include_str!("../../../assets/keymaps/default-macos.json"),
+        ),
+        (
+            "default-windows.json",
+            include_str!("../../../assets/keymaps/default-windows.json"),
+        ),
+    ] {
+        assert!(
+            !text.contains("project_view::RemoveProject"),
+            "{name} binds project_view::RemoveProject"
+        );
+    }
 }

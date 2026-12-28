@@ -6,7 +6,7 @@
 //! folder).
 
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use bongos_hosted::finish::{Caller, JobOutcome, class_word};
@@ -14,6 +14,7 @@ use bongos_hosted::job::{
     Fired, HEALING_KEY, JobClock, JobHost, JobOptions, LanesStartError, run_job,
 };
 use bongos_hosted_model::note::EndClass;
+use bongos_project_repo_model::removal::refuse_unfinished_removal;
 use serde_json::{Value, json};
 
 use super::{
@@ -119,7 +120,7 @@ impl JobHost for CliJobHost<'_> {
         };
         writer
             .map(|_| ())
-            .map_err(|failure| start_failed(&failure).stderr)
+            .map_err(|failure| start_failed(&failure, self.env).stderr)
     }
 
     fn hosted_status(&mut self) -> Result<Value, String> {
@@ -252,7 +253,7 @@ impl JobHost for CliJobHost<'_> {
 
     fn record(&mut self, step: &str, text: &str) {
         let line = format!("{} {step}: {}\n", self.env.now(), text.trim_end());
-        let written = std::fs::create_dir_all(&self.project.state).and_then(|()| {
+        let written = make_state_folder(&self.project.state).and_then(|()| {
             std::fs::OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -297,6 +298,14 @@ pub(super) fn outcome_word(outcome: JobOutcome) -> &'static str {
     }
 }
 
+/// Makes the project's state folder for the detail file, unless a removal of the project is
+/// unfinished: then the error holds a
+/// [`bongos_project_repo_model::removal::RemovalInProgress`] and nothing is made.
+fn make_state_folder(state: &Path) -> std::io::Result<()> {
+    refuse_unfinished_removal(state).map_err(std::io::Error::other)?;
+    std::fs::create_dir_all(state)
+}
+
 /// A detail file that cannot be written loses its lines; the job goes on.
 fn log_failure(path: &std::path::Path, error: &std::io::Error) {
     let mut err = std::io::stderr().lock();
@@ -305,7 +314,32 @@ fn log_failure(path: &std::path::Path, error: &std::io::Error) {
 
 #[cfg(test)]
 mod tests {
-    use super::fired_of;
+    use bongos_project_repo_model::removal::{RemovalInProgress, tombstone_of};
+
+    use super::{fired_of, make_state_folder};
+
+    #[test]
+    fn an_unfinished_removal_stops_the_job_from_making_the_state_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let state = root.path().join("project").join("state");
+        let tombstone = tombstone_of(&state);
+        std::fs::create_dir_all(&tombstone).unwrap();
+        let error = make_state_folder(&state).unwrap_err();
+        let refusal = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<RemovalInProgress>())
+            .expect("the error is the unfinished removal");
+        assert_eq!(refusal.tombstone, tombstone);
+        assert_eq!(
+            error.to_string(),
+            "A removal of this project is unfinished; run remove again to finish it."
+        );
+        assert!(!state.exists());
+
+        std::fs::remove_dir(&tombstone).unwrap();
+        make_state_folder(&state).unwrap();
+        assert!(state.is_dir());
+    }
 
     #[test]
     fn a_claimed_reply_names_its_run_and_any_other_names_none() {
