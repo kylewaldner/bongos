@@ -409,6 +409,8 @@ pub struct ChatRuntime {
     stats: RuntimeStats,
     clock: Clock,
     early_exit: Duration,
+    /// The projects being removed, in which no chat agent starts.
+    holds: crate::project_sources::ProjectHolds,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -482,6 +484,7 @@ impl ChatRuntime {
             stats: RuntimeStats::default(),
             clock: Clock::new(),
             early_exit: EARLY_EXIT,
+            holds: Default::default(),
             _subscriptions: vec![
                 cx.observe_global::<SettingsStore>(|this, cx| {
                     this.end_when_disabled(cx);
@@ -904,6 +907,10 @@ impl ChatRuntime {
     }
 
     /// The store of the chat records this runtime runs.
+    pub(crate) fn holds(&self) -> crate::project_sources::ProjectHolds {
+        self.holds.clone()
+    }
+
     pub fn store(&self) -> &Entity<ChatStore> {
         &self.store
     }
@@ -979,6 +986,15 @@ impl ChatRuntime {
         let chat_id = request.record.id.clone();
         if self.live.contains_key(&chat_id) || self.is_launching(&chat_id) {
             return Err(LaunchError::AlreadyRunning);
+        }
+        if let Some(project_id) = request
+            .task_id
+            .as_deref()
+            .filter(|_| !self.holds.is_empty())
+            .and_then(|task_id| crate::project_sources::project_of_task(task_id, cx))
+            && self.holds.is_held(&project_id)
+        {
+            return Err(LaunchError::ProjectBeingRemoved);
         }
         let project = projects
             .iter()
