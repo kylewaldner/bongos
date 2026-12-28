@@ -4,10 +4,11 @@
 # without), queued-fix (owned by a fix already queued).
 # An entry without a kind and a reason, or with an unknown kind, fails the check.
 assets/keymaps/specific-overrides.json 3 permanent: gpui's built-in zed::Unbind keeps its name
-assets/licenses.md 16 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
-assets/settings/default.json 5 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples name zed paths
+assets/licenses.md 15 permanent: provenance: license credits name Zed Industries, zed-extensions and forked crates
+assets/settings/default.json 4 queued-fix: the zed config globs and the "zed" undo grouping value are queued; examples name zed paths
 crates/bongos/src/zed.rs 2 permanent: the zed namespace in test_action_namespaces stays
 crates/bongos/src/zed/app_menus.rs 1 permanent: the no-Import-Zed-Settings menu test names Zed
+crates/bongos/src/zed/menus/checks.rs 3 permanent: the removed-label word list and its test name Zed
 crates/bongos/src/zed/edit_prediction_registry.rs 2 permanent: test that a settings file with the old "zed" provider still loads
 crates/bongos/src/zed/open_listener.rs 5 permanent: test fixtures: clone URLs of the real zed-industries repository
 crates/bongos_net/src/bongos_net.rs 5 permanent: the blocked host list names the Zed hosts it blocks, and its tests
