@@ -1611,7 +1611,7 @@ pub struct ProjectRepositoryLayoutContent {
 pub struct RunnersSettingsContent {
     /// Whether the active runners chart is on.
     ///
-    /// Default: false
+    /// Default: true
     pub enabled: Option<bool>,
     /// How many minutes of history the chart shows.
     ///

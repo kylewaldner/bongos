@@ -122,7 +122,7 @@ impl AfterRefresh for ReadAfterRefresh {
 }
 
 /// Tells the main thread that `project_id` was refreshed.
-pub(crate) fn send_refreshed(project_id: &str) {
+fn send_refreshed(project_id: &str) {
     let Ok(mut senders) = SENDERS.lock() else {
         return;
     };
@@ -152,8 +152,9 @@ pub(crate) fn init(cx: &mut App) {
     cx.set_global(RefreshReceiver(task));
 }
 
-/// Starts a read in the model of every live buffer whose project is `project_id`.
-fn refreshed(project_id: &str, cx: &mut App) {
+/// Starts a read in the model of every live buffer of this app whose project is `project_id`.
+/// Tests call it directly, so that no other app in the process sees their refresh.
+pub(crate) fn refreshed(project_id: &str, cx: &mut App) {
     for model in RunnersBuffers::live_models(cx) {
         let matches = model.read(cx).source.project_id().as_deref() == Some(project_id);
         if matches {

@@ -11,6 +11,8 @@ use crate::state::{ColorRole, RunState, RunSystem};
 
 const GUTTER_WIDTH: usize = 2;
 const TAG_WIDTH: usize = 8;
+/// Drawn after the tag of a hosted row whose runner clock is ahead of the remote's.
+const SKEW_GLYPH: &str = "^";
 const MIN_CHART_WIDTH: usize = 20;
 const MIN_LABEL_WIDTH: usize = 14;
 const MAX_LABEL_WIDTH: usize = 32;
@@ -222,7 +224,7 @@ fn run_end(run: &ChartRun, now: i64) -> i64 {
 }
 
 fn is_open_ended(run: &ChartRun) -> bool {
-    run.state == RunState::Running && run.stale && run.system == RunSystem::Github
+    run.stale && run.system == RunSystem::Github
 }
 
 fn group_id(run: &ChartRun) -> &str {
@@ -345,25 +347,34 @@ fn render_run(run: &ChartRun, bracket: Option<char>, geometry: &Geometry, now: i
             GUTTER_WIDTH + label_len,
             SpanSlot::Role(ColorRole::Placeholder),
         );
+    } else if run.dimmed {
+        line.span(
+            GUTTER_WIDTH,
+            GUTTER_WIDTH + label_len,
+            SpanSlot::Role(ColorRole::Disabled),
+        );
     }
     let tag_column = GUTTER_WIDTH + geometry.label_width;
     let tag_len = line.put(tag_column, run.state.tag());
     line.span(tag_column, tag_column + tag_len, SpanSlot::State(run.state));
+    if run.skewed && run.system == RunSystem::Github {
+        line.put(tag_column + tag_len, SKEW_GLYPH);
+    }
 
     let (first, last) = geometry.cells(run.start, run_end(run, now));
+    let open_ended = is_open_ended(run);
     for cell in first..last {
-        line.chars[chart_column + cell] = run.state.fill();
+        line.chars[chart_column + cell] = if open_ended { '~' } else { run.state.fill() };
     }
-    if is_open_ended(run) {
-        line.chars[chart_column + last - 1] = '~';
-    } else if run.state == RunState::Running {
+    if !open_ended && run.state == RunState::Running {
         line.chars[chart_column + last - 1] = '>';
     }
-    line.span(
-        chart_column + first,
-        chart_column + last,
-        SpanSlot::State(run.state),
-    );
+    let bar_slot = if run.dimmed {
+        SpanSlot::Role(ColorRole::Disabled)
+    } else {
+        SpanSlot::State(run.state)
+    };
+    line.span(chart_column + first, chart_column + last, bar_slot);
     line
 }
 
@@ -513,7 +524,7 @@ fn render_list(groups: &[Group<'_>], now: i64, width: usize) -> Page {
 /// The window ends at `now` minus the view's offset and spans the view's span. Runs outside it
 /// are not drawn, and a group with nothing in the window is not drawn. Runs without a task form
 /// the group `NO_TASK_GROUP`. A bar covers the cells from its start to its end, at least one;
-/// a running bar ends in `>`, and a stale hosted running bar in `~`. At widths too small for a
+/// a running bar ends in `>`, and a stale hosted bar is filled with `~` and has no `>`. At widths too small for a
 /// 20-column chart the result is one list line per run and has no axis.
 pub fn layout(runs: &[ChartRun], view: &ViewState, width: usize, now: i64) -> Page {
     let width = width.min(MAX_WIDTH);
@@ -723,13 +734,60 @@ mod tests {
         stale.stale = true;
         let page = layout(&[stale], &ViewState::default(), WIDTH, NOW);
         let row = index_of(&page, &RowKey::run("t1", RunKey::Url("h1".into())));
-        let expected = format!("{}{}~", " ".repeat(40), "=".repeat(19));
+        let expected = format!("{}{}", " ".repeat(40), "~".repeat(20));
         assert_eq!(chart_of(&page, row), expected);
         assert!(page.spans[row].contains(&StyleSpan {
             start: GUTTER_WIDTH,
             end: GUTTER_WIDTH + "gh h1 build".len(),
             slot: SpanSlot::Role(ColorRole::Placeholder)
         }));
+    }
+
+    #[test]
+    fn stale_waiting_and_hold_hosted_bars_are_hatched_too() {
+        for state in [RunState::Waiting, RunState::Hold] {
+            let mut stale = hosted("h1", "t1", "build", 20, Some(10));
+            stale.state = state;
+            stale.stale = true;
+            let page = layout(&[stale], &ViewState::default(), WIDTH, NOW);
+            let row = index_of(&page, &RowKey::run("t1", RunKey::Url("h1".into())));
+            let expected = format!("{}{}{}", " ".repeat(40), "~".repeat(10), " ".repeat(10));
+            assert_eq!(chart_of(&page, row), expected);
+        }
+    }
+
+    #[test]
+    fn an_ended_run_is_dimmed_and_a_live_one_is_not() {
+        let mut ended = run("done", "t1", RunState::Finished, 30, Some(10));
+        ended.dimmed = true;
+        let live = run("live", "t1", RunState::Running, 20, None);
+        let page = layout(&[ended, live], &ViewState::default(), WIDTH, NOW);
+        let done = index_of(&page, &RowKey::run("t1", RunKey::Local("done".into())));
+        let live = index_of(&page, &RowKey::run("t1", RunKey::Local("live".into())));
+        let dimmed = SpanSlot::Role(ColorRole::Disabled);
+        assert!(page.spans[done].iter().any(|span| span.slot == dimmed));
+        assert!(page.spans[live].iter().all(|span| span.slot != dimmed));
+    }
+
+    #[test]
+    fn a_skewed_hosted_row_has_a_caret_after_its_tag() {
+        let mut skewed = hosted("h1", "t1", "build", 20, Some(10));
+        skewed.skewed = true;
+        let plain = hosted("h2", "t1", "test", 20, Some(10));
+        let mut local = run("local", "t1", RunState::Finished, 20, Some(10));
+        local.skewed = true;
+        let page = layout(&[skewed, plain, local], &ViewState::default(), WIDTH, NOW);
+        let tag_end = GUTTER_WIDTH + MAX_LABEL_WIDTH + "done".len();
+        let after_tag = |key: RowKey| -> char {
+            let row = index_of(&page, &key);
+            page.lines[row].chars().nth(tag_end).expect("a column")
+        };
+        assert_eq!(after_tag(RowKey::run("t1", RunKey::Url("h1".into()))), '^');
+        assert_eq!(after_tag(RowKey::run("t1", RunKey::Url("h2".into()))), ' ');
+        assert_eq!(
+            after_tag(RowKey::run("t1", RunKey::Local("local".into()))),
+            ' '
+        );
     }
 
     #[test]

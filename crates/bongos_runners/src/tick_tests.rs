@@ -19,7 +19,7 @@ use gpui::{BorrowAppContext as _, Entity, Task, TestAppContext, size};
 use language::Point;
 use settings::SettingsStore;
 
-use crate::model::send_refreshed;
+use crate::model::refreshed;
 use crate::view_tests::{FakeRunners, MINUTE, NOW, World, fixture, running_key, setup};
 use crate::{OFF_MESSAGE, RemoteFacts, RunnersBuffers, RunnersModel, RunnersSource, RunnersView};
 
@@ -172,7 +172,8 @@ impl World {
     }
 
     fn refreshed(&mut self, source: &RemoteRunners) {
-        send_refreshed(&source.id);
+        let id = source.id.clone();
+        self.cx.update(|_, cx| refreshed(&id, cx));
         self.cx.run_until_parked();
     }
 
@@ -379,6 +380,28 @@ async fn past_the_poll_interval_the_header_says_stale_and_hosted_bars_stop(
         hosted.trim_end().chars().count() < local.trim_end().chars().count(),
         "the hosted bar ends at the read time, before now:\n{hosted}\n{local}"
     );
+}
+
+#[gpui::test]
+async fn a_runner_clock_ahead_of_the_remote_shows_skew_on_the_header_and_the_row(
+    cx: &mut TestAppContext,
+) {
+    let alpha = remote("alpha", "build");
+    let mut world = world_of(&[("alpha", alpha.clone())], cx).await;
+    let view = world.open("alpha");
+    let text = world.text(&view);
+    assert!(!text.contains("clock skew"), "{text}");
+    let row = world.line(&view, &hosted_key()).expect("the hosted row");
+    assert!(!row.contains('^'), "{row}");
+    // The newest commit is 30 seconds past the last read: the runner clock is ahead.
+    let mut read = hosted_read(NOW);
+    read.newest_commit = Some(secs(NOW + 30_000));
+    *alpha.answer.borrow_mut() = Ok(read);
+    world.refreshed(&alpha);
+    let text = world.text(&view);
+    assert!(text.contains("clock skew +30s vs github"), "{text}");
+    let row = world.line(&view, &hosted_key()).expect("the hosted row");
+    assert!(row.contains('^'), "{row}");
 }
 
 #[gpui::test]

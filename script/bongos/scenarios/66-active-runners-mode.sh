@@ -51,6 +51,7 @@ HOSTED_SEED="$RUN/seed-66-hosted"
 LOCAL_SEED="$RUN/seed-66-local"
 HOSTED_BARE="$RUN/remote-66/hosted-demo.git"
 LOCAL_BARE="$RUN/remote-66/local-only.git"
+HOSTED_VIEW="$RUN/remote-66/hosted-demo-view.git"
 GONE_BARE="$RUN/remote-66-gone"
 CODE_BARE="$RUN/remote-66/demo.git"
 CODE="$RUN/code-66/demo"
@@ -473,7 +474,10 @@ JSON
 launch_drawn "$NOTE"
 focus_center
 wkeys g a
-choose "$HOSTED_BARE"
+# The app reads the remote through a link, so that stage 2 can take the remote away from the app by
+# moving the link, while the hosted job keeps pushing to the real repository.
+ln -s "$HOSTED_BARE" "$HOSTED_VIEW"
+choose "$HOSTED_VIEW"
 project_cloned() { compgen -G "$DATA_DIR/projects/*/repository/.git" >/dev/null; }
 poll 90 "the Hosted Demo clone under $DATA_DIR/projects" project_cloned
 poll 30 "the project list" test -s "$HOME_ONE/.local/state/bongos/project-repositories.toml"
@@ -589,8 +593,13 @@ is_stale_chart() {
 # No refresh runs at open with this interval: the first g reads the remote.
 keys g
 poll 120 "Hosted Demo's chart to be fresh" fresh_chart || fail "the chart is stale with the remote in place: $(cat "$HOSTED_TXT")"
-grep -qE 'remote read [^ ]+ ago' "$HOSTED_TXT" || fail "the header has no remote age: $(cat "$HOSTED_TXT")"
-mv "$HOSTED_BARE" "$GONE_BARE"
+has_remote_age() {
+  chart_dump "$HOSTED_SLUG"
+  grep -qE 'remote read [^ ]+ ago' "$HOSTED_TXT"
+}
+poll 120 "the header to show the remote's age" has_remote_age || fail "the header has no remote age: $(cat "$HOSTED_TXT")"
+# Only the app's link moves; the hosted job's repository stays where it is.
+mv "$HOSTED_VIEW" "$GONE_BARE"
 # g refreshes without taking the chart off screen: no switch back is needed to read it.
 # One g only: the poll reads the dump without pressing g again, so no sync is in flight once the
 # stale state shows (the dump is taken after the refresh that made it).
@@ -598,7 +607,7 @@ keys g
 poll 180 "the header to say stale and the hosted bar to end open" is_stale_chart || fail "the chart did not go stale: $(cat "$HOSTED_TXT")"
 cp "$HOSTED_TXT" "$RUN/runners-66-stale.txt"
 say "smoke: with the remote gone the header says stale and the hosted bar ends in ~"
-mv "$GONE_BARE" "$HOSTED_BARE"
+mv "$GONE_BARE" "$HOSTED_VIEW"
 # With the remote back and no g yet, nothing reads it again: the chart is still stale.
 is_stale_chart || fail "the chart cleared its stale marks before g: $(cat "$HOSTED_TXT")"
 keys g

@@ -18,7 +18,7 @@ impl Settings for RunnersSettings {
     fn from_settings(content: &SettingsContent) -> Self {
         let runners = content.runners.clone().unwrap_or_default();
         Self {
-            enabled: runners.enabled.unwrap_or(false),
+            enabled: runners.enabled.unwrap_or(true),
             user: UserRunners {
                 window_minutes: runners.window_minutes,
                 keep_finished_minutes: runners.keep_finished_minutes,

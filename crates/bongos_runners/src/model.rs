@@ -28,7 +28,7 @@ mod tick;
 
 pub use remote::RemoteFacts;
 #[cfg(test)]
-pub(crate) use remote::send_refreshed;
+pub(crate) use remote::refreshed;
 pub(crate) use remote::{init as init_remote, read_ledgers_of, remote_facts_of};
 pub use tick::TICK;
 
@@ -380,6 +380,8 @@ impl RunnersModel {
             clock_time(end, self.clock.utc_offset_minutes(end))
         });
         let runs = collect_with(&read.inputs, &settings, now, stale_after_seconds);
+        header.skew_seconds = bongos_runners_model::skew_seconds(&read.inputs)
+            .filter(|seconds| *seconds > i64::from(settings.skew_tolerance_seconds));
         if settings.fold_finished_groups {
             // Groups whose runs all ended start folded, once.
             for run in &runs {
