@@ -32,7 +32,10 @@ use bongos_hosted_model::note::{HostedNote, HostedRun};
 use bongos_project_repo_model::authority::RecordKey;
 use bongos_supervision_model::overrun;
 
-use crate::dispatch::{Records, VERIFY_RECORD, VerifyRecord};
+use crate::dispatch::{
+    PASS_RECORD, PAUSE_CLEARED_RECORD, PAUSE_RECORD, PassRecord, PauseCleared, PauseRecord, Records,
+    VERIFY_RECORD, VerifyRecord,
+};
 use crate::evidence::{EVIDENCE_PREFIX, evidence_name};
 use crate::finish::class_word;
 
@@ -241,6 +244,202 @@ pub fn held_tasks(records: &Records, fix_items: Option<&[FixItem]>) -> HeldRead 
         tasks,
         released,
         unparsable,
+    }
+}
+
+/// What the hosted statuses show of held tasks and the pause, taken from one fresh read.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct HeldView {
+    /// The held tasks and the released records no lane took yet.
+    pub held: HeldRead,
+    /// The evidence lines of each held task ([`halted_evidence`]), by task, in task order.
+    pub evidence: Vec<(String, Vec<String>)>,
+    /// The recorded pause; `None` with no record or one that does not parse.
+    pub pause: Option<PauseRecord>,
+    /// When a pass first saw this version of the pause, from the pass record.
+    pub pause_seen_at: Option<u64>,
+    /// The last pause cleared before it ended.
+    pub pause_cleared: Option<PauseCleared>,
+}
+
+impl HeldView {
+    /// The view of `records` (task records, `hosted/pause`, `hosted/pause-cleared`, `hosted/pass`
+    /// and the evidence records of the held tasks' runs), judging holds against `fix_items`.
+    pub fn from_records(records: &Records, fix_items: Option<&[FixItem]>) -> Self {
+        let held = held_tasks(records, fix_items);
+        let evidence = held
+            .tasks
+            .iter()
+            .map(|task| (task.task.clone(), halted_evidence(records, task)))
+            .collect();
+        let stored = |name: &str| records.get(&RecordKey::Hosted(name.to_string()));
+        let pause_stored = stored(PAUSE_RECORD);
+        let pause = pause_stored.and_then(|stored| toml::from_str::<PauseRecord>(&stored.body).ok());
+        let pause_seen_at = pause_stored.zip(stored(PASS_RECORD)).and_then(|(pause, pass)| {
+            PassRecord::parse(&pass.body)?
+                .pause_seen
+                .filter(|seen| seen.version == pause.version)
+                .map(|seen| seen.at)
+        });
+        let pause_cleared = stored(PAUSE_CLEARED_RECORD)
+            .and_then(|stored| toml::from_str::<PauseCleared>(&stored.body).ok());
+        Self {
+            held,
+            evidence,
+            pause,
+            pause_seen_at,
+            pause_cleared,
+        }
+    }
+
+    /// The evidence lines of `task`, empty when it is not held.
+    pub fn evidence_of(&self, task: &str) -> &[String] {
+        self.evidence
+            .iter()
+            .find(|(name, _)| name == task)
+            .map_or(&[], |(_, lines)| lines.as_slice())
+    }
+
+    /// The reason a task is held: its holding fix item's failure, else the reason of its evidence.
+    fn reason_of(&self, task: &HeldTask) -> Option<String> {
+        task.reason.clone().or_else(|| {
+            self.evidence_of(&task.task)
+                .iter()
+                .find_map(|line| line.strip_prefix("reason: ").map(str::to_string))
+        })
+    }
+
+    /// The sections "held", "released" (only with released records) and "pause", each line
+    /// indented four spaces under its heading; `max_pause_minutes` is `timing.max_pause_minutes`
+    /// and `now` the caller's clock.
+    pub fn lines(&self, max_pause_minutes: u32, now: u64) -> Vec<String> {
+        let mut out = vec!["held".to_string()];
+        if self.held.tasks.is_empty() {
+            out.push("    no task is kept halted".to_string());
+        }
+        for task in &self.held.tasks {
+            let (class, attempts) = task.note.as_ref().map_or_else(
+                || ("class unknown".to_string(), "attempts unknown".to_string()),
+                |note| {
+                    (
+                        format!("class {}", class_word(note.class)),
+                        format!("attempts {}", note.attempts),
+                    )
+                },
+            );
+            let reason = self
+                .reason_of(task)
+                .unwrap_or_else(|| "no reason recorded".to_string());
+            let hold = match (&task.held_by, task.fix_unseen) {
+                (Some(item), true) => format!("held by fix {item} (not in the read)"),
+                (Some(item), false) => format!("held by fix {item}"),
+                (None, _) => "may be released".to_string(),
+            };
+            out.push(format!(
+                "    {}: {class}, {attempts}, reason: {reason}, {hold}",
+                task.task
+            ));
+            if let Some(acted) = &task.released {
+                out.push(format!("        released earlier {}", acted.line()));
+            }
+        }
+        if !self.held.released.is_empty() {
+            out.push("released".to_string());
+            for (task, acted) in &self.held.released {
+                out.push(format!("    {task} released {}", acted.line()));
+            }
+        }
+        out.push("pause".to_string());
+        match &self.pause {
+            Some(pause) => {
+                let left = pause.until.saturating_sub(now).div_ceil(60);
+                if pause.until > now {
+                    out.push(format!(
+                        "    ends {}, {left} minutes left",
+                        format_utc(pause.until)
+                    ));
+                } else {
+                    out.push(format!("    ended {}", format_utc(pause.until)));
+                }
+                let age = pause
+                    .since
+                    .map(|at| (at, "since it was set"))
+                    .or(self.pause_seen_at.map(|at| (at, "since a pass first saw it")))
+                    .map(|(at, from)| (now.saturating_sub(at) / 60, from));
+                match age {
+                    Some((minutes, from)) => out.push(format!(
+                        "    age {minutes} minutes {from}, {} the limit of {max_pause_minutes} minutes",
+                        if minutes > u64::from(max_pause_minutes) {
+                            "past"
+                        } else {
+                            "within"
+                        }
+                    )),
+                    None => out.push(format!(
+                        "    age not known, limit {max_pause_minutes} minutes"
+                    )),
+                }
+                out.push(format!(
+                    "    reason: {}",
+                    pause.reason.as_deref().unwrap_or("no reason recorded")
+                ));
+            }
+            None => {
+                out.push("    no pause recorded".to_string());
+                if let Some(cleared) = &self.pause_cleared {
+                    out.push(format!(
+                        "    last cleared: the pause until {} ({}), cleared {}",
+                        format_utc(cleared.until),
+                        cleared.reason.as_deref().unwrap_or("no reason recorded"),
+                        cleared.cleared_by.line()
+                    ));
+                }
+            }
+        }
+        out
+    }
+
+    /// The keys `status --json` appends: `held`, `released`, `pause` and `pause_cleared`.
+    pub fn json(&self, max_pause_minutes: u32, now: u64) -> serde_json::Value {
+        let held: Vec<serde_json::Value> = self
+            .held
+            .tasks
+            .iter()
+            .map(|task| {
+                serde_json::json!({
+                    "task": task.task,
+                    "class": task.note.as_ref().map(|note| class_word(note.class)),
+                    "attempts": task.note.as_ref().map(|note| note.attempts),
+                    "reason": self.reason_of(task),
+                    "held_by": task.held_by,
+                    "may_release": task.may_release(),
+                    "released": task.released,
+                })
+            })
+            .collect();
+        let released: Vec<serde_json::Value> = self
+            .held
+            .released
+            .iter()
+            .map(|(task, acted)| serde_json::json!({ "task": task, "released": acted }))
+            .collect();
+        let pause = self.pause.as_ref().map(|pause| {
+            let age = pause.since.or(self.pause_seen_at).map(|at| now.saturating_sub(at) / 60);
+            serde_json::json!({
+                "until": pause.until,
+                "minutes_left": pause.until.saturating_sub(now).div_ceil(60),
+                "since": pause.since,
+                "age_minutes": age,
+                "past_limit": age.map(|minutes| minutes > u64::from(max_pause_minutes)),
+                "reason": pause.reason,
+            })
+        });
+        serde_json::json!({
+            "held": held,
+            "released": released,
+            "pause": pause,
+            "pause_cleared": self.pause_cleared,
+        })
     }
 }
 
