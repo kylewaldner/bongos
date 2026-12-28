@@ -17,9 +17,14 @@ pub enum Source {
 pub enum Target {
     InboxItem(String),
     Inbox,
-    Gate { run: String, node: String },
+    Gate {
+        run: String,
+        node: String,
+    },
     Lanes,
     Run(String),
+    /// A hosted-window need, by its need key.
+    HostedNeed(String),
 }
 
 /// A thing that happened and may deserve a notification.
@@ -46,6 +51,7 @@ impl Target {
             }
             Target::Lanes => format!("{URL_PREFIX}lanes"),
             Target::Run(run) => format!("{URL_PREFIX}run/{}", encode(run)),
+            Target::HostedNeed(key) => format!("{URL_PREFIX}hosted-need/{}", encode(key)),
         }
     }
 
@@ -67,6 +73,7 @@ impl Target {
             }),
             ("lanes", []) => Some(Target::Lanes),
             ("run", [run]) => Some(Target::Run(run.clone())),
+            ("hosted-need", [key]) => Some(Target::HostedNeed(key.clone())),
             _ => None,
         }
     }

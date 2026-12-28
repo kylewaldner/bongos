@@ -25,7 +25,8 @@ pub use last_window::{
 };
 pub use surfaces::{
     DRY_RUN_TITLE, START_CHOICES, SUMMARY_TITLE, SummaryContext, open_text_buffer,
-    startable_workflows, summarize_then_start, summary_inputs, ungated_steps,
+    open_text_buffer_with, startable_workflows, summarize_then_start, summary_inputs,
+    ungated_steps,
 };
 
 /// Registers `lanes-mode`, the major mode of the lanes view, and the opener of lane gate

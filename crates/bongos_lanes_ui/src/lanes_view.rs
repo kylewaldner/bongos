@@ -25,7 +25,10 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use settings::Settings as _;
-use ui::{Color, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, v_flex};
+use ui::{
+    Color, ContextMenu, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*,
+    right_click_menu, v_flex,
+};
 use util::ResultExt as _;
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
@@ -230,6 +233,10 @@ pub trait LanesSource {
     fn hosted_caps(&self, _cx: &App) -> Vec<bongos_lanes::CapUsage> {
         Vec::new()
     }
+    /// The halted tasks as last read, for the halted rows.
+    fn hosted_halted(&self, _cx: &App) -> Vec<bongos_lanes::HaltedRow> {
+        Vec::new()
+    }
     /// The tasks' remote records as last read and where they were read, for the hosted rows' run
     /// links and age.
     fn hosted_held(
@@ -312,6 +319,10 @@ impl LanesSource for StoreLanes {
 
     fn hosted_caps(&self, cx: &App) -> Vec<bongos_lanes::CapUsage> {
         bongos_lanes::HostedCapUsage::get(&self.repo.location().id, cx)
+    }
+
+    fn hosted_halted(&self, cx: &App) -> Vec<bongos_lanes::HaltedRow> {
+        bongos_lanes::halted_rows(&bongos_lanes::HostedHalted::get(cx))
     }
 
     fn hosted_held(
@@ -539,6 +550,7 @@ impl LanesView {
                 now,
                 now.timestamp().max(0) as u64,
             );
+            rows.halted = source.hosted_halted(cx);
             rows.caps_line = bongos_lanes::caps_line(&source.hosted_caps(cx));
             self.rows = Some(rows);
         }
@@ -626,6 +638,8 @@ impl LanesView {
             return;
         }
         self.point = index.min(rows.len() - 1);
+        let task = self.lane_at_point().and_then(|(_, task, _)| task);
+        bongos_work_model::SelectedTask::set(task.map(|task| task.0), cx);
         let handle = match rows[self.point] {
             PointRow::Section(section, _) => self.sections[section].handle.clone(),
             _ => self.focus_handle.clone(),
@@ -633,6 +647,11 @@ impl LanesView {
         self.tell_sections_the_point();
         window.focus(&handle, cx);
         cx.notify();
+    }
+
+    /// Selects a halted row: its task becomes the selected task.
+    pub fn select_halted(&mut self, task: &str, cx: &mut Context<Self>) {
+        bongos_work_model::SelectedTask::set(Some(task.to_string()), cx);
     }
 
     /// The lane row at point, with its task and run; `None` on any other row. A row of what
@@ -714,6 +733,25 @@ impl Focusable for LanesView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
     }
+}
+
+/// The action that releases the halted task of `row`, built by name (this crate does not depend
+/// on the crate that defines it). `None` when the row is held by a fix item, when the action is
+/// not registered, or while the command palette hides it (until the hosted commands are turned
+/// on, and while lanes are off), so the row's menu then has no Release entry.
+pub fn release_action(row: &bongos_lanes::HaltedRow, cx: &App) -> Option<Box<dyn gpui::Action>> {
+    if !row.may_release {
+        return None;
+    }
+    let action = cx
+        .build_action(
+            "github::ReleaseTaskFor",
+            Some(serde_json::json!({ "task": row.task })),
+        )
+        .ok()?;
+    let hidden = command_palette_hooks::CommandPaletteFilter::try_global(cx)
+        .is_some_and(|filter| filter.is_hidden(action.as_ref()));
+    (!hidden).then_some(action)
 }
 
 impl Render for LanesView {
@@ -810,6 +848,37 @@ impl Render for LanesView {
                             .into_any_element()
                     }),
             );
+            if !rows.halted.is_empty() {
+                lines.push(
+                    div()
+                        .px_2()
+                        .pt_2()
+                        .child(Label::new("halted").color(Color::Muted))
+                        .into_any_element(),
+                );
+            }
+            for (halted_index, halted) in rows.halted.iter().enumerate() {
+                let halted_task = halted.task.clone();
+                let row = div()
+                    .id(("lanes-view-halted", halted_index))
+                    .px_2()
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.select_halted(&halted_task, cx);
+                    }))
+                    .child(Label::new(halted.text()).color(Color::Muted));
+                lines.push(match release_action(halted, cx) {
+                    Some(action) => right_click_menu(("lanes-view-halted-menu", halted_index))
+                        .trigger(move |_, _, _| row)
+                        .menu(move |window, cx| {
+                            let action = action.boxed_clone();
+                            ContextMenu::build(window, cx, move |menu, _, _| {
+                                menu.action("Release", action.boxed_clone())
+                            })
+                        })
+                        .into_any_element(),
+                    None => row.into_any_element(),
+                });
+            }
             if !rows.needs_you.is_empty() {
                 lines.push(
                     div()

@@ -69,6 +69,7 @@ use std::hash::{BuildHasher as _, Hasher as _};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
+use bongos_hosted_model::acted::ActedBy;
 use bongos_hosted_model::note::{HostedNote, HostedRun, RunEnd};
 use bongos_lanes_model::{
     Author, LaneId, LanesState, OwnerRecord, OwnerState, PickGraph, Progress, RunSubject, TaskId,
@@ -168,6 +169,10 @@ pub struct TaskClaim {
     /// Kept through every take-over and release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<ClaimResult>,
+    /// Who released the task, when, and why, for a release a person or job made; kept through
+    /// take-overs, so the hosted row still shows it while a lane works the task.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub released: Option<ActedBy>,
 }
 
 /// A task's result on its remote record: its kind, address and state.
@@ -1201,6 +1206,7 @@ fn take_writes(
         .map(|claim| request.kept_finished(task, claim))
         .unwrap_or_default();
     let result = previous.as_ref().and_then(|claim| claim.result.clone());
+    let released = previous.as_ref().and_then(|claim| claim.released.clone());
     let prepared_commit = previous.and_then(|claim| claim.prepared_commit);
     let task_body = TaskClaim {
         runs_on: request.runs_on.clone(),
@@ -1211,6 +1217,7 @@ fn take_writes(
         run: request.run.clone(),
         note,
         result,
+        released,
         ..TaskClaim::owned(&request.engine, &request.lane)
     };
     let lane_body = LaneClaim {
@@ -1999,7 +2006,8 @@ pub enum HaltedRelease {
 /// Releases `task`, kept halted for a person, from a PC under GitHub authority: one swap of the
 /// task's ref at the version read writes it released with no kept state and its note cleared,
 /// as a person's take-over leaves it, everything else it holds (its published result, finished
-/// leaves) kept, so a lane takes it by the ordinary claim path. It takes no lock and writes no
+/// leaves) kept, so a lane takes it by the ordinary claim path. The same write records `acted`,
+/// who released it, when and why, replacing any earlier release. It takes no lock and writes no
 /// marker: a crash leaves the record written or not.
 ///
 /// A record a fix item holds, one a lane holds, one not kept halted and an absent one are
@@ -2008,19 +2016,20 @@ pub enum HaltedRelease {
 pub async fn release_halted(
     state: &dyn SharedState,
     task: &TaskId,
+    acted: ActedBy,
 ) -> Result<HaltedRelease, StateError> {
     let key = task_key(task).map_err(StateError::Denied)?;
     let read = state
         .read_fresh(std::slice::from_ref(&key))
         .await
         .map_err(state_error)?;
-    let write = match halted_release_write(task, &key, &read) {
+    let write = match halted_release_write(task, &key, &read, &acted) {
         Ok(write) => write,
         Err(refusal) => return Ok(HaltedRelease::Refused(refusal)),
     };
     match state.swap(vec![write]).await {
         Ok(_) => {
-            log::info!("lanes: {task} kept halted was released by a person");
+            log::info!("lanes: {task} kept halted was released {}", acted.line());
             Ok(HaltedRelease::Released)
         }
         Err(StateError::Contention { .. }) => {
@@ -2028,7 +2037,7 @@ pub async fn release_halted(
                 .read_fresh(std::slice::from_ref(&key))
                 .await
                 .map_err(state_error)?;
-            let found = match halted_release_write(task, &key, &again) {
+            let found = match halted_release_write(task, &key, &again, &acted) {
                 Err(refusal) => refusal,
                 Ok(_) => format!("task {task} is still halted"),
             };
@@ -2041,11 +2050,12 @@ pub async fn release_halted(
     }
 }
 
-/// The one write that releases `task` kept halted in `fresh`, or why it is refused.
+/// The one write that releases `task` kept halted in `fresh` as `acted`, or why it is refused.
 fn halted_release_write(
     task: &TaskId,
     key: &RecordKey,
     fresh: &Fresh,
+    acted: &ActedBy,
 ) -> Result<RecordWrite, String> {
     let not_halted = || format!("task {task} is not halted");
     let record = fresh.get(key).ok_or_else(not_halted)?;
@@ -2076,6 +2086,7 @@ fn halted_release_write(
         state: None,
         note: None,
         run: None,
+        released: Some(acted.clone()),
         ..current
     };
     let body = toml::to_string(&next)

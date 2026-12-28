@@ -5,15 +5,17 @@
 
 use std::any::TypeId;
 
+use bongos_hosted::github_words::AUTHORITY_REFUSAL;
 use bongos_lanes::github_host::GITHUB_OFF;
-use bongos_lanes_ui::open_text_buffer;
+use bongos_lanes_ui::{open_text_buffer, open_text_buffer_with};
 use bongos_project_repo::{GithubLanesSettings, ProjectRepo};
 use command_palette_hooks::CommandPaletteFilter;
-use gpui::{App, AppContext as _, Context, Window};
+use gpui::{App, AppContext as _, Context, Task, Window};
 use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
+use crate::render::REFUSAL_TITLE;
 use crate::seam::Seam;
 use crate::source::{Command, produce_with_view};
 
@@ -41,8 +43,41 @@ pub mod github {
             Switch,
             /// Asks a live GitHub-hosted run to stop.
             CancelRun,
+            /// Releases a task kept halted on GitHub-hosted lanes, picked from a list, after
+            /// confirmation.
+            ReleaseTask,
+            /// Clears the recorded pause of GitHub-hosted lanes, after confirmation.
+            ClearPause,
+            /// Shows the evidence record of a run, picked from the tasks kept halted.
+            ShowEvidence,
+            /// Acts on the line under the cursor of the status buffer: releases a held task or
+            /// clears the pause, after confirmation.
+            ActOnStatusLine,
         ]
     );
+
+    /// Shows the evidence record of the named run (the Runs view's `e` on a hosted run).
+    #[derive(
+        Clone, Debug, Default, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action,
+    )]
+    #[action(namespace = github)]
+    #[serde(deny_unknown_fields)]
+    pub struct ShowEvidenceFor {
+        /// The id of the run whose evidence to show.
+        pub run: String,
+    }
+
+    /// Releases a task kept halted on GitHub-hosted lanes, offering `task` first, after
+    /// confirmation.
+    #[derive(
+        Clone, Debug, Default, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action,
+    )]
+    #[action(namespace = github)]
+    #[serde(deny_unknown_fields)]
+    pub struct ReleaseTaskFor {
+        /// The id of the task to offer first.
+        pub task: String,
+    }
 }
 
 /// What a command says while `github_lanes.enabled` is false.
@@ -71,10 +106,16 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<github::RegenerateWorkflows>(),
         TypeId::of::<github::Switch>(),
         TypeId::of::<github::CancelRun>(),
+        TypeId::of::<github::ReleaseTask>(),
+        TypeId::of::<github::ReleaseTaskFor>(),
+        TypeId::of::<github::ClearPause>(),
+        TypeId::of::<github::ShowEvidence>(),
+        TypeId::of::<github::ShowEvidenceFor>(),
+        TypeId::of::<github::ActOnStatusLine>(),
     ]
 }
 
-fn enabled(cx: &App) -> bool {
+pub(crate) fn enabled(cx: &App) -> bool {
     GithubLanesSettings::try_get(cx).is_some_and(|settings| settings.enabled)
 }
 
@@ -97,6 +138,125 @@ fn sync_palette(cx: &mut App) {
             filter.hide_action_types(&types);
         }
     });
+}
+
+/// The open project repositories, each with its project id.
+fn open_repos(cx: &App) -> Vec<(String, ProjectRepo)> {
+    bongos_work::OpenProjectRepos::listed(cx)
+        .iter()
+        .map(|project| (project.repo().location().id.clone(), project.repo().clone()))
+        .collect()
+}
+
+/// The project repository a window command acts on, once it may act there: [`hosted_target_among`]
+/// over the open projects, a project under local authority refused.
+pub(crate) fn hosted_target(
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Task<Option<ProjectRepo>>> {
+    hosted_target_among(
+        open_repos(cx),
+        |repo| smol::block_on(bongos_lanes::github_host::in_transaction(repo)),
+        workspace,
+        window,
+        cx,
+    )
+}
+
+/// The target a window command acts on among `targets` (each named): `None` with a toast of
+/// [`OFF_MESSAGE`] while `github_lanes.enabled` is false, or of [`ONE_PROJECT_MESSAGE`] with no
+/// target. One target is taken; with several a prompt names each and the answer is taken. Then a
+/// target under local authority (`local_authority`, run on a background thread) shows
+/// [`AUTHORITY_REFUSAL`] in the result buffer and the task ends with `None`, before anything else
+/// is read.
+pub(crate) fn hosted_target_among<T: Clone + Send + 'static>(
+    targets: Vec<(String, T)>,
+    local_authority: fn(&T) -> bool,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) -> Option<Task<Option<T>>> {
+    if !enabled(cx) {
+        show_toast(workspace, OFF_MESSAGE, cx);
+        return None;
+    }
+    if targets.is_empty() {
+        show_toast(workspace, ONE_PROJECT_MESSAGE, cx);
+        return None;
+    }
+    let picked = if targets.len() == 1 {
+        None
+    } else {
+        let mut labels: Vec<String> = targets.iter().map(|(name, _)| name.clone()).collect();
+        labels.push("Cancel".to_string());
+        let buttons: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let detail = targets
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        Some(window.prompt(
+            gpui::PromptLevel::Info,
+            "Which project?",
+            Some(&detail),
+            &buttons,
+            cx,
+        ))
+    };
+    Some(cx.spawn_in(window, async move |workspace, cx| {
+        let target = match picked {
+            None => targets.into_iter().next()?.1,
+            Some(answer) => {
+                let index = answer.await.ok()?;
+                targets.into_iter().nth(index)?.1
+            }
+        };
+        let for_check = target.clone();
+        let local = cx
+            .background_spawn(async move { local_authority(&for_check) })
+            .await;
+        if local {
+            workspace
+                .update_in(cx, |workspace, window, cx| {
+                    open_result(
+                        REFUSAL_TITLE.to_string(),
+                        format!("{AUTHORITY_REFUSAL}\n"),
+                        workspace,
+                        window,
+                        cx,
+                    )
+                })
+                .ok();
+            return None;
+        }
+        Some(target)
+    }))
+}
+
+/// The buffers a command opened, for tests: title and text.
+#[cfg(test)]
+#[derive(Default)]
+pub(crate) struct OpenedResults(pub Vec<(String, String)>);
+
+#[cfg(test)]
+impl gpui::Global for OpenedResults {}
+
+/// Opens `text` in the hosted result buffer titled `title`. Under test it is recorded instead.
+pub(crate) fn open_result(
+    title: String,
+    text: String,
+    workspace: &mut Workspace,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    #[cfg(test)]
+    {
+        let _ = (workspace, window);
+        cx.default_global::<OpenedResults>().0.push((title, text));
+    }
+    #[cfg(not(test))]
+    open_text_buffer(title, text, workspace, window, cx);
 }
 
 pub(crate) fn show_toast(workspace: &mut Workspace, message: &str, cx: &mut Context<Workspace>) {
@@ -188,7 +348,18 @@ fn run_for(
                     None => {}
                 }
                 if open_buffer {
-                    open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
+                    if command == Command::Status {
+                        open_text_buffer_with(
+                            buffer.title,
+                            buffer.text,
+                            crate::status_line::attach,
+                            workspace,
+                            window,
+                            cx,
+                        )
+                    } else {
+                        open_text_buffer(buffer.title, buffer.text, workspace, window, cx)
+                    }
                 }
             })
             .ok();
@@ -683,6 +854,45 @@ pub fn cancel_run_for(
 
 /// Registers the handlers of the actions on a workspace.
 pub fn register(workspace: &mut Workspace) {
+    workspace.register_action(
+        |workspace, _: &github::ReleaseTask, window: &mut Window, cx: &mut Context<Workspace>| {
+            crate::release::release_task(None, workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         action: &github::ReleaseTaskFor,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            crate::release::release_task(Some(action.task.clone()), workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &github::ClearPause, window: &mut Window, cx: &mut Context<Workspace>| {
+            crate::clear_pause::clear_pause(workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace, _: &github::ShowEvidence, window: &mut Window, cx: &mut Context<Workspace>| {
+            crate::evidence::show_evidence(None, workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         action: &github::ShowEvidenceFor,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            crate::evidence::show_evidence(Some(action.run.clone()), workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         _: &github::ActOnStatusLine,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            crate::status_line::act_on_status_line(workspace, window, cx);
+        },
+    );
     workspace.register_action(
         |workspace, _: &github::Switch, window: &mut Window, cx: &mut Context<Workspace>| {
             switch(workspace, window, cx);

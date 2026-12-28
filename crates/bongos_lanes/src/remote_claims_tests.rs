@@ -43,7 +43,7 @@ use crate::task_trees_tests::owner;
 use crate::test_support::InstantWaiter;
 use bongos_work_model::{Landed, ResultKind, ResultState, TaskResult};
 
-type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
+pub(crate) type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
 
 /// A remote shared state kept in memory: each record has a version, and a swap applies all of
 /// its writes only when every record still has the version the write names.
@@ -58,9 +58,9 @@ pub(crate) struct FakeRemote {
     /// The next swaps are lost to another writer that leaves no trace.
     pub(crate) contend: Mutex<u32>,
     /// Runs once, right before the next swap is checked: another engine's swap landing first.
-    before_swap: Mutex<Option<Hook>>,
+    pub(crate) before_swap: Mutex<Option<Hook>>,
     /// Every read fails as if the remote could not be reached.
-    unreadable: Mutex<bool>,
+    pub(crate) unreadable: Mutex<bool>,
     /// The next swap lands at once but its answer waits until the gate opens.
     gate: Mutex<Option<(BackgroundExecutor, oneshot::Receiver<()>)>>,
     /// Every swap that writes no lane ref (a release) fails as if the remote could not be
@@ -4629,9 +4629,23 @@ async fn two_free_lanes_never_both_take_a_released_task(_cx: &mut TestAppContext
 mod person_releases {
     use super::*;
     use crate::remote_claims::{HaltedRelease, release_halted};
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+
+    /// The injected time of every release.
+    const AT: u64 = 1_800_000_000;
+
+    fn acted(run: &str, reason: &str) -> ActedBy {
+        ActedBy {
+            actor: Actor::Job {
+                run: run.to_string(),
+            },
+            at: AT,
+            reason: reason.to_string(),
+        }
+    }
 
     async fn release_on(remote: &FakeRemote, id: &str) -> Result<HaltedRelease, StateError> {
-        release_halted(remote, &task(id)).await
+        release_halted(remote, &task(id), acted("run-9", "the fix landed")).await
     }
 
     #[gpui::test]
@@ -4654,7 +4668,77 @@ mod person_releases {
         assert_eq!(released.lane, None);
         assert_eq!(released.note, None, "the note is cleared");
         assert_eq!(released.result, before.result, "the result is kept");
+        assert_eq!(
+            released.released,
+            Some(acted("run-9", "the fix landed")),
+            "who released it, when and why"
+        );
         assert_eq!(*remote.reads.lock(), 1);
+    }
+
+    #[gpui::test]
+    async fn a_release_replaces_an_earlier_release_record(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        let mut before = held_halted(&remote, "t1", None);
+        before.released = Some(acted("run-1", "an earlier release"));
+        remote.put(tkey("t1"), toml::to_string(&before).unwrap());
+
+        assert_eq!(release_on(&remote, "t1").await, Ok(HaltedRelease::Released));
+
+        let released = task_claim(&remote, "t1").unwrap();
+        assert_eq!(released.released, Some(acted("run-9", "the fix landed")));
+        assert_eq!(released.result, before.result);
+    }
+
+    #[gpui::test]
+    async fn a_take_over_keeps_the_release_record(_cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = Arc::new(FakeRemote::default());
+        held_halted(&remote, "t1", None);
+        assert_eq!(release_on(&remote, "t1").await, Ok(HaltedRelease::Released));
+
+        let outcome = claim_on(&remote, &request(1, &["t1"])).await;
+
+        assert!(
+            matches!(outcome, ClaimOutcome::Claimed { .. }),
+            "{outcome:?}"
+        );
+        let record = task_claim(&remote, "t1").unwrap();
+        assert!(record.owned_by(&engine(), &build(1)));
+        assert_eq!(record.released, Some(acted("run-9", "the fix landed")));
+    }
+
+    #[gpui::test]
+    async fn two_releases_never_both_write(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        held_halted(&remote, "t1", None);
+        // Another release lands between this read and this swap.
+        *remote.before_swap.lock() = Some(Box::new(|remote: &FakeRemote| {
+            let current = task_claim(remote, "t1").unwrap();
+            let other = TaskClaim {
+                state: None,
+                note: None,
+                run: None,
+                released: Some(acted("run-1", "released first")),
+                ..current
+            };
+            remote.put(tkey("t1"), toml::to_string(&other).unwrap());
+        }));
+
+        assert_eq!(
+            release_on(&remote, "t1").await,
+            Ok(HaltedRelease::Refused(
+                "task t1 changed on the remote before the release was written, so nothing was \
+                 written: task t1 is not halted"
+                    .to_string()
+            ))
+        );
+        assert_eq!(remote.swap_count(), 1, "the lost swap is never tried again");
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().released,
+            Some(acted("run-1", "released first")),
+            "only the first release is written"
+        );
     }
 
     #[gpui::test]
@@ -4708,7 +4792,14 @@ mod person_releases {
         let HaltedRelease::Refused(why) = release_on(&remote, "t1").await.unwrap() else {
             panic!("released a claimed task");
         };
-        assert!(why.starts_with("task t1 is claimed by lane"), "{why}");
+        assert_eq!(
+            why,
+            format!(
+                "task t1 is claimed by lane {} of engine {}",
+                build(1),
+                engine()
+            )
+        );
         assert_eq!(remote.swap_count(), 0, "nothing is written");
         assert_eq!(task_claim(&remote, "t1"), Some(owned));
     }
@@ -4764,4 +4855,42 @@ mod person_releases {
         ));
         assert_eq!(task_claim(&remote, "t1"), Some(before));
     }
+}
+
+#[test]
+fn an_old_task_record_parses_with_no_released() {
+    let claim: TaskClaim = toml::from_str("lane = \"build-1\"\nstate = \"halted\"\n").unwrap();
+    assert_eq!(claim.released, None);
+    assert!(!toml::to_string(&claim).unwrap().contains("released"));
+}
+
+#[test]
+fn a_record_with_released_round_trips_and_keeps_every_other_field() {
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+    let plain = TaskClaim {
+        run: Some(hosted_run("7")),
+        note: Some(hosted_note(2, "tree-a")),
+        prepared_commit: Some("abc123".to_string()),
+        ..TaskClaim::default()
+    };
+    let released = TaskClaim {
+        released: Some(ActedBy {
+            actor: Actor::Job {
+                run: "run-7".to_string(),
+            },
+            at: 1_700_000_000,
+            reason: "the runner was lost".to_string(),
+        }),
+        ..plain.clone()
+    };
+    let text = toml::to_string(&released).unwrap();
+    let back = toml::from_str::<TaskClaim>(&text).unwrap();
+    assert_eq!(back, released);
+    assert_eq!(
+        TaskClaim {
+            released: None,
+            ..back
+        },
+        plain
+    );
 }

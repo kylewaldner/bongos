@@ -225,6 +225,27 @@ async fn a_killed_buffer_stops_rebuilding(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+async fn stepping_the_selection_sets_the_selected_task(cx: &mut TestAppContext) {
+    let store = init_test(cx);
+    publish(
+        &store,
+        vec![named_project("alpha", "Alpha", &["write-docs", "ship-it"])],
+        cx,
+    );
+    let (window, workspace) = open_window(cx).await;
+    let view = open("alpha", &workspace, window, cx);
+    view.update(cx, |view, cx| view.step(true, cx));
+    let (selected, global) = cx.update(|cx| {
+        (
+            view.read(cx).selected_task(cx),
+            bongos_work_model::SelectedTask::get(cx),
+        )
+    });
+    assert!(selected.is_some());
+    assert_eq!(global, selected);
+}
+
+#[gpui::test]
 async fn an_empty_project_shows_its_name_and_the_empty_state_until_a_task_appears(
     cx: &mut TestAppContext,
 ) {
