@@ -355,7 +355,7 @@ fn something_left_in_the_project_folder_keeps_it() {
     let report = world.remove(&world.everything());
     assert_finished(&report);
     assert_eq!(std::fs::read_to_string(&other).unwrap(), "mine");
-    assert_eq!(report.kept, vec![world.location.folder.clone()]);
+    assert_eq!(report.kept, [world.location.folder.as_path()]);
 }
 
 #[test]
