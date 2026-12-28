@@ -74,15 +74,22 @@ pub(crate) fn check_target(
     if has_dot_component(path) {
         return Err(refuse(format!("the {what} path has a . or .. part")));
     }
+    if ends_in_separator(path) {
+        return Err(refuse(format!("the {what} path ends in a separator")));
+    }
     if std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         return Err(refuse(format!("the {what} is a symbolic link")));
     }
-    let target = resolve(path);
+    let resolved = |path: &Path| {
+        resolve(path)
+            .map_err(|error| refuse(format!("{} cannot be resolved: {error}", path.display())))
+    };
+    let target = resolved(path)?;
     if target.parent().is_none() {
         return Err(refuse(format!("the {what} is the root folder")));
     }
     for protected in &guards.protected {
-        let protected = resolve(protected);
+        let protected = resolved(protected)?;
         if protected.starts_with(&target) {
             return Err(refuse(format!(
                 "the {what} is or holds {}",
@@ -91,7 +98,7 @@ pub(crate) fn check_target(
         }
     }
     for other in others {
-        let other = resolve(other);
+        let other = resolved(other)?;
         if other.starts_with(&target) || target.starts_with(&other) {
             return Err(refuse(format!(
                 "the {what} overlaps {}, which another project uses",
@@ -100,7 +107,7 @@ pub(crate) fn check_target(
         }
     }
     for kept in &guards.kept {
-        let kept = resolve(kept);
+        let kept = resolved(kept)?;
         if kept.starts_with(&target) {
             return Err(refuse(format!(
                 "the {what} is or holds {}, which is kept",
@@ -108,7 +115,7 @@ pub(crate) fn check_target(
             )));
         }
     }
-    if resolve(&guards.record_file).starts_with(&target) {
+    if resolved(&guards.record_file)?.starts_with(&target) {
         return Err(refuse(format!("the {what} holds the project record")));
     }
     Ok(())
@@ -139,24 +146,43 @@ fn has_dot_component(path: &Path) -> bool {
 
 /// The canonical form of `path`: when it does not exist, the canonical form of its deepest
 /// existing ancestor with the rest appended.
-fn resolve(path: &Path) -> PathBuf {
+/// An error other than a missing path is returned, since the path then cannot be judged.
+fn resolve(path: &Path) -> io::Result<PathBuf> {
     let mut rest = Vec::new();
     let mut current = path;
     loop {
-        if let Ok(canonical) = current.canonicalize() {
-            return rest
-                .iter()
-                .rev()
-                .fold(canonical, |path, part| path.join(part));
+        match current.canonicalize() {
+            Ok(canonical) => {
+                return Ok(rest
+                    .iter()
+                    .rev()
+                    .fold(canonical, |path, part| path.join(part)));
+            }
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error),
         }
         match (current.parent(), current.file_name()) {
             (Some(parent), Some(name)) => {
                 rest.push(name.to_os_string());
                 current = parent;
             }
-            _ => return path.to_path_buf(),
+            _ => return Ok(path.to_path_buf()),
         }
     }
+}
+
+/// Whether the text of `path` ends in a separator, which makes the system follow a final link.
+fn ends_in_separator(path: &Path) -> bool {
+    path.file_name().is_some()
+        && path
+            .as_os_str()
+            .as_encoded_bytes()
+            .last()
+            .is_some_and(|byte| std::path::is_separator(char::from(*byte)))
 }
 
 /// Removes the folder `path` when it is empty, never what is in it. True when it was removed,
@@ -231,6 +257,13 @@ impl std::error::Error for TreeError {
 /// left half removed is removed by the next one.
 pub(crate) fn remove_tree(path: &Path) -> Result<TreeRemoval, TreeError> {
     let mut removal = TreeRemoval::default();
+    if ends_in_separator(path) {
+        return Err(TreeError {
+            path: path.to_path_buf(),
+            source: io::Error::new(io::ErrorKind::InvalidInput, "the path ends in a separator"),
+            removed: removal,
+        });
+    }
     match std::fs::symlink_metadata(path) {
         Ok(_) => removal.outcome = Outcome::Removed,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(removal),

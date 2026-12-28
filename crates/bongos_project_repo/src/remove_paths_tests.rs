@@ -62,6 +62,24 @@ fn a_symlinked_part_is_refused_and_its_target_is_untouched() {
 
 #[cfg(unix)]
 #[test]
+fn a_trailing_separator_does_not_get_past_the_symlink_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::write(elsewhere.join("keep.txt"), b"keep").unwrap();
+    std::fs::create_dir_all(root.join("projects/notes")).unwrap();
+    let part = root.join("projects/notes/state");
+    std::os::unix::fs::symlink(&elsewhere, &part).unwrap();
+    let slashed = PathBuf::from(format!("{}/", part.display()));
+    assert!(refused(&slashed, &[], &guards(root)));
+    assert!(remove_tree(&slashed).is_err());
+    assert_eq!(std::fs::read(elsewhere.join("keep.txt")).unwrap(), b"keep");
+    assert!(part.symlink_metadata().unwrap().file_type().is_symlink());
+}
+
+#[cfg(unix)]
+#[test]
 fn a_symlink_inside_a_part_is_unlinked_and_its_target_is_untouched() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
