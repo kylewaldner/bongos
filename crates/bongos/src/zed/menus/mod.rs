@@ -56,6 +56,7 @@ impl MenuSpec {
     }
 
     /// A menu with no entries; `build` drops it.
+    #[cfg(test)]
     pub fn empty(name: &'static str) -> Self {
         Self::new(name, Vec::new())
     }
