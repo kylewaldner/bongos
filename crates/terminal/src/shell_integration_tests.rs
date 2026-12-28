@@ -32,6 +32,12 @@ const DEADLINE: Duration = Duration::from_secs(60);
 /// directories are writable by others, as they are on some CI images.
 const SKIP_GLOBAL_COMPINIT: &str = "skip_global_compinit=1\n";
 
+/// The `.zshenv` of a zsh session whose setup writes none. Besides skipping compinit, it turns
+/// off `PROMPT_SP`: zsh prints its partial line marker (a reverse video `%`, spaces to the right
+/// margin, `\r \r`) before the precmd hooks run, so it would land in every record ahead of the
+/// command end mark, and a test could not compare a record's output exactly.
+const DEFAULT_ZSHENV: &str = "skip_global_compinit=1\nunsetopt prompt_sp\n";
+
 fn find_program(name: &str) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -191,7 +197,7 @@ impl Session {
         let home = home.canonicalize().expect("canonical home");
         let extra_env = setup(&home);
         if shell == "zsh" && !home.join(".zshenv").exists() {
-            fs::write(home.join(".zshenv"), SKIP_GLOBAL_COMPINIT).expect("write .zshenv");
+            fs::write(home.join(".zshenv"), DEFAULT_ZSHENV).expect("write .zshenv");
         }
         let user_zdotdir =
             user_zdotdir.map(|zdotdir| zdotdir(&home).to_string_lossy().into_owned());
