@@ -13,6 +13,8 @@ mod go;
 mod help;
 mod notes;
 #[cfg(test)]
+mod notes_tests;
+#[cfg(test)]
 mod parity_tests;
 mod view;
 mod window;
