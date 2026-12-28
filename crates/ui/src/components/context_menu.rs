@@ -1126,10 +1126,12 @@ impl ContextMenu {
         cx: &mut Context<Self>,
     ) {
         let Some(ix) = self.selected_index else {
+            cx.propagate();
             return;
         };
 
         let Some(ContextMenuItem::Submenu { builder, .. }) = self.items.get(ix) else {
+            cx.propagate();
             return;
         };
 
@@ -1159,6 +1161,7 @@ impl ContextMenu {
         cx: &mut Context<Self>,
     ) {
         if self.main_menu.is_none() {
+            cx.propagate();
             return;
         }
 

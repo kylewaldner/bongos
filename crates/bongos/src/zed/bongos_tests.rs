@@ -5,7 +5,7 @@ use gpui::TestAppContext;
 use super::tests::init_keymap_test;
 
 /// Namespaces that belonged to Zed's account, cloud, collaboration and hosted AI.
-const REMOVED_NAMESPACES: &[&str] = &[
+pub(crate) const REMOVED_NAMESPACES: &[&str] = &[
     "call",
     "channel",
     "collab",
@@ -26,7 +26,7 @@ const REMOVED_NAMESPACES: &[&str] = &[
 ];
 
 /// Exact names of actions that were deleted.
-const REMOVED_ACTIONS: &[&str] = &[
+pub(crate) const REMOVED_ACTIONS: &[&str] = &[
     "zed::OpenAccountSettings",
     "zed::OpenStatusPage",
     "zed::OpenOnboarding",
@@ -102,7 +102,7 @@ const KEPT_ACTIONS: &[&str] = &[
 
 /// Names removed by the Zed leftovers removal, one slice per removal step. An entry ending in `::` is a
 /// namespace: every action in it is removed. Each step fills only its own slice.
-const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
+pub(crate) const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
     // Step 3: the three bongos themes.
     // Add names this step removes; an entry ending in `::` is a namespace.
     &[],
@@ -176,7 +176,7 @@ const REMOVED_BY_ZED_LEFTOVERS: &[&[&str]] = &[
 /// `agents_sidebar::`, `context_server::`, `skill_creator::`, and the names `bongos::AcpRegistry`,
 /// `multi_workspace::NextThread`, `multi_workspace::PreviousThread`, `multi_workspace::NewThread`. `review::NextThread` is
 /// unrelated and stays.
-const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
+pub(crate) const REMOVED_BY_AGENT_UI: &[&[&str]] = &[
     // Step 3: the agent panel and its actions.
     // Add names this step removes (actions).
     &[
@@ -280,7 +280,7 @@ const REMOVED_AGENT_CRATES: &[&[&str]] = &[
 
 /// Whether `name` is removed by the entry `removed`: a namespace entry (ending in `::`) matches every
 /// name inside it, any other entry matches the exact name.
-fn removed_name_matches(removed: &str, name: &str) -> bool {
+pub(crate) fn removed_name_matches(removed: &str, name: &str) -> bool {
     if removed.ends_with("::") {
         name.starts_with(removed)
     } else {
@@ -289,7 +289,7 @@ fn removed_name_matches(removed: &str, name: &str) -> bool {
 }
 
 /// The removed names, from every step, that `name` matches.
-fn matching_removed_names(lists: &[&[&'static str]], name: &str) -> Vec<&'static str> {
+pub(crate) fn matching_removed_names(lists: &[&[&'static str]], name: &str) -> Vec<&'static str> {
     lists
         .iter()
         .flat_map(|slice| slice.iter().copied())
