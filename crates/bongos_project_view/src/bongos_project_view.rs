@@ -12,7 +12,9 @@ mod code_tests;
 #[cfg(test)]
 mod view_tests;
 
-pub use code::{CheckoutStatus, ProjectWorkspaces, checkout_label_of, code_project};
+pub use code::{
+    CheckoutStatus, ProjectWorkspaces, checkout_label_of, code_project, current_project,
+};
 pub use list::{
     PROJECTS_LIST_MODE, PROJECTS_LIST_NAME, ProjectsList, ProjectsListModel, open_projects_list,
     projects_list_of,
