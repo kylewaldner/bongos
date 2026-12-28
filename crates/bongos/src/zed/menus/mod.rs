@@ -2,6 +2,8 @@
 //! `build` turning the specs into the gpui menus.
 
 mod app;
+#[cfg(test)]
+mod binding_tests;
 mod chat;
 #[cfg(test)]
 mod chat_tests;
@@ -22,6 +24,7 @@ mod work;
 #[cfg(test)]
 mod work_tests;
 
+use command_palette_hooks::CommandPaletteFilter;
 use gpui::{Action, App, Menu, MenuItem, OsAction, SystemMenuType};
 
 /// The platform the bar is built for.
@@ -90,9 +93,24 @@ impl Entry {
     }
 }
 
+/// Builds the bar and hands it to the platform. Every change that can alter the bar (a keymap
+/// reload, a palette filter change) goes through here.
+pub(crate) fn set_menus(cx: &mut App) {
+    let menus = super::app_menus(cx);
+    #[cfg(test)]
+    binding_tests::record(&menus, cx);
+    cx.set_menus(menus);
+}
+
+/// Sets the bar again each time the command palette filter changes, so the bar never shows an
+/// action the palette hides.
+pub(crate) fn init(cx: &mut App) {
+    CommandPaletteFilter::observe(cx, set_menus).detach();
+}
+
 /// The menus of the bar, in the order they appear.
 pub fn build(platform: MenuPlatform, cx: &mut App) -> Vec<Menu> {
-    let specs = vec![
+    let mut specs = vec![
         app::menu(platform, cx),
         file::menu(platform, cx),
         edit::menu(platform, cx),
@@ -104,7 +122,26 @@ pub fn build(platform: MenuPlatform, cx: &mut App) -> Vec<Menu> {
         window::menu(platform, cx),
         help::menu(platform, cx),
     ];
+    // The palette's own test decides; a bare app has no filter and hides nothing.
+    if let Some(filter) = CommandPaletteFilter::try_global(cx) {
+        for spec in &mut specs {
+            drop_hidden(spec, &|action| filter.is_hidden(action));
+        }
+    }
     build_specs(specs)
+}
+
+/// Removes the action entries `hidden` rejects, inside submenus too. A menu left with no action
+/// entry is dropped later by `build_specs`.
+fn drop_hidden(spec: &mut MenuSpec, hidden: &dyn Fn(&dyn Action) -> bool) {
+    spec.entries.retain_mut(|entry| match entry {
+        Entry::Action { action, .. } => !hidden(action.as_ref()),
+        Entry::Submenu(inner) => {
+            drop_hidden(inner, hidden);
+            true
+        }
+        Entry::Separator | Entry::SystemMenu(..) => true,
+    });
 }
 
 /// Turns specs into menus: drops leading, trailing and doubled separators (inside submenus too)
