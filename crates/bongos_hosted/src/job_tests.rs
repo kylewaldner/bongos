@@ -205,6 +205,7 @@ impl JobHost for FakeHost {
                         caller,
                         outcome,
                         pause_until,
+                        now: 0,
                     };
                     give_back(seams, &request).map_err(|error| error.to_string())?;
                 }

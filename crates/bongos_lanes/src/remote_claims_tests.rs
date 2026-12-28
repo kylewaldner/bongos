@@ -43,7 +43,7 @@ use crate::task_trees_tests::owner;
 use crate::test_support::InstantWaiter;
 use bongos_work_model::{ResultKind, ResultState};
 
-type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
+pub(crate) type Hook = Box<dyn FnOnce(&FakeRemote) + Send>;
 
 /// A remote shared state kept in memory: each record has a version, and a swap applies all of
 /// its writes only when every record still has the version the write names.
@@ -58,9 +58,9 @@ pub(crate) struct FakeRemote {
     /// The next swaps are lost to another writer that leaves no trace.
     pub(crate) contend: Mutex<u32>,
     /// Runs once, right before the next swap is checked: another engine's swap landing first.
-    before_swap: Mutex<Option<Hook>>,
+    pub(crate) before_swap: Mutex<Option<Hook>>,
     /// Every read fails as if the remote could not be reached.
-    unreadable: Mutex<bool>,
+    pub(crate) unreadable: Mutex<bool>,
     /// The next swap lands at once but its answer waits until the gate opens.
     gate: Mutex<Option<(BackgroundExecutor, oneshot::Receiver<()>)>>,
     /// Every swap that writes no lane ref (a release) fails as if the remote could not be

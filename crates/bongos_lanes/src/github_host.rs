@@ -1548,39 +1548,13 @@ impl GiveBackSeams for HostGiveBack {
         ))
     }
 
-    fn write_pause(&mut self, until: u64) -> Result<bool, String> {
-        use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
-        let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
-        let body = toml::to_string(&PauseRecord {
-            until,
-            ..PauseRecord::default()
-        })
-        .map_err(|error| error.to_string())?;
-        let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+    fn write_pause(&mut self, pause: bongos_hosted::dispatch::PauseRecord) -> Result<bool, String> {
+        write_pause_on(
             self.remote.state.as_ref(),
-            std::slice::from_ref(&key),
-            |fresh| {
-                let record = fresh.get(&key);
-                let later = record
-                    .and_then(|record| toml::from_str::<PauseRecord>(&record.body).ok())
-                    .is_some_and(|pause| pause.until >= until);
-                if later {
-                    return bongos_project_repo::Decision::GiveUp;
-                }
-                bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
-                    key: key.clone(),
-                    expected: record.map(|record| record.version.clone()),
-                    body: Some(body.clone()),
-                }])
-            },
+            pause,
             self.remote.retry,
             &self.waiter,
-        ))
-        .map_err(|error| error.to_string())?;
-        Ok(matches!(
-            outcome,
-            bongos_project_repo::SwapOutcome::Written(_)
-        ))
+        )
     }
 
     fn refresh(&mut self) -> Result<(), String> {
@@ -1592,6 +1566,61 @@ impl GiveBackSeams for HostGiveBack {
         self.wants_dispatch = true;
         Ok(())
     }
+}
+
+/// Writes `pause` as `hosted/pause` on `state` unless a pause until then or later is there; a
+/// pause it extends keeps its `since`. Whether it wrote.
+pub(crate) fn write_pause_on(
+    state: &dyn bongos_project_repo::SharedState,
+    pause: bongos_hosted::dispatch::PauseRecord,
+    retry: bongos_project_repo_model::authority::RetryPolicy,
+    waiter: &dyn bongos_project_repo::RetryWaiter,
+) -> Result<bool, String> {
+    use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
+    let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
+    let mut failed = None;
+    let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
+        state,
+        std::slice::from_ref(&key),
+        |fresh| {
+            let record = fresh.get(&key);
+            let existing =
+                record.and_then(|record| toml::from_str::<PauseRecord>(&record.body).ok());
+            if existing
+                .as_ref()
+                .is_some_and(|existing| existing.until >= pause.until)
+            {
+                return bongos_project_repo::Decision::GiveUp;
+            }
+            let written = PauseRecord {
+                since: existing.and_then(|existing| existing.since).or(pause.since),
+                ..pause.clone()
+            };
+            match toml::to_string(&written) {
+                Ok(body) => {
+                    bongos_project_repo::Decision::Writes(vec![bongos_project_repo::RecordWrite {
+                        key: key.clone(),
+                        expected: record.map(|record| record.version.clone()),
+                        body: Some(body),
+                    }])
+                }
+                Err(error) => {
+                    failed = Some(error.to_string());
+                    bongos_project_repo::Decision::GiveUp
+                }
+            }
+        },
+        retry,
+        waiter,
+    ))
+    .map_err(|error| error.to_string())?;
+    if let Some(error) = failed {
+        return Err(error);
+    }
+    Ok(matches!(
+        outcome,
+        bongos_project_repo::SwapOutcome::Written(_)
+    ))
 }
 
 /// The tries of the changed-file record's swap: the first, then one more after a lost swap
@@ -1953,6 +1982,7 @@ fn give_back(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Val
             caller,
             outcome: ask.outcome,
             pause_until: ask.pause_until,
+            now: unix_now(),
         });
         let (tx, rx) = futures::channel::oneshot::channel();
         std::thread::spawn(move || {
@@ -2783,25 +2813,46 @@ fn evidence_read(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
     })
 }
 
-/// Deletes `hosted/pause` at the version read, in one swap: the answer's text, or why nothing
+/// Deletes `hosted/pause` at the version read and writes `hosted/pause-cleared` (the pause and
+/// `acted`, who cleared it) at the version read, in one swap: the answer's text, or why nothing
 /// was written. No pause is a no-op that says so.
 pub(crate) async fn clear_pause_on(
     state: &dyn bongos_project_repo::SharedState,
+    acted: bongos_hosted_model::acted::ActedBy,
 ) -> Result<String, String> {
-    let key = RecordKey::Hosted(bongos_hosted::dispatch::PAUSE_RECORD.to_string());
+    use bongos_hosted::dispatch::{PAUSE_CLEARED_RECORD, PAUSE_RECORD, PauseCleared, PauseRecord};
+    let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
+    let cleared_key = RecordKey::Hosted(PAUSE_CLEARED_RECORD.to_string());
     let fresh = state
-        .read_fresh(std::slice::from_ref(&key))
+        .read_fresh(&[key.clone(), cleared_key.clone()])
         .await
         .map_err(|error| format!("the pause cannot be read: {error}"))?;
     let Some(record) = fresh.get(&key) else {
         return Ok("no pause recorded\n".to_string());
     };
+    let pause = toml::from_str::<PauseRecord>(&record.body).unwrap_or_default();
+    let line = acted.line();
+    let cleared = toml::to_string(&PauseCleared {
+        until: pause.until,
+        reason: pause.reason,
+        since: pause.since,
+        cleared_by: acted,
+    })
+    .map_err(|error| format!("the pause was not cleared: {error}"))?;
+    // One swap: the store applies both writes or neither.
     state
-        .swap(vec![bongos_project_repo::RecordWrite {
-            key: key.clone(),
-            expected: Some(record.version.clone()),
-            body: None,
-        }])
+        .swap(vec![
+            bongos_project_repo::RecordWrite {
+                key: cleared_key.clone(),
+                expected: fresh.version(&cleared_key),
+                body: Some(cleared),
+            },
+            bongos_project_repo::RecordWrite {
+                key: key.clone(),
+                expected: Some(record.version.clone()),
+                body: None,
+            },
+        ])
         .await
         .map_err(|error| match error {
             bongos_project_repo::StateError::Contention { .. } => {
@@ -2810,7 +2861,7 @@ pub(crate) async fn clear_pause_on(
             }
             error => format!("the pause was not cleared: {error}"),
         })?;
-    log::info!("github: the recorded pause was cleared by a person");
+    log::info!("github: the recorded pause was cleared {line}");
     Ok("the recorded pause is cleared\n".to_string())
 }
 
@@ -2876,10 +2927,32 @@ fn release_task(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<
     })
 }
 
-/// `github clear-pause`: deletes the recorded pause of the hosted lanes.
-fn clear_pause(repo: ProjectRepo, cx: &mut App) -> Task<Result<Value>> {
-    remote_write(repo, cx, |state| {
-        smol::block_on(clear_pause_on(state.as_ref()))
+/// Who a `github clear-pause` payload says cleared the pause, at `now`: its `actor` and
+/// `reason`; a payload without them (an older command line) is the command line, with no reason.
+pub(crate) fn clear_pause_acted(payload: &Value, now: u64) -> bongos_hosted_model::acted::ActedBy {
+    let actor = serde_json::from_value(payload["actor"].clone())
+        .unwrap_or(bongos_hosted_model::acted::Actor::CommandLine);
+    bongos_hosted_model::acted::ActedBy {
+        actor,
+        at: now,
+        reason: payload["reason"].as_str().unwrap_or_default().to_string(),
+    }
+}
+
+/// `github clear-pause`: deletes the recorded pause of the hosted lanes, recording who cleared it.
+fn clear_pause(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result<Value>> {
+    clear_pause_from_window(repo, clear_pause_acted(&payload, unix_now()), cx)
+}
+
+/// Clears the recorded pause of the hosted lanes from a window, as `acted`: the answer's message
+/// is the text of [`clear_pause_on`]. Refused under local authority.
+pub fn clear_pause_from_window(
+    repo: ProjectRepo,
+    acted: bongos_hosted_model::acted::ActedBy,
+    cx: &mut App,
+) -> Task<Result<Value>> {
+    remote_write(repo, cx, move |state| {
+        smol::block_on(clear_pause_on(state.as_ref(), acted))
     })
 }
 
@@ -5725,7 +5798,7 @@ fn handle(payload: Value, _peer: &PeerIdentity, cx: &mut App) -> Task<Result<Val
             return Task::ready(Ok(run_live_answer(run, cx)));
         }
         "release" => return release_task(repo, payload, cx),
-        "clear-pause" => return clear_pause(repo, cx),
+        "clear-pause" => return clear_pause(repo, payload, cx),
         "firing" => return claim_firing_verb(repo, payload, cx),
         "planned-pick" => return planned_pick(repo, cx),
         "branch" => return crate::github_branch::branch(repo, payload, cx),
