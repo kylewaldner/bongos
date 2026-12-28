@@ -164,7 +164,7 @@ pub fn last_verify_dir(data_dir: &Path) -> PathBuf {
 
 /// A project id as a file name: anything but letters, digits, `-` and `_` becomes `_`, then a
 /// hash of the raw id follows so that distinct ids never share a file.
-fn file_stem(project_id: &str) -> String {
+pub(crate) fn file_stem(project_id: &str) -> String {
     let mut hash: u64 = 0xcbf29ce484222325;
     for byte in project_id.bytes() {
         hash ^= u64::from(byte);
