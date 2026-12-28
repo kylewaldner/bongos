@@ -166,6 +166,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.COORD_TOKEN }}
           COORD_REPO: ${{ secrets.COORD_REPO }}
+          # 'true' for the run the release check started for the commit it may publish (its row says for_release)
+          MACOS_FOR_RELEASE: ${{ inputs.for_release == 'true' && 'true' || '' }}
         run: python3 "$AUTOPILOT_PRIVATE/autopilot/runner/macos_job.py" setup
 
       # The workspace check and the test build need tens of GB; the image's Android SDK, .NET and CodeQL are not used.
