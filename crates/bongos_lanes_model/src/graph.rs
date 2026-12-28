@@ -11,6 +11,7 @@ use std::fmt;
 use bongos_work_model::deps::{DepGraph, DepNode};
 use bongos_work_model::derive::{self, Shape as WorkShape, State as WorkState};
 use bongos_work_model::store::{Task, WorkTree};
+use bongos_work_model::work_ahead;
 use bongos_work_model::{TodoState, UnblockPoint};
 
 use crate::state::TaskId;
@@ -69,6 +70,17 @@ pub enum EdgeKind {
     DependsOn,
 }
 
+impl EdgeKind {
+    /// The name the task file gives the edge: `after`, `stacked_on` or `depends_on`.
+    pub fn label(self) -> &'static str {
+        match self {
+            EdgeKind::After => "after",
+            EdgeKind::StackedOn => "stacked_on",
+            EdgeKind::DependsOn => "depends_on",
+        }
+    }
+}
+
 /// One edge of a task to another task.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PickEdge {
@@ -125,6 +137,11 @@ pub struct PickTask {
     /// The task's run is parked on a prerequisite wait with no process, from the host. A parked
     /// leaf's run or lane job is not a live job for the area rule.
     pub parked: bool,
+    /// Whether the task has a branch of its own: work on it started, by a run or by hand.
+    pub branch: bool,
+    /// Whether the task, or a group above it, opted out of being worked ahead
+    /// (`pipeline = false`).
+    pub opted_out: bool,
 }
 
 impl PickTask {
@@ -148,6 +165,8 @@ impl PickTask {
             active_run: None,
             held: None,
             parked: false,
+            branch: false,
+            opted_out: false,
         }
     }
 
@@ -493,25 +512,33 @@ pub fn from_work_tree(tree: &WorkTree, project: &str, live: &LiveFacts) -> Optio
             || candidate.file.as_ref().and_then(|file| file.id.as_deref()) == Some(project)
     })?;
     let mut tasks = Vec::new();
+    let project_opted_out = found
+        .task
+        .file
+        .as_ref()
+        .is_some_and(|file| work_ahead::opted_out(file, &[]));
     let top = derive::child_order(&found.task)
         .into_iter()
-        .filter_map(|task| collect(task, &found.task, tree, live, &mut tasks))
+        .filter_map(|task| collect(task, &found.task, tree, live, project_opted_out, &mut tasks))
         .collect();
     Some(PickGraph::new(top, tasks))
 }
 
+/// `inherited_opt_out` is whether a group above `task` opted out of being worked ahead.
 fn collect(
     task: &Task,
     parent: &Task,
     tree: &WorkTree,
     live: &LiveFacts,
+    inherited_opt_out: bool,
     out: &mut Vec<PickTask>,
 ) -> Option<TaskId> {
     let file = task.file.as_ref()?;
     let id = TaskId::new(file.id.clone());
+    let opted_out = inherited_opt_out || work_ahead::opted_out(file, &[]);
     let children = derive::child_order(task)
         .into_iter()
-        .filter_map(|child| collect(child, task, tree, live, out))
+        .filter_map(|child| collect(child, task, tree, live, opted_out, out))
         .collect();
     let shape = match derive::shape(task, tree) {
         WorkShape::Group => Shape::Group,
@@ -547,6 +574,11 @@ fn collect(
         active_run: live.active_runs.get(&id).cloned(),
         held: live.held.get(&id).cloned(),
         parked: live.parked.contains(&id),
+        branch: file
+            .branch
+            .as_ref()
+            .is_some_and(|branch| !branch.is_empty()),
+        opted_out,
         id: id.clone(),
     });
     Some(id)

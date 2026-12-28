@@ -3,12 +3,52 @@
 //!
 //! Nothing here reads a clock or a store. Ids are plain strings (task, run and commit ids) and
 //! the start marker of a pending merge is a value the caller injects.
+//!
+//! # Eligibility
+//!
+//! [`judge`] decides which leaf a lane L of kind K may work ahead of its parent. The picker calls
+//! it only when pipelining is on (the table's `[pipeline].enabled` and
+//! [`PickOptions::pipelining`]) and rules 1 to 7 gave L nothing, so normal work always wins. It
+//! looks at every unfinished leaf C that waits on an unreached `after` or `stacked_on` edge, in
+//! rank order, under any top-level task T (owned by L, by another lane or by none). C may be
+//! worked ahead when all of these hold, else it is refused for the first that fails:
+//!
+//! 1. Pipelining is on ([`WorkAheadReason::SwitchOff`]); neither C nor a group above it opted
+//!    out ([`WorkAheadReason::OptedOut`]).
+//! 2. C is in L's bound, every `depends_on` edge on its path is reached, it is not held, has no
+//!    active run, has a workflow under K's rules and no pin sends it elsewhere: the picker's own
+//!    wait reasons.
+//! 3. C's unreached edges are all its own, not a group's above it
+//!    ([`WorkAheadReason::EdgeOnGroup`]), to one sibling leaf P ([`WorkAheadReason::TwoParents`];
+//!    a group target is [`WorkAheadReason::EdgeOnGroup`]).
+//! 4. P is in review and has a branch ([`WorkAheadReason::ParentNotInReview`]).
+//! 5. P is not itself worked ahead ([`WorkAheadReason::WorkAheadUsed`]), and every edge target of
+//!    P is finished, not merely reached ([`WorkAheadReason::GrandparentNotComplete`]).
+//! 6. No other lane or engine holds a work-ahead record of C ([`WorkAheadReason::WorkAheadUsed`]).
+//! 7. The area rule, as for a job of T with L treating T as its own ([`WorkAheadReason::Area`]);
+//!    then the workflow's instance limit.
+//!
+//! Eligibility is read from the graph: a stale record only refuses, never permits. In
+//! `a -> b -> c`, b may be worked ahead while a is in review, and c only once a is done and b
+//! is in review, whether or not b has a record.
+//!
+//! A leaf whose `stacked_on` edge is reached because its parent is in review (the parent not
+//! done or merged) is picked through the same rules, rule 3 skipped with that parent as P,
+//! unless it opted out or a person started it by hand (it has a branch and no record).
+//!
+//! A work-ahead assignment changes no owner record: the lane works C without taking T.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::state::{LaneId, TaskId};
+use crate::graph::{EdgeKind, PickGraph, PickTask, Shape, TaskState};
+use crate::picker::{
+    AssignedWork, Assignment, Choice, LaneContext, PickOptions, Picker, Ranked, Waiting,
+};
+use crate::state::{LaneId, LanesState, TaskId, WaitReason};
+use crate::table::LaneTable;
 
 /// Default for `safe_point_wait_seconds`: how long a worked-ahead run waits at a safe point for
 /// its parent before it gives up waiting.
@@ -164,4 +204,340 @@ pub struct Counters {
     pub parent_changed: u64,
     pub merged: u64,
     pub refused: u64,
+}
+
+/// What [`judge`] decided for one lane.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkAheadJudgement {
+    /// The best ranked leaf the lane may work ahead, with [`Assignment::work_ahead`] set; `None`
+    /// when none may be.
+    pub assignment: Option<Assignment>,
+    /// One line per leaf judged on the work-ahead rules, best ranked first: the one taken, the
+    /// others that could be ([`WorkAheadReason::NoFreeLane`]: the lane takes one), and the
+    /// refused.
+    pub lines: Vec<WorkAheadLine>,
+    /// The leaves the picker's own rules refuse (rule 2), best ranked first.
+    pub waiting: Vec<Waiting>,
+}
+
+/// Which leaf `lane` may work ahead of its parent (see the module documentation). Pure: reads
+/// the graph, the run state, the table and the options and writes nothing. With pipelining off
+/// every leaf is refused with [`WorkAheadReason::SwitchOff`]; with a stale graph nothing is
+/// judged.
+pub fn judge(
+    graph: &PickGraph,
+    state: &LanesState,
+    table: &LaneTable,
+    lane: &LaneId,
+    opts: &PickOptions,
+) -> WorkAheadJudgement {
+    Picker::new(graph, table, opts).judge(state, lane)
+}
+
+impl Picker<'_> {
+    /// [`judge`] on this picker.
+    pub(crate) fn judge(&self, state: &LanesState, lane: &LaneId) -> WorkAheadJudgement {
+        let mut judgement = WorkAheadJudgement {
+            assignment: None,
+            lines: Vec::new(),
+            waiting: Vec::new(),
+        };
+        for ranked in self.judge_all(state, lane) {
+            match ranked.value {
+                Ok(choice) if judgement.assignment.is_none() => {
+                    judgement
+                        .lines
+                        .push(WorkAheadLine::taken(ranked.task.clone()));
+                    let todo_index = self
+                        .graph
+                        .task(&ranked.task)
+                        .and_then(|leaf| leaf.open_todo.as_ref().map(|todo| todo.index));
+                    judgement.assignment = Some(Assignment {
+                        work: AssignedWork::Leaf {
+                            task: ranked.task,
+                            todo_index,
+                        },
+                        workflow: choice.workflow,
+                        inputs: choice.inputs,
+                        reason: ranked.rank.reason(),
+                        rank: ranked.rank,
+                        owner_change: choice.owner_change.into_iter().collect(),
+                        refresh_first: false,
+                        refresh: None,
+                        run_id: None,
+                        unattended: None,
+                        exemptions: choice.exemptions,
+                        work_ahead: choice.work_ahead,
+                    });
+                }
+                Ok(_) => judgement.lines.push(WorkAheadLine::refused(
+                    ranked.task,
+                    WorkAheadReason::NoFreeLane,
+                )),
+                Err(WaitReason::WorkAhead(reason)) => judgement
+                    .lines
+                    .push(WorkAheadLine::refused(ranked.task, reason)),
+                Err(reason) => judgement.waiting.push(Waiting {
+                    task: ranked.task,
+                    reason,
+                }),
+            }
+        }
+        judgement
+    }
+
+    /// Every leaf judged for `lane` on the work-ahead rules, best ranked first.
+    fn judge_all(
+        &self,
+        state: &LanesState,
+        lane: &LaneId,
+    ) -> Vec<Ranked<Result<Choice, WaitReason>>> {
+        if self.stale.is_some() {
+            return Vec::new();
+        }
+        let ctx = self.lane_context(state, lane);
+        let mut judged: Vec<Ranked<Result<Choice, WaitReason>>> = self
+            .graph
+            .leaves()
+            .filter(|leaf| !leaf.is_finished())
+            .filter_map(|leaf| {
+                let routed = if self.waits_on_sibling(leaf) {
+                    None
+                } else {
+                    Some(self.routed_parent(leaf).filter(|_| self.pipelining)?)
+                };
+                Some(Ranked {
+                    rank: self.rank(state, leaf),
+                    task: leaf.id.clone(),
+                    value: self.judge_leaf(&ctx, state, lane, leaf, routed),
+                })
+            })
+            .collect();
+        judged.sort_by(|a, b| a.rank.cmp(&b.rank));
+        judged
+    }
+
+    /// Whether an `after` or `stacked_on` edge of `leaf` or of a group above it is unreached.
+    fn waits_on_sibling(&self, leaf: &PickTask) -> bool {
+        self.graph.path(&leaf.id).iter().any(|step| {
+            self.graph
+                .task(step)
+                .is_some_and(|task| task.edges.iter().any(|edge| !edge.reached))
+        })
+    }
+
+    /// The parent a leaf is stacked on when its `stacked_on` edge (unblocked at review) is reached
+    /// with the parent not done or merged, and the leaf neither opted out nor was started by
+    /// hand: such a leaf is picked through the work-ahead rules.
+    pub(crate) fn routed_parent(&self, leaf: &PickTask) -> Option<(TaskId, String)> {
+        if self.opted_out(leaf) || self.waits_on_sibling(leaf) {
+            return None;
+        }
+        if leaf.branch && !self.opts.work_ahead_held.contains_key(&leaf.id) {
+            return None;
+        }
+        leaf.edges
+            .iter()
+            .find(|edge| {
+                edge.kind == EdgeKind::StackedOn
+                    && edge.unblock == "review"
+                    && edge.reached
+                    && self.graph.task(&edge.target).is_some_and(|target| {
+                        !target.is_finished() && target.state != TaskState::Merged
+                    })
+            })
+            .map(|edge| (edge.target.clone(), edge.kind.label().to_string()))
+    }
+
+    fn opted_out(&self, leaf: &PickTask) -> bool {
+        self.graph
+            .path(&leaf.id)
+            .iter()
+            .any(|step| self.graph.task(step).is_some_and(|task| task.opted_out))
+    }
+
+    /// The work-ahead rules for one leaf; `routed` is the parent of a reached `stacked_on` edge,
+    /// which skips rule 3.
+    pub(crate) fn judge_leaf(
+        &self,
+        ctx: &LaneContext<'_>,
+        state: &LanesState,
+        lane: &LaneId,
+        leaf: &PickTask,
+        routed: Option<(TaskId, String)>,
+    ) -> Result<Choice, WaitReason> {
+        let refuse = |reason| Err(WaitReason::WorkAhead(reason));
+        // Rule 1.
+        if !self.pipelining {
+            return refuse(WorkAheadReason::SwitchOff);
+        }
+        if self.opted_out(leaf) {
+            return refuse(WorkAheadReason::OptedOut);
+        }
+        // Rule 2: the picker's own reasons.
+        let top = self.graph.top_level_of(&leaf.id);
+        self.check_bound(leaf, state.task_of(lane) == Some(&top))?;
+        let path = self.graph.path(&leaf.id);
+        for step in path.iter().rev() {
+            if let Some(edge) = self
+                .graph
+                .task(step)
+                .and_then(|task| task.depends_on.iter().find(|edge| !edge.reached))
+            {
+                return Err(WaitReason::Dependency {
+                    on: edge.target.clone(),
+                    progress: edge.progress.clone(),
+                });
+            }
+        }
+        if leaf.active_run.is_none() {
+            for step in &path {
+                if let Some(reason) = self.opts.holds.get(step) {
+                    return Err(reason.clone());
+                }
+            }
+        }
+        if let Some(run) = &leaf.active_run {
+            return Err(WaitReason::ActiveRun { run: run.clone() });
+        }
+        for step in path.iter().rev() {
+            if let Some(reason) = self.graph.task(step).and_then(|task| task.held.clone()) {
+                return Err(WaitReason::Held { reason });
+            }
+        }
+        let Some(matched) = ctx.kind.and_then(|kind| self.workflow_for(kind, leaf)) else {
+            return Err(self.no_workflow(lane, leaf));
+        };
+        self.check_pins(state, lane, &path)?;
+        // Rule 3: one parent, a sibling leaf, over an edge of the leaf itself.
+        let (parent, edge) = match routed {
+            Some(routed) => routed,
+            None => self.single_parent(leaf, &path)?,
+        };
+        // Rule 4: the parent is in review with a branch.
+        let Some(parent_task) = self
+            .graph
+            .task(&parent)
+            .filter(|task| task.state == TaskState::Review && task.branch)
+        else {
+            return refuse(WorkAheadReason::ParentNotInReview);
+        };
+        // Rule 5: the parent is not worked ahead itself, and its own parents are finished.
+        if self.opts.work_ahead_held.contains_key(&parent) {
+            return refuse(WorkAheadReason::WorkAheadUsed);
+        }
+        let unfinished = parent_task
+            .edges
+            .iter()
+            .chain(&parent_task.depends_on)
+            .any(|edge| {
+                !self
+                    .graph
+                    .task(&edge.target)
+                    .is_some_and(|target| target.is_finished())
+            });
+        if unfinished {
+            return refuse(WorkAheadReason::GrandparentNotComplete);
+        }
+        // Rule 6: no other lane or engine works this leaf ahead.
+        if self
+            .opts
+            .work_ahead_held
+            .get(&leaf.id)
+            .is_some_and(|record| record.lane.as_ref() != Some(lane))
+        {
+            return refuse(WorkAheadReason::WorkAheadUsed);
+        }
+        // Rule 7: the area rule, as for a job of the leaf's own top-level task.
+        let exemptions = if ctx.areas {
+            match self.check_areas(ctx, lane, leaf, true) {
+                Ok(exemptions) => exemptions,
+                Err(_) => return refuse(WorkAheadReason::Area),
+            }
+        } else {
+            Vec::new()
+        };
+        self.check_instances(&matched.workflow)?;
+        Ok(Choice {
+            workflow: matched.workflow,
+            inputs: matched.inputs,
+            owner_change: None,
+            refresh: None,
+            exemptions,
+            work_ahead: Some((parent, edge)),
+        })
+    }
+
+    /// Rule 3: the one sibling leaf `leaf`'s unreached edges point to, with the first such edge's
+    /// kind.
+    fn single_parent(
+        &self,
+        leaf: &PickTask,
+        path: &[TaskId],
+    ) -> Result<(TaskId, String), WaitReason> {
+        let refuse = |reason| Err(WaitReason::WorkAhead(reason));
+        let on_group = path.iter().filter(|step| **step != leaf.id).any(|step| {
+            self.graph
+                .task(step)
+                .is_some_and(|task| task.edges.iter().any(|edge| !edge.reached))
+        });
+        if on_group {
+            return refuse(WorkAheadReason::EdgeOnGroup);
+        }
+        let mut unreached = leaf.edges.iter().filter(|edge| !edge.reached);
+        let Some(first) = unreached.next() else {
+            return refuse(WorkAheadReason::EdgeOnGroup);
+        };
+        if unreached.any(|edge| edge.target != first.target) {
+            return refuse(WorkAheadReason::TwoParents);
+        }
+        if self
+            .graph
+            .task(&first.target)
+            .is_some_and(|target| target.shape == Shape::Group)
+        {
+            return refuse(WorkAheadReason::EdgeOnGroup);
+        }
+        Ok((first.target.clone(), first.kind.label().to_string()))
+    }
+
+    /// The dry run's line for every leaf judged on the work-ahead rules and not `assigned`, best
+    /// ranked first: [`WorkAheadReason::NoFreeLane`] when some lane could work it ahead, else the
+    /// first lane's (in `lanes` order) work-ahead reason. A leaf only the picker's own rules
+    /// refuse has no line.
+    pub(crate) fn work_ahead_lines(
+        &self,
+        state: &LanesState,
+        lanes: &[LaneId],
+        assigned: &std::collections::BTreeSet<TaskId>,
+    ) -> Vec<WorkAheadLine> {
+        let mut found: BTreeMap<TaskId, (crate::rank::RankKey, Option<WorkAheadReason>)> =
+            BTreeMap::new();
+        for lane in lanes {
+            for ranked in self.judge_all(state, lane) {
+                if assigned.contains(&ranked.task) {
+                    continue;
+                }
+                let verdict = match ranked.value {
+                    Ok(_) => Some(WorkAheadReason::NoFreeLane),
+                    Err(WaitReason::WorkAhead(reason)) => Some(reason),
+                    Err(_) => None,
+                };
+                let entry = found.entry(ranked.task).or_insert((ranked.rank, None));
+                match (entry.1, verdict) {
+                    (_, Some(WorkAheadReason::NoFreeLane)) => entry.1 = verdict,
+                    (None, Some(_)) => entry.1 = verdict,
+                    _ => {}
+                }
+            }
+        }
+        let mut lines: Vec<(crate::rank::RankKey, WorkAheadLine)> = found
+            .into_iter()
+            .filter_map(|(task, (rank, reason))| {
+                Some((rank, WorkAheadLine::refused(task, reason?)))
+            })
+            .collect();
+        lines.sort_by(|a, b| a.0.cmp(&b.0));
+        lines.into_iter().map(|(_, line)| line).collect()
+    }
 }

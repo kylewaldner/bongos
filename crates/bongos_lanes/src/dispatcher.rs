@@ -1061,6 +1061,8 @@ pub(crate) fn pick_options_with(
         claimed_elsewhere: BTreeMap::new(),
         hosted: None,
         holds: BTreeMap::new(),
+        pipelining: false,
+        work_ahead_held: BTreeMap::new(),
     }
 }
 
