@@ -25,7 +25,10 @@ use gpui::{
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity, Window, div,
 };
 use settings::Settings as _;
-use ui::{Color, ContextMenu, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*, right_click_menu, v_flex};
+use ui::{
+    Color, ContextMenu, Icon, IconName, Label, LabelCommon as _, LabelSize, prelude::*,
+    right_click_menu, v_flex,
+};
 use util::ResultExt as _;
 use workspace::Workspace;
 use workspace::item::{Item, ItemEvent};
