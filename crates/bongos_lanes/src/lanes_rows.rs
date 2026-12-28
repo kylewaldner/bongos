@@ -118,6 +118,8 @@ pub struct LanesViewRows {
     pub source_note: Option<String>,
     /// The lanes whose jobs run on GitHub, one row each; filled by the view.
     pub hosted: Vec<HostedRow>,
+    /// The halted tasks, which hold no lane; filled by the view.
+    pub halted: Vec<HaltedRow>,
     /// The live-per-cap line of hosted jobs ([`caps_line`]); filled by the view.
     pub caps_line: Option<String>,
 }
@@ -243,6 +245,7 @@ pub fn lanes_view_rows_with(
         needs_you,
         source_note: None,
         hosted: Vec::new(),
+        halted: Vec::new(),
         caps_line: None,
     }
 }
@@ -300,6 +303,70 @@ pub struct HostedRow {
     pub provenance: String,
     /// One row per branch of the run's fan-outs placed in hosted jobs.
     pub branches: Vec<BranchRow>,
+    /// Who released the task's record, when, and why (`by <who> at <time> (<reason>)`), when the
+    /// record still says so.
+    pub released: Option<String>,
+}
+
+/// One halted task's row: a task that holds no lane, so it has no lane row.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HaltedRow {
+    pub task: String,
+    /// The fix item that holds the task, when one does.
+    pub held_by: Option<String>,
+    /// Whether a person may release the task (no fix item holds it).
+    pub may_release: bool,
+    /// Who released the task (`by <who> at <time> (<reason>)`), when the record says so.
+    pub released: Option<String>,
+}
+
+impl HaltedRow {
+    /// The row as the Lanes view shows it: "task-7  halted", "task-7  held by fix fix-3" or
+    /// "task-7  may be released", then the released line when the record has one.
+    pub fn text(&self) -> String {
+        let state = match (&self.held_by, self.may_release) {
+            (Some(item), _) => format!("held by fix {item}"),
+            (None, true) => "may be released".to_string(),
+            (None, false) => "halted".to_string(),
+        };
+        let mut text = format!("{}  {state}", self.task);
+        if let Some(released) = &self.released {
+            text.push_str(&format!("  released {released}"));
+        }
+        text
+    }
+}
+
+/// The rows of the halted tasks `held` lists, one each, in its order.
+pub fn halted_rows(held: &bongos_hosted::alert_needs::HeldRead) -> Vec<HaltedRow> {
+    held.tasks
+        .iter()
+        .map(|task| HaltedRow {
+            task: task.task.clone(),
+            held_by: task.held_by.clone(),
+            may_release: task.may_release(),
+            released: task.released.as_ref().map(|acted| acted.line()),
+        })
+        .collect()
+}
+
+/// The halted tasks as last read, set with the hosted view
+/// ([`crate::github_host::publish_hosted_view`]); empty when nothing set it.
+#[derive(Default, Clone)]
+pub struct HostedHalted(pub bongos_hosted::alert_needs::HeldRead);
+
+impl gpui::Global for HostedHalted {}
+
+impl HostedHalted {
+    pub fn set(halted: bongos_hosted::alert_needs::HeldRead, cx: &mut gpui::App) {
+        cx.set_global(Self(halted));
+    }
+
+    pub fn get(cx: &gpui::App) -> bongos_hosted::alert_needs::HeldRead {
+        cx.try_global::<Self>()
+            .map(|halted| halted.0.clone())
+            .unwrap_or_default()
+    }
 }
 
 /// How many characters of a branch's item its row shows.
@@ -461,6 +528,9 @@ impl HostedRow {
         if let Some(url) = &self.run_url {
             parts.push(url.clone());
         }
+        if let Some(released) = &self.released {
+            parts.push(format!("released {released}"));
+        }
         let mut text = parts.join("  ");
         if !self.provenance.is_empty() {
             text.push_str(&format!("  ({})", self.provenance));
@@ -501,6 +571,7 @@ pub fn hosted_rows(
                 now,
                 &lane.provenance.label(now_secs),
             ),
+            released: None,
         })
         .collect()
 }
@@ -557,7 +628,15 @@ pub fn hosted_rows_of_status(
             provenance,
         })
         .collect();
-    hosted_rows(&facts, now, now_secs)
+    let mut rows = hosted_rows(&facts, now, now_secs);
+    for (row, (lane, claim)) in rows.iter_mut().zip(&claims) {
+        row.released = held
+            .iter()
+            .find(|(id, record)| *id == claim.task.0 && record.lane.as_ref() == Some(&lane.id))
+            .and_then(|(_, record)| record.released.as_ref())
+            .map(|acted| acted.line());
+    }
+    rows
 }
 
 /// Where the hosted records the views show were last read, set with them
@@ -620,5 +699,7 @@ pub fn caps_line(caps: &[CapUsage]) -> Option<String> {
     Some(format!("hosted jobs: {}", parts.join(", ")))
 }
 
+#[cfg(test)]
+mod halted_tests;
 #[cfg(test)]
 mod hosted_tests;
