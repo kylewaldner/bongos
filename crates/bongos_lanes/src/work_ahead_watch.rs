@@ -719,6 +719,9 @@ impl WorkAheadWatch {
                             };
                             next.accepted = None;
                             parent_changed = Some(why);
+                            crate::pipeline_counters::bump_current(tx, |counters| {
+                                counters.parent_changed += 1;
+                            })?;
                         }
                         if output.forget_accepted {
                             next.accepted = None;

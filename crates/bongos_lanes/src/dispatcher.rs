@@ -1326,6 +1326,8 @@ pub(crate) struct Inner {
     stamp: RefCell<Option<StampFile>>,
     /// Lanes held waiting because their locations overlap another lane's, with the reason.
     overlapping: RefCell<BTreeMap<LaneId, String>>,
+    /// The work-ahead counters the last pick transaction wrote, for the dry run to show.
+    pipeline_counters: RefCell<Option<bongos_lanes_model::Counters>>,
     /// A pass is running.
     passing: Cell<bool>,
     /// A pass was asked for while one ran: `Some(full)`.
@@ -1545,6 +1547,7 @@ impl Dispatcher {
             counts: RefCell::new(config.counts.clone()),
             stamp: RefCell::new(config.stamp.clone()),
             overlapping: RefCell::new(BTreeMap::new()),
+            pipeline_counters: RefCell::new(None),
             config,
             passing: Cell::new(false),
             again: Cell::new(None),
@@ -2169,6 +2172,9 @@ impl Dispatcher {
                     Err(error) => return Err(error),
                 },
             };
+            if let Some(counters) = self.0.pipeline_counters.borrow_mut().take() {
+                crate::dry_run::PipelineCounters::set(counters, cx);
+            }
             match step {
                 LaneStep::Restart => self.0.restarts.set(self.0.restarts.get() + 1),
                 LaneStep::Nothing => {
@@ -2342,6 +2348,23 @@ impl Dispatcher {
         }
         let planned = self.0.planned.borrow().clone();
         let outcome = pick_planned(graph, state, &table, lane, &options, planned.as_deref());
+        if table.pipeline.enabled && options.pipelining {
+            // A child's judgement is counted only when it differs from the last recorded one, so
+            // a pass that finds everything as it was writes nothing.
+            let lines = bongos_lanes_model::judge(graph, state, &table, lane, &options).lines;
+            let every_other_lane_busy = state
+                .lanes
+                .iter()
+                .all(|(id, record)| id == lane || record.job.is_some());
+            if let Some(counters) = crate::pipeline_counters::record_judgements(
+                tx,
+                &self.0.config.run_id,
+                &lines,
+                every_other_lane_busy,
+            )? {
+                *self.0.pipeline_counters.borrow_mut() = Some(counters);
+            }
+        }
         match &outcome {
             PickOutcome::Nothing { reasons, .. } => {
                 self.0
@@ -2426,6 +2449,13 @@ impl Dispatcher {
                         return Ok(LaneStep::Claim(candidates));
                     }
                     updated.runs_on = Some(runs_on.to_string());
+                }
+                if let (Some(_), AssignedWork::Leaf { task, .. }) =
+                    (&assignment.work_ahead, &assignment.work)
+                {
+                    let counters =
+                        crate::pipeline_counters::record_taken(tx, &self.0.config.run_id, task)?;
+                    *self.0.pipeline_counters.borrow_mut() = Some(counters);
                 }
                 assign_job(tx, state, lane, updated, assignment, commit, now)
             }

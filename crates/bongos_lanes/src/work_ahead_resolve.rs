@@ -144,6 +144,7 @@ pub fn park(writer: &StateWriter, child: &TaskId, by: &str, now: &str) -> Result
             since: now.to_string(),
         };
         put_work_ahead(tx, &record)?;
+        crate::pipeline_counters::bump_current(tx, |counters| counters.parked += 1)?;
         let line = format!("{by} parked {child} after {} changed", record.parent);
         append_history_by(tx, child, &line, by, now)?;
         Ok(line)

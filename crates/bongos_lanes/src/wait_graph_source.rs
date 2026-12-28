@@ -159,12 +159,26 @@ pub(crate) fn reason_edges(task: &TaskId, reason: &WaitReason, ctx: &WaitContext
             person(format!("close or requeue fix {fix}")),
             EdgeKind::Prerequisite,
         ),
-        // Step pipelining adds no edges yet.
-        WaitReason::WorkAhead(_)
-        | WaitReason::WorkedAheadBy { .. }
-        | WaitReason::WaitsForParent { .. }
-        | WaitReason::ParentChanged { .. }
-        | WaitReason::Parked { .. } => Vec::new(),
+        // A leaf not worked ahead waits on what the reason names (a lane, an area, its parent).
+        WaitReason::WorkAhead(_) => one(running(&why), EdgeKind::Capacity),
+        // A parent with a leaf worked ahead of it is not held up by it.
+        WaitReason::WorkedAheadBy { .. } => Vec::new(),
+        // The worked-ahead leaf ships once its parent is done: the dependency edge.
+        WaitReason::WaitsForParent { parent } => {
+            one(Target::Item(task_ref(parent)), EdgeKind::Dependency)
+        }
+        WaitReason::ParentChanged { parent, .. } => one(
+            person(format!(
+                "resolve the change of {parent}: continue, rebase or park (lanes: resolve parent change)"
+            )),
+            EdgeKind::Gate,
+        ),
+        WaitReason::Parked { parent, by } => one(
+            person(format!(
+                "{by} parked it after {parent} changed; continue or rebase it (lanes: resolve parent change)"
+            )),
+            EdgeKind::Gate,
+        ),
         WaitReason::Failed(_) => one(person(why.clone()), EdgeKind::Owner),
         WaitReason::Environment(_) => one(running("environment"), EdgeKind::Environment),
         WaitReason::Other(_) => one(person(why.clone()), EdgeKind::Gate),
