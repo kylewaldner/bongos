@@ -16,12 +16,13 @@
 #      opens no new one. Hosted Demo lists its hosted run and its local run under the task; Local Only
 #      lists only its local run.
 #   2. The app restarts with a refresh interval of 3600 seconds, so nothing but `g` reads the remote.
-#      With the remote moved away `g` makes the header of Hosted Demo say stale and the hosted bar have
-#      the stale fill (`~`); with the remote back the chart is still stale, and `g` clears both.
-#   3. Killing Local Only's buffer leaves Hosted Demo's updating: a new local run of its task and the
-#      end of its hosted job show on it.
-#   4. With the window resized until the chart is laid out at exactly 60 columns (the dump's .width
-#      file), no line of the chart is longer than 60.
+#      With the remote moved away one `g` makes the header of Hosted Demo say stale and the hosted bar
+#      have the stale fill (`~`); with the remote back the chart is still stale, and `g` clears both.
+#   3. Killing Local Only's buffer leaves Hosted Demo's updating: a new local run of its task shows on
+#      it without `g`, then `g` shows the end of its hosted job.
+#   4. With the window resized (1px nudges when a step changes nothing) until the chart is laid out
+#      at exactly 60 columns (the dump's .width file, wider than 60 before), no line of the chart is
+#      longer than 60.
 # The scenario leaves the app quit and restores settings.json.
 
 if [ -n "${stock:-}" ]; then
@@ -591,11 +592,10 @@ poll 120 "Hosted Demo's chart to be fresh" fresh_chart || fail "the chart is sta
 grep -qE 'remote read [^ ]+ ago' "$HOSTED_TXT" || fail "the header has no remote age: $(cat "$HOSTED_TXT")"
 mv "$HOSTED_BARE" "$GONE_BARE"
 # g refreshes without taking the chart off screen: no switch back is needed to read it.
-stale_chart() {
-  keys g
-  is_stale_chart
-}
-poll 180 "the header to say stale and the hosted bar to end open" stale_chart || fail "the chart did not go stale: $(cat "$HOSTED_TXT")"
+# One g only: the poll reads the dump without pressing g again, so no sync is in flight once the
+# stale state shows (the dump is taken after the refresh that made it).
+keys g
+poll 180 "the header to say stale and the hosted bar to end open" is_stale_chart || fail "the chart did not go stale: $(cat "$HOSTED_TXT")"
 cp "$HOSTED_TXT" "$RUN/runners-66-stale.txt"
 say "smoke: with the remote gone the header says stale and the hosted bar ends in ~"
 mv "$GONE_BARE" "$HOSTED_BARE"
@@ -616,12 +616,19 @@ to_chart "$HOSTED_SLUG"
 cli_ok run "local job" --task "$HOSTED_TASK_ID" --project hosted-demo
 grep -q '^Started the run ' "$CLI_OUT" || fail "the second bongos run said: $(cat "$CLI_OUT")"
 : >"$FINISH_JOB"
-chart_updated() {
+# Local data updates by itself, so the second local run shows without g: it proves the chart is
+# still updating after Local Only's buffer was killed. Only then g reads the remote for the hosted end.
+second_local_run() {
+  chart_dump "$HOSTED_SLUG"
+  [ "$(rows "$HOSTED_TXT" local)" -ge 2 ]
+}
+poll 240 "Hosted Demo's chart to show the new local run by itself" second_local_run || fail "Hosted Demo's chart did not update by itself: $(cat "$HOSTED_TXT")"
+hosted_ended() {
   keys g
   chart_dump "$HOSTED_SLUG"
   [ "$(rows "$HOSTED_TXT" local)" -ge 2 ] && ! grep -qE '^[^[:alnum:]]{0,4}gh( |$).*[>~]' "$HOSTED_TXT"
 }
-poll 240 "Hosted Demo's chart to show the new local run and the ended hosted run" chart_updated || fail "Hosted Demo's chart did not update: $(cat "$HOSTED_TXT")"
+poll 240 "Hosted Demo's chart to show the ended hosted run" hosted_ended || fail "Hosted Demo's chart did not show the ended hosted run: $(cat "$HOSTED_TXT")"
 cp "$HOSTED_TXT" "$RUN/runners-66-updated.txt"
 say "smoke: Hosted Demo's chart shows the new local run and the ended hosted run after Local Only's buffer was killed"
 
@@ -649,12 +656,21 @@ narrow_chart() {
   local columns step
   columns=$(cat "$(width_file "$HOSTED_SLUG")")
   [ "$columns" = 60 ] && return 0
-  [ "$columns" = "$LAST_COLUMNS" ] && return 1
-  LAST_COLUMNS=$columns
-  step=$(((60 - columns) * PX_PER_COLUMN))
-  if [ "$step" = "$PX_PER_COLUMN" ] || [ "$step" = "-$PX_PER_COLUMN" ]; then
-    step=$((step / 2))
+  local WINDOW X Y WIDTH HEIGHT SCREEN
+  eval "$(xdo getwindowgeometry --shell "$WIN")"
+  # The real width, which differs from the one asked for when the window manager clamped it.
+  NOW_WIDTH=$WIDTH
+  if [ "$columns" = "$LAST_COLUMNS" ]; then
+    # The last step did not change the columns (a half column landed on the same floor, or the
+    # window was clamped): nudge one pixel toward 60 instead of waiting.
+    if [ "$columns" -lt 60 ]; then step=1; else step=-1; fi
+  else
+    step=$(((60 - columns) * PX_PER_COLUMN))
+    if [ "$step" = "$PX_PER_COLUMN" ] || [ "$step" = "-$PX_PER_COLUMN" ]; then
+      step=$((step / 2))
+    fi
   fi
+  LAST_COLUMNS=$columns
   NOW_WIDTH=$((NOW_WIDTH + step))
   xdo windowsize "$WIN" "$NOW_WIDTH" "$START_HEIGHT"
   return 1
