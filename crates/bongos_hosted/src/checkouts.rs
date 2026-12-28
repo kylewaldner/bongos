@@ -290,9 +290,39 @@ async fn prepare_one(
             configure(&in_clone(), repository, &helper)
                 .await
                 .map_err(failed)?;
-            run(&in_clone(), &["fetch", "--quiet", "--prune", "origin"])
+            // A clone an earlier version made with a blob filter lacks blobs a private git
+            // cannot fetch: drop the promisor settings and fetch everything again.
+            let partial = run(
+                &in_clone(),
+                &[
+                    "config",
+                    "--get-regexp",
+                    "^(remote\\.origin\\.(promisor|partialclonefilter)|extensions\\.partialclone)$",
+                ],
+            )
+            .await
+            .map(|output| !output.stdout.trim_ascii().is_empty())
+            .unwrap_or(false);
+            if partial {
+                for key in [
+                    "remote.origin.promisor",
+                    "remote.origin.partialclonefilter",
+                    "extensions.partialclone",
+                ] {
+                    // Exit 5 means the key was not set.
+                    let _ = run(&in_clone(), &["config", "--unset-all", key]).await;
+                }
+                run(
+                    &in_clone(),
+                    &["fetch", "--quiet", "--refetch", "--prune", "origin"],
+                )
                 .await
                 .map_err(failed)?;
+            } else {
+                run(&in_clone(), &["fetch", "--quiet", "--prune", "origin"])
+                    .await
+                    .map_err(failed)?;
+            }
             if at_tip {
                 run(&in_clone(), &["remote", "set-head", "origin", "--auto"])
                     .await

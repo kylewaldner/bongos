@@ -293,6 +293,65 @@ fn prepare_again_fetches_every_blob_of_a_merged_branch() {
     assert_eq!(fs::read_to_string(clone.join("b.txt")).unwrap(), "two\n");
 }
 
+/// A clone an earlier version made with `--filter=blob:none` becomes a full clone.
+#[test]
+fn prepare_makes_an_old_partial_clone_a_full_clone() {
+    let fixture = Fixture::new();
+    let (url, source) = fixture.bare("app");
+    let clone = fixture.state_dir().join(REPOSITORIES_DIR).join("app");
+    fs::create_dir_all(clone.parent().unwrap()).unwrap();
+    fixture.git(
+        &fixture.base,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--origin",
+            "origin",
+            url.as_str(),
+            clone.to_str().unwrap(),
+        ],
+    );
+    let filter = |fixture: &Fixture| {
+        fixture.git(
+            &clone,
+            &[
+                "config",
+                "--get",
+                "--default=",
+                "remote.origin.partialclonefilter",
+            ],
+        )
+    };
+    assert_eq!(filter(&fixture), "blob:none");
+
+    let bare = fixture.base.join("app.git");
+    fixture.git(&source, &["branch", "feature"]);
+    fs::write(source.join("b.txt"), "two\n").unwrap();
+    fixture.git(&source, &["add", "b.txt"]);
+    fixture.git(&source, &["commit", "-q", "-m", "two"]);
+    fixture.git(&source, &["checkout", "-q", "feature"]);
+    fixture.git(
+        &source,
+        &["merge", "-q", "--no-ff", "-m", "merge main", "main"],
+    );
+    fixture.git(
+        &source,
+        &["push", "-q", bare.to_str().unwrap(), "main", "feature"],
+    );
+
+    fixture.prepare(&[fixture.repository("app", &url)]).unwrap();
+    assert_eq!(filter(&fixture), "");
+    let missing = fixture.git(
+        &clone,
+        &["rev-list", "--objects", "--missing=print", "--all"],
+    );
+    assert!(
+        !missing.lines().any(|line| line.starts_with('?')),
+        "the clone lacks objects: {missing}"
+    );
+}
+
 #[test]
 fn prepare_at_tip_moves_an_existing_work_tree_to_the_new_tip_and_keeps_untracked_files() {
     let fixture = Fixture::new();
