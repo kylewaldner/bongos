@@ -534,6 +534,7 @@ These commands have their own keys in each profile's keymap, not derived from th
 | `FlakyTestsView` | `g` | `checks::FlakyRefresh` |
 | `FlakyTestsView` | `n` | `menu::SelectNext` |
 | `FlakyTestsView` | `p` | `menu::SelectPrevious` |
+| `GithubStatus` | `enter` | `github::ActOnStatusLine` |
 | `GraphEditsView` | `enter` | `menu::Confirm` |
 | `GraphEditsView` | `g` | `graph::RefreshEdits` |
 | `GraphEditsView` | `l` | `graph::ShowEditLanding` |

@@ -911,12 +911,6 @@
     },
   },
   {
-    "context": "GithubStatus",
-    "bindings": {
-      "enter": "github::ActOnStatusLine",
-    },
-  },
-  {
     "context": "Pane",
     "bindings": {
       "ctrl-alt-left": "pane::GoBack",
