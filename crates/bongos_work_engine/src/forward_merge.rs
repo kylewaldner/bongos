@@ -6,7 +6,7 @@
 //! environment and configuration the caller's `git` gives; its git directory is replaced by the
 //! repository's own.
 //!
-//! It only ever merges: never a rebase, a reset, a forced push or an `update-ref` that is not a
+//! Apart from [`rebase_onto_default`], which a person chooses, it only ever merges: never a rebase, a reset, a forced push or an `update-ref` that is not a
 //! compare-and-swap on the child's old tip.
 //!
 //! - [`need`] says whether the child lacks the parent's tip.
@@ -21,6 +21,11 @@
 //!   ([`ForwardOutcome::Delayed`]). A conflict stays in the tree for the child's run to resolve.
 //!
 //! Each has a blocking form, for a hook that runs outside an executor.
+//!
+//! When the parent changed under the child and a person chooses to drop the parent, the child's
+//! own work is moved onto the default branch ([`rebase_onto_default`]): the one choice that moves
+//! the child's branch to a commit that does not hold its old tip. The old tip is kept first under
+//! [`KEPT_PREFIX`], and the branch moves only by compare-and-swap.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -281,6 +286,218 @@ pub fn merge_in_tree_blocking(
     worktree: &Path,
 ) -> Result<ForwardMerge, ForwardError> {
     futures::executor::block_on(merge_in_tree(git, request, worktree))
+}
+
+/// Whether `ancestor` is an ancestor of `descendant` (or the same commit) in the repository of the
+/// checkout `repository`: a parent's new tip that does not descend from the tip the child merged
+/// means the parent's branch was rewritten.
+pub async fn descends(
+    git: &SafeGit,
+    repository: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, ForwardError> {
+    let repo = Repo::new(git, repository)?;
+    is_ancestor(&repo.git, ancestor, descendant).await
+}
+
+/// [`descends`], blocking.
+pub fn descends_blocking(
+    git: &SafeGit,
+    repository: &Path,
+    ancestor: &str,
+    descendant: &str,
+) -> Result<bool, ForwardError> {
+    futures::executor::block_on(descends(git, repository, ancestor, descendant))
+}
+
+/// The refs that keep a child's old tip before [`rebase_onto_default`] moves its branch:
+/// `refs/bongos/kept/<child>/<n>`, `n` counting from 1.
+pub const KEPT_PREFIX: &str = "refs/bongos/kept";
+
+/// A move of a child's own work onto the default branch, in the repository of the checkout
+/// `repository`: the commits of `child_branch` after `merged_tip` (the last parent commit it
+/// merged), made again on `default_branch` (a branch or any revision).
+#[derive(Clone, Copy, Debug)]
+pub struct RebaseRequest<'a> {
+    pub repository: &'a Path,
+    /// The child task: names its kept refs.
+    pub child: &'a str,
+    pub child_branch: &'a str,
+    pub merged_tip: &'a str,
+    pub default_branch: &'a str,
+}
+
+/// What [`rebase_onto_default`] did. Either way the old tip is kept under `kept`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RebaseOutcome {
+    /// The branch moved from `old` to `new`, a commit on the default branch's tip.
+    Rebased {
+        kept: String,
+        old: String,
+        new: String,
+    },
+    /// The child's work conflicts with the default branch on `paths`: the branch did not move.
+    Conflicted { kept: String, paths: Vec<String> },
+}
+
+/// Moves the child's own work onto the default branch: writes its old tip to the next free
+/// `refs/bongos/kept/<child>/<n>` (create only), then computes `git merge-tree --write-tree
+/// --merge-base <merged_tip> <default> <child>`. A conflict writes nothing to the branch and names
+/// the files. Otherwise the result is committed on the default branch's tip and the branch moved
+/// to it by compare-and-swap on the old tip (in its checkout with `reset --keep` when one has it
+/// checked out, which must be clean); a failed move leaves the branch where it was. Refused, with
+/// nothing written, when the branch's checkout has uncommitted changes.
+pub async fn rebase_onto_default(
+    git: &SafeGit,
+    request: &RebaseRequest<'_>,
+) -> Result<RebaseOutcome, ForwardError> {
+    rebase_onto_default_with(git, request, &mut || {}).await
+}
+
+/// [`rebase_onto_default`], calling `before_swap` between making the commit and moving the branch.
+pub(crate) async fn rebase_onto_default_with(
+    git: &SafeGit,
+    request: &RebaseRequest<'_>,
+    before_swap: &mut dyn FnMut(),
+) -> Result<RebaseOutcome, ForwardError> {
+    let repo = Repo::new(git, request.repository)?;
+    let child_ref = head_ref(request.child_branch);
+    let old = commit_of(&repo.git, &child_ref).await?;
+    let onto = commit_of(&repo.git, request.default_branch).await?;
+    let tree = checked_out(&repo.git, request.child_branch).await?;
+    if let Some(tree) = &tree
+        && is_dirty(&repo.tree_git(tree)?).await?
+    {
+        return Err(ForwardError {
+            args: "status".to_string(),
+            message: format!(
+                "{} is checked out in {} with uncommitted changes",
+                request.child_branch,
+                tree.display()
+            ),
+        });
+    }
+    let kept = keep(&repo.git, request.child, &old).await?;
+    let args = [
+        "merge-tree",
+        "--write-tree",
+        "--name-only",
+        "--no-messages",
+        "--merge-base",
+        request.merged_tip,
+        &onto,
+        &old,
+    ];
+    let output = output(&repo.git, &args).await?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut lines = stdout.lines();
+    let merged_tree = lines.next().unwrap_or_default().trim().to_string();
+    match output.status.code() {
+        Some(0) if !merged_tree.is_empty() => {}
+        Some(1) => {
+            let mut paths: Vec<String> = lines
+                .map(str::trim)
+                .filter(|line| !line.is_empty())
+                .map(str::to_string)
+                .collect();
+            paths.dedup();
+            return Ok(RebaseOutcome::Conflicted { kept, paths });
+        }
+        _ => return Err(failed(&args, &output)),
+    }
+    let message = format!(
+        "move {} onto {} (parent changed)",
+        request.child_branch, request.default_branch
+    );
+    let new = run(
+        &repo.git,
+        &["commit-tree", &merged_tree, "-p", &onto, "-m", &message],
+    )
+    .await?;
+    before_swap();
+    match &tree {
+        Some(tree) => {
+            let tree_git = repo.tree_git(tree)?.allow_nested_repositories();
+            let head = commit_of(&tree_git, "HEAD").await?;
+            if head != old {
+                return Err(ForwardError {
+                    args: "rev-parse HEAD".to_string(),
+                    message: format!("{} moved while it was rebased", request.child_branch),
+                });
+            }
+            run(&tree_git, &["reset", "--quiet", "--keep", &new]).await?;
+        }
+        None => {
+            run(
+                &repo.git,
+                &["update-ref", "-m", &message, &child_ref, &new, &old],
+            )
+            .await?;
+        }
+    }
+    Ok(RebaseOutcome::Rebased { kept, old, new })
+}
+
+/// [`rebase_onto_default`], blocking.
+pub fn rebase_onto_default_blocking(
+    git: &SafeGit,
+    request: &RebaseRequest<'_>,
+) -> Result<RebaseOutcome, ForwardError> {
+    futures::executor::block_on(rebase_onto_default(git, request))
+}
+
+/// Writes `commit` to the next free `refs/bongos/kept/<child>/<n>`, create only; its name.
+async fn keep(git: &SafeGit, child: &str, commit: &str) -> Result<String, ForwardError> {
+    let prefix = format!("{KEPT_PREFIX}/{child}/");
+    let listing = run(git, &["for-each-ref", "--format=%(refname)", &prefix]).await?;
+    let next = listing
+        .lines()
+        .filter_map(|name| name.strip_prefix(&prefix)?.parse::<u32>().ok())
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let kept = format!("{prefix}{next}");
+    // An empty old value: the ref must not exist yet.
+    run(
+        git,
+        &[
+            "update-ref",
+            "-m",
+            "kept before a rebase onto the default branch",
+            &kept,
+            commit,
+            "",
+        ],
+    )
+    .await?;
+    Ok(kept)
+}
+
+/// The default branch of the repository of the checkout `repository`: what `origin/HEAD` names,
+/// else the branch its main checkout is on.
+pub async fn default_branch(git: &SafeGit, repository: &Path) -> Result<String, ForwardError> {
+    let repo = Repo::new(git, repository)?;
+    if let Ok(remote) = run(
+        &repo.git,
+        &[
+            "symbolic-ref",
+            "--quiet",
+            "--short",
+            "refs/remotes/origin/HEAD",
+        ],
+    )
+    .await
+        && !remote.is_empty()
+    {
+        return Ok(remote);
+    }
+    run(&repo.git, &["symbolic-ref", "--quiet", "--short", "HEAD"]).await
+}
+
+/// [`default_branch`], blocking.
+pub fn default_branch_blocking(git: &SafeGit, repository: &Path) -> Result<String, ForwardError> {
+    futures::executor::block_on(default_branch(git, repository))
 }
 
 /// The git directory of the tree `worktree` of the repository checkout `repository`, resolved as
