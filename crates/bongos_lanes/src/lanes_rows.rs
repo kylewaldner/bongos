@@ -530,6 +530,7 @@ pub fn hosted_rows_of_status(
                 lane,
                 LaneClaim {
                     task,
+                    work_ahead: false,
                     runs_on: lane.runs_on.clone(),
                     progress: progress
                         .iter()
