@@ -1,7 +1,8 @@
 mod application_menu;
 mod title_bar_settings;
 
-use crate::application_menu::{ApplicationMenu, show_menus};
+pub use crate::application_menu::ApplicationMenu;
+use crate::application_menu::show_menus;
 use arrayvec::ArrayVec;
 use git_ui::worktree_picker::WorktreePicker;
 pub use platform_title_bar::{

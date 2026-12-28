@@ -6,6 +6,8 @@ mod chat;
 #[cfg(test)]
 pub(crate) mod checks;
 mod edit;
+#[cfg(test)]
+mod edit_tests;
 mod file;
 mod go;
 mod help;
@@ -92,7 +94,6 @@ pub fn build(platform: MenuPlatform, cx: &mut App) -> Vec<Menu> {
         app::menu(platform, cx),
         file::menu(platform, cx),
         edit::menu(platform, cx),
-        edit::selection_menu(platform, cx),
         view::menu(platform, cx),
         go::menu(platform, cx),
         work::menu(platform, cx),
