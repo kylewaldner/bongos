@@ -9,7 +9,7 @@ use editor::{Editor, EditorEvent, HighlightKey, SelectionEffects};
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight,
     HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString,
-    Styled as _, Window, div,
+    Styled as _, Window, canvas, div,
 };
 use language::Point;
 use language::language_settings::SoftWrap;
@@ -20,6 +20,8 @@ use workspace::item::{Item, ItemBufferKind, ItemEvent, ItemHandle};
 #[cfg(debug_assertions)]
 use crate::Dump;
 use crate::RUNNERS_MODE;
+#[cfg(debug_assertions)]
+use crate::{OFF_MESSAGE, RunnersSettings};
 use crate::buffers::buffer_name;
 use crate::model::RunnersModel;
 
@@ -213,7 +215,11 @@ impl RunnersView {
     }
 
     #[cfg(debug_assertions)]
-    fn dump(&mut self, cx: &mut Context<Self>) {
+    fn dump(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !RunnersSettings::enabled(cx) {
+            bongos_minibuffer::message(window, cx, OFF_MESSAGE);
+            return;
+        }
         let model = self.model.read(cx);
         let path = paths::logs_dir().join(format!("runners-{}.txt", model.slug()));
         if let Err(error) = std::fs::write(&path, model.text()) {
@@ -364,12 +370,27 @@ impl Focusable for RunnersView {
 
 impl Render for RunnersView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The page is laid out as wide as the editor shows text, once it has been painted.
-        if let Some(columns) = self.editor.read(cx).visible_column_count() {
-            let columns = columns.floor().max(1.0) as usize;
-            let model = self.model.clone();
-            cx.defer(move |cx| model.update(cx, |model, cx| model.set_width(columns, cx)));
-        }
+        // A view that paints keeps the model's tick going.
+        self.model.update(cx, |model, cx| model.painted(cx));
+        // The page is laid out as wide as the editor shows text: the editor learns its width as
+        // it lays out, so it is read after it, each frame, and a change lays the page out again.
+        let editor = self.editor.clone();
+        let model = self.model.clone();
+        let width = canvas(
+            move |_, _, cx| {
+                let Some(columns) = editor.read(cx).visible_column_count() else {
+                    return;
+                };
+                let columns = columns.floor().max(1.0) as usize;
+                if model.read(cx).width() != columns {
+                    let model = model.clone();
+                    cx.defer(move |cx| model.update(cx, |model, cx| model.set_width(columns, cx)));
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_0();
         let root = div()
             .key_context({
                 let mut context = gpui::KeyContext::new_with_defaults();
@@ -378,10 +399,11 @@ impl Render for RunnersView {
                 context
             })
             .size_full()
-            .child(self.editor.clone());
+            .child(self.editor.clone())
+            .child(width);
         let root = crate::navigation::bind(root, cx);
         #[cfg(debug_assertions)]
-        let root = root.on_action(cx.listener(|this, _: &Dump, _, cx| this.dump(cx)));
+        let root = root.on_action(cx.listener(|this, _: &Dump, window, cx| this.dump(window, cx)));
         root
     }
 }
