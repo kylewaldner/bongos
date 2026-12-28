@@ -3342,3 +3342,21 @@ fn github_requirements_prints_the_report_and_exits_with_the_code_the_writer_name
     assert_eq!(outcome.code, EXIT_DONE);
     assert_eq!(outcome.stdout, "Check by hand\n");
 }
+
+#[test]
+fn cli_start_time_is_the_shared_process_start_time() {
+    let pid = std::process::id();
+    let seen = real::start_time(pid);
+    assert!(seen.is_some(), "the cli sees its own start time");
+    assert_eq!(seen, bongos_workflow::process::start_time(pid));
+}
+
+#[test]
+fn cli_process_is_matches_the_recorded_start_time() {
+    let pid = std::process::id();
+    let started = bongos_workflow::process::start_time(pid).expect("own start time");
+    assert!(real::process_is(pid, Some(started)));
+    assert!(!real::process_is(pid, Some(started.wrapping_add(1))));
+    assert!(!real::process_is(pid, None));
+    assert!(!real::process_is(0, Some(started)));
+}
