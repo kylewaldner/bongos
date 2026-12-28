@@ -937,7 +937,10 @@ fn under_a_remote_authority_a_step_landed_through_another_machine_passes_by_its_
     let main = master_main(&project);
     let records = Records {
         group: Some(running_record()),
-        tasks: vec![("a".to_string(), task_body(landed_result(Some(pr_url(7)), Some(&a))))],
+        tasks: vec![(
+            "a".to_string(),
+            task_body(landed_result(Some(pr_url(7)), Some(&a))),
+        )],
         tasks_fail: false,
     };
     Remote::open_records(&project.repo, records, Some(main));
@@ -963,7 +966,9 @@ fn under_a_remote_authority_task_records_that_cannot_be_read_fail_the_guard() {
     let failure = failed(world.guard(production(&project.repo)));
     assert_eq!(failure.reason, FailureReason::ServiceUnavailable);
     assert!(
-        failure.detail.contains("did not answer for the task records"),
+        failure
+            .detail
+            .contains("did not answer for the task records"),
         "{}",
         failure.detail
     );
@@ -997,12 +1002,15 @@ fn under_a_remote_authority_a_merge_recorded_with_no_landed_commit_lands_at_its_
     let a = world.land("a.txt");
     let project = project_landed(&world, None);
     let main = master_main(&project);
-    let records = || Records {
+    let records = Records {
         group: Some(running_record()),
-        tasks: vec![("a".to_string(), task_body(landed_result(Some(pr_url(7)), None)))],
+        tasks: vec![(
+            "a".to_string(),
+            task_body(landed_result(Some(pr_url(7)), None)),
+        )],
         tasks_fail: false,
     };
-    Remote::open_records(&project.repo, records(), Some(main.clone()));
+    Remote::open_records(&project.repo, records, Some(main));
     let passed = world
         .guard(production_with(&project.repo, vec![(pr_url(7), a.clone())]))
         .expect("the pull request's merge commit is in the group branch");

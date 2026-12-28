@@ -191,19 +191,21 @@ impl ClaimResult {
             kind: result.kind,
             url: result.url.clone(),
             state: result.state,
-            landed: None,
+            landed: result.landed(),
         }
     }
 
     /// The task result this record stands for.
     pub fn task_result(&self) -> TaskResult {
-        TaskResult {
+        let mut result = TaskResult {
             kind: self.kind,
             url: self.url.clone(),
             state: self.state,
             urls: Vec::new(),
             extra: Default::default(),
-        }
+        };
+        result.set_landed(self.landed.clone());
+        result
     }
 }
 
