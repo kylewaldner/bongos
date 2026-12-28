@@ -26,7 +26,7 @@ use crate::render::REFUSAL_TITLE;
 const NOW: u64 = 1_800_000_000;
 const LIMIT: u32 = 360;
 
-struct Fake {
+pub(crate) struct Fake {
     local: bool,
     read: Result<PauseRead, String>,
     answer: Result<String, String>,
@@ -35,7 +35,7 @@ struct Fake {
 }
 
 impl Fake {
-    fn new(read: Result<PauseRead, String>) -> Arc<Self> {
+    pub(crate) fn new(read: Result<PauseRead, String>) -> Arc<Self> {
         Arc::new(Self {
             local: false,
             read,
@@ -49,7 +49,7 @@ impl Fake {
         self.reads.load(Ordering::SeqCst)
     }
 
-    fn cleared(&self) -> Vec<ActedBy> {
+    pub(crate) fn cleared(&self) -> Vec<ActedBy> {
         self.clears.lock().unwrap().clone()
     }
 }
@@ -75,7 +75,7 @@ impl ClearPauseSource for Fake {
 }
 
 /// A pause set `age` minutes ago that ends in `left` minutes.
-fn paused(left: u64, age: u64, reason: Option<&str>) -> PauseRead {
+pub(crate) fn paused(left: u64, age: u64, reason: Option<&str>) -> PauseRead {
     let mut view = HeldView::default();
     view.pause = Some(PauseRecord {
         until: NOW + left * 60,
@@ -88,7 +88,7 @@ fn paused(left: u64, age: u64, reason: Option<&str>) -> PauseRead {
     }
 }
 
-async fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
+pub(crate) async fn window(cx: &mut TestAppContext) -> (Entity<Workspace>, &mut VisualTestContext) {
     let app_state = cx.update(AppState::test);
     cx.update(|cx| {
         let store = SettingsStore::new(cx, &settings::default_settings());
@@ -136,7 +136,7 @@ fn start(fake: Arc<Fake>, workspace: &Entity<Workspace>, cx: &mut VisualTestCont
     cx.run_until_parked();
 }
 
-fn opened(cx: &mut VisualTestContext) -> Vec<(String, String)> {
+pub(crate) fn opened(cx: &mut VisualTestContext) -> Vec<(String, String)> {
     cx.update(|_, cx| {
         cx.try_global::<OpenedResults>()
             .map(|results| results.0.clone())
