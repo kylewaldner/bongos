@@ -387,7 +387,8 @@ fn a_failure_at_any_phase_keeps_the_registration_and_a_second_remove_finishes() 
         );
         assert!(world.registered(), "{phase:?}");
         assert!(
-            crate::render_report("Notes", &report).contains("The registration was kept.\nRun remove again"),
+            crate::render_report("Notes", &report)
+                .contains("The registration was kept.\nRun remove again"),
             "{phase:?}"
         );
         if phase != Phase::HoldNewWork {
