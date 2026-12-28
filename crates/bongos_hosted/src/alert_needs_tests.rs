@@ -5,7 +5,9 @@ use bongos_hosted_model::dispatch::{Hold, PauseInput};
 use bongos_hosted_model::{HostedSettings, SelfHealing};
 use bongos_project_repo_model::authority::RecordKey;
 
-use crate::alert_needs::{Collected, FixItem, FixState, NeedInputs, WatcherLine, collect};
+use crate::alert_needs::{
+    Collected, FixItem, FixState, NeedInputs, WatcherLine, collect, held_tasks,
+};
 use crate::dispatch::{Records, Stored, VERIFY_RECORD, VerifyCheck, VerifyRecord};
 
 /// The pass's injected clock; nothing here reads the wall clock.
@@ -623,4 +625,107 @@ fn alert_needs_no_fix_queue_gives_no_time_limit_needs_and_the_kind_stays_complet
     let collected = collect(&input);
     assert!(collected.needs.is_empty());
     assert_eq!(collected.complete, all_kinds());
+}
+
+#[test]
+fn alert_needs_held_task_with_no_fix_may_be_released() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", None);
+    let read = held_tasks(&records, None);
+    assert!(!read.unparsable);
+    assert_eq!(read.tasks.len(), 1);
+    let held = &read.tasks[0];
+    assert_eq!(held.task, "t1");
+    assert!(held.may_release());
+    assert_eq!(held.held_by, None);
+    assert_eq!(held.halted_at, None);
+}
+
+#[test]
+fn alert_needs_held_task_held_by_a_fix_may_not_be_released_and_names_the_item() {
+    let mut records = Records::new();
+    halt(&mut records, "t1", Some("fixes#1"));
+    let items = [item("fixes#1", FixState::Open, 1, true)];
+    let read = held_tasks(&records, Some(&items));
+    let held = &read.tasks[0];
+    assert!(!held.may_release());
+    assert_eq!(held.held_by.as_deref(), Some("fixes#1"));
+    assert!(held.person_fix);
+    assert!(!held.fix_unseen);
+    assert_eq!(held.reason.as_deref(), Some("attempts reached"));
+}
+
+#[test]
+fn alert_needs_held_tasks_leave_out_lane_held_and_not_halted_records() {
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Task("t1".to_string()),
+        "engine = \"hosted-build-1\"\nlane = \"build-1\"\nstate = \"halted\"\n",
+    );
+    put(
+        &mut records,
+        RecordKey::Task("t2".to_string()),
+        "state = \"running\"\n",
+    );
+    halt(&mut records, "t3", None);
+    let read = held_tasks(&records, None);
+    let names: Vec<&str> = read.tasks.iter().map(|held| held.task.as_str()).collect();
+    assert_eq!(names, ["t3"]);
+}
+
+#[test]
+fn alert_needs_held_tasks_flag_an_unparsable_task_record() {
+    let mut records = Records::new();
+    put(
+        &mut records,
+        RecordKey::Task("t1".to_string()),
+        "state = [unterminated",
+    );
+    let read = held_tasks(&records, None);
+    assert!(read.unparsable);
+    assert!(read.tasks.is_empty());
+}
+
+#[test]
+fn alert_needs_rendered_needs_of_a_fixture_set_are_unchanged() {
+    let mut records = Records::new();
+    halt(&mut records, "a", None);
+    halt(&mut records, "b", Some("fixes#1"));
+    halt(&mut records, "c", Some("fixes#2"));
+    halt(&mut records, "d", Some("fixes#9"));
+    put(
+        &mut records,
+        RecordKey::Hosted("evidence-5".to_string()),
+        "run = \"5\"\ntask = \"a\"\nreason = \"gone\"\nevents = [\"e1\", \"e2\"]\n",
+    );
+    let settings = settings(true);
+    let mut input = inputs(&records, &settings);
+    input.fix_items = Some(Ok(vec![
+        item("fixes#1", FixState::Open, 1, true),
+        item("fixes#2", FixState::Claimed, 1, false),
+    ]));
+    let collected = collect(&input);
+    let rendered: Vec<String> = collected
+        .needs
+        .iter()
+        .map(|need| {
+            format!(
+                "{}|{}|{}|{:?}|{}",
+                need.kind.word(),
+                need.subject,
+                need.reason,
+                need.evidence,
+                need.clear
+            )
+        })
+        .collect();
+    assert_eq!(
+        rendered,
+        [
+            "needs-you|a|Task a is halted on GitHub-hosted lanes and no fix holds it|[\"reason: gone\", \"class: runner-lost\", \"attempts: 3\", \"e1\", \"e2\"]|bongos github release a",
+            "needs-you|b|Task b is held by fix fixes#1, which only a person can answer|[\"class: runner-lost\", \"attempts: 3\"]|bongos queue close fixes#1 --reason \"<what you did>\"",
+        ]
+    );
+    assert!(!collected.complete.contains(&NeedKind::NeedsYou));
 }
