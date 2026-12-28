@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use bongos_runners_model::{ChartSettings, Header, Page, ViewState, collect, page};
+use bongos_runners_model::{ChartSettings, Header, Page, ViewState, collect_with, page};
 use futures::StreamExt as _;
 use gpui::{App, AppContext as _, Context, Entity, Task, WeakEntity};
 use language::Buffer;
@@ -15,6 +15,19 @@ use crate::clock::Clock;
 use crate::runners_settings::RunnersSettings;
 use crate::source::{self, LastGood, RunnersSource};
 use crate::view::RunnersView;
+
+#[path = "remote.rs"]
+mod remote;
+#[path = "stale.rs"]
+mod stale;
+#[path = "tick.rs"]
+mod tick;
+
+pub use remote::RemoteFacts;
+#[cfg(test)]
+pub(crate) use remote::send_refreshed;
+pub(crate) use remote::{init as init_remote, read_ledgers_of, remote_facts_of};
+pub use tick::TICK;
 
 const MINUTE_MS: i64 = 60_000;
 const HOUR_MS: i64 = 60 * MINUTE_MS;
@@ -44,6 +57,8 @@ pub struct RunnersModel {
     /// The views of the buffer, told the old page before its text is replaced.
     views: Vec<WeakEntity<RunnersView>>,
     _redraw: Task<()>,
+    ticker: tick::Ticker,
+    remote: remote::RemoteReads,
     _changes: Option<Task<()>>,
     _dry: Option<Task<()>>,
     _subscriptions: Vec<gpui::Subscription>,
@@ -106,6 +121,8 @@ impl RunnersModel {
             redraw_pending: false,
             views: Vec::new(),
             _redraw: Task::ready(()),
+            ticker: tick::Ticker::default(),
+            remote: remote::RemoteReads::default(),
             _changes: changes,
             _dry: None,
             _subscriptions: subscriptions,
@@ -113,6 +130,7 @@ impl RunnersModel {
         this.resolve_settings(cx);
         this.redraw(cx);
         this.start_dry_run(cx);
+        this.read_remote(cx);
         this
     }
 
@@ -240,6 +258,11 @@ impl RunnersModel {
         self.redraw(cx);
     }
 
+    /// The width the page is laid out at, in columns.
+    pub fn width(&self) -> usize {
+        self.width
+    }
+
     /// Lays the page out at `width` columns from now on.
     pub fn set_width(&mut self, width: usize, cx: &mut Context<Self>) {
         let width = width.max(1);
@@ -290,6 +313,14 @@ impl RunnersModel {
         }));
     }
 
+    /// The oldest start a read keeps: the window, the keep time and an hour more, before now.
+    fn since_ms(&self) -> i64 {
+        self.clock.now_ms()
+            - (i64::from(self.span_minutes()) + i64::from(self.offset_minutes)) * MINUTE_MS
+            - i64::from(self.settings.keep_finished_minutes) * MINUTE_MS
+            - HOUR_MS
+    }
+
     /// Reads the records again and lays the page out; the buffer's text is replaced only when the
     /// page changed.
     pub fn redraw(&mut self, cx: &mut Context<Self>) {
@@ -297,11 +328,18 @@ impl RunnersModel {
         self._redraw = Task::ready(());
         let now = self.clock.now_ms();
         let settings = self.settings;
-        let since = now
-            - (i64::from(self.span_minutes()) + i64::from(self.offset_minutes)) * MINUTE_MS
-            - i64::from(settings.keep_finished_minutes) * MINUTE_MS
-            - HOUR_MS;
-        let read = source::read(&self.slug, &*self.source, &mut self.last, since, now, cx);
+        let since = self.since_ms();
+        let mut read = source::read(&self.slug, &*self.source, &mut self.last, since, now, cx);
+        let facts = self.source.remote_facts();
+        let stale_after_seconds = stale::apply(
+            &self.remote,
+            facts,
+            stale::refresh_interval_seconds(cx),
+            stale::refresh_note(facts, &*self.source, now, cx),
+            now,
+            &mut read.inputs,
+            &mut read.header,
+        );
         let mut header = read.header;
         if !self.problems.is_empty() {
             let refused = format!(
@@ -317,7 +355,7 @@ impl RunnersModel {
             let end = now - i64::from(self.offset_minutes) * MINUTE_MS;
             clock_time(end, self.clock.utc_offset_minutes(end))
         });
-        let runs = collect(&read.inputs, &settings, now);
+        let runs = collect_with(&read.inputs, &settings, now, stale_after_seconds);
         if settings.fold_finished_groups {
             // Groups whose runs all ended start folded, once.
             for run in &runs {
