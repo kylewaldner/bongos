@@ -640,6 +640,29 @@ pub enum Event {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         lost: bool,
     },
+    /// A forward merge of the parent task `parent` into a worked-ahead child's tree, at
+    /// `merged_at` (RFC 3339): `commits` of the parent's commits came in, changing `files`;
+    /// `conflicts` are the paths left conflicted, `delayed` the reason the merge waits, and
+    /// `told_at` when the agent was told of it. A checkpoint only.
+    ForwardMerged {
+        parent: String,
+        #[serde(default)]
+        commits: usize,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        conflicts: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delayed: Option<String>,
+        merged_at: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        told_at: Option<String>,
+    },
+    /// The work-ahead notice `n` was given to the agent at `at` (RFC 3339). A checkpoint only.
+    WorkAheadNotice {
+        n: u32,
+        at: String,
+    },
 }
 
 /// The trees a start held for its start preflight leaves to make (`StartDeferred`): the run
@@ -2725,6 +2748,8 @@ fn apply(state: &mut RunState, event: &Event) {
         }
         // Informational: the probe is no try; its cost is the ledger's to show.
         Event::UsageProbe { .. } => {}
+        // Checkpoints of a worked-ahead child: the hook's files hold what it did.
+        Event::ForwardMerged { .. } | Event::WorkAheadNotice { .. } => {}
         Event::SessionResumed { key, n, .. } => {
             let resumes = state.resumes.entry(key.clone()).or_insert(0);
             *resumes = (*resumes).max(*n);
