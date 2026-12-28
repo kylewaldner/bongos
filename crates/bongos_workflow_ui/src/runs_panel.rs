@@ -341,7 +341,12 @@ impl Focusable for RunsPanel {
 /// registered, or while the command palette hides it.
 pub fn evidence_action(row: &RunRow, cx: &App) -> Option<Box<dyn gpui::Action>> {
     row.system.as_ref()?;
-    let action = cx.build_action("github::ShowEvidence", None).ok()?;
+    let action = cx
+        .build_action(
+            "github::ShowEvidenceFor",
+            Some(serde_json::json!({ "run": row.run.to_string() })),
+        )
+        .ok()?;
     let hidden = command_palette_hooks::CommandPaletteFilter::try_global(cx)
         .is_some_and(|filter| filter.is_hidden(action.as_ref()));
     (!hidden).then_some(action)

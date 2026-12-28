@@ -56,6 +56,17 @@ pub mod github {
         ]
     );
 
+    /// Shows the evidence record of the named run (the Runs view's `e` on a hosted run).
+    #[derive(
+        Clone, Debug, Default, PartialEq, serde::Deserialize, schemars::JsonSchema, gpui::Action,
+    )]
+    #[action(namespace = github)]
+    #[serde(deny_unknown_fields)]
+    pub struct ShowEvidenceFor {
+        /// The id of the run whose evidence to show.
+        pub run: String,
+    }
+
     /// Releases a task kept halted on GitHub-hosted lanes, offering `task` first, after
     /// confirmation.
     #[derive(
@@ -99,6 +110,7 @@ pub fn action_types() -> Vec<TypeId> {
         TypeId::of::<github::ReleaseTaskFor>(),
         TypeId::of::<github::ClearPause>(),
         TypeId::of::<github::ShowEvidence>(),
+        TypeId::of::<github::ShowEvidenceFor>(),
         TypeId::of::<github::ActOnStatusLine>(),
     ]
 }
@@ -800,6 +812,14 @@ pub fn register(workspace: &mut Workspace) {
     workspace.register_action(
         |workspace, _: &github::ShowEvidence, window: &mut Window, cx: &mut Context<Workspace>| {
             crate::evidence::show_evidence(None, workspace, window, cx);
+        },
+    );
+    workspace.register_action(
+        |workspace,
+         action: &github::ShowEvidenceFor,
+         window: &mut Window,
+         cx: &mut Context<Workspace>| {
+            crate::evidence::show_evidence(Some(action.run.clone()), workspace, window, cx);
         },
     );
     workspace.register_action(

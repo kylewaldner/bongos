@@ -23,6 +23,7 @@ const NAMES: &[&str] = &[
     "github::ReleaseTaskFor",
     "github::ClearPause",
     "github::ShowEvidence",
+    "github::ShowEvidenceFor",
 ];
 
 /// Shown and hidden with the setting like the rest, but acts only on the status buffer, so it
@@ -30,7 +31,11 @@ const NAMES: &[&str] = &[
 const STATUS_ONLY: &str = "github::ActOnStatusLine";
 
 fn build(name: &str, cx: &gpui::App) -> Box<dyn gpui::Action> {
-    let data = (name == "github::ReleaseTaskFor").then(|| serde_json::json!({ "task": "t-a" }));
+    let data = match name {
+        "github::ReleaseTaskFor" => Some(serde_json::json!({ "task": "t-a" })),
+        "github::ShowEvidenceFor" => Some(serde_json::json!({ "run": "r-a" })),
+        _ => None,
+    };
     cx.build_action(name, data)
         .unwrap_or_else(|_| panic!("{name} is registered"))
 }

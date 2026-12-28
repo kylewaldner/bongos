@@ -169,8 +169,8 @@ pub struct TaskClaim {
     /// Kept through every take-over and release.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub result: Option<ClaimResult>,
-    /// Who released the task, when, and why, for a release a person or job made; kept until a
-    /// lane takes the task.
+    /// Who released the task, when, and why, for a release a person or job made; kept through
+    /// take-overs, so the hosted row still shows it while a lane works the task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub released: Option<ActedBy>,
 }
@@ -1199,6 +1199,7 @@ fn take_writes(
         .map(|claim| request.kept_finished(task, claim))
         .unwrap_or_default();
     let result = previous.as_ref().and_then(|claim| claim.result.clone());
+    let released = previous.as_ref().and_then(|claim| claim.released.clone());
     let prepared_commit = previous.and_then(|claim| claim.prepared_commit);
     let task_body = TaskClaim {
         runs_on: request.runs_on.clone(),
@@ -1209,6 +1210,7 @@ fn take_writes(
         run: request.run.clone(),
         note,
         result,
+        released,
         ..TaskClaim::owned(&request.engine, &request.lane)
     };
     let lane_body = LaneClaim {

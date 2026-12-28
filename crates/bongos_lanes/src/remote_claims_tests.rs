@@ -4691,6 +4691,21 @@ mod person_releases {
     }
 
     #[gpui::test]
+    async fn a_take_over_keeps_the_release_record(_cx: &mut TestAppContext) {
+        let _notes = ClaimNotes::scoped();
+        let remote = Arc::new(FakeRemote::default());
+        held_halted(&remote, "t1", None);
+        assert_eq!(release_on(&remote, "t1").await, Ok(HaltedRelease::Released));
+
+        let outcome = claim_on(&remote, &request(1, &["t1"])).await;
+
+        assert!(matches!(outcome, ClaimOutcome::Claimed { .. }), "{outcome:?}");
+        let record = task_claim(&remote, "t1").unwrap();
+        assert!(record.owned_by(&engine(), &build(1)));
+        assert_eq!(record.released, Some(acted("run-9", "the fix landed")));
+    }
+
+    #[gpui::test]
     async fn two_releases_never_both_write(_cx: &mut TestAppContext) {
         let remote = Arc::new(FakeRemote::default());
         held_halted(&remote, "t1", None);

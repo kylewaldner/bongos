@@ -272,7 +272,9 @@ fn a_hosted_run_shows_its_system_and_url(cx: &mut TestAppContext) {
 #[action(namespace = github)]
 #[serde(crate = "gpui::private::serde")]
 #[schemars(crate = "gpui::private::schemars")]
-struct ShowEvidence;
+struct ShowEvidenceFor {
+    run: String,
+}
 
 #[gpui::test]
 fn a_hosted_run_has_a_show_evidence_entry_and_a_local_one_has_none(cx: &mut TestAppContext) {
@@ -286,7 +288,13 @@ fn a_hosted_run_has_a_show_evidence_entry_and_a_local_one_has_none(cx: &mut Test
         command_palette_hooks::init(cx);
         let action =
             crate::runs_panel::evidence_action(&rows[0], cx).expect("a hosted run has an entry");
-        assert!(action.as_any().is::<ShowEvidence>());
+        assert_eq!(
+            action.as_any().downcast_ref::<ShowEvidenceFor>(),
+            Some(&ShowEvidenceFor {
+                run: rows[0].run.to_string()
+            }),
+            "the entry names the selected run"
+        );
         let local = rows_of(&engine).remove(0);
         assert!(crate::runs_panel::evidence_action(&local, cx).is_none());
         command_palette_hooks::CommandPaletteFilter::update_global(cx, |filter, _| {
