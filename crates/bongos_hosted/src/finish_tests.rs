@@ -5,6 +5,7 @@
 use bongos_hosted_model::healing::{Ending, Filed, StopFacts, StopSource};
 use bongos_hosted_model::note::{EndClass, HostedNote, HostedRun, RunEnd, after};
 
+use crate::dispatch::PauseRecord;
 use crate::finish::{
     Caller, GaveBack, GiveBackError, GiveBackRequest, GiveBackSeams, Held, JobOutcome, Release,
     give_back, mark_end,
@@ -12,6 +13,8 @@ use crate::finish::{
 
 const TASK: &str = "t1";
 const TREE: &str = "tree-a";
+/// The give-back's time.
+const NOW: u64 = 900;
 
 pub(crate) fn run(id: &str, attempt: u32) -> HostedRun {
     HostedRun {
@@ -78,6 +81,8 @@ pub(crate) struct Fake {
     /// The task branches the code remote has, with the snapshot pushed before each.
     pushed: Vec<String>,
     pub(crate) pause: Option<u64>,
+    /// The last pause record written.
+    pause_written: Option<PauseRecord>,
     /// The provider's class of a run's end; `None` when it cannot be read.
     run_class: Option<EndClass>,
     succeeded: bool,
@@ -286,12 +291,14 @@ impl GiveBackSeams for Fake {
         Ok(true)
     }
 
-    fn write_pause(&mut self, until: u64) -> Result<bool, String> {
+    fn write_pause(&mut self, pause: PauseRecord) -> Result<bool, String> {
+        let until = pause.until;
         if self.pause.is_some_and(|pause| pause >= until) {
             return Ok(false);
         }
         self.calls.push(format!("pause {until}"));
         self.pause = Some(until);
+        self.pause_written = Some(pause);
         self.writes.push("pause".to_string());
         Ok(true)
     }
@@ -353,6 +360,7 @@ fn request(caller: Caller, outcome: JobOutcome) -> GiveBackRequest {
         caller,
         outcome,
         pause_until: None,
+        now: NOW,
     }
 }
 
@@ -497,6 +505,14 @@ fn finish_a_usage_limit_writes_the_pause_and_does_not_count() {
     let done = give_back(&mut fake, &request).unwrap();
     assert_eq!(fake.pause, Some(1_000));
     assert_eq!(done.paused, Some(1_000));
+    assert_eq!(
+        fake.pause_written,
+        Some(PauseRecord {
+            until: 1_000,
+            reason: Some("usage limit reached by run 7 of task t1".to_string()),
+            since: Some(NOW),
+        })
+    );
     let note = fake.record.unwrap().note.unwrap();
     assert_eq!(note.class, EndClass::UsageLimit);
     assert_eq!(note.attempts, 0, "a usage limit is not a try");

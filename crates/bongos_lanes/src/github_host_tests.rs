@@ -2273,6 +2273,7 @@ mod held_by_fix {
                 caller: Caller::End,
                 outcome: JobOutcome::Halted,
                 pause_until: None,
+                now: 0,
             },
         )
         .unwrap()
@@ -3032,6 +3033,7 @@ mod evidence_writes {
                 caller: Caller::End,
                 outcome: JobOutcome::Halted,
                 pause_until: None,
+                now: 0,
             },
         )
         .unwrap()
@@ -4613,62 +4615,269 @@ mod warm_seam {
     }
 }
 
-// A person clearing the recorded pause, and releasing a task kept halted, from a PC.
+// A person clearing the recorded pause, and releasing a task kept halted, from a PC; and the
+// pause a usage limit writes.
 mod person_writes {
-    use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
-    use bongos_project_repo_model::authority::RecordKey;
+    use bongos_hosted::dispatch::{PAUSE_CLEARED_RECORD, PAUSE_RECORD, PauseCleared, PauseRecord};
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+    use bongos_project_repo_model::authority::{RecordKey, RetryPolicy};
+    use serde_json::json;
 
-    use crate::github_host::{clear_pause_on, release_halted_on};
+    use crate::github_host::{
+        clear_pause_acted, clear_pause_on, release_halted_on, write_pause_on,
+    };
     use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
+    use crate::test_support::InstantWaiter;
+
+    /// The injected time of every clear and pause.
+    const NOW: u64 = 1_800_000_000;
 
     fn pause_key() -> RecordKey {
         RecordKey::Hosted(PAUSE_RECORD.to_string())
     }
 
+    fn cleared_key() -> RecordKey {
+        RecordKey::Hosted(PAUSE_CLEARED_RECORD.to_string())
+    }
+
+    fn retry() -> RetryPolicy {
+        RetryPolicy {
+            max: 0,
+            base_delay: std::time::Duration::ZERO,
+            max_delay: std::time::Duration::ZERO,
+        }
+    }
+
+    fn pause(until: u64, reason: &str, since: u64) -> PauseRecord {
+        PauseRecord {
+            until,
+            reason: Some(reason.to_string()),
+            since: Some(since),
+        }
+    }
+
+    fn put_pause(remote: &FakeRemote, pause: &PauseRecord) -> String {
+        let body = toml::to_string(pause).unwrap();
+        remote.put(pause_key(), body.clone());
+        body
+    }
+
+    fn stored_pause(remote: &FakeRemote) -> Option<PauseRecord> {
+        remote
+            .body(&pause_key())
+            .map(|body| toml::from_str(&body).unwrap())
+    }
+
+    fn stored_cleared(remote: &FakeRemote) -> Option<PauseCleared> {
+        remote
+            .body(&cleared_key())
+            .map(|body| toml::from_str(&body).unwrap())
+    }
+
+    fn agent(reason: &str) -> ActedBy {
+        ActedBy {
+            actor: Actor::Agent {
+                name: "helper".to_string(),
+            },
+            at: NOW,
+            reason: reason.to_string(),
+        }
+    }
+
+    fn write(remote: &FakeRemote, pause: PauseRecord) -> Result<bool, String> {
+        write_pause_on(remote, pause, retry(), &InstantWaiter::default())
+    }
+
     #[test]
-    fn clear_pause_deletes_the_pause_at_the_version_read() {
+    fn a_first_pause_is_written_with_its_reason_and_since() {
         let remote = FakeRemote::default();
-        remote.put(
-            pause_key(),
-            toml::to_string(&PauseRecord {
-                until: 1_700_000_000,
-                ..PauseRecord::default()
-            })
-            .unwrap(),
+        let first = pause(2_000, "usage limit reached by run 7 of task t1", NOW);
+        assert_eq!(write(&remote, first.clone()), Ok(true));
+        assert_eq!(stored_pause(&remote), Some(first));
+    }
+
+    #[test]
+    fn a_later_until_keeps_the_since_of_the_pause_it_extends() {
+        let remote = FakeRemote::default();
+        put_pause(
+            &remote,
+            &pause(2_000, "usage limit reached by run 7 of task t1", 100),
         );
-        let answer = smol::block_on(clear_pause_on(&remote));
-        assert_eq!(answer, Ok("the recorded pause is cleared\n".to_string()));
+        let later = pause(3_000, "usage limit reached by run 8 of task t2", NOW);
+        assert_eq!(write(&remote, later), Ok(true));
+        assert_eq!(
+            stored_pause(&remote),
+            Some(pause(3_000, "usage limit reached by run 8 of task t2", 100))
+        );
+    }
+
+    #[test]
+    fn an_earlier_or_equal_until_writes_nothing() {
+        let remote = FakeRemote::default();
+        let body = put_pause(&remote, &pause(2_000, "first", 100));
+        for until in [1_000, 2_000] {
+            assert_eq!(write(&remote, pause(until, "second", NOW)), Ok(false));
+        }
+        assert!(remote.swaps.lock().is_empty());
+        assert_eq!(remote.body(&pause_key()), Some(body));
+    }
+
+    #[test]
+    fn a_pause_whose_swap_fails_writes_nothing_and_says_why() {
+        let remote = FakeRemote::default();
+        *remote.unreachable.lock() = true;
+        assert!(write(&remote, pause(2_000, "first", NOW)).is_err());
         assert_eq!(remote.body(&pause_key()), None);
-        let swaps = remote.swaps.lock().clone();
-        assert_eq!(swaps.len(), 1);
-        assert_eq!(swaps[0].len(), 1);
-        assert_eq!(swaps[0][0].key, pause_key());
-        assert_eq!(swaps[0][0].body, None);
-        assert!(swaps[0][0].expected.is_some(), "at the version read");
     }
 
     #[test]
     fn clear_pause_with_no_pause_says_so_and_writes_nothing() {
         let remote = FakeRemote::default();
-        let answer = smol::block_on(clear_pause_on(&remote));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("done")));
         assert_eq!(answer, Ok("no pause recorded\n".to_string()));
         assert!(remote.swaps.lock().is_empty());
+        assert_eq!(remote.body(&cleared_key()), None);
+    }
+
+    #[test]
+    fn a_first_clear_records_who_cleared_it_and_deletes_the_pause_in_one_swap() {
+        let remote = FakeRemote::default();
+        put_pause(&remote, &pause(2_000, "usage limit", 100));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("limits reset early")));
+        assert_eq!(answer, Ok("the recorded pause is cleared\n".to_string()));
+        assert_eq!(remote.body(&pause_key()), None);
+        assert_eq!(
+            stored_cleared(&remote),
+            Some(PauseCleared {
+                until: 2_000,
+                reason: Some("usage limit".to_string()),
+                since: Some(100),
+                cleared_by: agent("limits reset early"),
+            })
+        );
+        let swaps = remote.swaps.lock().clone();
+        assert_eq!(swaps.len(), 1, "{swaps:?}");
+        let writes = &swaps[0];
+        assert_eq!(writes.len(), 2);
+        let cleared = writes
+            .iter()
+            .find(|write| write.key == cleared_key())
+            .unwrap();
+        assert_eq!(cleared.expected, None, "must be absent");
+        let deleted = writes
+            .iter()
+            .find(|write| write.key == pause_key())
+            .unwrap();
+        assert_eq!(deleted.body, None);
+        assert!(deleted.expected.is_some(), "at the version read");
+    }
+
+    #[test]
+    fn a_second_clear_replaces_the_cleared_record_at_its_version() {
+        let remote = FakeRemote::default();
+        put_pause(&remote, &pause(2_000, "first", 100));
+        smol::block_on(clear_pause_on(&remote, agent("one"))).unwrap();
+        put_pause(&remote, &pause(5_000, "second", 200));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("two")));
+        assert_eq!(answer, Ok("the recorded pause is cleared\n".to_string()));
+        assert_eq!(remote.body(&pause_key()), None);
+        let cleared = stored_cleared(&remote).unwrap();
+        assert_eq!(cleared.until, 5_000);
+        assert_eq!(cleared.cleared_by, agent("two"));
+        let swaps = remote.swaps.lock().clone();
+        let write = swaps[1]
+            .iter()
+            .find(|write| write.key == cleared_key())
+            .unwrap();
+        assert!(write.expected.is_some(), "at the version read");
+    }
+
+    #[test]
+    fn a_clear_that_loses_to_another_writer_refuses_and_writes_nothing() {
+        let refusal = "the pause changed on the remote before it was cleared; nothing was written"
+            .to_string();
+        // The pause is extended between the read and the swap.
+        let remote = FakeRemote::default();
+        put_pause(&remote, &pause(2_000, "first", 100));
+        let extended = toml::to_string(&pause(9_000, "extended", 100)).unwrap();
+        let landed = extended.clone();
+        *remote.before_swap.lock() = Some(Box::new(move |remote: &FakeRemote| {
+            remote.put(pause_key(), landed);
+        }));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("one")));
+        assert_eq!(answer, Err(refusal.clone()));
+        assert_eq!(remote.body(&pause_key()), Some(extended));
+        assert_eq!(remote.body(&cleared_key()), None);
+        assert_eq!(remote.swaps.lock().len(), 1, "not retried");
+
+        // Another clear records `pause-cleared` between the read and the swap.
+        let remote = FakeRemote::default();
+        let body = put_pause(&remote, &pause(2_000, "first", 100));
+        let other = toml::to_string(&PauseCleared {
+            until: 2_000,
+            reason: None,
+            since: None,
+            cleared_by: agent("other"),
+        })
+        .unwrap();
+        let landed = other.clone();
+        *remote.before_swap.lock() = Some(Box::new(move |remote: &FakeRemote| {
+            remote.put(cleared_key(), landed);
+        }));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("one")));
+        assert_eq!(answer, Err(refusal));
+        assert_eq!(remote.body(&pause_key()), Some(body));
+        assert_eq!(remote.body(&cleared_key()), Some(other));
+        assert_eq!(remote.swaps.lock().len(), 1, "not retried");
     }
 
     #[test]
     fn clear_pause_the_remote_does_not_answer_writes_nothing_and_says_why() {
         let remote = FakeRemote::default();
-        let body = toml::to_string(&PauseRecord {
-            until: 5,
-            ..PauseRecord::default()
-        })
-        .unwrap();
-        remote.put(pause_key(), body.clone());
+        let body = put_pause(&remote, &pause(5, "first", 1));
         *remote.unreachable.lock() = true;
-        let answer = smol::block_on(clear_pause_on(&remote));
+        let answer = smol::block_on(clear_pause_on(&remote, agent("one")));
         let why = answer.unwrap_err();
         assert!(why.starts_with("the pause was not cleared"), "{why}");
+        assert_eq!(remote.body(&pause_key()), Some(body.clone()));
+        assert_eq!(remote.body(&cleared_key()), None);
+        assert_eq!(remote.swaps.lock().len(), 1, "not retried");
+
+        *remote.unreachable.lock() = false;
+        *remote.unreadable.lock() = true;
+        let why = smol::block_on(clear_pause_on(&remote, agent("one"))).unwrap_err();
+        assert!(why.starts_with("the pause cannot be read"), "{why}");
         assert_eq!(remote.body(&pause_key()), Some(body));
+        assert_eq!(remote.swaps.lock().len(), 1, "nothing swapped");
+    }
+
+    #[test]
+    fn a_clear_pause_payload_names_its_actor_and_an_old_one_the_command_line() {
+        let old = clear_pause_acted(&json!({ "verb": "clear-pause" }), NOW);
+        assert_eq!(
+            old,
+            ActedBy {
+                actor: Actor::CommandLine,
+                at: NOW,
+                reason: String::new(),
+            }
+        );
+        let remote = FakeRemote::default();
+        put_pause(&remote, &pause(2_000, "first", 100));
+        smol::block_on(clear_pause_on(&remote, old)).unwrap();
+        assert_eq!(
+            stored_cleared(&remote).unwrap().cleared_by.actor,
+            Actor::CommandLine
+        );
+        let new = clear_pause_acted(
+            &json!({
+                "verb": "clear-pause",
+                "actor": { "by": "agent", "name": "helper" },
+                "reason": "limits reset early",
+            }),
+            NOW,
+        );
+        assert_eq!(new, agent("limits reset early"));
     }
 
     #[test]

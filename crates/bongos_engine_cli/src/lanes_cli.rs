@@ -342,8 +342,13 @@ enum GithubWord {
         /// The task, by id.
         task: String,
     },
-    /// Clear the recorded pause of the hosted lanes, so the next pass dispatches again.
-    ClearPause,
+    /// Clear the recorded pause of the hosted lanes, so the next pass dispatches again; the clear
+    /// is recorded with who cleared it (a job, an agent or the command line) and why.
+    ClearPause {
+        /// Why the pause is cleared.
+        #[arg(long)]
+        reason: Option<String>,
+    },
     /// Set up the hosted workflows without a window (also written `set up`), after a proof of a
     /// person.
     SetUp {
@@ -430,7 +435,7 @@ impl GithubWord {
                 GithubWord::CacheFit { args } => ("cache-fit", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
                 GithubWord::Release { task } => ("release", vec![task.clone()]),
-                GithubWord::ClearPause => ("clear-pause", Vec::new()),
+                GithubWord::ClearPause { .. } => ("clear-pause", Vec::new()),
                 // Taken by `hosted_setup_cli` before any read mode is named from this.
                 GithubWord::SetUp { .. }
                 | GithubWord::Regenerate { .. }
@@ -895,6 +900,17 @@ pub trait Env {
     }
 }
 
+/// The payload of `github clear-pause`: the actor this process is, by the variables `var` looks
+/// up, and the reason when one is given.
+fn clear_pause_payload(reason: Option<&str>, var: &dyn Fn(&str) -> Option<String>) -> Value {
+    let actor = bongos_hosted_model::acted::Actor::from_vars(var);
+    let mut payload = json!({ "actor": actor });
+    if let Some(reason) = reason {
+        payload["reason"] = json!(reason);
+    }
+    payload
+}
+
 /// What a command printed and how it ended.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outcome {
@@ -1054,7 +1070,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             | GithubWord::Branch { .. }
             | GithubWord::Evidence { .. }
             | GithubWord::Release { .. }
-            | GithubWord::ClearPause
+            | GithubWord::ClearPause { .. }
             | GithubWord::SetUp { .. }
             | GithubWord::Regenerate { .. }
             | GithubWord::Switch { .. },
@@ -1121,7 +1137,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         );
     }
     if let Word::Github {
-        verb: GithubWord::ClearPause,
+        verb: GithubWord::ClearPause { reason },
     } = &parsed.word
     {
         return github_dispatch::in_host(
@@ -1129,7 +1145,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             env,
             "bongos github clear-pause",
             "clear-pause",
-            json!({}),
+            clear_pause_payload(reason.as_deref(), &|name| env.var(name)),
         );
     }
     if let Word::Github {
