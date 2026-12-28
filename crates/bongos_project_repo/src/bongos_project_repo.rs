@@ -44,6 +44,7 @@ mod record_checks;
 mod registries;
 mod release;
 mod remove;
+mod remove_paths;
 mod restore;
 pub mod router;
 mod script_check;
@@ -283,6 +284,8 @@ mod quick_edit_tests;
 mod record_checks_tests;
 #[cfg(test)]
 mod release_tests;
+#[cfg(test)]
+mod remove_paths_tests;
 #[cfg(test)]
 mod remove_tests;
 #[cfg(test)]
