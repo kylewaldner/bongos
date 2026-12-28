@@ -752,11 +752,8 @@ fn main() {
             cx,
         );
         let work_dirs = bongos_work::WorkDirs::new(util::paths::home_dir(), paths::data_dir());
-        bongos_inbox::init(
-            bongos_inbox::InboxDirs::new(&work_dirs.root),
-            fs.clone(),
-            cx,
-        );
+        let inbox_root = work_dirs.root.clone();
+        bongos_inbox::init(bongos_inbox::InboxDirs::new(&inbox_root), fs.clone(), cx);
         bongos_work::init(fs.clone(), work_dirs, cx);
         bongos_inbox::set_work_tree(
             |cx| bongos_work::WorkStore::global(cx).and_then(|store| store.read(cx).snapshot()),
@@ -793,6 +790,17 @@ fn main() {
             bongos_chat::ChatDirs::new(util::paths::home_dir(), paths::data_dir()),
             chat_channel_config(),
             cx,
+        );
+        // The per-machine records a project removal counts and forgets, beside the chats' (which
+        // `bongos_chat::init` registers).
+        bongos_approvals::project_sources::init(paths::data_dir());
+        bongos_inbox::project_sources::init(
+            bongos_inbox::InboxDirs::new(&inbox_root),
+            bongos_work::task_of_project(cx),
+        );
+        bongos_work::recent_records::init(
+            workspace::WorkspaceDb::global(cx),
+            bongos_work::folders_of_project(bongos_work::locations_path(cx)),
         );
         bongos_prompts::init(cx);
         bongos_builder::init(

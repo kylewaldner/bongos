@@ -212,6 +212,8 @@ fn sync_palette(cx: &mut App) {
         } else {
             filter.hide_action_types(&key_types);
         }
+        // Not offered in the palette yet, whatever the settings say.
+        filter.hide_action_types(&[TypeId::of::<project::Remove>()]);
     });
 }
 

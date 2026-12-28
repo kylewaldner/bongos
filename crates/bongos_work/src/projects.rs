@@ -32,6 +32,7 @@ pub fn register(workspace: &mut Workspace) {
         .register_action(|w, _: &project::Archive, window, cx| archive(w, true, window, cx))
         .register_action(|w, _: &project::Unarchive, window, cx| archive(w, false, window, cx))
         .register_action(|w, _: &project::OpenFolder, window, cx| open_folder(w, window, cx));
+    crate::remove_commands::register(workspace);
 }
 
 /// A project as the Work tree shows it.

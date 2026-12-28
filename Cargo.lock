@@ -4702,6 +4702,8 @@ dependencies = [
  "bongos_buffers_core",
  "bongos_buffers_model",
  "bongos_emacs",
+ "bongos_inbox_engine",
+ "bongos_inbox_model",
  "bongos_minibuffer",
  "bongos_navigation",
  "bongos_project_repo",

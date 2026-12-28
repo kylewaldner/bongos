@@ -58,6 +58,8 @@ workspace.workspace = true
 
 [dev-dependencies]
 bongos_buffers.workspace = true
+bongos_inbox_engine.workspace = true
+bongos_inbox_model.workspace = true
 bongos_navigation.workspace = true
 bongos_window = { workspace = true, features = ["test-support"] }
 bongos_wait_graph_model.workspace = true
