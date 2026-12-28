@@ -62,7 +62,7 @@ mod markdown_keymap_tests;
 mod mcp_keymap_tests;
 #[cfg(test)]
 mod meanings_tests;
-mod menus;
+pub(crate) mod menus;
 #[cfg(test)]
 mod meta_key_docs_tests;
 #[cfg(test)]
@@ -2532,8 +2532,7 @@ fn reload_keymaps(cx: &mut App, mut user_key_bindings: Vec<KeyBinding>) {
     }
     cx.bind_keys(user_key_bindings);
 
-    let menus = app_menus(cx);
-    cx.set_menus(menus);
+    menus::set_menus(cx);
     // On Windows, this is set in the `update_jump_list` method of the `HistoryManager`.
     #[cfg(not(target_os = "windows"))]
     cx.set_dock_menu(dock_menu(cx));

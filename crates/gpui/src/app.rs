@@ -2249,10 +2249,13 @@ impl App {
             action_available = window_action_available;
         }
 
-        action_available
-            || self
-                .global_action_listeners
-                .contains_key(&action.as_any().type_id())
+        action_available || self.is_global_action_available(action)
+    }
+
+    /// Checks if the given action has a global action listener, ignoring any window's focus.
+    pub fn is_global_action_available(&self, action: &dyn Action) -> bool {
+        self.global_action_listeners
+            .contains_key(&action.as_any().type_id())
     }
 
     /// Sets the menu bar for this application. This will replace any existing menu bar.
