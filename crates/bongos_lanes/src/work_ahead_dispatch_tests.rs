@@ -384,3 +384,71 @@ async fn without_the_setting_no_record_is_written(cx: &mut TestAppContext) {
     assert!(harness.engine.job_tasks().is_empty());
     assert!(records(&harness).is_empty());
 }
+
+// Under a remote authority a lane works a leaf ahead only once it holds the leaf's work-ahead
+// record on the remote, swapped with its lane ref naming the leaf; no task ref is taken, so T's
+// ref stays absent. The job's end frees the record and deletes the lane ref in one swap.
+#[gpui::test]
+async fn a_remote_lane_holds_the_work_ahead_record_and_no_task_ref(cx: &mut TestAppContext) {
+    use crate::remote_claims::{LaneClaim, WorkAheadClaim, lane_key, task_key, work_ahead_key};
+    use crate::remote_claims_tests::{FakeRemote, remote_harness_for};
+    use bongos_project_repo_model::authority::{EngineId, RecordKey};
+    use std::sync::Arc;
+
+    use_pipelining(cx);
+    let graph = under_t(
+        &["a", "b1"],
+        vec![in_review("a"), after(leaf("b1"), "a")],
+        &[],
+    );
+    let remote = Arc::new(FakeRemote::default());
+    let engine = EngineId::new("laptop").unwrap();
+    let harness = remote_harness_for(&remote, harness(&pipelined(1), graph, &[]), engine.clone());
+
+    let _started = start(&harness, start_request(), cx).await;
+
+    assert_eq!(harness.engine.job_tasks(), ["b1"]);
+    let ahead: WorkAheadClaim =
+        toml::from_str(&remote.body(&work_ahead_key(&id("b1")).unwrap()).unwrap()).unwrap();
+    assert!(ahead.owned_by(&engine, &build(1)), "{ahead:?}");
+    assert_eq!(ahead.parent, id("a"));
+    let lane: LaneClaim =
+        toml::from_str(&remote.body(&lane_key(&engine, &build(1))).unwrap()).unwrap();
+    assert!(lane.holds_work_ahead(&id("b1")), "{lane:?}");
+    for task in ["T", "a", "b1"] {
+        assert_eq!(remote.body(&task_key(&id(task)).unwrap()), None, "{task}");
+    }
+    let swaps = remote.swaps.lock().clone();
+    assert!(
+        swaps
+            .iter()
+            .flatten()
+            .all(|write| !matches!(write.key, RecordKey::Task(_))),
+        "{swaps:?}"
+    );
+    assert!(harness.state().owners.is_empty(), "T's owner is untouched");
+
+    harness.update_graph(|tasks| {
+        for task in tasks.iter_mut().filter(|task| task.id == id("b1")) {
+            task.state = TaskState::Review;
+            task.branch = true;
+            task.open_todo = None;
+        }
+    });
+    harness.set_run("b1", RunStatus::Succeeded, cx);
+
+    let freed: WorkAheadClaim =
+        toml::from_str(&remote.body(&work_ahead_key(&id("b1")).unwrap()).unwrap()).unwrap();
+    assert_eq!((freed.engine, freed.lane), (None, None));
+    assert_eq!(remote.body(&lane_key(&engine, &build(1))), None);
+    let last = remote.swaps.lock().last().unwrap().clone();
+    let keys: Vec<RecordKey> = last.iter().map(|write| write.key.clone()).collect();
+    assert_eq!(
+        keys,
+        [
+            work_ahead_key(&id("b1")).unwrap(),
+            lane_key(&engine, &build(1))
+        ],
+        "the release is one swap"
+    );
+}
