@@ -185,6 +185,13 @@ fn only_lost_work_refusals_can_be_overridden() {
             },
             false,
         ),
+        (
+            Refusal::CheckFailed {
+                check: "unpushed commits".to_string(),
+                error: "git failed".to_string(),
+            },
+            false,
+        ),
     ];
     for (refusal, overridable) in cases {
         assert_eq!(refusal.overridable(), overridable, "{refusal:?}");

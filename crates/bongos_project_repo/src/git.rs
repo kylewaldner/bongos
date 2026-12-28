@@ -647,6 +647,45 @@ impl Git {
         }
     }
 
+    /// Forgets the worktrees of `repository` whose folder is gone.
+    pub async fn worktree_prune(&self, repository: &Path) -> Result<(), GitError> {
+        self.run(repository, &["worktree", "prune"]).await?;
+        Ok(())
+    }
+
+    /// Each local branch of `repository` with the number of its commits that no
+    /// remote-tracking ref of `remote` holds, read from the refs on disk: nothing is fetched,
+    /// so a branch counts as pushed only as far as the last fetch or push saw it. With no
+    /// remote, each branch's whole count.
+    pub async fn unpushed_counts(
+        &self,
+        repository: &Path,
+        remote: Option<&str>,
+    ) -> Result<Vec<(String, usize)>, GitError> {
+        let references = self
+            .run(
+                repository,
+                &["for-each-ref", "--format=%(refname)", "refs/heads/"],
+            )
+            .await?;
+        let remotes = remote.map(|remote| format!("--remotes={remote}"));
+        let mut counts = Vec::new();
+        for reference in references.lines().filter(|line| !line.is_empty()) {
+            let mut args = vec!["rev-list", "--count", reference];
+            if let Some(remotes) = &remotes {
+                args.extend(["--not", remotes.as_str()]);
+            }
+            let output = self.run(repository, &args).await?;
+            let count = output.parse().map_err(|_| GitError::Failed {
+                args: args.join(" "),
+                stderr: format!("printed {output:?}, not a count"),
+            })?;
+            let branch = reference.strip_prefix("refs/heads/").unwrap_or(reference);
+            counts.push((branch.to_string(), count));
+        }
+        Ok(counts)
+    }
+
     /// Whether the local branch `branch` exists.
     pub async fn branch_exists(&self, repository: &Path, branch: &str) -> bool {
         let reference = format!("refs/heads/{branch}");
