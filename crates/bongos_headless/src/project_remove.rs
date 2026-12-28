@@ -273,11 +273,14 @@ pub(crate) fn run_if_invoked(args: &[String]) -> Option<ExitCode> {
         }
     };
     bongos_approvals::project_sources::init(paths::data_dir());
-    let root = dirs::home_dir().unwrap_or_default().join(".bongos");
-    bongos_inbox_engine::project_sources::init(
-        bongos_inbox_engine::InboxDirs::new(&root),
-        task_of_project(locations.path().to_path_buf()),
-    );
+    // Without a home directory there is no inbox to find, and a relative path would name the
+    // wrong one, so the inbox source is left out.
+    if let Some(home) = dirs::home_dir() {
+        bongos_inbox_engine::project_sources::init(
+            bongos_inbox_engine::InboxDirs::new(&home.join(".bongos")),
+            task_of_project(locations.path().to_path_buf()),
+        );
+    }
     let facts = RemoveFacts::machine(locations, git);
     let cwd = std::env::current_dir().unwrap_or_default();
     let stdin = std::io::stdin();
@@ -310,7 +313,13 @@ fn task_of_project(record: PathBuf) -> bongos_inbox_engine::project_sources::Tas
         let Some(location) = locations.location(project_id) else {
             return false;
         };
-        let Ok(reader) = StateStore::open_reader(location) else {
+        // The removal renames the state folder to its tombstone before the records are read, so
+        // a task is looked up there once the live folder is gone.
+        let Ok(reader) = StateStore::open_reader(location).or_else(|_| {
+            let mut renamed = location.clone();
+            renamed.state = bongos_project_repo_model::removal::tombstone_of(&location.state);
+            StateStore::open_reader(&renamed)
+        }) else {
             return false;
         };
         reader
@@ -590,6 +599,54 @@ mod tests {
         assert!(!world.registered());
         assert!(world.location.files.join("notes.md").is_file());
         assert!(!world.location.state.exists());
+    }
+
+    #[test]
+    fn yes_deletes_the_inbox_items_of_the_projects_tasks_only() {
+        let world = World::new(false);
+        let writer = StateStore::open_writer(&world.location).unwrap();
+        writer
+            .transact(|tx| tx.set_task("mine", Default::default()))
+            .unwrap();
+        writer.release();
+        drop(writer);
+
+        let inbox = world.location.folder.parent().unwrap().join("inbox");
+        for folder in ["tmp", "new", "cur", "archive"] {
+            std::fs::create_dir_all(inbox.join(folder)).unwrap();
+        }
+        let item = |name: &str, target: &str| {
+            let path = inbox.join("new").join(name);
+            std::fs::write(
+                &path,
+                format!(
+                    "---\ninbox-version: 1\nkind: note\ncreated: 2026-12-01T00:00:00Z\n\
+                     source: test\nsummary: s\nactions: []\ntarget: {target}\n---\nbody\n"
+                ),
+            )
+            .unwrap();
+            path
+        };
+        let ours = item("20261201T000000Z-test-00000001.md", "task:mine");
+        let other = item("20261201T000000Z-test-00000002.md", "task:elsewhere");
+
+        let mut facts = world.facts();
+        facts.records = vec![Arc::new(
+            bongos_inbox_engine::project_sources::InboxRecords::new(
+                bongos_inbox_engine::InboxDirs::at(inbox.clone()),
+                task_of_project(world.record.clone()),
+            ),
+        )];
+        let ran = go(
+            facts,
+            &request("project-1", &["--yes"]),
+            &NoWriter,
+            Path::new("/"),
+            None,
+        );
+        assert_eq!(ran.code, 0, "{}{}", ran.out, ran.err);
+        assert!(!ours.exists(), "{}", ran.out);
+        assert!(other.is_file());
     }
 
     #[test]
