@@ -387,6 +387,18 @@ impl Item for RunnersView {
         ItemBufferKind::Singleton
     }
 
+    /// The editor learns its workspace, so the commands that open a prompt there (isearch) work.
+    fn added_to_workspace(
+        &mut self,
+        workspace: &mut workspace::Workspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.editor.update(cx, |editor, cx| {
+            Item::added_to_workspace(editor, workspace, window, cx)
+        });
+    }
+
     fn major_mode(&self, _: &App) -> Option<ModeName> {
         Some(ModeName::new(RUNNERS_MODE))
     }

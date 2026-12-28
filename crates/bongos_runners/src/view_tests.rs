@@ -30,8 +30,9 @@ use gpui::{
     TestAppContext, VisualTestContext, WindowHandle,
 };
 use language::Point;
+use multi_buffer::ToPoint as _;
 use project::Project;
-use settings::SettingsStore;
+use settings::{Settings as _, SettingsStore};
 use workspace::{AppState, MinibufferRouting, MultiWorkspace, Workspace};
 
 use crate::{
@@ -607,7 +608,15 @@ async fn isearch_finds_text_in_the_buffer(cx: &mut TestAppContext) {
     let view = world.open("alpha");
     let text = world.text(&view);
     world.run(bongos_isearch::actions::Forward);
-    assert!(world.picker_open(), "the isearch session is open");
+    let workspace = world.workspace.clone();
+    let open = world.cx.update(|_, cx| {
+        let workspace = workspace.read(cx);
+        workspace
+            .active_modal::<bongos_minibuffer::SessionView>(cx)
+            .is_some()
+            || workspace.modal_layer().read(cx).bottom_modal().is_some()
+    });
+    assert!(open, "the isearch session is open");
     for character in "build-1".chars() {
         world.cx.simulate_input(&character.to_string());
         world.cx.run_until_parked();
@@ -658,6 +667,17 @@ async fn a_local_state_change_redraws_with_point_on_the_same_row(cx: &mut TestAp
     let key = running_key("build", "usage");
     let line = world.line_of(&view, &key).expect("the running row is drawn");
     world.put_cursor(&view, Point::new(line as u32, 3));
+    // The mark is on the same row, two columns in.
+    let editor = world.editor(&view);
+    world.cx.update(|_, cx| {
+        let anchor = editor
+            .read(cx)
+            .buffer()
+            .read(cx)
+            .snapshot(cx)
+            .anchor_before(Point::new(line as u32, 2));
+        assert!(bongos_emacs::mark::set_mark(&editor, anchor, cx));
+    });
     let model = world.model(&view);
     let redraws = world.cx.update(|_, cx| model.read(cx).redraws());
     // A new live run on another task, started earlier, is drawn above the running row.
@@ -677,8 +697,17 @@ async fn a_local_state_change_redraws_with_point_on_the_same_row(cx: &mut TestAp
     assert!(moved > line, "the row moved down: {text}");
     let (tail, head) = world.selections(&view)[0];
     assert_eq!(tail, head);
-    assert_eq!(world.key_at(&view, head.row as usize), Some(key));
+    assert_eq!(world.key_at(&view, head.row as usize), Some(key.clone()));
     assert_eq!(head.column, 3);
+    let mark = world
+        .cx
+        .update(|_, cx| {
+            let anchor = bongos_emacs::mark::mark_for(&editor, cx)?;
+            let snapshot = editor.read(cx).buffer().read(cx).snapshot(cx);
+            Some(anchor.to_point(&snapshot))
+        })
+        .expect("the mark is kept");
+    assert_eq!(mark, Point::new(moved as u32, 2));
 }
 
 #[gpui::test]
