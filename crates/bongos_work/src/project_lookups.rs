@@ -12,6 +12,7 @@ use gpui::App;
 
 use crate::project_repos::project_repo_of;
 use crate::recent_records::ProjectPaths;
+use crate::remove_commands::being_removed;
 use crate::{WorkStore, WorkStoreEvent};
 
 /// Whether a task (second argument) belongs to the project of that id (first argument).
@@ -34,13 +35,23 @@ fn projects_of_tasks(cx: &App) -> BTreeMap<String, String> {
 }
 
 /// A lookup of which project a task belongs to, safe to call from any thread. A mirror of the
-/// answer is kept on the main thread, refreshed whenever the Work tree changes.
+/// answer is kept on the main thread, refreshed whenever the Work tree changes. The tasks of a
+/// project being removed stay in the mirror until its remove ended: the remove closes the project
+/// (its tasks leave the Work tree) before it deletes the records about them.
 pub fn task_of_project(cx: &mut App) -> TaskOfProject {
     let mirror: Mirror = Arc::default();
     let refresh = {
         let mirror = mirror.clone();
         move |cx: &App| {
-            *mirror.lock().unwrap_or_else(PoisonError::into_inner) = projects_of_tasks(cx);
+            let mut fresh = projects_of_tasks(cx);
+            let removing = being_removed(cx);
+            let mut mirror = mirror.lock().unwrap_or_else(PoisonError::into_inner);
+            for (task, owner) in mirror.iter() {
+                if removing.contains(owner) && !fresh.contains_key(task) {
+                    fresh.insert(task.clone(), owner.clone());
+                }
+            }
+            *mirror = fresh;
         }
     };
     refresh(cx);

@@ -176,6 +176,7 @@ impl World {
             records: vec![self.chats.clone()],
             protected: vec![self.root.join("home")],
             oneoffs: false,
+            unsaved: Vec::new(),
         }
     }
 

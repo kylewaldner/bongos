@@ -85,6 +85,7 @@ impl World {
             records: Vec::new(),
             protected: vec![self.root.join("home")],
             oneoffs: false,
+            unsaved: Vec::new(),
         }
     }
 
@@ -401,6 +402,18 @@ fn running_work_refuses_and_discard_does_not_override_it() {
         vec![Refusal::Running(vec!["run r1 at step 2".to_string()])]
     );
     assert!(!plan.refusals[0].overridable());
+}
+
+#[test]
+fn an_unsaved_buffer_refuses_and_discard_may_override_it() {
+    let world = world();
+    let mut facts = world.facts();
+    let path = world.repository().join("notes.md");
+    facts.unsaved = vec![path.clone()];
+    let plan = world.plan_with(world.request(), facts);
+    assert_eq!(plan.refusals, vec![Refusal::UnsavedBuffer(path)]);
+    assert!(plan.refusals[0].overridable());
+    assert_ne!(plan.fingerprint, world.plan(world.request()).fingerprint);
 }
 
 #[test]
