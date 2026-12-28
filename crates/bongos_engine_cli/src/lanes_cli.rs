@@ -2199,7 +2199,7 @@ fn log_tail(log: &Path, env: &dyn Env) -> String {
         .filter(|value| !value.is_empty())
         .collect();
     let scrub = bongos_hosted::scrub::Scrub::new(secrets, Vec::<String>::new(), None);
-    scrub.text(tail[start..].trim()).to_string()
+    scrub.text(tail[start..].trim())
 }
 
 fn start_failed(failure: &StartFailure, env: &dyn Env) -> Outcome {
