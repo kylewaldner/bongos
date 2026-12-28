@@ -607,6 +607,64 @@ fn a_merge_not_told_before_a_crash_is_told_at_the_next_stop() {
 }
 
 #[test]
+fn an_untold_merge_is_kept_when_a_leftover_index_lock_delays_the_next_check() {
+    let fixture = Fixture::new();
+    let tip = fixture.commit_on_parent("p.txt", "p\n");
+    let marker = fixture.marker(TRY_ID, &tip, 1_000);
+    write_marker(&fixture.try_dir, &marker);
+
+    // The hook merged and recorded, then stopped before its answer was out; a git command
+    // interrupted meanwhile left its lock behind.
+    let (_lost, _) = fixture.answer(STOP, 1_010);
+    let merged = read_record(&fixture.try_dir, 1);
+    assert_eq!(merged.commits, 1);
+    write_marker(&fixture.try_dir, &marker);
+    std::fs::write(fixture.tree_git_dir().join("index.lock"), "").unwrap();
+    let head = fixture.head();
+
+    let reason = stop_reason(&fixture.hook(STOP, 1_020));
+    assert!(reason.contains("merged into your branch"), "{reason}");
+    assert!(!reason.contains("waits"), "{reason}");
+    assert_eq!(read_record(&fixture.try_dir, 1), merged);
+    assert_eq!(read_marker(&fixture.try_dir), Some(marker));
+    assert_eq!(fixture.head(), head);
+
+    // Told once: the stop that follows in the same turn is allowed, and once the lock is gone
+    // the merge is up to date and nothing is told again.
+    assert_eq!(fixture.hook(STOP_ACTIVE, 1_030), HookOutput::default());
+    std::fs::remove_file(fixture.tree_git_dir().join("index.lock")).unwrap();
+    assert_eq!(fixture.hook(STOP, 1_040), HookOutput::default());
+    assert!(!fixture.try_dir.join(MARKER_FILE).exists());
+    assert_eq!(fixture.head(), head);
+}
+
+#[test]
+fn an_untold_conflict_is_kept_while_its_merge_is_still_in_the_tree() {
+    let fixture = Fixture::new();
+    fixture.commit_file(&fixture.tree, "a.txt", "child\n", "child: a.txt");
+    let tip = fixture.commit_on_parent("a.txt", "parent\n");
+    let marker = fixture.marker(TRY_ID, &tip, 1_000);
+    write_marker(&fixture.try_dir, &marker);
+
+    let (_lost, _) = fixture.answer(STOP, 1_010);
+    let conflicted = read_record(&fixture.try_dir, 1);
+    assert_eq!(conflicted.conflicts, vec!["a.txt".to_string()]);
+    assert!(fixture.tree_git_dir().join("MERGE_HEAD").is_file());
+    write_marker(&fixture.try_dir, &marker);
+    std::fs::write(fixture.tree_git_dir().join("index.lock"), "").unwrap();
+
+    let reason = stop_reason(&fixture.hook(STOP, 1_020));
+    assert!(reason.contains("conflicted on: a.txt"), "{reason}");
+    assert!(!reason.contains("in progress"), "{reason}");
+    assert_eq!(read_record(&fixture.try_dir, 1), conflicted);
+    assert_eq!(read_marker(&fixture.try_dir), Some(marker));
+    assert!(fixture.tree_git_dir().join("MERGE_HEAD").is_file());
+
+    // Told once: the stop that follows in the same turn is allowed.
+    assert_eq!(fixture.hook(STOP_ACTIVE, 1_030), HookOutput::default());
+}
+
+#[test]
 fn an_unfinished_merge_in_the_tree_delays_a_new_marker() {
     let fixture = Fixture::new();
     fixture.commit_file(&fixture.tree, "a.txt", "child\n", "child: a.txt");

@@ -442,6 +442,11 @@ fn forward_merge(try_dir: &Path, marker: &Marker, now: u64, git: &SafeGit) {
             Err(error) => record.delayed = Some(error.to_string()),
         }
     }
+    // A merge that waits (a leftover lock, a tree off its branch) would hide the untold one too:
+    // both the record and the marker stay, so the next stop checks the merge again.
+    if untold && record.delayed.is_some() {
+        return;
+    }
     if untold && !record.is_news() {
         remove_marker_if_unchanged(try_dir, marker);
         return;
