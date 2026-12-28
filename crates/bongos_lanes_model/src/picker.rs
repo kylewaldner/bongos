@@ -17,6 +17,11 @@
 //! 8. Staleness: a first job on a `prepared`, not yet refreshed owner whose rule has
 //!    `staleness` carries [`Assignment::refresh_first`].
 //!
+//! With step pipelining on (the table's `[pipeline]` and [`PickOptions::pipelining`]), a lane
+//! that gets nothing from rules 1 to 7 may work a leaf ahead of its parent: see
+//! [`crate::work_ahead::judge`]. Normal work always wins over work ahead. With pipelining off
+//! nothing of it is read.
+//!
 //! # Area rule
 //!
 //! The unit the area rule reasons about is the owner of a leaf (its top-level task, or the leaf
@@ -62,6 +67,7 @@ use crate::state::{
     WaitReason, short_run,
 };
 use crate::table::{DispatchRule, LaneKind, LaneTable, OwnerMode};
+use crate::work_ahead::{self, WorkAheadLine, WorkAheadRecord, WorkAheadState};
 use bongos_workflow_model::UnattendedChoice;
 
 /// The use of one workflow definition's instances in the project.
@@ -131,6 +137,13 @@ pub struct PickOptions {
     /// task itself) is not started, whether or not a lane owns it; an already-started leaf is
     /// never paused.
     pub holds: BTreeMap<TaskId, WaitReason>,
+    /// The machine's `lanes.pipelining` setting: with it and the table's `[pipeline].enabled`
+    /// on, leaves may be worked ahead of their parent. Off, the work-ahead inputs are not read.
+    pub pipelining: bool,
+    /// The live work-ahead records, keyed by the worked-ahead leaf. A record whose `lane` is
+    /// `None` is held by another engine (or by no lane). With pipelining on, a leaf here is not
+    /// started by any lane but the one holding it ([`WaitReason::WorkedAheadBy`]).
+    pub work_ahead_held: BTreeMap<TaskId, WorkAheadRecord>,
 }
 
 /// The engine id prefix of a hosted engine.
@@ -223,6 +236,12 @@ pub struct Assignment {
     /// documentation). Empty for every other assignment.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub exemptions: Vec<AreaExemption>,
+    /// The leaf is worked ahead of this parent, over this edge (an [`EdgeKind`] label):
+    /// `(parent, edge)`. `None` for every other assignment.
+    ///
+    /// [`EdgeKind`]: crate::graph::EdgeKind
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_ahead: Option<(TaskId, String)>,
 }
 
 /// A conflicting unit's in-flight hold waived because a task under it waits for the candidate:
@@ -302,22 +321,28 @@ pub struct DryRun {
     pub ready: usize,
     pub critical_path: u32,
     pub parallel: u32,
+    /// With pipelining on, one line per leaf that waits on its parent: worked ahead by a lane,
+    /// or why not. Empty with pipelining off.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub work_ahead: Vec<WorkAheadLine>,
 }
 
 /// What an eligible leaf would run.
 #[derive(Debug, Clone)]
-struct Choice {
-    workflow: String,
-    inputs: Vec<(String, String)>,
-    owner_change: Option<OwnerChange>,
-    refresh: Option<Refresh>,
-    exemptions: Vec<AreaExemption>,
+pub(crate) struct Choice {
+    pub(crate) workflow: String,
+    pub(crate) inputs: Vec<(String, String)>,
+    pub(crate) owner_change: Option<OwnerChange>,
+    pub(crate) refresh: Option<Refresh>,
+    pub(crate) exemptions: Vec<AreaExemption>,
+    /// The leaf is worked ahead of this parent over this edge.
+    pub(crate) work_ahead: Option<(TaskId, String)>,
 }
 
 /// The workflow a dispatch rule (or the open todo) gives a leaf.
-struct Matched {
-    workflow: String,
-    inputs: Vec<(String, String)>,
+pub(crate) struct Matched {
+    pub(crate) workflow: String,
+    pub(crate) inputs: Vec<(String, String)>,
     /// The matched rule's `staleness` and `refresh`, when it sets them.
     staleness: Option<Refresh>,
 }
@@ -341,22 +366,22 @@ struct Unit {
 }
 
 /// What every candidate of one lane's evaluation shares.
-struct LaneContext<'a> {
-    kind: Option<&'a LaneKind>,
+pub(crate) struct LaneContext<'a> {
+    pub(crate) kind: Option<&'a LaneKind>,
     /// The kind runs ahead with this cap.
     ahead_cap: Option<u32>,
     /// The area rule applies.
-    areas: bool,
+    pub(crate) areas: bool,
     /// Every unit by id, empty when the area rule does not apply.
     units: BTreeMap<TaskId, Unit>,
     /// Owners prepared and not started plus owners being prepared.
     ahead_count: u32,
 }
 
-struct Ranked<T> {
-    rank: RankKey,
-    task: TaskId,
-    value: T,
+pub(crate) struct Ranked<T> {
+    pub(crate) rank: RankKey,
+    pub(crate) task: TaskId,
+    pub(crate) value: T,
 }
 
 struct Evaluation {
@@ -366,13 +391,15 @@ struct Evaluation {
     released: Vec<OwnerChange>,
 }
 
-struct Picker<'a> {
-    graph: &'a PickGraph,
-    table: &'a LaneTable,
-    opts: &'a PickOptions,
+pub(crate) struct Picker<'a> {
+    pub(crate) graph: &'a PickGraph,
+    pub(crate) table: &'a LaneTable,
+    pub(crate) opts: &'a PickOptions,
     chains: Chains,
     /// How the graph differs from the recorded stamp, when it does (rule 1).
-    stale: Option<StampDiff>,
+    pub(crate) stale: Option<StampDiff>,
+    /// Step pipelining is on: the table's `[pipeline].enabled` and the machine switch.
+    pub(crate) pipelining: bool,
     /// The dependency graph, built only when some `depends_on` edge is unreached (the area-order
     /// exemption).
     deps: Option<DepGraph>,
@@ -751,8 +778,22 @@ fn apply_changes(state: &mut LanesState, changes: &[OwnerChange], by: &LaneId) {
     }
 }
 
+/// [`PickOutcome::Nothing`] with every waiting candidate's reason, best ranked first.
+fn nothing(waiting: Vec<Ranked<WaitReason>>, released: Vec<OwnerChange>) -> PickOutcome {
+    PickOutcome::Nothing {
+        reasons: waiting
+            .into_iter()
+            .map(|ranked| Waiting {
+                task: ranked.task,
+                reason: ranked.value,
+            })
+            .collect(),
+        owner_change: released,
+    }
+}
+
 impl<'a> Picker<'a> {
-    fn new(graph: &'a PickGraph, table: &'a LaneTable, opts: &'a PickOptions) -> Self {
+    pub(crate) fn new(graph: &'a PickGraph, table: &'a LaneTable, opts: &'a PickOptions) -> Self {
         let stale = opts.stamp.as_ref().and_then(|recorded| {
             let current = stamp::compute(graph, table);
             (!current.matches(recorded)).then(|| stamp::diff(recorded, &current))
@@ -763,6 +804,7 @@ impl<'a> Picker<'a> {
             opts,
             chains: Chains::compute(graph),
             stale,
+            pipelining: table.pipeline.enabled && opts.pipelining,
             deps: graph.has_unreached_depends_on().then(|| graph.dep_graph()),
         }
     }
@@ -805,18 +847,20 @@ impl<'a> Picker<'a> {
                     run_id: None,
                     unattended: None,
                     exemptions: best.value.exemptions,
+                    work_ahead: best.value.work_ahead,
                 })
             }
-            None => PickOutcome::Nothing {
-                reasons: waiting
-                    .into_iter()
-                    .map(|ranked| Waiting {
-                        task: ranked.task,
-                        reason: ranked.value,
-                    })
-                    .collect(),
-                owner_change: released,
+            // Normal work first: only a lane with nothing else to do works ahead.
+            None if self.pipelining => match self.judge(state, lane).assignment {
+                Some(mut assignment) => {
+                    let mut owner_change = released;
+                    owner_change.append(&mut assignment.owner_change);
+                    assignment.owner_change = owner_change;
+                    PickOutcome::Assign(assignment)
+                }
+                None => nothing(waiting, released),
             },
+            None => nothing(waiting, released),
         }
     }
 
@@ -929,13 +973,6 @@ impl<'a> Picker<'a> {
         leaves: &[&PickTask],
         owned: bool,
     ) -> Evaluation {
-        let started = |task: &TaskId, depth: usize| {
-            if depth == 0 {
-                top_started(self.graph, state, task)
-            } else {
-                self.graph.has_started_leaf(task)
-            }
-        };
         let ctx = self.lane_context(state, lane);
         let mut eligible = Vec::new();
         let mut waiting = Vec::new();
@@ -943,7 +980,7 @@ impl<'a> Picker<'a> {
             if leaf.is_finished() {
                 continue;
             }
-            let rank = rank_key(self.graph, &self.chains, &leaf.id, &started);
+            let rank = self.rank(state, leaf);
             match self.check(&ctx, state, lane, leaf, owned) {
                 Ok(choice) => eligible.push(Ranked {
                     rank,
@@ -967,9 +1004,21 @@ impl<'a> Picker<'a> {
         }
     }
 
+    /// The rank key of `leaf` (rule 7).
+    pub(crate) fn rank(&self, state: &LanesState, leaf: &PickTask) -> RankKey {
+        let started = |task: &TaskId, depth: usize| {
+            if depth == 0 {
+                top_started(self.graph, state, task)
+            } else {
+                self.graph.has_started_leaf(task)
+            }
+        };
+        rank_key(self.graph, &self.chains, &leaf.id, &started)
+    }
+
     /// What every candidate of `lane` shares: its kind, whether it runs ahead, the units the area
     /// rule reads and the ahead count.
-    fn lane_context(&self, state: &LanesState, lane: &LaneId) -> LaneContext<'a> {
+    pub(crate) fn lane_context(&self, state: &LanesState, lane: &LaneId) -> LaneContext<'a> {
         let kind = self.table.kinds.iter().find(|kind| kind.name == lane.kind);
         let no_stacking = self
             .opts
@@ -1102,6 +1151,12 @@ impl<'a> Picker<'a> {
         leaf: &PickTask,
         owned: bool,
     ) -> Result<Choice, WaitReason> {
+        // A leaf stacked on a parent in review is worked ahead of it, under the work-ahead rules.
+        if self.pipelining
+            && let Some(parent) = self.routed_parent(leaf)
+        {
+            return self.judge_leaf(ctx, state, lane, leaf, Some(parent));
+        }
         let ahead = !owned && ctx.ahead_cap.is_some();
         let owner_change = if owned {
             None
@@ -1145,6 +1200,18 @@ impl<'a> Picker<'a> {
                 if let Some(reason) = self.opts.holds.get(step) {
                     return Err(reason.clone());
                 }
+            }
+            // Another lane (or engine) works the leaf ahead of its parent.
+            if self.pipelining
+                && self
+                    .opts
+                    .work_ahead_held
+                    .get(&leaf.id)
+                    .is_some_and(|record| record.lane.as_ref() != Some(lane))
+            {
+                return Err(WaitReason::WorkedAheadBy {
+                    child: leaf.id.clone(),
+                });
             }
         }
         if ahead {
@@ -1193,6 +1260,7 @@ impl<'a> Picker<'a> {
             owner_change,
             refresh: matched.staleness.filter(|_| refresh_first),
             exemptions,
+            work_ahead: None,
         })
     }
 
@@ -1243,7 +1311,7 @@ impl<'a> Picker<'a> {
     }
 
     /// Rule 6 (see the module documentation), with the area-order exemptions it applied.
-    fn check_areas(
+    pub(crate) fn check_areas(
         &self,
         ctx: &LaneContext<'_>,
         lane: &LaneId,
@@ -1407,7 +1475,7 @@ impl<'a> Picker<'a> {
         }
     }
 
-    fn check_bound(&self, leaf: &PickTask, owned: bool) -> Result<(), WaitReason> {
+    pub(crate) fn check_bound(&self, leaf: &PickTask, owned: bool) -> Result<(), WaitReason> {
         match &self.opts.bound {
             None => Ok(()),
             Some(PickBound::Within(group)) => {
@@ -1434,7 +1502,7 @@ impl<'a> Picker<'a> {
 
     /// The first matching rule of the kind's list gives the workflow; with an empty list, or a
     /// matching rule that says `use_todo_workflow`, the open todo's workflow does.
-    fn workflow_for(&self, kind: &LaneKind, leaf: &PickTask) -> Option<Matched> {
+    pub(crate) fn workflow_for(&self, kind: &LaneKind, leaf: &PickTask) -> Option<Matched> {
         let todo_workflow = || {
             leaf.open_todo
                 .as_ref()
@@ -1476,7 +1544,7 @@ impl<'a> Picker<'a> {
     }
 
     /// `LaneKind` when another kind's rules would give the leaf a workflow, else `NoWorkflow`.
-    fn no_workflow(&self, lane: &LaneId, leaf: &PickTask) -> WaitReason {
+    pub(crate) fn no_workflow(&self, lane: &LaneId, leaf: &PickTask) -> WaitReason {
         let mut others: Vec<&LaneKind> = self
             .table
             .kinds
@@ -1494,7 +1562,7 @@ impl<'a> Picker<'a> {
 
     /// No pin on the leaf or an ancestor sends it to another lane or kind; a pin to a lane that
     /// is not running waits.
-    fn check_pins(
+    pub(crate) fn check_pins(
         &self,
         state: &LanesState,
         lane: &LaneId,
@@ -1533,7 +1601,7 @@ impl<'a> Picker<'a> {
         Ok(())
     }
 
-    fn check_instances(&self, workflow: &str) -> Result<(), WaitReason> {
+    pub(crate) fn check_instances(&self, workflow: &str) -> Result<(), WaitReason> {
         let Some(usage) = self.opts.instances.get(workflow) else {
             return Ok(());
         };
