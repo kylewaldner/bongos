@@ -14,6 +14,7 @@ use std::ops::Range;
 
 use toml_edit::{ImDocument, Item, TableLike};
 
+pub mod acted;
 pub mod actions;
 pub mod alerts;
 pub mod budget;
@@ -32,6 +33,8 @@ pub mod requirements;
 pub mod setup;
 pub mod warm;
 
+#[cfg(test)]
+mod acted_tests;
 #[cfg(test)]
 mod alerts_tests;
 #[cfg(test)]

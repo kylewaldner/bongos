@@ -4632,6 +4632,7 @@ mod person_writes {
             pause_key(),
             toml::to_string(&PauseRecord {
                 until: 1_700_000_000,
+                ..PauseRecord::default()
             })
             .unwrap(),
         );
@@ -4657,7 +4658,11 @@ mod person_writes {
     #[test]
     fn clear_pause_the_remote_does_not_answer_writes_nothing_and_says_why() {
         let remote = FakeRemote::default();
-        let body = toml::to_string(&PauseRecord { until: 5 }).unwrap();
+        let body = toml::to_string(&PauseRecord {
+            until: 5,
+            ..PauseRecord::default()
+        })
+        .unwrap();
         remote.put(pause_key(), body.clone());
         *remote.unreachable.lock() = true;
         let answer = smol::block_on(clear_pause_on(&remote));

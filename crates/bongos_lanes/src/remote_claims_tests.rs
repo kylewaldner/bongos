@@ -4736,3 +4736,41 @@ mod person_releases {
         assert_eq!(task_claim(&remote, "t1"), Some(before));
     }
 }
+
+#[test]
+fn an_old_task_record_parses_with_no_released() {
+    let claim: TaskClaim = toml::from_str("lane = \"build-1\"\nstate = \"halted\"\n").unwrap();
+    assert_eq!(claim.released, None);
+    assert!(!toml::to_string(&claim).unwrap().contains("released"));
+}
+
+#[test]
+fn a_record_with_released_round_trips_and_keeps_every_other_field() {
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+    let plain = TaskClaim {
+        run: Some(hosted_run("7")),
+        note: Some(hosted_note(2, "tree-a")),
+        prepared_commit: Some("abc123".to_string()),
+        ..TaskClaim::default()
+    };
+    let released = TaskClaim {
+        released: Some(ActedBy {
+            actor: Actor::Job {
+                run: "run-7".to_string(),
+            },
+            at: 1_700_000_000,
+            reason: "the runner was lost".to_string(),
+        }),
+        ..plain.clone()
+    };
+    let text = toml::to_string(&released).unwrap();
+    let back = toml::from_str::<TaskClaim>(&text).unwrap();
+    assert_eq!(back, released);
+    assert_eq!(
+        TaskClaim {
+            released: None,
+            ..back
+        },
+        plain
+    );
+}

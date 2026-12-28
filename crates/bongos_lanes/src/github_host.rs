@@ -1551,7 +1551,11 @@ impl GiveBackSeams for HostGiveBack {
     fn write_pause(&mut self, until: u64) -> Result<bool, String> {
         use bongos_hosted::dispatch::{PAUSE_RECORD, PauseRecord};
         let key = RecordKey::Hosted(PAUSE_RECORD.to_string());
-        let body = toml::to_string(&PauseRecord { until }).map_err(|error| error.to_string())?;
+        let body = toml::to_string(&PauseRecord {
+            until,
+            ..PauseRecord::default()
+        })
+        .map_err(|error| error.to_string())?;
         let outcome = smol::block_on(bongos_project_repo::swap_with_retry(
             self.remote.state.as_ref(),
             std::slice::from_ref(&key),
