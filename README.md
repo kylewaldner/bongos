@@ -431,7 +431,8 @@ has no key binding. By default it keeps the project's repository and its files f
 remove runs without a window as `bongos-headless project remove <project id or folder>`:
 
 - `--delete-repository` also deletes the repository, and `--delete-files` also deletes the files
-  folder (with both, the project's folder goes too).
+  folder. With both, the project's folder is removed too, but only when nothing is left in it;
+  otherwise it is kept.
 - `--discard` goes ahead over working copies that are not landed, branches with commits not pushed
   (only checked with `--delete-repository`) and unsaved buffers, losing that work; the remove lists
   what is lost.
@@ -445,7 +446,8 @@ unsaved buffers also refuse unless `--discard` is given. A project that is alrea
 working copy folder deleted by hand, say) is removed all the same: the missing parts are listed as
 already missing, and when the repository is kept, its stale `git worktree` entries are pruned.
 
-Exit codes: 0 removed, 1 refused or cancelled, 2 usage, 3 a partial failure (the registration is
+Exit codes: 0 removed, 1 refused or cancelled (also an unknown project, an unreadable record or
+missing git), 2 usage, 3 a partial failure (the registration is
 kept until everything else is deleted; run the remove again to finish).
 
 Removing a project never touches its repository on GitHub: only folders on this machine are deleted,

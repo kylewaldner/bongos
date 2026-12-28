@@ -162,16 +162,18 @@ add_project "$BARE"
 ID=$(location_field id)
 REPO=$(location_field repository)
 COPIES=$(location_field working_copies)
-[ -n "$ID" ] && [ -n "$COPIES" ] || fail "the project is not registered: $(cat "$RECORD" 2>/dev/null)"
+STATE=$(location_field state)
+[ -n "$ID" ] && [ -n "$COPIES" ] && [ -n "$STATE" ] || fail "the project is not registered: $(cat "$RECORD" 2>/dev/null)"
 mkdir -p "$COPIES"
 git -C "$REPO" worktree add -q -b edit "$COPIES/edit"
 printf 'an edit nobody committed\n' >>"$COPIES/edit/definitions/plan.md"
 
 remove_run refused "$ID" --yes
 expect_code refused 1
-grep -q "edit" "$OUT/refused.out" "$OUT/refused.err" || fail "the refusal does not name the working copy: $(cat "$OUT/refused.out" "$OUT/refused.err")"
-grep -qxF 'an edit nobody committed' "$COPIES/edit/definitions/plan.md" || fail "the edit was lost by a refused remove"
+grep -qw "edit" "$OUT/refused.out" "$OUT/refused.err" || fail "the refusal does not name the working copy: $(cat "$OUT/refused.out" "$OUT/refused.err")"
+[ "$(tail -n 1 "$COPIES/edit/definitions/plan.md")" = 'an edit nobody committed' ] || fail "the edit was lost by a refused remove"
 [ "$(location_field id)" = "$ID" ] || fail "a refused remove changed the record"
+[ -d "$STATE" ] || fail "a refused remove deleted the state folder $STATE"
 [ -d "$REPO/.git" ] || fail "a refused remove touched the repository"
 say "smoke: remove refused with exit 1; the edit and the record are untouched"
 
@@ -180,6 +182,8 @@ say "smoke: remove refused with exit 1; the edit and the record are untouched"
 step "Remove 2: --discard --yes removes the working copy and the record, and keeps the repository"
 remove_run discarded "$ID" --discard --yes
 expect_code discarded 0
+[ ! -e "$STATE" ] && [ ! -L "$STATE" ] || fail "the state folder is still on disk: $STATE"
+[ ! -e "$STATE.removing" ] && [ ! -L "$STATE.removing" ] || fail "the state folder's tombstone remains: $STATE.removing"
 [ ! -e "$COPIES/edit" ] || fail "the working copy is still on disk: $(ls -A "$COPIES")"
 registered && fail "the project is still registered: $(cat "$RECORD")"
 [ -d "$REPO/.git" ] || fail "the repository was deleted without --delete-repository"
@@ -194,7 +198,8 @@ ID=$(location_field id)
 FOLDER=$(location_field folder)
 REPO2=$(location_field repository)
 COPIES=$(location_field working_copies)
-[ -n "$ID" ] || fail "the project was not added again from its repository"
+STATE2=$(location_field state)
+[ -n "$ID" ] && [ -n "$STATE2" ] || fail "the project was not added again from its repository"
 mkdir -p "$COPIES"
 git -C "$REPO2" worktree add -q -b stale "$COPIES/stale"
 rm -rf "$COPIES"
@@ -202,6 +207,8 @@ rm -rf "$COPIES"
 
 remove_run stale "$FOLDER" --yes
 expect_code stale 0
+[ ! -e "$STATE2" ] && [ ! -L "$STATE2" ] || fail "the state folder is still on disk: $STATE2"
+[ ! -e "$STATE2.removing" ] && [ ! -L "$STATE2.removing" ] || fail "the state folder's tombstone remains: $STATE2.removing"
 grep -q "Already missing: $COPIES" "$OUT/stale.out" || fail "the missing working copies are not listed: $(cat "$OUT/stale.out")"
 registered && fail "the stale project is still registered: $(cat "$RECORD")"
 [ -d "$REPO2/.git" ] || fail "the repository was deleted without --delete-repository"
