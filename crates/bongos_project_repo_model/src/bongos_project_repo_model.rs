@@ -15,6 +15,7 @@ pub mod layout;
 pub mod moves;
 pub mod records;
 pub mod release;
+mod remote;
 mod split;
 mod summary;
 
@@ -31,6 +32,7 @@ pub use definitions::{
     DefinitionNode, DefinitionOp, DefinitionTree, Problem, RelPath, StateLookup, task_parses,
     work_tree_from,
 };
+pub use remote::repo_ref_of_url;
 pub use split::{
     RESERVED_STATE_KEYS, TaskDefinition, TaskStateRecord, TodoDefinition, TodoStateRecord, join,
     reserved_keys_in, split,
