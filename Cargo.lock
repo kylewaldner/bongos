@@ -2092,6 +2092,7 @@ dependencies = [
  "bongos_inbox_model",
  "bongos_minibuffer",
  "bongos_navigation",
+ "bongos_project_repo",
  "bongos_shell_env",
  "bongos_window",
  "bongos_work",
