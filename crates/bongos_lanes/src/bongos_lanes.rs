@@ -71,6 +71,7 @@ mod task_trees;
 mod wait_graph_source;
 mod wait_text;
 mod window_lanes;
+mod work_ahead_resolve;
 mod work_ahead_watch;
 
 use std::rc::Rc;
@@ -180,7 +181,7 @@ pub use status_doc::{
 };
 pub use store::{
     LANE_PREFIX, LANES_NAMESPACE, OWNER_PREFIX, delete_lane, delete_owner, put_lane, put_owner,
-    read_state, read_state_in, set_job_commit, write_state,
+    put_work_ahead, read_state, read_state_in, read_work_ahead, set_job_commit, write_state,
 };
 pub use summary::{
     HandoverNote, KindCount, StartableWorkflow, SummaryAbout, SummaryInputs, SummarySection,
@@ -193,6 +194,10 @@ pub use task_trees::{
 pub use wait_graph_source::{LanesEdgeSource, sync_wait_graph_source};
 pub use wait_text::{WaitTextFn, WaitTextFormatters};
 pub use window_lanes::{OFF_MESSAGE, WindowLanes, accepted_message, adopted_message};
+pub use work_ahead_resolve::{
+    ParentChoice, RebaseArgs, ResolveRequest, continue_on, park, rebase_onto_default, split_leaves,
+    waiting_children,
+};
 
 /// Hands the user setting `lanes.pipelining` to the definition validators.
 fn sync_pipelining(cx: &mut App) {
@@ -330,5 +335,7 @@ pub mod test_support;
 mod wait_graph_scenarios_tests;
 #[cfg(test)]
 mod wait_graph_source_tests;
+#[cfg(test)]
+mod work_ahead_resolve_tests;
 #[cfg(test)]
 mod work_ahead_watch_tests;

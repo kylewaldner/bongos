@@ -565,6 +565,7 @@ pub fn explain(
                                 merged_tip: None,
                                 changed: Vec::new(),
                                 engine: None,
+                                accepted: None,
                             },
                         );
                         taken.push(WorkAheadLine::taken(task.clone()));
@@ -1224,12 +1225,17 @@ impl<'a> Picker<'a> {
         })
     }
 
-    /// A worked-ahead leaf whose next todo is its ships todo waits while its parent is not Done.
+    /// A worked-ahead leaf whose parent changed (or that a person parked since) waits until a
+    /// person resolves it; one whose next todo is its ships todo waits while its parent is not
+    /// Done.
     pub(crate) fn waits_for_parent(&self, leaf: &PickTask) -> Option<WaitReason> {
+        let record = self.opts.work_ahead_held.get(&leaf.id)?;
+        if let Some(reason) = record.state.wait_reason(&record.parent) {
+            return Some(reason);
+        }
         if !leaf.ships_next {
             return None;
         }
-        let record = self.opts.work_ahead_held.get(&leaf.id)?;
         let parent = self.graph.task(&record.parent)?;
         (parent.state != crate::TaskState::Done).then(|| WaitReason::WaitsForParent {
             parent: record.parent.clone(),

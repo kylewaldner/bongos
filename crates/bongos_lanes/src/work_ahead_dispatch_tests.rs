@@ -81,6 +81,7 @@ fn record(child: &str, parent: &str, held: Option<(u32, &str)>) -> WorkAheadReco
         merged_tip: None,
         changed: Vec::new(),
         engine: None,
+        accepted: None,
     }
 }
 
@@ -525,4 +526,28 @@ async fn a_review_run_takes_the_changed_files_off_the_record(cx: &mut TestAppCon
 
     assert_eq!(harness.engine.job_tasks(), ["b"]);
     assert!(records(&harness)[&id("b")].changed.is_empty());
+}
+
+// A free active record of an unfinished leaf whose parent was cancelled stays held, so the leaf is
+// not picked as if its parent were done before the watcher turns it into a parent change; one
+// whose parent is done goes.
+#[test]
+fn a_cancelled_parent_keeps_its_active_child_held() {
+    let mut cancelled = PickTask::leaf("a");
+    cancelled.state = TaskState::Cancelled;
+    let mut done = PickTask::leaf("d");
+    done.state = TaskState::Done;
+    let graph = under_t(
+        &["a", "b", "d", "e"],
+        vec![cancelled, leaf("b"), done, leaf("e")],
+        &[],
+    );
+    let records = BTreeMap::from([
+        (id("b"), record("b", "a", None)),
+        (id("e"), record("e", "d", None)),
+    ]);
+
+    let live = crate::dispatcher::live_work_ahead(records, &graph);
+
+    assert_eq!(live.keys().collect::<Vec<_>>(), [&id("b")]);
 }

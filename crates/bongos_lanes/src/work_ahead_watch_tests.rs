@@ -15,7 +15,7 @@ use std::time::Duration;
 use anyhow::anyhow;
 use bongos_confine::safe_git::SafeGit;
 use bongos_forge::{CallOptions, FakeForge, Forge as _, RepoRef};
-use bongos_lanes_model::{LaneId, TaskId, WorkAheadRecord, WorkAheadState};
+use bongos_lanes_model::{LaneId, ParentChange, TaskId, WorkAheadRecord, WorkAheadState};
 use bongos_project_repo::StateWriter;
 use bongos_workflow::work_ahead_hook::{self, MARKER_FILE, Marker};
 use bongos_workflow_model::record::Event;
@@ -116,6 +116,30 @@ struct FakePlaces {
     landed: RefCell<Vec<(TaskId, String)>>,
     /// The forge `land` retargets the child's pull request (number 7) on.
     forge: FakeForge,
+    /// How the parent changed, as the graph and run state would say.
+    change: Cell<Option<ParentChange>>,
+    /// The runs `pause` was called with.
+    pauses: RefCell<Vec<String>>,
+    /// How many of the next pauses fail.
+    refuse_pause: Cell<usize>,
+}
+
+impl FakePlaces {
+    fn new(place: Place, phase: RunPhase) -> Self {
+        Self {
+            place,
+            phase: RefCell::new(phase),
+            halts: RefCell::new(Vec::new()),
+            refuse: Cell::new(0),
+            reruns: RefCell::default(),
+            change: Cell::new(None),
+            pauses: RefCell::default(),
+            refuse_pause: Cell::new(0),
+            landing: RefCell::default(),
+            landed: RefCell::default(),
+            forge: FakeForge::default(),
+        }
+    }
 }
 
 impl ChildPlaces for Rc<FakePlaces> {
@@ -156,6 +180,19 @@ impl ChildPlaces for Rc<FakePlaces> {
         self.forge
             .pr_set_base(&CallOptions::default(), &repo, 7, base)
             .map_err(|error| error.to_string())
+    }
+
+    fn parent_change(&self, _record: &WorkAheadRecord, _cx: &App) -> Option<ParentChange> {
+        self.change.get()
+    }
+
+    fn pause(&self, run: &str, _cx: &mut App) -> Result<(), String> {
+        self.pauses.borrow_mut().push(run.to_string());
+        if self.refuse_pause.get() > 0 {
+            self.refuse_pause.set(self.refuse_pause.get() - 1);
+            return Err("the run is busy".to_string());
+        }
+        Ok(())
     }
 }
 
@@ -287,6 +324,10 @@ impl Fixture {
         tree
     }
 
+    fn tip_of(&self, branch: &str) -> String {
+        self.git(&self.repo, &["rev-parse", branch])
+    }
+
     /// Whether `branch` holds `commit`.
     #[allow(clippy::disallowed_methods)]
     fn holds(&self, branch: &str, commit: &str) -> bool {
@@ -332,6 +373,7 @@ fn record(run: Option<&str>) -> WorkAheadRecord {
         merged_tip: None,
         changed: Vec::new(),
         engine: None,
+        accepted: None,
     }
 }
 
@@ -355,16 +397,7 @@ struct Harness {
 
 fn harness(fixture: &Fixture, writer: Arc<StateWriter>, phase: RunPhase) -> Harness {
     let source = Rc::new(FakeSource::default());
-    let places = Rc::new(FakePlaces {
-        place: fixture.place(),
-        phase: RefCell::new(phase),
-        halts: RefCell::new(Vec::new()),
-        refuse: Cell::new(0),
-        reruns: RefCell::default(),
-        landing: RefCell::default(),
-        landed: RefCell::default(),
-        forge: FakeForge::default(),
-    });
+    let places = Rc::new(FakePlaces::new(fixture.place(), phase));
     let watch = WorkAheadWatch::new(
         writer,
         Rc::new(source.clone()),
@@ -757,16 +790,7 @@ fn pushed(
             Task::ready(Ok(origin.borrow().clone()))
         })
     };
-    let places = Rc::new(FakePlaces {
-        place: fixture.place(),
-        phase: RefCell::new(RunPhase::Idle),
-        halts: RefCell::new(Vec::new()),
-        refuse: Cell::new(0),
-        reruns: RefCell::default(),
-        landing: RefCell::default(),
-        landed: RefCell::default(),
-        forge: FakeForge::default(),
-    });
+    let places = Rc::new(FakePlaces::new(fixture.place(), RunPhase::Idle));
     WorkAheadWatch::new(
         writer,
         Rc::new(PushedBranch::new(fetch, poll)),
@@ -1082,4 +1106,408 @@ async fn a_conflicting_landing_merge_keeps_the_record_and_the_base(cx: &mut Test
     );
     assert!(harness.places.landed.borrow().is_empty());
     assert_eq!(harness.places.forge.pr_base(7), None);
+}
+
+// A landed (Done) parent did not change under its child: a squash merge whose commit does not
+// descend from the parent tip the child held is no rewrite, and what the graph says of the parent
+// is not asked. The child lands, nothing is paused.
+#[gpui::test]
+async fn a_landed_parent_is_not_a_changed_parent(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let held = fixture.commit_on("parent", "p.txt", "p\n");
+    fixture.git(&fixture.repo, &["branch", "-f", "child", "parent"]);
+    let mut worked = record(None);
+    worked.merged_tip = Some(held.clone());
+    put(&writer, &worked);
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    // The parent's work squashed onto main: the same file, in a commit that is not the parent's.
+    let landed = fixture.commit_file(&fixture.repo, "p.txt", "p\n", "squashed");
+    assert!(!fixture.holds(&landed, &held));
+    harness.places.change.set(Some(ParentChange::Halted));
+    *harness.places.landing.borrow_mut() = Some(fixture.landing_on("main"));
+    harness.source.answer(Ok(Some(landed.clone())));
+
+    wake(&harness, cx).await;
+
+    assert!(fixture.holds("child", &landed));
+    assert!(harness.places.pauses.borrow().is_empty());
+    assert_eq!(
+        *harness.places.landed.borrow(),
+        vec![(TaskId::new("C"), "main".to_string())]
+    );
+    assert!(writer.read(read_work_ahead).unwrap().is_empty());
+}
+
+fn history_of(writer: &StateWriter, id: &str) -> Vec<String> {
+    writer
+        .read(|read| read.task(id))
+        .unwrap()
+        .map(|record| {
+            record
+                .history
+                .into_iter()
+                .map(|entry| entry.event)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn changed_at_now(why: ParentChange) -> WorkAheadState {
+    WorkAheadState::ParentChanged {
+        why,
+        since: crate::work_ahead_watch::rfc3339(NOW),
+    }
+}
+
+// A halted, cancelled or split parent stops the forward merges: the record becomes ParentChanged
+// with the cause, the parent's new work is not merged and the child's branch is left as it was.
+#[gpui::test]
+async fn a_halted_cancelled_or_split_parent_stops_the_forward_merges(cx: &mut TestAppContext) {
+    for why in [
+        ParentChange::Halted,
+        ParentChange::Cancelled,
+        ParentChange::Split,
+    ] {
+        let fixture = Fixture::new();
+        let root = TempDir::new().unwrap();
+        let writer = writer(&root);
+        put(&writer, &record(None));
+        let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+        harness.places.change.set(Some(why));
+        let child = fixture.git(&fixture.repo, &["rev-parse", "child"]);
+        let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+        harness.source.answer(Ok(Some(tip.clone())));
+
+        wake(&harness, cx).await;
+
+        let after = stored(&writer);
+        assert_eq!(after.state, changed_at_now(why), "{why:?}");
+        assert!(!fixture.holds("child", &tip), "{why:?}: nothing merged");
+        assert_eq!(fixture.git(&fixture.repo, &["rev-parse", "child"]), child);
+        assert!(harness.places.pauses.borrow().is_empty(), "no run to pause");
+        let history = history_of(&writer, "C");
+        assert_eq!(
+            history,
+            [format!(
+                "parent changed: P {why}; no forward merge or new job until a person resolves it"
+            )]
+        );
+
+        // Later wakes leave it alone, whatever the parent does next.
+        harness.places.change.set(None);
+        let newer = fixture.commit_on("parent", "more.txt", "more\n");
+        harness.source.answer(Ok(Some(newer.clone())));
+        wake(&harness, cx).await;
+        assert_eq!(stored(&writer).state, changed_at_now(why));
+        assert!(!fixture.holds("child", &newer));
+    }
+}
+
+// A parent whose new tip does not hold the tip the child merged was rewritten: no merge.
+#[gpui::test]
+async fn a_rewritten_parent_stops_the_forward_merges(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let merged = fixture.commit_on("parent", "p.txt", "p\n");
+    fixture.git(&fixture.repo, &["branch", "-f", "child", "parent"]);
+    let mut held = record(None);
+    held.merged_tip = Some(merged.clone());
+    put(&writer, &held);
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+
+    // A moved-on parent is merged as usual.
+    let newer = fixture.commit_on("parent", "q.txt", "q\n");
+    harness.source.answer(Ok(Some(newer.clone())));
+    wake(&harness, cx).await;
+    assert!(fixture.holds("child", &newer));
+    assert!(stored(&writer).state.is_active());
+
+    // A force-pushed parent that dropped what the child holds is not.
+    fixture.git(&fixture.repo, &["branch", "-f", "parent", "main"]);
+    let rewritten = fixture.commit_on("parent", "r.txt", "r\n");
+    let child = fixture.git(&fixture.repo, &["rev-parse", "child"]);
+    harness.source.answer(Ok(Some(rewritten.clone())));
+    wake(&harness, cx).await;
+
+    let after = stored(&writer);
+    assert_eq!(after.state, changed_at_now(ParentChange::Rewritten));
+    assert_eq!(after.merged_tip.as_deref(), Some(newer.as_str()));
+    assert_eq!(fixture.git(&fixture.repo, &["rev-parse", "child"]), child);
+}
+
+// A live run on the child pauses at its next node boundary; its tree is not touched, and a merge
+// handed to its running node is taken back.
+#[gpui::test]
+async fn a_parent_change_pauses_the_live_run_and_leaves_its_tree(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let tree = fixture.run_tree("run-1");
+    let try_dir = fixture.root().join("runs/r/attempts/1/nodes/build/1-1");
+    std::fs::create_dir_all(&try_dir).unwrap();
+    std::fs::write(try_dir.join(MARKER_FILE), "{}").unwrap();
+    let mut held = record(Some("run-1"));
+    held.pending_merge = Some(bongos_lanes_model::PendingMerge {
+        parent_sha: "abc".to_string(),
+        started_at: "then".to_string(),
+        conflicts: Vec::new(),
+        in_tree: false,
+        try_dir: Some(try_dir.clone()),
+    });
+    put(&writer, &held);
+    let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-1"));
+    harness.places.change.set(Some(ParentChange::Halted));
+    let head = fixture.git(&tree, &["rev-parse", "HEAD"]);
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(tip.clone())));
+
+    wake(&harness, cx).await;
+
+    assert_eq!(*harness.places.pauses.borrow(), ["run-1"]);
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    assert_eq!(fixture.git(&tree, &["rev-parse", "HEAD"]), head);
+    assert_eq!(fixture.git(&tree, &["status", "--porcelain"]), "");
+    assert!(
+        !try_dir.join(MARKER_FILE).exists(),
+        "the handed merge is taken back"
+    );
+    let history = history_of(&writer, "C");
+    assert_eq!(
+        history.last().map(String::as_str),
+        Some("run run-1 pauses at its next node boundary")
+    );
+}
+
+// The record whose parent changed is persisted state: a restart reads it again, and the new
+// watcher neither merges into it nor turns it back to active, until a person chooses.
+#[gpui::test]
+async fn a_parent_change_survives_a_restart_until_a_person_chooses(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    {
+        let writer = writer(&root);
+        put(&writer, &record(None));
+        let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+        harness.places.change.set(Some(ParentChange::Halted));
+        harness.source.answer(Ok(Some(fixture.tip_of("parent"))));
+        wake(&harness, cx).await;
+        assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    }
+
+    // A restart: the store is opened again, and the parent resumed meanwhile.
+    let writer = writer(&root);
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(tip.clone())));
+    cx.update(|cx| harness.watch.refresh(cx));
+    cx.run_until_parked();
+    wake(&harness, cx).await;
+    assert_eq!(
+        harness.source.reads.get(),
+        0,
+        "a changed record is not evaluated"
+    );
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    assert!(!fixture.holds("child", &tip));
+
+    // A person continues: the merges resume at once.
+    crate::continue_on(
+        &writer,
+        &TaskId::new("C"),
+        None,
+        &[],
+        "Ada",
+        "2026-01-01T00:00:00Z",
+    )
+    .unwrap();
+    cx.update(|cx| harness.watch.refresh(cx));
+    cx.run_until_parked();
+    assert!(fixture.holds("child", &tip));
+    let after = stored(&writer);
+    assert!(after.state.is_active());
+    // The parent no longer shows the halt it was continued through: it is forgotten.
+    assert_eq!(after.accepted, None);
+}
+
+// A halt a person continued through is not raised again while the parent still shows it.
+#[gpui::test]
+async fn a_continued_halt_is_not_raised_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let mut held = record(None);
+    held.accepted = Some(ParentChange::Halted);
+    put(&writer, &held);
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    harness.places.change.set(Some(ParentChange::Halted));
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+    harness.source.answer(Ok(Some(tip.clone())));
+
+    wake(&harness, cx).await;
+
+    let after = stored(&writer);
+    assert!(after.state.is_active());
+    assert_eq!(after.accepted, Some(ParentChange::Halted));
+    assert!(fixture.holds("child", &tip));
+
+    // Another change is raised all the same.
+    harness.places.change.set(Some(ParentChange::Split));
+    let newer = fixture.commit_on("parent", "more.txt", "more\n");
+    harness.source.answer(Ok(Some(newer.clone())));
+    wake(&harness, cx).await;
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Split));
+    assert!(!fixture.holds("child", &newer));
+}
+
+// The pause goes to the live run of the phase, not the run the record last named; a pause that
+// fails is tried again at the next wake while the record is ParentChanged, until it is made.
+#[gpui::test]
+async fn a_failed_pause_of_the_live_run_is_tried_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let tree = fixture.run_tree("run-1");
+    put(&writer, &record(Some("run-old")));
+    let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-1"));
+    harness.places.change.set(Some(ParentChange::Halted));
+    harness.places.refuse_pause.set(1);
+    harness.source.answer(Ok(Some(fixture.tip_of("parent"))));
+
+    wake(&harness, cx).await;
+    assert_eq!(*harness.places.pauses.borrow(), ["run-1"]);
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    assert_eq!(
+        history_of(&writer, "C").last().map(String::as_str),
+        Some("pausing run run-1 failed: the run is busy; tried again at the next wake")
+    );
+
+    wake(&harness, cx).await;
+    assert_eq!(*harness.places.pauses.borrow(), ["run-1", "run-1"]);
+    assert_eq!(
+        history_of(&writer, "C").last().map(String::as_str),
+        Some("run run-1 pauses at its next node boundary")
+    );
+
+    // Made: later wakes pause nothing more.
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.pauses.borrow().len(), 2);
+    assert_eq!(
+        harness.source.reads.get(),
+        1,
+        "a changed record is not evaluated"
+    );
+}
+
+// A pause still owed is dropped once the run on the child is over.
+#[gpui::test]
+async fn a_failed_pause_is_dropped_once_the_run_is_over(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let tree = fixture.run_tree("run-1");
+    put(&writer, &record(Some("run-1")));
+    let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-1"));
+    harness.places.change.set(Some(ParentChange::Cancelled));
+    harness.places.refuse_pause.set(1);
+    harness.source.answer(Ok(Some(fixture.tip_of("parent"))));
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.pauses.borrow().len(), 1);
+
+    *harness.places.phase.borrow_mut() = RunPhase::Idle;
+    wake(&harness, cx).await;
+    *harness.places.phase.borrow_mut() = boundary(&tree, "run-1");
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.pauses.borrow().len(), 1);
+}
+
+// An evaluation that read the record before a person continued through the change does not
+// write the change back over it: its write is dropped and the child evaluated again.
+#[gpui::test]
+async fn a_stale_evaluation_does_not_undo_a_continue(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    harness.places.change.set(Some(ParentChange::Halted));
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+
+    let gate = harness.source.gate();
+    let evaluation = cx.update(|cx| harness.watch.wake(cx));
+    cx.run_until_parked();
+    // While the tip is read, a person continues through the halt.
+    let mut continued = record(None);
+    continued.accepted = Some(ParentChange::Halted);
+    put(&writer, &continued);
+    harness.source.answer(Ok(Some(tip.clone())));
+    gate.send(Ok(Some(tip.clone()))).unwrap();
+    evaluation.await;
+    cx.run_until_parked();
+
+    let after = stored(&writer);
+    assert!(after.state.is_active(), "{:?}", after.state);
+    assert_eq!(after.accepted, Some(ParentChange::Halted));
+    assert!(fixture.holds("child", &tip), "evaluated again, it merges");
+    assert!(
+        !history_of(&writer, "C")
+            .iter()
+            .any(|line| line.starts_with("parent changed")),
+        "no parent change is recorded"
+    );
+}
+
+// The real detection over a work tree: a cancelled parent, a split one, and a halt of its run or
+// of the owner of its top-level task (the task under the project's top group, not that group).
+#[test]
+fn parent_change_reads_cancel_split_and_halt_from_the_work_tree() {
+    use bongos_work_model::{Status, fixtures};
+
+    use crate::work_ahead_watch::parent_change_in;
+
+    let tree = fixtures::tree(vec![fixtures::group(
+        "phase",
+        vec![
+            fixtures::pr_ship("parent"),
+            fixtures::leaf("gone", Status::Cancelled),
+            fixtures::group("split", vec![fixtures::pr_ship("sub")]),
+        ],
+    )]);
+    let id = |slug: &str| TaskId::new(fixtures::id_of(&tree, slug));
+    let never = |_: &str| false;
+    let nobody = |_: &TaskId| false;
+    let change = |parent: &TaskId, run: &dyn Fn(&str) -> bool, owner: &dyn Fn(&TaskId) -> bool| {
+        parent_change_in(&tree, parent, run, owner)
+    };
+
+    assert_eq!(
+        change(&id("gone"), &never, &nobody),
+        Some(ParentChange::Cancelled)
+    );
+    assert_eq!(
+        change(&id("split"), &never, &nobody),
+        Some(ParentChange::Split)
+    );
+    assert_eq!(change(&id("parent"), &never, &nobody), None);
+    assert_eq!(change(&TaskId::new("unknown"), &never, &nobody), None);
+
+    let parent = id("parent");
+    let run_halted = |task: &str| task == parent.0;
+    assert_eq!(
+        change(&parent, &run_halted, &nobody),
+        Some(ParentChange::Halted)
+    );
+
+    let phase = id("phase");
+    let phase_halted = |top: &TaskId| *top == phase;
+    assert_eq!(
+        change(&parent, &never, &phase_halted),
+        Some(ParentChange::Halted)
+    );
+    let project = id("p");
+    let project_halted = |top: &TaskId| *top == project;
+    assert_eq!(change(&parent, &never, &project_halted), None);
 }

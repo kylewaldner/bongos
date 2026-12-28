@@ -1355,6 +1355,7 @@ fn work_ahead_case(
                     merged_tip: None,
                     changed: Vec::new(),
                     engine: rng.chance(20).then(|| "hosted-2".to_string()),
+                    accepted: None,
                 },
             );
         }
@@ -1998,6 +1999,7 @@ fn reason_kind(reason: &WaitReason) -> &'static str {
         WaitReason::WorkedAheadBy { .. } => "worked ahead by",
         WaitReason::WaitsForParent { .. } => "waits for parent",
         WaitReason::ParentChanged { .. } => "parent changed",
+        WaitReason::Parked { .. } => "parked",
         WaitReason::Failed(_) => "failed",
         WaitReason::Other(_) => "other",
     }
