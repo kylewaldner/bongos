@@ -15,7 +15,10 @@
 //!   leaf's own commits onto the default branch ([`forward_merge::rebase_onto_default`]); a
 //!   conflict moves nothing and names the files. After the move the record is cleared: the leaf
 //!   is an ordinary leaf with a branch of its own, which the picker treats as one a person
-//!   started by hand.
+//!   started by hand. The record is checked before git runs and again in the transaction after;
+//!   git and the store cannot move together, so a branch may have moved with its record left
+//!   waiting. A rebase asked again then finds the branch no longer holds `merged_tip`, moves
+//!   nothing and only clears the record.
 //! - [`park`]: the record is Parked with who and when; the leaf keeps waiting, its branch and
 //!   worktree as they are, until a person continues or rebases it.
 
@@ -186,6 +189,19 @@ pub fn rebase_onto_default(
             record.parent
         );
     };
+    // A branch that no longer holds the parent commit it was based on was moved already (a rebase
+    // whose record write failed, or a move by hand): moving it again would drop the parent's work
+    // a second time, so only the record is cleared.
+    let child_ref = format!("refs/heads/{}", args.child_branch);
+    if !forward_merge::descends_blocking(git, args.repository, merged_tip, &child_ref)? {
+        let line = format!(
+            "{by} resolved {child}: its branch no longer holds the work of {}, so it was \
+             already moved; nothing moved now",
+            record.parent
+        );
+        clear_waiting(writer, child, &line, by, now)?;
+        return Ok(line);
+    }
     let request = RebaseRequest {
         repository: args.repository,
         child: &child.0,
@@ -208,15 +224,27 @@ pub fn rebase_onto_default(
         short(&new),
         record.parent
     );
+    // Checked again: a person may have resolved it meanwhile. The branch moved all the same, and
+    // the old tip is kept; a rebase asked again finds the branch moved and only clears the record.
+    clear_waiting(writer, child, &line, by, now)?;
+    Ok(line)
+}
+
+/// Clears the record of `child`, checking inside the transaction that it still waits on a person,
+/// and writes `line` to its history.
+fn clear_waiting(
+    writer: &StateWriter,
+    child: &TaskId,
+    line: &str,
+    by: &str,
+    now: &str,
+) -> Result<()> {
     writer.transact(|tx| {
-        // Checked again: a person may have resolved it meanwhile. The branch moved all the same,
-        // and the old tip is kept.
         waiting(tx, child)?;
         delete_work_ahead(tx, child)?;
-        append_history_by(tx, child, &line, by, now)?;
+        append_history_by(tx, child, line, by, now)?;
         Ok(())
-    })?;
-    Ok(line)
+    })
 }
 
 fn short(sha: &str) -> &str {

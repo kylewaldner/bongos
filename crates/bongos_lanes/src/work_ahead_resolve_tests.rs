@@ -399,3 +399,40 @@ fn a_rebase_of_an_active_record_is_refused() {
     assert!(repo.kept().is_empty());
     assert_eq!(stored(&writer).unwrap(), active);
 }
+
+// A rebase whose record write was lost leaves the branch moved and the record waiting: a rebase
+// asked again moves nothing (the branch no longer holds the parent commit) and clears the record.
+#[test]
+fn a_rebase_asked_again_after_the_branch_moved_only_clears_the_record() {
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let repo = Repo::new();
+    put(&writer, &repo.record());
+    rebase_onto_default(
+        &writer,
+        &repo.safe_git(),
+        &child(),
+        repo.args(None),
+        "Ada",
+        NOW,
+    )
+    .unwrap();
+    let moved = repo.tip("child");
+    // The record write is lost: the record still waits.
+    put(&writer, &repo.record());
+
+    let line = rebase_onto_default(
+        &writer,
+        &repo.safe_git(),
+        &child(),
+        repo.args(None),
+        "Bo",
+        NOW,
+    )
+    .unwrap();
+
+    assert_eq!(repo.tip("child"), moved, "the branch did not move again");
+    assert_eq!(repo.kept(), ["refs/bongos/kept/C/1"], "nothing new is kept");
+    assert_eq!(stored(&writer), None, "the record is cleared");
+    assert!(line.contains("already moved"), "{line}");
+}

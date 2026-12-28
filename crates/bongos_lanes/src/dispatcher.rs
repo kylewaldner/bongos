@@ -32,7 +32,7 @@ use anyhow::{Context as _, Result};
 use bongos_lanes_model::{
     AssignedWork, Assignment, Author, JobRecord, LaneId, LaneRecord, LaneState, LaneTable,
     LanesState, OwnerChange, OwnerRecord, OwnerState, PickBound, PickGraph, PickOptions,
-    PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, WaitReason,
+    PickOutcome, Problem, Refresh, RunSubject, StampFile, StopCause, TaskId, TaskState, WaitReason,
     WorkAheadRecord, WorkAheadState, claim_candidates, owner_after_stop, pick, pick_planned,
     reconcile_counts, stop_at_job_boundary,
 };
@@ -3831,18 +3831,22 @@ pub(crate) fn pipelining_setting(cx: &App) -> bool {
 }
 
 /// The work-ahead records the picker reads ([`PickOptions::work_ahead_held`]): every record but a
-/// free active one (no lane or engine holds it) whose leaf or parent `graph` shows finished, which
-/// no longer marks anything as worked ahead. A held record always stays, and so does one of an
-/// unfinished leaf whose parent changed or that is parked (a cancelled parent is finished), until
-/// a person resolves it.
+/// free one (no lane or engine holds it) whose leaf `graph` shows finished, or a free active one
+/// whose parent is done, which no longer marks anything as worked ahead. A held record always
+/// stays, and so does one of an unfinished leaf whose parent changed or that is parked, until a
+/// person resolves it. So does an active one whose parent was cancelled: the watcher turns it
+/// into a parent change at its next evaluation, and until then the leaf is not picked as if its
+/// parent were done.
 pub(crate) fn live_work_ahead(
     mut records: BTreeMap<TaskId, WorkAheadRecord>,
     graph: &PickGraph,
 ) -> BTreeMap<TaskId, WorkAheadRecord> {
-    let finished = |task: &TaskId| graph.task(task).is_some_and(|task| task.is_finished());
+    let state = |task: &TaskId| graph.task(task).map(|task| task.state);
+    let finished = |task: &TaskId| state(task).is_some_and(TaskState::is_finished);
     records.retain(|_, record| {
         record.is_held()
-            || !(finished(&record.child) || (record.state.is_active() && finished(&record.parent)))
+            || !(finished(&record.child)
+                || (record.state.is_active() && state(&record.parent) == Some(TaskState::Done)))
     });
     records
 }
