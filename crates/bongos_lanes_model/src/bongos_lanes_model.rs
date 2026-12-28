@@ -39,8 +39,8 @@ pub use state::{
     IndexProgress, JobEnd, JobEndInput, JobRecord, LaneId, LaneRecord, LaneState, LanesState,
     NodeProgress, OwnerRecord, OwnerState, PinTarget, Progress, ProgressAttention,
     ProgressLifecycle, ProgressWait, RunSubject, StopCause, TaskId, Transition, UncountedWait,
-    WaitReason, adopt, lane_after_retry, owner_adoptable_by, owner_after_job_end, owner_after_stop,
-    reconcile_counts, short_run, stop_at_job_boundary, stop_lane,
+    WaitReason, WorkAheadMark, adopt, lane_after_retry, owner_adoptable_by, owner_after_job_end,
+    owner_after_stop, reconcile_counts, short_run, stop_at_job_boundary, stop_lane,
 };
 pub use table::{
     Binding, Diagnostic, DispatchRule, Exemption, LaneKind, LaneTable, Locations, ParseError, Pin,

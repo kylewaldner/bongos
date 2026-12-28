@@ -6,7 +6,9 @@
 //! at every dispatcher pass ([`WorkAheadWatch::refresh`]); with none it subscribes to nothing and
 //! does nothing else, so a project that does not pipeline behaves as before. With records it
 //! subscribes to its [`ParentSource`], whose wake (a ref change of the shared repository, and the
-//! `reevaluate_interval` timer for [`LocalRefs`]) runs one evaluation ([`WorkAheadWatch::wake`]).
+//! `reevaluate_interval` timer for [`LocalRefs`]; on a runner, a fetch of the parent's pushed
+//! branch every `remote_poll_seconds` that saw a new tip, [`PushedBranch`]) runs one evaluation
+//! ([`WorkAheadWatch::wake`]).
 //!
 //! An evaluation reads P's tip for every record this engine holds or that is free and, when C
 //! lacks it ([`forward_merge::need`]), merges it, one merge per child at a time:
@@ -235,14 +237,26 @@ impl WorkAheadWatch {
         })
     }
 
-    /// The watcher of a dispatcher: the project's shared repositories read through [`LocalRefs`],
-    /// its run engine for the runs, and the system clock.
-    pub(crate) fn for_dispatcher(parts: &LanesParts, cx: &App) -> Rc<Self> {
-        let interval = parts.host.reevaluate_interval(cx);
-        let source = LocalRefs::new(git(), <dyn fs::Fs>::try_global(cx), interval);
+    /// The watcher of a dispatcher: the project's shared repositories read through [`LocalRefs`]
+    /// (on a runner, the parents' pushed branches through [`PushedBranch`], fetched every
+    /// `remote_poll`), its run engine for the runs, and the system clock.
+    pub(crate) fn for_dispatcher(parts: &LanesParts, remote_poll: Duration, cx: &App) -> Rc<Self> {
+        let source: Rc<dyn ParentSource> = if crate::engine_scope::EngineScope::current(cx)
+            .runner
+            .is_some()
+        {
+            Rc::new(PushedBranch::new(origin_fetch(), remote_poll))
+        } else {
+            let interval = parts.host.reevaluate_interval(cx);
+            Rc::new(LocalRefs::new(
+                git(),
+                <dyn fs::Fs>::try_global(cx),
+                interval,
+            ))
+        };
         Self::new(
             parts.writer.clone(),
-            Rc::new(source),
+            source,
             Rc::new(EnginePlaces {
                 parts: parts.clone(),
             }),
@@ -1538,6 +1552,116 @@ impl ParentSource for LocalRefs {
             }
         }));
         Subscription::new(move || drop(tasks))
+    }
+}
+
+/// Reads the tip of a parent's branch on `origin` (fetching it into the checkout); `None` when
+/// `origin` has no such branch.
+pub(crate) type TipFetch = Rc<dyn Fn(&ParentRef, &mut App) -> Task<Result<Option<Sha>>>>;
+
+/// The fetch a runner makes: `origin/<branch>` of the parent through [`SafeGit`] with the
+/// repository's token ([`bongos_work_engine::branch_sync::fetch_tip`]).
+pub(crate) fn origin_fetch() -> TipFetch {
+    Rc::new(|parent, cx| {
+        let Some((target, _)) =
+            bongos_work_engine::branch_sync::task_target(&parent.task.0, true, cx)
+        else {
+            let task = &parent.task;
+            return Task::ready(Err(anyhow!("{task} has no branch to fetch from origin")));
+        };
+        let branch = parent.branch.clone();
+        cx.background_spawn(async move {
+            bongos_work_engine::branch_sync::fetch_tip(&target, &branch)
+                .await
+                .map_err(|error| anyhow!("{error}"))
+        })
+    })
+}
+
+/// The parent tips on a runner, where no shared repository holds them: the parent's pushed branch
+/// is fetched from `origin` every `interval`, and a poll that sees a new tip wakes the watcher.
+/// That interval is the relay cycle: a parent job's push reaches the child within one of it.
+pub(crate) struct PushedBranch {
+    fetch: TipFetch,
+    interval: Duration,
+    /// The parents the watcher asked about, each with the tip last seen.
+    seen: Rc<RefCell<Vec<(ParentRef, Option<Sha>)>>>,
+}
+
+impl PushedBranch {
+    pub(crate) fn new(fetch: TipFetch, interval: Duration) -> Self {
+        Self {
+            fetch,
+            interval,
+            seen: Rc::default(),
+        }
+    }
+}
+
+/// Records `tip` as the one last seen of `parent`; whether it differs from the one before.
+fn note_tip(
+    seen: &RefCell<Vec<(ParentRef, Option<Sha>)>>,
+    parent: &ParentRef,
+    tip: Option<Sha>,
+) -> bool {
+    let mut seen = seen.borrow_mut();
+    match seen.iter_mut().find(|(known, _)| known == parent) {
+        Some((_, last)) => std::mem::replace(last, tip.clone()) != tip,
+        None => {
+            seen.push((parent.clone(), tip));
+            false
+        }
+    }
+}
+
+impl ParentSource for PushedBranch {
+    fn tip(&self, parent: &ParentRef, cx: &mut App) -> Task<Result<Option<Sha>>> {
+        let fetched = (self.fetch)(parent, cx);
+        let seen = self.seen.clone();
+        let parent = parent.clone();
+        cx.spawn(async move |_| {
+            let tip = fetched.await?;
+            note_tip(&seen, &parent, tip.clone());
+            Ok(tip)
+        })
+    }
+
+    fn changed(
+        &self,
+        _repositories: &BTreeSet<PathBuf>,
+        wake: Rc<dyn Fn(&mut App)>,
+        cx: &mut App,
+    ) -> Subscription {
+        let fetch = self.fetch.clone();
+        let seen = self.seen.clone();
+        let interval = self.interval;
+        let task = cx.spawn(async move |cx| {
+            loop {
+                cx.background_executor().timer(interval).await;
+                let parents: Vec<ParentRef> = seen
+                    .borrow()
+                    .iter()
+                    .map(|(parent, _)| parent.clone())
+                    .collect();
+                let mut moved = false;
+                for parent in parents {
+                    let fetched = cx.update(|cx| fetch(&parent, cx));
+                    match fetched.await {
+                        Ok(tip) => moved |= note_tip(&seen, &parent, tip),
+                        Err(error) => {
+                            log::warn!(
+                                "lanes: fetching the parent's branch {}: {error:#}",
+                                parent.branch
+                            );
+                        }
+                    }
+                }
+                if moved {
+                    cx.update(|cx| wake(cx));
+                }
+            }
+        });
+        Subscription::new(move || drop(task))
     }
 }
 
