@@ -425,7 +425,9 @@ pub struct WorkAheadFact {
     pub child: TaskId,
     pub mark: WorkAheadMark,
     /// How many parent commits the child's branch has not merged yet, when the source knows (the
-    /// watcher's last parent tip). `None`: one while a merge is pending, else none.
+    /// watcher's last parent tip). `None`: one while a merge is pending, else none. Every source
+    /// passes `None` for now; step 14 wires the unmerged count from the watcher tip (it takes a
+    /// git count of the commits between the child's merged tip and the parent's tip).
     pub unmerged: Option<u32>,
 }
 

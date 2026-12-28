@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use anyhow::{Context as _, Result};
-use bongos_lanes_model::{Counters, TaskId, WorkAheadLine};
+use bongos_lanes_model::{Counters, LaneId, TaskId, WorkAheadLine, WorkAheadReason};
 use bongos_project_repo::{StateRead, StateTx};
 use serde::{Deserialize, Serialize};
 
@@ -28,7 +28,7 @@ const POSSIBLE: &str = "possible";
 #[serde(default)]
 pub struct CounterRecord {
     pub counters: Counters,
-    /// By child task id: `possible`, or the key of the reason it may not be.
+    /// By child task id and lane (`<task>@<lane>`): `possible`, or the key of the reason it may not be.
     pub last: BTreeMap<String, String>,
 }
 
@@ -65,28 +65,43 @@ pub fn read_counters(read: &StateRead, run: &str) -> Result<Option<Counters>> {
     }
 }
 
-/// Records the judgements of `lines` for dispatcher run `run`, counting each child whose
-/// judgement differs from the last recorded one. `no_free_lane` says every lane is busy, so a
-/// child that is eligible but finds no lane free counts as refused for want of one; otherwise it
-/// is left as it was. Writes only when something changed. Returns the counters when it wrote.
+/// The key of `last` for a child as one lane judges it: the judgement depends on the lane (the
+/// first eligible leaf is taken and the later ones find no lane, areas are the lane's), so each
+/// lane keeps its own.
+fn last_key(child: &TaskId, lane: &LaneId) -> String {
+    format!("{}@{lane}", child.0)
+}
+
+/// Records the judgements `lane` made of `lines` for dispatcher run `run`, counting each child
+/// whose judgement differs from the one last recorded for that child and lane. `no_free_lane`
+/// says every other lane is busy, so a child that is eligible but finds no lane free counts as
+/// refused for want of one; otherwise it is left as it was. A child judged possible counts only
+/// when it is `taking`, the leaf the lane is actually assigned ahead of its parent. Writes only
+/// when something changed. Returns the counters when it wrote.
 pub fn record_judgements(
     tx: &mut StateTx,
     run: &str,
+    lane: &LaneId,
     lines: &[WorkAheadLine],
     no_free_lane: bool,
+    taking: Option<&TaskId>,
 ) -> Result<Option<Counters>> {
     let mut record = read_in(tx, run)?;
     let mut changed = false;
     for line in lines {
         let refused = line.reason();
-        if refused == Some(bongos_lanes_model::WorkAheadReason::NoFreeLane) && !no_free_lane {
+        if refused == Some(WorkAheadReason::NoFreeLane) && !no_free_lane {
+            continue;
+        }
+        if refused.is_none() && taking != Some(&line.leaf) {
             continue;
         }
         let text = refused.map_or(POSSIBLE, |reason| reason.key());
-        if record.last.get(&line.leaf.0).map(String::as_str) == Some(text) {
+        let last = last_key(&line.leaf, lane);
+        if record.last.get(&last).map(String::as_str) == Some(text) {
             continue;
         }
-        record.last.insert(line.leaf.0.clone(), text.to_string());
+        record.last.insert(last, text.to_string());
         record.counters.note_judgement(refused);
         changed = true;
     }
@@ -97,11 +112,18 @@ pub fn record_judgements(
     Ok(Some(record.counters))
 }
 
-/// Counts a leaf taken for work ahead, and records it as judged possible.
-pub fn record_taken(tx: &mut StateTx, run: &str, child: &TaskId) -> Result<Counters> {
+/// Counts a leaf `lane` took for work ahead, and records it as judged possible.
+pub fn record_taken(
+    tx: &mut StateTx,
+    run: &str,
+    lane: &LaneId,
+    child: &TaskId,
+) -> Result<Counters> {
     let mut record = read_in(tx, run)?;
     record.counters.taken += 1;
-    record.last.insert(child.0.clone(), POSSIBLE.to_string());
+    record
+        .last
+        .insert(last_key(child, lane), POSSIBLE.to_string());
     write(tx, run, &record)?;
     Ok(record.counters)
 }
