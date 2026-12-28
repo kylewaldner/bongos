@@ -125,7 +125,10 @@ async fn old_keymap_binds_the_live_row_and_reports_only_agent_rows(cx: &mut Test
         );
         // Each agent row is reported as a problem and does not bind.
         for row in AGENT_ROWS {
-            assert!(problems.contains(row), "the agent row {row} is not reported");
+            assert!(
+                problems.contains(row),
+                "the agent row {row} is not reported"
+            );
             assert!(
                 !key_bindings
                     .iter()
