@@ -106,6 +106,8 @@ mod rectangle_keymap_tests;
 #[cfg(test)]
 mod review_keymap_tests;
 #[cfg(test)]
+mod runners_keymap_tests;
+#[cfg(test)]
 mod scratch_keymap_tests;
 #[cfg(test)]
 mod scratch_quit_tests;
