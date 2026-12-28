@@ -560,41 +560,26 @@ pub fn hosted_rows_of_status(
     hosted_rows(&facts, now, now_secs)
 }
 
-/// Where the hosted records the views show were last read, set with them
-/// ([`crate::github_host::publish_hosted_view`]); live when nothing set it.
-#[derive(Clone)]
-pub struct HostedReadProvenance(pub Provenance);
-
-impl gpui::Global for HostedReadProvenance {}
+/// Where the hosted records of a project were last read, published with them
+/// ([`crate::github_host::publish_hosted_view`]); live when nothing was published.
+pub struct HostedReadProvenance;
 
 impl HostedReadProvenance {
-    pub fn set(provenance: Provenance, cx: &mut gpui::App) {
-        cx.set_global(Self(provenance));
-    }
-
-    pub fn get(cx: &gpui::App) -> Provenance {
-        cx.try_global::<Self>()
-            .map_or(Provenance::Live, |read| read.0)
+    pub fn get(project: &str, cx: &gpui::App) -> Provenance {
+        crate::github_host::HostedViews::of(project, cx)
+            .and_then(|view| view.provenance)
+            .unwrap_or(Provenance::Live)
     }
 }
 
-/// The live hosted jobs per cap, set by whatever counts them; the Lanes view shows
-/// [`caps_line`] of it.
-#[derive(Default, Clone)]
-pub struct HostedCapUsage(pub Vec<CapUsage>);
-
-impl gpui::Global for HostedCapUsage {}
+/// The live hosted jobs per cap of a project; the Lanes view shows [`caps_line`] of it.
+pub struct HostedCapUsage;
 
 impl HostedCapUsage {
-    /// Records `usage` as the current live jobs per cap.
-    pub fn set(usage: Vec<CapUsage>, cx: &mut gpui::App) {
-        cx.set_global(Self(usage));
-    }
-
-    /// The recorded usage; empty when none was set.
-    pub fn get(cx: &gpui::App) -> Vec<CapUsage> {
-        cx.try_global::<Self>()
-            .map(|usage| usage.0.clone())
+    /// The published usage of `project`; empty when none was published.
+    pub fn get(project: &str, cx: &gpui::App) -> Vec<CapUsage> {
+        crate::github_host::HostedViews::of(project, cx)
+            .map(|view| view.caps.clone())
             .unwrap_or_default()
     }
 }
