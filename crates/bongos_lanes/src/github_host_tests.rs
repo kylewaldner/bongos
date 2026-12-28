@@ -4624,8 +4624,7 @@ mod person_writes {
     use serde_json::json;
 
     use crate::github_host::{
-        clear_pause_acted, clear_pause_on, release_halted_on, write_pause_on,
-    };
+clear_pause_on, payload_acted, release_halted_on, write_pause_on};
     use crate::remote_claims_tests::{FakeRemote, held_halted, task_claim};
     use crate::test_support::InstantWaiter;
 
@@ -4853,7 +4852,7 @@ mod person_writes {
 
     #[test]
     fn a_clear_pause_payload_names_its_actor_and_an_old_one_the_command_line() {
-        let old = clear_pause_acted(&json!({ "verb": "clear-pause" }), NOW);
+        let old = payload_acted(&json!({ "verb": "clear-pause" }), NOW);
         assert_eq!(
             old,
             ActedBy {
@@ -4869,7 +4868,7 @@ mod person_writes {
             stored_cleared(&remote).unwrap().cleared_by.actor,
             Actor::CommandLine
         );
-        let new = clear_pause_acted(
+        let new = payload_acted(
             &json!({
                 "verb": "clear-pause",
                 "actor": { "by": "agent", "name": "helper" },
@@ -4886,17 +4885,48 @@ mod person_writes {
         held_halted(&remote, "t1", None);
         held_halted(&remote, "t2", Some("fixes#3"));
         assert_eq!(
-            smol::block_on(release_halted_on(&remote, "t1")),
+            smol::block_on(release_halted_on(&remote, "t1", agent("done by hand"))),
             Ok("task t1 is released; a lane takes it as any released task\n".to_string())
         );
-        assert_eq!(task_claim(&remote, "t1").unwrap().note, None);
-        let why = smol::block_on(release_halted_on(&remote, "t2")).unwrap_err();
+        let released = task_claim(&remote, "t1").unwrap();
+        assert_eq!(released.note, None);
+        assert_eq!(released.released, Some(agent("done by hand")));
+        let why = smol::block_on(release_halted_on(&remote, "t2", agent("x"))).unwrap_err();
         assert!(why.contains("bongos queue close fixes#3 --reason"), "{why}");
+        assert_eq!(task_claim(&remote, "t2").unwrap().released, None);
         *remote.unreachable.lock() = true;
         held_halted(&remote, "t3", None);
-        let why = smol::block_on(release_halted_on(&remote, "t3")).unwrap_err();
-        assert!(why.starts_with("task t3 was not released"), "{why}");
-        assert!(task_claim(&remote, "t3").unwrap().note.is_some());
+        let why = smol::block_on(release_halted_on(&remote, "t3", agent("x"))).unwrap_err();
+        assert!(why.starts_with("task t3 was not released: "), "{why}");
+        let kept = task_claim(&remote, "t3").unwrap();
+        assert!(kept.note.is_some());
+        assert_eq!(kept.released, None, "nothing is written");
+    }
+
+    #[test]
+    fn an_old_release_payload_records_the_command_line_with_no_reason() {
+        let remote = FakeRemote::default();
+        held_halted(&remote, "t1", None);
+        let acted = payload_acted(&json!({ "verb": "release", "task": "t1" }), NOW);
+        smol::block_on(release_halted_on(&remote, "t1", acted)).unwrap();
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().released,
+            Some(ActedBy {
+                actor: Actor::CommandLine,
+                at: NOW,
+                reason: String::new(),
+            })
+        );
+        let new = payload_acted(
+            &json!({
+                "verb": "release",
+                "task": "t1",
+                "actor": { "by": "agent", "name": "helper" },
+                "reason": "done by hand",
+            }),
+            NOW,
+        );
+        assert_eq!(new, agent("done by hand"));
     }
 }
 
