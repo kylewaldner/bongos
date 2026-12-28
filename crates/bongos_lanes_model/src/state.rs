@@ -940,7 +940,7 @@ impl WorkAheadMark {
         Self {
             parent: record.parent.clone(),
             edge: record.edge.clone(),
-            state: record.state,
+            state: record.state.clone(),
             merged_tip: record.merged_tip.clone(),
             merge_pending: record.pending_merge.is_some(),
         }

@@ -670,3 +670,59 @@ async fn a_retried_run_resumes_its_halted_lane_in_one_transaction(cx: &mut TestA
     );
     assert_eq!(harness.state(), resumed);
 }
+
+// A leaf whose parent changed, or that a person parked since, needs a person on the leaf itself;
+// an active one, or one another engine holds, does not.
+#[test]
+fn a_leaf_whose_parent_changed_needs_you() {
+    use bongos_lanes_model::{ParentChange, WorkAheadRecord, WorkAheadState};
+
+    let record = |child: &str, state: WorkAheadState| WorkAheadRecord {
+        child: TaskId::new(child),
+        parent: TaskId::new("P"),
+        edge: "after".to_string(),
+        state,
+        lane: None,
+        run_id: None,
+        pending_merge: None,
+        merged_tip: None,
+        changed: Vec::new(),
+        engine: None,
+        accepted: None,
+    };
+    let changed = WorkAheadState::ParentChanged {
+        why: ParentChange::Halted,
+        since: "t".to_string(),
+    };
+    let mut elsewhere = record("e", changed.clone());
+    elsewhere.engine = Some("other".to_string());
+    let records = [
+        record("a", WorkAheadState::Active),
+        record("c", changed),
+        record(
+            "k",
+            WorkAheadState::Parked {
+                by: "Ada".to_string(),
+                since: "t".to_string(),
+            },
+        ),
+        elsewhere,
+    ]
+    .into_iter()
+    .map(|record| (record.child.clone(), record))
+    .collect();
+
+    let items = crate::lane_waits::parent_change_items(&records);
+
+    let items: Vec<(String, String)> = items
+        .into_iter()
+        .map(|item| (item.task_id, item.reason))
+        .collect();
+    assert_eq!(
+        items,
+        [
+            ("c".to_string(), "parent changed: P halted".to_string()),
+            ("k".to_string(), "parent changed: P; parked by Ada".to_string()),
+        ]
+    );
+}

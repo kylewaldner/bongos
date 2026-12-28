@@ -25,7 +25,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use bongos_lanes_model::{LaneId, LaneRecord, LaneState, LanesState, WaitReason};
+use bongos_lanes_model::{
+    LaneId, LaneRecord, LaneState, LanesState, TaskId, WaitReason, WorkAheadRecord, WorkAheadState,
+};
 use bongos_project_repo::{StateRead, StateTx};
 use bongos_work_engine::registry_engine::NeedsYou;
 use bongos_work_engine::registry_engine::NeedsYouRegistry;
@@ -194,6 +196,30 @@ pub(crate) fn needs_you_items(
         .collect()
 }
 
+/// The needs-you items of the leaves of this engine worked ahead of a parent that changed: each
+/// on its leaf, "parent changed: <why>", until a person resolves it.
+pub(crate) fn parent_change_items(records: &BTreeMap<TaskId, WorkAheadRecord>) -> Vec<NeedsYou> {
+    records
+        .values()
+        .filter(|record| record.engine.is_none())
+        .filter_map(|record| {
+            let reason = match &record.state {
+                WorkAheadState::Active => return None,
+                WorkAheadState::ParentChanged { why, .. } => {
+                    format!("parent changed: {} {why}", record.parent)
+                }
+                WorkAheadState::Parked { by, .. } => {
+                    format!("parent changed: {}; parked by {by}", record.parent)
+                }
+            };
+            Some(NeedsYou {
+                task_id: record.child.0.clone(),
+                reason,
+            })
+        })
+        .collect()
+}
+
 /// What the lanes of each project ask of a person, by project id.
 #[derive(Default)]
 struct AskedTasks(BTreeMap<String, Vec<NeedsYou>>);
@@ -215,7 +241,8 @@ pub(crate) fn publish_asks(project: &str, items: Vec<NeedsYou>, cx: &mut App) {
     NeedsYouRegistry::changed(cx);
 }
 
-/// Reports the top-level tasks whose lane waits on a person.
+/// Reports the top-level tasks whose lane waits on a person, and the leaves worked ahead of a
+/// parent that changed.
 struct LanesNeedsYou;
 
 impl NeedsYouSource for LanesNeedsYou {
@@ -303,8 +330,14 @@ impl Dispatcher {
     /// waiting lane that has no ask in effect and no question pending.
     pub(crate) fn settle_waits(&self, cx: &mut App) {
         let writer = self.parts().writer.clone();
-        let read = writer.read(|read| Ok((read_state(read)?, read_asks(read)?)));
-        let (state, mut asks) = match read {
+        let read = writer.read(|read| {
+            Ok((
+                read_state(read)?,
+                read_asks(read)?,
+                crate::store::read_work_ahead(read)?,
+            ))
+        });
+        let (state, mut asks, work_ahead) = match read {
             Ok(read) => read,
             Err(error) => {
                 log::error!("lanes: reading the lane waits: {error:#}");
@@ -342,7 +375,9 @@ impl Dispatcher {
                 }
             }
         }
-        publish_asks(&self.0.config.project, needs_you_items(&state, &asks), cx);
+        let mut items = needs_you_items(&state, &asks);
+        items.extend(parent_change_items(&work_ahead));
+        publish_asks(&self.0.config.project, items, cx);
 
         // Dropped after the borrow ends, since dropping a task drops its future.
         let mut dropped_pending = Vec::new();

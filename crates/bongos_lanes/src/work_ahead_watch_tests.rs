@@ -112,6 +112,23 @@ struct FakePlaces {
     change: Cell<Option<ParentChange>>,
     /// The runs `pause` was called with.
     pauses: RefCell<Vec<String>>,
+    /// How many of the next pauses fail.
+    refuse_pause: Cell<usize>,
+}
+
+impl FakePlaces {
+    fn new(place: Place, phase: RunPhase) -> Self {
+        Self {
+            place,
+            phase: RefCell::new(phase),
+            halts: RefCell::new(Vec::new()),
+            refuse: Cell::new(0),
+            reruns: RefCell::default(),
+            change: Cell::new(None),
+            pauses: RefCell::default(),
+            refuse_pause: Cell::new(0),
+        }
+    }
 }
 
 impl ChildPlaces for Rc<FakePlaces> {
@@ -146,6 +163,10 @@ impl ChildPlaces for Rc<FakePlaces> {
 
     fn pause(&self, run: &str, _cx: &mut App) -> Result<(), String> {
         self.pauses.borrow_mut().push(run.to_string());
+        if self.refuse_pause.get() > 0 {
+            self.refuse_pause.set(self.refuse_pause.get() - 1);
+            return Err("the run is busy".to_string());
+        }
         Ok(())
     }
 }
@@ -344,15 +365,7 @@ struct Harness {
 
 fn harness(fixture: &Fixture, writer: Arc<StateWriter>, phase: RunPhase) -> Harness {
     let source = Rc::new(FakeSource::default());
-    let places = Rc::new(FakePlaces {
-        place: fixture.place(),
-        phase: RefCell::new(phase),
-        halts: RefCell::new(Vec::new()),
-        refuse: Cell::new(0),
-        reruns: RefCell::default(),
-        change: Cell::new(None),
-        pauses: RefCell::default(),
-    });
+    let places = Rc::new(FakePlaces::new(fixture.place(), phase));
     let watch = WorkAheadWatch::new(
         writer,
         Rc::new(source.clone()),
@@ -745,13 +758,7 @@ fn pushed(
             Task::ready(Ok(origin.borrow().clone()))
         })
     };
-    let places = Rc::new(FakePlaces {
-        place: fixture.place(),
-        phase: RefCell::new(RunPhase::Idle),
-        halts: RefCell::new(Vec::new()),
-        refuse: Cell::new(0),
-        reruns: RefCell::default(),
-    });
+    let places = Rc::new(FakePlaces::new(fixture.place(), RunPhase::Idle));
     WorkAheadWatch::new(
         writer,
         Rc::new(PushedBranch::new(fetch, poll)),
@@ -1205,4 +1212,137 @@ async fn a_continued_halt_is_not_raised_again(cx: &mut TestAppContext) {
     wake(&harness, cx).await;
     assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Split));
     assert!(!fixture.holds("child", &newer));
+}
+
+// The pause goes to the live run of the phase, not the run the record last named; a pause that
+// fails is tried again at the next wake while the record is ParentChanged, until it is made.
+#[gpui::test]
+async fn a_failed_pause_of_the_live_run_is_tried_again(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let tree = fixture.run_tree("run-1");
+    put(&writer, &record(Some("run-old")));
+    let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-1"));
+    harness.places.change.set(Some(ParentChange::Halted));
+    harness.places.refuse_pause.set(1);
+    harness.source.answer(Ok(Some(fixture.tip_of("parent"))));
+
+    wake(&harness, cx).await;
+    assert_eq!(*harness.places.pauses.borrow(), ["run-1"]);
+    assert_eq!(stored(&writer).state, changed_at_now(ParentChange::Halted));
+    assert_eq!(
+        history_of(&writer, "C").last().map(String::as_str),
+        Some("pausing run run-1 failed: the run is busy; tried again at the next wake")
+    );
+
+    wake(&harness, cx).await;
+    assert_eq!(*harness.places.pauses.borrow(), ["run-1", "run-1"]);
+    assert_eq!(
+        history_of(&writer, "C").last().map(String::as_str),
+        Some("run run-1 pauses at its next node boundary")
+    );
+
+    // Made: later wakes pause nothing more.
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.pauses.borrow().len(), 2);
+    assert_eq!(harness.source.reads.get(), 1, "a changed record is not evaluated");
+}
+
+// A pause still owed is dropped once the run on the child is over.
+#[gpui::test]
+async fn a_failed_pause_is_dropped_once_the_run_is_over(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    let tree = fixture.run_tree("run-1");
+    put(&writer, &record(Some("run-1")));
+    let harness = harness(&fixture, writer.clone(), boundary(&tree, "run-1"));
+    harness.places.change.set(Some(ParentChange::Cancelled));
+    harness.places.refuse_pause.set(1);
+    harness.source.answer(Ok(Some(fixture.tip_of("parent"))));
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.pauses.borrow().len(), 1);
+
+    *harness.places.phase.borrow_mut() = RunPhase::Idle;
+    wake(&harness, cx).await;
+    *harness.places.phase.borrow_mut() = boundary(&tree, "run-1");
+    wake(&harness, cx).await;
+    assert_eq!(harness.places.pauses.borrow().len(), 1);
+}
+
+// An evaluation that read the record before a person continued through the change does not
+// write the change back over it: its write is dropped and the child evaluated again.
+#[gpui::test]
+async fn a_stale_evaluation_does_not_undo_a_continue(cx: &mut TestAppContext) {
+    let fixture = Fixture::new();
+    let root = TempDir::new().unwrap();
+    let writer = writer(&root);
+    put(&writer, &record(None));
+    let harness = harness(&fixture, writer.clone(), RunPhase::Idle);
+    harness.places.change.set(Some(ParentChange::Halted));
+    let tip = fixture.commit_on("parent", "fix.txt", "review fix\n");
+
+    let gate = harness.source.gate();
+    let evaluation = cx.update(|cx| harness.watch.wake(cx));
+    cx.run_until_parked();
+    // While the tip is read, a person continues through the halt.
+    let mut continued = record(None);
+    continued.accepted = Some(ParentChange::Halted);
+    put(&writer, &continued);
+    harness.source.answer(Ok(Some(tip.clone())));
+    gate.send(Ok(Some(tip.clone()))).unwrap();
+    evaluation.await;
+    cx.run_until_parked();
+
+    let after = stored(&writer);
+    assert!(after.state.is_active(), "{:?}", after.state);
+    assert_eq!(after.accepted, Some(ParentChange::Halted));
+    assert!(fixture.holds("child", &tip), "evaluated again, it merges");
+    assert!(
+        !history_of(&writer, "C")
+            .iter()
+            .any(|line| line.starts_with("parent changed")),
+        "no parent change is recorded"
+    );
+}
+
+// The real detection over a work tree: a cancelled parent, a split one, and a halt of its run or
+// of the owner of its top-level task (the task under the project's top group, not that group).
+#[test]
+fn parent_change_reads_cancel_split_and_halt_from_the_work_tree() {
+    use bongos_work_model::{Status, fixtures};
+
+    use crate::work_ahead_watch::parent_change_in;
+
+    let tree = fixtures::tree(vec![fixtures::group(
+        "phase",
+        vec![
+            fixtures::pr_ship("parent"),
+            fixtures::leaf("gone", Status::Cancelled),
+            fixtures::group("split", vec![fixtures::pr_ship("sub")]),
+        ],
+    )]);
+    let id = |slug: &str| TaskId::new(fixtures::id_of(&tree, slug));
+    let never = |_: &str| false;
+    let nobody = |_: &TaskId| false;
+    let change = |parent: &TaskId, run: &dyn Fn(&str) -> bool, owner: &dyn Fn(&TaskId) -> bool| {
+        parent_change_in(&tree, parent, run, owner)
+    };
+
+    assert_eq!(change(&id("gone"), &never, &nobody), Some(ParentChange::Cancelled));
+    assert_eq!(change(&id("split"), &never, &nobody), Some(ParentChange::Split));
+    assert_eq!(change(&id("parent"), &never, &nobody), None);
+    assert_eq!(change(&TaskId::new("unknown"), &never, &nobody), None);
+
+    let parent = id("parent");
+    let run_halted = |task: &str| task == parent.0;
+    assert_eq!(change(&parent, &run_halted, &nobody), Some(ParentChange::Halted));
+
+    let phase = id("phase");
+    let phase_halted = |top: &TaskId| *top == phase;
+    assert_eq!(change(&parent, &never, &phase_halted), Some(ParentChange::Halted));
+    let project = id("p");
+    let project_halted = |top: &TaskId| *top == project;
+    assert_eq!(change(&parent, &never, &project_halted), None);
 }
