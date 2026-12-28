@@ -880,27 +880,28 @@ async fn a_provided_run_is_the_run_show_run_and_cancel_act_on(cx: &mut TestAppCo
     dispatch("workflow::ShowRun", cx);
     cx.update(|_, cx| assert_eq!(cx.global::<LastToast>().0, NO_RUN));
 
-    cx.update(|_, cx| {
-        crate::set_run_at_point_provider(|_, _, _| Some("row-run".to_string()), cx)
-    });
+    cx.update(|_, cx| crate::set_run_at_point_provider(|_, _, _| Some("row-run".to_string()), cx));
     dispatch("workflow::ShowRun", cx);
-    let shown = env
-        .workspace
-        .read_with(cx, |workspace, cx| crate::run_view::active_run(workspace, cx));
+    let shown = env.workspace.read_with(cx, |workspace, cx| {
+        crate::run_view::active_run(workspace, cx)
+    });
     assert_eq!(shown.as_deref(), Some("row-run"));
 
     cx.update(|_, cx| cx.set_global(LastToast(String::new())));
     dispatch("workflow::Cancel", cx);
     cx.update(|_, cx| {
         let toast = &cx.global::<LastToast>().0;
-        assert!(!toast.is_empty() && toast != NO_RUN, "cancel acted on the run: {toast}");
+        assert!(
+            !toast.is_empty() && toast != NO_RUN,
+            "cancel acted on the run: {toast}"
+        );
     });
 
     // A provider that answers none leaves today's order: the run view in front is the run.
     cx.update(|_, cx| crate::set_run_at_point_provider(|_, _, _| None, cx));
     dispatch("workflow::ShowRun", cx);
-    let shown = env
-        .workspace
-        .read_with(cx, |workspace, cx| crate::run_view::active_run(workspace, cx));
+    let shown = env.workspace.read_with(cx, |workspace, cx| {
+        crate::run_view::active_run(workspace, cx)
+    });
     assert_eq!(shown.as_deref(), Some("row-run"));
 }
