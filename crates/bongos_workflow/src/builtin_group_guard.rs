@@ -25,13 +25,19 @@
 //! `with` keys, all optional and all expanded first, as `group-update` takes them:
 //! `group_branch` and `remote` ([`crate::builtin_group_update`]).
 
-use std::sync::Arc;
+use std::collections::BTreeMap;
+use std::sync::{Arc, PoisonError, RwLock};
 
 use anyhow::{Context as _, Result, anyhow, bail};
-use bongos_project_repo::{CommitId, Git, LandingRoute, ProjectRepo, SharedWrites, TreeRef};
+use bongos_forge::PrState;
+use bongos_project_repo::{
+    CommitId, Fresh, Git, LandingRoute, ProjectRepo, SharedWrites, TreeRef,
+};
 use bongos_project_repo_model::authority::LOCAL;
 use bongos_work::group_branch::{GroupBranchError, GroupRepo};
 use bongos_work::group_store::{GroupStore, group_record_key, parse_record};
+use bongos_work::pr_watch::{Provider, parse_pr_url};
+use bongos_work_model::TaskResult;
 use bongos_work_model::derive::{self, State};
 use bongos_work_model::groups::{GroupRecord, GroupRunId, Phase};
 use bongos_work_model::store::WorkTree;
@@ -54,6 +60,12 @@ pub fn not_in_branch(step: &str, group_branch: &str) -> String {
     format!("{step} is not in {group_branch}")
 }
 
+/// The text of the guard of a step whose remote record says it merged with no landed commit, and
+/// whose merge commit cannot be found: `reason` says why.
+pub fn unresolved_landing(step: &str, reason: &str) -> String {
+    format!("{step} merged but its landed commit is unknown: {reason}")
+}
+
 /// One step of a group as the guard reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuardStep {
@@ -62,6 +74,54 @@ pub struct GuardStep {
     pub cancelled: bool,
     /// The commit its landing recorded, if it landed.
     pub landed: Option<String>,
+    /// Why the step's landed commit cannot be known (a merge on its remote record with no landed
+    /// commit and no merge commit to be found); refused naming the step.
+    pub unresolved: Option<String>,
+}
+
+/// The task results the task records of a fresh read carry, by task id: how the guard reads the
+/// steps' remote records, installed by the lanes, which own their format
+/// ([`install_step_results`]).
+pub type StepResults = Arc<dyn Fn(&Fresh) -> BTreeMap<String, TaskResult> + Send + Sync>;
+
+/// The merge commit of the pull request at a url, or why it cannot be found. Called from the try's
+/// own thread, so it may block.
+pub type MergeCommitOf = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
+
+/// The step results reader the app installed, read when a try reads its group.
+static INSTALLED_STEP_RESULTS: RwLock<Option<StepResults>> = RwLock::new(None);
+
+/// Makes the registered guard read its steps' remote records through `results`.
+pub fn install_step_results(results: StepResults) {
+    *INSTALLED_STEP_RESULTS
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Some(results);
+}
+
+fn installed_step_results() -> Option<StepResults> {
+    INSTALLED_STEP_RESULTS
+        .read()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone()
+}
+
+/// The production merge commit lookup: the pull request read through `gh`.
+pub fn gh_merge_commit() -> MergeCommitOf {
+    Arc::new(|url: &str| {
+        let (repo, number) =
+            parse_pr_url(url).ok_or_else(|| format!("{url} is not a pull request address"))?;
+        let provider = Provider::gh();
+        let info = provider
+            .forge
+            .pr_view(&provider.call, &repo, number)
+            .map_err(|error| format!("reading {url}: {error}"))?;
+        match info.state {
+            PrState::Merged => info
+                .merge_commit
+                .ok_or_else(|| format!("{url} names no merge commit")),
+            _ => Err(format!("{url} is not merged")),
+        }
+    })
 }
 
 /// What the guard reads of a group, fresh: its finish as the group's run record has it, and its
@@ -113,6 +173,25 @@ pub fn project_steps(find: FindRepo) -> GroupSteps {
     })
 }
 
+/// [`project_steps`] with the steps' remote records read through `results` and the merge commits
+/// of pre-landed merges looked up through `merge_commit`, never through what is installed.
+pub fn project_steps_with(
+    find: FindRepo,
+    results: StepResults,
+    merge_commit: MergeCommitOf,
+) -> GroupSteps {
+    Arc::new(move |binding: &RunBinding| {
+        let repo = find(binding)?;
+        futures::executor::block_on(read_group_with(
+            &repo,
+            &binding.task_id,
+            Some(&results),
+            &merge_commit,
+        ))
+        .map_err(|error| format!("{error:#}"))
+    })
+}
+
 /// Reads the group `group` of `repo` by its authority. Under a remote authority (shared state on
 /// a remote) the group's run record is read through [`ProjectRepo::read_fresh`], which never falls
 /// back to a cache, and master's head is the remote main as a fresh fetch finds it (the verified
@@ -120,6 +199,19 @@ pub fn project_steps(find: FindRepo) -> GroupSteps {
 /// local authority both are the project's own: the record in its state store, master's head its
 /// verified commit. A project whose remote authority is not open is refused.
 pub async fn read_group(repo: &ProjectRepo, group: &str) -> Result<GroupRead> {
+    let results = installed_step_results();
+    read_group_with(repo, group, results.as_ref(), &gh_merge_commit()).await
+}
+
+/// [`read_group`] with the steps' remote records read through `results` (`None`: no reader, which
+/// fails a read under a remote authority) and the merge commits of merges recorded with no landed
+/// commit looked up through `merge_commit`.
+pub async fn read_group_with(
+    repo: &ProjectRepo,
+    group: &str,
+    _results: Option<&StepResults>,
+    _merge_commit: &MergeCommitOf,
+) -> Result<GroupRead> {
     let system = repo.opened_authority();
     let remote = match system.as_ref().map(|system| system.shared()) {
         Some(SharedWrites::Remote(_)) => true,
@@ -187,6 +279,7 @@ pub fn group_steps(tree: &WorkTree, group: &str) -> Result<Vec<GuardStep>, Strin
                 .and_then(|file| file.result.as_ref())
                 .and_then(|result| result.landed())
                 .map(|landed| landed.commit),
+            unresolved: None,
         })
         .collect())
 }

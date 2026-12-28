@@ -81,7 +81,7 @@ use bongos_project_repo::{
 use bongos_project_repo_model::authority::{
     EngineId, RecordKey, RetryPolicy, UnixSeconds, age_ago,
 };
-use bongos_work_model::{ResultKind, ResultState, TaskResult};
+use bongos_work_model::{Landed, ResultKind, ResultState, TaskResult};
 use gpui::{BackgroundExecutor, Task};
 use serde::{Deserialize, Serialize};
 
@@ -178,6 +178,10 @@ pub struct ClaimResult {
     pub url: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<ResultState>,
+    /// Where the task's work landed on its group's branch, so a group's finish guard on another
+    /// machine sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub landed: Option<Landed>,
 }
 
 impl ClaimResult {
@@ -187,6 +191,7 @@ impl ClaimResult {
             kind: result.kind,
             url: result.url.clone(),
             state: result.state,
+            landed: None,
         }
     }
 

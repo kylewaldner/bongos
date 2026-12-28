@@ -34,8 +34,8 @@ use serde_json::Value;
 use tempfile::TempDir;
 
 use crate::builtin_group_guard::{
-    GroupGuardNode, GroupRead, GroupSteps, GuardStep, NO_LANDED_STEPS, group_steps, project_steps,
-    refusal,
+    GroupGuardNode, GroupRead, GroupSteps, GuardStep, MergeCommitOf, NO_LANDED_STEPS, StepResults,
+    group_steps, project_steps_with, refusal, unresolved_landing,
 };
 use crate::builtin_nodes::{BuiltinNode, BuiltinStart};
 use crate::runtime::{RunBinding, RunSetup, TaskSource};
@@ -432,6 +432,7 @@ fn the_refusal_reads_only_what_landed_and_never_passes_a_text_that_is_no_commit(
         name: name.to_string(),
         cancelled,
         landed: landed.map(str::to_string),
+        unresolved: None,
     };
     let all = |_: &str| true;
     assert_eq!(refusal(&[], GROUP, all), Some(NO_LANDED_STEPS.to_string()));
@@ -516,6 +517,12 @@ struct Project {
 /// The project of `world`: step `a` landed at `a` in this machine's state, the group's finish
 /// running as this run in its local record.
 fn project(world: &World, a: &str) -> Project {
+    project_landed(world, Some(a))
+}
+
+/// [`project`] with step `a` landed at `a` in this machine's state, or with no result here at all
+/// for `None` (it landed through another machine).
+fn project_landed(world: &World, a: Option<&str>) -> Project {
     let folder = world.base.join("project");
     let location = Location {
         id: "project-1".to_string(),
@@ -552,26 +559,16 @@ fn project(world: &World, a: &str) -> Project {
     git(&repository, &["checkout", "-q", MAIN_BRANCH]);
     let writer =
         Arc::new(StateStore::open_writer_with_hooks(&location, &StateApplyHooks::new()).unwrap());
-    let mut result = TaskResult {
-        kind: ResultKind::Branch,
-        url: None,
-        state: Some(ResultState::Merged),
-        urls: Vec::new(),
-        extra: Extra::new(),
-    };
-    result.set_landed(Some(Landed {
-        into: GROUP.to_string(),
-        commit: a.to_string(),
-        at: ctx().at,
-    }));
-    let record = TaskStateRecord {
-        status: Status::Done,
-        result: Some(result),
-        ..TaskStateRecord::default()
-    };
-    writer
-        .transact(|tx| tx.set_task("a", record.clone()))
-        .unwrap();
+    if let Some(a) = a {
+        let record = TaskStateRecord {
+            status: Status::Done,
+            result: Some(landed_result(None, Some(a))),
+            ..TaskStateRecord::default()
+        };
+        writer
+            .transact(|tx| tx.set_task("a", record.clone()))
+            .unwrap();
+    }
     let started =
         futures::executor::block_on(GroupStore::local(writer.clone()).apply("group", |record| {
             groups::finish_started(record, GroupRunId(RUN.to_string()))
@@ -583,29 +580,123 @@ fn project(world: &World, a: &str) -> Project {
     Project { repo, fresh }
 }
 
-fn production(repo: &ProjectRepo) -> GroupSteps {
-    let repo = repo.clone();
-    project_steps(Arc::new(move |_: &RunBinding| Ok(repo.clone())))
+/// A merged result of a step, landed at `commit` when there is one, its pull request at `url`
+/// when there is one.
+fn landed_result(url: Option<String>, commit: Option<&str>) -> TaskResult {
+    let mut result = TaskResult {
+        kind: if url.is_some() {
+            ResultKind::Pr
+        } else {
+            ResultKind::Branch
+        },
+        url,
+        state: Some(ResultState::Merged),
+        urls: Vec::new(),
+        extra: Extra::new(),
+    };
+    result.set_landed(commit.map(|commit| Landed {
+        into: GROUP.to_string(),
+        commit: commit.to_string(),
+        at: ctx().at,
+    }));
+    result
 }
 
-/// The remote's records: `None` when the remote does not answer.
-struct Records(Option<GroupRecord>);
+/// A task record as the remote keeps it, as far as the guard reads it: the task's result.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct TaskBody {
+    #[serde(default)]
+    result: Option<TaskResult>,
+}
+
+fn task_body(result: TaskResult) -> String {
+    toml::to_string(&TaskBody {
+        result: Some(result),
+    })
+    .unwrap()
+}
+
+/// The results of the task records of a fresh read, by task id, as the lanes read them.
+fn test_results() -> StepResults {
+    Arc::new(|fresh: &Fresh| {
+        fresh
+            .records
+            .iter()
+            .filter_map(|(key, record)| {
+                let RecordKey::Task(id) = key else {
+                    return None;
+                };
+                let body = toml::from_str::<TaskBody>(&record.body).ok()?;
+                Some((id.clone(), body.result?))
+            })
+            .collect()
+    })
+}
+
+/// A merge commit lookup that knows the merge commits of `merges`, by url.
+fn merge_commits(merges: Vec<(String, String)>) -> MergeCommitOf {
+    Arc::new(move |url: &str| {
+        merges
+            .iter()
+            .find(|(known, _)| known == url)
+            .map(|(_, commit)| commit.clone())
+            .ok_or_else(|| format!("the provider did not answer for {url}"))
+    })
+}
+
+fn production(repo: &ProjectRepo) -> GroupSteps {
+    production_with(repo, Vec::new())
+}
+
+fn production_with(repo: &ProjectRepo, merges: Vec<(String, String)>) -> GroupSteps {
+    let repo = repo.clone();
+    project_steps_with(
+        Arc::new(move |_: &RunBinding| Ok(repo.clone())),
+        test_results(),
+        merge_commits(merges),
+    )
+}
+
+/// The remote's records: the group's (`None` when the remote does not answer) and the tasks' by
+/// id; `tasks_fail` when it does not answer a read of any task record.
+#[derive(Default)]
+struct Records {
+    group: Option<GroupRecord>,
+    tasks: Vec<(String, String)>,
+    tasks_fail: bool,
+}
 
 impl SharedState for Records {
     fn read_fresh(&self, keys: &[RecordKey]) -> gpui::Task<anyhow::Result<Fresh>> {
-        let Some(record) = &self.0 else {
+        let Some(record) = &self.group else {
             return gpui::Task::ready(Err(anyhow::anyhow!("the remote did not answer")));
         };
-        let body = record_body(record).unwrap();
+        let asks_tasks = keys.iter().any(|key| matches!(key, RecordKey::Task(_)));
+        if self.tasks_fail && asks_tasks {
+            return gpui::Task::ready(Err(anyhow::anyhow!(
+                "the remote did not answer for the task records"
+            )));
+        }
+        let group_body = record_body(record).unwrap();
         let records = keys
             .iter()
-            .filter(|key| **key == group_record_key("group").unwrap())
-            .map(|key| {
+            .filter_map(|key| {
+                let body = if *key == group_record_key("group").unwrap() {
+                    group_body.clone()
+                } else {
+                    let RecordKey::Task(id) = key else {
+                        return None;
+                    };
+                    self.tasks
+                        .iter()
+                        .find(|(task, _)| task == id)
+                        .map(|(_, body)| body.clone())?
+                };
                 let versioned = Versioned {
                     version: "v1".to_string(),
-                    body: body.clone(),
+                    body,
                 };
-                (key.clone(), versioned)
+                Some((key.clone(), versioned))
             })
             .collect();
         gpui::Task::ready(Ok(Fresh { records }))
@@ -690,9 +781,17 @@ struct Remote {
 
 impl Remote {
     fn open(repo: &ProjectRepo, record: Option<GroupRecord>, main: Option<String>) {
+        let records = Records {
+            group: record,
+            ..Records::default()
+        };
+        Self::open_records(repo, records, main);
+    }
+
+    fn open_records(repo: &ProjectRepo, records: Records, main: Option<String>) {
         repo.use_authority(Arc::new(Remote {
             local: LocalAuthority::new(EngineId::new("laptop").unwrap(), Default::default()),
-            records: Arc::new(Records(record)),
+            records: Arc::new(records),
             main: Arc::new(FreshMain(main)),
         }));
     }
@@ -819,4 +918,103 @@ fn under_a_remote_authority_the_remote_record_decides_whose_finish_runs() {
     Remote::open(&project.repo, Some(taken), Some(main));
     let failure = failed(world.guard(production(&project.repo)));
     assert_eq!(failure.reason, FailureReason::ClaimNotVerified);
+}
+
+/// The commit of master's own main: its definitions hold the step `a` alone.
+fn master_main(project: &Project) -> String {
+    git(
+        &project.repo.location().repository,
+        &["rev-parse", MAIN_BRANCH],
+    )
+}
+
+#[test]
+fn under_a_remote_authority_a_step_landed_through_another_machine_passes_by_its_remote_record() {
+    let world = World::new();
+    let a = world.land("a.txt");
+    // This machine has no result for `a`: its pull request merged in another job.
+    let project = project_landed(&world, None);
+    let main = master_main(&project);
+    let records = Records {
+        group: Some(running_record()),
+        tasks: vec![("a".to_string(), task_body(landed_result(Some(pr_url(7)), Some(&a))))],
+        tasks_fail: false,
+    };
+    Remote::open_records(&project.repo, records, Some(main));
+    let passed = world
+        .guard(production(&project.repo))
+        .expect("the remote record says the step landed in the group branch");
+    assert_eq!(passed["head"], a);
+}
+
+#[test]
+fn under_a_remote_authority_task_records_that_cannot_be_read_fail_the_guard() {
+    let world = World::new();
+    let a = world.land("a.txt");
+    // This machine's own landing of `a`, which would pass, is not trusted in their place.
+    let project = project(&world, &a);
+    let main = master_main(&project);
+    let records = Records {
+        group: Some(running_record()),
+        tasks: Vec::new(),
+        tasks_fail: true,
+    };
+    Remote::open_records(&project.repo, records, Some(main));
+    let failure = failed(world.guard(production(&project.repo)));
+    assert_eq!(failure.reason, FailureReason::ServiceUnavailable);
+    assert!(
+        failure.detail.contains("did not answer for the task records"),
+        "{}",
+        failure.detail
+    );
+}
+
+#[test]
+fn under_a_remote_authority_a_merge_recorded_with_no_landed_commit_and_no_pull_request_is_refused_by_name()
+ {
+    let world = World::new();
+    world.land("a.txt");
+    let project = project_landed(&world, None);
+    let main = master_main(&project);
+    let records = Records {
+        group: Some(running_record()),
+        tasks: vec![("a".to_string(), task_body(landed_result(None, None)))],
+        tasks_fail: false,
+    };
+    Remote::open_records(&project.repo, records, Some(main));
+    let failure = failed(world.guard(production(&project.repo)));
+    assert_eq!(failure.reason, FailureReason::UnfinishedWork);
+    assert_eq!(
+        failure.detail,
+        unresolved_landing("a", "its record names no pull request")
+    );
+}
+
+#[test]
+fn under_a_remote_authority_a_merge_recorded_with_no_landed_commit_lands_at_its_pull_requests_merge()
+ {
+    let world = World::new();
+    let a = world.land("a.txt");
+    let project = project_landed(&world, None);
+    let main = master_main(&project);
+    let records = || Records {
+        group: Some(running_record()),
+        tasks: vec![("a".to_string(), task_body(landed_result(Some(pr_url(7)), None)))],
+        tasks_fail: false,
+    };
+    Remote::open_records(&project.repo, records(), Some(main.clone()));
+    let passed = world
+        .guard(production_with(&project.repo, vec![(pr_url(7), a.clone())]))
+        .expect("the pull request's merge commit is in the group branch");
+    assert_eq!(passed["head"], a);
+    // The provider does not answer: refused naming the step.
+    let failure = failed(world.guard(production(&project.repo)));
+    assert_eq!(failure.reason, FailureReason::UnfinishedWork);
+    assert!(
+        failure
+            .detail
+            .starts_with("a merged but its landed commit is unknown: "),
+        "{}",
+        failure.detail
+    );
 }

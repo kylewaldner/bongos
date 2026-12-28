@@ -4710,6 +4710,7 @@ fn dispatch(repo: ProjectRepo, report_only: bool, cx: &mut App) -> Task<Result<V
                     kind: bongos_work_model::ResultKind::Pr,
                     url: Some(verdict.url.clone()),
                     state: Some(verdict.state),
+                    landed: None,
                 };
                 let task = bongos_lanes_model::TaskId::new(verdict.task.clone());
                 if let Err(error) = crate::remote_claims::publish_result(
