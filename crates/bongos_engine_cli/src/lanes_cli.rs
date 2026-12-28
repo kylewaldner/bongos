@@ -337,10 +337,14 @@ enum GithubWord {
         run: String,
     },
     /// Release a task kept halted, so a lane takes it again: its record loses its kept state and
-    /// its note, in one write. A task a fix item or a lane holds is refused.
+    /// its note, in one write that records who released it (a job, an agent or the command line)
+    /// and why. A task a fix item or a lane holds is refused.
     Release {
         /// The task, by id.
         task: String,
+        /// Why the task is released.
+        #[arg(long)]
+        reason: Option<String>,
     },
     /// Clear the recorded pause of the hosted lanes, so the next pass dispatches again; the clear
     /// is recorded with who cleared it (a job, an agent or the command line) and why.
@@ -434,7 +438,7 @@ impl GithubWord {
                 GithubWord::CachePlace { args } => ("cache-place", args.clone()),
                 GithubWord::CacheFit { args } => ("cache-fit", args.clone()),
                 GithubWord::Evidence { run } => ("evidence", vec![run.clone()]),
-                GithubWord::Release { task } => ("release", vec![task.clone()]),
+                GithubWord::Release { task, .. } => ("release", vec![task.clone()]),
                 GithubWord::ClearPause { .. } => ("clear-pause", Vec::new()),
                 // Taken by `hosted_setup_cli` before any read mode is named from this.
                 GithubWord::SetUp { .. }
@@ -900,9 +904,9 @@ pub trait Env {
     }
 }
 
-/// The payload of `github clear-pause`: the actor this process is, by the variables `var` looks
-/// up, and the reason when one is given.
-fn clear_pause_payload(reason: Option<&str>, var: &dyn Fn(&str) -> Option<String>) -> Value {
+/// The payload of `github clear-pause` and `github release`: the actor this process is, by the
+/// variables `var` looks up, and the reason when one is given.
+fn acted_payload(reason: Option<&str>, var: &dyn Fn(&str) -> Option<String>) -> Value {
     let actor = bongos_hosted_model::acted::Actor::from_vars(var);
     let mut payload = json!({ "actor": actor });
     if let Some(reason) = reason {
@@ -1125,15 +1129,17 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
         return github_evidence(&project, run, env);
     }
     if let Word::Github {
-        verb: GithubWord::Release { task },
+        verb: GithubWord::Release { task, reason },
     } = &parsed.word
     {
+        let mut payload = acted_payload(reason.as_deref(), &|name| env.var(name));
+        payload["task"] = json!(task);
         return github_dispatch::in_host(
             &project,
             env,
             "bongos github release",
             "release",
-            json!({ "task": task }),
+            payload,
         );
     }
     if let Word::Github {
@@ -1145,7 +1151,7 @@ pub fn execute(args: &[String], env: &dyn Env) -> Outcome {
             env,
             "bongos github clear-pause",
             "clear-pause",
-            clear_pause_payload(reason.as_deref(), &|name| env.var(name)),
+            acted_payload(reason.as_deref(), &|name| env.var(name)),
         );
     }
     if let Word::Github {

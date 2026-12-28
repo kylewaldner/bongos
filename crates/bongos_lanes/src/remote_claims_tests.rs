@@ -4600,9 +4600,23 @@ async fn two_free_lanes_never_both_take_a_released_task(_cx: &mut TestAppContext
 mod person_releases {
     use super::*;
     use crate::remote_claims::{HaltedRelease, release_halted};
+    use bongos_hosted_model::acted::{ActedBy, Actor};
+
+    /// The injected time of every release.
+    const AT: u64 = 1_800_000_000;
+
+    fn acted(run: &str, reason: &str) -> ActedBy {
+        ActedBy {
+            actor: Actor::Job {
+                run: run.to_string(),
+            },
+            at: AT,
+            reason: reason.to_string(),
+        }
+    }
 
     async fn release_on(remote: &FakeRemote, id: &str) -> Result<HaltedRelease, StateError> {
-        release_halted(remote, &task(id)).await
+        release_halted(remote, &task(id), acted("run-9", "the fix landed")).await
     }
 
     #[gpui::test]
@@ -4625,7 +4639,59 @@ mod person_releases {
         assert_eq!(released.lane, None);
         assert_eq!(released.note, None, "the note is cleared");
         assert_eq!(released.result, before.result, "the result is kept");
+        assert_eq!(
+            released.released,
+            Some(acted("run-9", "the fix landed")),
+            "who released it, when and why"
+        );
         assert_eq!(*remote.reads.lock(), 1);
+    }
+
+    #[gpui::test]
+    async fn a_release_replaces_an_earlier_release_record(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        let mut before = held_halted(&remote, "t1", None);
+        before.released = Some(acted("run-1", "an earlier release"));
+        remote.put(tkey("t1"), toml::to_string(&before).unwrap());
+
+        assert_eq!(release_on(&remote, "t1").await, Ok(HaltedRelease::Released));
+
+        let released = task_claim(&remote, "t1").unwrap();
+        assert_eq!(released.released, Some(acted("run-9", "the fix landed")));
+        assert_eq!(released.result, before.result);
+    }
+
+    #[gpui::test]
+    async fn two_releases_never_both_write(_cx: &mut TestAppContext) {
+        let remote = Arc::new(FakeRemote::default());
+        held_halted(&remote, "t1", None);
+        // Another release lands between this read and this swap.
+        *remote.before_swap.lock() = Some(Box::new(|remote: &FakeRemote| {
+            let current = task_claim(remote, "t1").unwrap();
+            let other = TaskClaim {
+                state: None,
+                note: None,
+                run: None,
+                released: Some(acted("run-1", "released first")),
+                ..current
+            };
+            remote.put(tkey("t1"), toml::to_string(&other).unwrap());
+        }));
+
+        assert_eq!(
+            release_on(&remote, "t1").await,
+            Ok(HaltedRelease::Refused(
+                "task t1 changed on the remote before the release was written, so nothing was \
+                 written: task t1 is not halted"
+                    .to_string()
+            ))
+        );
+        assert_eq!(remote.swap_count(), 1, "the lost swap is never tried again");
+        assert_eq!(
+            task_claim(&remote, "t1").unwrap().released,
+            Some(acted("run-1", "released first")),
+            "only the first release is written"
+        );
     }
 
     #[gpui::test]
