@@ -24,7 +24,7 @@ use crate::command_tests::{Harness, Input, dispatch, harness, wait_until};
 use crate::store_tests::{project_toml, write};
 use crate::worktrees::{
     EXCLUDE_LINE, Layout, Plan, REVIEW_HEAD_FILE, Spot, WORKTREES_DIR, branch_name, common_git_dir,
-    default_or_fallback, ensure_excluded, expand_home, github_repository, plan, pull_request,
+    based_on_work_ahead_parent, default_or_fallback, ensure_excluded, expand_home, github_repository, plan, pull_request,
     remote_names, worktree_spot,
 };
 
@@ -1012,5 +1012,86 @@ async fn github_repository_finds_the_repository_by_its_remote(cx: &mut TestAppCo
         github_repository(fs, &repositories, "acme/elsewhere")
             .await
             .is_none()
+    );
+}
+
+/// The project of a parent `alpha` that has a branch and three children, planned by `plan`:
+/// `after` (an `after` edge on alpha), `stacked` (stacked on alpha) and `free` (no edge).
+fn work_ahead_tree() -> (bongos_work_model::store::WorkTree, Vec<Repository>, Layout) {
+    let temp = TempDir::new().unwrap();
+    let root = std::fs::canonicalize(temp.path()).unwrap().join("work");
+    std::mem::forget(temp);
+    let project = layout::project_dir(&root, "invoicing");
+    write(&layout::project_file(&project), &project_toml("Invoicing"));
+    leaf(
+        &layout::child_dir(&project, "alpha"),
+        "alpha",
+        Kind::PrShip,
+        |file| file.branch = Some("alpha-branch".to_string()),
+    );
+    let edge = |file: &mut TaskFile| {
+        file.after = vec![bongos_work_model::Edge {
+            task: "alpha".to_string(),
+            unblock: UnblockPoint::Merged,
+            extra: Default::default(),
+        }]
+    };
+    leaf(
+        &layout::child_dir(&project, "after"),
+        "after",
+        Kind::PrShip,
+        edge,
+    );
+    leaf(
+        &layout::child_dir(&project, "stacked"),
+        "stacked",
+        Kind::PrShip,
+        |file| {
+            file.stacked_on = Some(StackedOn {
+                task: "alpha".to_string(),
+                unblock: UnblockPoint::Implemented,
+                extra: Default::default(),
+            })
+        },
+    );
+    let tree = load(&root);
+    assert!(tree.errors.is_empty(), "{:?}", tree.errors);
+    let repositories = vec![test_repository(
+        "invoicing",
+        &root.join("repository").to_string_lossy(),
+        None,
+    )];
+    (tree, repositories, test_layout(&root.join("data")))
+}
+
+fn base_for(id: &str, work_ahead_parent: Option<&str>) -> Option<String> {
+    let (tree, repositories, layout) = work_ahead_tree();
+    let Ok(Plan::Ready(request)) = plan(&tree, id, &repositories, &layout) else {
+        panic!("expected a ready plan");
+    };
+    let request = based_on_work_ahead_parent(request, &tree, work_ahead_parent.map(String::from))
+        .expect("the parent has a branch");
+    request.new_branch_base().map(str::to_string)
+}
+
+#[test]
+fn an_after_child_worked_ahead_is_based_on_its_parents_branch() {
+    assert_eq!(
+        base_for("after", Some("alpha")),
+        Some("alpha-branch".to_string())
+    );
+}
+
+#[test]
+fn an_after_child_not_worked_ahead_keeps_the_default_branch() {
+    assert_eq!(base_for("after", None), None);
+}
+
+#[test]
+fn a_stacked_child_is_based_on_its_parents_branch_either_way() {
+    assert_eq!(base_for("stacked", None), Some("alpha-branch".to_string()));
+    assert_eq!(
+        base_for("stacked", Some("alpha")),
+        Some("alpha-branch".to_string())
     );
 }
