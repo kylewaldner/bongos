@@ -7,7 +7,7 @@
 //! with a nonce of its own and waits for the `hosted/verify` record of that nonce, ignoring a record of
 //! another one (another window's verify, or an earlier one); see `bongos_hosted::verify_job`.
 
-use bongos_forge::{CallOptions, Forge, GhForge};
+use bongos_forge::{CallOptions, Forge};
 use bongos_hosted::dispatch::VERIFY_RECORD;
 use bongos_hosted::scrub::{Scrub, for_plan};
 use bongos_hosted::set_up::{Proposal, Refusal, Report, SetUpInput, apply, propose};
@@ -77,8 +77,8 @@ pub fn read_input(repo: &ProjectRepo, settings: PlanSettings) -> Result<SetUpInp
 
 /// The text the confirmation shows: the listing of what set up writes, read from the default
 /// branch of each repository. Blocks; use it off the main thread.
-pub fn confirmation_detail(proposal: &Proposal) -> String {
-    confirmation_detail_with(proposal, &GhForge::new(), &actions_call())
+pub fn confirmation_detail(proposal: &Proposal, forge: &dyn Forge) -> String {
+    confirmation_detail_with(proposal, forge, &actions_call())
 }
 
 /// [`confirmation_detail`] over `forge`.
@@ -119,11 +119,11 @@ pub fn proposal_for(repo: &ProjectRepo, settings: PlanSettings) -> Result<Propos
 }
 
 /// Applies a confirmed proposal for real. Blocks.
-pub fn apply_confirmed(proposal: &Proposal) -> Report {
+pub fn apply_confirmed(proposal: &Proposal, forge: &dyn Forge) -> Report {
     apply(
         proposal,
         &actions_call(),
-        &GhForge::new(),
+        forge,
         &GitWrites::for_proposal(proposal),
     )
 }
@@ -144,7 +144,12 @@ pub fn verify_times(cx: &App) -> VerifyTimes {
 /// (a pull request to merge, a landing in the queue), then dispatches the verify workflow with a
 /// new nonce and waits for its record, each for up to the time `times` gives (see
 /// [`bongos_hosted::verify_wait`]). Blocks; use it on a blocking thread.
-pub fn verify_after_set_up(proposal: &Proposal, repo: &ProjectRepo, times: &VerifyTimes) -> String {
+pub fn verify_after_set_up(
+    proposal: &Proposal,
+    repo: &ProjectRepo,
+    times: &VerifyTimes,
+    forge: &dyn Forge,
+) -> String {
     let key = RecordKey::Hosted(VERIFY_RECORD.to_string());
     let mut read = || {
         let fresh = smol::block_on(repo.read_fresh(std::slice::from_ref(&key)))
@@ -152,7 +157,7 @@ pub fn verify_after_set_up(proposal: &Proposal, repo: &ProjectRepo, times: &Veri
         Ok(fresh.get(&key).map(|record| record.body.clone()))
     };
     after_set_up(
-        &GhForge::new(),
+        forge,
         &actions_call(),
         &proposal.host,
         &proposal.files,

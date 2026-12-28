@@ -14,7 +14,7 @@ use settings::{Settings as _, SettingsStore};
 use workspace::notifications::NotificationId;
 use workspace::{Toast, Workspace};
 
-use crate::repo_source::RepoSource;
+use crate::seam::Seam;
 use crate::source::{Command, produce_with_view};
 
 /// The actions, in the `github` namespace.
@@ -153,13 +153,15 @@ fn run_for(
 ) {
     let project_id = repo.location().id.clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let (buffer, view) = cx
             .background_spawn(async move {
                 let now = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
                     .map_or(0, |elapsed| elapsed.as_secs());
-                produce_with_view(command, &RepoSource::new(repo, settings), now)
+                let source = (seam.source)(repo, settings, seam.forge.clone());
+                produce_with_view(command, &*source, now)
             })
             .await;
         workspace
@@ -192,10 +194,12 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
     };
     let repo = project.repo().clone();
     let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let for_proposal = repo.clone();
+        let reader = seam.proposal.clone();
         let proposal = cx
-            .background_spawn(async move { crate::set_up::proposal_for(&for_proposal, settings) })
+            .background_spawn(async move { reader(&for_proposal, settings) })
             .await;
         let proposal = match proposal {
             Ok(proposal) => proposal,
@@ -220,8 +224,9 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
             }
         };
         let for_detail = proposal.clone();
+        let forge = seam.forge.clone();
         let detail = cx
-            .background_spawn(async move { crate::set_up::confirmation_detail(&for_detail) })
+            .background_spawn(async move { crate::set_up::confirmation_detail(&for_detail, &*forge) })
             .await;
         let answer = workspace.update_in(cx, |_, window, cx| {
             window.prompt(
@@ -237,10 +242,11 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
             return;
         }
         let for_apply = proposal.clone();
+        let forge = seam.forge.clone();
         let text = cx
             .background_spawn(async move {
                 crate::set_up::report_text(
-                    &crate::set_up::apply_confirmed(&for_apply),
+                    &crate::set_up::apply_confirmed(&for_apply, &*forge),
                     &crate::set_up::scrub_for(&for_apply),
                 )
             })
@@ -261,9 +267,11 @@ fn set_up(workspace: &mut Workspace, window: &mut Window, cx: &mut Context<Works
         let times = cx
             .update(|_, cx| crate::set_up::verify_times(cx))
             .unwrap_or_default();
-        let text =
-            smol::unblock(move || crate::set_up::verify_after_set_up(&proposal, &repo, &times))
-                .await;
+        let forge = seam.forge.clone();
+        let text = smol::unblock(move || {
+            crate::set_up::verify_after_set_up(&proposal, &repo, &times, &*forge)
+        })
+        .await;
         workspace
             .update_in(cx, |workspace, window, cx| {
                 open_text_buffer(
@@ -507,6 +515,7 @@ pub fn cancel_run_for(
     cx: &mut Context<Workspace>,
 ) {
     let settings = bongos_lanes::github_host::plan_settings(cx);
+    let seam = Seam::current(cx);
     cx.spawn_in(window, async move |workspace, cx| {
         let open = |text: String, cx: &mut gpui::AsyncWindowContext| {
             workspace
@@ -522,8 +531,9 @@ pub fn cancel_run_for(
                 .ok();
         };
         let for_live = repo.clone();
+        let for_seam = seam.clone();
         let read = cx
-            .background_spawn(async move { crate::cancel::read_live(&for_live, settings) })
+            .background_spawn(async move { crate::cancel::read_live(&for_live, settings, &for_seam) })
             .await;
         let read = match read {
             Ok(read) => read,
@@ -563,8 +573,9 @@ pub fn cancel_run_for(
             }
         };
         let for_target = repo.clone();
+        let read_target = seam.target.clone();
         let target = cx
-            .background_spawn(async move { crate::cancel::read_target(&for_target, &read, &run) })
+            .background_spawn(async move { read_target(&for_target, &read, &run) })
             .await;
         let target = match target {
             Ok(target) => target,
@@ -636,10 +647,11 @@ pub fn cancel_run_for(
         if answer.await != Ok(0) {
             return;
         }
+        let forge = seam.forge.clone();
         let line = cx
             .background_spawn(async move {
                 crate::cancel::cancel_through_forge(
-                    &bongos_forge::GhForge::new(),
+                    &*forge,
                     &target.call,
                     &target.host,
                     target.run_id,
