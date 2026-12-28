@@ -17,6 +17,8 @@ mod go;
 mod help;
 mod notes;
 #[cfg(test)]
+mod notes_tests;
+#[cfg(test)]
 mod parity_tests;
 mod view;
 mod window;
@@ -57,6 +59,7 @@ impl MenuSpec {
     }
 
     /// A menu with no entries; `build` drops it.
+    #[cfg(test)]
     pub fn empty(name: &'static str) -> Self {
         Self::new(name, Vec::new())
     }
