@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::stamp::StampDiff;
 use crate::table::Pin;
-use crate::work_ahead::WorkAheadReason;
+use crate::work_ahead::{WorkAheadReason, WorkAheadRecord, WorkAheadState};
 
 /// A lane instance such as `build-2`. Indexes are 1-based.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -895,6 +895,39 @@ pub struct Progress {
     /// existed has none.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fans: Vec<FanProgress>,
+    /// Set while the lane works a leaf ahead of its parent: what the Lanes view marks it with. A
+    /// record written before it existed has none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub work_ahead: Option<WorkAheadMark>,
+}
+
+/// What a hosted lane publishes of the leaf it works ahead of its parent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkAheadMark {
+    /// The parent task the leaf is worked ahead of.
+    pub parent: TaskId,
+    /// The dependency edge worked ahead of, as the graph names it.
+    pub edge: String,
+    pub state: WorkAheadState,
+    /// The last parent commit the leaf's branch was seen to hold.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merged_tip: Option<String>,
+    /// Whether a merge of the parent's newest commit has started and not finished.
+    #[serde(default)]
+    pub merge_pending: bool,
+}
+
+impl WorkAheadMark {
+    /// The mark of the lane that holds `record`.
+    pub fn of(record: &WorkAheadRecord) -> Self {
+        Self {
+            parent: record.parent.clone(),
+            edge: record.edge.clone(),
+            state: record.state,
+            merged_tip: record.merged_tip.clone(),
+            merge_pending: record.pending_merge.is_some(),
+        }
+    }
 }
 
 /// One fan-out of the run placed in hosted jobs: its request and where each branch stands.

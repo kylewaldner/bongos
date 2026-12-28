@@ -613,6 +613,7 @@ fn a_merged_pull_request_unblocks_the_waiting_task_in_the_pass_that_sees_it() {
         vec!["build".to_string()],
         Default::default(),
         HostedQueues::default(),
+        false,
     );
     let records = Records::new();
 
@@ -712,6 +713,7 @@ fn a_result_on_the_remote_record_is_watched_and_its_merge_unblocks_the_waiting_t
         vec!["build".to_string()],
         Default::default(),
         HostedQueues::default(),
+        false,
     );
     let mut records = Records::new();
     records.insert(
@@ -979,6 +981,7 @@ fn links_explain(
         kinds,
         Default::default(),
         queues,
+        false,
     );
     (explain, lines)
 }
@@ -5900,4 +5903,98 @@ mod warm_setup_reaches_the_plan {
         assert!(!warm.contains(WARM_INSTALL_STEP), "{warm}");
         assert!(!warm.contains("Warm install"), "{warm}");
     }
+}
+
+/// The project of a leaf `c` that waits on its sibling `a`, which is in review with a branch, and
+/// a table that turns pipelining on; with its graph and lane table loaded as the pass loads them.
+fn work_ahead_project() -> crate::read_modes::Loaded {
+    use bongos_lanes_model::{EdgeKind, PickEdge, PickGraph, PickTask};
+    let mut parent = PickTask::leaf("a");
+    parent.state = TaskState::Review;
+    parent.branch = true;
+    let mut child = crate::dispatcher_tests::leaf("c");
+    child.edges.push(PickEdge {
+        kind: EdgeKind::After,
+        target: TaskId::new("a"),
+        unblock: "merged".to_string(),
+        reached: false,
+        progress: "in-progress; needs merged".to_string(),
+    });
+    let graph = PickGraph::new(
+        vec![TaskId::new("T")],
+        vec![PickTask::group("T", &["a", "c"]), parent, child],
+    );
+    let table = bongos_lanes_model::parse(
+        "schema = 1\n[[kind]]\nname = \"build\"\ncount = 1\n[pipeline]\nenabled = true\n",
+    )
+    .unwrap();
+    crate::read_modes::Loaded {
+        graph,
+        table,
+        options: Default::default(),
+    }
+}
+
+fn work_ahead_explain(
+    pipelining: bool,
+) -> impl Fn(&Records) -> BTreeMap<String, Vec<bongos_hosted_model::dispatch::WorkItem>> {
+    hosted_explain(
+        work_ahead_project(),
+        tree(Vec::new()),
+        Arc::new(std::sync::Mutex::new(Vec::new())),
+        LanesState::default(),
+        vec!["build".to_string()],
+        Default::default(),
+        HostedQueues::default(),
+        pipelining,
+    )
+}
+
+// A leaf that waits on a sibling in review is ready for its kind once pipelining is on, as a job
+// of the kind would take it; a record another engine holds for it takes it out of the plan.
+#[test]
+fn the_pass_counts_a_work_ahead_child_as_ready_for_its_kind() {
+    let records = Records::new();
+    assert!(
+        work_ahead_explain(false)(&records)["build"].is_empty(),
+        "with pipelining off the child waits"
+    );
+
+    let items = work_ahead_explain(true)(&records);
+    assert_eq!(items["build"].len(), 1, "the child is ready: {items:?}");
+
+    let held = crate::remote_claims::WorkAheadClaim {
+        parent: TaskId::new("a"),
+        edge: "after".to_string(),
+        engine: Some(EngineId::new("hosted-build-2").unwrap()),
+        lane: Some(bongos_lanes_model::LaneId::new("build", 1)),
+        runs_on: None,
+        run: None,
+    };
+    let mut records = Records::new();
+    records.insert(
+        RecordKey::WorkAhead("c".to_string()),
+        Stored {
+            version: "v1".into(),
+            body: toml::to_string(&held).unwrap(),
+        },
+    );
+    assert!(
+        work_ahead_explain(true)(&records)["build"].is_empty(),
+        "another engine's lane works the child ahead"
+    );
+
+    let free = held.released();
+    records.insert(
+        RecordKey::WorkAhead("c".to_string()),
+        Stored {
+            version: "v2".into(),
+            body: toml::to_string(&free).unwrap(),
+        },
+    );
+    assert_eq!(
+        work_ahead_explain(true)(&records)["build"].len(),
+        1,
+        "a released record leaves the child ready"
+    );
 }

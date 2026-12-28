@@ -2644,6 +2644,31 @@ fn giving_back_a_dead_work_ahead_lane_leaves_the_top_level_tasks_record_untouche
 }
 
 #[test]
+fn a_dead_jobs_work_ahead_record_with_its_lane_ref_gone_is_released_by_one_rewrite() {
+    let top = claim("desk", None, None);
+    let read = Read::default()
+        .put(task("t1"), &top)
+        .put(work_ahead("c1"), &ahead_claim(ENGINE, "6502"))
+        .0;
+    let mut fake = Fake::new(&read);
+    let pass = Pass::new(true);
+    pass.forge
+        .push_run_view(Ok(run(6502, "completed", Some("failure"))));
+
+    let report = pass.run(&mut fake, &read);
+
+    assert!(fake.cedes.is_empty(), "no lane ref to delete: {report:?}");
+    assert_eq!(fake.writes(), ["rewrite workahead/c1"], "{:?}", fake.log);
+    let released = fake.body(&work_ahead("c1")).unwrap();
+    for gone in ["engine", "lane", "runs_on", "run"] {
+        assert!(!released.contains_key(gone), "{gone} kept: {released:?}");
+    }
+    assert_eq!(released["parent"].as_str(), Some("t1"));
+    assert_eq!(fake.records[&task("t1")], read[&task("t1")], "untouched");
+    assert_eq!(report.gave_back.len(), 1, "{report:?}");
+}
+
+#[test]
 fn a_give_back_of_the_top_level_tasks_claim_touches_no_work_ahead_record() {
     let other = "hosted-build-2";
     let other_lane = lane_of(other);

@@ -17,7 +17,9 @@
 //! (`workahead/<leaf>`), not by a task record. Once that job's run completed, one cede rewrites
 //! the record with no `lane`, `run` or `engine` and deletes the job's lane ref, each at the
 //! version read; no task record is touched, so the top-level task's record and owner stay as
-//! they are. A give-back of a task claim touches no `workahead/` record.
+//! they are. When the dead job's lane ref is gone already, the record alone is rewritten the
+//! same way (a plain swap, with no cede). A give-back of a task claim touches no `workahead/`
+//! record.
 //!
 //! A claim held by a PC's engine is never touched. The note's class is `Cancelled` when a
 //! `hosted/cancel-<run id>` record exists, `JobTimeLimit` when the run's conclusion is
@@ -732,8 +734,9 @@ struct AheadPass<'a> {
 /// says completed (at its attempt or a later one) is rewritten with no lane, run or engine, and
 /// the job's lane ref (naming the leaf as worked ahead) is deleted, each at the version read,
 /// in one cede. No task record is read or written, so the top-level task's record and owner are
-/// untouched. A live run leaves the record; a record with no run, an unknown run, or a lane ref
-/// that is gone or names something else is left (and noted) for a person. Answers whether the
+/// untouched. A live run leaves the record; a record with no run or an unknown run is left (and
+/// noted) for a person; a dead job's lane ref that is gone or names something else leaves only
+/// the record to rewrite, which one swap does. Answers whether the
 /// remote refused or could not be reached, which ends the step.
 fn give_back_work_ahead(
     seams: &mut dyn HealthSeams,
@@ -803,19 +806,11 @@ fn give_back_work_ahead(
                     str_field(&table, "task") == Some(claim.task) && works_ahead(&table)
                 })
         };
-        let Some(lane) = input
+        let lane = input
             .records
             .get(&key)
             .or_else(|| lanes.get(&key))
-            .filter(|stored| names_leaf(stored))
-        else {
-            pass.held_runs.insert(run.run_id.clone());
-            report.notes.push(format!(
-                "health: the work-ahead record of {} is held by {} whose lane ref no longer works it: left for a person",
-                claim.task, claim.engine
-            ));
-            continue;
-        };
+            .filter(|stored| names_leaf(stored));
         let line = format!(
             "work-ahead record of {} of {} (run {} attempt {})",
             claim.task, claim.engine, run.run_id, run.attempt
@@ -834,9 +829,37 @@ fn give_back_work_ahead(
             ));
             continue;
         };
+        let record_key = RecordKey::WorkAhead(claim.task.to_string());
+        let Some(lane) = lane else {
+            // The dead job's lane ref is gone already (or names something else): no lane is left
+            // to delete, so the record alone is rewritten, at the version read. Any engine may
+            // write a work-ahead record; only a lane ref of another engine needs the cede.
+            match seams.rewrite(&record_key, claim.version, &body) {
+                Ok(()) => {
+                    report.gave_back.push(line);
+                    if let Ok(id) = run.run_id.parse::<u64>() {
+                        report.keep_firings.remove(&id);
+                    }
+                }
+                Err(WriteError::Lost(error)) => {
+                    pass.held_runs.insert(run.run_id.clone());
+                    report.notes.push(format!(
+                        "health: the work-ahead record of {} changed since it was read ({error}): left for the next pass",
+                        claim.task
+                    ));
+                }
+                Err(WriteError::Remote(error)) => {
+                    report.notes.push(format!(
+                        "health: the shared state refused or could not be reached ({error}); every claim still held stays"
+                    ));
+                    return true;
+                }
+            }
+            continue;
+        };
         let writes = vec![
             CedeWrite {
-                key: RecordKey::WorkAhead(claim.task.to_string()),
+                key: record_key,
                 expected: claim.version.to_string(),
                 body: Some(body),
             },

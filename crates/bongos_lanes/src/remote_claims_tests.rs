@@ -4985,6 +4985,50 @@ async fn an_old_engines_work_ahead_record_is_not_taken_without_the_age_rule(
 }
 
 #[gpui::test]
+async fn a_task_claim_passes_over_a_leaf_whose_work_ahead_record_another_lane_holds(
+    _cx: &mut TestAppContext,
+) {
+    let remote = Arc::new(FakeRemote::default());
+    // Another engine's lane holds the work-ahead record of c1; no listing has shown it here.
+    let won = claim_ahead_on(&remote, &ahead_request(other_engine(), 1, "c1")).await;
+    assert!(matches!(won, ClaimOutcome::Claimed { .. }), "{won:?}");
+    let swaps = remote.swap_count();
+
+    let outcome = claim_on(&remote, &request_of(&engine(), 1, &["c1"])).await;
+
+    let ClaimOutcome::Idle { skipped, .. } = &outcome else {
+        panic!("the leaf is worked ahead elsewhere: {outcome:?}");
+    };
+    assert_eq!(
+        skipped[0].skip,
+        Skip::Owned {
+            engine: Some(other_engine()),
+            lane: build(1)
+        }
+    );
+    assert_eq!(remote.swap_count(), swaps, "nothing is written");
+    assert_eq!(remote.body(&tkey("c1")), None);
+    assert_eq!(lane_claim(&remote, &engine(), &build(1)), None);
+
+    // A free record (released) does not stop the claim.
+    release_work_ahead(
+        remote.as_ref(),
+        &other_engine(),
+        &build(1),
+        &task("c1"),
+        policy(),
+        &InstantWaiter::default(),
+    )
+    .await
+    .unwrap();
+    let outcome = claim_on(&remote, &request_of(&engine(), 1, &["c1"])).await;
+    assert!(
+        matches!(outcome, ClaimOutcome::Claimed { .. }),
+        "{outcome:?}"
+    );
+}
+
+#[gpui::test]
 async fn a_failed_work_ahead_swap_claims_nothing_and_leaves_the_store(_cx: &mut TestAppContext) {
     let remote = Arc::new(FakeRemote::default());
     // A free record from an earlier job, so the swap would take it over.
