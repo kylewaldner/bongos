@@ -122,6 +122,23 @@ pub trait MachineRecordSource: Send + Sync + 'static {
     fn forget(&self, project_id: &str) -> Result<()>;
 }
 
+/// Deletes `paths` one by one, in order. A file already gone is fine; any other failure is
+/// returned at once and leaves the files after it, so a rerun deletes the rest.
+pub fn remove_files(paths: &[PathBuf]) -> Result<()> {
+    for path in paths {
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(
+                    anyhow::Error::new(error).context(format!("cannot delete {}", path.display()))
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
 pub struct MachineRecordSources {
     sources: Mutex<Vec<Arc<dyn MachineRecordSource>>>,
 }
@@ -149,5 +166,33 @@ impl MachineRecordSources {
             .iter()
             .flat_map(|source| source.count(project_id))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod remove_files_tests {
+    use super::remove_files;
+
+    #[test]
+    fn failure_stops_and_rerun_deletes_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = dir.path().join("first");
+        let missing = dir.path().join("missing");
+        let blocked = dir.path().join("blocked");
+        let last = dir.path().join("last");
+        std::fs::write(&first, "a").unwrap();
+        std::fs::write(&last, "b").unwrap();
+        std::fs::create_dir(&blocked).unwrap();
+        std::fs::write(blocked.join("inner"), "c").unwrap();
+
+        let paths = vec![first.clone(), missing, blocked.clone(), last.clone()];
+        let error = remove_files(&paths).unwrap_err();
+        assert!(error.to_string().contains("cannot delete"));
+        assert!(!first.exists());
+        assert!(last.exists());
+
+        std::fs::remove_dir_all(&blocked).unwrap();
+        remove_files(&paths).unwrap();
+        assert!(!last.exists());
     }
 }

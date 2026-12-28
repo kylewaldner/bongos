@@ -181,7 +181,7 @@ pub use record_checks::{
 };
 pub use registries::{
     ActivitySource, ActivitySources, MachineRecordSource, MachineRecordSources, StateExporter,
-    StateExporters,
+    StateExporters, remove_files,
 };
 pub use remove::{
     LostItem, LostKind, Part, PartAction, PartKind, Refusal, RemovalInProgress, RemovePlan,
