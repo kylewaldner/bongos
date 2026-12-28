@@ -32,10 +32,12 @@ mod move_commands;
 mod oneoffs;
 mod open;
 mod panel;
+mod project_lookups;
 mod projects;
 mod rebase;
 pub mod recent_records;
 mod registry;
+mod remove_commands;
 mod repositories;
 mod restore_commands;
 mod status;
@@ -108,6 +110,7 @@ pub use overview::{
 pub use panel::{
     TaskAtPointProvider, WorkPanel, init_surface, set_task_at_point_provider, task_at_point,
 };
+pub use project_lookups::{TaskOfProject, folders_of_project, task_of_project};
 pub use project_repos::{
     LandingVerdict, LandingWatch, OpenProjectRepos, abandon_proposal, approve_and_watch,
     approve_proposal, project_repo_of, watch_landings,
@@ -245,6 +248,8 @@ mod rebase_tests;
 mod ref_watch_tests;
 #[cfg(test)]
 mod registry_tests;
+#[cfg(test)]
+mod remove_command_tests;
 #[cfg(test)]
 mod repository_tests;
 #[cfg(test)]
