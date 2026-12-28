@@ -92,7 +92,7 @@ pub fn release_task(
 }
 
 /// The actor of the person at the keyboard of `window`, as `github: switch` takes its author.
-fn actor_at_keyboard(window: &Window, cx: &App) -> Actor {
+pub(crate) fn actor_at_keyboard(window: &Window, cx: &App) -> Actor {
     let author = bongos_work_model::commands::Context::at_keyboard(
         bongos_work_model::PersonAtKeyboard::from_action(window, cx),
     )
@@ -115,7 +115,7 @@ pub fn confirmation_detail(view: &HeldView, task: &str) -> String {
     lines.join("\n")
 }
 
-fn with_newline(text: String) -> String {
+pub(crate) fn with_newline(text: String) -> String {
     if text.ends_with('\n') {
         text
     } else {
@@ -131,21 +131,22 @@ pub(crate) struct LastReasonAsk(pub Option<smol::channel::Sender<String>>);
 impl gpui::Global for LastReasonAsk {}
 
 /// Asks for a one-line reason; the receiver gets the trimmed line, or nothing on Escape.
-fn ask_reason(
+pub(crate) fn ask_reason(
     workspace: &mut Workspace,
     window: &mut Window,
     cx: &mut Context<Workspace>,
+    title: &str,
 ) -> smol::channel::Receiver<String> {
     let (tx, rx) = smol::channel::bounded(1);
     #[cfg(test)]
     {
-        let _ = (workspace, window);
+        let _ = (workspace, window, title);
         cx.set_global(LastReasonAsk(Some(tx)));
     }
     #[cfg(not(test))]
     bongos_work::ask(
         workspace,
-        REASON_TITLE,
+        title,
         "",
         true,
         Box::new(move |text, _, _, _| {
@@ -229,7 +230,7 @@ pub fn release_for(
         }
         let asked = workspace.update_in(cx, |workspace, window, cx| {
             (
-                ask_reason(workspace, window, cx),
+                ask_reason(workspace, window, cx, REASON_TITLE),
                 actor_at_keyboard(window, cx),
             )
         });

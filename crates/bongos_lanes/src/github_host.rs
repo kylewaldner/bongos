@@ -2813,6 +2813,26 @@ fn evidence_read(repo: ProjectRepo, payload: Value, cx: &mut App) -> Task<Result
     })
 }
 
+/// Reads the evidence record of `run` fresh from the remote, from a window: its text, or `None`
+/// when none is recorded. Refused under local authority.
+pub fn evidence_from_window(
+    repo: ProjectRepo,
+    run: String,
+    cx: &mut App,
+) -> Task<Result<Option<String>>> {
+    let answer = evidence_read(repo, json!({ "run": run }), cx);
+    cx.spawn(async move |_| {
+        let value = answer.await?;
+        let message = value["message"].as_str().unwrap_or_default();
+        let parsed: Value =
+            serde_json::from_str(message).context("the evidence answer did not parse")?;
+        Ok(parsed["found"]
+            .as_bool()
+            .unwrap_or(false)
+            .then(|| parsed["record"].as_str().unwrap_or_default().to_string()))
+    })
+}
+
 /// Deletes `hosted/pause` at the version read and writes `hosted/pause-cleared` (the pause and
 /// `acted`, who cleared it) at the version read, in one swap: the answer's text, or why nothing
 /// was written. No pause is a no-op that says so.
@@ -6369,13 +6389,25 @@ async fn read_held_evidence(
 
 /// The name of the fix queue the hosted settings of `repo` name, when they name one.
 async fn fix_queue_of(repo: &ProjectRepo) -> Result<Option<String>> {
+    Ok(hosted_settings_of(repo).await?.self_healing.queue)
+}
+
+/// The hosted settings of `repo` at its shown commit; the defaults when the file is missing or
+/// does not parse.
+async fn hosted_settings_of(repo: &ProjectRepo) -> Result<HostedSettings> {
     let commit = repo.shown_commit().await?.0;
     let hosted_path = format!("{DEFINITIONS_DIR}/{HOSTED_FILE}");
-    let settings = file_at(repo, &commit, &hosted_path)
+    Ok(file_at(repo, &commit, &hosted_path)
         .await?
         .and_then(|text| HostedSettings::parse(&text).ok())
-        .unwrap_or_default();
-    Ok(settings.self_healing.queue)
+        .unwrap_or_default())
+}
+
+/// `timing.max_pause_minutes` of the hosted settings of `repo`: how old a pause may get before
+/// the status calls it past the limit. Reads blocking git, so a window command runs it with
+/// `background_spawn`.
+pub async fn max_pause_minutes(repo: &ProjectRepo) -> Result<u32> {
+    Ok(hosted_settings_of(repo).await?.timing.max_pause_minutes)
 }
 
 /// The held tasks and the pause of `repo`, from one fresh read of the shared state (never the
