@@ -161,7 +161,7 @@ counter_diff() { pixel_diff "$1" "$2" 60x24+860+94; }
 crop_diff() {
   local a=$1 b=$2 w=$3 h=$4 total=0 n geometry
   for geometry in "${w}x$((h - 470))+0+0" "$((w - 520))x440+0+$((h - 470))" "${w}x30+0+$((h - 30))"; do
-    n=$(pixel_diff "$a" "$b" "$geometry")
+    n=$(pixel_diff "$a" "$b" "$geometry") || exit 1
     total=$((total + n))
   done
   echo "$total"
@@ -236,12 +236,12 @@ say "smoke: F9 (editor::Copy) and a yank duplicated the line: the row after the 
 step "Remove the agent UI: M-x lists no agent command"
 palette_frame agent-palette-nonsense "qqzzxxqq"
 palette_frame agent-palette-control "task f"
-control=$(counter_diff agent-palette-control agent-palette-nonsense)
+control=$(counter_diff agent-palette-control agent-palette-nonsense) || fail "comparing the palette control frames failed"
 [ "$control" -gt 0 ] || fail "palette control: the counter of \"task f\" looks like the counter of a nonsense filter; the comparison cannot tell rows from none"
 for word in "agent: new thread" "agent: toggle focus" "assistant: inline assist" "agent: open settings"; do
   name=agent-palette-${word//[^a-z]/-}
   palette_frame "$name" "$word"
-  diff=$(counter_diff "$name" agent-palette-nonsense)
+  diff=$(counter_diff "$name" agent-palette-nonsense) || fail "comparing the palette frame for \"$word\" failed"
   say "smoke: palette filter \"$word\": $diff counter pixels differ from a nonsense filter (control $control)"
   [ "$diff" -eq 0 ] || fail "palette filter \"$word\" lists rows: its counter differs from a nonsense filter by $diff pixels (control $control)"
 done
@@ -272,13 +272,13 @@ palette_frame agent-clean-palette-1600 "task f"
 quit_app
 cp "$BONGOS_ROOT/script/bongos/fixtures/hello/Main.kt" "$PROJ/Main.kt"
 for width in 800 1600; do
-  d=$(crop_diff "agent-old-$width" "agent-clean-$width" "$width" "$OLD_H")
+  d=$(crop_diff "agent-old-$width" "agent-clean-$width" "$width" "$OLD_H") || fail "comparing the old and clean profile frames at $width wide failed"
   say "smoke: window $width wide: $d pixels differ between the old profile and a clean profile"
   [ "$d" -eq 0 ] || fail "at $width wide the old profile draws differently from a clean profile ($d pixels): an agent panel, button or sidebar is drawn"
 done
 # Positive control: the crops see something drawn in the window (the palette, open in the area the crops
 # cover), so a 0 above is a match and not a comparison that cannot see.
-d=$(crop_diff agent-clean-1600 agent-clean-palette-1600 1600 "$OLD_H")
+d=$(crop_diff agent-clean-1600 agent-clean-palette-1600 1600 "$OLD_H") || fail "comparing the clean frame and the palette frame failed"
 say "smoke: crop control: $d pixels differ between the clean window and the clean window with the palette open"
 [ "$d" -gt 0 ] || fail "crop control: an open palette changes no pixel of the compared crops; the comparison cannot see a drawn panel"
 
@@ -394,11 +394,11 @@ act keys alt+x
 act type_text "git: generate commit message"
 act keys Return
 poll 30 "the chat request of the commit message" file_has "$OLLAMA_LOG" '^POST /api/chat .*"model":"fake-chat"'
-grep -q 'greet the user' "$OLLAMA_LOG" || fail "the chat request of the commit message does not carry the staged change"
+grep -qE '^POST /api/chat .*greet the user' "$OLLAMA_LOG" || fail "the chat request of the commit message does not carry the staged change"
 wait_for_settled
 capture agent-commit-after
-changed=$(pixel_diff agent-commit-before agent-commit-after "$(identify -format '%wx%h+0+0' "$RUN/agent-commit-before.png")")
-say "smoke: the commit message box changed: $changed pixels differ before and after generating"
+changed=$(pixel_diff agent-commit-before agent-commit-after "$(identify -format '%wx%h+0+0' "$RUN/agent-commit-before.png")") || fail "comparing the commit message frames failed"
+say "smoke: the window changed: $changed pixels differ before and after generating a commit message (the request log above shows the request)"
 [ "$changed" -gt 0 ] || fail "generating a commit message changed no pixel of the window"
 # The edit prediction: typing in the editor makes the app ask the fake for a completion.
 xdo mousemove 400 199 click 1
