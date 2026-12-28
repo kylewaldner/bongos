@@ -52,8 +52,8 @@ use std::sync::{Arc, RwLock};
 use ::settings::{Settings as _, SettingsStore};
 use bongos_project_profile_model::validate::Rules;
 use bongos_project_repo::{
-    ApprovalHooks, DefinitionFolders, LandingChecks, OVERRIDABLE_PROJECT_KEYS,
-    ProjectRepositorySettings,
+    ApprovalHooks, CheckSettings, DefinitionFolders, DefinitionRuleSet, LandingChecks,
+    OVERRIDABLE_PROJECT_KEYS, ProjectRepositorySettings,
 };
 use gpui::{App, Global};
 
@@ -108,6 +108,52 @@ pub fn init(cx: &mut App) {
     command_line::init(cx);
 }
 
+/// The setting that turns project profiles, and with them the `profiles` folder, on.
+const ENABLED_KEY: &str = "project_profile.enabled";
+
+/// The validation rules `settings` give: the built-in ones, with the secret patterns of
+/// `project_repository.secret_patterns` and the name patterns of
+/// `project_profile.secret_name_patterns` when `settings` list them.
+fn rules_from(settings: &CheckSettings) -> Rules {
+    let mut rules = Rules::with_defaults(
+        OVERRIDABLE_PROJECT_KEYS
+            .iter()
+            .map(|key| key.to_string())
+            .collect(),
+    );
+    let list = |key: &str| -> Option<Vec<String>> {
+        Some(
+            settings
+                .value_at(key)?
+                .as_array()?
+                .iter()
+                .filter_map(|pattern| pattern.as_str().map(str::to_string))
+                .collect(),
+        )
+    };
+    if let Some(patterns) = list("project_repository.secret_patterns") {
+        rules.secret_patterns = patterns;
+    }
+    if let Some(patterns) = list("project_profile.secret_name_patterns") {
+        rules.secret_name_patterns = patterns;
+    }
+    rules
+}
+
+/// Adds the `profiles` folder, the name of the `project-profile` check and that check over the
+/// files of a tree (its errors only, with no master; the protected locations of this machine are
+/// not judged) to `set` while `project_profile.enabled` is on in `settings`.
+pub fn contribute(set: &mut DefinitionRuleSet, settings: &CheckSettings) {
+    if settings.bool_at(ENABLED_KEY, false) {
+        set.add_check_name(landing::CHECK_NAME);
+        let rules = rules_from(settings);
+        set.add_tree_check(landing::CHECK_NAME, move |files, _| {
+            landing::tree_problems(files, &rules)
+        });
+        set.add_folder(definition_files::PROFILES_FOLDER, validate_profiles_folder);
+    }
+}
+
 /// Whether the folder, the landing check, the approval hook and the exporter are registered.
 pub fn is_registered(cx: &App) -> bool {
     cx.try_global::<Registration>()
@@ -143,11 +189,12 @@ fn sync(cx: &mut App) {
         return;
     }
     cx.global_mut::<Registration>().registered = true;
-    DefinitionFolders::register(
-        definition_files::PROFILES_FOLDER,
-        validate_profiles_folder,
-        cx,
+    let mut rules = DefinitionRuleSet::new();
+    contribute(
+        &mut rules,
+        &CheckSettings::empty().with(ENABLED_KEY, settings.enabled.into()),
     );
+    DefinitionFolders::register_all(&rules, cx);
     LandingChecks::register(Arc::new(ProfileLandingCheck::new(shared)), cx);
     ApprovalHooks::register(Arc::new(ProfileApprovalHook), cx);
     ProfileExporter::register();

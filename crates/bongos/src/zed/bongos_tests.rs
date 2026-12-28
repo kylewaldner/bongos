@@ -990,7 +990,7 @@ const PROMPTS_ACTIONS: [(&str, &str); 13] = [
 ];
 
 /// The `minibuffer` commands, with the palette text of each.
-const MINIBUFFER_ACTIONS: [(&str, &str); 14] = [
+const MINIBUFFER_ACTIONS: [(&str, &str); 15] = [
     ("minibuffer::Cancel", "minibuffer: cancel"),
     ("minibuffer::Confirm", "minibuffer: confirm"),
     ("minibuffer::ConfirmInput", "minibuffer: confirm input"),
@@ -1005,6 +1005,7 @@ const MINIBUFFER_ACTIONS: [(&str, &str); 14] = [
     ("minibuffer::HistoryPrev", "minibuffer: history prev"),
     ("minibuffer::HistoryNext", "minibuffer: history next"),
     ("minibuffer::Actions", "minibuffer: actions"),
+    ("minibuffer::ToggleMark", "minibuffer: toggle mark"),
     ("minibuffer::Open", "minibuffer: open"),
     ("minibuffer::Focus", "minibuffer: focus"),
     ("minibuffer::ShowMessages", "minibuffer: show messages"),

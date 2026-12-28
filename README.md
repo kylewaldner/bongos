@@ -229,6 +229,64 @@ The command `shell environment: show` opens a read-only buffer with the shell in
 setting, the status (waiting, ready, off or failed), the extra folders (one that is missing is marked)
 and every folder of `PATH`, one per line. It has no key binding in any keymap.
 
+## Terminal
+
+A terminal is a buffer in the center, like a file. `terminal: open` starts a shell in the primary
+repository of the focused task's project (else the first project folder of the window); the others
+choose the folder:
+
+| Command | Keys (Emacs) | Starts the shell in |
+| --- | --- | --- |
+| `terminal: open` | `C-c t t` | the project's primary repository |
+| `terminal: open in worktree` | `C-c t w` | the focused task's worktree |
+| `terminal: open in directory` | `C-c t d` | a folder read in the minibuffer |
+| `terminal: open at home` | `C-c t ~` | the home directory (the buffer belongs to no project) |
+
+With shell integration on, bongos keeps the commands a terminal ran and their output in memory, and
+three sets of commands read them. Each works on the focused terminal, else the terminal focused most
+recently (even if its pane is closed), else the first terminal of the active pane:
+
+- `terminal: output to kill ring stdout`, `... stderr`, `... both` (`C-c t o`, `C-c t e`, `C-c t b`)
+  push the last command's output onto the kill ring; yank it with `C-y`.
+- `terminal: output to scratch stdout`, `... stderr`, `... both` (`C-c t O`, `C-c t E`, `C-c t B`)
+  put it in a new scratch buffer.
+- `terminal: history` (`C-c t h`) lists the commands, newest first. Pick one or more (`M-m` marks),
+  then a stream, then a destination: a new scratch buffer, an open scratch buffer or the kill ring.
+- `terminal: clear captured output` (`C-c t k`) forgets every captured command of the terminal.
+
+Under Vim the same keys are `space t t` and so on; under VS Code they are `ctrl-k b t t` (`cmd-k b`
+on macOS); see `docs/keybindings.md`. The terminal's own keys are unchanged: `C-c` inside a terminal
+goes to the shell, and no key of the terminal context is bound to these commands. A prefix argument
+on an open command asks for the position in the minibuffer, once.
+
+Settings (`terminal` in `settings.json`):
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `shell_integration` | `true` | Start bash, zsh and fish with a script that marks each prompt, command and result. Off starts shells untouched, and the output commands then find nothing. A change applies to terminals opened afterwards. |
+| `default_position` | `"right_side_column"` | Where a new terminal opens: `bottom`, `right_side_column`, `left_side_column`, `right_side_full`, `left_side_full` or `full_screen`. |
+| `home_directory` | `null` | The folder `terminal: open at home` starts in; unset uses the main shell's `HOME`, then the process `HOME`. It is only the start folder: the shell's own `$HOME` is not set. |
+
+Supported shells are bash, zsh and fish. The stream commands differ by shell:
+
+- bash 4.1 or newer keeps standard error apart, so `stdout` and `stderr` give each stream alone.
+- zsh stays on the fallback: both streams arrive as one, so `stdout` and `stderr` are not offered and
+  only `both` works (the history asks for `both` when any picked command is not separable).
+- fish and bash before 4.1 are on the same fallback as zsh.
+
+Limits are fixed, not settings: 10 MiB kept per command (the first 5 MiB and the last 5 MiB, with a
+line `... output cut here, N lines omitted ...` between), 100 MiB across a terminal and 200 commands
+(the oldest go first). A full-screen program (an editor, `less`) is not captured as text. Carriage
+returns and backspaces are applied and escape sequences dropped, so a progress bar gives its last state.
+
+Privacy: captured output lives in memory only. It is never written to disk, and it is never logged, the kill ring
+entry is never saved with the session, and the scratch buffer is discardable, so no session stores
+the text. A crash loses it. Each terminal's marks need a secret that is kept out of the
+environment of the programs the shell runs, so an ordinary program cannot forge a command. In rare
+cases a child process of the shell could still get the secret (the children of fish's
+`config.fish`, or a program that reads `/proc/<pid>/environ`). Set `shell_integration` to
+`false` to capture nothing.
+
 ## Project repositories
 
 A project is a folder with four parts: `repository` (a git repository holding the definitions of
@@ -293,6 +351,54 @@ every landing on `main` again. Enforcement is always on; there is no setting for
   agent in a chat is never confined, so today every approval row carries the weaker label
   `weaker (unconfined agents can reach the key)`. The Confinement section of the Work page in
   the settings window states which case applies on this machine.
+
+## Checking a project's definitions
+
+`bongos-headless project check [<checkout>] [--json] [--machine]` checks the `definitions/` folder
+of a checkout on disk (the current folder when none is given) and prints every problem in one
+run. It reads the checkout and writes nothing to it; it runs no program node, check, hook or git
+command, and opens no network connection, so it needs no token and works offline. It makes an
+empty home and data folder of its own in `TMPDIR`, reads nothing of the person's settings or
+state, and removes the folder when it ends. The settings values are the shipped ones.
+`--user-data-dir` is not supported for this command.
+
+- **Groups.** Problems are listed in three groups. `definitions` holds what is wrong with the
+  files themselves (an unknown file or folder under `definitions/`, a task, lane table, workflow,
+  document or profile that does not parse or validate). `machine` holds what depends on this
+  machine (an MCP server that is not installed, or a workflow name that no profile layer holds).
+  `hosted-offline` holds the rules of the hosted set-up that can be checked without GitHub.
+- **Output.** The text report lists each problem as `file:line: rule: message` under its group,
+  then what was not checked, the machine checks that ran and did not run, and a last line:
+  `definitions are clean` or `N problems (definitions A, machine B, hosted offline C)`.
+- **JSON.** `--json` prints one document instead, with the keys `schema` (`"definitions-check 1"`),
+  `checkout`, `clean`, `problems` (a list of `file`, `line` (a number or null), `rule`, `message`
+  and `group`), `counts` (`definitions`, `machine`, `hosted_offline`), `machine_checks` (`ran` and
+  `not_run`, each a list of check names) and `not_checked`. The problems are in the order of the
+  text, and two runs on the same checkout print the same bytes.
+- **Exit codes.** 0: no problem. 1: at least one problem. 2: the checkout cannot be checked (it is
+  not an existing folder, its files cannot be read, `TMPDIR` is not writable) or the command line
+  is wrong.
+- **Not checked.** The report always says what it does not look at: token reach, secrets,
+  repository settings, workflow files on the host, the project repository remote,
+  change-relative landing checks, usage-dependent start rules and files outside `definitions/`.
+- **`--machine`.** Also reads some facts of this machine, read-only, from its real folders: the
+  workflow names of the profile layer, the protected locations
+  and the MCP server names in the agent CLIs' configuration files (never their credentials).
+  The checks that need settings (`mcp-exclude`, `spread-limit`, `open-projects` and the active
+  profile) stay under "not run", because no settings are read. Without `--machine` every machine
+  check is listed as not run.
+- **In the editor.** `project: check definitions` runs the same check over the open project's
+  repository and shows the report in a problems view; `project profile: validate` shows the
+  same report for the focused working copy or master.
+- **Refusing to open.** `project_check.refuse_at_start` is on by default. While it is on, a
+  project whose definitions have a problem in the `definitions` group does not open; the message
+  lists the first problems and names this command. A problem that depends on this machine, and
+  one of the hosted offline rules, never refuses. Turn the setting off to open every project as
+  always.
+- **Settings drift.** The command and the open check use the shipped settings, so they agree with
+  each other. Running a workflow for the first time and the landing checks use the person's
+  settings, so someone who has turned `github_lanes.fan_out_checks` off may see a problem here that
+  first use accepts. The check is the stricter side.
 
 ## Project view
 
@@ -2222,6 +2328,8 @@ run.
   workflow, task and branches. It has no `todo`, its `task_dir` is the branch's scratch folder,
   `passes` is empty, `cost_usd` is 0 and `graph_edits` is empty. A script that read the run's cost
   or a result that is not upstream of the fan reads less than it did inside the run.
+  `results.<node>` for a fan node holds only the fan's latest round: when a loop fans again with fewer
+  branches, the branches of the earlier, wider round are not listed.
 - **The ceiling.** The `max_minutes` of a spread branch is checked against the smaller of
   `workflows.ceilings.spread_max_minutes` (360) and `fan.job_minutes` of `github.toml`, and the
   error names whichever is smaller ("max_minutes 200 is above the ceiling 180 (fan.job_minutes)").

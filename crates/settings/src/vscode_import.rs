@@ -247,6 +247,7 @@ impl VsCodeSettings {
             triggers: None,
             hooks: None,
             project_profile: None,
+            project_check: None,
             unattended_runs: None,
             supervision: None,
             wait_graph: None,
@@ -909,6 +910,9 @@ impl VsCodeSettings {
             scrollbar: None,
             scroll_multiplier: None,
             toolbar: None,
+            shell_integration: None,
+            home_directory: None,
+            default_position: None,
         })
     }
 
@@ -937,7 +941,6 @@ impl VsCodeSettings {
             shell: self
                 .read_string(&format!("terminal.integrated.{platform}Exec"))
                 .map(|s| Shell::Program(s)),
-            working_directory: None,
             env,
             detect_venv: None,
             path_hyperlink_regexes: None,

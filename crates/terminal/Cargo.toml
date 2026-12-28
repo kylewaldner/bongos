@@ -23,6 +23,7 @@ doctest = false
 async-channel.workspace = true
 alacritty_terminal.workspace = true
 anyhow.workspace = true
+bongos_terminal_capture.workspace = true
 collections.workspace = true
 futures.workspace = true
 futures-lite.workspace = true
@@ -30,11 +31,15 @@ gpui.workspace = true
 itertools.workspace = true
 libc.workspace = true
 log.workspace = true
+paths.workspace = true
+polling.workspace = true
+rand.workspace = true
 regex.workspace = true
 release_channel.workspace = true
 schemars.workspace = true
 serde.workspace = true
 settings.workspace = true
+sha2.workspace = true
 sysinfo.workspace = true
 task.workspace = true
 theme.workspace = true
@@ -51,7 +56,9 @@ percent-encoding.workspace = true
 windows.workspace = true
 
 [dev-dependencies]
+chrono.workspace = true
 gpui = { workspace = true, features = ["test-support"] }
-rand.workspace = true
+serde_json.workspace = true
 settings = { workspace = true, features = ["test-support"] }
+tempfile.workspace = true
 util_macros.workspace = true

@@ -154,6 +154,16 @@ struct Registration {
 
 impl Global for Registration {}
 
+/// Adds the folders unattended runs own to `set`: `routing`, then `policy` while
+/// `unattended_runs.enabled` is on in `settings`.
+pub fn contribute(
+    set: &mut bongos_project_repo::DefinitionRuleSet,
+    settings: &bongos_project_repo::CheckSettings,
+) {
+    routing::contribute(set, settings);
+    policy::contribute(set, settings);
+}
+
 /// Whether `unattended_runs.enabled` is on.
 pub fn is_enabled(cx: &App) -> bool {
     UnattendedRunsSettings::try_get(cx).is_some_and(|settings| settings.enabled)

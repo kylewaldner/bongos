@@ -448,3 +448,44 @@ fn the_picker_shows_a_rectangle_and_a_text_with_equal_text() {
         [(0, "ab⏎cd", true), (2, "ab⏎cd", false)]
     );
 }
+
+fn unpersisted(text: &str) -> Entry {
+    Entry {
+        persist: false,
+        ..plain(text)
+    }
+}
+
+#[test]
+fn a_non_persisted_entry_is_left_out_of_to_json() {
+    let mut ring = Ring::default();
+    ring.push(plain("kept"));
+    ring.push(unpersisted("captured output"));
+    let json = ring.to_json();
+    assert!(!json.contains("captured output"));
+    let back = Ring::from_json(&json);
+    assert_eq!(back.len(), 1);
+    assert!(back.newest().is_some_and(|entry| entry.persist));
+}
+
+#[test]
+fn joining_keeps_persist_only_when_both_persist() {
+    for (a, b) in [(true, true), (true, false), (false, true), (false, false)] {
+        for side in [JoinSide::Append, JoinSide::Prepend] {
+            let mut ring = Ring::default();
+            ring.push(Entry {
+                persist: a,
+                ..plain("a")
+            });
+            ring.join_newest(
+                Entry {
+                    persist: b,
+                    ..plain("b")
+                },
+                side,
+            );
+            assert_eq!(ring.newest().unwrap().persist, a && b);
+            assert_eq!(ring.to_json().contains('a'), a && b);
+        }
+    }
+}

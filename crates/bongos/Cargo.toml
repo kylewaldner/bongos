@@ -200,6 +200,7 @@ bongos_query_replace.workspace = true
 bongos_search_face.workspace = true
 bongos_server.workspace = true
 bongos_slack.workspace = true
+bongos_terminal.workspace = true
 bongos_terraform.workspace = true
 bongos_undo_tree.workspace = true
 bongos_suggest.workspace = true

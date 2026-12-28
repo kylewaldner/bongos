@@ -201,6 +201,8 @@ members = [
     "crates/bongos_checks",
     "crates/bongos_checks_ui",
     "crates/bongos_checks_model",
+    "crates/bongos_definitions_check",
+    "crates/bongos_definitions_check_model",
     "crates/bongos_confine",
     "crates/bongos_diagram",
     "crates/bongos_diagram_model",
@@ -271,6 +273,8 @@ members = [
     "crates/bongos_prompts_model",
     "crates/bongos_markdown",
     "crates/bongos_markdown_model",
+    "crates/bongos_terminal",
+    "crates/bongos_terminal_capture",
     "crates/bongos_terraform",
     "crates/bongos_undo_tree",
     "crates/bongos_undo_tree_model",
@@ -544,6 +548,8 @@ bongos_attach_model = { path = "crates/bongos_attach_model" }
 bongos_checks = { path = "crates/bongos_checks" }
 bongos_checks_ui = { path = "crates/bongos_checks_ui" }
 bongos_checks_model = { path = "crates/bongos_checks_model" }
+bongos_definitions_check = { path = "crates/bongos_definitions_check" }
+bongos_definitions_check_model = { path = "crates/bongos_definitions_check_model" }
 bongos_confine = { path = "crates/bongos_confine" }
 bongos_diagram = { path = "crates/bongos_diagram" }
 bongos_diagram_model = { path = "crates/bongos_diagram_model" }
@@ -614,6 +620,8 @@ bongos_prompts = { path = "crates/bongos_prompts" }
 bongos_prompts_model = { path = "crates/bongos_prompts_model" }
 bongos_markdown = { path = "crates/bongos_markdown" }
 bongos_markdown_model = { path = "crates/bongos_markdown_model" }
+bongos_terminal = { path = "crates/bongos_terminal" }
+bongos_terminal_capture = { path = "crates/bongos_terminal_capture" }
 bongos_terraform = { path = "crates/bongos_terraform" }
 bongos_undo_tree = { path = "crates/bongos_undo_tree" }
 bongos_undo_tree_model = { path = "crates/bongos_undo_tree_model" }
@@ -845,6 +853,8 @@ pet-fs = { git = "https://github.com/microsoft/python-environment-tools.git", re
 pet-poetry = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "9e61a22af989fe54937bf07c9f9cff1bc53d9056" }
 pet-reporter = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "9e61a22af989fe54937bf07c9f9cff1bc53d9056" }
 pet-virtualenv = { git = "https://github.com/microsoft/python-environment-tools.git", rev = "9e61a22af989fe54937bf07c9f9cff1bc53d9056" }
+polling = "3.8.0"
+portable-pty = "0.9.0"
 postage = { version = "0.5", features = ["futures-traits"] }
 pretty_assertions = { version = "1.3.0", features = ["unstable"] }
 proc-macro2 = "1.0.93"

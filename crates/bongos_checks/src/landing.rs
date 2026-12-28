@@ -77,6 +77,14 @@ static LANDING_JOBS: OnceLock<smol::channel::Sender<LandingJob>> = OnceLock::new
 /// `task_checks.enabled` of this process, kept by [`register`] for the landing's threads.
 static ENABLED: AtomicBool = AtomicBool::new(false);
 
+/// Adds the `check` kind to `set`, whatever `settings` say.
+pub fn contribute(
+    set: &mut bongos_project_repo::DefinitionRuleSet,
+    _settings: &bongos_project_repo::CheckSettings,
+) {
+    set.add_kind(LANDING_KIND, parse_landing_check);
+}
+
 /// Registers the `check` kind and the loosening hook, and makes `engine` receive the kind's
 /// jobs. Runs before any project repository opens, like every landing registration.
 pub fn register(engine: &Entity<ChecksEngine>, cx: &mut App) {
