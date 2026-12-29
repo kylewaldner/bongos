@@ -331,16 +331,16 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
         &mut on,
         &RuleContext::new(CheckSettings::empty().with("supervision.enabled", true.into())),
     );
-    let found = on.tree_problems(&files.view());
+    let found = on.tree_diagnostics(&files.view());
     assert_eq!(found.len(), 1, "{found:?}");
     assert_eq!(found[0].rule, crate::HEAL_TIERS_CHECK);
-    assert_eq!(found[0].problem.reason, landing[0]);
-    assert!(!found[0].machine_dependent);
+    assert_eq!(found[0].to_problem().reason, landing[0]);
+    assert!(found[0].machine.is_none());
 
     // Supervision off in the settings: the check judges nothing, whatever the tree holds.
     let mut off = DefinitionRuleSet::default();
     crate::contribute(&mut off, &RuleContext::new(CheckSettings::empty()));
-    assert!(off.tree_problems(&files.view()).is_empty());
+    assert!(off.tree_diagnostics(&files.view()).is_empty());
 
     // The table's path is the setting's.
     let mut moved = DefinitionRuleSet::default();
@@ -352,7 +352,7 @@ fn the_rule_set_judges_the_heal_tiers_of_a_tree_as_heal_tiers_does() {
                 .with("unattended_runs.routing.table", "other/table.toml".into()),
         ),
     );
-    assert!(moved.tree_problems(&files.view()).is_empty());
+    assert!(moved.tree_diagnostics(&files.view()).is_empty());
 }
 
 /// What the `heal-tiers` tree check prints for tiers of the project file and of a definition.
@@ -375,12 +375,16 @@ fn the_heal_tiers_tree_check_prints_the_text_it_always_did() {
         &RuleContext::new(CheckSettings::empty().with("supervision.enabled", true.into())),
     );
     let printed: Vec<String> = on
-        .tree_problems(&files.view())
+        .tree_diagnostics(&files.view())
         .iter()
         .map(|found| {
+            let problem = found.to_problem();
             format!(
                 "{}|{}|{}|{}",
-                found.rule, found.problem.path, found.problem.reason, found.machine_dependent
+                found.rule,
+                problem.path,
+                problem.reason,
+                found.machine.is_some()
             )
         })
         .collect();

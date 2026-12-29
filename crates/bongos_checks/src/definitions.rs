@@ -11,7 +11,7 @@ use bongos_checks_model::{Finding, NamedSets, Severity, decl, effective_set, fla
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, Contributor, DefinitionRuleSet, FolderValidator,
     LandingCheck, LandingChecks, OwnedTreeFiles, RuleContext, TreeFiles, install_contributor,
-    outcome_problems,
+    refusal_diagnostics,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, TASK_FILE};
 use bongos_project_repo_model::{ChangeSummary, Diagnostic, Problem};
@@ -53,8 +53,8 @@ pub fn contribute(set: &mut DefinitionRuleSet, _context: &RuleContext) {
             |path, text, _| folder_diagnostics_with_registry(path, text),
         ),
     );
-    set.add_tree_check(CHECKS_VALID, |files, _| {
-        outcome_problems(CHECKS_VALID, &check_task_sets(files, None))
+    set.add_tree_rule(CHECKS_VALID, |files, _| {
+        refusal_diagnostics(CHECKS_VALID, task_set_findings(files, None))
     });
 }
 

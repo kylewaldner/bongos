@@ -214,8 +214,8 @@ pub use state_branch::{SNAPSHOT_INDEX_FILE, state_ref};
 pub use state_hooks::{StateApplyChange, StateApplyHook, StateApplyHooks, TaskTouch};
 pub use state_ops::{SETTABLE_FIELDS, StateOp};
 pub use tree_checks::{
-    OwnedTreeFiles, RULES as BUILTIN_RULES, TreeCheck, TreeCheckFn, TreeFiles, TreeProblem,
-    contribute_builtins, outcome_problems, problems_of, refusal_diagnostics,
+    OwnedTreeFiles, RULES as BUILTIN_RULES, TreeCheck, TreeCheckFn, TreeFiles, contribute_builtins,
+    outcome_diagnostics, refusal_diagnostics,
 };
 pub use working_copies::{
     AbandonRefused, WorkingCopy, clean_name, fresh_name, generated_name, protect_files,

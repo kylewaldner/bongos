@@ -559,6 +559,20 @@ pub(crate) fn release_pin_lines(project_text: Option<&str>) -> Vec<String> {
     }
 }
 
+/// The finding of the release pin check, if any, on the line of `project.toml` it names. The
+/// landing check refuses with the same error's text ([`release_pin_lines`]).
+pub(crate) fn release_pin_diagnostics(
+    project_text: Option<&str>,
+) -> Vec<bongos_project_repo_model::Diagnostic> {
+    match project_text.map(bongos_project_repo_model::release::parse) {
+        Some(Err(error)) => vec![
+            bongos_project_repo_model::Diagnostic::new(error.file, error.message)
+                .at(u32::try_from(error.line).unwrap_or(u32::MAX)),
+        ],
+        _ => Vec::new(),
+    }
+}
+
 /// The declarations check over the parsed definitions.
 pub(crate) fn declarations_outcome(tree: &DefinitionTree) -> CheckOutcome {
     CheckOutcome::from_refusals(declarations_lines(tree))

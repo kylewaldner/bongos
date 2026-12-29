@@ -16,8 +16,8 @@ use bongos_project_repo_model::{
 };
 
 use crate::builtin_checks::{
-    declarations_lines, no_state_lines, references_findings, release_pin_lines, secrets_lines,
-    size_and_kind_lines,
+    declarations_lines, no_state_lines, references_findings, release_pin_diagnostics,
+    secrets_lines, size_and_kind_lines,
 };
 use crate::definition_rules::DefinitionRuleSet;
 use crate::{Contributor, DEFAULT_SECRET_PATTERNS, RuleContext};
@@ -201,39 +201,6 @@ impl OwnedTreeFiles {
     }
 }
 
-/// One problem a tree check found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TreeProblem {
-    /// The name of the check that found it.
-    pub rule: String,
-    pub problem: Problem,
-    /// Whether it depends on this machine (a workflow only a user's folder holds), so it says
-    /// nothing against the definitions.
-    pub machine_dependent: bool,
-}
-
-impl TreeProblem {
-    /// The finding this problem is. A machine dependent problem names no workflow, so its
-    /// dependence is on the empty name.
-    pub fn to_diagnostic(&self) -> Diagnostic {
-        let mut diagnostic = Diagnostic::from_problem(&self.problem);
-        diagnostic.rule = self.rule.clone();
-        if self.machine_dependent {
-            diagnostic = diagnostic.machine_dependent_on(String::new());
-        }
-        diagnostic
-    }
-
-    /// The problem `diagnostic` is; the inverse of [`Self::to_diagnostic`].
-    pub fn from_diagnostic(diagnostic: &Diagnostic) -> Self {
-        Self {
-            rule: diagnostic.rule.clone(),
-            problem: diagnostic.to_problem(),
-            machine_dependent: diagnostic.machine.is_some(),
-        }
-    }
-}
-
 /// What a tree check is: its function over the files of a tree, with the rule set it runs in.
 /// It leaves each finding's `rule` empty; the set stamps the check's name.
 pub type TreeCheckFn = Arc<dyn Fn(&TreeFiles, &DefinitionRuleSet) -> Vec<Diagnostic> + Send + Sync>;
@@ -257,54 +224,17 @@ impl TreeCheck {
         }
         found
     }
-
-    /// [`Self::diagnostics`] as problems.
-    pub fn problems(&self, files: &TreeFiles, rules: &DefinitionRuleSet) -> Vec<TreeProblem> {
-        self.diagnostics(files, rules)
-            .iter()
-            .map(TreeProblem::from_diagnostic)
-            .collect()
-    }
 }
 
-/// The problems of `outcome`, one per line of a refusal, each `rule`'s. A line is machine
-/// dependent when `machine_dependent` says so.
-pub fn problems_of(
-    rule: &str,
-    outcome: &CheckOutcome,
-    machine_dependent: &dyn Fn(&str) -> bool,
-) -> Vec<TreeProblem> {
-    let problem = |line: &str, machine_dependent: bool| {
-        let line = line
-            .strip_prefix(&format!("{DEFINITIONS_DIR}/"))
-            .unwrap_or(line);
-        let (path, reason) = line.split_once(": ").unwrap_or(("", line));
-        TreeProblem {
-            rule: rule.to_string(),
-            problem: Problem {
-                path: path.to_string(),
-                reason: reason.to_string(),
-            },
-            machine_dependent,
-        }
-    };
+/// The findings of `outcome` for the check `rule`: one per line of a refusal, or one for the
+/// reason of no verdict, none of them machine dependent. A landing check's tree form gives these
+/// when it judges the same tree.
+pub fn outcome_diagnostics(rule: &str, outcome: &CheckOutcome) -> Vec<Diagnostic> {
     match outcome {
         CheckOutcome::Pass => Vec::new(),
-        CheckOutcome::Fail { message, .. } => message
-            .lines()
-            .map(|line| problem(line, machine_dependent(line)))
-            .collect(),
-        CheckOutcome::NoVerdict { reason, .. } => vec![problem(reason, false)],
+        CheckOutcome::Fail { message, .. } => refusal_diagnostics(rule, vec![message.clone()]),
+        CheckOutcome::NoVerdict { reason, .. } => vec![diagnostic_of(rule, reason)],
     }
-}
-
-/// The problems of `outcome` for the check `rule`, none of them machine dependent.
-pub fn outcome_problems(rule: &str, outcome: &CheckOutcome) -> Vec<TreeProblem> {
-    problems_of(rule, outcome, &never)
-}
-
-fn never(_: &str) -> bool {
-    false
 }
 
 /// The finding for one refusal line of the check `rule`: its file is the path before the first
@@ -433,7 +363,7 @@ pub fn contribute_builtins(set: &mut DefinitionRuleSet, context: &RuleContext) {
             .iter()
             .find(|(path, _)| path.as_str() == PROJECT_FILE)
             .map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned());
-        refusal_diagnostics(RELEASE_PIN_CHECK, release_pin_lines(text.as_deref()))
+        release_pin_diagnostics(text.as_deref())
     });
     set.add_tree_rule(DECLARATIONS_VALID_CHECK, |files, _| {
         let Some(tree) = files.definitions() else {

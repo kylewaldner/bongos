@@ -87,7 +87,7 @@ use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
     CheckInput, CheckOutcome, CheckPhase, Contributor, DefinitionRuleSet, FolderValidator,
     LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, RuleContext, TreeFiles,
-    install_contributor, refusal_diagnostics,
+    install_contributor,
 };
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_project_repo_model::{Diagnostic as FolderDiagnostic, Problem as FolderProblem};
@@ -687,20 +687,20 @@ pub fn reference_outcome(files: &TreeFiles, other: OtherWorkflows) -> CheckOutco
     )
 }
 
-/// The findings of `pool-references` over the files of a tree, one per problem line. A workflow
-/// name that does not resolve is machine dependent on that name. The tree check and the landing
-/// check read the same problems.
+/// The findings of `pool-references` over the files of a tree, one per problem, each on its file
+/// and line. A workflow name that does not resolve is machine dependent on that name. The tree
+/// check and the landing check read the same problems.
 pub fn reference_diagnostics(files: &TreeFiles, other: OtherWorkflows) -> Vec<FolderDiagnostic> {
     reference_problems(&read_inputs(files, other))
-        .iter()
-        .flat_map(|problem| {
-            let unresolved = problem.unresolved.clone();
-            refusal_diagnostics(POOL_REFERENCES, vec![problem.to_string()])
-                .into_iter()
-                .map(move |found| match &unresolved {
-                    Some(name) => found.machine_dependent_on(name.clone()),
-                    None => found,
-                })
+        .into_iter()
+        .map(|problem| {
+            let mut found = FolderDiagnostic::new(problem.file, problem.message)
+                .at(u32::try_from(problem.line).unwrap_or(u32::MAX));
+            found.rule = POOL_REFERENCES.to_string();
+            match problem.unresolved {
+                Some(name) => found.machine_dependent_on(name),
+                None => found,
+            }
         })
         .collect()
 }

@@ -12,9 +12,8 @@ use serde_json::json;
 
 use crate::builtin_checks::{BuiltinInput, ChangeFacts, ChangedFile, TreeFacts, run_builtin};
 use crate::test_support::{PROJECT_TOML, definition_toml};
-use crate::{
-    CheckSettings, DefinitionRuleSet, RuleContext, TreeFiles, TreeProblem, contribute_builtins,
-};
+use crate::{CheckSettings, DefinitionRuleSet, RuleContext, TreeFiles, contribute_builtins};
+use bongos_project_repo_model::Diagnostic;
 
 const BUILT_INS: [&str; 7] = [
     NO_STATE_CHECK,
@@ -231,15 +230,16 @@ fn landing_outcome(name: &str, fixture: &Fixture, landing: &DefinitionRuleSet) -
     )
 }
 
-fn shown(problem: &TreeProblem) -> String {
-    if problem.problem.path.is_empty() {
-        problem.problem.reason.clone()
-    } else {
-        problem.problem.to_string()
+/// `problem` as its landing check's refusal line names it: a line is named after the file.
+fn shown(problem: &Diagnostic) -> String {
+    match (problem.file.is_empty(), problem.span) {
+        (true, _) => problem.message.clone(),
+        (false, Some(span)) => format!("{} line {}: {}", problem.file, span.line, problem.message),
+        (false, None) => format!("{}: {}", problem.file, problem.message),
     }
 }
 
-fn of_rule(problems: &[TreeProblem], rule: &str) -> Vec<TreeProblem> {
+fn of_rule(problems: &[Diagnostic], rule: &str) -> Vec<Diagnostic> {
     problems
         .iter()
         .filter(|problem| problem.rule == rule)
@@ -251,7 +251,7 @@ fn of_rule(problems: &[TreeProblem], rule: &str) -> Vec<TreeProblem> {
 fn each_built_in_tree_form_equals_its_landing_outcome_when_every_file_is_added() {
     let fixture = broken();
     let (landing, rules) = registry_and_rules();
-    let problems = rules.tree_problems(&fixture.view());
+    let problems = rules.tree_diagnostics(&fixture.view());
     for name in BUILT_INS {
         let CheckOutcome::Fail { message, .. } = landing_outcome(name, &fixture, &landing) else {
             panic!("{name} should refuse the broken tree");
@@ -273,28 +273,28 @@ fn each_built_in_tree_form_equals_its_landing_outcome_when_every_file_is_added()
 fn a_task_naming_an_unknown_sibling_is_reported_under_references() {
     let fixture = Fixture::new("", &[("a", task("a", &after("ghost")))], &[]);
     let (_, rules) = registry_and_rules();
-    let found = of_rule(&rules.tree_problems(&fixture.view()), REFERENCES_CHECK);
+    let found = of_rule(&rules.tree_diagnostics(&fixture.view()), REFERENCES_CHECK);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert_eq!(found[0].problem.path, "a");
+    assert_eq!(found[0].file, "a");
     assert_eq!(
-        found[0].problem.reason,
+        found[0].message,
         "after names ghost, which is not a sibling"
     );
-    assert!(!found[0].machine_dependent);
+    assert!(found[0].machine.is_none());
 }
 
 #[test]
 fn an_unresolved_workflow_name_is_machine_dependent_and_not_a_definitions_problem() {
     let fixture = Fixture::new("", &[("a", task("a", &todo_with_workflow("nowhere")))], &[]);
     let (_, rules) = registry_and_rules();
-    let found = of_rule(&rules.tree_problems(&fixture.view()), REFERENCES_CHECK);
+    let found = of_rule(&rules.tree_diagnostics(&fixture.view()), REFERENCES_CHECK);
     assert_eq!(found.len(), 1, "{found:?}");
-    assert!(found[0].machine_dependent);
-    assert!(found[0].problem.reason.contains("workflow nowhere"));
+    assert!(found[0].machine.is_some());
+    assert!(found[0].message.contains("workflow nowhere"));
     // With no resolver nothing can be said, so nothing is reported.
     let mut open = DefinitionRuleSet::default();
     contribute_builtins(&mut open, &settings());
-    assert!(of_rule(&open.tree_problems(&fixture.view()), REFERENCES_CHECK).is_empty());
+    assert!(of_rule(&open.tree_diagnostics(&fixture.view()), REFERENCES_CHECK).is_empty());
 }
 
 #[test]
@@ -373,7 +373,7 @@ fn each_built_in_pins_its_findings_and_its_outcome_text() {
         ),
         (
             RELEASE_PIN_CHECK,
-            vec![("project.toml line 6", release, None)],
+            vec![("project.toml", release, None)],
             format!("project.toml line 6: {release}"),
         ),
         (
@@ -406,6 +406,14 @@ fn each_built_in_pins_its_findings_and_its_outcome_text() {
             .map(|(file, message, machine)| (file.to_string(), message.to_string(), machine))
             .collect();
         assert_eq!(found, expected, "{name}");
+        if name == RELEASE_PIN_CHECK {
+            let lines: Vec<Option<u32>> = diagnostics
+                .iter()
+                .filter(|d| d.rule == name)
+                .map(|d| d.span.map(|span| span.line))
+                .collect();
+            assert_eq!(lines, [Some(6)]);
+        }
         assert_eq!(
             landing_outcome(name, &fixture, &landing),
             CheckOutcome::fail(text),
