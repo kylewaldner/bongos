@@ -86,9 +86,9 @@ use bongos_checks::flaky_seams::FlakyQueueRegistry;
 use bongos_engine_host::{HostBusySources, WriterParticipants};
 use bongos_lanes::{PickExtensions, WaitTextFormatters};
 use bongos_project_repo::{
-    CheckInput, CheckOutcome, CheckPhase, Contributor, DefinitionFolders, DefinitionRuleSet,
-    LandingCheck, LandingChecks, LiveSources, OwnedTreeFiles, RuleContext, TreeFiles,
-    install_contributor, problems_of,
+    CheckInput, CheckOutcome, CheckPhase, Contributor, DefinitionRuleSet, LandingCheck,
+    LandingChecks, LiveSources, OwnedTreeFiles, RuleContext, TreeFiles, install_contributor,
+    problems_of,
 };
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
@@ -254,12 +254,6 @@ pub fn is_registered(cx: &App) -> bool {
 fn sync_registration(cx: &mut App) {
     let enabled = PoolsSettings::get_global(cx).enabled;
     ENABLED.store(enabled, Ordering::SeqCst);
-    // The reference check of `workflow: validate` follows the setting through the registry.
-    if enabled {
-        DefinitionFolders::register_hook(workflow_reference_diagnostics, cx);
-    } else {
-        DefinitionFolders::unregister_hook(workflow_reference_diagnostics, cx);
-    }
     lanes::sync_keys(enabled);
     if enabled {
         step_push::follow_project_writes(cx);

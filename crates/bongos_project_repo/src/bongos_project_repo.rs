@@ -149,9 +149,8 @@ pub use landing::{
     take_compatibility_line,
 };
 pub use landing_checks::{
-    AmendingCheck, CheckInput, CheckKindParser, CheckKinds, CheckRegistry, DefinitionFolders,
-    FolderValidator, FolderValidatorFn, LandingCheck, LandingChecks, LivePrefetch, LiveSources,
-    WorkflowResolver, registered_checks,
+    AmendingCheck, CheckInput, CheckKindParser, CheckRegistry, FolderValidator, FolderValidatorFn,
+    LandingCheck, LandingChecks, LivePrefetch, LiveSources, WorkflowResolver, registered_checks,
 };
 pub use listing::{AmendedBy, ChangeListing, ListedChange};
 pub use loader::{LoadedProject, StateHandle, load_definition_tree};
@@ -197,8 +196,8 @@ pub use restore::{
     RestoreOutcome, RestorePreview, RestoreSource, SourceKind, WORKTREE_MISSING, WithheldNote,
 };
 pub use rules::{
-    Contributor, InstalledRules, LEGACY_CONTRIBUTOR, OpenProject, OpenProjects, RuleContext,
-    install_contributor, installed_rules, set_open_projects, set_workflow_layers,
+    Contributor, InstalledRules, OpenProject, OpenProjects, RuleContext, install_contributor,
+    installed_rules, set_open_projects, set_workflow_layers,
 };
 pub use script_check::ScriptCheck;
 pub use settings::ProjectRepositorySettings;

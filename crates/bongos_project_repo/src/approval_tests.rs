@@ -1206,7 +1206,11 @@ fn a_declared_workflow_check_with_the_amending_phase_editing_the_policy_is_refus
         crate::test_support::PROJECT_TOML
     ))
     .unwrap();
-    let plan = crate::declared_checks::plan(Some(&project), &repo.check_registry());
+    let plan = crate::declared_checks::plan(
+        Some(&project),
+        &repo.check_registry(),
+        &repo.landing_rules().rules,
+    );
     assert!(plan.amending.is_empty());
 }
 

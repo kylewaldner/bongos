@@ -115,10 +115,6 @@ pub struct Contributor {
     pub contribute: fn(&mut DefinitionRuleSet, &RuleContext),
 }
 
-/// The contributor that stands for every rule registered through the registration functions
-/// (`DefinitionFolders`, `CheckKinds`, `LandingChecks`): those rules are added where it stands.
-pub const LEGACY_CONTRIBUTOR: &str = "legacy-registrations";
-
 /// The rules installed in the app: the contributors in the order they were installed, the facts
 /// they read, the settings the set was last built with, and that set. A build runs every
 /// contributor into a fresh set, which then replaces the installed one in one assignment, so a
@@ -129,8 +125,6 @@ pub struct InstalledRules {
     open_projects: Option<OpenProjects>,
     workflow_layers: Option<LayerDirs>,
     settings: CheckSettings,
-    /// What the registration functions registered, added at [`LEGACY_CONTRIBUTOR`]'s place.
-    legacy: DefinitionRuleSet,
     set: Arc<DefinitionRuleSet>,
 }
 
@@ -151,7 +145,6 @@ impl InstalledRules {
             open_projects: None,
             workflow_layers: None,
             settings,
-            legacy: DefinitionRuleSet::default(),
             set: Arc::default(),
         };
         rules.rebuild();
@@ -210,23 +203,6 @@ impl InstalledRules {
         }
     }
 
-    /// Replaces what the registration functions registered, installing
-    /// [`LEGACY_CONTRIBUTOR`] when it is not, and rebuilds.
-    pub(crate) fn set_legacy(&mut self, legacy: DefinitionRuleSet) {
-        self.legacy = legacy;
-        if !self
-            .contributors
-            .iter()
-            .any(|contributor| contributor.name == LEGACY_CONTRIBUTOR)
-        {
-            self.put(Contributor {
-                name: LEGACY_CONTRIBUTOR,
-                contribute: |_, _| {},
-            });
-        }
-        self.rebuild();
-    }
-
     fn put(&mut self, contributor: Contributor) {
         match self
             .contributors
@@ -256,11 +232,7 @@ impl InstalledRules {
         let context = self.context();
         let mut set = DefinitionRuleSet::new(context.clone());
         for contributor in &self.contributors {
-            if contributor.name == LEGACY_CONTRIBUTOR {
-                set.add_rules_of(&self.legacy);
-            } else {
-                (contributor.contribute)(&mut set, &context);
-            }
+            (contributor.contribute)(&mut set, &context);
         }
         set
     }
@@ -300,9 +272,4 @@ pub fn installed_rules(cx: &gpui::App) -> Arc<DefinitionRuleSet> {
 pub(crate) fn refresh_settings(cx: &mut gpui::App) {
     let live = CheckSettings::try_live(cx);
     cx.default_global::<InstalledRules>().rebuild_with(live);
-}
-
-/// Replaces the app's rules registered through the registration functions with `legacy`.
-pub(crate) fn set_legacy(legacy: DefinitionRuleSet, cx: &mut gpui::App) {
-    cx.default_global::<InstalledRules>().set_legacy(legacy);
 }

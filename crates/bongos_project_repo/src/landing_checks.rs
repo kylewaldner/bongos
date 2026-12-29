@@ -4,7 +4,6 @@
 //! that make a task started (some fetched before the checks run). Each registry is a global the app fills from the features' `init`;
 //! a landing started with an app reads them, and a project can add its own for one process.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -14,7 +13,7 @@ use bongos_project_repo_model::checks::{
 };
 use bongos_project_repo_model::{ChangeMeta, ChangeSummary, DefinitionTree, Problem, RelPath};
 use bongos_work_model::ProjectFile;
-use bongos_workflow_model::{Definition, DefinitionSource, NamedHook};
+use bongos_workflow_model::NamedHook;
 use futures::future::BoxFuture;
 use gpui::{App, Global};
 
@@ -160,47 +159,41 @@ pub trait LivePrefetch: Send + Sync + 'static {
 pub struct CheckRegistry {
     pub(crate) checks: Vec<Arc<dyn LandingCheck>>,
     pub(crate) amending: Vec<Arc<dyn AmendingCheck>>,
-    pub(crate) kinds: BTreeMap<String, CheckKindParser>,
-    pub(crate) folders: Vec<(String, FolderValidator)>,
     pub(crate) live: Vec<Arc<dyn LiveSource>>,
     pub(crate) prefetch: Vec<Arc<dyn LivePrefetch>>,
-    pub(crate) workflows: Option<WorkflowResolver>,
-    pub(crate) hooks: Vec<NamedHook>,
     pub(crate) approval_hooks: Vec<Arc<dyn crate::approval::ApprovalHook>>,
 }
 
 impl CheckRegistry {
-    /// `self` with what `more` registered added; a kind or resolver of `more` wins.
+    /// `self` with what `more` registered added.
     pub(crate) fn merged(mut self, more: &CheckRegistry) -> Self {
         self.checks.extend(more.checks.iter().cloned());
         self.amending.extend(more.amending.iter().cloned());
-        self.kinds.extend(
-            more.kinds
-                .iter()
-                .map(|(name, parse)| (name.clone(), *parse)),
-        );
-        self.folders.extend(more.folders.iter().cloned());
-        for hook in &more.hooks {
-            add_named(&mut self.hooks, hook.clone());
-        }
         self.live.extend(more.live.iter().cloned());
         self.prefetch.extend(more.prefetch.iter().cloned());
         self.approval_hooks
             .extend(more.approval_hooks.iter().cloned());
-        if more.workflows.is_some() {
-            self.workflows = more.workflows.clone();
-        }
         self
     }
 
-    /// Whether it holds any definition rule ([`CheckRegistry::definition_rule_set`]).
-    fn has_rules(&self) -> bool {
-        !(self.checks.is_empty()
-            && self.amending.is_empty()
-            && self.kinds.is_empty()
-            && self.folders.is_empty()
-            && self.workflows.is_none()
-            && self.hooks.is_empty())
+    /// The names of the landing checks held.
+    pub fn check_names(&self) -> impl Iterator<Item = &str> {
+        self.checks.iter().map(|check| check.name())
+    }
+
+    /// The names of the amending checks held.
+    pub fn amending_names(&self) -> impl Iterator<Item = &str> {
+        self.amending.iter().map(|check| check.name())
+    }
+
+    /// Adds the names of the checks and amending checks held to `rules`.
+    fn add_names_to(&self, rules: &mut crate::DefinitionRuleSet) {
+        for check in &self.checks {
+            rules.add_check_name(check.name());
+        }
+        for check in &self.amending {
+            rules.add_amending(check.name(), &check.stamp_paths());
+        }
     }
 }
 
@@ -212,10 +205,10 @@ pub(crate) struct Registered {
 }
 
 impl Registered {
-    /// `checks` with the rules they hold, as copied without an app.
-    pub(crate) fn of(checks: CheckRegistry) -> Self {
+    /// `checks` with the installed `rules` given (none when copied without an app).
+    pub(crate) fn of(checks: CheckRegistry, rules: Option<Arc<crate::DefinitionRuleSet>>) -> Self {
         Self {
-            rules: Arc::new(checks.definition_rule_set()),
+            rules: rules.unwrap_or_default(),
             checks,
         }
     }
@@ -247,15 +240,6 @@ fn global_mut(cx: &mut App) -> &mut CheckRegistry {
     &mut cx.default_global::<GlobalCheckRegistry>().0
 }
 
-/// Changes the definition rules of the app's registry with `change`, then installs them again
-/// in the place of [`crate::LEGACY_CONTRIBUTOR`].
-fn change_rules(cx: &mut App, change: impl FnOnce(&mut CheckRegistry)) {
-    let registry = global_mut(cx);
-    change(registry);
-    let legacy = registry.definition_rule_set();
-    crate::rules::set_legacy(legacy, cx);
-}
-
 /// The checks registered in the app.
 pub fn registered_checks(cx: &App) -> CheckRegistry {
     cx.try_global::<GlobalCheckRegistry>()
@@ -272,91 +256,11 @@ pub struct LandingChecks;
 
 impl LandingChecks {
     pub fn register(check: Arc<dyn LandingCheck>, cx: &mut App) {
-        change_rules(cx, |registry| registry.checks.push(check));
+        global_mut(cx).checks.push(check);
     }
 
     pub fn register_amending(check: Arc<dyn AmendingCheck>, cx: &mut App) {
-        change_rules(cx, |registry| registry.amending.push(check));
-    }
-
-    /// Resolves a todo's workflow in the user's and the shipped workflows for check 4.
-    pub fn register_workflow_resolver(resolver: WorkflowResolver, cx: &mut App) {
-        change_rules(cx, |registry| registry.workflows = Some(resolver));
-    }
-}
-
-/// The kinds of check a `[[landing.checks]]` entry's `run` names. `script` is built in.
-pub struct CheckKinds;
-
-impl CheckKinds {
-    pub fn register(kind_name: &str, parse: CheckKindParser, cx: &mut App) {
-        change_rules(cx, |registry| {
-            registry.kinds.insert(kind_name.to_string(), parse);
-        });
-    }
-}
-
-/// Folders under `definitions/` that other features own, with the validator check 1 runs over
-/// each of their files.
-pub struct DefinitionFolders;
-
-impl DefinitionFolders {
-    pub fn register(
-        name: &str,
-        validator: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
-        cx: &mut App,
-    ) {
-        Self::register_validator(name, FolderValidator::from_problems(validator), cx);
-    }
-
-    /// Registers the folder `name` with `validator`.
-    pub fn register_validator(name: &str, validator: FolderValidator, cx: &mut App) {
-        change_rules(cx, |registry| {
-            registry.folders.push((name.to_string(), validator));
-        });
-    }
-
-    /// Registers every folder and every workflow validation hook of `rules`, in order.
-    pub fn register_all(rules: &crate::DefinitionRuleSet, cx: &mut App) {
-        for (name, validator) in rules.folders() {
-            Self::register_validator(name, validator.clone(), cx);
-        }
-        for hook in rules.hooks() {
-            Self::register_named_hook(hook.clone(), cx);
-        }
-    }
-
-    /// Registers the workflow validation `hook`; a second hook of its name is not added.
-    pub fn register_named_hook(hook: NamedHook, cx: &mut App) {
-        change_rules(cx, |registry| {
-            add_named(&mut registry.hooks, hook);
-        });
-    }
-
-    /// Registers the workflow validation function `hook`; registering it twice keeps one.
-    pub fn register_hook<F>(hook: F, cx: &mut App)
-    where
-        F: Fn(&Definition, &dyn DefinitionSource) -> Vec<bongos_workflow_model::Diagnostic>
-            + Send
-            + Sync
-            + 'static,
-    {
-        Self::register_named_hook(NamedHook::from_fn(hook), cx);
-    }
-
-    /// Takes the workflow validation function `hook` out again, as when its feature is turned
-    /// off.
-    pub fn unregister_hook<F>(hook: F, cx: &mut App)
-    where
-        F: Fn(&Definition, &dyn DefinitionSource) -> Vec<bongos_workflow_model::Diagnostic>
-            + Send
-            + Sync
-            + 'static,
-    {
-        let name = std::any::type_name_of_val(&hook);
-        change_rules(cx, |registry| {
-            registry.hooks.retain(|known| known.name != name)
-        });
+        global_mut(cx).amending.push(check);
     }
 }
 
@@ -375,7 +279,7 @@ impl ProjectRepo {
     pub fn use_registered_checks(&self, cx: &App) {
         let rules = crate::installed_rules(cx);
         let registered = Registered {
-            checks: registered_checks(cx).with_rules_of(&rules),
+            checks: registered_checks(cx),
             rules,
         };
         *self.engine.registered.lock() = registered;
@@ -398,12 +302,17 @@ impl ProjectRepo {
             (registered.checks.clone(), registered.rules.clone())
         };
         let local = self.engine.local.lock().clone();
-        let rules = if local.has_rules() {
-            let mut rules = (*rules).clone();
-            rules.add_rules_of(&local.definition_rule_set());
-            Arc::new(rules)
-        } else {
+        let local_rules = self.engine.local_rules.lock().clone();
+        let rules = if local.checks.is_empty()
+            && local.amending.is_empty()
+            && local_rules == crate::DefinitionRuleSet::default()
+        {
             rules
+        } else {
+            let mut rules = (*rules).clone();
+            rules.add_rules_of(&local_rules);
+            local.add_names_to(&mut rules);
+            Arc::new(rules)
         };
         LandingRules {
             registry: registered.merged(&local),
@@ -422,25 +331,19 @@ impl ProjectRepo {
     }
 
     /// Adds a check kind to this project's landings only.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn add_check_kind(&self, kind_name: &str, parse: CheckKindParser) {
-        self.engine
-            .local
-            .lock()
-            .kinds
-            .insert(kind_name.to_string(), parse);
+        self.engine.local_rules.lock().add_kind(kind_name, parse);
     }
 
     /// Adds a definition folder to this project's landings only.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn add_definition_folder(
         &self,
         name: &str,
         validator: impl Fn(&Path, &str) -> Vec<Problem> + Send + Sync + 'static,
     ) {
-        self.engine
-            .local
-            .lock()
-            .folders
-            .push((name.to_string(), FolderValidator::from_problems(validator)));
+        self.engine.local_rules.lock().add_folder(name, validator);
     }
 
     /// Adds an approval hook to this project's landings only.
