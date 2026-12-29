@@ -108,12 +108,7 @@ pub fn host_paths(plan: &HostedPlan) -> Vec<String> {
 pub fn repositories(plan: &HostedPlan) -> Vec<Repository> {
     plan.repositories
         .iter()
-        .map(|repository| Repository {
-            name: repository.name.clone(),
-            url: repository.url.clone(),
-            token_variable: repository.token.clone(),
-            keep: Vec::new(),
-        })
+        .map(|repository| Repository::for_plan(repository, Vec::new()))
         .collect()
 }
 

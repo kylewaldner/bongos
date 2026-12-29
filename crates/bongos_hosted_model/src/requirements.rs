@@ -734,21 +734,6 @@ fn kind_variables(plan: &HostedPlan, kind: &str) -> Vec<Variable> {
         .collect()
 }
 
-fn declared(repository: &PlanRepository) -> DeclaredRepository {
-    DeclaredRepository {
-        name: repository.name.clone(),
-        url: repository.url.clone(),
-        default_branch: repository.default_branch.clone(),
-        setup_command: None,
-        merge_method: repository.merge_method.clone(),
-        merge_is_ship: repository.merge_is_ship,
-        deployments: repository.deployments,
-        branch_template: None,
-        token: Some(repository.token.clone()),
-        read_token: repository.read_token.clone(),
-    }
-}
-
 /// For each hosted kind, the variables a branch job does not receive ([`branch_dropped`] over the
 /// kind's variables).
 pub fn fan_dropped_variables(plan: &HostedPlan) -> Vec<(String, Vec<Variable>)> {
@@ -756,7 +741,11 @@ pub fn fan_dropped_variables(plan: &HostedPlan) -> Vec<(String, Vec<Variable>)> 
         tokens: plan.tokens.clone(),
         ..HostedSettings::default()
     };
-    let repositories: Vec<DeclaredRepository> = plan.repositories.iter().map(declared).collect();
+    let repositories: Vec<DeclaredRepository> = plan
+        .repositories
+        .iter()
+        .map(PlanRepository::to_declared)
+        .collect();
     plan.kinds
         .iter()
         .map(|kind| {

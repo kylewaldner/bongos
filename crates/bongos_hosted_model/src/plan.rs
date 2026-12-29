@@ -29,6 +29,7 @@ use bongos_work_model::ProjectFile;
 use crate::budget::{Derived, derive};
 use crate::cache_key;
 use crate::platform::Platform;
+use crate::tokens::TokenRef;
 use crate::{CacheSettings, Caps, FanSettings, HostedSettings, Switches, Timing, Tokens};
 
 /// What a token of the project repository should be able to do.
@@ -99,6 +100,34 @@ pub struct PlanRepository {
     pub read_token: Option<String>,
     /// Whether this repository hosts the workflows.
     pub is_host: bool,
+}
+
+impl PlanRepository {
+    /// The repository's token, by name.
+    pub fn token_ref(&self) -> TokenRef {
+        TokenRef::new(self.token.as_str())
+    }
+
+    /// The repository's read-only token, by name, when declared.
+    pub fn read_token_ref(&self) -> Option<TokenRef> {
+        self.read_token.as_deref().map(TokenRef::new)
+    }
+
+    /// The repository as a project declares it, with its token always named.
+    pub fn to_declared(&self) -> DeclaredRepository {
+        DeclaredRepository {
+            name: self.name.clone(),
+            url: self.url.clone(),
+            default_branch: self.default_branch.clone(),
+            setup_command: None,
+            merge_method: self.merge_method.clone(),
+            merge_is_ship: self.merge_is_ship,
+            deployments: self.deployments,
+            branch_template: None,
+            token: Some(self.token.clone()),
+            read_token: self.read_token.clone(),
+        }
+    }
 }
 
 /// What a secret is for.

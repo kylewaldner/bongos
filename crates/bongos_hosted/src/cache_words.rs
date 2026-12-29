@@ -730,12 +730,7 @@ pub(crate) fn prepare_clone_with(
     let Some(state_dir) = clone.parent().and_then(Path::parent) else {
         return Ok(());
     };
-    let repositories = [crate::checkouts::Repository {
-        name: repository.name.clone(),
-        url: repository.url.clone(),
-        token_variable: repository.token.clone(),
-        keep: Vec::new(),
-    }];
+    let repositories = [crate::checkouts::Repository::for_warm(repository)];
     smol::block_on(crate::checkouts::prepare_at_tip_with(
         state_dir,
         headless,
