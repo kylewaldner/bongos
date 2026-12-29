@@ -326,3 +326,104 @@ async fn a_trigger_lanes_start_has_an_engine_starter_with_no_views(cx: &mut Test
     let error = starting.await.unwrap_err();
     assert_eq!(error, "project p1 is not open in this process");
 }
+
+const NEEDS_WORKFLOW: &str = r#"
+schema = 1
+name = "gpu-job"
+start = "work"
+
+[nodes.work]
+kind = "agent"
+prompt = "p"
+needs = ["m"]
+output = { summary = { type = "text" } }
+routes = [{ to = "done" }]
+
+[ends.done]
+kind = "success"
+"#;
+
+/// A definitions directory whose one workflow has a node with `needs`.
+fn definitions_with_needs() -> tempfile::TempDir {
+    let temp = tempfile::TempDir::new().unwrap();
+    let dir = temp.path().join("workflows/gpu-job");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("workflow.toml"), NEEDS_WORKFLOW).unwrap();
+    std::fs::write(dir.join("p"), "Work.").unwrap();
+    temp
+}
+
+fn contributed_with(enabled: bool) -> DefinitionRuleSet {
+    let settings = CheckSettings::shipped().with("pools.enabled", enabled.into());
+    let mut set = DefinitionRuleSet::default();
+    crate::contribute(&mut set, &bongos_project_repo::RuleContext::new(settings));
+    set
+}
+
+fn needs_errors(report: &bongos_workflow::definitions::Report) -> Vec<String> {
+    report
+        .definitions
+        .iter()
+        .flat_map(|definition| &definition.diagnostics)
+        .filter(|diagnostic| diagnostic.severity == bongos_workflow_model::Severity::Error)
+        .map(|diagnostic| diagnostic.message.clone())
+        .collect()
+}
+
+// Offline (`project check`) and through a landing, a node with `needs` is clean while pools are on
+// and refused with today's text while they are off.
+#[test]
+fn a_node_with_needs_is_clean_with_pools_on_and_refused_with_pools_off() {
+    let temp = definitions_with_needs();
+    let source = bongos_workflow_model::FsSource::new(temp.path());
+    let context = bongos_workflow_model::ValidationContext::default();
+    let refused = vec![bongos_workflow::NEEDS_NOT_AVAILABLE.to_string()];
+    for (enabled, expected) in [(true, Vec::new()), (false, refused)] {
+        let set = contributed_with(enabled);
+        let report = bongos_workflow::definitions::validate_project_definitions_from(
+            &source, None, &context, &set,
+        )
+        .unwrap();
+        assert_eq!(needs_errors(&report), expected, "offline, pools {enabled}");
+        let lines = bongos_workflow::landing::problems(
+            &temp.path().join("workflows"),
+            &["gpu-job".to_string()],
+            set.hooks(),
+            set.node_key_rule("needs"),
+        );
+        assert_eq!(
+            lines.len(),
+            expected.len(),
+            "landing, pools {enabled}: {lines:?}"
+        );
+        for line in &lines {
+            assert!(
+                line.contains(bongos_workflow::NEEDS_NOT_AVAILABLE),
+                "landing, pools {enabled}: {line}"
+            );
+        }
+    }
+}
+
+// Two rule sets built in one process answer for themselves, in either order.
+#[test]
+fn rule_sets_built_with_pools_on_and_off_give_their_own_needs_results() {
+    let temp = definitions_with_needs();
+    let source = bongos_workflow_model::FsSource::new(temp.path());
+    let context = bongos_workflow_model::ValidationContext::default();
+    let on = contributed_with(true);
+    let off = contributed_with(false);
+    assert!(on.node_key_rule("needs").is_some());
+    assert!(off.node_key_rule("needs").is_none());
+    for _ in 0..2 {
+        let found = |set: &DefinitionRuleSet| {
+            let report = bongos_workflow::definitions::validate_project_definitions_from(
+                &source, None, &context, set,
+            )
+            .unwrap();
+            needs_errors(&report)
+        };
+        assert!(found(&on).is_empty());
+        assert_eq!(found(&off), [bongos_workflow::NEEDS_NOT_AVAILABLE]);
+    }
+}

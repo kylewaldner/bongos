@@ -311,6 +311,15 @@ impl DefinitionRuleSet {
         self.node_keys.push((key.to_string(), rule));
     }
 
+    /// The rule of the node key `key`: the first one declared for it, `None` when no contributor
+    /// declared the key.
+    pub fn node_key_rule(&self, key: &str) -> Option<NodeKeyRule> {
+        self.node_keys
+            .iter()
+            .find(|(declared, _)| declared == key)
+            .map(|(_, rule)| rule.clone())
+    }
+
     /// The node keys with their rules, in the order they were added.
     pub fn node_keys(&self) -> &[(String, NodeKeyRule)] {
         &self.node_keys

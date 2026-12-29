@@ -89,7 +89,7 @@ use ::settings::Settings as _;
 use gpui::App;
 
 pub use admission::{
-    Admission, NEEDS_NOT_AVAILABLE, NeedsValidator, NodeAdmission, NodeNeeds, NodeWait,
+    Admission, NEEDS_NOT_AVAILABLE, NodeAdmission, NodeWait, check_needs, needs_not_available,
     register_admission,
 };
 pub use bongos_workflow_model::NamedHook;

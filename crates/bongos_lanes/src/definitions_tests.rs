@@ -175,6 +175,7 @@ fn lanes_a_landing_whose_prompt_names_a_lane_instance_is_refused_by_line() {
         &definitions.join("workflows"),
         &["implement".to_string()],
         &[bongos_workflow::NamedHook::from_fn(prompt_lane_diagnostics)],
+        None,
     );
     assert_eq!(
         refusals,

@@ -93,7 +93,7 @@ use bongos_project_repo::{
 use bongos_project_repo_model::Problem as FolderProblem;
 use bongos_project_repo_model::layout::{DEFINITIONS_DIR, PROJECT_FILE};
 use bongos_work_engine::project_repos::OpenProjectRepos;
-use bongos_workflow::{NodeNeeds, NodeStatusSources, RunStatus, WorkflowEngine, WorkflowEvent};
+use bongos_workflow::{NodeStatusSources, RunStatus, WorkflowEngine, WorkflowEvent};
 use bongos_workflow_model::{Definition, DefinitionSource, Diagnostic, Severity, hook_folder};
 use futures::FutureExt as _;
 use futures::future::BoxFuture;
@@ -332,7 +332,6 @@ fn sync_registration(cx: &mut App) {
     PickExtensions::register(pulls, cx);
     clear_refused_on_run_ends(cx);
     LiveSources::register(Arc::new(claims.source()), cx);
-    NodeNeeds::set(validate_node_needs);
     let nodes = register_nodes(checks.clone(), cx);
     let jobs = JobPools::new(
         checks.clone(),
@@ -601,7 +600,7 @@ pub const RULES: Contributor = Contributor {
 /// The setting that turns pools, and with them their folders, on.
 const ENABLED_KEY: &str = "pools.enabled";
 
-/// Adds the `pools`, `queues` and `triggers` folders, the name of the `pool-references` check and
+/// Adds the `needs` node key, the `pools`, `queues` and `triggers` folders, the name of the `pool-references` check and
 /// that check over the files of a tree (with the workflow resolver of the rule set it runs in) to
 /// `set` while `pools.enabled` is on in the context's settings. The tree check reads no process state; a
 /// workflow name that rule set's resolver does not resolve may be in this machine's profile or
@@ -610,6 +609,7 @@ pub fn contribute(set: &mut DefinitionRuleSet, context: &RuleContext) {
     if !context.settings().bool_at(ENABLED_KEY, false) {
         return;
     }
+    set.node_key("needs", Arc::new(validate_node_needs));
     set.add_check_name(POOL_REFERENCES);
     set.add_fn_hook(workflow_reference_diagnostics);
     set.add_tree_check(POOL_REFERENCES, |files, rules| {
