@@ -3161,3 +3161,186 @@ fn apply(state: &mut RunState, event: &Event) {
         }
     }
 }
+
+/// How far the landing of a run's staged graph edits at its success end has come.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Ending {
+    /// No `Ending` yet, or the run ended.
+    #[default]
+    Idle,
+    /// Waiting at the end while the graph edits land, no change made yet.
+    Landing,
+    /// Waiting at the end; the edits were made into this change.
+    Made(String),
+}
+
+/// Whether the advance of the run's todo may have happened.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum Advancing {
+    #[default]
+    Idle,
+    /// The advance of the todo (its id, when it has one) may have happened.
+    Advancing { todo_id: Option<String> },
+}
+
+/// The checks of a success end: which phase runs and which passed for good. A phase that
+/// verifies after the post checks passed cannot be told apart from the end of the run, so
+/// `VerifyingPost` holds no `post_passed`: starting the post checks clears it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndPhase {
+    Idle { pre_passed: bool, post_passed: bool },
+    VerifyingPre { pre_passed: bool, post_passed: bool },
+    VerifyingPost { pre_passed: bool },
+}
+
+impl Default for EndPhase {
+    fn default() -> Self {
+        Self::Idle {
+            pre_passed: false,
+            post_passed: false,
+        }
+    }
+}
+
+impl EndPhase {
+    fn parts(&self) -> (Option<VerifyPhase>, bool, bool) {
+        match *self {
+            Self::Idle {
+                pre_passed,
+                post_passed,
+            } => (None, pre_passed, post_passed),
+            Self::VerifyingPre {
+                pre_passed,
+                post_passed,
+            } => (Some(VerifyPhase::Pre), pre_passed, post_passed),
+            Self::VerifyingPost { pre_passed } => (Some(VerifyPhase::Post), pre_passed, false),
+        }
+    }
+
+    fn from_parts(verifying: Option<VerifyPhase>, pre_passed: bool, post_passed: bool) -> Self {
+        match verifying {
+            None => Self::Idle {
+                pre_passed,
+                post_passed,
+            },
+            Some(VerifyPhase::Pre) => Self::VerifyingPre {
+                pre_passed,
+                post_passed,
+            },
+            Some(VerifyPhase::Post) => {
+                debug_assert!(!post_passed, "verifying the post checks with them passed");
+                Self::VerifyingPost { pre_passed }
+            }
+        }
+    }
+
+    /// The phase running now.
+    pub fn verifying(&self) -> Option<VerifyPhase> {
+        self.parts().0
+    }
+
+    pub fn pre_passed(&self) -> bool {
+        self.parts().1
+    }
+
+    pub fn post_passed(&self) -> bool {
+        self.parts().2
+    }
+}
+
+/// The state of a run's success end, one method per event that moves it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct SuccessEnd {
+    pub ending: Ending,
+    /// The change id of every `Ending` of the attempt, kept after `Ended`.
+    pub changes: Vec<String>,
+    /// The note of the run's `Ended`, if it has one.
+    pub note: Option<String>,
+    pub checks: EndPhase,
+    pub advancing: Advancing,
+    pub judged: Option<Judgment>,
+}
+
+impl SuccessEnd {
+    pub fn verifying(&self) -> Option<VerifyPhase> {
+        self.checks.verifying()
+    }
+
+    pub fn pre_passed(&self) -> bool {
+        self.checks.pre_passed()
+    }
+
+    pub fn post_passed(&self) -> bool {
+        self.checks.post_passed()
+    }
+
+    /// The run went on working: its success end, when it comes, is verified anew.
+    pub fn node_started(&mut self) {
+        self.checks = EndPhase::default();
+        self.advancing = Advancing::Idle;
+        self.judged = None;
+    }
+
+    pub fn ended(&mut self, note: Option<String>) {
+        let (_, pre_passed, _) = self.checks.parts();
+        self.ending = Ending::Idle;
+        self.note = note;
+        self.checks = EndPhase::Idle {
+            pre_passed,
+            post_passed: false,
+        };
+        self.advancing = Advancing::Idle;
+    }
+
+    pub fn verifying_phase(&mut self, phase: VerifyPhase) {
+        let (_, pre_passed, post_passed) = self.checks.parts();
+        self.checks = match phase {
+            VerifyPhase::Pre => EndPhase::VerifyingPre {
+                pre_passed,
+                post_passed,
+            },
+            VerifyPhase::Post => EndPhase::VerifyingPost { pre_passed },
+        };
+    }
+
+    pub fn verified(&mut self, phase: VerifyPhase, passed: bool) {
+        let (mut verifying, mut pre_passed, mut post_passed) = self.checks.parts();
+        if verifying == Some(phase) {
+            verifying = None;
+        }
+        if passed {
+            match phase {
+                VerifyPhase::Pre => pre_passed = true,
+                VerifyPhase::Post => post_passed = true,
+            }
+        }
+        self.checks = EndPhase::from_parts(verifying, pre_passed, post_passed);
+    }
+
+    /// Records the judgment; true when it halts the run.
+    pub fn judged(&mut self, verdict: JudgeVerdict, why: &str) -> bool {
+        self.judged = Some(Judgment {
+            verdict,
+            why: why.to_string(),
+        });
+        verdict == JudgeVerdict::Halt
+    }
+
+    pub fn advancing(&mut self, todo_id: Option<String>) {
+        self.advancing = Advancing::Advancing { todo_id };
+    }
+
+    /// A change made is never replaced by an `Ending` without one.
+    pub fn ending(&mut self, change_id: Option<String>) {
+        match (&self.ending, &change_id) {
+            (Ending::Made(_), None) => {}
+            (_, Some(id)) => self.ending = Ending::Made(id.clone()),
+            (_, None) => self.ending = Ending::Landing,
+        }
+        if let Some(id) = change_id
+            && !self.changes.contains(&id)
+        {
+            self.changes.push(id);
+        }
+    }
+}
