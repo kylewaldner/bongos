@@ -125,8 +125,6 @@ impl Loaded {
 pub enum Expect {
     /// The deepest binding runs this action and the keys do not wait for more.
     First(&'static str),
-    /// The keys resolve to exactly this one action and do not wait for more.
-    Only(&'static str),
     /// The keys wait for more keys, whatever else they resolve to.
     Pending,
     /// The keys resolve to nothing and wait for more keys.
@@ -248,7 +246,6 @@ fn problem(keymap: &Keymap, row: &Row, cx: &TestAppContext) -> Option<String> {
                 Expect::FirstAndPending(action) => first == Some(action) && pending,
                 Expect::NotFirst(actions) => first.is_none_or(|first| !actions.contains(&first)),
                 Expect::NoneOf(actions) => names.iter().all(|name| !actions.contains(name)),
-                Expect::Only(action) => names == [action] && !pending,
                 Expect::Unbound => names.is_empty() && !pending,
                 Expect::Contains(action) => names.contains(&action),
                 Expect::KeyFor { .. } | Expect::Registered(_) => unreachable!(),
