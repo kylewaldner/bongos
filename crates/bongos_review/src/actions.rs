@@ -22,11 +22,11 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
+use command_palette_hooks::FeatureGate;
 #[cfg(test)]
 use gpui::Global;
 use gpui::{App, Context, Entity, Window};
-use settings::{Settings as _, SettingsStore};
+use settings::Settings as _;
 use workspace::Toast;
 use workspace::Workspace;
 use workspace::notifications::NotificationId;
@@ -276,23 +276,20 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the actions of Review mode from the command palette while `review.enabled` is false and
-/// shows them while it is true. Call after `command_palette_hooks::init`.
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the actions of Review mode: shown while `review.enabled` is true.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("review", action_types(), review_enabled)
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = ReviewSettings::get_global(cx).enabled;
-    let types = action_types();
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-    });
+/// Hides the actions of Review mode from the command palette while `review.enabled` is false and
+/// shows them while it is true. Call after `command_palette_hooks::init`; calling it again does
+/// nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn review_enabled(cx: &App) -> bool {
+    ReviewSettings::get_global(cx).enabled
 }
 
 /// A toast of the review commands.
