@@ -342,6 +342,7 @@ pub(crate) fn staged_moves(ops: &[StateOp]) -> Vec<StagedTodoMove> {
 /// What the built-ins read besides the facts.
 pub(crate) struct BuiltinInput<'a> {
     pub(crate) facts: &'a ChangeFacts,
+    /// The definition rules of the landing, with the keys contributors extend files with.
     pub(crate) rules: &'a DefinitionRuleSet,
     pub(crate) live: &'a LiveFacts,
     pub(crate) change_id: &'a str,
@@ -402,8 +403,10 @@ pub fn schema_check_files<'a>(
 }
 
 /// Check 1 over a tree: its layout and definitions, the project's `[[landing.checks]]`
-/// entries, and the files of the registered folders. The problems are those of [`schema_check_files`] with the project's declarations between the
-/// definitions' and the folders'.
+/// entries, and the files of the registered folders. `rules` is the landing's installed rule
+/// set (it carries the keys contributors extend files with), and the problems are those of
+/// [`schema_check_files`] with the project's declarations between the definitions' and the
+/// folders'.
 pub(crate) fn schema_check(tree: &TreeFacts, rules: &DefinitionRuleSet) -> Vec<Problem> {
     let mut problems = layout_and_definition_problems(
         tree.paths(),

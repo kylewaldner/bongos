@@ -6,21 +6,13 @@
     {
       "file": "definitions/lanes/lanes.toml",
       "line": 7,
-      "rule": "lanes",
-# false problem: removed by the lane keys change
-      "message": "pulls are not available yet",
-      "group": "definitions"
-    },
-    {
-      "file": "definitions/lanes/lanes.toml",
-      "line": 7,
       "rule": "pool-references",
       "message": "workflow `my-flow` does not resolve in the project, user or shipped workflows",
       "group": "machine"
     }
   ],
   "counts": {
-    "definitions": 1,
+    "definitions": 0,
     "machine": 1,
     "hosted_offline": 0
   },

@@ -6,21 +6,13 @@
     {
       "file": "definitions/lanes/lanes.toml",
       "line": 7,
-      "rule": "lanes",
-# false problem: removed by the lane keys change
-      "message": "pulls are not available yet",
-      "group": "definitions"
-    },
-    {
-      "file": "definitions/lanes/lanes.toml",
-      "line": 7,
       "rule": "pool-references",
       "message": "queue `ghost` is not declared in queues/queues.toml",
       "group": "definitions"
     }
   ],
   "counts": {
-    "definitions": 2,
+    "definitions": 1,
     "machine": 0,
     "hosted_offline": 0
   },
