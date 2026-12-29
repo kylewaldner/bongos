@@ -5,6 +5,14 @@ use serde_json::json;
 use crate::failure::{Failure, FailureReason};
 use crate::inputs::InputValue;
 use crate::record::*;
+use crate::record_reference;
+
+/// [`crate::record::replay`], once the real fold matched the frozen reference on `events` and on
+/// every prefix of it: every log these tests replay is also checked against the reference.
+fn replay(events: &[Event]) -> RunState {
+    record_reference::assert_matches_reference(events);
+    crate::record::replay(events)
+}
 
 fn key(node: &str) -> NodeKey {
     NodeKey::new(node, 1)
@@ -1856,4 +1864,40 @@ fn work_ahead_events_round_trip_and_touch_only_their_own_state_fields() {
     cleared.forward_merges.clear();
     cleared.work_ahead_notices.clear();
     assert_eq!(cleared, without, "the events touch only their own fields");
+}
+
+#[test]
+fn every_event_log_matches_the_frozen_reference() {
+    record_reference::assert_matches_reference(&every_event());
+    let plan = key("plan");
+    record_reference::assert_matches_reference(&[
+        Event::Created,
+        started(&plan, 1),
+        failed(&plan, 1, FailureReason::AgentExitedNonzero),
+        ended(EndState::Failed, Some(run_failure(&plan))),
+        started(&plan, 2),
+        finished(&plan, 2, json!({}), 0.5),
+        ended(EndState::Succeeded, None),
+        Event::Paused,
+        finished(&plan, 2, json!({}), 0.25),
+    ]);
+}
+
+#[test]
+fn the_has_begun_scan_is_a_start_a_gate_or_a_merge() {
+    let plan = key("plan");
+    assert!(!record_reference::has_begun(&[]));
+    assert!(!record_reference::has_begun(&[
+        Event::Created,
+        Event::Queued
+    ]));
+    assert!(record_reference::has_begun(&[
+        Event::Created,
+        started(&plan, 1)
+    ]));
+    assert!(record_reference::has_begun(&[Event::GateOpened {
+        key: plan.clone(),
+        question: String::new(),
+        person_only: true,
+    }]));
 }
