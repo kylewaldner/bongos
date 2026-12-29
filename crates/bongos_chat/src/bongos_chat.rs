@@ -144,6 +144,7 @@ pub fn init_in(
     buffer::register_mode(cx);
     buffer::register_restorer(cx);
     list_view::register_list_surface(cx);
+    init_palette(cx);
     let Some(store) = store else {
         return;
     };

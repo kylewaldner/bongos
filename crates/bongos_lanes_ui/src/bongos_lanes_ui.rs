@@ -36,6 +36,7 @@ pub fn init(cx: &mut gpui::App) {
     bongos_notify::TargetOpeners::register(actions::open_gate_notification, cx);
     bongos_notify::TargetOpeners::register(actions::open_lanes_notification, cx);
     bongos_notify::TargetOpeners::register(actions::open_run_notification, cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]

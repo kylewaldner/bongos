@@ -73,13 +73,13 @@ pub(crate) fn register(workspace: &mut Workspace) {
     register_gated_action::<zed_actions::settings::OpenEditor>(
         workspace,
         editor_enabled,
-        say_off,
+        show_off_toast,
         |workspace, _, window, cx| crate::view::open_or_focus(workspace, window, cx),
     );
     register_gated_action::<zed_actions::settings::Save>(
         workspace,
         editor_enabled,
-        say_off,
+        show_off_toast,
         |workspace, _, _, cx| {
             if let Some((file, fs, restart)) = focused_editor(workspace, cx) {
                 crate::header::save(&file, fs, restart, cx);
@@ -89,7 +89,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
     register_gated_action::<zed_actions::settings::Apply>(
         workspace,
         editor_enabled,
-        say_off,
+        show_off_toast,
         |workspace, _, _, cx| {
             let fs = workspace.project().read(cx).fs().clone();
             match focused_editor(workspace, cx) {
@@ -101,7 +101,7 @@ pub(crate) fn register(workspace: &mut Workspace) {
     register_gated_action::<zed_actions::settings::Revert>(
         workspace,
         editor_enabled,
-        say_off,
+        show_off_toast,
         |workspace, _, _, cx| {
             if let Some((file, _, _)) = focused_editor(workspace, cx) {
                 crate::header::revert(&file, cx);
@@ -130,7 +130,7 @@ fn focused_editor(
 }
 
 /// Shows the off toast while `settings_editor.enabled` is false.
-fn say_off(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
     #[cfg(test)]
     cx.set_global(LastToast(OFF_MESSAGE.to_string()));
     workspace.show_toast(

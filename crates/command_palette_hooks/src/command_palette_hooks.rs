@@ -4,7 +4,7 @@
 
 use std::{any::TypeId, rc::Rc};
 
-use collections::{HashSet, TypeIdHashSet};
+use collections::{HashMap, HashSet, TypeIdHashSet};
 use derive_more::{Deref, DerefMut};
 use gpui::{
     Action, App, BorrowAppContext, Context, Global, Subscription, Task, WeakEntity, Window,
@@ -54,6 +54,8 @@ struct GateRegistry {
     installed: Vec<(&'static str, Vec<TypeId>)>,
     /// Gates installed before [`init`], each with whether it observes the settings.
     pending: Vec<(FeatureGate, bool)>,
+    /// How many times each gate has applied its groups.
+    applied: HashMap<&'static str, usize>,
 }
 
 impl Global for GateRegistry {}
@@ -90,6 +92,10 @@ impl FeatureGate {
     /// Applies every group once, in declared order, in a single update of the filter. Does
     /// nothing while the filter does not exist.
     pub fn apply(&self, cx: &mut App) {
+        *cx.default_global::<GateRegistry>()
+            .applied
+            .entry(self.id)
+            .or_default() += 1;
         CommandPaletteFilter::update_global(cx, |filter, cx| {
             for group in &self.groups {
                 match group.rule {
@@ -158,6 +164,20 @@ impl FeatureGate {
 pub fn installed_gates(cx: &App) -> Vec<(&'static str, Vec<TypeId>)> {
     cx.try_global::<GateRegistry>()
         .map(|registry| registry.installed.clone())
+        .unwrap_or_default()
+}
+
+/// How many times each installed [`FeatureGate`] has applied its groups, in install order. A
+/// gate that follows the settings applies once per settings change.
+pub fn gate_applications(cx: &App) -> Vec<(&'static str, usize)> {
+    cx.try_global::<GateRegistry>()
+        .map(|registry| {
+            registry
+                .installed
+                .iter()
+                .map(|(id, _)| (*id, registry.applied.get(id).copied().unwrap_or(0)))
+                .collect()
+        })
         .unwrap_or_default()
 }
 

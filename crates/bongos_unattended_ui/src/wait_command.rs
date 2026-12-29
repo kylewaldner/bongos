@@ -51,7 +51,8 @@ pub fn action_types() -> Vec<TypeId> {
 }
 
 /// Hides the actions from the command palette while `unattended_runs.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and `bongos_unattended::init`.
+/// them while it is true. The crate's `init` already calls it; calling it again does
+/// nothing.
 pub fn init_palette(cx: &mut App) {
     palette_gate().install(cx);
 }

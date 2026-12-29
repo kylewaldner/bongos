@@ -21,6 +21,7 @@ pub fn init(cx: &mut gpui::App) {
         section_source::init(&engine, cx);
     }
     holds::init(cx);
+    init_palette(cx);
 }
 
 #[cfg(test)]
