@@ -8,9 +8,9 @@
 
 use std::any::TypeId;
 
-use command_palette_hooks::CommandPaletteFilter;
-use gpui::{Action, App, Context, Window};
-use settings::{Settings as _, SettingsStore};
+use command_palette_hooks::{FeatureGate, register_gated_action};
+use gpui::{App, Context, Window};
+use settings::Settings as _;
 use workspace::Workspace;
 
 use crate::SlackSettings;
@@ -75,61 +75,67 @@ pub fn action_types() -> Vec<TypeId> {
     ]
 }
 
-/// Hides the `slack` actions from the command palette while `slack.enabled` is false and shows
-/// them while it is true. Call after `command_palette_hooks::init` and [`crate::init`].
-pub fn init_palette(cx: &mut App) {
-    sync_palette(cx);
-    cx.observe_global::<SettingsStore>(sync_palette).detach();
+/// The palette gate of the `slack` actions: shown while `slack.enabled` is true, hidden while it
+/// is false, and `slack: dump state` hidden outside dev builds.
+fn palette_gate() -> FeatureGate {
+    FeatureGate::new("slack", action_types(), slack_enabled).hide_when(
+        vec![TypeId::of::<slack::DumpState>()],
+        |_| !dump::available(),
+    )
 }
 
-fn sync_palette(cx: &mut App) {
-    let enabled = SlackSettings::get_global(cx).enabled;
-    let types = action_types();
-    let dump = [TypeId::of::<slack::DumpState>()];
-    CommandPaletteFilter::update_global(cx, |filter, _| {
-        if enabled {
-            filter.show_action_types(&types);
-        } else {
-            filter.hide_action_types(&types);
-        }
-        if !dump::available() {
-            filter.hide_action_types(&dump);
-        }
-    });
+/// Hides the `slack` actions from the command palette while `slack.enabled` is false and shows
+/// them while it is true. [`crate::init`] calls it; calling it again does nothing.
+pub fn init_palette(cx: &mut App) {
+    palette_gate().install(cx);
+}
+
+fn slack_enabled(cx: &App) -> bool {
+    SlackSettings::get_global(cx).enabled
 }
 
 /// The toast a command shows while `slack.enabled` is false.
 pub(crate) const OFF_MESSAGE: &str = "Slack is off (slack.enabled)";
 
-/// Registers the handler of `A` that runs `handler` while `slack.enabled` is true and shows the
-/// off toast while it is false.
-fn register_direct<A: Action>(
-    workspace: &mut Workspace,
-    handler: fn(&mut Workspace, &mut Window, &mut Context<Workspace>),
-) {
-    workspace.register_action(move |workspace, _: &A, window: &mut Window, cx| {
-        if !SlackSettings::get_global(cx).enabled {
-            show_toast(workspace, OFF_MESSAGE.to_string(), cx);
-            return;
-        }
-        handler(workspace, window, cx);
-    });
+fn show_off_toast(workspace: &mut Workspace, _: &mut Window, cx: &mut Context<Workspace>) {
+    show_toast(workspace, OFF_MESSAGE.to_string(), cx);
+}
+
+/// Registers the handler of `$action` that runs `$handler` while `slack.enabled` is true and
+/// shows the off toast while it is false.
+macro_rules! register_direct {
+    ($workspace:expr, $action:ty, $handler:path) => {
+        register_gated_action::<$action>(
+            $workspace,
+            slack_enabled,
+            show_off_toast,
+            |workspace, _, window, cx| $handler(workspace, window, cx),
+        )
+    };
 }
 
 /// Registers the handlers of the `slack` actions on `workspace`.
 pub fn register(workspace: &mut Workspace) {
-    register_direct::<slack::Connect>(workspace, token_prompt::connect);
-    register_direct::<slack::Disconnect>(workspace, token_prompt::disconnect);
-    register_direct::<slack::Status>(workspace, status_item::show_status);
-    register_direct::<slack::ReadChannel>(workspace, read_commands::read_channel);
-    register_direct::<slack::LoadOlderMessages>(workspace, read_commands::load_older);
-    register_direct::<slack::ReadThread>(workspace, read_commands::read_thread_command);
-    register_direct::<slack::Post>(workspace, post::post);
-    register_direct::<slack::Reply>(workspace, post::reply);
-    register_direct::<slack::AllowChannel>(workspace, allowed::allow_channel);
-    register_direct::<slack::DisallowChannel>(workspace, allowed::disallow_channel);
-    register_direct::<slack::ReviewPendingPosts>(workspace, bridge_handler::review_pending_posts);
+    register_direct!(workspace, slack::Connect, token_prompt::connect);
+    register_direct!(workspace, slack::Disconnect, token_prompt::disconnect);
+    register_direct!(workspace, slack::Status, status_item::show_status);
+    register_direct!(workspace, slack::ReadChannel, read_commands::read_channel);
+    register_direct!(workspace, slack::LoadOlderMessages, read_commands::load_older);
+    register_direct!(
+        workspace,
+        slack::ReadThread,
+        read_commands::read_thread_command
+    );
+    register_direct!(workspace, slack::Post, post::post);
+    register_direct!(workspace, slack::Reply, post::reply);
+    register_direct!(workspace, slack::AllowChannel, allowed::allow_channel);
+    register_direct!(workspace, slack::DisallowChannel, allowed::disallow_channel);
+    register_direct!(
+        workspace,
+        slack::ReviewPendingPosts,
+        bridge_handler::review_pending_posts
+    );
     if dump::available() {
-        register_direct::<slack::DumpState>(workspace, dump::dump_state);
+        register_direct!(workspace, slack::DumpState, dump::dump_state);
     }
 }
