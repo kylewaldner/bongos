@@ -6,7 +6,6 @@
 //! refuses unknown names and a change of a started task's repositories, through real landings.
 //! The rows round-trip through the `repos` exporter.
 
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -16,6 +15,7 @@ use bongos_project_repo::{
     CheckOutcome, LandMode, LandRequest, LandingResult, ProjectRepo, StateExporter as _,
 };
 use bongos_project_repo_model::{Author, ChangeMeta};
+use bongos_test_support::git::TempRepo;
 use bongos_work_engine::settings::Repository;
 use bongos_work_engine::start_hooks::TaskStartHooks;
 use bongos_work_engine::start_hooks::TaskStarted;
@@ -31,28 +31,15 @@ use crate::test_support::{PROJECT_ID, PROJECT_TITLE, mark_started, now, project_
 const TASK: &str = "t-backfill";
 const SLUG: &str = "backfill";
 
-/// The environment every git of a test runs with: no user or system configuration.
-fn git_env(home: &Path) -> Vec<(OsString, OsString)> {
-    vec![
-        ("HOME".into(), home.as_os_str().to_owned()),
-        (
-            "XDG_CONFIG_HOME".into(),
-            home.join(".config").into_os_string(),
-        ),
-        ("GIT_CONFIG_NOSYSTEM".into(), "1".into()),
-        ("GIT_CONFIG_GLOBAL".into(), "/dev/null".into()),
-    ]
-}
-
 /// Runs git in `dir` isolated from the user's configuration; its trimmed output, or `Err` with
 /// its error output.
 // Blocking is fine here: the fixtures are made before, or between, the steps of a test.
 #[allow(clippy::disallowed_methods)]
-fn try_git(home: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
-    let output = Command::new("git")
+fn try_git(isolation: &TempRepo, dir: &Path, args: &[&str]) -> Result<String, String> {
+    let mut command = Command::new("git");
+    isolation.isolate(&mut command);
+    let output = command
         .current_dir(dir)
-        .envs(git_env(home))
-        .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
         .args(args)
         .output()
         .expect("git runs");
@@ -67,6 +54,7 @@ fn try_git(home: &Path, dir: &Path, args: &[&str]) -> Result<String, String> {
 struct World {
     temp: TempDir,
     home: PathBuf,
+    isolation: TempRepo,
     repo: ProjectRepo,
     hook: ExtraRepositories,
 }
@@ -76,11 +64,19 @@ impl World {
         let temp = TempDir::new().unwrap();
         let home = temp.path().canonicalize().unwrap().join("home");
         std::fs::create_dir_all(&home).unwrap();
+        let isolation = TempRepo::new();
         let repo = project_with(&temp, &[]);
-        let hook = ExtraRepositories::with_env(git_env(&home));
+        let hook = ExtraRepositories::with_env(
+            isolation
+                .env()
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+        );
         Self {
             temp,
             home,
+            isolation,
             repo,
             hook,
         }
@@ -102,12 +98,12 @@ impl World {
     }
 
     fn git(&self, dir: &Path, args: &[&str]) -> String {
-        try_git(&self.home, dir, args).unwrap_or_else(|error| panic!("git {args:?}: {error}"))
+        try_git(&self.isolation, dir, args).unwrap_or_else(|error| panic!("git {args:?}: {error}"))
     }
 
     fn has_branch(&self, dir: &Path, branch: &str) -> bool {
         try_git(
-            &self.home,
+            &self.isolation,
             dir,
             &[
                 "rev-parse",
