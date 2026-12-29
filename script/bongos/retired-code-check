@@ -1,0 +1,85 @@
+#!/usr/bin/env python3
+"""Fails on code of the retired Codex runtime, and on an empty exported placeholder in a bongos crate.
+
+Claude is the one agent runtime. The retired runtime's variants and runner crate must not come back, and a bongos
+crate adds a module when it has something to register, never an empty `pub fn init(_cx: &mut App) {}` stub.
+The markers that keep old records readable (`RETIRED_AGENTS`, `RawAgent::Retired`, `RETIRED_RUNNERS`) are fine.
+Usage: retired-code-check <crates dir>
+Standard library only.
+"""
+import os
+import re
+import sys
+
+sys.dont_write_bytecode = True
+
+# Checked in every crate.
+RETIRED = [
+    (re.compile(r"\bAgent::Codex\b"), "names the retired Agent::Codex variant"),
+    (re.compile(r"\bAgentKind::Codex\b"), "names the retired AgentKind::Codex variant"),
+    (re.compile(r"\brunner_codex\b"), "names the retired runner_codex crate"),
+]
+
+# Checked only in crates whose directory starts with `bongos`: an exported free function taking only an unused
+# `&mut App` with an empty body. A method (`&self`) or a function with other parameters does not match.
+PLACEHOLDER = re.compile(
+    r"^[ \t]*(?P<head>pub(\([a-z]+\))?\s+fn\s+\w+)\(\s*_\w*\s*:\s*&mut\s+(gpui::)?App\s*,?\s*\)\s*\{\s*\}",
+    re.MULTILINE,
+)
+
+MESSAGE = "bongos: Claude is the one agent runtime; add a module when it has something to register, never an empty placeholder"
+
+
+def strip_comments(text):
+    """Blanks `//` comments (keeping line numbers) so prose about the retired runtime does not match."""
+    return re.sub(r"//[^\n]*", lambda m: " " * len(m.group(0)), text)
+
+
+def line_of(text, at):
+    return text.count("\n", 0, at) + 1
+
+
+def hits(rel, text):
+    """The (line, what) pairs of retired code in the file at `rel` (relative to the crates dir)."""
+    text = strip_comments(text)
+    found = []
+    for pattern, what in RETIRED:
+        found += [(line_of(text, m.start()), what) for m in pattern.finditer(text)]
+    if rel.split("/", 1)[0].startswith("bongos"):
+        found += [
+            (line_of(text, m.start("head")), "is an empty exported placeholder taking only &mut App")
+            for m in PLACEHOLDER.finditer(text)
+        ]
+    return found
+
+
+def scan(root):
+    found = []
+    for base, dirs, files in os.walk(root):
+        dirs[:] = [d for d in dirs if d not in ("target", ".git")]
+        for name in files:
+            if not name.endswith(".rs"):
+                continue
+            path = os.path.join(base, name)
+            rel = os.path.relpath(path, root).replace(os.sep, "/")
+            with open(path, encoding="utf-8") as handle:
+                text = handle.read()
+            found += [(rel, line, what) for line, what in hits(rel, text)]
+    return sorted(found)
+
+
+def main(argv):
+    if len(argv) != 2:
+        print("usage: retired-code-check <crates dir>", file=sys.stderr)
+        return 2
+    found = scan(argv[1])
+    for rel, line, what in found:
+        print(f"{rel}:{line}: {what}")
+    if found:
+        print(MESSAGE)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

@@ -687,6 +687,9 @@ pub fn set_auto_submit(
 pub struct ChatToast;
 
 pub(crate) fn show_toast(workspace: &mut Workspace, message: String, cx: &mut Context<Workspace>) {
+    // Also logged at debug, so a script that drives the window can read what it said (with
+    // `RUST_LOG=info,bongos_chat=debug`).
+    log::debug!("chat toast: {message}");
     workspace.show_toast(
         Toast::new(NotificationId::unique::<ChatToast>(), message),
         cx,
