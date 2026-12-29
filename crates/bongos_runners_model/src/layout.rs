@@ -606,6 +606,18 @@ mod tests {
     const CHART: usize = 60;
     const CHART_COLUMN: usize = 42;
 
+    #[test]
+    fn format_age_writes_the_largest_whole_unit() {
+        assert_eq!(format_age(0), "0m");
+        assert_eq!(format_age(-5 * MINUTE), "0m");
+        assert_eq!(format_age(MINUTE - 1), "0m");
+        assert_eq!(format_age(59 * MINUTE), "59m");
+        assert_eq!(format_age(60 * MINUTE), "1h");
+        assert_eq!(format_age(1439 * MINUTE), "23h");
+        assert_eq!(format_age(1440 * MINUTE), "1d");
+        assert_eq!(format_age(3 * 1440 * MINUTE + 59 * MINUTE), "3d");
+    }
+
     fn run(
         id: &str,
         task: &str,
