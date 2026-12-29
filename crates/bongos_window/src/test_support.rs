@@ -8,12 +8,19 @@ use bongos_buffers_core::{
     surface::SURFACE_KIND,
 };
 use bongos_buffers_model::{BufferId, KillCheck, ModeName, RestoreRecord, ShowRule};
-use bongos_test_window::FakeItem;
 use editor::Editor;
-use gpui::{App, AppContext as _, Axis, Entity, EntityId, Point, SharedString, Task, Window};
+use gpui::{
+    App, AppContext as _, Axis, Context, Entity, EntityId, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, Point, Render, SharedString, Styled as _, Task, Window,
+    div,
+};
 use terminal::TerminalBuilder;
 use terminal_view::TerminalView;
-use workspace::{Pane, SplitDirection, Workspace, item::ItemHandle, pane_group::Member};
+use workspace::{
+    Pane, SplitDirection, Workspace,
+    item::{Item, ItemHandle},
+    pane_group::Member,
+};
 
 /// `names` as `<name>.txt` files of `lines` lines each, `<name> <line>`, for a test project.
 pub fn numbered_files(names: &[&str], lines: usize) -> Vec<(String, String)> {
@@ -194,7 +201,34 @@ pub fn add_terminal(
     view
 }
 
-/// A surface buffer kind whose one view is a [`FakeItem`] titled `side`.
+/// A view a side window shows in tests, standing in for a surface such as the project tree.
+pub struct SideView {
+    focus_handle: FocusHandle,
+}
+
+impl EventEmitter<()> for SideView {}
+
+impl Focusable for SideView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
+
+impl Render for SideView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().track_focus(&self.focus_handle).size_full()
+    }
+}
+
+impl Item for SideView {
+    type Event = ();
+
+    fn tab_content_text(&self, _: usize, _: &App) -> SharedString {
+        "side".into()
+    }
+}
+
+/// A surface buffer kind whose one view is a [`SideView`].
 struct SideKind;
 
 impl BufferKind for SideKind {
@@ -220,7 +254,9 @@ impl BufferKind for SideKind {
         _: &mut Window,
         cx: &mut App,
     ) -> Option<Box<dyn ItemHandle>> {
-        let view = cx.new(|cx| FakeItem::new("side", cx));
+        let view = cx.new(|cx| SideView {
+            focus_handle: cx.focus_handle(),
+        });
         Some(Box::new(view))
     }
 

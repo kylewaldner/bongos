@@ -1,12 +1,10 @@
 use bongos_minibuffer::minibuffer_for_window;
 use bongos_test_window::{Options, app_with_window};
 use editor::{Editor, MultiBuffer, PathKey, actions::OpenExcerpts};
-use gpui::{AppContext as _, Entity, EntityId, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{AppContext as _, Entity, EntityId, TestAppContext, VisualTestContext};
 use language::{Capability, Point};
-use project::{Fs as _, Project, ProjectPath, WorktreeId};
-use workspace::{
-    AppState, MultiWorkspace, OpenTarget, Pane, SplitDirection, Workspace, WorkspaceHandle as _,
-};
+use project::{ProjectPath, WorktreeId};
+use workspace::{OpenTarget, Pane, SplitDirection, Workspace};
 
 use crate::actions::ToggleWindowDedication;
 use crate::test_support::{add_editor, add_terminal, file_refs, numbered_files, split_center};

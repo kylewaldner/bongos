@@ -1,8 +1,8 @@
 use bongos_test_window::{Options, app_with_window};
 use editor::Editor;
-use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, WindowHandle, point};
-use project::{Fs as _, Project, ProjectPath};
-use workspace::{AppState, MultiWorkspace, Pane, Workspace, WorkspaceHandle as _};
+use gpui::{Entity, Focusable as _, TestAppContext, VisualTestContext, point};
+use project::ProjectPath;
+use workspace::{Pane, Workspace};
 
 use crate::actions::{ScrollOtherWindow, ScrollOtherWindowDown};
 use crate::test_support::{add_terminal, file_refs, layout_snapshot, numbered_files, split_center};
