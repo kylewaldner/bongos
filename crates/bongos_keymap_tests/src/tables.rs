@@ -3,6 +3,7 @@
 pub mod avy;
 pub mod buffer_list;
 pub mod buffers_model;
+pub mod builder;
 pub mod graph;
 pub mod kill_ring;
 pub mod lanes;
@@ -17,6 +18,7 @@ pub mod project_profile;
 pub mod project_view;
 pub mod prompts;
 pub mod rectangle;
+pub mod review;
 pub mod runners;
 pub mod scratch;
 pub mod server;
