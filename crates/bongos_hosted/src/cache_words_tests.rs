@@ -1401,9 +1401,7 @@ fn the_cache_log_hides_the_token_rows_of_the_shared_table() {
         .filter(|case| case.name.starts_with("token-") && case.values.len() <= 3)
     {
         let log = budget_log_of(case.values, case.text);
-        for hidden in case.hidden {
-            assert!(!log.contains(hidden), "case {}: a hidden string", case.name);
-        }
+        bongos_redact::check::assert_hidden(case, &log);
         ran += 1;
     }
     assert!(ran > 0);
