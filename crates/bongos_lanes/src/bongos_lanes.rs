@@ -63,6 +63,7 @@ mod roots;
 mod run_notify;
 mod runs;
 mod scope;
+mod set_pipeline;
 mod settings;
 mod staleness;
 mod status_doc;
@@ -174,6 +175,7 @@ pub use remote_claims::{
 pub use roots::{LaneRootResolver, LaneTables};
 pub use runs::{LaneActivity, LaneLiveSource, LaneRuns, OwnedScope, SOURCE_NAME};
 pub use scope::LaneRunScope;
+pub use set_pipeline::{PipelineSet, pipeline_set_message, toggle_pipeline, toggle_pipeline_now};
 pub use settings::{LanesHostSettings, LanesOnInterruption, LanesOnLastWindowClose, LanesSettings};
 pub use staleness::{
     PinnedTree, Staleness, StalenessCheck, run_staleness_script, staleness_answer,

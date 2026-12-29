@@ -1406,7 +1406,7 @@ you start them, and they stop at a job boundary, never in the middle of a job.
 - **Settings.** All under `lanes`, user level: `enabled` (true), `reevaluate_interval` (60
   seconds between looks for work), `exit_when_idle` (false), `on_interruption` (`ask`),
   `on_last_window_close` (`ask`), `dry_run_limit` (12),
-  `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760), `pipelining` (false; while off a project's `[pipeline]` table is read and ignored) and `host` with
+  `staleness_timeout_seconds` (60), `save_max_file_bytes` (10485760), `pipelining` (true; while off a project's `[pipeline]` table is read and ignored) and `host` with
   `idle_exit_seconds` (300), `start_timeout_seconds` (15), `handover_timeout_seconds` (1800) and
   `log_max_bytes` (1048576). A lane run waiting on a person shows a desktop notification only
   while `notifications.enabled` (false) and `notifications.lane_gates` (true) are both on. The

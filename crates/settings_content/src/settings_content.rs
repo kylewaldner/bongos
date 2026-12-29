@@ -2155,7 +2155,7 @@ pub struct LanesSettingsContent {
     /// Whether a project's `[pipeline]` table in `lanes.toml` takes effect. While it is off the
     /// table is read and ignored.
     ///
-    /// Default: false
+    /// Default: true
     pub pipelining: Option<bool>,
     /// How the engine host that runs lanes behaves.
     pub host: Option<LanesHostSettingsContent>,

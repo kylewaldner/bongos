@@ -297,6 +297,8 @@ pub struct EffectiveLines {
     pub pools: Vec<String>,
     pub queues: Vec<String>,
     pub triggers: Vec<String>,
+    /// The project's `[pipeline] enabled` in its lanes.toml (off with no table or no file).
+    pub pipeline: bool,
 }
 
 /// The effective values of `facts`' project. `queue_max_attempts` is the user's
@@ -343,5 +345,9 @@ pub fn effective_lines(
         pools,
         queues,
         triggers: crate::lanes_sections::trigger_summary(facts),
+        pipeline: facts
+            .lane_table()
+            .and_then(|text| bongos_lanes_model::parse(text).ok())
+            .is_some_and(|table| table.pipeline.enabled),
     }
 }
